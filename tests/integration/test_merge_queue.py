@@ -9581,6 +9581,35 @@ class SharedCheckout(Fixture):
         self.assertRegex(said, rf"may still run its toolkit: PID {self.server.pid} \([\w.]+\), working directory")
         self.assertFalse(record.exists())
 
+    def test_the_shell_a_restartable_dashboard_was_started_through_does_not_hold_it_back(self):
+        """vocaro/queuekeeper#159: a dashboard started through a shell, as a session's background command or
+        `zsh -c '…/bin/qk serve'` starts it, leaves that shell waiting on it with the command in its arguments. The
+        shell runs nothing of the tree while the dashboard it started runs, so it is passed over with the dashboard;
+        without the dashboard's registration, the shell and the dashboard both hold the checkout back."""
+        def started():
+            self.shell = self.held(["sh", "-c", f"'{sys.executable}' -c 'import time; time.sleep(300)'; exit 0",
+                                    str(self.repo / "bin/qk")], self.repo / "scripts")
+            children, deadline = [], time.monotonic() + stretched(30)
+            while not children and time.monotonic() < deadline:
+                children = subprocess.run(["pgrep", "-P", str(self.shell.pid)], capture_output=True,
+                                          text=True).stdout.split()
+                time.sleep(0.05)
+            self.assertTrue(children, "the shell never started its dashboard")
+            self.server = int(children[0])
+            if register: self.assertIsNotNone(mq.restartable.register(self.repo, "the dashboard", pid=self.server))
+        register = True
+        before, after, main, said = self.land(started)
+        self.assertEqual(after, main, said)
+        self.assertIn(f"fast-forwarded {self.repo} from {before[:12]} to {main[:12]}", said)
+        # The negative control: with nothing registered, both hold it back, the shell by its argument.
+        self.release(self.shell)
+        mq.restartable.unregister(self.repo, pid=self.server)
+        register = False
+        before, after, main, said = self.land(started)
+        self.assertEqual(after, before)
+        self.assertRegex(said, rf"PID {self.shell.pid} \(\w+\), argument \S*/bin/qk")
+        self.assertRegex(said, rf"PID {self.server} \([\w.]+\), working directory")
+
     def test_a_toolkit_run_from_the_checkouts_root_holds_it_back_and_is_named(self):
         def started(): self.runner = self.held(["sh", "-c", "sleep 300; exit 0", "scripts/qk"], self.repo)
         before, after, main, said = self.land(started)

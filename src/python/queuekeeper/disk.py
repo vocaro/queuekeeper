@@ -84,6 +84,7 @@ class Process:
     cwd: str = ""
     paths: tuple = ()
     args: str = ""
+    parent: int = 0  # its parent's PID, 0 when the census did not say
 
 
 # The free space, in GiB, below which work that fills the disk does not start (START_FREE) and a command running in
@@ -212,16 +213,20 @@ def census(run=subprocess.run):
         elif tag == "n" and value.startswith("/"):
             if descriptor == "cwd": entry["cwd"] = value
             else: entry["paths"].add(value)
-    arguments = {}
-    for line in run(["ps", "-Aww", "-o", "pid=,args="], capture_output=True, text=True, timeout=120).stdout.splitlines():
-        pid, _, args = line.strip().partition(" ")
-        if pid.isdigit(): arguments[int(pid)] = args.strip()
+    arguments, parents = {}, {}
+    for line in run(["ps", "-Aww", "-o", "pid=,ppid=,args="], capture_output=True, text=True, timeout=120).stdout.splitlines():
+        pid, parent, args = (line.split(None, 2) + ["", ""])[:3]
+        if pid.isdigit():
+            arguments[int(pid)] = args.strip()
+            if parent.isdigit(): parents[int(pid)] = int(parent)
     # Without a census nothing can be shown unused, so fail rather than report candidates.
     if not found or not arguments: raise RuntimeError("could not list processes with lsof and ps")
     own = os.getpid()
-    return [Process(pid, entry["command"], entry["cwd"], tuple(sorted(entry["paths"])), arguments.get(pid, ""))
+    return [Process(pid, entry["command"], entry["cwd"], tuple(sorted(entry["paths"])), arguments.get(pid, ""),
+                    parents.get(pid, 0))
             for pid, entry in found.items() if pid != own] + \
-           [Process(pid, args=args) for pid, args in arguments.items() if pid not in found and pid != own]
+           [Process(pid, args=args, parent=parents.get(pid, 0)) for pid, args in arguments.items()
+            if pid not in found and pid != own]
 
 
 class Usage:
