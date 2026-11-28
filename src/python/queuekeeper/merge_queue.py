@@ -4429,6 +4429,27 @@ def execute(command, env):
     os.execve(command[0], command, env)
 
 
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+
+
+def waiting_shells(processes, passed):
+    """The PIDs of the shells, among processes, that started a process of passed and wait on it, directly or
+    through other such shells. A dashboard started through a shell, as a session's background command or
+    `zsh -c '…/bin/qk serve'` starts it, leaves that shell waiting with the command in its arguments; the shell
+    runs nothing of the tree meanwhile, and what it starts once the dashboard ends reads the tree as it is then,
+    so by its arguments it holds nothing back (vocaro/queuekeeper#159). Its working directory never counts for a
+    shell (loads_from_working_directory), and a script it reads from the tree, an open file, still does."""
+    by_pid = {process.pid: process for process in processes}
+    found = set()
+    for pid in passed:
+        parent = by_pid.get(by_pid[pid].parent) if pid in by_pid else None
+        while parent is not None and parent.pid not in found and parent.pid > 1 and \
+                os.path.basename((parent.command or parent.args.split(" ")[0]).lstrip("-")) in SHELLS:
+            found.add(parent.pid)
+            parent = by_pid.get(parent.parent)
+    return found
+
+
 def loads_from_working_directory(process):
     """Whether process may load toolkit code from its working directory without naming it: Python, which puts that
     directory first on its import path for `-c`, `-m` and its prompt, or a process the census could not name. Any
@@ -5139,15 +5160,19 @@ class Worker:
         listed = text(shared, "worktree", "list", "--porcelain").splitlines()
         apart = [Path(line[len("worktree "):]) for line in listed[1:] if line.startswith("worktree ")]
         apart += [Path(shared) / SESSION_WORKTREES, Path(text(shared, "rev-parse", "--path-format=absolute", "--git-common-dir"))]
-        try: users = disk.runners(disk.census(), shared, apart, placed=loads_from_working_directory)
+        try:
+            processes = disk.census()
+            users = disk.runners(processes, shared, apart, placed=loads_from_working_directory)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             return f"{UNKNOWN_USE}: {error}"
         launchers = self.launchers(users)
         # A process that restarts itself once the checkout moves, as the dashboard's server, or is pinned to what
         # it loaded, as an Apple build wrapper while its build runs, holds nothing back (restartable,
-        # vocaro/queuekeeper#159).
+        # vocaro/queuekeeper#159); nor does a shell that started one and waits on it (waiting_shells).
         moving = restartable.passed(shared)
-        users = [use for use in users if not (use[0].pid in launchers and use[1] == "argument") and use[0].pid not in moving]
+        waiting = waiting_shells(processes, moving)
+        users = [use for use in users if not (use[0].pid in launchers and use[1] == "argument")
+                 and use[0].pid not in moving and not (use[0].pid in waiting and use[1] == "argument")]
         self.holders = users
         if users:
             named = "; ".join(f"PID {process.pid} ({process.command or process.args.split(' ')[0] or '?'}), "
