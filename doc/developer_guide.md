@@ -1341,6 +1341,14 @@ command starts outlives it unseen.
 - **Starting.** The command starts in a new session and process group. The supervisor captures the
   root's start identity (`ps -o lstart=`) before `poll()` can reap it. A command that cannot start
   raises `NotStarted` and releases admission.
+- **Sampling.** The supervisor lists every process about every 50 ms while its command runs. Each
+  listing (`processes.snapshot`) reads the kernel's process table through `sysctl`'s
+  `KERN_PROC_ALL`, the table `ps` reads, and formats each start as `ps -o lstart=` prints it,
+  padding included, so that identities from either source compare equal. A `ps` for each sample
+  took 24 ms of CPU and this takes about 2 ms, and with every lane and nested test supervised the
+  difference was a large share of a gate's CPU (#257). The listing falls back to `ps` when the locale
+  would have `ps` print a start differently (anything but C, POSIX or `en_US`), or when the table
+  cannot be read or doesn't list this process.
 - **Signaling.** It signals the group and each observed descendant by PID, checking each one's
   start identity, since Swift drivers start other groups and sessions. A refused signal never ends
   supervision: Darwin answers `killpg` with EPERM when the group's only member is an unreaped
