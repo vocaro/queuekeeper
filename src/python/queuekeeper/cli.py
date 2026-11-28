@@ -2427,7 +2427,11 @@ def perform(argv, report):
                                                       and not os.environ.get(resources.TOKEN) else None,
                                                       start_free(config, args.lane, lane), beside=beside,
                                                       foreground=take_foreground if second and beside is not None else None,
-                                                      wait_lane=wait_lane)
+                                                      wait_lane=wait_lane,
+                                                      # A lane that sets its timeout states its limit, which its entry
+                                                      # records for whoever waits behind it (#255). The 2-hour default
+                                                      # is no stated limit.
+                                                      limit=limit if "timeout" in lane else None)
                             if isinstance(admission, int): return plugins.DEVICES.not_admitted(args.lane, waiting, admission)
                             if offer_id:
                                 os.environ.pop(offload_host.ADMISSION_OFFER, None)
