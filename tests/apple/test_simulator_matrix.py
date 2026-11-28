@@ -1958,6 +1958,22 @@ class SuiteSecondsTests(unittest.TestCase):
                 "children": [{"nodeType": "Arguments", "name": "value: 1"}]}
         self.assertEqual(matrix.suite_seconds(None, self.record(("S", [case]))), {"T/S": 3.0})
 
+    def test_the_per_test_seconds_count_a_parameterized_tests_arguments_too(self):
+        arguments = [{"nodeType": "Arguments", "name": f"value: {n}", "result": "Passed", "durationInSeconds": 3.5 + n / 10}
+                     for n in range(6)]
+        record = self.record(("S", [
+            {"nodeType": "Test Case", "name": "paints(_:)", "result": "Passed", "durationInSeconds": 3.6,
+             "children": arguments},
+            {"nodeType": "Test Case", "name": "opens()", "result": "Passed", "durationInSeconds": 1.5},
+            {"nodeType": "Test Case", "name": "untimed()", "result": "Passed"},
+            {"nodeType": "Test Case", "name": "unmeasured(_:)", "result": "Passed",
+             "children": [{"nodeType": "Arguments", "name": "value: 1"}]}]))
+        seconds = {case["test"]: case["seconds"] for case in matrix.test_cases(record)}
+        self.assertAlmostEqual(seconds["T/S/paints(_:)"], sum(argument["durationInSeconds"] for argument in arguments))
+        self.assertEqual(seconds["T/S/opens()"], 1.5)
+        self.assertIsNone(seconds["T/S/untimed()"])
+        self.assertIsNone(seconds["T/S/unmeasured(_:)"])
+
 
 if __name__ == "__main__":
     unittest.main()
