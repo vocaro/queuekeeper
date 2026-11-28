@@ -4428,7 +4428,8 @@ def missing_module(command, sources):
 
 
 def defer_devices(kit, mac, command=(), toolkit=None):
-    """Make this Mac's device record defer physical devices to mac's, the sending Mac's.
+    """Make this Mac's device record defer physical devices to mac's, the keeper's: the sending Mac's unless its farm
+    names another (remote.device_keeping), which sends no setup to the keeper itself.
 
     A paired iPhone or iPad is reachable from the Macs, so it is reserved in one record only;
     this one then refuses to reserve it. A record that defers them to another Mac, or holds one,

@@ -7,6 +7,11 @@ nothing else names a Mac, neither an SSH alias queuekeeper looks for nor a varia
 local host name it gave when it was added unless the owner chose another, and can change: its hardware UUID is
 what a record keeps, so that a renamed Mac's history stays its own. The Macs are tried in the file's order.
 
+The file also says which Mac keeps the farm's device record, the one record that reserves physical devices
+(`deviceRecord`, a Mac of the farm by its hardware UUID and name). Without it, this Mac keeps it, as the Mac that sends work always did.
+The owner sets it with `qk farm device-record NAME` on a Mac that sends work but is not the keeper (the owner's
+decision, 2026-11-27, vocaro/queuekeeper#211).
+
 A HEAVY_SLOT_DIR namespace keeps its own farm.json, as it keeps its own admission log, so a test's farm is its own.
 """
 
@@ -36,18 +41,29 @@ def path():
     return offload_host.admission_directory() / FILE
 
 
-def read():
-    """The farm's Macs, in the order they are tried: each {"id", "name", "ssh", "state", "added"}, and
-    "pausedBecause" while paused. No file is no Mac. A file that is not a farm stops whatever reads it, with what is
-    wrong, rather than sending work past the Macs it names. A trial's farm has no Mac (trial.py)."""
-    if trial.active(): return []
+def contents():
+    """The farm file's object, None when there is none or a trial runs (trial.py). Its Macs are read()'s to check."""
+    if trial.active(): return None
     try:
         found = json.loads(path().read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return []
+        return None
     except (OSError, ValueError) as error:
         raise ValueError(f"{path()} cannot be read as the farm's Macs: {error}") from None
-    macs = found.get("macs") if isinstance(found, dict) else None
+    return found if isinstance(found, dict) else {"macs": None}
+
+
+# What read() and device_record() take for the farm file when they are to read it themselves.
+UNREAD = object()
+
+
+def read(found=UNREAD):
+    """The farm's Macs, in the order they are tried: each {"id", "name", "ssh", "state", "added"}, and
+    "pausedBecause" while paused. No file is no Mac. A file that is not a farm stops whatever reads it, with what is
+    wrong, rather than sending work past the Macs it names. A trial's farm has no Mac (trial.py)."""
+    found = contents() if found is UNREAD else found
+    if found is None: return []
+    macs = found.get("macs")
     if not isinstance(macs, list) or found.get("version") != VERSION:
         raise ValueError(f"{path()} is not a version {VERSION} farm: write it with `qk farm add`")
     for mac in macs:
@@ -95,19 +111,74 @@ def named(host):
     return host
 
 
+class Macs(list):
+    """The farm's Macs as changing() gives them, with settings, what the file says beside them, to change too."""
+    settings = None
+
+
 @contextlib.contextmanager
 def changing():
-    """The farm's Macs, to change in place, written back whole when the block ends without raising. One process
-    changes the farm at a time."""
+    """The farm's Macs, to change in place, written back whole when the block ends without raising, with what the
+    file says beside them (Macs.settings). One process changes the farm at a time."""
     directory = path().parent
     directory.mkdir(parents=True, exist_ok=True)
     with open(directory / "farm.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        macs = read()
+        found = contents()
+        macs = Macs(read(found))
+        macs.settings = settings = {key: value for key, value in (found or {}).items()
+                                    if key not in ("version", "macs")}
         yield macs
+        # What the file says beside its Macs stays, the device record's keeper among it, renamed with its Mac and
+        # gone with it.
+        keeper = settings.get(DEVICE_RECORD)
+        if isinstance(keeper, dict):
+            match = next((mac for mac in macs if mac.get("id") == keeper.get("id")), None)
+            if match is None: settings.pop(DEVICE_RECORD)
+            else: keeper["name"] = match["name"]
         partial = path().with_suffix(".partial")
-        partial.write_text(json.dumps({"version": VERSION, "macs": macs}, indent=2) + "\n", encoding="utf-8")
+        partial.write_text(json.dumps({"version": VERSION, "macs": macs, **settings}, indent=2) + "\n",
+                           encoding="utf-8")
         os.replace(partial, path())
+
+
+# The key of the farm file that names the Mac whose device record keeps physical-device reservations.
+DEVICE_RECORD = "deviceRecord"
+
+
+def device_record(found=UNREAD):
+    """The farm's Mac whose device record keeps physical-device reservations, or None when this Mac's does.
+
+    The setting keeps the Mac's hardware UUID and the name it had when set, which a rename here keeps current: a
+    record that defers to the keeper names it by that name, as `qk farm device-record` says to make it. A setting
+    that names no Mac of the farm stops what reads it, with what is wrong, rather than reserve devices in a record
+    the owner did not choose."""
+    found = contents() if found is UNREAD else found
+    keeper = (found or {}).get(DEVICE_RECORD)
+    if keeper is None: return None
+    macs = read(found)
+    if isinstance(keeper, dict):
+        mac = next((mac for mac in macs if mac.get("id") and mac["id"] == keeper.get("id")), None)
+        if mac is not None: return mac
+    raise ValueError(f"{path()} says the device record is kept by {keeper!r}, which is no Mac of the farm: name the "
+                     "keeper with `qk farm device-record NAME`, or `qk farm device-record here` for this Mac")
+
+
+def keep_device_record(name, *, holds=lambda: []):
+    """Make the Mac of that name the one whose device record keeps physical-device reservations, or with a name of
+    THIS_MAC this Mac, and return the Mac, or None for this Mac. holds() names the physical devices this Mac's record
+    holds now: while it names any, no other Mac is made the keeper, since a live record is moved by hand and only
+    while it holds no reservation (the owner's decision, 2026-11-27, vocaro/queuekeeper#211)."""
+    with changing() as macs:
+        macs.settings.pop(DEVICE_RECORD, None)
+        if name.lower() in THIS_MAC: return None
+        mac = find(name, macs)
+        held = holds()
+        if held:
+            raise ValueError(f"this Mac's device record holds the physical device of {', '.join(held)}: release it "
+                             f"before {mac['name']} keeps the record, which is moved only while it holds none")
+        macs.settings[DEVICE_RECORD] = {"id": mac["id"], "name": mac["name"]}
+    return mac
 
 
 def checked_name(name, macs, but=None):
@@ -197,12 +268,30 @@ def remove(name, *, running=lambda ssh: []):
     any, the Mac stays."""
     with changing() as macs:
         mac = find(name, macs)
+        keeper = macs.settings.get(DEVICE_RECORD)
+        if isinstance(keeper, dict) and keeper.get("id") == mac.get("id"):
+            raise ValueError(f"{mac['name']} keeps the farm's device record: name another keeper first, with "
+                             "`qk farm device-record NAME` or `qk farm device-record here`")
         held = running(mac["ssh"])
         if held:
             raise ValueError(f"{mac['name']} still runs work this Mac sent it ({', '.join(held)}): remove it once "
                              f"that has ended, and pause it meanwhile with `qk farm pause {mac['name']}`")
         macs.remove(mac)
     return mac
+
+
+def held_here():
+    """The physical devices this Mac's device record holds, which keep the record where it is (keep_device_record).
+    A record that cannot be read holds what nobody knows, and so stops the change."""
+    found = offload_host.device_record()
+    if found.get("error"): raise ValueError(f"this Mac's device record {found['path']} {found['error']}")
+    return found["physical"]
+
+
+def keeper_line():
+    keeper = device_record()
+    return (f"Device record: kept by {keeper['name']}; this Mac's record defers physical devices to it"
+            if keeper else "Device record: kept by this Mac")
 
 
 def line(mac):
@@ -232,18 +321,27 @@ def main(argv):
                                     "written into that Mac's own settings")
     marking.add_argument("name", help="a Mac of the farm, or `here` for the Mac this runs on")
     marking.add_argument("--off", action="store_true")
+    keeping = operations.add_parser("device-record", help="say which Mac's device record keeps physical-device "
+                                    "reservations, or with a name make that Mac the keeper")
+    keeping.add_argument("name", nargs="?", help="a Mac of the farm, or `here` for the Mac this runs on (the "
+                         "default when the farm names none)")
     args = parser.parse_args(argv)
     # Reaching a Mac is remote's, which reads the farm: imported here, where a command needs it.
     from . import remote
     try:
         if args.operation in (None, "list"):
             macs = read()
+            keeper = device_record()
             if getattr(args, "json", False):
-                print(json.dumps({"macs": macs}, indent=2))
+                print(json.dumps({"macs": macs, DEVICE_RECORD: keeper and keeper["name"]}, indent=2))
             elif not macs:
                 print("The farm has no Mac beside this one: add one with `qk farm add DESTINATION`")
             else:
                 for mac in macs: print(line(mac))
+                if keeper: print(keeper_line())
+            return 0
+        if args.operation == "device-record" and args.name is None:
+            print(keeper_line())
             return 0
         if trial.active(): raise ValueError(trial.refusal(f"qk farm {args.operation}"))
         if args.operation == "add":
@@ -270,6 +368,18 @@ def main(argv):
             taken = [named(ssh) for ssh in remote.foreground_hosts()]
             if offload_host.mac_settings()["takes"]["foreground"]: taken.append("this Mac")
             print(f"Foreground lanes now go to: {', '.join(taken) or 'no Mac'}")
+        elif args.operation == "device-record":
+            mac = keep_device_record(args.name, holds=held_here)
+            print(keeper_line())
+            record = offload_host.device_record()
+            deferred, wanted = record.get("deferredTo"), mac["name"] if mac else None
+            if record.get("error"):
+                print(f"This Mac's device record {record['path']} {record['error']}: check that it defers physical "
+                      f"devices to {wanted or 'no Mac'}")
+            elif deferred != wanted:
+                fix = (f"`qk devices defer {wanted}{' --replace' if deferred else ''}`" if wanted
+                       else "`qk devices defer --end`")
+                print(f"This Mac's record defers physical devices to {deferred or 'no Mac'}: make it match with {fix}")
         elif args.operation == "remove":
             mac = remove(args.name, running=remote.running_on)
             print(f"Removed {mac['name']}. Its checkouts stay on it, under ~/{remote.ROOT}, until they are deleted there")
