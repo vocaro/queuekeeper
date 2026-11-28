@@ -357,6 +357,13 @@ def case_seconds(node):
     return float(node.get("durationInSeconds") or 0)
 
 
+def timed(node):
+    """Whether a Test Case node, or any of its Arguments children, gives a duration."""
+    return node.get("durationInSeconds") is not None or any(
+        child.get("nodeType") == "Arguments" and child.get("durationInSeconds") is not None
+        for child in node.get("children", []))
+
+
 def suite_seconds(bundle, record=None):
     """{Bundle/Suite: seconds} over a result bundle's test cases, or {} when xcresulttool cannot read it.
     record is the bundle's, as bundle_record read it, when it has been read already."""
@@ -408,9 +415,9 @@ def case_cancellations(node):
 def test_cases(record, activity_timings=None):
     """Each test case in a bundle's test tree (bundle_record), as {test, outcome, seconds}. outcome is passed,
     failed, skipped, expected failure or unmeasured, the last with its reason: a skip that says it could not
-    measure, or a result this does not know. seconds is None when the bundle gives none. The record keeps
-    every issue message the tree gives, separately from the case's outcome and count, and keeps
-    Xcode's exact identifier URL when present.
+    measure, or a result this does not know. seconds is case_seconds, so a parameterized test's is the sum of
+    its arguments', or None when the bundle gives none. The record keeps every issue message the tree gives,
+    separately from the case's outcome and count, and keeps Xcode's exact identifier URL when present.
     An optional activity reader gets the case's identifier and supplies its selected timings."""
     found = []
     def skip_reason(node):
@@ -422,8 +429,8 @@ def test_cases(record, activity_timings=None):
         if node.get("nodeType") != "Test Case":
             for child in node.get("children", []): walk(child, path if node.get("nodeType") == "Test Plan" else [*path, name])
             return
-        try: seconds = float(node["durationInSeconds"])
-        except (KeyError, TypeError, ValueError): seconds = None
+        try: seconds = case_seconds(node) if timed(node) else None
+        except (TypeError, ValueError): seconds = None
         case = {"test": node.get("nodeIdentifier") or "/".join([*path, name]),
                 "outcome": OUTCOMES.get(node.get("result"), "unmeasured"), "seconds": seconds}
         identifier_url = node.get("nodeIdentifierURL")
