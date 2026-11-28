@@ -77,7 +77,60 @@ except Exception as error:
 """
 
 
+# The kernel's process table, which ps reads, as sysctl's KERN_PROC_ALL gives it: one kinfo_proc of KINFO_SIZE bytes for
+# each process, on arm64 and x86_64 alike. Its extern_proc begins with p_starttime (a timeval, seconds first) and has
+# p_pid at byte 40; its eproc has e_ppid and e_pgid at bytes 560 and 564 of the whole (resources.kernel_start).
+KINFO_SIZE, KINFO_PID, KINFO_PPID, KINFO_PGID = 648, 40, 560, 564
+# How wide ps pads the lstart column, which it prints left-justified even as the last column.
+LSTART_WIDTH = 28
+# The locales whose %c, which ps prints a start by, is C's: a process's start that this toolkit reads from the kernel is
+# text ps would print, which recorded identities are compared with, only in them. en_GB's, for one, is "Sat 28 Nov".
+C_TIMES = re.compile(r"(?:|C|POSIX|C\..*|en_US(?:\..*)?)")
+
+
+def kernel_table():
+    """snapshot's listing from the kernel's process table, with no process started, or None when this Mac's locale
+    would have ps print a start differently or the kernel cannot be read: ps then lists them.
+
+    On 2026-11-28 a sample by ps took 24 ms of CPU, on a Mac with 700 processes, and supervision takes one about every
+    80 ms for as long as each command runs, here and in every lane and test process under it: in one merge-queue test, 201
+    samples took 10 s of its 24 (vocaro/queuekeeper#257). This one takes 2.4 ms. Rows are byte for byte ps's, its
+    padding too, and the kernel's own PID 0, which ps -ax leaves out, is left out."""
+    if sys.platform != "darwin" or not C_TIMES.fullmatch(
+            os.environ.get("LC_ALL") or os.environ.get("LC_TIME") or os.environ.get("LANG") or ""):
+        return None
+    import ctypes
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        mib = (ctypes.c_int * 4)(1, 14, 0, 0)  # CTL_KERN, KERN_PROC, KERN_PROC_ALL
+        # The table can grow between the question of its size and the read; room for more, then ask again.
+        for _attempt in range(3):
+            size = ctypes.c_size_t(0)
+            if libc.sysctl(mib, 4, None, ctypes.byref(size), None, 0) != 0: return None
+            found = ctypes.create_string_buffer(size.value + 64 * KINFO_SIZE)
+            size = ctypes.c_size_t(len(found))
+            if libc.sysctl(mib, 4, found, ctypes.byref(size), None, 0) == 0: break
+        else:
+            return None
+    except (OSError, AttributeError):
+        return None
+    if size.value == 0 or size.value % KINFO_SIZE: return None
+    raw, result, number = found.raw[:size.value], {}, partial(int.from_bytes, byteorder=sys.byteorder, signed=True)
+    for at in range(0, size.value, KINFO_SIZE):
+        pid = number(raw[at + KINFO_PID:at + KINFO_PID + 4])
+        if pid <= 0: continue
+        started = time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(number(raw[at:at + 8])))
+        result[pid] = (number(raw[at + KINFO_PPID:at + KINFO_PPID + 4]), number(raw[at + KINFO_PGID:at + KINFO_PGID + 4]),
+                       started.ljust(LSTART_WIDTH))
+    # A table without this process is not one this reading understood.
+    return result if os.getpid() in result else None
+
+
 def snapshot():
+    """Every process on this Mac, {PID: (parent, group, start as ps -o lstart= prints it)}: from the kernel's table
+    (kernel_table), or from ps where that cannot be read."""
+    table = kernel_table()
+    if table is not None: return table
     # A stop sent to this whole process tree, as an agent's task stop sends it, can end ps too.
     for _attempt in range(3):
         listed = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,lstart="], capture_output=True, text=True)

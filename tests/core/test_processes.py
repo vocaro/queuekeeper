@@ -963,6 +963,56 @@ class ProcessTests(unittest.TestCase):
             self.assertFalse((Path(directory) / "ran").exists())
 
 
+class SnapshotTests(unittest.TestCase):
+    """vocaro/queuekeeper#257: supervision's samples read the kernel's process table, which ps reads, rather than
+    start ps for each; recorded identities are compared with ps's text, so the rows must be its own."""
+
+    def ps_rows(self):
+        listed = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,lstart="], capture_output=True, text=True,
+                                check=True, timeout=stretched(60)).stdout
+        return {int(parts[0]): (int(parts[1]), int(parts[2]), parts[3])
+                for parts in (line.split(maxsplit=3) for line in listed.splitlines()) if len(parts) == 4}
+
+    def test_the_kernels_rows_are_ps_rows_byte_for_byte(self):
+        with patch.dict(os.environ, {"LC_ALL": "", "LC_TIME": "", "LANG": "en_US.UTF-8"}):
+            # A process that ran across both ps readings was the same process when the kernel was read between them.
+            before, table, after = self.ps_rows(), processes.kernel_table(), self.ps_rows()
+        self.assertIsNotNone(table)
+        steady = {pid for pid in before.keys() & after.keys() if before[pid] == after[pid]}
+        self.assertIn(os.getpid(), steady)
+        self.assertEqual({pid: table.get(pid) for pid in steady}, {pid: before[pid] for pid in steady})
+        self.assertNotIn(0, table)
+        # As ps prints it, padding and all, which an identity a sample records is compared with.
+        self.assertEqual(" ".join(table[os.getpid()][2].split()),
+                         " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True,
+                                                 text=True, timeout=stretched(60)).stdout.split()))
+
+    def test_a_locale_whose_starts_ps_prints_otherwise_lists_by_ps(self):
+        """en_GB's ps prints "Sat 28 Nov": the kernel's rows, in C's form, would match no identity ps recorded."""
+        for name, value in [("LC_ALL", "en_GB.UTF-8"), ("LC_TIME", "de_DE.UTF-8"), ("LANG", "fr_FR.UTF-8")]:
+            with self.subTest(name), patch.dict(os.environ, {"LC_ALL": "", "LC_TIME": "", "LANG": "", name: value}):
+                self.assertIsNone(processes.kernel_table())
+                with patch.object(processes.subprocess, "run", wraps=subprocess.run) as ran:
+                    listing = processes.snapshot()
+                self.assertEqual(ran.call_args.args[0], ["ps", "-axo", "pid=,ppid=,pgid=,lstart="])
+                self.assertIn(os.getpid(), listing)
+        for value in ["", "C", "POSIX", "C.UTF-8", "en_US", "en_US.UTF-8"]:
+            with self.subTest(value), patch.dict(os.environ, {"LC_ALL": value, "LC_TIME": "", "LANG": ""}):
+                with patch.object(processes.subprocess, "run", side_effect=AssertionError("ps started")):
+                    self.assertIn(os.getpid(), processes.snapshot())
+
+    def test_a_kernel_it_cannot_read_or_a_table_without_this_process_lists_by_ps(self):
+        import ctypes
+        for name, change in [("no libc", patch.object(ctypes, "CDLL", side_effect=OSError("no libc"))),
+                             # Rows read at the wrong offsets name no process this one is.
+                             ("misread", patch.object(processes, "KINFO_PID", processes.KINFO_PGID + 4))]:
+            with self.subTest(name), patch.dict(os.environ, {"LC_ALL": "C"}), change, \
+                    patch.object(processes.subprocess, "run", wraps=subprocess.run) as ran:
+                self.assertIsNone(processes.kernel_table())
+                self.assertIn(os.getpid(), processes.snapshot())
+                self.assertEqual(ran.call_args.args[0], ["ps", "-axo", "pid=,ppid=,pgid=,lstart="])
+
+
 class NestedAdmissionTests(unittest.TestCase):
     """A light lane that runs qk admit itself, stopped as qk run stops it. BreezEPUB's book-opening
     lane admits its own preparation (#46): a stop's SIGKILL ended its qk admit while the admitted
