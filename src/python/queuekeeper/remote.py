@@ -2338,7 +2338,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             "returns": {"directory": f".build/queuekeeper/{name}", "paths": returns} if returns else None,
             "memberStages": bool(members),
             "changes": f".build/queuekeeper/{name}/{CHANGES}" if changes else None,
-            "deviceRecord": local["name"], "deviceSetup": plugins.DEVICES.remote_setup(local["name"]), "lease": lease.plan(local["name"]) if lease is not None else None,
+            **dict(zip(("deviceRecord", "deviceSetup"), device_keeping(host, local["name"]))),
+            "lease": lease.plan(local["name"]) if lease is not None else None,
             "dispatcher": local["name"], "subdirectory": subdirectory, "silence": HEARTBEAT_SILENCE,
             # The lanes' timing history marked stale here, which that Mac's history does not hold (lane_timing).
             **({"timingStale": stale} if (stale := timing_marks(root, config)) else {}),
@@ -5117,27 +5118,74 @@ def slow_connection(host, found, timeout=CONNECT_TIMEOUT):
             f"the system's TCP connection timeout; to fix it, {fix}")
 
 
+def keeps_device_record(keeper, host):
+    """Whether keeper, the farm's Mac that keeps the device record (farm.device_record), is the Mac host reaches."""
+    return keeper is not None and (keeper["ssh"] == host or keeper["name"].lower() == farm.named(host).lower())
+
+
+def device_keeping(host, here):
+    """The name of the Mac whose device record a run on host defers physical devices to, and the command that makes
+    host's record defer them: this Mac, here, unless the farm names another keeper (farm.device_record), and
+    neither when host is the keeper, whose own record holds them (the owner's decision, 2026-11-27,
+    vocaro/queuekeeper#211)."""
+    try:
+        keeper = farm.device_record()
+    except ValueError as error:
+        raise Unavailable(str(error)) from None
+    if keeps_device_record(keeper, host): return None, []
+    name = keeper["name"] if keeper else here
+    return name, plugins.DEVICES.remote_setup(name)
+
+
 def compare_device_records(report, host, here, there):
-    """Add to `qk doctor`'s report what the Macs' device records say of physical devices, which
-    only this Mac's record holds: this
-    Mac's must defer them to no Mac, and another Mac's must defer them to this Mac and hold none."""
+    """Add to `qk doctor`'s report what the Macs' device records say of physical devices, which only the keeper's
+    record holds: this Mac's unless the farm names another (farm.device_record). The keeper's record defers them to
+    no Mac, and every other Mac's defers them to the keeper and holds none."""
     fix = "which Mac's record holds physical devices is the owner's decision"
     ours, theirs = here.get("deviceRecord") or {}, there.get("deviceRecord") or {}
     for side, found in [("this Mac", ours), (host, theirs)]:
         if found.get("error"): report["unchecked"].append(f"{side}'s device record {found.get('path')}: {found['error']}")
-    if ours.get("deferredTo"):
+    try:
+        keeper = farm.device_record()
+    except ValueError as error:
+        report["errors"].append(str(error))
+        return
+    kept_there = keeps_device_record(keeper, host)
+    # The name each record defers to: the keeper's, which is this Mac's own name when this Mac keeps it.
+    wanted = keeper["name"] if keeper else here.get("name")
+    if keeper is None and ours.get("deferredTo"):
         report["errors"].append(
             f"this Mac's device record defers physical devices to {ours['deferredTo']}, so it refuses the paired "
             f"devices that only it should hold; {fix}, and `devices defer --end` here restores it")
-    if theirs.get("physical"):
+    elif keeper is not None and not ours.get("error") and ours.get("deferredTo") != wanted:
+        said = f"to {ours['deferredTo']}" if ours.get("deferredTo") else "to no Mac"
+        replace = " --replace" if ours.get("deferredTo") else ""
         report["errors"].append(
-            f"{host}'s device record holds the physical device of {', '.join(theirs['physical'])}, which only this "
-            f"Mac's record may hold, so qk remote refuses every run there; release or recover it there")
-    if theirs.get("deferredTo") not in (None, here.get("name")):
+            f"this Mac's device record defers physical devices {said}, but the farm names {wanted} as the Mac whose "
+            f"record keeps them (`qk farm device-record`), so a device could be reserved in both; "
+            f"`devices defer {wanted}{replace}` here makes it {wanted}")
+    if keeper is not None and ours.get("physical"):
         report["errors"].append(
-            f"{host}'s device record defers physical devices to {theirs['deferredTo']}, not this Mac "
-            f"({here.get('name')}), so qk remote refuses every run there; {fix}, and `devices defer "
-            f"{here.get('name')} --replace` there makes it this Mac")
+            f"this Mac's device record holds the physical device of {', '.join(ours['physical'])}, which only "
+            f"{wanted}'s record may hold; release or recover it here")
+    if theirs.get("physical") and not kept_there:
+        holder = "this Mac" if keeper is None else wanted
+        report["errors"].append(
+            f"{host}'s device record holds the physical device of {', '.join(theirs['physical'])}, which only "
+            f"{holder}'s record may hold, so qk remote refuses every run there; release or recover it there")
+    if kept_there:
+        if theirs.get("deferredTo"):
+            report["errors"].append(
+                f"{host}'s device record defers physical devices to {theirs['deferredTo']}, but the farm names it as "
+                f"the Mac whose record keeps them (`qk farm device-record`), so no record holds them; {fix}, and "
+                "`devices defer --end` there restores it")
+        return
+    if theirs.get("deferredTo") not in (None, wanted):
+        mac = "this Mac" if keeper is None else "the farm's keeper"
+        report["errors"].append(
+            f"{host}'s device record defers physical devices to {theirs['deferredTo']}, not {mac} "
+            f"({wanted}), so qk remote refuses every run there; {fix}, and `devices defer "
+            f"{wanted} --replace` there makes it {wanted}")
     if not theirs.get("error") and theirs.get("deferredTo") is None:
         report["unchecked"].append(f"whether {host}'s device record refuses physical devices: it defers them to no "
                                    "Mac until the next qk remote run there")

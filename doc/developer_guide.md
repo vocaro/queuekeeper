@@ -1779,8 +1779,9 @@ The rules above cite these by their labels.
   room, either half of a queue's pair on any Mac, the foreground only where a Mac's settings allow
   it, and kinds plus labels in each Mac's `mac-settings.json`. These settings apply across
   projects. A lane that needs inputs available only in the current checkout declares `here`
-  with a reason. Physical-device reservations have their own constraint. The sending Mac's
-  record holds the reservation, and an explicit remote device dispatch carries it. `qk devices
+  with a reason. Physical-device reservations have their own constraint. One Mac's record
+  holds them, the sending Mac's unless its `farm.json` names another keeper (`deviceRecord`, the
+  owner's decision of 2026-11-27), and an explicit remote device dispatch carries the reservation. `qk devices
   declare` records the expected ways to reach a device and how to report its absence. `qk devices
   status` reports those readings. A run on a declared device starts only on a Mac that reaches it
   by a declared way.
@@ -1913,7 +1914,12 @@ must be named by UDID.
 
 - **Deferral.** `qk devices defer MAC` records `physicalDevicesRecordedOn`. Only `--replace` changes the
   Mac and `--end` ends it; a record that already defers elsewhere, or holds a device, stops a `qk remote`
-  run as an owner's configuration problem. The setup runs in the toolkit the sending Mac sent. Only the
+  run as an owner's configuration problem.
+- **The keeper.** `farm.json`'s `deviceRecord` holds the keeper's hardware UUID and farm name, which
+  `qk farm rename` keeps current; without it this Mac keeps the record. `remote.device_keeping` gives a
+  dispatch the keeper's name to defer to, and no setup when the dispatch goes to the keeper. Records
+  name the keeper by its farm name, so give a keeper the same farm name on every Mac that sends work.
+  `farm.changing` writes back every key beside `macs`, but a toolkit from before the key drops it. The setup runs in the toolkit the sending Mac sent. Only the
   record's own refusal (status 2) is reported as configuration; a toolkit lacking the module is a version
   difference.
 - **Another Mac never reads this Mac's record**, which would give code there a way in. A run carries

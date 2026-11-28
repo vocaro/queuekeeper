@@ -2551,6 +2551,7 @@ qk farm rename NAME NEW
 qk farm pause NAME                      # offer it no work until `qk farm resume NAME`
 qk farm remove NAME                     # take it out for good
 qk farm foreground NAME [--off]         # allow lanes that take its screen, or not
+qk farm device-record [NAME|here]       # which Mac's device record reserves physical devices
 ```
 
 The list lives in `~/Library/Application Support/queuekeeper/farm.json` on the Mac that sends
@@ -2562,7 +2563,8 @@ with no Mac that takes work runs every lane on this Mac.
 - A Mac's history follows its hardware, not its name, so renaming it is safe.
 - A paused Mac stays listed, is offered nothing, and finishes what it is running.
 - Removal is refused while work this Mac sent is still running there; pause it meanwhile. Its
-  checkouts stay on it until you delete them, and earlier records of it are kept.
+  checkouts stay on it until you delete them, and earlier records of it are kept. The Mac that keeps
+  the device record is not removed until another keeps it.
 
 Messages and receipts name a farm Mac by its name in `qk farm list`. Older records may call
 another Mac the *build host*; they still count.
@@ -3337,12 +3339,25 @@ A project's own launcher can do the same from Python with `devices.BoundedRun`.
 
 #### Devices and another Mac
 
-**Physical devices are reserved only in this Mac's record**, the Mac that sends work to the others.
-A paired device can be reachable from more than one Mac, so a shared reservation prevents two runs
-from using it at once.
-Every `qk remote` run first makes the other Mac's record defer physical devices to this one's
-(`qk devices defer MAC`); a deferring record refuses to reserve one. `qk doctor` reports each Mac's
-record and calls it an error for this Mac's record to defer, or another Mac's to hold a device.
+**Physical devices are reserved in one Mac's record only**, the keeper's. A paired device can be
+reachable from more than one Mac, so a shared reservation prevents two runs from using it at once.
+The keeper is the Mac that sends work, unless its `farm.json` names another:
+
+```sh
+qk farm device-record              # which Mac keeps it
+qk farm device-record NAME         # a Mac of the farm keeps it; this Mac's record then defers to it
+qk farm device-record here         # this Mac keeps it again
+```
+
+Set this on a Mac that sends work but should not hold reservations, naming the Mac that does. The
+command refuses while this Mac's record holds a physical device, since a live record is moved by hand
+and only while it holds no reservation. It then says the `qk devices defer` command that brings this
+Mac's record into line; it changes no record itself.
+
+Every `qk remote` run first makes the other Mac's record defer physical devices to the keeper's
+(`qk devices defer MAC`), and changes nothing on the keeper itself; a deferring record refuses to
+reserve one. `qk doctor` reports each Mac's record and calls it an error for the keeper's record to
+defer, or any other Mac's to hold a device or defer elsewhere.
 
 A run on another Mac uses a device only under a reservation held here, which it carries:
 

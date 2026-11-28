@@ -235,6 +235,104 @@ class CommandTests(FarmCase):
         self.assertIn("A checkout there was not repaired: source.git: no\n", self.qk("add", "mini.local")[1])
 
 
+class DeviceRecordTests(FarmCase):
+    """Which Mac's device record keeps physical-device reservations: this Mac's unless farm.json names another (the
+    owner's decision, 2026-11-27, vocaro/queuekeeper#211)."""
+
+    def record(self, deferred=None, physical=()):
+        return patch.object(offload_host, "device_record", return_value={"path": "/r.json", "deferredTo": deferred,
+                                                                         "physical": list(physical)})
+
+    qk = CommandTests.qk
+
+    def setUp(self):
+        super().setUp()
+        self.add("studio.local")
+        self.add("mini.local")
+
+    def test_this_mac_keeps_it_unless_the_farm_names_another_which_follows_a_rename(self):
+        self.assertIsNone(farm.device_record())
+        with self.record():
+            self.assertEqual(self.qk("device-record"), (0, "Device record: kept by this Mac\n", ""))
+            status, output, error = self.qk("device-record", "studio")
+        self.assertEqual((status, error), (0, ""))
+        self.assertIn("Device record: kept by Studio", output)
+        self.assertIn("make it match with `qk devices defer Studio`", output)
+        self.assertEqual(farm.device_record()["ssh"], "studio.local")
+        # The Macs, their order and their states are as they were; a rename and a pause keep the setting.
+        self.assertEqual(farm.destinations(), ("studio.local", "mini.local"))
+        farm.rename("Studio", "Desk")
+        farm.pause("Mini")
+        self.assertEqual(farm.device_record()["name"], "Desk")
+        self.assertEqual(json.loads(farm.path().read_text())[farm.DEVICE_RECORD], {"id": "AAAA-1", "name": "Desk"})
+        with self.record(deferred="Desk"):
+            self.assertIn("Device record: kept by Desk", self.qk("list")[1])
+            self.assertEqual(json.loads(self.qk("list", "--json")[1])[farm.DEVICE_RECORD], "Desk")
+            status, output, _ = self.qk("device-record", "here")
+        self.assertEqual(status, 0)
+        self.assertIn("make it match with `qk devices defer --end`", output)
+        self.assertIsNone(farm.device_record())
+        self.assertNotIn(farm.DEVICE_RECORD, json.loads(farm.path().read_text()))
+
+    def test_the_keeper_moves_only_while_this_macs_record_holds_no_physical_device(self):
+        with self.record(physical=["iPhone"]):
+            status, _, error = self.qk("device-record", "studio")
+        self.assertEqual(status, 2)
+        self.assertIn("holds the physical device of iPhone: release it before Studio keeps the record", error)
+        self.assertIsNone(farm.device_record())
+
+    def test_the_keeper_is_not_removed_and_a_setting_that_names_no_mac_stops_what_reads_it(self):
+        with self.record(): self.qk("device-record", "studio")
+        status, _, error = self.qk("remove", "studio")
+        self.assertEqual(status, 2)
+        self.assertIn("Studio keeps the farm's device record: name another keeper first", error)
+        found = json.loads(farm.path().read_text())
+        found[farm.DEVICE_RECORD] = {"id": "GONE-9", "name": "Gone"}
+        farm.path().write_text(json.dumps(found))
+        with self.assertRaisesRegex(ValueError, "the device record is kept by .*Gone.*, which is no Mac of the farm"):
+            farm.device_record()
+        with self.assertRaises(remote.Unavailable): remote.device_keeping("mini.local", "Here")
+
+    def test_a_run_defers_another_macs_record_to_the_keeper_and_sets_up_nothing_on_the_keeper(self):
+        # The setup is whichever platform plugin provides the device slot now, so it is read at the time.
+        setup = lambda mac: remote.plugins.DEVICES.remote_setup(mac)
+        self.assertEqual(remote.device_keeping("studio.local", "Here"), ("Here", setup("Here")))
+        with self.record(): self.qk("device-record", "studio")
+        self.assertEqual(remote.device_keeping("studio.local", "Here"), (None, []))
+        self.assertEqual(remote.device_keeping("mini.local", "Here"), ("Studio", setup("Studio")))
+
+    def doctor(self, host, ours, theirs):
+        report = {"errors": [], "unchecked": []}
+        remote.compare_device_records(report, host, {"name": "Here", "deviceRecord": ours}, {"deviceRecord": theirs})
+        return report
+
+    def test_doctor_holds_every_record_to_the_keeper(self):
+        none = {"deferredTo": None, "physical": []}
+        # This Mac keeps it: as before the setting.
+        self.assertEqual(self.doctor("studio.local", none, {"deferredTo": "Here", "physical": []}),
+                         {"errors": [], "unchecked": []})
+        with self.record(): self.qk("device-record", "studio")
+        # The keeper holds devices and defers to no Mac; this Mac and every other defer to it.
+        keeper = {"deferredTo": None, "physical": ["iPad"]}
+        self.assertEqual(self.doctor("studio.local", {"deferredTo": "Studio", "physical": []}, keeper),
+                         {"errors": [], "unchecked": []})
+        self.assertEqual(self.doctor("mini.local", {"deferredTo": "Studio", "physical": []},
+                                     {"deferredTo": "Studio", "physical": []}), {"errors": [], "unchecked": []})
+        errors = self.doctor("studio.local", {"deferredTo": None, "physical": ["iPhone"]},
+                             {"deferredTo": "Here", "physical": []})["errors"]
+        self.assertEqual(len(errors), 3, errors)
+        self.assertIn("this Mac's device record defers physical devices to no Mac, but the farm names Studio", errors[0])
+        self.assertIn("`devices defer Studio` here", errors[0])
+        self.assertIn("this Mac's device record holds the physical device of iPhone, which only Studio's", errors[1])
+        self.assertIn("studio.local's device record defers physical devices to Here, but the farm names it as the "
+                      "Mac whose record keeps them", errors[2])
+        errors = self.doctor("mini.local", {"deferredTo": "Studio", "physical": []},
+                             {"deferredTo": "Here", "physical": ["iPad"]})["errors"]
+        self.assertIn("mini.local's device record holds the physical device of iPad, which only Studio's", errors[0])
+        self.assertIn("defers physical devices to Here, not the farm's keeper (Studio)", errors[1])
+        self.assertIn("`devices defer Studio --replace` there", errors[1])
+
+
 class LaneFitTests(FarmCase):
     """`qk doctor` warns of a lane no Mac of the farm takes by its own settings: its labels, or its kind of work
     (remote.unplaceable_lanes, vocaro/queuekeeper#224). A Mac that cannot be read is unknown, never one that lacks."""
@@ -245,6 +343,8 @@ class LaneFitTests(FarmCase):
              "story": {"command": ["true"], "model": True},
              "screen": {"command": ["true"], "foreground": True},
              "parts": {"command": ["true"], "resource": "self", "labels": ["unity-license"]}}
+
+    qk = CommandTests.qk
 
     def setUp(self):
         super().setUp()
