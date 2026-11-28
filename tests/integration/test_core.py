@@ -2573,6 +2573,30 @@ class ResourceTests(unittest.TestCase):
         self.assertIn(f"at {root.resolve()}", (root / ".build/queuekeeper/where/run.log").read_text())
         self.assertNotIn(cli.PROJECT_CHECKOUT_VARIABLE, os.environ)
 
+    def test_a_lane_that_sets_its_timeout_records_when_that_limit_ends_and_one_on_the_default_does_not(self):
+        """vocaro/queuekeeper#255: a whole-host lane's own timeout is a stated limit, which its guard entry records for
+        whoever waits behind it, as qk admit --time-limit does; the 2-hour default states none."""
+        root = Path(self.temp.name)
+        guard = Path(os.environ["QUEUEKEEPER_GATE_LOCK_FILE"] + ".warm-push-guard")
+        probe = [sys.executable, "-c", f"import pathlib; print('guard', pathlib.Path({str(guard)!r}).read_text())"]
+        (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Limits", "lanes": {
+            "timed": {"command": probe, "resource": "heavy", "wholeHost": True, "timeout": 8100},
+            "untimed": {"command": probe, "resource": "heavy", "wholeHost": True}}}))
+        os.environ["HEAVY_SETTLE_SECONDS"] = "0"
+        for lane, limit in [("timed", 8100), ("untimed", None)]:
+            with self.subTest(lane), patch.object(cli, "refresh_policy", return_value="policy"), \
+                    patch.object(cli, "source_identity", return_value={}), \
+                    contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()):
+                self.assertEqual(cli.main(["--project", str(root), "run", lane]), 0)
+                printed = (root / f".build/queuekeeper/{lane}/run.log").read_text()
+                owners = json.loads(printed.split("guard ", 1)[1].splitlines()[0])["owners"]
+                [entry] = [owner for owner in owners.values() if owner.get("wholeHost")]
+                if limit is None:
+                    self.assertNotIn("limitEndsAt", entry)
+                else:
+                    ends = datetime.fromisoformat(entry["limitEndsAt"])
+                    self.assertAlmostEqual((ends - datetime.now(timezone.utc)).total_seconds(), limit, delta=60)
+
     def test_a_display_lane_runs_under_a_wake_and_then_the_display_assertion_and_its_receipt_shows_them(self):
         # A caffeinate on PATH that records each call and, for -d, runs the command in its own process, as
         # the real one does, so that no test wakes or holds this Mac's display.
