@@ -215,7 +215,11 @@ a.tag:hover { color: var(--text); }
 .dot.good { background: var(--good); } .dot.unknown { background: var(--note); }
 .macgrid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; margin-top: 12px; }
 .macside { min-width: 0; }
-.macside .spark { height: 40px; }
+/* What runs and waits on a Mac, folded to its counts. */
+.work-fold { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.work-fold > summary { cursor: pointer; font-size: var(--text-small); color: var(--muted); list-style: none; }
+.work-fold > summary::-webkit-details-marker { display: none; }
+.work-fold > summary::before { content: "▸ "; } .work-fold[open] > summary::before { content: "▾ "; }
 .signals { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 /* A Mac short of memory: a lead line, swap as a meter, the largest processes as rows, and what to free. */
 .shortage { display: grid; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--warn-bg); border-left: 4px solid var(--mark); font-size: var(--text-small); }
@@ -352,6 +356,8 @@ details.card.flow[open] > summary { margin-bottom: 8px; }
 .bar i.over { background: var(--mark); }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
 .columns .card { margin-top: 12px; }
+/* A Mac's card is as tall as what it says, not as its neighbor's. */
+.columns > .card.mac { align-self: start; }
 /* Logs: a split view filling the window below the header, the browser of logs by round on the left and the chosen
    log on the right, each scrolling on its own; the log's text takes what height its header, failures and overview
    leave, and wraps, so neither the page nor the text scrolls sideways. Below 900px the two stack and the page scrolls. */

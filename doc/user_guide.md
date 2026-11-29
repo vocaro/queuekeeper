@@ -4499,7 +4499,7 @@ qk serve ../other-project # show another repository too
 | Tab | What it shows |
 |---|---|
 | Now | One health verdict across every queue with its forecast and any sign that is not fine, what needs attention (only when something does), every round being tested with its entries and how far its gate has gone, and every entry waiting; a Flow map of entries moving from agents through the queues and Macs to `main`, folded until opened, which the browser remembers |
-| Farm | Each Mac's slots, load, memory pressure and screen lock, with what runs and waits there; device reservations and connections |
+| Farm | Each Mac's slots and CPU, with load, memory pressure and screen lock shown when they hold work back (hover the gauge for their readings), and what runs and waits there, folded to counts until opened; the farm's slots in use over the last hour; device reservations and connections |
 | Trends | The last 7 or 30 days: landings per day, how often entries came back, gate times and flaky tests; each lane's [timing baseline](#time-limits-and-the-gates-budget) on this Mac, its p90 and any fail threshold drawn over its recent passing runs, with where its history was marked stale, or how many more passing runs it needs |
 | Activity | Each round, newest first, with how each entry ended and links to every lane's log |
 | Logs | A log with its failures marked and its passing suites folded; reached from any lane, failure or entry |

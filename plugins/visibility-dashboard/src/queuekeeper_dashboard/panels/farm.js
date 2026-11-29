@@ -65,27 +65,26 @@ QK.panel("farm", {
         host: host.role, admission: one.id }) }, ...content) : content);
     }
     // What admission judges the Mac by: its CPU's busy share as a gauge with its limit, a share at or above which
-    // opens no further slot; its load over the last hour; and load, memory and screen as chips, amber when they hold
-    // work back.
-    function load(found, role, where) {
+    // opens no further slot, and a chip for each of load, memory and screen only while it holds work back. A Mac
+    // whose load, memory and screen are all fine says so in the gauge's title, not as three chips.
+    function load(found, where) {
       if (!found) return null;
       if (found.error) return h("p", { class: "sub wrap" }, "Its load could not be read: " + found.error);
       const busy = typeof found.cpuBusy === "number", over = busy && typeof found.busyLimit === "number"
         && found.cpuBusy >= found.busyLimit;
-      const loads = samples.map(one => (one.macs[role] || {}).load).filter(value => typeof value === "number");
+      const flags = [
+        over && typeof found.load === "number" ? h("span", { class: "pill flag", title: "At or over the busy limit: no further slot opens" },
+          "load " + found.load.toFixed(1)) : null,
+        found.memory && found.memory !== "normal" && !found.shortage ? h("span", { class: "pill flag" }, "memory " + found.memory) : null,
+        found.screen === "locked" ? h("span", { class: "pill flag", title: "Lanes that need an unlocked screen wait" }, "screen locked") : null,
+      ].filter(Boolean);
+      const fine = [typeof found.load === "number" ? "load " + found.load.toFixed(1) : null,
+        found.memory ? "memory " + found.memory : null, found.screen ? "screen " + found.screen : null].filter(Boolean).join(" · ");
       return [
-        h("div", { class: "macgrid" },
+        h("div", { class: "macgrid", title: fine || null },
           busy ? QK.gauge(found.cpuBusy, found.busyLimit, "CPU busy" + (typeof found.busyLimit === "number"
             ? " · limit " + Math.round(found.busyLimit) + "%" : "")) : h("p", { class: "sub" }, "CPU busy share not read"),
-          h("div", { class: "macside" },
-            loads.length > 1 ? [h("span", { class: "label" }, "Load, last " + QK.span(samples[samples.length - 1].at - samples[0].at)),
-              QK.spark(loads, { tone: over ? "warning" : null, title: "Load average at each reading, oldest first" })] : null,
-            h("div", { class: "signals" },
-              typeof found.load === "number" ? h("span", { class: "pill" + (over ? " flag" : "") }, "load " + found.load.toFixed(1)) : null,
-              found.memory && !found.shortage ? h("span", { class: "pill" + (found.memory === "normal" ? "" : " flag") }, "memory " + found.memory) : null,
-              h("span", { class: "pill" + (found.screen === "locked" ? " flag" : ""), title: found.screen === "locked"
-                ? "Lanes that need an unlocked screen wait" : null },
-                found.screen === "locked" ? "screen locked" : found.screen === "unlocked" ? "screen unlocked" : "screen not read")))),
+          h("div", { class: "macside" }, flags.length ? h("div", { class: "signals" }, flags) : null)),
         found.shortage ? shortage(found.shortage, where, found.health) : found.health ? h("p", { class: "sub wrap warning" }, found.health) : null,
       ];
     }
@@ -127,9 +126,23 @@ QK.panel("farm", {
       const over = typeof load.cpuBusy === "number" && typeof load.busyLimit === "number" && load.cpuBusy >= load.busyLimit;
       return over || ["warning", "critical"].includes(load.memory) || load.health || load.screen === "locked" ? "warning" : "good";
     }
-    // Each slot as a cell, filled in its project's hue when held and underlined when guaranteed.
-    function cells(found) {
-      return h("div", { class: "slots" }, (found.cells || []).map(cell => h("span", {
+    // What runs and waits on a Mac, folded to its counts until opened; the opening is kept across the page's redraw.
+    const unfolded = context.state.work || (context.state.work = new Set());
+    function workList(found) {
+      const key = found.role || found.name;
+      const element = h("details", { class: "work-fold", open: unfolded.has(key) },
+        h("summary", null, h("span", null, QK.count(found.holders.length, "running", "running")),
+          found.waiters.length ? h("span", { class: "warning" }, " · " + found.waiters.length + " waiting") : null),
+        found.holders.length ? [h("h3", { class: "label" }, "Running"), h("ul", { class: "rows pairs work" },
+          found.holders.map(one => work(one, found, true)))] : null,
+        found.waiters.length ? [h("h3", { class: "label" }, "Waiting"), h("ul", { class: "rows pairs work" },
+          found.waiters.map(one => work(one, found, false)))] : null);
+      element.addEventListener("toggle", () => { if (element.open) unfolded.add(key); else unfolded.delete(key); });
+      return element;
+    }
+    // Each slot as a cell, filled in its project's hue when held and underlined when guaranteed, which its title says.
+    function cells(found, guaranteed) {
+      return h("div", { class: "slots", title: guaranteed ? guaranteed + " always open, underlined" : null }, (found.cells || []).map(cell => h("span", {
         class: "slot" + (cell.held ? " held " + hue(cell.project) : "") + (cell.guaranteed ? " always" : ""),
         title: (cell.held ? (cell.project || "Work with no project") + " holds this slot" : "Free")
           + (cell.guaranteed ? ", always open" : "") })));
@@ -142,14 +155,11 @@ QK.panel("farm", {
           h("div", { class: "macname" }, h("h2", null, found.name, read ? null : h("span", { class: "warning" }, found.state)),
             hardware.model ? h("span", { class: "sub mono" }, hardware.model) : null),
           read ? h("span", { class: "muted slotcount" }, slots.used + " of " + slots.most + " slots") : null),
-        read ? [cells(found), h("div", { class: "sub" }, slots.guaranteed ? slots.guaranteed + " always open, underlined" : null)]
+        read ? cells(found, slots.guaranteed)
           : found.reasons.map(reason => h("p", { class: "sub wrap" }, reason)),
-        load(found.load, found.role, found.role === "here" ? "this Mac" : found.name),
-        found.holders.length ? [h("h3", { class: "label" }, "Running"), h("ul", { class: "rows pairs work" },
-          found.holders.map(one => work(one, found, true)))] : null,
-        found.waiters.length ? [h("h3", { class: "label" }, "Waiting"), h("ul", { class: "rows pairs work" },
-          found.waiters.map(one => work(one, found, false)))] : null,
-        read && !found.holders.length && !found.waiters.length ? h("p", { class: "sub" }, "Nothing is running or waiting.") : null);
+        load(found.load, found.role === "here" ? "this Mac" : found.name),
+        found.holders.length || found.waiters.length ? workList(found)
+          : read ? h("p", { class: "sub" }, "Nothing is running or waiting.") : null);
     }
     // The farm's slots in use by project over the last hour, against how many slots the read Macs have.
     function usage() {
@@ -160,13 +170,13 @@ QK.panel("farm", {
       const layers = names.map(name => ({ name, hue: name === "other" ? "other" : hue(name),
         values: samples.map(one => (one.projects || {})[name] || 0) }));
       const covered = times[times.length - 1] - times[0];
-      return h("div", { class: "card" }, h("h2", null, "Slots in use", h("span", { class: "muted" },
+      return h("div", { class: "card", title: "Read while this page is open, so a stretch with it closed is left blank." },
+        h("h2", null, "Slots in use", h("span", { class: "muted" },
           "Last " + QK.span(covered) + " · " + QK.count(most, "slot") + " across the farm")),
         QK.stack(times, layers, most, Math.max(covered, 60), 120),
         h("div", { class: "axis sub" }, h("span", null, QK.span(covered) + " ago"), h("span", null, "now")),
         names.length ? h("div", { class: "legend sub" }, layers.map(layer => h("span", null, h("i", { class: "dot " + layer.hue }),
-          layer.name === "other" ? "No project recorded" : layer.name))) : h("p", { class: "sub" }, "No slot was held."),
-        h("p", { class: "sub" }, "Read while this page is open, so a stretch with it closed is left blank."));
+          layer.name === "other" ? "No project recorded" : layer.name))) : h("p", { class: "sub" }, "No slot was held."));
     }
     const record = data.deviceRecord;
     const connectionNames = { connected: "Connected", disconnected: "Disconnected", connecting: "Connecting",
@@ -177,9 +187,8 @@ QK.panel("farm", {
         : h("div", { class: "card" }, h("h2", null, "Macs"),
           h("p", { class: data.error ? "danger wrap" : "muted" }, data.error || "Reading the Macs…")),
       usage(),
-      h("div", { class: "card" }, h("h2", null, "iOS devices",
+      h("div", { class: "card", title: "Connection status on this Mac and reservations for physical devices" }, h("h2", null, "iOS devices",
         record && record.checkedAt ? h("span", { class: "muted" }, "Checked " + QK.ago(record.checkedAt)) : null),
-        h("p", { class: "sub" }, "Connection status on this Mac and reservations for physical devices."),
         !record ? h("p", { class: "sub" }, "Reading device reservations…") : [
           record.error ? h("p", { class: "danger wrap" }, record.error) : null,
           record.connectionError ? h("p", { class: "warning sub wrap" }, "Connection status could not be checked: " + record.connectionError) : null,
