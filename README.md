@@ -182,11 +182,13 @@ run on and to main.
   <img src="assets/dashboard-home.svg" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast, an entry that came back and a flaky test needing attention, the Flow map with its dots moving from Claude, Codex and a person through each project's queue, the rounds' gates and two Macs to main, with two gates waiting for a Mac and an arc back to the agent whose entry came back, then one list of four gates being tested, each with its entry and a bar of its time against the usual, and three entries up next, each tagged with its project." width="100%">
 </p>
 
-**Farm** shows each Mac's slots, its load, and the work running and waiting on it, for every
-project. It also shows phone and tablet connections and reservations.
+**Farm** shows each Mac's slots and how busy its CPU is, with a warning only when its load,
+memory or screen holds work back, and how many runs are running and waiting on it, which open into
+the list. It also shows the farm's slots in use over the last hour, and phone and tablet
+connections and reservations.
 
 <p align="center">
-  <img src="assets/dashboard-farm.png" alt="The dashboard's Farm tab: two Macs, each drawn as a laptop or desktop with a badge for its state, its slots in use, its CPU and memory, running and waiting work, plus an iPhone connection and reservation." width="100%">
+  <img src="assets/dashboard-farm.png" alt="The dashboard's Farm tab: two Macs, each drawn as a laptop or desktop with a badge for its state, its slots in use and its CPU, the second short of memory with its largest processes, a count of running and waiting work on each, the slots in use over the last hour by project, plus an iPhone connection and reservation." width="100%">
 </p>
 
 **Trends** sets the last 7 or 30 days against the ones before: landings per day, how often entries
