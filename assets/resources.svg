@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 630" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title id="t">How Queuekeeper shares Macs, simulators and devices</title>
-  <desc id="d">On the left, the merge queue and three agents ask for resources: the merge queue for a batch's gate lanes, one agent with qk run gate, one with qk simulator-tests, one with qk devices take iPhone and one with qk run ui-tests. In the middle, each request waits its turn in a line: admission, each Mac's first-come, first-served line for slots; the device line, one holder per phone or tablet; and the Mac foreground, one UI run per Mac's screen at a time. On the right is what each gets: a slot on a Mac, with three guaranteed and more while the Mac has room; its own simulator from the pool, reset from a warmed template, with a new member made when none is free; an iPhone held by one agent until its reservation ends; and a Mac's desktop for one UI test while builds keep running beside it. A note says the merge queue is one user of these lines and not a requirement: a project that never runs qk land still waits its turn, takes simulators and reserves devices the same way.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 460" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">How agents share a simulator pool</title>
+  <desc id="d">Agents 4, 5 and 6 wait in line, first come, first served. The my-app simulator pool holds three iPhone simulators: agents 1 and 2 are testing on iPhones 1 and 2, and agent 3 has just finished with iPhone 3. iPhone 3 is reset from the warmed template, keeping its UDID and ready in seconds, and goes back to the pool, where agent 4, next in line, gets it.</desc>
 
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
@@ -13,150 +13,74 @@
     <marker id="arrowGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10z" fill="#7dea8a"/>
     </marker>
-    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-      <path d="M0 0L10 5L0 10z" fill="#8cc4ff"/>
-    </marker>
   </defs>
 
-  <rect width="1280" height="630" rx="18" fill="url(#sky)"/>
+  <rect width="1280" height="460" rx="18" fill="url(#sky)"/>
 
-  <!-- column headings -->
   <g font-size="15" font-weight="600" fill="#8b93a7" text-anchor="middle" letter-spacing="1.5">
-    <text x="154" y="58">WHO ASKS</text>
-    <text x="530" y="58">WAITS ITS TURN</text>
-    <text x="1016" y="58">THEN GETS ITS OWN</text>
+    <text x="180" y="58">WAITING THEIR TURN</text>
+    <text x="630" y="58">THE POOL</text>
+    <text x="1088" y="58">RECYCLED</text>
   </g>
 
-  <!-- who asks -->
-  <rect x="24" y="84" width="260" height="72" rx="8" fill="#16241b" stroke="#7dea8a" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <!-- the line -->
   <g fill="#232a3b" stroke="#4a5266" stroke-width="1.5">
-    <rect x="24" y="170" width="260" height="72" rx="8"/>
-    <rect x="24" y="256" width="260" height="72" rx="8"/>
-    <rect x="24" y="342" width="260" height="72" rx="8"/>
-    <rect x="24" y="428" width="260" height="72" rx="8"/>
+    <rect x="40" y="190" width="90" height="46" rx="23"/>
+    <rect x="140" y="190" width="90" height="46" rx="23"/>
   </g>
-  <g>
-    <text x="40" y="113" font-size="16" font-weight="600" fill="#7dea8a">Merge queue</text>
-    <text x="268" y="113" font-size="12" fill="#7dea8a" text-anchor="end">optional</text>
-    <text x="40" y="138" font-size="14" fill="#aab1c2">a batch's gate lanes</text>
-    <text x="40" y="199" font-size="16" font-weight="600" fill="#ece8da">Agent in my-app</text>
-    <text x="40" y="224" font-size="14" fill="#cfd5e2" font-family="ui-monospace, Menlo, monospace">qk run gate</text>
-    <text x="40" y="285" font-size="16" font-weight="600" fill="#ece8da">Agent in my-game</text>
-    <text x="40" y="310" font-size="14" fill="#cfd5e2" font-family="ui-monospace, Menlo, monospace">qk simulator-tests</text>
-    <text x="40" y="371" font-size="16" font-weight="600" fill="#ece8da">Agent in my-app</text>
-    <text x="40" y="396" font-size="14" fill="#cfd5e2" font-family="ui-monospace, Menlo, monospace">qk devices take iPhone</text>
-    <text x="40" y="457" font-size="16" font-weight="600" fill="#ece8da">Agent in my-mac-app</text>
-    <text x="40" y="482" font-size="14" fill="#cfd5e2" font-family="ui-monospace, Menlo, monospace">qk run ui-tests</text>
+  <rect x="240" y="190" width="90" height="46" rx="23" fill="#16241b" stroke="#7dea8a" stroke-width="2"/>
+  <g font-size="15" font-weight="600" text-anchor="middle">
+    <text x="85" y="218" fill="#ece8da">Agent 6</text>
+    <text x="185" y="218" fill="#ece8da">Agent 5</text>
+    <text x="285" y="218" fill="#7dea8a">Agent 4</text>
   </g>
+  <text x="185" y="272" font-size="14" fill="#aab1c2" text-anchor="middle">first come, first served</text>
+  <path d="M334 213H396" stroke="#8b93a7" stroke-width="2.5" marker-end="url(#arrow)"/>
 
-  <!-- requests into the lines -->
-  <path d="M284 120H336" stroke="#7dea8a" stroke-width="2.5" stroke-dasharray="6 5" marker-end="url(#arrowGreen)"/>
-  <g stroke="#8b93a7" stroke-width="2.5" marker-end="url(#arrow)">
-    <path d="M284 206H336"/>
-    <path d="M284 292H336"/>
-    <path d="M284 378H336"/>
-    <path d="M284 464H336"/>
-  </g>
-
-  <!-- the lines -->
-  <g fill="#121722" stroke="#8cc4ff" stroke-width="2">
-    <rect x="340" y="84" width="380" height="244" rx="12"/>
-    <rect x="340" y="342" width="380" height="72" rx="12"/>
-    <rect x="340" y="428" width="380" height="72" rx="12"/>
-  </g>
-  <text x="360" y="114" font-size="18" font-weight="600" fill="#ece8da">Admission</text>
-  <text x="360" y="138" font-size="14" fill="#aab1c2">each Mac's line, first come, first served</text>
+  <!-- the pool -->
+  <rect x="400" y="80" width="460" height="260" rx="14" fill="#121722" stroke="#8cc4ff" stroke-width="2"/>
+  <text x="630" y="114" font-size="18" font-weight="600" fill="#ece8da" text-anchor="middle">my-app's simulator pool</text>
   <g fill="#232a3b" stroke="#4a5266" stroke-width="1.5">
-    <rect x="360" y="160" width="86" height="34" rx="17"/>
-    <rect x="456" y="160" width="86" height="34" rx="17"/>
-    <rect x="552" y="160" width="86" height="34" rx="17"/>
+    <rect x="420" y="134" width="128" height="184" rx="10"/>
+    <rect x="566" y="134" width="128" height="184" rx="10"/>
   </g>
-  <g font-size="13" text-anchor="middle" fill="#cfd5e2" font-family="ui-monospace, Menlo, monospace">
-    <text x="403" y="182">sim-tests</text>
-    <text x="499" y="182">gate</text>
-    <text x="595" y="182">batch</text>
+  <rect x="712" y="134" width="128" height="184" rx="10" fill="#16241b" stroke="#7dea8a" stroke-width="2"/>
+  <g fill="none" stroke-width="2">
+    <rect x="464" y="152" width="40" height="70" rx="8" stroke="#8cc4ff"/>
+    <rect x="610" y="152" width="40" height="70" rx="8" stroke="#8cc4ff"/>
+    <rect x="756" y="152" width="40" height="70" rx="8" stroke="#7dea8a"/>
   </g>
-  <path d="M644 177H700" stroke="#8cc4ff" stroke-width="2.5" marker-end="url(#arrowBlue)"/>
-  <g font-size="14" fill="#aab1c2">
-    <text x="360" y="232">Every lane and <tspan fill="#cfd5e2" font-family="ui-monospace, Menlo, monospace">qk admit</tspan> waits for a slot,</text>
-    <text x="360" y="254">never for a quiet Mac, then runs on</text>
-    <text x="360" y="276">whichever Mac can take it and has room.</text>
-    <text x="360" y="306" fill="#8b93a7">Booting a simulator is work, so it waits here too.</text>
-  </g>
-
-  <text x="360" y="372" font-size="18" font-weight="600" fill="#ece8da">Device line</text>
-  <text x="360" y="396" font-size="14" fill="#aab1c2">one holder per phone or tablet; the rest wait</text>
-  <text x="360" y="458" font-size="18" font-weight="600" fill="#ece8da">Mac foreground</text>
-  <text x="360" y="482" font-size="14" fill="#aab1c2">one UI run holds a Mac's screen at a time</text>
-
-  <!-- lines to what they get -->
-  <g stroke="#8b93a7" stroke-width="2.5" marker-end="url(#arrow)">
-    <path d="M720 140H772"/>
-    <path d="M720 270H772"/>
-    <path d="M720 378H772"/>
-    <path d="M720 464H772"/>
-  </g>
-
-  <!-- what they get -->
-  <g fill="#232a3b" stroke="#4a5266" stroke-width="1.5">
-    <rect x="776" y="84" width="480" height="112" rx="10"/>
-    <rect x="776" y="210" width="480" height="118" rx="10"/>
-    <rect x="776" y="342" width="480" height="72" rx="10"/>
-    <rect x="776" y="428" width="480" height="72" rx="10"/>
-  </g>
-
-  <text x="796" y="112" font-size="16" font-weight="600" fill="#ece8da">A slot on a Mac</text>
-  <g stroke-width="1.5">
-    <g fill="#2f6b3a" stroke="#7dea8a">
-      <rect x="796" y="128" width="38" height="30" rx="5"/>
-      <rect x="844" y="128" width="38" height="30" rx="5"/>
-      <rect x="892" y="128" width="38" height="30" rx="5"/>
-      <rect x="940" y="128" width="38" height="30" rx="5"/>
-      <rect x="988" y="128" width="38" height="30" rx="5"/>
-    </g>
-    <g fill="none" stroke="#6a748c">
-      <rect x="1036" y="128" width="38" height="30" rx="5"/>
-      <rect x="1084" y="128" width="38" height="30" rx="5" stroke-dasharray="4 3"/>
-      <rect x="1132" y="128" width="38" height="30" rx="5" stroke-dasharray="4 3"/>
-    </g>
-  </g>
-  <text x="796" y="182" font-size="14" fill="#aab1c2">3 guaranteed, more while CPU and memory have room</text>
-
-  <text x="796" y="238" font-size="16" font-weight="600" fill="#ece8da">Its own simulator from the pool</text>
-  <text x="796" y="260" font-size="14" fill="#aab1c2">reset from a warmed template in seconds</text>
-  <g stroke-width="1.5">
-    <rect x="796" y="272" width="100" height="44" rx="6" fill="#2f6b3a" stroke="#7dea8a"/>
-    <rect x="908" y="272" width="100" height="44" rx="6" fill="#2f6b3a" stroke="#7dea8a"/>
-    <rect x="1020" y="272" width="100" height="44" rx="6" fill="none" stroke="#6a748c"/>
-    <rect x="1132" y="272" width="108" height="44" rx="6" fill="none" stroke="#8cc4ff" stroke-dasharray="5 4"/>
+  <g stroke-width="2">
+    <path d="M478 214H490" stroke="#8cc4ff"/>
+    <path d="M624 214H636" stroke="#8cc4ff"/>
+    <path d="M770 214H782" stroke="#7dea8a"/>
   </g>
   <g text-anchor="middle">
-    <g font-size="13" fill="#ece8da">
-      <text x="846" y="290">iPhone 1</text>
-      <text x="958" y="290">iPhone 2</text>
-      <text x="1070" y="290">iPad 1</text>
-      <text x="1186" y="290" fill="#8cc4ff">+ next</text>
-    </g>
-    <g font-size="12" fill="#aab1c2">
-      <text x="846" y="308">in use</text>
-      <text x="958" y="308">in use</text>
-      <text x="1070" y="308">free</text>
-      <text x="1186" y="308">if none is free</text>
-    </g>
+    <text x="484" y="256" font-size="16" font-weight="600" fill="#ece8da">iPhone 1</text>
+    <text x="484" y="280" font-size="14" fill="#8cc4ff">Agent 1</text>
+    <text x="484" y="298" font-size="14" fill="#8cc4ff">testing</text>
+    <text x="630" y="256" font-size="16" font-weight="600" fill="#ece8da">iPhone 2</text>
+    <text x="630" y="280" font-size="14" fill="#8cc4ff">Agent 2</text>
+    <text x="630" y="298" font-size="14" fill="#8cc4ff">testing</text>
+    <text x="776" y="256" font-size="16" font-weight="600" fill="#ece8da">iPhone 3</text>
+    <text x="776" y="280" font-size="14" fill="#7dea8a">Agent 3</text>
+    <text x="776" y="298" font-size="14" fill="#7dea8a">finished</text>
   </g>
 
-  <rect x="796" y="352" width="28" height="52" rx="6" fill="none" stroke="#cfd5e2" stroke-width="2"/>
-  <path d="M805 397H815" stroke="#cfd5e2" stroke-width="2"/>
-  <text x="842" y="372" font-size="16" font-weight="600" fill="#ece8da">iPhone, held by the agent in my-app</text>
-  <text x="842" y="396" font-size="14" fill="#aab1c2">until its reservation ends, then the next in line</text>
+  <!-- recycling -->
+  <path d="M840 226H884V130H916" fill="none" stroke="#7dea8a" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
+  <g fill="#232a3b" stroke="#4a5266" stroke-width="1.5">
+    <rect x="920" y="90" width="336" height="80" rx="10"/>
+    <rect x="920" y="210" width="336" height="80" rx="10"/>
+  </g>
+  <text x="940" y="124" font-size="16" font-weight="600" fill="#ece8da">Reset from the warmed template</text>
+  <text x="940" y="150" font-size="14" fill="#aab1c2">same UDID, ready in seconds, not minutes</text>
+  <path d="M1088 170V206" stroke="#7dea8a" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
+  <text x="940" y="244" font-size="16" font-weight="600" fill="#ece8da">Back in the pool</text>
+  <text x="940" y="270" font-size="14" fill="#aab1c2">for whoever is next in line</text>
 
-  <rect x="794" y="440" width="34" height="24" rx="3" fill="none" stroke="#cfd5e2" stroke-width="2"/>
-  <path d="M802 488H820M811 464V488" stroke="#cfd5e2" stroke-width="2"/>
-  <text x="842" y="458" font-size="16" font-weight="600" fill="#ece8da">A Mac's desktop, for one UI test</text>
-  <text x="842" y="482" font-size="14" fill="#aab1c2">builds and background tests keep running beside it</text>
-
-  <!-- the note -->
-  <rect x="24" y="528" width="1232" height="74" rx="10" fill="#16241b" stroke="#2f6b3a" stroke-width="1.5"/>
-  <text x="44" y="558" font-size="16" fill="#ece8da"><tspan font-weight="600" fill="#7dea8a">The merge queue is one user of these lines, not a requirement.</tspan> A project that never runs <tspan fill="#cfd5e2" font-family="ui-monospace, Menlo, monospace">qk land</tspan></text>
-  <text x="44" y="582" font-size="16" fill="#ece8da">still waits its turn for Macs, gets its own simulators and takes devices in turn the same way.</text>
+  <!-- to the next in line -->
+  <path d="M1088 290V396H285V240" fill="none" stroke="#7dea8a" stroke-width="2.5" stroke-dasharray="7 5" marker-end="url(#arrowGreen)"/>
+  <rect x="520" y="380" width="380" height="32" rx="16" fill="#0f1620"/>
+  <text x="710" y="402" font-size="15" fill="#7dea8a" text-anchor="middle">Agent 4, next in line, gets iPhone 3</text>
 </svg>
