@@ -45,8 +45,10 @@ Queuekeeper has two kinds of queue, and you can use the first without the second
   `qk land`, tests them together and pushes what passed. Its tests are one more user of the
   resource queues and wait their turn like any agent's.
 
+An iOS simulator pool is one example of a resource queue:
+
 <p align="center">
-  <img src="assets/resources.svg" alt="On the left, the merge queue, marked optional, and four agents ask for resources with qk run gate, qk simulator-tests, qk devices take iPhone and qk run ui-tests. In the middle each request waits its turn: admission, each Mac's first-come, first-served line for slots; the device line, one holder per phone or tablet; and the Mac foreground, one UI run per screen. On the right is what each gets: a slot on a Mac, its own simulator from the pool reset from a warmed template with a new one made if none is free, an iPhone held until its reservation ends, and a Mac's desktop for one UI test. A note says a project that never runs qk land still waits its turn, gets its own simulators and takes devices in turn the same way." width="100%">
+  <img src="assets/resources.svg" alt="Agents 4, 5 and 6 wait in line, first come, first served. In my-app's simulator pool, agents 1 and 2 are testing on iPhones 1 and 2, and agent 3 has just finished with iPhone 3. iPhone 3 is reset from the warmed template, keeping its UDID and ready in seconds, goes back to the pool, and agent 4, next in line, gets it." width="100%">
 </p>
 
 - **Slots on each Mac.** `qk run LANE` and `qk admit -- COMMAND` wait in one first-come,
