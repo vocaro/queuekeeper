@@ -126,18 +126,38 @@
       + (single ? "" : "s") + " and the gates on the farm's Macs to main" }, edges, dots, nodes);
   }
 
-  // A gate as a tile: a gate of the gate lane has a ring of how far it has gone against that lane's last passing
-  // runs in its repository, median their median. hue, where every repository is shown, tags it with its repository.
-  function gateTile(found, median, round, context, hue) {
-    const h = QK.h;
-    const ring = found.lane === "gate" && median && typeof found.began === "number" ? QK.ring(Date.now() / 1000 - found.began, median) : null;
-    return h("a", { class: "gate gate-link" + (ring ? " ringed" : ""), href: QK.href(found.repository || context.repository, "queue", { gate: found.role, round }) },
-      ring, h("div", { class: "gate-text" },
-        h("div", { class: "top" }, h("span", { class: "ellipsis" }, hue ? [h("i", { class: "dot " + hue }), " ", found.repository] : roleName(found.role)),
-          h("span", { class: "muted nowrap" }, QK.since(found.began), " ›")),
-        h("div", { class: "sub ellipsis" }, [hue ? roleName(found.role) : null, found.lane, found.waiting ? "Waiting" : found.phase || "Running", found.mac]
-          .filter(Boolean).join(" · ")),
-        ring ? h("div", { class: "sub" }, "Median " + QK.span(median)) : null));
+  // A gate being tested as one row of the Testing list: its repository where every one is shown, what it runs and
+  // where, the entries in it, and for the gate lane a slim bar of how far it has gone against that lane's last passing
+  // runs in its repository, median their median, amber once past it. Each entry's id is its title, shown on hover.
+  function roundRow(found, median, round, entries, context, hue) {
+    const h = QK.h, repository = found.repository || context.repository;
+    const seconds = typeof found.began === "number" ? Date.now() / 1000 - found.began : null;
+    const timed = found.lane === "gate" && median && seconds !== null && !found.waiting, over = timed && seconds > median;
+    const what = [found.role === "batch" && hue ? null : roleName(found.role), found.lane,
+      found.waiting ? "waiting for a Mac" : found.phase || null, found.waiting ? null : found.mac].filter(Boolean).join(" · ");
+    return h("li", { class: "round" + (found.waiting ? " waiting" : "") },
+      h("span", { class: "pill " + (found.waiting ? "queued" : "testing") }, found.waiting ? "waiting" : "testing"),
+      h("div", { class: "what" },
+        h("div", { class: "round-head" }, hue ? QK.tag(found.repository, hue) : null,
+          h("a", { class: "sub ellipsis", href: QK.href(repository, "queue", { gate: found.role, round }) }, what)),
+        entries.map(entry => h("a", { class: "entry-title ellipsis", title: entry.id,
+          href: QK.href(repository, "queue", { entry: entry.id }) }, entry.subject || entry.id)),
+        timed ? h("div", { class: "bar", title: QK.span(seconds) + " so far; the last passing runs' median is " + QK.span(median) },
+          h("i", { class: over ? "over" : null, width: Math.round(Math.min(100, Math.max(2, 100 * seconds / median))) + "%" })) : null),
+      h("span", { class: "muted nowrap" + (over ? " warning" : "") }, QK.since(found.began),
+        over ? " · over usual" : ""));
+  }
+
+  // The Flow map, folded away unless opened: it says again what the Testing list says, as a picture. Opening it is
+  // remembered in this browser, and ?flow=open opens it, as the README's picture of the tab does.
+  function flowCard(map, said, context) {
+    const h = QK.h, KEY = "queuekeeper.flow";
+    let open = context.query && context.query.flow === "open";
+    try { open = open || localStorage.getItem(KEY) === "open"; } catch (error) { /* no storage: folded */ }
+    const element = h("details", { class: "card flow", open }, h("summary", null, h("h2", null, h("span", { class: "fold" }, "Flow"), h("span", { class: "muted" }, said))),
+      h("div", { class: "flow-map" }, map));
+    element.addEventListener("toggle", () => { try { localStorage.setItem(KEY, element.open ? "open" : "closed"); } catch (error) { /* kept for this view only */ } });
+    return element;
   }
 
   // Whether the queues are healthy, as `qk queue health` says it, then what they are doing, the forecast and the
@@ -176,25 +196,33 @@
           one.panel ? h("a", { href: QK.href(all ? null : context.repository, one.panel) }, "Open") : null)))));
   }
 
-  // The queue in one card, front to back: the rounds being tested, each gate a tile with its ring, and the entries in
-  // them; then what waits, in the order it is taken, each in its own repository's queue where every one is shown.
+  // The queue in one card, front to back: each gate being tested as a row with the entries in it (roundRow), any
+  // entry being tested that no gate names, then what waits, in the order it is taken, each in its own repository's
+  // queue where every one is shown.
   function queueCard(rounds, active, pending, context, hues) {
-    const h = QK.h, all = !context.repository;
-    const gates = rounds.flatMap(round => round.gates.map(gate =>
-      gateTile(gate, round.medianGateSeconds, round.name, context, all ? hues[round.repository] || "other" : null)));
+    const h = QK.h, all = !context.repository, byId = {}, shown = new Set();
+    active.forEach(one => { byId[(one.repository || "") + "\n" + one.id] = one; });
+    const rows = rounds.flatMap(round => round.gates.map(gate => {
+      const entries = (gate.entries || []).map(id => byId[(all ? round.repository : "") + "\n" + id]).filter(one => one && !shown.has(one));
+      entries.forEach(one => shown.add(one));
+      return roundRow(gate, round.medianGateSeconds, round.name, entries, context, all ? hues[round.repository] || "other" : null);
+    }));
+    const rest = active.filter(one => !shown.has(one));
     return h("div", { class: "card queue" },
       h("h2", null, "Queue", h("span", { class: "muted" }, QK.count(active.length, "testing", "testing") + " · " + pending.length + " waiting")),
       h("h3", { class: "label" }, "Testing"),
       rounds.filter(round => round.bisect).map(round => h("p", { class: "sub" }, (all ? round.repository + ": " : "") + "bisecting "
         + QK.count(round.bisect.suspects || 0, "entry", "entries") + ": older half " + (round.bisect.older || 0) + ", newer half "
         + (round.bisect.newer || "waiting for the older"))),
-      gates.length ? h("div", { class: "gates" }, gates) : null,
-      active.length ? h("ul", { class: "rows entries" }, active.map(found => QK.entry(found, context, { compact: true, hues })))
-        : gates.length ? null : h("p", { class: "sub" }, "Nothing is being tested."),
+      rows.length || rest.length ? h("ul", { class: "rows entries rounds" }, rows,
+        rest.map(found => QK.entry(found, context, { compact: true, terse: true, hues })))
+        : h("p", { class: "sub" }, "Nothing is being tested."),
       h("h3", { class: "label" }, "Up next", h("span", { class: "muted" }, all ? " · oldest first, each in its own repository's queue" : " · in the order it is taken")),
-      pending.length ? h("ol", { class: "rows entries next" }, pending.map(found => QK.entry(found, context, { compact: true, hues })))
+      pending.length ? h("ol", { class: "rows entries next" }, pending.map(found => QK.entry(found, context, { compact: true, terse: true, hues })))
         : h("p", { class: "sub" }, "Nothing is waiting for a round."));
   }
+
+  const notable = sign => !["ok", "idle"].includes(sign.level);
 
   function verdict(found, said, began, context) {
     const h = QK.h, glyph = { ok: "✓", warning: "!", danger: "✕", unknown: "?", idle: "–" };
@@ -210,37 +238,28 @@
         h("span", { class: "sub" }, "Forecast"),
         h("div", { class: "bar" }, share === null ? null : h("i", { class: found.level === "warning" ? "over" : null, width: Math.round(share) + "%" })),
         h("span", { class: "sub" }, (found.level === "warning" ? "Clears around " : "Clears about ") + clock(cast.clearsAt))) : null,
-      h("div", { class: "signs" }, found.signs.map(one =>
+      // A sign that says all is well adds nothing to the verdict, so only the others are shown.
+      found.signs.some(notable) ? h("div", { class: "signs" }, found.signs.filter(notable).map(one =>
         h("a", { class: "sign " + one.level, href: QK.href(context.repository, one.panel), title: one.text },
           h("span", { class: "glyph", "aria-label": one.level }, glyph[one.level]),
-          h("b", null, one.title), h("span", { class: "sub" }, one.short || one.text)))),
+          h("b", null, one.title), h("span", { class: "sub" }, one.short || one.text)))) : null,
     ];
   }
 
-  // Every repository's queue at once: their health, the day's numbers, what needs someone, the flow map, and the
-  // queue card with every round being tested and every entry in progress and up next, oldest first.
+  // Every repository's queue at once: their health, what needs someone, the flow map folded away, and the queue card with every round being tested and every entry in progress and up next, oldest first.
   function everywhere(element, data, context) {
     const h = QK.h, hues = QK.repositoryHues(data.repositories.map(one => one.name)), rows = data.repositories;
     const began = data.rounds.flatMap(round => round.gates).map(gate => gate.began).filter(at => typeof at === "number");
     const said = [QK.count(rows.length, "repository", "repositories"), data.counts.testing ? data.counts.testing + " testing" : null,
       data.counts.waiting + " in the queues"].filter(Boolean).join(" · ");
-    const trend = data.trend || {}, hourly = "per hour, last 24 h";
     QK.fill(element,
       h("div", { class: "card hero" },
-        data.health ? verdict(data.health, said, began.length ? Math.min(...began) : null, context) : h("h1", null, said),
-        h("div", { class: "numbers" },
-          QK.number("In the queues", data.counts.waiting, QK.spark(trend.waiting, { title: "Entries waiting at the end of each hour, last 24 hours" }), "last 24 h"),
-          QK.number("Landed today", data.counts.landed, QK.spark(trend.landed, { bars: true, tone: "good", title: "Entries landed each hour, last 24 hours" }), hourly),
-          QK.number("Came back today", data.counts.cameBack, QK.spark(trend.cameBack, { bars: true, tone: "danger", floor: 3,
-            title: "Entries that came back each hour, last 24 hours" }), hourly),
-          QK.number("Testing now", data.counts.testing, null, null),
-        )),
+        data.health ? verdict(data.health, said, began.length ? Math.min(...began) : null, context) : h("h1", null, said)),
       attention(data.attention || [], data.lines.filter(line => line.panel !== "queue"), context, hues),
-      h("div", { class: "card" }, h("h2", null, "Flow", h("span", { class: "muted" }, "Who queued each entry, across every repository")),
-        h("div", { class: "flow-map" }, flowMap({
-          queues: data.flow.queues, agents: data.flow.agents, macs: data.flow.macs, back: data.flow.back,
-          gates: data.rounds.flatMap(round => round.gates.map(gate => ({ ...gate, round: round.name }))),
-          landed: data.counts.landed, moving: data.worker }, context, hues))),
+      flowCard(flowMap({
+        queues: data.flow.queues, agents: data.flow.agents, macs: data.flow.macs, back: data.flow.back,
+        gates: data.rounds.flatMap(round => round.gates.map(gate => ({ ...gate, round: round.name }))),
+        landed: data.counts.landed, moving: data.worker }, context, hues), "Who queued each entry, across every repository", context),
       queueCard(data.rounds, data.active, data.pending, context, hues));
   }
 
@@ -295,18 +314,16 @@ QK.panel("queue", {
       h("div", { class: "card hero" },
         data.health ? health(data.health) : [
           h("h1", null, h("span", { class: "dot " + overview.level }), overview.headline),
-          h("p", { class: "wrap" }, overview.detail)],
-        QK.overview(overview.counts, overview.trend)),
+          h("p", { class: "wrap" }, overview.detail)]),
       attention(data.attention || [], overview.lines.filter(line => line.panel !== "queue" && ["danger", "warning"].includes(line.level)), context, null),
-      data.flow ? h("div", { class: "card" }, h("h2", null, "Flow", h("span", { class: "muted" }, "Who queued each entry")),
-        h("div", { class: "flow-map" }, flowMap({
+      data.flow ? flowCard(flowMap({
           queues: [{ name: context.repository, waiting: pending.length, testing: round && round.gates.length ? round.entries.length : 0,
             held: !!data.held, worker: data.worker }],
           agents: data.flow.agents.map(one => ({ ...one, queues: [context.repository] })),
           gates: (round ? round.gates : []).map(one => ({ ...one, repository: context.repository, round: round.name })),
           macs: (data.flow.macs || []).map(one => ({ ...one, gates: one.gates.map(role => ({ repository: context.repository, role })) })),
           back: data.flow.back ? { ...data.flow.back, repository: context.repository } : null,
-          landed: overview.counts.landed, moving: data.worker && !data.held }, context))) : null,
+          landed: overview.counts.landed, moving: data.worker && !data.held }, context), "Who queued each entry", context) : null,
       queueCard(round ? [{ ...round, medianGateSeconds: data.overview.trend && data.overview.trend.medianGateSeconds }] : [], active, pending, context, {}));
   },
 });
