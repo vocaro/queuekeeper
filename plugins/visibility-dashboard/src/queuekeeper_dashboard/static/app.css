@@ -215,6 +215,12 @@ a.tag:hover { color: var(--text); }
 .dot.good { background: var(--good); } .dot.unknown { background: var(--note); }
 .macgrid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; margin-top: 12px; }
 .macside { min-width: 0; }
+/* Trends' Details: the charts for looking into a lane or a Mac, folded under a heading. */
+details.more > summary { list-style: none; cursor: pointer; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary h2 { margin: 0; font-size: var(--text-body); font-weight: 600; display: flex; justify-content: space-between; gap: 12px; }
+details.more > summary h2 .muted { font-weight: 400; }
+details.more .fold::before { content: "▸ "; color: var(--muted); } details.more[open] .fold::before { content: "▾ "; }
 /* What runs and waits on a Mac, folded to its counts. */
 .work-fold { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
 .work-fold > summary { cursor: pointer; font-size: var(--text-small); color: var(--muted); list-style: none; }
