@@ -34,6 +34,41 @@ queues, including other local queues for AI agents, and says where they are the 
   <img src="assets/overview.svg" alt="You direct AI agents, each in a worktree of one of your projects. They land commits with qk land and get verdicts back, and run builds and tests with qk run. Inside Queuekeeper, preflight checks refuse bad entries in seconds, each project's merge queue batches and tests entries, admission and placement share every Mac's slots, and plugins drive the platform tools. It runs lanes on your build farm of Macs, simulators, emulators, editors and phones, pushes only what passed to main of each project, and shows you its state on the dashboard and in notifications." width="100%">
 </p>
 
+## Sharing Macs, simulators and devices
+
+Queuekeeper has two kinds of queue, and you can use the first without the second.
+
+- **Resource queues** decide who runs now. Every build or test an agent starts through Queuekeeper
+  waits its turn for what it needs: a slot on a Mac, a simulator of its own, a phone or tablet, or
+  a Mac's screen for a UI test.
+- **The merge queue** decides what reaches `main`. It batches the changes agents finish with
+  `qk land`, tests them together and pushes what passed. Its tests are one more user of the
+  resource queues and wait their turn like any agent's.
+
+<p align="center">
+  <img src="assets/resources.svg" alt="On the left, the merge queue, marked optional, and four agents ask for resources with qk run gate, qk simulator-tests, qk devices take iPhone and qk run ui-tests. In the middle each request waits its turn: admission, each Mac's first-come, first-served line for slots; the device line, one holder per phone or tablet; and the Mac foreground, one UI run per screen. On the right is what each gets: a slot on a Mac, its own simulator from the pool reset from a warmed template with a new one made if none is free, an iPhone held until its reservation ends, and a Mac's desktop for one UI test. A note says a project that never runs qk land still waits its turn, gets its own simulators and takes devices in turn the same way." width="100%">
+</p>
+
+- **Slots on each Mac.** `qk run LANE` and `qk admit -- COMMAND` wait in one first-come,
+  first-served line per Mac. Each Mac has three guaranteed slots and opens more while its CPU and
+  memory have room, so ten agents starting builds at once take turns instead of slowing each
+  other down. With [more than one Mac](doc/user_guide.md#the-build-farm), a run goes to whichever
+  can take it and has room ([Admission](doc/user_guide.md#admission)).
+- **Simulator and emulator pools.** A run that has its slot takes its own simulator or emulator
+  from the project's pool, reset from a warmed template in seconds. When every member is in use,
+  the pool makes another, so the wait is for a slot, never for a simulator
+  ([The simulator pool](doc/user_guide.md#the-simulator-pool)).
+- **Phones, tablets and the screen.** A physical device has one holder at a time, and
+  `qk devices take` waits in line for it. A UI test that needs a Mac's foreground holds that
+  Mac's screen alone, while builds keep running beside it
+  ([Apps, devices and simulators](doc/user_guide.md#apps-devices-and-simulators)).
+
+**Without the merge queue.** All of this works whether or not a project lands through
+Queuekeeper. Agents can run `qk run` and `qk admit` in any project with a `queuekeeper.json` and
+never call `qk land`. A project whose changes reach `main` through pull requests sets
+`"integration": "pull-request"`, which turns the merge queue off and keeps everything above
+([Pull requests or the merge queue](doc/user_guide.md#pull-requests-or-the-merge-queue)).
+
 ## Getting started
 
 Queuekeeper needs macOS, Python 3.14 or newer and Git. Each project needs an `origin` remote it can
