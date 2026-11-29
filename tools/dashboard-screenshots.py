@@ -733,7 +733,8 @@ def main(argv):
             for tab in args.tabs:
                 # Home is an SVG that holds its picture, under a Flow map that moves; it is taken as a picture first.
                 target = Path(profile) / "home.png" if tab == "queue" else args.out / f"dashboard-{tab}.png"
-                address = f"http://{server.BIND}:{made.server_address[1]}/" + ("" if tab == "queue" else f"all/{tab}")
+                # The Now tab folds its Flow map away; ?flow=open opens it, since the picture is of the map moving.
+                address = f"http://{server.BIND}:{made.server_address[1]}/" + ("?flow=open" if tab == "queue" else f"all/{tab}")
                 target.unlink(missing_ok=True)
                 why, drawn = capture(args.chrome, profile, address, target)
                 if why: failed += 1

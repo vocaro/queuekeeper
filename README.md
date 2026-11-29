@@ -170,14 +170,16 @@ qk visibility enable dashboard
 qk serve --open
 ```
 
-**Now** shows one verdict on every queue, naming any project that needs a look, the day's totals,
-a row for each project, every round being tested, and every entry in progress and up next. New
-arrivals tested on top of the current batch are labeled **Testing ahead**. Its **Flow** map follows
-each entry from the agent that queued it, Claude, Codex or a person, through its project's queue and
-the round's gates to the Macs they run on and to main.
+**Now** answers two questions: does anything need you, and is the work moving? It shows one
+verdict on every queue with a forecast of when they clear, any sign that is not fine, what needs
+attention, and one list of every round being tested, with its entries and how far its gate has gone,
+then what is up next. New arrivals tested on top of the current batch are labeled **Testing
+ahead**. Its **Flow** map, folded until you open it, follows each entry from the agent that queued
+it, Claude, Codex or a person, through its project's queue and the round's gates to the Macs they
+run on and to main.
 
 <p align="center">
-  <img src="assets/dashboard-home.svg" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast and five signs, daily totals, an entry that came back and a flaky test needing attention, the Flow map with its dots moving from Claude, Codex and a person through each project's queue, the rounds' gates and two Macs to main, with two gates waiting for a Mac and an arc back to the agent whose entry came back, then four gates being tested and three entries up next, each tagged with its project." width="100%">
+  <img src="assets/dashboard-home.svg" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast, an entry that came back and a flaky test needing attention, the Flow map with its dots moving from Claude, Codex and a person through each project's queue, the rounds' gates and two Macs to main, with two gates waiting for a Mac and an arc back to the agent whose entry came back, then one list of four gates being tested, each with its entry and a bar of its time against the usual, and three entries up next, each tagged with its project." width="100%">
 </p>
 
 **Farm** shows each Mac's slots, its load, and the work running and waiting on it, for every
