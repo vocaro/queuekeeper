@@ -1945,6 +1945,7 @@ def perform(argv, report):
                 if any(check not in plugins.DOCTOR_WITHOUT_REPAIRS
                        for check in (*plugins.HOST_CHECKS, *plugins.DOCTOR, *plugins.DOCTOR_CHECKS)):
                     warnings.append("some plugin checks did not opt in to doctor --check-only and were skipped")
+            remote.remember_unanswered()  # a Mac away costs one connect timeout here, not one per reading (#207)
             compared = [consider(remote.compare_hosts(host)) for host in farm.destinations()] \
                 or [consider(remote.compare_hosts())]
             for check in callbacks(plugins.HOST_CHECKS): check(root, config, compared)

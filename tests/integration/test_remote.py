@@ -10327,6 +10327,31 @@ class RenamedFarmMacTests(unittest.TestCase):
             self.assertIs(remote.ssh("fake", "true", capture_output=True, text=True), unresolved)
         self.assertEqual((searched.call_count, run.call_count), (1, 1))
 
+    def test_a_mac_that_gave_no_answer_costs_one_connect_timeout_in_a_command_that_asks_to_remember_it(self):
+        """Doctor read each Mac of the farm several times, each a 10 s timeout on one that is away (vocaro/queuekeeper#207)."""
+        timed_out = subprocess.CompletedProcess([], 255, "", "ssh: connect to host away port 22: Operation timed out\n")
+        answered = subprocess.CompletedProcess([], 0, "ok\n", "")
+        with patch.object(remote, "UNANSWERED", None):
+            with patch.object(remote.subprocess, "run", side_effect=[timed_out, timed_out]) as run:
+                for _ in range(2): remote.ssh("away", "true", capture_output=True, text=True)
+            self.assertEqual(run.call_count, 2, "an ordinary process asks a Mac again each time")
+            remote.remember_unanswered()
+            with patch.object(remote.subprocess, "run", side_effect=[timed_out, answered]) as run:
+                first = remote.ssh("away", "true", capture_output=True, text=True)
+                again = remote.ssh("away", "true", capture_output=True, text=True)
+                other = remote.ssh("other", "true", capture_output=True, text=True)
+            self.assertIs(first, timed_out)
+            self.assertEqual(run.call_count, 2, "away was not asked again, and another Mac still is")
+            self.assertEqual(again.returncode, 255)
+            self.assertIn("connect to host away port 22", again.stderr)
+            self.assertIs(other, answered)
+            # A refused login proves the Mac answered, so it is asked again.
+            refused = subprocess.CompletedProcess([], 255, "", "fake: Permission denied (publickey).\n")
+            with patch.object(remote.subprocess, "run", side_effect=[refused, answered]) as run:
+                remote.ssh("near", "true", capture_output=True, text=True)
+                self.assertIs(remote.ssh("near", "true", capture_output=True, text=True), answered)
+            self.assertEqual(run.call_count, 2)
+
 
 class SharedOriginTests(unittest.TestCase):
     """Placement preserves a usable shared origin across checkout slots (vocaro-engineering#78, #345)."""

@@ -887,10 +887,30 @@ def ssh(host, script, **options):
     for (rediscover) and, once found, script runs there: every connection finds it, not only those after
     reachable(), such as a foreground lane's and `qk remote foreground`'s (vocaro-engineering#129)."""
     run = lambda: subprocess.run([*SSH, *moved(host), host, login(script)], env=environment(), **options)
+    if UNANSWERED is not None and host in UNANSWERED and options.get("capture_output"):
+        said = f"ssh: connect to host {host} port 22: not tried again, as it gave no answer earlier in this run"
+        return subprocess.CompletedProcess([*SSH, host], 255, b"" if not options.get("text") else "",
+                                           said.encode() if not options.get("text") else said)
     done = run()
     if done.returncode == 255 and host not in RENAMED and renamed_failure(done.stderr) and rediscover(host):
         done = run()
+    if UNANSWERED is not None and done.returncode == 255 and options.get("capture_output") and not OTHER_KEY.search(
+            str(last_line(done.stderr) or "")) and OFFLINE.search(str(last_line(done.stderr) or "")):
+        UNANSWERED[host] = time.monotonic()
     return done
+
+
+# Another Mac that gave no answer to ssh in this process, by its SSH destination, once a command that reads every Mac
+# of the farm in turn (`qk doctor`) asks for it with remember_unanswered(); None otherwise, as in a worker that asks
+# the Macs again within reprobe()'s seconds. A Mac away costs one connect timeout in such a command, not one for each
+# of the readings that follow (vocaro/queuekeeper#207).
+UNANSWERED = None
+
+
+def remember_unanswered():
+    """From now on in this process, ssh that captures its output is not tried again on a Mac that gave no answer."""
+    global UNANSWERED
+    if UNANSWERED is None: UNANSWERED = {}
 
 
 def renamed_failure(said):
@@ -5234,6 +5254,7 @@ def compare_hosts(host=None):
         there = report["remote"] = survey(host, developer)
         report["pythonCrashes"][host] = there.get("pythonCrashes", {"notes": ["host did not report Python crashes"]})
     except Unreachable as away:
+        if UNANSWERED is not None and not getattr(away, "answered", False): UNANSWERED.setdefault(host, time.monotonic())
         report["unchecked"].append(f"{host}, which cannot be reached, so work runs on this Mac until it can: "
                                    f"{away.problem}")
         return report
