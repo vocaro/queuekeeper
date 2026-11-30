@@ -1340,7 +1340,8 @@ def main(argv=None):
         # that a test calling qk in-process leaves no checkout behind for the next (vocaro/queuekeeper#186).
         with patch_environment(plugins.command_environment()), \
                 patch_environment({PROJECT_CHECKOUT_VARIABLE: os.environ.get(PROJECT_CHECKOUT_VARIABLE)}):
-            status = perform(argv, report)
+            try: status = perform(argv, report)
+            finally: remote.UNANSWERED = None  # what a command remembered of the Macs away is its own (#207)
     except Exception as error:
         report.finish(None, error)
         raise
