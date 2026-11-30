@@ -3685,7 +3685,9 @@ or with PATH cleared bypasses this.
 **An earlier farm checkout path.** Before a dispatched build, Queuekeeper can set aside an explicit,
 Git-ignored cache under the checkout's `.build` when its package state still names this same checkout
 under the farm's old root. It says `REFRESH MOVED BUILD CACHE` and preserves the old directory beside
-the configured path. The build recreates the cache at that configured path, including the build plan
+the configured path. For Xcode it sets aside only what Xcode wrote there (`Build`, `Index.noindex`,
+`SourcePackages` and the like) and leaves anything else the project keeps in that folder, such as a
+generated `.xcodeproj`. The build recreates the cache at that configured path, including the build plan
 that also contains absolute paths. This applies to explicit Xcode build, build-for-testing, test and
 archive actions using `-derivedDataPath`, and SwiftPM build and test actions using `--scratch-path` or
 `--build-path`.

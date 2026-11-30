@@ -125,14 +125,21 @@ class MovedCheckout(unittest.TestCase):
             with self.subTest(tool=tool):
                 self.state_at(state, self.old / "Dependency")
                 old_state = state.read_bytes()
-                (cache / "build-product").write_text("built under the previous path")
+                product = cache / ("Build/build-product" if tool == "xcodebuild" else "build-product")
+                product.parent.mkdir(parents=True, exist_ok=True)
+                product.write_text("built under the previous path")
+                if tool == "xcodebuild": (cache / "project.yml").write_text("a generated input")
                 finished = self.wrapped(tool, *arguments, status=0, dispatched=True, new_state=state)
                 self.assertEqual(finished.returncode, 0, finished.stderr)
                 self.assertIn(stale_packages.REFRESH, finished.stderr)
                 self.assertEqual(state.read_text(), "{}\n")
                 preserved, = cache.parent.glob(f".{cache.name}.old-farm-*/{cache.name}")
                 self.assertEqual((preserved / state.relative_to(cache)).read_bytes(), old_state)
-                self.assertEqual((preserved / "build-product").read_text(), "built under the previous path")
+                self.assertEqual((preserved / product.relative_to(cache)).read_text(), "built under the previous path")
+                if tool == "xcodebuild":
+                    # A project input kept beside the derived data stays where the build will look for it.
+                    self.assertEqual((cache / "project.yml").read_text(), "a generated input")
+                    self.assertFalse((preserved / "project.yml").exists())
         self.assertEqual(self.runs.read_text().splitlines(), ["ran", "ran"])
 
     def test_only_a_dispatched_build_of_an_ignored_untracked_cache_refreshes_it(self):
