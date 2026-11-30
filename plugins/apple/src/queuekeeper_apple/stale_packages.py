@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -13,6 +14,11 @@ NOTICE = "queuekeeper: STALE PACKAGE PATHS"
 STATE = "workspace-state.json"
 STATE_LIMIT = 4 * 1024 * 1024
 REFRESH = "queuekeeper: REFRESH MOVED BUILD CACHE"
+# What Xcode itself writes into a derived-data folder. A project may keep its own inputs there too (EPUBLib's
+# generated .xcodeproj lives in .build/host-mac beside its derived data), and the build cannot recreate those.
+DERIVED_DATA = frozenset({"Build", "Index", "Index.noindex", "Logs", "ModuleCache", "ModuleCache.noindex",
+                          "SDKStatCaches.noindex", "SDKExplicitPrecompiledModules", "CompilationCache.noindex",
+                          "SourcePackages", "TextIndex", "ArchiveIntermediates", "info.plist"})
 
 
 def option(arguments, name):
@@ -122,9 +128,25 @@ def quarantine(tool, cache, root, old):
             return None
         preserved = Path(tempfile.mkdtemp(prefix=f".{cache.name}.old-farm-", dir=cache.parent))
         try:
-            return cache.rename(preserved / cache.name)
+            if tool == "swift":
+                return cache.rename(preserved / cache.name)
+            # Xcode: set aside only what Xcode wrote, so a project or other input kept in the folder stays.
+            target = preserved / cache.name
+            target.mkdir()
+            moved = []
+            try:
+                for child in cache.iterdir():
+                    if child.name in DERIVED_DATA:
+                        child.rename(target / child.name)
+                        moved.append(child.name)
+            except OSError:
+                for name in moved:
+                    (target / name).rename(cache / name)
+                raise
+            if not moved: raise OSError("no derived data to set aside")
+            return target
         except OSError:
-            preserved.rmdir()
+            shutil.rmtree(preserved, ignore_errors=True)
             return None
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         return None
