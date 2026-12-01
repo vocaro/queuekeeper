@@ -2297,6 +2297,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     results stay in a directory of their own as well as in the latest (file_results); a push that
     fails or is stopped leaves its preparation there, with nothing in the latest.
     """
+    from . import lane_timing
     toolkit = Path(TOOLKIT_ROOT).resolve()
     dispatch = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
     name = lane if lane is not None else "admit"
@@ -2363,6 +2364,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             "dispatcher": local["name"], "subdirectory": subdirectory, "silence": HEARTBEAT_SILENCE,
             # The lanes' timing history marked stale here, which that Mac's history does not hold (lane_timing).
             **({"timingStale": stale} if (stale := timing_marks(root, config)) else {}),
+            **lane_timing.timeout_exclusion_fields(),
             # Its admissions there name the repository, branch, worktree and session here (resources.work_origin).
             **({"origin": sender} if (sender := resources.work_origin()) else {}),
             **({"checkoutSlot": slot, "checkoutWait": slot_wait} if slot is not None else {})}

@@ -1131,7 +1131,8 @@ def admit(root, args, config=None, *, device_window=None):
     receipt = {"project": source_identity(root), "toolkit": source_identity(TOOLKIT_ROOT),
                "policy": refresh_policy(root, sys.stderr), "command": command,
                "directory": str(Path.cwd()), "exclusive": args.exclusive, "model": args.model,
-               "foreground": args.foreground, "timeLimit": args.time_limit, **placement(reason)}
+               "foreground": args.foreground, "timeLimit": args.time_limit, **placement(reason),
+               **lane_timing.timeout_exclusion_fields()}
     if pins.held(): receipt["siblings"] = pins.recorded(pins.held())
     with processes.forwarding_signals(), contextlib.ExitStack() as stack:
         asked = time.monotonic()
@@ -1624,9 +1625,8 @@ def perform(argv, report):
     correction.add_argument("--mac", required=True, help="execution Mac name as written in both receipts")
     correction.add_argument("--reason", required=True, help="reviewed reason and evidence reference")
     correction.add_argument("--dry-run", action="store_true", help="validate and show the correction without recording it")
-    commands.add_parser("timing", help="each lane's timing baseline on this Mac, its p90 over its recent passing "
-        "runs, which a run warns past live, and its fail threshold: qk timing show [--json]; and qk timing stale "
-        "LANE ... | --all --reason WHY, after a deliberate change to a lane's work")
+    commands.add_parser("timing", help="show lane timing baselines and retained runs, exclude a run from timeout "
+        "advice, or mark a lane's history stale after its work changes: qk timing --help")
     commands.add_parser("pr", help="check a GitHub pull request on the owner's Macs: qk pr check [NUMBER] "
         "[--lane LANE ...] runs each lane, gate by default, on the pull request merged with its base and posts "
         "queuekeeper/LANE commit statuses on its head that a ruleset can require")
@@ -2202,7 +2202,7 @@ def perform(argv, report):
             policy_commit = refresh_policy(root) if resource != "self" else None
             directory = lane_directory(held, root, args.lane)
             receipt = {"project": source_identity(root), "toolkit": source_identity(TOOLKIT_ROOT),
-                       "policy": policy_commit, **placement(reason)}
+                       "policy": policy_commit, **placement(reason), **lane_timing.timeout_exclusion_fields()}
             # The Mac that reaches the lane's declared devices, the way to each, and each fallback (vocaro/queuekeeper#211).
             if reached is not None: receipt["deviceReach"] = reached["receipt"]
             # The commit of each folder beside the project that this run loads its plugins from (pins).
@@ -2601,7 +2601,7 @@ def perform(argv, report):
             if pace is not None and status == 0:
                 lane_timing.record(project_name(root, config), args.lane, time.monotonic() - pace.began,
                                    receipt["project"].get("revision"))
-            if status == 0:
+            if status == 0 and "timeoutCalibrationExcluded" not in receipt:
                 warning = lane_timing.passing_timeout_warning(args.lane, command_seconds,
                                                               limit if "timeout" in lane else None)
                 if warning: receipt["timeoutWarning"] = warning

@@ -1994,6 +1994,33 @@ history was last marked stale. The warning names the slowest Mac with enough his
 passes under load count toward the timeout. A passing single-lane run also warns in its summary
 when the command used more than half its declared limit. These warnings leave the verdict as it is.
 
+**Deliberately delayed diagnostics.** Set `QUEUEKEEPER_TIMEOUT_CALIBRATION_EXCLUDE` to a reason
+for a diagnostic that deliberately changes how long a lane takes. Every lane in that command
+keeps the reason as `timeoutCalibrationExcluded` in its receipt. The setting travels with a
+dispatch, including when the command calls a configured lane inside an admitted harness:
+
+```sh
+QUEUEKEEPER_TIMEOUT_CALIBRATION_EXCLUDE='Paused the test worker on purpose' \
+  qk remote admit --host build-host -- ./scripts/run-diagnostic
+```
+
+Use the same prefix with `qk admit` or `qk run`. These runs keep their measured duration, verdict
+and ordinary timing history. Timeout advice skips these runs in the run summary and in doctor's
+sample count and longest-pass calculation. A normal run under load still counts.
+
+To exclude an earlier pass, run `qk timing runs LANE --json` for the project on the Mac that
+ran it. Match the commit and duration to the run's receipt and the time to when it finished.
+Use the exact `time` value in epoch seconds from that row:
+
+```sh
+qk timing exclude LANE --at EPOCH_SECONDS --reason 'Paused the test worker on purpose'
+```
+
+The command requires exactly one retained match on that Mac for that project and lane. It
+appends the reason to the timing history and leaves the original record and receipt intact.
+To do this on another Mac from this Mac, run the project's launcher with those `timing`
+arguments through `qk remote admit --host HOST --`.
+
 **Quiet lanes.** A lane can report when it has made no progress (no log output, no CPU, no new
 process) for a while, with `"stall": {"seconds": 600}` on the admitted lane that does the work,
 never on a group. The current and longest quiet interval go to `results/progress.json`, and

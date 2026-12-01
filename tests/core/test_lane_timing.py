@@ -350,6 +350,82 @@ class TimeoutWarningTests(unittest.TestCase):
                               "79s on desk (5 passing runs)"])
             self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 158}, []), [])
 
+    def test_a_diagnostic_pass_keeps_its_reason_and_gives_no_timeout_warning(self):
+        reason = "deliberately paused the worker"
+        with patch.dict(os.environ, {lane_timing.TIMEOUT_EXCLUDE_VARIABLE: f"  {reason}  "}):
+            status, said, receipt = self.timed_run(128.8, 201)
+        self.assertEqual(status, 0, said)
+        self.assertEqual(receipt["outcome"], "passed")
+        self.assertEqual(receipt["timeoutCalibrationExcluded"], reason)
+        self.assertNotIn("timeoutWarning", receipt)
+        self.assertNotIn("using more than half", said)
+
+    def test_doctor_uses_only_eligible_runs_but_normal_load_still_counts(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp):
+            project, lane = "timed", "script-tests"
+            for at in range(4): lane_timing.record(project, lane, 53, at=at + 1)
+            with patch.dict(os.environ, {lane_timing.TIMEOUT_EXCLUDE_VARIABLE: "paused truth-review worker"}):
+                lane_timing.record(project, lane, 128.8, at=5)
+            self.assertEqual(lane_timing.timeout_warnings(project, {lane: 201}, []), [])
+            lane_timing.append({"event": "run", "project": project, "lane": lane, "seconds": 100.4,
+                                "time": 6, "cpuBusy": 100})
+            with patch.object(offload_host, "mac_name", return_value="build-mac"):
+                self.assertEqual(lane_timing.timeout_warnings(project, {lane: 200}, []),
+                                 ["script-tests timeout is 200s, less than twice its longest recent passing run of "
+                                  "100.4s on build-mac (5 passing runs)"])
+            self.assertEqual(lane_timing.timeout_warnings(project, {lane: 201}, []), [])
+            self.assertEqual(lane_timing.baseline(project, lane)["samples"], 6)
+            self.assertEqual(lane_timing.read()[4]["timeoutCalibrationExcluded"], "paused truth-review worker")
+
+    def test_an_earlier_pass_is_excluded_by_its_exact_time_on_its_own_mac(self):
+        project = "timed"
+        # The report's sample times and durations, copied into a fixture rather than modifying the live journal.
+        diagnostic = {"android-tests": (1796101823.635, 330.9, 99.0, 326),
+                      "script-tests": (1796107519.87, 128.8, 100.4, 201)}
+        timeouts = {lane: configured for lane, (_, _, _, configured) in diagnostic.items()}
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), tempfile.TemporaryDirectory() as directory:
+            self.project(directory, {lane: {"command": ["true"], "timeout": timeout}
+                                     for lane, timeout in timeouts.items()})
+            def timing(*arguments):
+                return cli.main(["--project", directory, "timing", *arguments])
+            for lane, (at, delayed, ordinary, _) in diagnostic.items():
+                for index in range(5): lane_timing.record(project, lane, ordinary, "same-commit", at=at + index - 5)
+                lane_timing.record(project, lane, delayed, "same-commit", at=at)
+            original = lane_timing.path().read_bytes()
+            old = lane_timing.read()
+            self.assertEqual(len(lane_timing.timeout_warnings(project, timeouts, [])), 2)
+            with contextlib.redirect_stdout(StringIO()):
+                for lane, (at, _, _, _) in diagnostic.items():
+                    self.assertEqual(timing("exclude", lane, "--at", str(at), "--reason", f"interrupted {lane}"), 0)
+            self.assertTrue(lane_timing.path().read_bytes().startswith(original))
+            remote_rows = offload_host.timing_history(lane_timing.path().parent, project)
+            self.assertEqual(remote_rows[:len(old)], old)
+            self.assertEqual(lane_timing.baseline(project, "script-tests")["samples"], 6)
+            with tempfile.TemporaryDirectory() as local, history(local):
+                self.assertEqual(lane_timing.timeout_warnings(project, timeouts, [("build-mac", remote_rows)]), [])
+                # A same-time pass on another Mac is still eligible.
+                self.assertEqual(len(lane_timing.timeout_warnings(project, timeouts,
+                                                                 [("build-mac", remote_rows), ("other", old)])), 2)
+            for lane, (at, delayed, _, _) in diagnostic.items():
+                with contextlib.redirect_stdout(StringIO()) as out:
+                    self.assertEqual(timing("runs", lane, "--json"), 0)
+                self.assertEqual([(row["time"], row["seconds"], row.get("timeoutCalibrationExcluded"))
+                                  for row in json.loads(out.getvalue())["runs"] if row["time"] == at],
+                                 [(at, delayed, f"interrupted {lane}")])
+
+    def test_excluding_an_ambiguous_or_missing_old_pass_refuses_without_appending(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), tempfile.TemporaryDirectory() as directory:
+            self.project(directory, {"gate": {"command": ["true"]}})
+            lane_timing.record("timed", "gate", 50, "one", at=10)
+            lane_timing.record("timed", "gate", 90, "two", at=10)
+            original = lane_timing.path().read_bytes()
+            for at, count in ((10, 2), (11, 0)):
+                with contextlib.redirect_stderr(StringIO()) as err, self.assertRaises(SystemExit) as stopped:
+                    cli.main(["--project", directory, "timing", "exclude", "gate", "--at", str(at), "--reason", "why"])
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn(f"matches {count} retained runs", err.getvalue())
+            self.assertEqual(lane_timing.path().read_bytes(), original)
+
     def test_run_summary_warns_once_without_changing_the_pass(self):
         status, said, receipt = self.timed_run(100.4, 117)
         self.assertEqual(status, 0, said)
