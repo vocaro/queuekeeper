@@ -12995,8 +12995,25 @@ class FlakyReruns(Fixture):
                       "ran on this Mac, the one-minute load was highest 70, last 70 over 1 reading, and the CPU was at most "
                       "99% busy. Both count the lane's own work", why)
         self.assertNotIn("busy limit", why)
-        self.assertIn(f"This entry changes no file of the failed tests {self.TEST}: neither their modules nor what those "
-                      "import", why)
+        self.assertIn(f"This entry changes none of the modules or direct imports of the failed tests {self.TEST}. "
+                      "Their failure output names no changed path. Whether the tests read other changed files is unknown", why)
+
+    def test_a_rejection_names_changed_source_reported_by_a_test_that_reads_it(self):
+        source = "src/python/fixturelib/deeper.py"
+        (self.repo / "tests/test_flaky.py").write_text(f"""import pathlib, unittest
+
+class Flaky(unittest.TestCase):
+    def test_sometimes(self):
+        with pathlib.Path({str(self.runs)!r}).open("a") as runs:
+            runs.write("x")
+        source = pathlib.Path({source!r})
+        self.assertNotIn("broken", source.read_text(), f"source check: {{source}}:1")
+""")
+        run(self.repo, "git", "commit", "-qam", "Check the source without importing it")
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        why = self.rejected((source, "DEPTH = 'broken'\n"))
+        self.assertIn(f"The failure output for {self.TEST} names {source}, which this entry changes", why)
+        self.assertNotIn("changes none", why)
 
     def test_a_rejection_that_changes_the_failing_tests_file_names_it(self):
         changed = (self.repo / "tests/test_flaky.py").read_text() + "# changed\n"
@@ -13261,6 +13278,19 @@ class FlakyParts(unittest.TestCase):
 
     def test_the_failed_tests_are_read_from_each_failed_process_output(self):
         self.assertEqual(mq.failed_tests(UNITTEST_LOG), (["test_b.B.test_one", "test_b.B.test_two", "test_c.C.test_old"], None))
+
+    def test_failure_blocks_exclude_passing_process_output_and_lines_after_the_verdict(self):
+        log = UNITTEST_LOG.replace("test_fine (test_a.A.test_fine) ... ok", "src/passed.py:1") \
+                          .replace("AssertionError", "AssertionError: src/read.py:7")
+        log += "src/after.py:2\n"
+        failures, why = mq.unittest_failures(log)
+        self.assertIsNone(why)
+        [block] = failures["test_b.B.test_one"]
+        self.assertIn("src/read.py:7", block)
+        self.assertNotIn("RuntimeError", block)
+        output = "\n".join(block for blocks in failures.values() for block in blocks)
+        self.assertNotIn("src/passed.py", output)
+        self.assertNotIn("src/after.py", output)
 
     def test_a_log_whose_failure_cannot_be_rerun_alone_names_why(self):
         summary = UNITTEST_LOG.splitlines()[-1]

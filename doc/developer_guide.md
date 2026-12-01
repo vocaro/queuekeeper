@@ -560,6 +560,10 @@ rerun's does, and is not taken for a real failure.
   (vocaro/queuekeeper#294). The batch bisects if no rerun confirms a failure, a confirmed failure
   points at several entries or none, confirmed failures point at different entries, or a rerun
   of a confirmed failure without the suspected entry fails or gives no verdict.
+  A send-back's diagnostics also list changed repository-relative paths named in failed
+  `qk unittest` output. Tests that scan source files can include those paths in their assertion
+  messages. If the tests' modules, direct imports and failure output identify no changed path,
+  the worker says it cannot tell whether the tests read other changed files.
 - **A refused gate.** A `qk unittest` lane whose log has no summary and a refusal ending
   `nothing ran` is not rerun. The worker sends back the one entry whose tree alone gives the
   refusal or that changes a module it names; with none or several, it bisects. The same refusal in
