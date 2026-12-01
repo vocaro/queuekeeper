@@ -1122,20 +1122,32 @@ class Pool:
         return [entry["udid"].upper() for entries in self.listing().get("devices", {}).values()
                 for entry in entries if entry.get("name") == key]
 
-    def release(self, lease, *, outcome, shutdown=True):
+    def release(self, lease, *, outcome, shutdown=True, report_timing=False):
         """Shut the member down and release the unchanged reservation once a fresh observation
         confirms it; otherwise the reservation is kept for recovery and this returns False."""
+        started, shutdown_seconds = time.monotonic(), None
+
         def stop(_current):
-            if shutdown: self.run("shutdown", lease.udid, timeout=300)
+            nonlocal shutdown_seconds
+            if shutdown:
+                shutdown_started = time.monotonic()
+                try: self.run("shutdown", lease.udid, timeout=300)
+                finally: shutdown_seconds = time.monotonic() - shutdown_started
             state = self.state(lease.udid)
             return None if state == "Shutdown" else f"its state is {state}, not Shutdown"
 
-        return device_record.release_confirmed(
+        released = device_record.release_confirmed(
             self.record, lease.key, owner=self.owner, outcome=outcome,
             restoration="Confirmed the exact simulator is Shutdown",
             unchanged=lambda current: current.get("revision") == lease.revision
             and str(current.get("device")).upper() == lease.udid, stop=stop,
             kept=lambda error: self.log(f"{lease.key} ({lease.udid}): reservation kept for recovery: {error}"))
+        if report_timing:
+            elapsed = time.monotonic() - started
+            command = "shutdown command skipped" if shutdown_seconds is None else f"shutdown command {shutdown_seconds:.1f}s"
+            self.log(f"TIMING {lease.key} release {elapsed:.1f}s ({command}, "
+                     f"other release work {elapsed - (shutdown_seconds or 0):.1f}s)")
+        return released
 
     def held(self, udid):
         """This owner's lease on a member, from the record, for a release by another process."""
