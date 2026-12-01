@@ -3154,7 +3154,40 @@ echo "setup: brew install {' '.join(formulae)}"
 """
 
 
-def verify_script(formulae, modules, siblings=(), checks=()):
+FORMULA_VERSION_RECORD = "formula-version\t"
+
+
+def formula_info(formula):
+    # `brew info` follows an alias such as python to its formula, where `brew list` refuses it.
+    return f"HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 brew info --json=v2 {shlex.quote(formula)} 2>/dev/null"
+
+
+def formula_version_probe(formula):
+    """Read the installed kegs, including versions kept alongside the current one."""
+    read = ('import json, sys; kegs = json.load(sys.stdin)["formulae"][0]["installed"]; '
+            'print(", ".join(sorted({keg["version"] for keg in kegs}))); sys.exit(not kegs)')
+    return f"{formula_info(formula)} | /usr/bin/python3 -c {shlex.quote(read)} 2>/dev/null"
+
+
+def formula_version_record(formula):
+    return f"printf '%s\\t%s\\n' {shlex.quote(FORMULA_VERSION_RECORD + formula)} \"$versions\""
+
+
+def report_formula_versions(host, formulae, there):
+    script = "\n".join(f'if versions=$({formula_version_probe(formula)}); then '
+                       f'{formula_version_record(formula)}; fi' for formula in formulae)
+    result = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, errors="replace")
+    here = dict(line.removeprefix(FORMULA_VERSION_RECORD).split("\t", 1)
+                for line in result.stdout.splitlines() if line.startswith(FORMULA_VERSION_RECORD))
+    mac = called(host)
+    for formula in formulae:
+        local, distant = here.get(formula), there.get(formula)
+        print(f"{formula}: this Mac {local or 'unavailable'}, {mac} {distant or 'unavailable'}")
+        if local and distant and local != distant:
+            print(f"setup: warning: {formula} versions differ (this Mac {local}, {mac} {distant})", file=sys.stderr)
+
+
+def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
     """One `ok` or `MISSING` line for each thing the gates need, read by a fresh login shell, as
     `qk remote` reads another Mac; exit 1 when anything is missing. checks are plugin probes whose
     output the caller checks. siblings are (name, clone) for each folder beside the project that its
@@ -3171,12 +3204,16 @@ def verify_script(formulae, modules, siblings=(), checks=()):
              "if python3 -c 'import sys; sys.exit(sys.version_info < (3, 14))' >/dev/null 2>&1; then "
              'echo "ok      python3 is 3.14 or newer"; '
              'else echo "MISSING python3 3.14 or newer (found $(python3 --version 2>&1))"; fail=1; fi']
-    # `brew info` follows an alias such as python to its formula, where `brew list` refuses it. The
-    # system's Python reads its JSON, which Homebrew's may not yet be there to do.
+    # The system's Python reads the JSON, which Homebrew's may not yet be there to do.
     installed = "/usr/bin/python3 -c 'import json, sys; sys.exit(not json.load(sys.stdin)[\"formulae\"][0][\"installed\"])'"
     for formula in formulae:
-        lines.append(f'if brew info --json=v2 {formula} 2>/dev/null | {installed}; then echo "ok      {formula}"; '
-                     f'else echo "MISSING {formula}"; fail=1; fi')
+        found = f'echo "ok      {formula}"'
+        if formula in versioned:
+            probe = f"versions=$({formula_version_probe(formula)})"
+            found += f"; {formula_version_record(formula)}"
+        else:
+            probe = f"{formula_info(formula)} | {installed}"
+        lines.append(f'if {probe}; then {found}; else echo "MISSING {formula}"; fail=1; fi')
     for module in modules:
         lines.append(f'if python3 -c "import {module}" >/dev/null 2>&1; then echo "ok      import {module}"; '
                      f'else echo "MISSING import {module} in python3"; fail=1; fi')
@@ -3193,7 +3230,8 @@ def verify_script(formulae, modules, siblings=(), checks=()):
 
 def setup(host, formulae, modules, check, runtimes=False, root=None):
     """Install what the gates use on another Mac, then check it as `qk remote` will see it.
-    With check, only check. With runtimes, give the Macs the same simulator runtimes instead, through the first
+    With check, also report installed versions of named formulae on both Macs and warn on differences.
+    With runtimes, give the Macs the same simulator runtimes instead, through the first
     plugin in plugins.REMOTE_SETUP_RUNTIMES, or refuse when none provides it. With root, it also checks that
     another Mac has its own checkout of each folder beside the project that its plugins load from, and names
     the clone that makes one it lacks, which it
@@ -3224,10 +3262,17 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
     # A new login shell, so a PATH line just written to ~/.zprofile is read as qk remote reads it.
     checks = [check() for check in plugins.REMOTE_SETUP_CHECKS]
     siblings = [(name, sibling_clone(root, name)) for name in sibling_folders(root)] if root else []
-    script = verify_script(wanted, modules, siblings=siblings, checks=[probe for _, probe, _ in checks])
+    versioned = tuple(dict.fromkeys(formulae)) if check else ()
+    script = verify_script(wanted, modules, siblings=siblings, checks=[probe for _, probe, _ in checks],
+                           versioned=versioned)
     result = ssh(host, script, capture_output=True, text=True)
     status = 0 if result.returncode == 0 else 1
+    versions = {}
     for line in result.stdout.splitlines():
+        if versioned and line.startswith(FORMULA_VERSION_RECORD):
+            formula, version = line.removeprefix(FORMULA_VERSION_RECORD).split("\t", 1)
+            versions[formula] = version
+            continue
         for prefix, _probe, report in checks:
             if line.startswith(prefix):
                 line, passed = report(line.removeprefix(prefix))
@@ -3236,6 +3281,8 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
         print(line)
     if result.returncode not in (0, 1):
         print(f"queuekeeper: could not check {host} (ssh exited {result.returncode}): {result.stderr.strip()}", file=sys.stderr)
+    if versioned:
+        report_formula_versions(host, versioned, versions)
     print(f"{host} is ready for qk remote" if status == 0 else f"{host} is not ready: install what is MISSING")
     return status
 

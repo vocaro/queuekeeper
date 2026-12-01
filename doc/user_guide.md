@@ -2614,8 +2614,9 @@ Mac's login shell, and installs Homebrew's Python, `uv`, `shellcheck`, `xcodegen
 each formula you name. A new login shell then checks every tool and each `--import` module.
 For Apple projects it also compares the Xcode versions at this Mac's developer directory.
 Each check prints a line and the command fails while anything is missing. Without Homebrew it stops
-with nothing changed; `--check` only checks. It also checks for the project's plugin folders
-and names the `git clone` to run, but clones nothing.
+with nothing changed. With `--check`, setup only reads. It reports the installed versions of each
+formula you name on this Mac and the selected Mac. Formula version differences only warn. Setup
+also checks for the project's plugin folders and names the `git clone` to run.
 
 #### Simulator runtimes
 

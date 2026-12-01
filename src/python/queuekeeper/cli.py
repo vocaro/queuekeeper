@@ -1712,7 +1712,8 @@ def perform(argv, report):
     remote_setup.add_argument("formulae", nargs="*", metavar="formula", help="a further Homebrew formula to install")
     remote_setup.add_argument("--import", dest="imports", action="append", metavar="MODULE",
                               help="check that another Mac's python3 imports MODULE (repeatable)")
-    remote_setup.add_argument("--check", action="store_true", help="only check; install or copy nothing")
+    remote_setup.add_argument("--check", action="store_true", help="only check, including a comparison of installed "
+                              "versions of named formulae on both Macs")
     remote_foreground = operations.add_parser("foreground", help="say what another Mac lacks for foreground work, "
         "Mac VoiceOver and Mac UI tests, started over SSH, each with the owner's fix, and which run holds its "
         f"foreground; exit 0 when the host is configured, {remote.MISCONFIGURED} when its settings need attention, "
