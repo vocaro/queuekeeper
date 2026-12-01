@@ -152,13 +152,16 @@ def keep_skip_evidence(results_directory, skipped):
 
 
 def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_directory=None, fail_fast=False,
-          pace=None, unselected=(), record_skips=False):
+          pace=None, unselected=(), record_skips=False, timing_project=None):
     """Run members, (name, lane) pairs, jobs at a time, each with its log at directory/NAME.log and
     its receipt at directory/NAME.json, and return the combined status. judge(name, lane, status, log) is
     a lane's status from its command's and its log, raising ValueError for a run that executed too
     few tests. With results_directory, the group's results/, each lane's command finds results/NAME/ in
     RESULTS_VARIABLE, so that what it writes there comes back with the group's from another Mac.
     With record_skips, a passing whole group's reported skip details follow the same results path.
+
+    With timing_project, members that cannot all run at once are scheduled by their medians on this Mac,
+    longest first, with unmeasured members ahead of them. startOrder in the receipt lists the scheduling order.
 
     Every lane runs to its own end, however the others end. A stop reaches every running lane and
     starts none of the rest; once all have ended the stop is raised, or the uncertainty of a lane
@@ -285,8 +288,22 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
                        f"{', '.join(member for member, _lane in members)} alone\n")
         conclude(name, lane, log, time.monotonic(), 0, NOT_SELECTED, None)
         say(f"NOT SELECTED {name}")
+    scheduled = members
+    if timing_project is not None and jobs < len(members):
+        try:
+            entries = lane_timing.read()
+
+            def priority(member):
+                baseline = lane_timing.baseline(timing_project, member[0], entries)
+                # An unmeasured lane might be long. Stable sorting keeps list order for ties.
+                return float("inf") if baseline is None else baseline["median"]
+
+            scheduled = sorted(members, key=priority, reverse=True)
+        except Exception:  # noqa: BLE001 - an unreadable history gives no scheduling advice, as with lane_timing.Pace
+            pass
+    receipt["startOrder"] = [name for name, _lane in scheduled]
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(one, name, lane) for name, lane in members]
+        futures = [pool.submit(one, name, lane) for name, lane in scheduled]
     failures = [future.exception() for future in futures if future.exception() is not None]
     receipt["lanes"] = results
     if unselected: receipt["notSelected"] = [name for name, _lane in unselected]

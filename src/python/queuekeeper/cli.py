@@ -2356,7 +2356,8 @@ def perform(argv, report):
                             return status
                         return parallel.lanes(tree, wrapped, directory / "lanes", jobs, judged, receipt, on_stop,
                                               results_directory=directory / "results", fail_fast=fail_fast, pace=pace,
-                                              unselected=unselected, record_skips=whole)
+                                              unselected=unselected, record_skips=whole,
+                                              timing_project=None if args.serial else project)
                     return record(directory, receipt, lambda: prepared(work))
             try:
                 with processes.forwarding_signals():

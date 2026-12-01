@@ -1757,6 +1757,12 @@ A lane whose `parallel` names other lanes runs them at once under one admission:
   for a group whose members need more than SIGTERM to stop cleanly, such as one holding a device.
 - A member that fails fails the group. A member that did not run, or ended unmeasured, leaves the
   group without a verdict rather than failed.
+- When `jobs` is fewer than the members selected to run, Queuekeeper schedules them by their median
+  passing times on the Mac running the group, longest first. Members without a timing baseline get
+  early slots in case they turn out to be long. They keep their `parallel` order, as do members with
+  equal medians. Serial runs and selections that fit in one wave use `parallel` order. The group's
+  receipt records the scheduling order in `startOrder`. Members already given a slot can begin
+  concurrently, and `failFast` can leave members in that order unstarted.
 - **`qk run GROUP -- MEMBER...`** runs only the members named, under the group's admission. The
   others are reported `NOT SELECTED`, with the outcome `not selected` in their receipts and their
   names in the group's `notSelected`; they count for nothing in the group's status. The merge
