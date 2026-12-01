@@ -540,7 +540,7 @@ class Report:
     def __init__(self):
         self.lane = self.root = self.group = self.here = self.why = None
         self.began, self.complete = 0, True
-        self.local_toolkit = None
+        self.local_toolkit = self.local_timeout_warning = None
 
     def begin(self, root, lane):
         self.root, self.lane, self.began = root, lane, time.time()
@@ -552,6 +552,7 @@ class Report:
     def recorded_here(self, receipt):
         """Remember this run's provenance before the shared lane directory can be reused."""
         self.local_toolkit = toolkit_line(receipt)
+        self.local_timeout_warning = receipt.get("timeoutWarning")
 
     def explain(self, error, *, complete=True):
         """Why the run ended as it did. Without complete, its log was cut off and counts nothing."""
@@ -621,7 +622,12 @@ class Report:
         if outcomes is not None: lines.append(self.lanes_line(outcomes))
         load = load_line(lane_receipt(directory), verdict)
         if load: lines.append(load)
-        toolkit = self.local_toolkit if self.here is not None else toolkit_line(lane_receipt(directory, dispatched=True))
+        if self.here is not None:
+            toolkit, timeout_warning = self.local_toolkit, self.local_timeout_warning
+        else:
+            executed = lane_receipt(directory, dispatched=True)
+            toolkit, timeout_warning = toolkit_line(executed), executed.get("timeoutWarning")
+        if verdict == "passed" and isinstance(timeout_warning, str): lines.append(f"  warning: {timeout_warning}")
         if toolkit: lines.append(toolkit)
         if why: lines.append(f"  why: {why}")
         names = []

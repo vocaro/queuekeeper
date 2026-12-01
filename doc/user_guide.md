@@ -1982,7 +1982,11 @@ Every run has two limits, so a hang ends instead of holding a slot:
   process group are stopped, and the run is unmeasured, never passed.
 
 `qk doctor` lists the lanes that rely on the default. Give each a `timeout` of about twice its
-longest measured run.
+longest measured run. Doctor warns when a declared timeout is less than twice the longest of the
+last 20 passing whole runs on a Mac. Each Mac needs at least five passing runs since the lane's
+history was last marked stale. The warning names the slowest Mac with enough history. Complete
+passes under load count toward the timeout. A passing single-lane run also warns in its summary
+when the command used more than half its declared limit. These warnings leave the verdict as it is.
 
 **Quiet lanes.** A lane can report when it has made no progress (no log output, no CPU, no new
 process) for a while, with `"stall": {"seconds": 600}` on the admitted lane that does the work,

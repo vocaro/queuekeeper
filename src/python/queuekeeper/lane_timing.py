@@ -52,7 +52,10 @@ import sys
 import threading
 import time
 
-HISTORY, PREVIOUS, LOCK, LIMIT = "timings.jsonl", "timings.1.jsonl", "timings.lock", 2 << 20
+from . import offload_host
+
+PREVIOUS, HISTORY = offload_host.TIMING_LOGS
+LOCK, LIMIT = "timings.lock", 2 << 20
 # The newest passing runs a baseline is taken over, and the fewest that make one.
 RECENT, FEWEST = 20, 5
 # The runs a baseline needs before a fail threshold applies, unless the lane's minSamples says otherwise.
@@ -157,16 +160,7 @@ def append(entry):
 
 def read():
     """The history's lines, oldest first, from both generations; a line that is no object is left out."""
-    log = path()
-    found = []
-    for name in (log.with_name(PREVIOUS), log):
-        try: lines = name.read_bytes().splitlines()
-        except OSError: continue
-        for text in lines:
-            try: entry = json.loads(text)
-            except ValueError: continue
-            if isinstance(entry, dict) and number(entry.get("time")): found.append(entry)
-    return found
+    return offload_host.timing_history(path().parent)
 
 
 def number(value):
@@ -244,14 +238,56 @@ def baseline(project, lane, entries=None):
     since its last stale mark, or None with fewer than FEWEST of them."""
     entries = read() if entries is None else entries
     since = stale_since(stale_marks(project, entries), lane)
-    runs = [entry["seconds"] for entry in entries
-            if entry.get("event") == "run" and entry.get("project") == project and entry.get("lane") == lane
-            and number(entry.get("seconds")) and (since is None or entry["time"] > since)][-RECENT:]
-    if len(runs) < FEWEST: return None
+    runs = recent_runs(project, lane, entries, since)
+    if not runs: return None
     ordered = sorted(runs)
     return {"p90": percentile(runs), "median": ordered[len(ordered) // 2] if len(ordered) % 2
             else (ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2,
             "samples": len(runs), "staleSince": since}
+
+
+def recent_runs(project, lane, entries, since):
+    """The newest passing whole runs since the stale mark, once this Mac alone has enough for a baseline."""
+    runs = [entry["seconds"] for entry in entries
+            if entry.get("event") == "run" and entry.get("project") == project and entry.get("lane") == lane
+            and number(entry.get("seconds")) and (since is None or entry["time"] > since)][-RECENT:]
+    return runs if len(runs) >= FEWEST else []
+
+
+def explicit_timeouts(config):
+    return {name: config["lanes"][name]["timeout"] for name in lanes_of(config) if "timeout" in config["lanes"][name]}
+
+
+def timeout_warnings(project, timeouts, remote_histories):
+    """The lane's longest eligible passing run, with each Mac's sample count judged separately."""
+    if not timeouts: return []
+    here = read()
+    marks = stale_marks(project, here)
+    histories = [(offload_host.mac_name(), here, marks)]
+    for host, there in remote_histories:
+        there_marks = stale_marks(project, there)
+        for lane, when in marks.items(): there_marks[lane] = max(there_marks.get(lane, when), when)
+        histories.append((host, there, there_marks))
+    warnings = []
+    for name, timeout in timeouts.items():
+        longest, mac, samples = max(
+            ((max(runs), host, len(runs)) for host, entries, stale in histories
+             if (runs := recent_runs(project, name, entries, stale_since(stale, name)))),
+            key=lambda run: run[0], default=(0, None, 0))
+        if too_close(longest, timeout):
+            warnings.append(f"{name} timeout is {timeout:g}s, less than twice its longest recent passing run of "
+                            f"{longest:g}s on {mac} ({samples} passing runs)")
+    return warnings
+
+
+def too_close(seconds, timeout):
+    """The guide's two-times rule, shared by doctor and the run summary."""
+    return timeout is not None and timeout < 2 * seconds
+
+
+def passing_timeout_warning(name, seconds, timeout):
+    if too_close(seconds, timeout):
+        return f"{name} passed in {seconds:.1f}s, using more than half of its {timeout:g}s timeout"
 
 
 def fail_seconds(settings, found):
