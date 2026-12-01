@@ -165,6 +165,8 @@ XCODE = re.compile(r"[^\s'\"]*/Xcode[^/\s'\"]*\.app/Contents/")
 # the app a run built in its checkout, as a Pagepour Mac test run's app and its converter service were on
 # 2026-11-03, which the census listed as left over (vocaro-engineering#129).
 BUNDLE = re.compile(r"[^\s'\"]*\.(?:app|xpc|appex)/Contents/MacOS/[^/\s'\"]+(?=\s|$)")
+# The account's default adb server (vocaro/queuekeeper#419), as ps prints the daemon that launchd adopted.
+DEFAULT_ADB_SERVER = re.compile(r"(?:[^\s'\"]*/)?adb -L tcp:5037 fork-server server --reply-fd [0-9]+")
 # Characters of a leftover's command line that the census reports.
 COMMAND_LIMIT = 1000
 # How ps prints a process's start (lstart), with its spacing collapsed.
@@ -2581,14 +2583,16 @@ def lineage(table, pid):
     return line
 
 
-def leftovers(root, listed=listing, written=disk_writes):
+def leftovers(root, listed=listing, written=disk_writes, *, include_shared_services=False):
     """The account's processes that run from a checkout under root, the temporary directory or a
     simulator's device, and that no live run accounts for: what `qk remote` prints before it sends
     work, and `qk doctor` reports. It reads and reports, and stops nothing.
 
     A process runs from a place when its working directory lies in it or its command line names a
-    path in it; a program under /System is macOS's own. It is a live run's when it or an ancestor
-    is a live admission owner, as the guard or the admission log records it, or a live run of this
+    path in it. A program under /System is macOS's own. The default adb server belongs to the
+    account, even when its working directory is a checkout. Device recovery can include it.
+    A process is a live run's when it or an ancestor is a live admission owner, as the guard or
+    the admission log records it, or a live run of this
     file, as its checkout's slot lock records it, for the moments between its admissions, such as its
     checkout's placement. Some of a run's processes launchd starts or adopts, and those a live run holds are
     its own, with everything below them. A simulator's processes descend from launchd_sim, never
@@ -2676,6 +2680,8 @@ def leftovers(root, listed=listing, written=disk_writes):
         # macOS's own agents, which launchd starts, can work in the temporary directory, as
         # IMTransferAgent did on the Macs (macOS 27, October 2026).
         if process["uid"] != uid or pid in own or pid in runs or process["args"].startswith("/System/"): continue
+        if not include_shared_services and process["parent"] == 1 and DEFAULT_ADB_SERVER.fullmatch(process["args"]):
+            continue
         where = place(pid)
         if where is not None: placed[pid] = where
     # What a live run holds is its own with everything below it, as a simulator's processes are.
@@ -2725,7 +2731,8 @@ def device_users(request, listed=listing, written=disk_writes):
               for pid, process in table.items()
               if process["uid"] == uid and pid not in own and udid in process["args"].upper()
               and census not in process["args"]]
-    census = leftovers(request["root"], listed, written)
+    # The default adb server may still be using the device even when its command line does not name it.
+    census = leftovers(request["root"], listed, written, include_shared_services=True)
     if "error" in census: return census
     since = request.get("since")
     later = [row for row in census["leftovers"] if since is None or (started(row["start"]) or since) >= since - 1]
