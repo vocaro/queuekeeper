@@ -4,7 +4,12 @@ The core never imports a plugin. Each name here is a hook point: a plugin's `reg
 `load` imports the plugins it is given and calls each one's `register`."""
 import contextlib
 import importlib
+from pathlib import Path
 import sys
+
+
+class MissingFolder(ModuleNotFoundError):
+    """A plugin's module could not be found and its configured import folder is missing."""
 
 
 class Unavailable(RuntimeError):
@@ -420,7 +425,13 @@ def load(named, requiring=()):
             raise ValueError(f"plugins require each other in a cycle: {' -> '.join([*requiring, name])}")
         if folder and folder not in sys.path: sys.path.insert(0, folder)
         if folder and folder not in FOLDERS: FOLDERS.append(folder)
-        module = importlib.import_module(name)
+        try: module = importlib.import_module(name)
+        except ModuleNotFoundError as error:
+            # A plugin can still be importable elsewhere on sys.path with a missing configured folder.
+            if folder and error.name and (error.name == name or name.startswith(f"{error.name}.")) \
+                    and not Path(folder).exists():
+                raise MissingFolder(name=name, path=folder) from error
+            raise
         load(getattr(module, "REQUIRES", ()), (*requiring, name))
         module.register()
         LOADED.append(name)

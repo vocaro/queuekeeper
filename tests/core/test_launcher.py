@@ -91,6 +91,67 @@ class BootstrapTests(unittest.TestCase):
                             git.unlink()
 
 
+class PluginFolderTests(unittest.TestCase):
+    PLUGIN = "qk_fixture_kit.hooks"
+
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.project = self.base / "scratch-copy"
+        self.folder = self.base / "kit/src/python"
+        (self.project / "scripts").mkdir(parents=True)
+        shutil.copyfile(ROOT / "scripts/qk", self.project / "scripts/qk")
+
+    def qk(self, *words, with_folder=True, **variables):
+        plugin = {"module": self.PLUGIN, "path": "../kit/src/python"} if with_folder else self.PLUGIN
+        (self.project / "queuekeeper.json").write_text(json.dumps(
+            {"schemaVersion": 1, "name": "example", "plugins": [plugin], "lanes": {}}))
+        environment = host_isolation.reduced(os.environ, QUEUEKEEPER_ROOT=str(ROOT), **variables)
+        return subprocess.run([sys.executable, "scripts/qk", *words], env=environment,
+                              cwd=self.project, capture_output=True, text=True, timeout=stretched(60))
+
+    def fallback(self, source):
+        folder = self.base / "fallback"
+        package = folder / "qk_fixture_kit"
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+        (package / "hooks.py").write_text(source)
+        return self.qk("--version", PYTHONPATH=str(folder))
+
+    def test_admit_in_a_copy_with_no_sibling_names_the_missing_folder_in_one_line(self):
+        result = self.qk("admit", "--here", "--", "true")
+        self.assertEqual(result.returncode, 70, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr,
+                         f"queuekeeper: could not start: project 'example' has no folder at {str(self.folder)!r} "
+                         f"for plugin {self.PLUGIN}. Run the lane or python3 scripts/qk admit "
+                         "from a worktree of the project.\n")
+
+    def test_a_missing_plugin_in_an_existing_folder_keeps_its_import_error(self):
+        self.folder.mkdir(parents=True)
+        result = self.qk("--version")
+        self.assertEqual(result.returncode, 70, result.stderr)
+        self.assertIn("Traceback (most recent call last):", result.stderr)
+        self.assertIn("queuekeeper: could not start: ModuleNotFoundError: No module named 'qk_fixture_kit'",
+                      result.stderr)
+
+    def test_a_missing_plugin_with_no_configured_folder_keeps_its_import_error(self):
+        result = self.qk("--version", with_folder=False)
+        self.assertEqual(result.returncode, 70, result.stderr)
+        self.assertIn("queuekeeper: could not start: ModuleNotFoundError: No module named 'qk_fixture_kit'",
+                      result.stderr)
+
+    def test_a_plugin_found_elsewhere_still_loads(self):
+        result = self.fallback("def register(): print('fixture plugin registered')\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("fixture plugin registered", result.stdout)
+
+    def test_a_plugin_found_elsewhere_with_a_missing_dependency_keeps_its_import_error(self):
+        result = self.fallback("import qk_fixture_missing_dependency\n")
+        self.assertEqual(result.returncode, 70, result.stderr)
+        self.assertIn("queuekeeper: could not start: ModuleNotFoundError: "
+                      "No module named 'qk_fixture_missing_dependency'", result.stderr)
+
+
 class FollowedRootTests(unittest.TestCase):
     """bin/qk, the installed qk among them, hands over to the checkout QUEUEKEEPER_ROOT names when that is another
     checkout, as a merge queue worker's copy is to its lanes, rather than load a second Queuekeeper that a project's
