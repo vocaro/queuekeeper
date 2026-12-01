@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
 sys.path.insert(0, str(SOURCE))
-from queuekeeper import cli, lane_results, merge_queue, parallel, processes, resources
+from queuekeeper import cli, lane_results, lane_timing, merge_queue, parallel, processes, resources
 from queuekeeper.parallel import SPLITS
 import host_isolation
 from host_isolation import stretched
@@ -1106,6 +1106,75 @@ class LaneGroupTests(unittest.TestCase):
     def meet(self, mine, theirs, limit):
         return {"command": [sys.executable, "-c", RENDEZVOUS, str(self.root / mine), str(self.root / theirs), str(limit)],
                 "minimumTests": 1}
+
+    def schedule(self, members, jobs, history, *arguments):
+        lanes = {name: {"command": [sys.executable, "-c", "print('Ran 1 test')"]} for name in members}
+        self.configure({**lanes, "group": {"parallel": members, "jobs": jobs}})
+        submitted = []
+        executor = parallel.ThreadPoolExecutor
+
+        @contextlib.contextmanager
+        def watch_submissions(max_workers):
+            with executor(max_workers=max_workers) as pool, patch.object(pool, "submit", wraps=pool.submit) as submit:
+                yield pool
+                submitted.extend(call.args[1] for call in submit.call_args_list)
+
+        with patch.object(parallel, "ThreadPoolExecutor", watch_submissions), \
+                patch.object(lane_timing, "read", side_effect=history if isinstance(history, Exception) else None,
+                             return_value=history):
+            status, output = self.run_lane("--here", *arguments)
+        self.assertEqual(status, 0, output)
+        receipt = json.loads((self.root / ".build/queuekeeper/group/source.json").read_text())
+        self.assertEqual(receipt["parallel"], members)
+        self.assertEqual(receipt["startOrder"], submitted)
+        return submitted
+
+    def samples(self, **lanes):
+        return [{"event": "run", "project": "Group", "lane": lane, "seconds": seconds, "time": index + 1}
+                for lane, times in lanes.items()
+                for index, seconds in enumerate(times)]
+
+    def test_a_bounded_group_schedules_its_longest_member_first_and_clears_the_tail(self):
+        seconds = {"first": 4, "second": 4, "long": 10}
+        members = list(seconds)
+        history = self.samples(**{name: [duration] * lane_timing.FEWEST for name, duration in seconds.items()})
+
+        def finish_at(order):
+            # Advance the first available slot by the simulated duration of the next submitted member.
+            slots = [0, 0]
+            for name in order:
+                slots[slots.index(min(slots))] += seconds[name]
+            return max(slots)
+
+        listed = self.schedule(members, 2, [], "group")
+        measured = self.schedule(members, 2, history, "group")
+        self.assertEqual(listed, members)
+        self.assertEqual(measured, ["long", "first", "second"])
+        self.assertEqual((finish_at(listed), finish_at(measured)), (14, 10))
+
+    def test_unmeasured_members_go_first_and_equal_medians_keep_list_order(self):
+        members = ["short", "new", "long", "stale", "also-long"]
+        history = self.samples(short=[2] * (lane_timing.FEWEST - 1) + [100], long=[8] * lane_timing.FEWEST,
+                               stale=[1] * lane_timing.FEWEST, **{"also-long": [8] * lane_timing.FEWEST})
+        history.append({"event": "stale", "project": "Group", "lane": "stale", "time": lane_timing.FEWEST + 1})
+        self.assertEqual(self.schedule(members, 1, history, "group"), ["new", "stale", "long", "also-long", "short"])
+
+    def test_serial_keeps_list_order_with_measured_members(self):
+        members = ["short", "long"]
+        history = self.samples(short=[2] * lane_timing.FEWEST, long=[8] * lane_timing.FEWEST)
+        self.assertEqual(self.schedule(members, 1, history, "--serial", "group"), members)
+
+    def test_selection_is_ordered_only_when_it_exceeds_the_group_width(self):
+        history = self.samples(short=[2] * lane_timing.FEWEST, medium=[3] * lane_timing.FEWEST,
+                               long=[8] * lane_timing.FEWEST)
+        members = ["short", "medium", "long"]
+        self.assertEqual(self.schedule(members, 3, history, "group"), members)
+        self.assertEqual(self.schedule(members, 2, history, "group", "--", "long", "short"), ["short", "long"])
+        self.assertEqual(self.schedule(members, 1, history, "group", "--", "short", "long"), ["long", "short"])
+
+    def test_unreadable_timing_history_keeps_list_order(self):
+        members = ["short", "long"]
+        self.assertEqual(self.schedule(members, 1, OSError("unreadable history"), "group"), members)
 
     def test_a_group_runs_its_lanes_side_by_side_and_serial_runs_them_in_turn(self):
         self.configure({"left": self.meet("left", "right", stretched(60)), "right": self.meet("right", "left", stretched(60)),
