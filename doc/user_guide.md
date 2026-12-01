@@ -2604,6 +2604,11 @@ The owner prepares each added Mac once:
    ([Keychains on another Mac](#keychains-on-another-mac)).
 9. **Plugin folders.** Clone each folder the project's plugins load from beside it
    ([Plugin folders beside a project](#plugin-folders-beside-a-project)).
+10. **Project toolchains.** If lanes need tools that only some Macs have, give those lanes a
+    [label](#what-a-mac-takes) naming the toolchain. After setting up the tools, run each of those
+    lanes on the new Mac with `qk remote run LANE --host NAME`. Once each lane has passed there,
+    the owner decides whether to add the label to that Mac's `mac-settings.json`. Keep the merge
+    queue open during setup. The label keeps the lanes off the Mac until it is ready.
 
 Then run `qk doctor` and a short lane there, such as `qk remote run LANE --host NAME`.
 
@@ -2751,6 +2756,15 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
   what it needs in `"labels"` and runs only on a Mac that has every one; a group needs its lanes'
   labels as well as its own. A lane whose results hold only on one chip, such as one that compares
   rendered images byte for byte, needs a label naming it, such as `apple-m5-max`.
+
+  For a project toolchain, put the label on every lane that needs the tools. Explicit
+  `qk remote run LANE --host NAME` runs let you qualify the Mac before it carries the label.
+  FlexolioLib required `flexoliolib-toolchain` on every lane that needed its toolchain, so its
+  gate inherited the requirement from its members. The workstation already carried the label.
+  After the lanes passed on the second Mac, the owner approved adding the label there.
+  [FlexolioLib decision 0099](https://github.com/vocaro/FlexolioLib/blob/main/doc/decisions/0099-the-lanes-run-only-on-a-mac-that-carries-the-toolchain-label.md) and
+  [decision 0107](https://github.com/vocaro/FlexolioLib/blob/main/doc/decisions/0107-the-second-mac-carries-the-toolchain-label.md)
+  record the setup.
 - **Foreground.** A Mac marked `"foreground": true` lends its screen to foreground lanes without
   a window agreed beforehand. `qk farm foreground NAME` writes the mark, `--off` removes it, and
   `qk farm foreground here` marks this Mac. While no reachable Mac takes it, a foreground lane is
