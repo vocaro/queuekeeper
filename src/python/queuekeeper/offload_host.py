@@ -48,6 +48,7 @@ import fcntl
 import getpass
 import glob
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -87,6 +88,7 @@ ADMISSION_STATE = "Library/Application Support/queuekeeper"
 ADMISSION_LOGS = ("admissions.1.jsonl", "admissions.jsonl")
 # Its history of lanes' waits beside it, previous generation first, as wait_history names them (vocaro/queuekeeper#233).
 WAIT_LOGS = ("waits.1.jsonl", "waits.jsonl")
+TIMING_LOGS = ("timings.1.jsonl", "timings.jsonl")
 # The host's admission limits file, beside its log, and its slot files' directory: the legacy user-temp
 # namespace unless HEAVY_SLOT_DIR names one, as resources.py names them (#49).
 ADMISSION_LIMITS = "admission-limits.json"
@@ -1863,6 +1865,23 @@ def wait_log(since):
             except (ValueError, KeyError, TypeError): moment = None
             if moment is None or moment >= since: found.append(line)
     return {"lines": found}
+
+
+def timing_history(directory, project=None):
+    """Both generations of lane_timing's history, oldest first. A doctor survey asks for one project's run and stale records."""
+    found = []
+    for name in TIMING_LOGS:
+        try: lines = (directory / name).read_bytes().splitlines()
+        except OSError: continue
+        for line in lines:
+            try: entry = json.loads(line)
+            except ValueError: continue
+            if not isinstance(entry, dict): continue
+            when = entry.get("time")
+            if type(when) not in (int, float) or not math.isfinite(when): continue
+            if project is None or (entry.get("project") == project and entry.get("event") in ("run", "stale")):
+                found.append(entry)
+    return found
 
 
 # `qk admissions now` (vocaro-engineering#342): the folder beside the slot files where each waiting request keeps its
@@ -3739,7 +3758,11 @@ def answer(request):
     """offload_host.py's answer to a request other than a plan, for `qk doctor`, `qk remote`,
     `qk remote setup`, `qk remote foreground`, `devices recover` and `qk keychain recover`. A census before a dispatch can
     also name repositories to advertise, and then says what each advertises and which Git does so."""
-    if "toolchain" in request: return toolchain(request["toolchain"])
+    if "toolchain" in request:
+        found = toolchain(request["toolchain"])
+        if isinstance(request.get("timingProject"), str):
+            found["timingHistory"] = timing_history(admission_directory(), request["timingProject"])
+        return found
     if "join" in request: return join(request["join"])
     if "keychain" in request: return keychain(request["keychain"])
     if "foreground" in request: return foreground()

@@ -985,6 +985,23 @@ class RunLoads(unittest.TestCase):
         self.assertEqual(report.lines(1, None)[2], "  load: the one-minute load could not be read, and the CPU busy "
                                                    "share could not be read")
 
+    def test_the_sender_prints_a_dispatched_passing_runs_timeout_warning_once(self):
+        ran = self.root / ".build/queuekeeper/remote" / lane_report.remote.DISPATCHES / "script-tests" / \
+            f"20270115T080000Z-{os.getpid()}"
+        ran.mkdir(parents=True)
+        (ran / "run.log").write_text("Ran 3 tests in 0.1s\n\nOK\n")
+        warning = "script-tests passed in 100.4s, using more than half of its 117s timeout"
+        (ran / "source.json").write_text(json.dumps({"host": "build-host", "timeoutWarning": "sender's warning",
+            "result": {"exitStatus": 0, "receipt": {"outcome": "passed", "timeoutWarning": warning}}}))
+        report = lane_report.Report()
+        report.root, report.lane, report.began = self.root, "script-tests", 1_800_000_000
+        lines = report.lines(0, None)
+        self.assertEqual(lines[0], "qk run script-tests: passed, on build-host")
+        self.assertEqual([line for line in lines if line.startswith("  warning: ")], [f"  warning: {warning}"])
+        self.assertNotIn(f"  warning: {warning}", report.lines(lane_results.UNMEASURED, None))
+        (ran / "source.json").write_text(json.dumps({"host": "build-host", "result": {"exitStatus": 0, "receipt": {}}}))
+        self.assertFalse(any(line.startswith("  warning: ") for line in report.lines(0, None)))
+
     def test_a_failed_lanes_receipt_keeps_the_load_of_this_mac_over_its_run(self):
         (self.root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example", "lanes": {
             "lane": {"command": [sys.executable, "-c", "import sys; print('no'); sys.exit(1)"]}}}))

@@ -1933,7 +1933,11 @@ def perform(argv, report):
             warnings += git_hooks.check(root, config.get("gitHooks"), repair=not check_only)
             # Each of the farm's Macs that take work now is compared with this Mac, in the farm's order: a difference
             # is an error, and a Mac that cannot be reached is unchecked. A farm with none compares this Mac with none.
+            timing_histories = []
             def consider(report):
+                # A repair can replace the survey, so take its timing history before applying fixes.
+                if entries := report.get("remote", {}).pop("timingHistory", None):
+                    timing_histories.append((report.get("name") or report["host"], entries))
                 return report if check_only else fix_hosts(root, report)
 
             def callbacks(checks):
@@ -1947,8 +1951,12 @@ def perform(argv, report):
                        for check in (*plugins.HOST_CHECKS, *plugins.DOCTOR, *plugins.DOCTOR_CHECKS)):
                     warnings.append("some plugin checks did not opt in to doctor --check-only and were skipped")
             remote.remember_unanswered()  # a Mac away costs one connect timeout here, not one per reading (#207)
-            compared = [consider(remote.compare_hosts(host)) for host in farm.destinations()] \
-                or [consider(remote.compare_hosts())]
+            timeouts = lane_timing.explicit_timeouts(config)
+            project = project_name(root, config)
+            survey = {"timing_project": project} if timeouts else {}
+            compared = [consider(remote.compare_hosts(host, **survey)) for host in farm.destinations()] \
+                or [consider(remote.compare_hosts(**survey))]
+            warnings += lane_timing.timeout_warnings(project, timeouts, timing_histories)
             for check in callbacks(plugins.HOST_CHECKS): check(root, config, compared)
             if trial.active(): warnings.append(f"{trial.refusal('the fixes')}; its state is under {trial.folder()}")
             # Each lane no Mac of the farm takes by its own settings: its labels or its kind (vocaro/queuekeeper#224).
@@ -2194,6 +2202,7 @@ def perform(argv, report):
                                       and args.lane != PROVISION and not os.environ.get(remote.DISPATCHER)) else None
             # The run's lane_timing.Pace, once its own work starts, which a passing whole run adds to its history.
             timed = {"pace": None}
+            command_seconds = 0.0
             keys = lane_devices(lane)
             admission = None
             # remote.asleep()'s reading as the lane's command starts, for the sleep its run spans (slept_since).
@@ -2264,6 +2273,7 @@ def perform(argv, report):
                 receipt.update(command=command, arguments=extra, timeout=limit)
                 def execute(on_stop=None):
                     def work():
+                        nonlocal command_seconds
                         env = shims.environment(parallel.results_environment(directory / "results"), tree)
                         # The lane's place against its own recent passing runs, from the start of its own work
                         # (lane_timing): a series or a filtered run is no run its baseline measures.
@@ -2300,7 +2310,9 @@ def perform(argv, report):
                         status = None
                         try:
                             with refusals or contextlib.nullcontext():
+                                started = time.monotonic()
                                 status = commands()
+                                command_seconds = time.monotonic() - started
                             return status
                         finally:
                             # What the sandbox refused, said by the summary of a run that did not pass (lane_report).
@@ -2575,6 +2587,10 @@ def perform(argv, report):
             if pace is not None and status == 0:
                 lane_timing.record(project_name(root, config), args.lane, time.monotonic() - pace.began,
                                    receipt["project"].get("revision"))
+            if status == 0:
+                warning = lane_timing.passing_timeout_warning(args.lane, command_seconds,
+                                                              limit if "timeout" in lane else None)
+                if warning: receipt["timeoutWarning"] = warning
             concluded(status, **({"unmeasured": unmeasured} if status == lane_results.UNMEASURED else {}),
                       **({"beforeTests": before} if before is not None else {}))
             if status == 0 and whole and keys and admission is not None and plugins.DEVICES.device_lane_passed(directory / "results", keys):

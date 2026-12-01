@@ -281,7 +281,7 @@ class Doctor(unittest.TestCase):
         fix.assert_not_called()
         recover.assert_not_called()
         self.assertEqual([call.args for call in asked.call_args_list],
-                         [(host["ssh"], {"toolchain": developer}) for host in (west, east)])
+                         [(host["ssh"], {"toolchain": developer, "timingProject": "Example"}) for host in (west, east)])
         reports = json.loads(output.getvalue())["farm"]
         self.assertEqual([(report["name"], report["host"], report["remote"]["model"]) for report in reports],
                          [(host["name"], host["ssh"], "Mac17,6") for host in (west, east)])
@@ -322,7 +322,7 @@ class QueueDoctor(unittest.TestCase):
                    "mini": {"host": "mini", "errors": ["the default Xcodes differ"], "unchecked": [],
                             "pythonCrashes": {}, "remote": {"hostHealth": SWAPPING}}}
         with tempfile.TemporaryDirectory() as directory, farm_fixture.only("build", "mini"), \
-                patch.object(remote, "compare_hosts", side_effect=lambda host=None: reports[host]) as compared, \
+                patch.object(remote, "compare_hosts", side_effect=lambda host, **_: reports[host]) as compared, \
                 patch.object(cli.shutil, "which", return_value="/usr/bin/true"), \
                 patch.object(cli, "source_identity", return_value={}), \
                 patch.object(offload_host, "host_health", return_value=reading()), \

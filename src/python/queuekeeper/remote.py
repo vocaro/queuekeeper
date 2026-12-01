@@ -4285,9 +4285,11 @@ def ask(host, request, timeout=SURVEY_TIMEOUT, unsent=False, program=None):
         raise no_toolkit(host, found.returncode, last_line(found.stderr)) from None
 
 
-def survey(host, developer):
+def survey(host, developer, *, timing_project=None):
     """Another Mac's offload_host.toolchain, read in its login shell as a run there reads it."""
-    return ask(host, {"toolchain": developer})
+    request = {"toolchain": developer}
+    if timing_project is not None: request["timingProject"] = timing_project
+    return ask(host, request)
 
 
 def screen_there(host):
@@ -5226,7 +5228,7 @@ def python_crash_notes(hosts):
     return notes
 
 
-def compare_hosts(host=None):
+def compare_hosts(host=None, *, timing_project=None):
     """Compare this Mac with one farm Mac for `qk doctor`, with optional plugin inventory checks.
 
     An unreachable Mac is unchecked, so work can keep running here. A refusal to log in, slow first
@@ -5251,7 +5253,7 @@ def compare_hosts(host=None):
         if host in RENAMED: report["errors"].append(f"{host} was renamed from {RENAMED[host]['from']} to "
                                                     f"{RENAMED[host]['to']}, which queuekeeper finds again in each run; "
                                                     f"{renamed_fix(host)}")
-        there = report["remote"] = survey(host, developer)
+        there = report["remote"] = survey(host, developer, timing_project=timing_project)
         report["pythonCrashes"][host] = there.get("pythonCrashes", {"notes": ["host did not report Python crashes"]})
     except Unreachable as away:
         if UNANSWERED is not None and not getattr(away, "answered", False): UNANSWERED.setdefault(host, time.monotonic())

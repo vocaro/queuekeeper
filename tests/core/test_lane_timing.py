@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 import host_isolation
 from host_isolation import stretched
-from queuekeeper import agent_results, budgets, cli, config, lane_timing, lane_wait, merge_queue, offload_host, processes
+from queuekeeper import agent_results, budgets, cli, config, lane_timing, lane_wait, merge_queue, offload_host, processes, remote
+from test_support import farm as farm_fixture
 
 
 def history(tmp):
@@ -287,6 +288,113 @@ class LaneRunTests(unittest.TestCase):
             self.assertEqual(set(found["lanes"]), {"a", "b"})
             self.assertTrue(found["words"].startswith("b ran past"), "a failure's words come first")
             self.assertIn("a has run 1m41s", found["words"])
+
+
+class TimeoutWarningTests(unittest.TestCase):
+    project, run_lane = LaneRunTests.project, LaneRunTests.run_lane
+    doctor_warning = ("script-tests timeout is 117s, less than twice its longest recent passing run of "
+                      "100.4s on build-mac (20 passing runs)")
+    run_warning = "  warning: script-tests passed in 100.4s, using more than half of its 117s timeout"
+
+    def test_doctor_uses_the_longest_pass_on_the_slower_mac(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), tempfile.TemporaryDirectory() as directory:
+            lane = "script-tests"
+            self.project(directory, {lane: {"command": ["true"], "timeout": 117}})
+            for at in range(5): lane_timing.record("timed", lane, 50, at=at + 1)
+            lane_timing.mark_stale("timed", [lane], "new case mix", at=20)
+            for at in range(5): lane_timing.record("timed", lane, 53, at=at + 21)
+            other = Path(directory) / "remote-history"
+            other.mkdir()
+            with history(str(other)):
+                lane_timing.record("timed", lane, 110, at=19)
+                lane_timing.record("timed", lane, 108, at=21)
+                # The last 19 ordinary passes and a slower complete pass, which p90 would miss.
+                for at in range(19): lane_timing.record("timed", lane, 57, at=at + 22)
+                (other / lane_timing.HISTORY).rename(other / lane_timing.PREVIOUS)
+                lane_timing.record("timed", lane, 100.4, at=41)
+                lane_timing.record("another-project", lane, 110, at=42)
+            def ask(host, request):
+                self.assertEqual(host, "second")
+                with patch.object(offload_host, "admission_directory", return_value=other):
+                    answer = offload_host.answer(request)
+                self.assertTrue(all(row["project"] == "timed" for row in answer["timingHistory"]))
+                return answer
+            with farm_fixture.only(farm_fixture.mac("second", "build-mac")), \
+                    patch.object(remote, "connection", return_value={}), \
+                    patch.object(remote, "slow_connection", return_value=None), \
+                    patch.object(remote, "reachable"), patch.object(remote, "ask", side_effect=ask), \
+                    patch.object(remote, "leftover_census", return_value=({"leftovers": []}, None)), \
+                    patch.object(remote, "compare_device_records"), patch.object(remote, "unplaceable_lanes", return_value=[]), \
+                    patch.object(offload_host, "toolchain", side_effect=lambda _: {"hostHealth": {"largest": []}}), \
+                    patch.object(cli, "fix_hosts", side_effect=lambda _, report: {**report, "remote": {}}) as fixed, \
+                    contextlib.redirect_stdout(StringIO()) as out:
+                status = cli.main(["--project", directory, "doctor"])
+            doctor = json.loads(out.getvalue())
+            self.assertEqual(status, 0, doctor)
+            self.assertEqual([line for line in doctor["warnings"] if line.startswith("script-tests timeout")],
+                             [self.doctor_warning])
+            self.assertNotIn("timingHistory", fixed.call_args.args[1]["remote"])
+
+    def test_doctor_needs_five_passing_runs_per_mac(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), patch.object(offload_host, "mac_name", return_value="desk"):
+            lane_timing.mark_stale("P", ["lint"], "new workload", at=100)
+            for at in range(4): lane_timing.record("P", "lint", 79, at=at + 101)
+            with tempfile.TemporaryDirectory() as there, history(there):
+                lane_timing.record("P", "lint", 75, at=99)
+                for at in range(4): lane_timing.record("P", "lint", 95, at=at + 101)
+                entries = lane_timing.read()
+            self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 100}, [("mini", entries)]), [])
+            lane_timing.record("P", "lint", 79, at=105)
+            self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 100}, [("mini", entries)]),
+                             ["lint timeout is 100s, less than twice its longest recent passing run of "
+                              "79s on desk (5 passing runs)"])
+            self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 158}, []), [])
+
+    def test_run_summary_warns_once_without_changing_the_pass(self):
+        status, said, receipt = self.timed_run(100.4, 117)
+        self.assertEqual(status, 0, said)
+        self.assertIn("  tests: 3 passed, 0 failed, 0 skipped, 0 unmeasured", said)
+        self.assertEqual(said.splitlines().count(self.run_warning), 1, said)
+        self.assertEqual(receipt["timeoutWarning"], self.run_warning.removeprefix("  warning: "))
+
+    def test_run_summary_is_quiet_at_exactly_half(self):
+        status, said, receipt = self.timed_run(58.5, 117)
+        self.assertEqual(status, 0, said)
+        self.assertNotIn("timeoutWarning", receipt)
+        self.assertNotIn("using more than half", said)
+        status, said, _ = self.timed_run(59, 117)
+        self.assertEqual(status, 0, said)
+        self.assertIn("  warning: script-tests passed in 59.0s, using more than half of its 117s timeout", said)
+
+    def test_run_summary_is_quiet_without_a_declared_limit(self):
+        status, said, receipt = self.timed_run(4000, None)
+        self.assertEqual(status, 0, said)
+        self.assertNotIn("timeoutWarning", receipt)
+        self.assertNotIn("using more than half", said)
+
+    def test_a_run_that_fails_test_count_validation_keeps_no_warning(self):
+        status, said, receipt = self.timed_run(100.4, 117, skipped=1)
+        self.assertNotEqual(status, 0, said)
+        self.assertEqual(receipt["outcome"], "unmeasured", receipt)
+        self.assertNotIn("timeoutWarning", receipt)
+        self.assertNotIn("using more than half", said)
+
+    def timed_run(self, seconds, timeout, *, skipped=0):
+        clock = Clock()
+        def command(_argv, *, log_path, **_):
+            clock.now += seconds
+            outcome = f"OK (skipped={skipped})" if skipped else "OK"
+            log_path.write_text(f"Ran 3 tests in 0.1s\n\n{outcome}\n")
+            return 0
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), tempfile.TemporaryDirectory() as directory, \
+                patch.object(cli, "time", wraps=time) as run_time, patch.object(processes, "run", side_effect=command):
+            run_time.monotonic.side_effect = clock
+            lane = {"command": ["true"], "minimumTests": 3, "exactTests": True}
+            if timeout is not None: lane["timeout"] = timeout
+            self.project(directory, {"script-tests": lane})
+            status, said = self.run_lane(directory, "script-tests")
+            receipt = json.loads((Path(directory) / ".build/queuekeeper/script-tests/source.json").read_text())
+        return status, said, receipt
 
 
 class TargetTests(unittest.TestCase):
