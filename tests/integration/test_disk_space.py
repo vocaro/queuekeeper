@@ -7,11 +7,12 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import cli, config, disk, lane_results, lane_wait, processes, resources
@@ -130,14 +131,26 @@ class ConfiguredFloorTests(unittest.TestCase):
 class SupervisionTests(unittest.TestCase):
     def test_a_disk_that_runs_short_stops_the_command_and_the_run_is_out_of_space(self):
         """On 2026-11-14 a gate that ran out of space hung for about 90 minutes instead of ending."""
-        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(StringIO()) as said, \
-                patch.object(processes, "SPACE_POLL", 0):
-            began = time.monotonic()
-            with self.assertRaises(processes.OutOfSpace) as raised:
-                # Fixed: the 60 s sleep outlasts the first reading under any load.
-                processes.run([sys.executable, "-c", "import time; time.sleep(60)"], cwd=directory,
-                              log_path=Path(directory) / "run.log", kill_after=5, space=lambda: "the volume is full")
-            self.assertLess(time.monotonic() - began, 45)
+        child = Mock(pid=100, returncode=None)
+        child.poll.side_effect = lambda: child.returncode
+        running = {child.pid: (os.getpid(), child.pid, "start")}
+        room = Mock(side_effect=[None, "the volume is full"])
+        clock = Mock(wraps=time)
+        clock.monotonic.return_value = 0
+        clock.sleep.return_value = None
+
+        def stop_child(_group, signum):
+            child.returncode = -signum
+
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(StringIO()) as said:
+            with patch.object(processes, "SPACE_POLL", 0), patch.object(processes, "time", clock), \
+                    patch.object(processes.subprocess, "Popen", return_value=child), \
+                    patch.object(processes, "snapshot", side_effect=[running, running, {}]), \
+                    patch.object(processes.os, "killpg", side_effect=stop_child) as sent, \
+                    self.assertRaises(processes.OutOfSpace) as raised:
+                processes.run(["work"], cwd=directory, log_path=Path(directory) / "run.log", space=room)
+            sent.assert_called_once_with(child.pid, signal.SIGTERM)
+            self.assertEqual(room.call_count, 2)
             # A timeout's kind: unmeasured, not failed.
             self.assertIsInstance(raised.exception, processes.TimedOut)
             self.assertIn("the disk ran short of space", str(raised.exception))
@@ -150,22 +163,18 @@ class SupervisionTests(unittest.TestCase):
     def test_a_group_found_again_leaves_the_reading_of_space_as_it_was(self):
         """supervise names each process group or session `space` in its loop: a group closed and then found again
         once replaced the reading with a number, and the queue's own gate failed on `'int' object is not callable`."""
-        real, calls = processes.snapshot, []
-        def flickers():
-            calls.append(None)
-            found = real()
-            # The second sample misses the root, so its group closes; the third finds it again.
-            if len(calls) == 2: found = {pid: row for pid, row in found.items() if row[0] != os.getpid()}
-            return found
-        readings = []
+        child = Mock(pid=100, returncode=None)
+        child.poll.side_effect = [None, None, 4, 4]
+        running = {child.pid: (os.getpid(), child.pid, "start")}
+        room = Mock(return_value=None)
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(StringIO()), \
-                patch.object(processes, "SPACE_POLL", 0), patch.object(processes, "snapshot", flickers):
-            # Fixed: the root stays long enough for several samples under any load, then exits 4.
-            status = processes.supervise([sys.executable, "-c", "import time; time.sleep(1); raise SystemExit(4)"],
-                                         cwd=directory, space=lambda: readings.append(None))
+                patch.object(processes, "SPACE_POLL", 0), \
+                patch.object(processes.subprocess, "Popen", return_value=child), \
+                patch.object(processes, "snapshot", side_effect=[running, {}, running, {}]):
+            # The second sample misses the live root; the third finds it again. The final census is empty.
+            status = processes.supervise(["work"], cwd=directory, space=room)
         self.assertEqual(status, 4)
-        self.assertGreater(len(calls), 3)
-        self.assertGreater(len(readings), 2)
+        self.assertEqual(room.call_count, 2)
 
     def test_an_admission_whose_record_finds_the_disk_full_stops_its_command(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(StringIO()) as said, \
