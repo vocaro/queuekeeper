@@ -1334,6 +1334,16 @@ def main(argv=None):
             # Before the plugins load: one loaded from its pinned folder finds further folders by these.
             os.environ.update(pins.exported(pins.held()))
             load_plugins(argv)
+        except plugins.MissingFolder as error:
+            root = project_folder(argv).resolve()
+            config = {}
+            with contextlib.suppress(OSError, ValueError):
+                value = json.loads((root / CONFIG_FILE).read_text())
+                if isinstance(value, dict): config = value
+            print(f"{lane_results.TOOL_SAID}project {project_name(root, config)!r} has no folder at {error.path!r} "
+                  f"for plugin {error.name}. Run the lane or {qk_said('admit', root)} from a worktree of the project.",
+                  file=sys.stderr, flush=True)
+            return lane_results.TOOL_NOT_STARTED
         except Exception as error:  # noqa: BLE001
             return could_not_start(error)
         # qk run names the project's main checkout in os.environ for its lane's commands; afterwards it is as it was, so
