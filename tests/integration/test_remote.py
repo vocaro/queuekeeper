@@ -8283,11 +8283,11 @@ case "$1" in
         shift
         echo "$*" >> "$prefix/installs.log"
         for formula in "$@"; do
-            touch "$prefix/installed-$formula"
+            echo '{"formulae": [{"installed": [{"version": "1"}]}]}' > "$prefix/installed-$formula"
             if [ "$formula" = python ]; then ln -sf "$FAKE_PYTHON" "$prefix/bin/python3"; fi
         done ;;
     info)
-        if [ -e "$prefix/installed-$3" ]; then echo '{"formulae": [{"installed": [{"version": "1"}]}]}'
+        if [ -e "$prefix/installed-$3" ]; then cat "$prefix/installed-$3"
         else echo '{"formulae": [{"installed": []}]}'; fi ;;
     *) exit 1 ;;
 esac
@@ -8315,11 +8315,13 @@ class RemoteSetupTests(unittest.TestCase):
             host_isolation.executable(tools / name)
         self.prefix = base / "homebrew"
         self.brew = self.prefix / "bin/brew"
+        self.local_prefix = base / "local-homebrew"
+        self.install_homebrew(self.local_prefix / "bin/brew")
         self.project = base / "example"
         self.project.mkdir()
         (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example"}))
         self.environment = patch.dict(os.environ, {
-            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_HOME": str(self.home),
+            "PATH": f"{self.local_prefix}/bin:{tools}:{os.environ['PATH']}", "FAKE_HOME": str(self.home),
             "FAKE_SHELL": str(tools / "login-shell"), "FAKE_PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "FAKE_PYTHON": sys.executable})
         self.environment.start()
@@ -8332,10 +8334,23 @@ class RemoteSetupTests(unittest.TestCase):
         self.environment.stop()
         self.temp.cleanup()
 
-    def install_homebrew(self):
-        self.brew.parent.mkdir(parents=True)
-        self.brew.write_text(FAKE_BREW)
-        host_isolation.executable(self.brew)
+    def install_homebrew(self, brew=None):
+        brew = brew or self.brew
+        brew.parent.mkdir(parents=True)
+        brew.write_text(FAKE_BREW)
+        host_isolation.executable(brew)
+
+    def formula_inventory(self, prefix, **versions):
+        for formula, installed in versions.items():
+            (prefix / f"installed-{formula}").write_text(json.dumps({
+                "formulae": [{"installed": [{"version": version} for version in installed]}]}))
+
+    def setup_version_checks(self):
+        self.install_homebrew()
+        self.brew.with_name("python3").symlink_to(sys.executable)
+        self.formula_inventory(self.prefix, **dict.fromkeys(remote.SETUP_FORMULAE, ["1"]))
+        self.profile = self.home / ".zprofile"
+        self.profile.write_text(f'eval "$({self.brew} shellenv)"\n')
 
     def qk(self, *arguments):
         with contextlib.redirect_stdout(StringIO()) as output, contextlib.redirect_stderr(StringIO()) as error:
@@ -8364,6 +8379,7 @@ class RemoteSetupTests(unittest.TestCase):
         for line in ["ok      Homebrew at", f"ok      python3 is {self.prefix}/bin/python3", "ok      numpy",
                      "ok      epubcheck", "ok      import json", "fake is ready for qk remote"]:
             self.assertIn(line, output)
+        self.assertNotIn("numpy: this Mac", output)
         # Again: the PATH line is not written twice, and what is installed stays installed.
         status, output, error = self.qk("numpy", "epubcheck")
         self.assertEqual(status, 0, output + error)
@@ -8394,6 +8410,37 @@ class RemoteSetupTests(unittest.TestCase):
         self.assertEqual(status, 1)
         for line in ["MISSING Homebrew's python3 first", "MISSING numpy", "MISSING import no_such_module"]:
             self.assertIn(line, output)
+
+    def test_check_reports_named_formula_versions_and_only_warns_when_they_differ(self):
+        self.setup_version_checks()
+        profile = self.profile.read_text()
+        self.formula_inventory(self.local_prefix, **{"mupdf-tools": ["1.28.2"], "poppler": ["26.04.0", "25.12.0"]})
+        self.formula_inventory(self.prefix, **{"mupdf-tools": ["1.28.7"], "poppler": ["25.12.0", "26.04.0"]})
+        status, output, error = self.qk("mupdf-tools", "poppler", "--check")
+        self.assertEqual(status, 0, output + error)
+        self.assertIn("mupdf-tools: this Mac 1.28.2, fake 1.28.7", output)
+        self.assertIn("poppler: this Mac 25.12.0, 26.04.0, fake 25.12.0, 26.04.0", output)
+        self.assertIn("fake is ready for qk remote", output)
+        self.assertNotIn("python: this Mac", output)
+        self.assertEqual(error, "setup: warning: mupdf-tools versions differ (this Mac 1.28.2, fake 1.28.7)\n")
+        self.assertEqual(self.installs(), [])
+        self.assertFalse((self.local_prefix / "installs.log").exists())
+        self.assertEqual(self.profile.read_text(), profile)
+
+    def test_check_reports_unavailable_versions_and_preserves_remote_readiness(self):
+        self.setup_version_checks()
+        self.formula_inventory(self.prefix, qpdf=["12.4.0"])
+        status, output, error = self.qk("--check", "qpdf")
+        self.assertEqual(status, 0, output + error)
+        self.assertIn("qpdf: this Mac unavailable, fake 12.4.0", output)
+        self.assertNotIn("versions differ", error)
+
+        self.formula_inventory(self.local_prefix, poppler=["26.04.0"])
+        status, output, error = self.qk("--check", "poppler")
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("MISSING poppler", output)
+        self.assertIn("poppler: this Mac 26.04.0, fake unavailable", output)
+        self.assertNotIn("versions differ", error)
 
     def test_the_apple_doctor_registers_with_and_without_the_inventory_hook(self):
         callbacks = ("REMOTE_SETUP_CHECKS", "REQUIRED_COMMANDS", "HOST_FIXES", "DOCTOR", "DOCTOR_WITHOUT_REPAIRS")
