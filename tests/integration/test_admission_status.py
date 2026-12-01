@@ -248,11 +248,20 @@ class HoldersTests(Namespace):
         self.assertAlmostEqual(waiter["lastAskedSeconds"], 250, delta=5)
 
     def test_a_farm_queue_place_names_its_sender_beside_its_observation_once(self):
+        self.check_farm_queue_place("Tue Dec  1 12:00:00 2026")
+
+    def test_a_farm_queue_place_with_a_two_digit_start_day(self):
+        self.check_farm_queue_place("Thu Dec 10 12:00:00 2026")
+
+    def check_farm_queue_place(self, start):
+        # The queue stores the process start as ps prints it. The census collapses its whitespace.
+        keeper_start = " ".join(start.split())
         identity = "f" * 32
-        place_holder.place_held(identity, {"identity": identity, "pid": os.getpid(), "start": self.start,
+        place_holder.place_held(identity, {"identity": identity, "pid": os.getpid(), "start": start,
                                            "label": "Farm gate", "queuedAt": time.time() - 15,
                                            "wholeHost": True, "heldFor": "studio"})
-        place, = self.read()["waiters"]
+        with patch.object(offload_host, "census", return_value={os.getpid(): keeper_start}):
+            place, = self.read()["waiters"]
         self.assertEqual((place["heldFor"], place["reason"], place["holdsBack"]), ("studio", None, True))
 
         folder = self.directory / resources.WAITS
@@ -265,7 +274,7 @@ class HoldersTests(Namespace):
         }))
         files = tree(self.temp.name)
         words, output = [], []
-        with patch.object(offload_host, "census", return_value={os.getpid(): self.start, observer_pid: observer_start}):
+        with patch.object(offload_host, "census", return_value={os.getpid(): keeper_start, observer_pid: observer_start}):
             self.assertEqual(resources.now_main(["--here"], out=words.append), 0)
             self.assertEqual(resources.now_main(["--here", "--json"], out=output.append), 0)
         self.assertEqual(sum("Farm gate:" in line for line in words), 1)
@@ -280,7 +289,7 @@ class HoldersTests(Namespace):
 
         # A reused observation PID must not lend its reason or request to the still-live keeper.
         words.clear()
-        with patch.object(offload_host, "census", return_value={os.getpid(): self.start, observer_pid: self.start}):
+        with patch.object(offload_host, "census", return_value={os.getpid(): keeper_start, observer_pid: keeper_start}):
             keeper, = self.read()["waiters"]
             self.assertEqual(resources.now_main(["--here"], out=words.append), 0)
         self.assertIn("place held for work sent by studio", "\n".join(words))
