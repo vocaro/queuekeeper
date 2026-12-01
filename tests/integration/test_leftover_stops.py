@@ -123,6 +123,37 @@ class StopTests(Fixture):
         self.assertEqual([item["pid"] for item in report["eligible"]], [LEFTOVER])
         self.assertIn(f"would stop PID {LEFTOVER}", "\n".join(remote.reap_lines("build-host", {"processes": report})))
 
+    def test_dispatch_omits_the_shared_adb_server_and_keeps_other_unexplained_processes(self):
+        adb = "adb -L tcp:5037 fork-server server --reply-fd 4"
+        default_servers = [LEFTOVER + 1, LEFTOVER + 2]
+        self.process(default_servers[0], 1, adb, cwd=str(self.slot))
+        self.process(default_servers[1], 1, f"/opt/android-sdk/platform-tools/{adb}", cwd=str(self.slot))
+        others = [
+            (1, adb.replace("tcp:5037", "tcp:15037")),
+            (1, "adb shell getprop"),
+            (1, f"/bin/sh -c {adb}"),
+            (OTHER_RUN, adb),
+        ]
+        other_pids = [LEFTOVER + 10 + offset for offset in range(len(others))]
+        for pid, (parent, command) in zip(other_pids, others):
+            self.process(pid, parent, command, cwd=str(self.slot))
+
+        report = self.stop()
+        self.assertEqual(self.killed, [(LEFTOVER, signal.SIGTERM)])
+        self.assertEqual([item["pid"] for item in report["kept"]], other_pids)
+        census = offload_host.leftovers(remote.ROOT, listed=self.listed, written=lambda _: 0)
+        self.assertEqual([row["pid"] for row in census["leftovers"]], other_pids)
+        said = "\n".join([*remote.reap_lines("build-host", {"processes": report}, listing=False),
+                          *remote.leftover_lines("build-host", census, None)])
+        for pid in default_servers: self.assertNotIn(f"PID {pid}", said)
+        for pid in other_pids: self.assertIn(f"did not stop PID {pid}", said)
+
+    def test_physical_device_recovery_still_reports_the_shared_adb_server(self):
+        self.process(LEFTOVER + 1, 1, "adb -L tcp:5037 fork-server server --reply-fd 4", cwd=str(self.slot))
+        request = {"root": remote.ROOT, "udid": "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"}
+        census = offload_host.device_users(request, listed=self.listed, written=lambda _: 0)
+        self.assertIn(LEFTOVER + 1, [row["pid"] for row in census["leftovers"]])
+
     def test_a_rebooted_simulator_is_reported_but_is_outside_checkout_cleanup(self):
         simulator = LEFTOVER + 200
         device = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"

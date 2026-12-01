@@ -4835,15 +4835,16 @@ A process is a **leftover** when it is the account's, runs from a farm checkout
 (`~/Development/queuekeeper-farm/checkouts`), the temporary folder or a simulator's device folder,
 and no live run accounts for it. A live admission owner and its descendants account for their
 processes, as do a simulator a live run reserved or names, and Xcode programs or built apps running
-from the slot of a live admission that started before them. Programs under `/System` are never
-listed.
+from the slot of a live admission that started before them. The dispatch and doctor reports omit
+programs under `/System` and the account's default Android Debug Bridge server on TCP port 5037.
+Android runs share that server even when it started in a checkout, and cleanup leaves it running.
 
 Each leftover is listed with its PID, parent, start, command line, where it runs from, and the bytes
 it and its descendants have written.
 
-**The search only reports.** A failed search says why, and the work is sent anyway. Whether to stop
-a listed process is the owner's decision; tell the owner what it lists, with PIDs and writes. Two
-exceptions are cleaned up automatically:
+**The search only reports.** A failed search says why, and the work is sent anyway. Give the owner
+the PID, start time, command line and disk writes for any unexplained process. The owner decides
+whether to stop it. Queuekeeper cleans up two kinds of leftovers automatically:
 
 - **What an ended run provably launched.** While a dispatch holds a slot, it records each process
   launchd starts from that slot's built executables in `SLOT.launched.jsonl`. Afterward, cleanup
