@@ -173,3 +173,38 @@ Which event tags a given vendor's build logs for a heads-up banner is not yet ve
 - On a farm, `qk doctor` compares the installed revisions of platform-tools, the emulator and system images.
   Differences are errors. A Mac whose SDK inventory could not be read is listed under `unchecked`. Use
   `sdkmanager --list_installed` on the Macs to check which revisions need to be aligned.
+
+### Copy accepted SDK licenses to a build Mac
+
+Google supports copying the SDK's `licenses/` files from a Mac that already accepted the
+agreements. Use the actual SDK directories on both Macs. [Android SDK setup](https://developer.android.com/studio/intro/update#download-with-gradle)
+
+In a linked worktree, copy the accepted files into a non-ignored directory. Queuekeeper sends
+that directory as part of the checkout snapshot. Set `SOURCE_SDK` to the source SDK directory,
+then name the destination SDK directory on the build Mac in the last argument:
+
+```sh
+mkdir accepted-sdk-licenses
+cp "$SOURCE_SDK"/licenses/* accepted-sdk-licenses/
+qk remote admit --host build-host -- sh -eu -c '
+  sdk=$2
+  test -d "$sdk"
+  mkdir -p "$sdk/licenses"
+  for record in "$1"/*; do
+    destination="$sdk/licenses/${record##*/}"
+    if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
+      cp -n "$record" "$destination"
+    fi
+    if ! cmp -s "$record" "$destination"; then
+      printf "Review the differing SDK license record %s on this Mac.\n" "$destination" >&2
+      exit 1
+    fi
+  done
+' sh accepted-sdk-licenses /path/to/build-mac-sdk
+```
+
+The admitted command copies missing files and verifies that the destination has matching
+contents. It stops on a differing record and preserves that file for review. Pass the files
+as checkout inputs. A fingerprint written inline in the command can look like an older
+iPhone's hardware UDID and require a reservation. After the dispatch finishes, remove the staged
+directory from this worktree.
