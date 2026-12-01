@@ -653,13 +653,19 @@ def unittest_parser(add_help=True):
     return parser
 
 
-def unittest_main(argv):
+def parse_unittest_args(argv):
+    """Read the runner's arguments and check their values before admission or test discovery."""
     parser = unittest_parser()
     args = parser.parse_args(argv)
     if args.jobs < 1: parser.error("--jobs needs at least 1")
     if args.batch_size is not None and (args.batch_size < 1 or args.split != "class"):
         parser.error("--batch-size needs a positive count and --split class")
     if args.timeout <= 0: parser.error("--timeout needs a positive number of seconds")
+    return args
+
+
+def unittest_main(argv):
+    args = parse_unittest_args(argv)
     # Its first line names the folder that keeps its progress whatever its standard output is (run_progress).
     progress = run_progress.tracker(["qk", "unittest", *argv])
     status = None

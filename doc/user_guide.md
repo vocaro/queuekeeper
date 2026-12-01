@@ -1823,8 +1823,8 @@ it reports skipped XCTest tests as passed and prints no total to count.
   failure that passes alone lets the run go on. Such a run starts with the test classes that failed
   in the repository's `--fail-fast` runs of the last 14 days, the latest first, since a failure
   tends to come back where one just was. Queuekeeper's own gate runs this way.
-- **Admission.** Started outside a lane, `qk unittest` is admitted like `qk admit`. `--unadmitted`
-  is only for testing a runner itself.
+- **Admission.** A standalone `qk unittest` checks its options before taking admission, which
+  works as it does for `qk admit`. `--unadmitted` is only for testing a runner itself.
 
 #### `qk xctest`
 
