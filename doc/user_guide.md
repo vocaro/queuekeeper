@@ -1869,8 +1869,12 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   its command with `--`, so `qk run LANE -- -only-testing:T/C` lands there.
   If a filter omits the parentheses of an unambiguous Swift Testing method and matches nothing,
   the failed run uses Xcode's test listing to print the shell-quoted selector to retry.
-- `-C DIRECTORY`, `--xcode-project` or `--workspace` say where the scheme is; `--setting NAME=VALUE`
+- `-C DIRECTORY`, `--xcode-project` or `--workspace` say where the scheme is. `--setting NAME=VALUE`
   adds a build setting. `--build-only` builds and tests nothing, to warm a build a later run reuses.
+- Repeat `--xcodebuild-arg=ARG` to pass options and their values to Xcode before `build-for-testing`.
+  Each occurrence passes one argument. For a path with spaces, use
+  `--xcodebuild-arg=-clonedSourcePackagesDirPath --xcodebuild-arg='Shared packages'`.
+  Use `--xcodebuild-arg=` to pass an empty value.
 - Counts come from each device's result bundle. A passing Swift Testing test with canceled
   parameterized cases counts once as skipped, or as unmeasured if a case's reason begins
   `Unmeasured:`. A device that ran no test or reported only ordinary skips fails. Read or copy
