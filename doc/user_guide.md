@@ -2864,6 +2864,8 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
   input file on this Mac and passes that input to the command. Closed input and `/dev/null` still
   allow offloading. A command explicitly sent with `qk remote admit` gets no caller input. To use
   a file on the other Mac, include it in the checkout and redirect from it inside the command.
+  For an example that copies files to an SDK outside the checkout, see
+  [Copy accepted SDK licenses to a build Mac](../plugins/android/src/queuekeeper_android/README.md#copy-accepted-sdk-licenses-to-a-build-mac).
 - **A named checkout.** `qk remote run LANE --checkout-slot N` (0 to 3) runs in that checkout and
   no other, for a check that depends on its path or warm products. It waits for that checkout,
   up to `--checkout-wait SECONDS` (default 5400), and exits 75 having run nothing if it runs out.
