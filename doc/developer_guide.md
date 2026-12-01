@@ -1819,8 +1819,29 @@ the workstation's whole-host wait time to one-slot work queued ahead, 7m58s to b
 slots with CPU below the limit, and 5m10s to busy guaranteed slots at or above the CPU limit.
 Use this interval as an additional reading for D2 and D3. It covers detailed refusals for
 BreezEPUB and EPUBLib gates. Detailed blocker records began around 20:27 on both Macs and cover
-about 24% and 22% of Friday requests with recorded refusals. A complete working day of detailed
-records on both Macs is still needed ([#232](https://github.com/vocaro/queuekeeper/issues/232)).
+about 24% and 22% of Friday requests with recorded refusals.
+
+On Monday, November 30, from 09:00 to 17:00 Pacific, both journals covered the same working day
+after build-host returned. `qk admissions usage` counted the following admissions and held time.
+
+| Mac | Admissions | Time at 0 / 1 / 2 / 3 jobs | Mean jobs | Whole-host occupancy |
+| --- | ---: | --- | ---: | ---: |
+| Workstation | 341 | 52.8% / 40.3% / 6.4% / 0.5% | 0.55 | 6.6% |
+| Build-host | 85 | 63.5% / 32.0% / 4.5% / 0.01% | 0.41 | 26.6% |
+
+The wait report had detailed blockers for all 24 whole-host and 77 one-slot requests with
+refusals. On the workstation, whole-host requests waited an estimated 4m57s for guaranteed
+slots with CPU below its limit and 2m41s with CPU at or above it. On build-host, the same
+blockers accounted for 1m54s and 2m21s, with another 5s behind older one-slot work. The
+admitted one-slot p50, p95 and maximum were 0s, 4s and 1m48s on the workstation and 0s, 15s
+and 18m06s on build-host. Another 40 and 13 one-slot requests timed out, respectively. One-slot
+requests spent most of their estimated wait behind a whole-host holder, 44m45s on the workstation
+and 35m26s on build-host.
+
+Use the November 30 window when weighing D2 through D6. EPUBLib was its only whole-host
+gate label. The November 15 baseline covers 24 hours and six gate labels. A comparison of
+the same gate cohort remains open.
+[November 30 measurements in #232](https://github.com/vocaro/queuekeeper/issues/232#issuecomment-7327220862)
 
 ### Weighing a change
 
