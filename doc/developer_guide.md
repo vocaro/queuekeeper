@@ -1523,6 +1523,13 @@ Mac's history instead of asking it.
 included, to its end. `qk timing stale` appends a `stale` line (`lane`, or `*`, and `reason`). A
 lane's baseline is the nearest-rank p90 of its newest 20 runs after its latest mark, given at least 5.
 
+A diagnostic can set `QUEUEKEEPER_TIMEOUT_CALIBRATION_EXCLUDE` to carry a reason into its receipt
+and passing timing line as `timeoutCalibrationExcluded`. A dispatch sends the reason in its plan
+so the receiving Mac can set it for the harness and its nested lanes. For a pass already recorded,
+`qk timing exclude` appends a `timeout-exclusion` line that identifies the pass by project, lane,
+original time, commit and duration. Doctor uses both kinds of exclusion when selecting its timeout
+samples. The ordinary baseline continues to use the journal's passing runs.
+
 `lane_timing.Pace` writes the baseline as the lane starts work to `LANE.json.timing` beside its wait
 record. The baseline has no warning text, so older readers ignore it. While the lane's command runs,
 `processes.supervise` asks its `Pace` once a second (`pace`), as it reads a stall monitor. A warning

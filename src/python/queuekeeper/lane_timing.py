@@ -8,7 +8,9 @@ loaded host and not a measure of the lane. Here each passing whole run of a lane
 seconds, from its command's start to its end and without its wait for admission, to this Mac's timing history,
 HISTORY beside the admission log (resources.log_path), by project and lane, with one previous generation as
 wait_history keeps. A lane's baseline is the 90th percentile, by nearest rank, of its newest RECENT such runs since its
-history was last marked stale, once it has FEWEST of them.
+history was last marked stale, once it has FEWEST of them. Timeout advice uses the longest of each Mac's newest
+eligible passing runs. Deliberately delayed diagnostics can record an exclusion reason with a pass, and
+`qk timing exclude` can append a reason for one earlier pass. The ordinary baseline uses the full passing history.
 
 At the start of a lane's work, a record beside its wait record (live_path) gives `qk queue status`, `qk queue wait`
 and their JSON the baseline, which a run on another Mac sends back with its wait record. Past its baseline the lane
@@ -65,6 +67,7 @@ PERCENTILE = 90
 EVERY_LANE = "*"
 # The stale marks a dispatch carries to the Mac that runs it, as {LANE or "*": epoch time}.
 STALE_VARIABLE = "QUEUEKEEPER_TIMING_STALE"
+TIMEOUT_EXCLUDE_VARIABLE = offload_host.TIMEOUT_EXCLUDE_VARIABLE
 # What a limit that stops a lane tells its reader, unless the lane says otherwise.
 DEFAULT_NOTICE = ("do not raise the limit just to make the gate pass: find what made the lane slower, or, when the "
                   "work grew on purpose, mark its timing history stale (qk timing stale LANE --reason WHY) and have "
@@ -167,11 +170,18 @@ def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def timeout_exclusion_fields():
+    """The reason an explicitly diagnostic run leaves its timing out of timeout advice."""
+    reason = os.environ.get(TIMEOUT_EXCLUDE_VARIABLE, "").strip()
+    return {"timeoutCalibrationExcluded": reason} if reason else {}
+
+
 def record(project, lane, seconds, commit=None, at=None):
     """A passing whole run of lane took seconds of its own work."""
     if not number(seconds) or seconds <= 0: return False
     return append({"event": "run", "time": round(time.time() if at is None else at, 3), "project": project,
-                   "lane": lane, "seconds": round(seconds, 1), **({"commit": commit} if commit else {})})
+                   "lane": lane, "seconds": round(seconds, 1), **({"commit": commit} if commit else {}),
+                   **timeout_exclusion_fields()})
 
 
 def record_step(project, lane, host, seconds, at=None):
@@ -246,11 +256,35 @@ def baseline(project, lane, entries=None):
             "samples": len(runs), "staleSince": since}
 
 
-def recent_runs(project, lane, entries, since):
+def recorded_runs(project, lane, entries):
+    """The retained passing runs of this project and lane, in journal order."""
+    return [entry for entry in entries if entry.get("event") == "run" and entry.get("project") == project
+            and entry.get("lane") == lane and number(entry.get("seconds"))]
+
+
+def run_key(at, seconds, commit):
+    return at, seconds, commit if isinstance(commit, str) else None
+
+
+def timeout_exclusions(project, lane, entries):
+    """Reasons appended to the history after the passing runs they cite."""
+    return {run_key(entry["runTime"], entry["seconds"], entry.get("commit")): entry["reason"] for entry in entries
+            if entry.get("event") == "timeout-exclusion" and entry.get("project") == project
+            and entry.get("lane") == lane and number(entry.get("runTime")) and number(entry.get("seconds"))
+            and isinstance(entry.get("reason"), str) and entry["reason"]}
+
+
+def timeout_exclusion(entry, exclusions):
+    return entry.get("timeoutCalibrationExcluded") or exclusions.get(
+        run_key(entry["time"], entry["seconds"], entry.get("commit")))
+
+
+def recent_runs(project, lane, entries, since, *, for_timeout=False):
     """The newest passing whole runs since the stale mark, once this Mac alone has enough for a baseline."""
-    runs = [entry["seconds"] for entry in entries
-            if entry.get("event") == "run" and entry.get("project") == project and entry.get("lane") == lane
-            and number(entry.get("seconds")) and (since is None or entry["time"] > since)][-RECENT:]
+    excluded = timeout_exclusions(project, lane, entries) if for_timeout else {}
+    runs = [entry["seconds"] for entry in recorded_runs(project, lane, entries)
+            if (since is None or entry["time"] > since)
+            and (not for_timeout or not timeout_exclusion(entry, excluded))][-RECENT:]
     return runs if len(runs) >= FEWEST else []
 
 
@@ -272,7 +306,7 @@ def timeout_warnings(project, timeouts, remote_histories):
     for name, timeout in timeouts.items():
         longest, mac, samples = max(
             ((max(runs), host, len(runs)) for host, entries, stale in histories
-             if (runs := recent_runs(project, name, entries, stale_since(stale, name)))),
+             if (runs := recent_runs(project, name, entries, stale_since(stale, name), for_timeout=True))),
             key=lambda run: run[0], default=(0, None, 0))
         if too_close(longest, timeout):
             warnings.append(f"{name} timeout is {timeout:g}s, less than twice its longest recent passing run of "
@@ -541,14 +575,43 @@ def show(project, config, as_json=False):
     return 0
 
 
+def show_runs(project, lane, entries, as_json):
+    exclusions = timeout_exclusions(project, lane, entries)
+    runs = []
+    for entry in recorded_runs(project, lane, entries):
+        reason = timeout_exclusion(entry, exclusions)
+        runs.append({**entry, "timeoutCalibrationExcluded": reason} if reason else entry)
+    mac = offload_host.mac_name()
+    if as_json:
+        print(json.dumps({"schemaVersion": 1, "mac": mac, "project": project, "lane": lane, "runs": runs}, indent=2))
+        return 0
+    print(f"{project} {lane} on {mac}:")
+    for run in runs:
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run["time"]))
+        commit = f" at {run['commit']}" if run.get("commit") else ""
+        reason = run.get("timeoutCalibrationExcluded")
+        suffix = f" (excluded from timeout advice: {reason})" if reason else ""
+        print(f"  {run['time']} ({when}): {run['seconds']:g}s{commit}{suffix}")
+    if not runs: print("  no retained passing runs")
+    return 0
+
+
 def main(root, argv):
-    """`qk timing show|stale`."""
+    """`qk timing show|runs|exclude|stale`."""
     from . import cli, config as configuration
     parser = argparse.ArgumentParser(prog="qk timing", description="Each lane's timing baseline on this Mac, and "
-                                     "marking its history stale after a deliberate change to the lane's work")
+                                     "its retained passing runs and their exclusions from timeout advice")
     actions = parser.add_subparsers(dest="action", required=True)
     shown = actions.add_parser("show", help="each lane's baseline, fail threshold and stale mark")
     shown.add_argument("--json", action="store_true")
+    runs = actions.add_parser("runs", help="list a lane's retained passing runs on this Mac")
+    runs.add_argument("lane")
+    runs.add_argument("--json", action="store_true")
+    exclude = actions.add_parser("exclude", help="leave one passing run out of timeout advice")
+    exclude.add_argument("lane")
+    exclude.add_argument("--at", required=True, type=float, metavar="EPOCH_SECONDS",
+                         help="the exact time of the passing run shown by qk timing runs")
+    exclude.add_argument("--reason", required=True, help="what deliberately delayed this run")
     stale = actions.add_parser("stale", help="mark lanes' timing history stale as of now")
     stale.add_argument("lanes", nargs="*", metavar="LANE")
     stale.add_argument("--all", action="store_true", help="every lane's")
@@ -557,6 +620,28 @@ def main(root, argv):
     config = configuration.load(root)
     project = cli.project_name(root, config)
     if args.action == "show": return show(project, config, args.json)
+    if args.action in ("runs", "exclude"):
+        if args.lane not in lanes_of(config): parser.error(f"no such single lane: {args.lane}")
+        entries = read()
+        if args.action == "runs": return show_runs(project, args.lane, entries, args.json)
+        if not number(args.at) or args.at <= 0: parser.error("--at must be a positive epoch time in seconds")
+        reason = args.reason.strip()
+        if not reason: parser.error("--reason must say what deliberately delayed the run")
+        matches = [entry for entry in recorded_runs(project, args.lane, entries) if entry["time"] == args.at]
+        if len(matches) != 1:
+            parser.error(f"{args.lane} at {args.at} matches {len(matches)} retained runs on this Mac; "
+                         f"see qk timing runs {args.lane}")
+        run = matches[0]
+        earlier = timeout_exclusion(run, timeout_exclusions(project, args.lane, entries))
+        if earlier:
+            print(f"{args.lane} at {args.at} is already excluded from timeout advice: {earlier}")
+            return 0
+        if not append({"event": "timeout-exclusion", "time": round(time.time(), 3), "project": project,
+                       "lane": args.lane, "runTime": run["time"], "seconds": run["seconds"],
+                       "commit": run.get("commit"), "reason": reason}):
+            return 1
+        print(f"excluded {args.lane} at {args.at} from timeout advice on this Mac: {reason}")
+        return 0
     if bool(args.lanes) == args.all: parser.error("name the lanes, or give --all")
     unknown = [lane for lane in args.lanes if lane not in config.get("lanes", {})]
     if unknown: parser.error(f"no such lane: {', '.join(unknown)}")

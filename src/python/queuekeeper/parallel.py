@@ -204,6 +204,7 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
                   "executedTests": None if found is None else found[0] - found[1],
                   "skippedTests": None if found is None else found[1], **({"error": detail} if detail else {}),
                   **({"timing": timing} if timing else {})}
+        if verdict != NOT_SELECTED: result.update(lane_timing.timeout_exclusion_fields())
         results[name] = result
         if record_skips and results_directory is not None and verdict == "passed" and found and found[1]:
             skipped[name] = lane_results.skip_evidence(output, found[1])

@@ -89,6 +89,8 @@ ADMISSION_LOGS = ("admissions.1.jsonl", "admissions.jsonl")
 # Its history of lanes' waits beside it, previous generation first, as wait_history names them (vocaro/queuekeeper#233).
 WAIT_LOGS = ("waits.1.jsonl", "waits.jsonl")
 TIMING_LOGS = ("timings.1.jsonl", "timings.jsonl")
+# An explicit reason a diagnostic command's nested lanes leave their passes out of timeout advice (lane_timing).
+TIMEOUT_EXCLUDE_VARIABLE = "QUEUEKEEPER_TIMEOUT_CALIBRATION_EXCLUDE"
 # The host's admission limits file, beside its log, and its slot files' directory: the legacy user-temp
 # namespace unless HEAVY_SLOT_DIR names one, as resources.py names them (#49).
 ADMISSION_LIMITS = "admission-limits.json"
@@ -1868,7 +1870,8 @@ def wait_log(since):
 
 
 def timing_history(directory, project=None):
-    """Both generations of lane_timing's history, oldest first. A doctor survey asks for one project's run and stale records."""
+    """Both generations of lane_timing's history, oldest first. A doctor survey asks for one project's
+    run, stale and timeout-exclusion records."""
     found = []
     for name in TIMING_LOGS:
         try: lines = (directory / name).read_bytes().splitlines()
@@ -1879,7 +1882,8 @@ def timing_history(directory, project=None):
             if not isinstance(entry, dict): continue
             when = entry.get("time")
             if type(when) not in (int, float) or not math.isfinite(when): continue
-            if project is None or (entry.get("project") == project and entry.get("event") in ("run", "stale")):
+            if project is None or (entry.get("project") == project
+                                   and entry.get("event") in ("run", "stale", "timeout-exclusion")):
                 found.append(entry)
     return found
 
@@ -4898,6 +4902,8 @@ def main(plan):
         if plan.get("dispatcher"): environment["QUEUEKEEPER_DISPATCHED_FROM"] = plan["dispatcher"]
         # The lanes' timing history marked stale on the sending Mac (lane_timing.STALE_VARIABLE).
         if isinstance(plan.get("timingStale"), dict): environment["QUEUEKEEPER_TIMING_STALE"] = json.dumps(plan["timingStale"])
+        if isinstance(plan.get("timeoutCalibrationExcluded"), str):
+            environment[TIMEOUT_EXCLUDE_VARIABLE] = plan["timeoutCalibrationExcluded"]
         # Where the work comes from on the sending Mac, which this Mac's admissions name (resources.ORIGIN).
         if isinstance(plan.get("origin"), dict): environment["QUEUEKEEPER_ADMISSION_ORIGIN"] = json.dumps(plan["origin"])
         if (root / "git-credentials").is_file(): credentials(environment, root / "git-credentials")

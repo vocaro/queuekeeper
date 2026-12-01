@@ -108,7 +108,7 @@ cd "$FAKE_HOME" || exit 255
 # Another Mac has its own heavy-work queue.
 HOME="$FAKE_HOME" SHELL="$FAKE_SHELL" HEAVY_SLOT_DIR="$FAKE_SLOTS" QUEUEKEEPER_GATE_LOCK_FILE="$FAKE_GATE" \
     TMPDIR="${FAKE_TMPDIR:-$TMPDIR}" QUEUEKEEPER_DEVICE_RECORD="${FAKE_DEVICE_RECORD:-$FAKE_HOME/device-handoff.json}" \
-    exec env -u QUEUEKEEPER_SCREEN_IOREG ${FAKE_BUSY_LIMIT:+"HEAVY_BUSY_LIMIT=$FAKE_BUSY_LIMIT"} \
+    exec env -u QUEUEKEEPER_SCREEN_IOREG -u QUEUEKEEPER_TIMEOUT_CALIBRATION_EXCLUDE ${FAKE_BUSY_LIMIT:+"HEAVY_BUSY_LIMIT=$FAKE_BUSY_LIMIT"} \
     ${FAKE_SCREEN_IOREG:+"QUEUEKEEPER_SCREEN_IOREG=$FAKE_SCREEN_IOREG"} \
     ${FAKE_SCROLL_BARS:+"QUEUEKEEPER_SCROLL_BARS_RECORDING=$FAKE_SCROLL_BARS"} /bin/sh -c "$*"
 """
@@ -1724,6 +1724,29 @@ class RemoteTests(unittest.TestCase):
         self.assertIn(f"ran in {self.checkout(0).resolve()}", output)
         self.assertTrue((self.checkout(0) / ".build/provisioned").exists())
         self.assertIn("ran in", (self.project / ".build/queuekeeper/remote/admit/output.log").read_text())
+
+    def test_a_diagnostic_admit_marks_the_nested_lanes_on_either_mac(self):
+        reason = "deliberately paused its worker"
+        command = ["sh", "-c", 'exec "$0" "$QUEUEKEEPER_ROOT/bin/qk" --project . run --here notes', sys.executable]
+        with patch.dict(os.environ, {offload_host.TIMEOUT_EXCLUDE_VARIABLE: reason,
+                                     "QUEUEKEEPER_ROOT": str(self.toolkit)}):
+            status, output, error = self.admit_in(self.project, "--here", "--", *command)
+            self.assertEqual(status, 0, output + error)
+            status, output, error = self.qk("remote", "admit", "--", *command)
+            self.assertEqual(status, 0, output + error)
+        for checkout, slots in ((self.project, "HEAVY_SLOT_DIR"), (self.checkout(0), "FAKE_SLOTS")):
+            with self.subTest(checkout=checkout):
+                build = checkout / ".build/queuekeeper"
+                for receipt in (build / "admit/source.json", build / "notes/source.json",
+                                build / "notes/lanes/noted.json"):
+                    found = json.loads(receipt.read_text())
+                    self.assertEqual(found["timeoutCalibrationExcluded"], reason)
+                self.assertEqual(found["outcome"], "passed")
+                history = offload_host.timing_history(Path(os.environ[slots]))
+                marked = [row for row in history if row["event"] == "run" and row["lane"] == "noted"]
+                self.assertEqual(len(marked), 1, history)
+                self.assertEqual(marked[0]["timeoutCalibrationExcluded"], reason)
+                self.assertGreaterEqual(marked[0]["seconds"], 0)
 
     def test_a_command_asks_whether_it_was_sent_to_the_farm_mac_whatever_either_mac_is_called(self):
         # The documented check: the variable is set, whatever it holds (vocaro/queuekeeper#93).
