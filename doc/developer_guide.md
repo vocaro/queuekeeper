@@ -67,6 +67,12 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 
 Tests set up host isolation first (`import host_isolation`); follow the neighboring tests.
 
+A focused test run can see the core default in a plugin slot such as `plugins.DEVICES` or
+`plugins.FOREGROUND`. In the full gate, another test in the same process may already have
+discovered the plugin that fills the slot. Read the slot when forming the assertion. If a test
+needs a stub, finish any plugin discovery first and replace the slot itself with
+`patch.object(plugins, "DEVICES", stub)`. Give the stub every attribute the code under test reads.
+
 ## How it fits together
 
 ### A landing, end to end
