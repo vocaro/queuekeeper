@@ -1601,6 +1601,16 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertFalse(scratch.exists())
         self.assertFalse(Path(listings[0][listings[0].index("-resultBundlePath") + 1]).exists())
         self.assert_every_device_returned()
+        timings = [line for line in output.splitlines() if line.startswith("TIMING ")]
+        self.assertEqual(len(timings), 9, output)
+        self.assertCountEqual([line.split()[1] for line in timings[:4]],
+                              [f"{kind}-{number}" for kind in by_kind for number in (1, 2)])
+        for line in timings[:4]:
+            self.assertRegex(line, r"^TIMING \S+ result bundle read \d+\.\d+s$")
+        self.assertRegex(timings[4], r"^TIMING enumeration final wait \d+\.\d+s$")
+        for line in timings[5:]:
+            self.assertRegex(line, r"^TIMING .+ release \d+\.\d+s \(shutdown command \d+\.\d+s, "
+                                   r"other release work \d+\.\d+s\)$")
 
     def test_the_shards_start_once_the_listing_is_written_without_waiting_for_its_xcodebuild_to_end(self):
         # The fake listing's xcodebuild lingers 20 s after it writes the list; the shards must not wait for it.

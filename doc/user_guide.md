@@ -1883,6 +1883,10 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
 - `--jobs N` tests N devices at a time. `--workers N` turns on xcodebuild's parallel testing on
   each device; leave it off until a suite has been shown to pass with it. `--shards N` instead
   splits each device's tests across N pool members, packed by the last run's times.
+  A sharded run logs `TIMING` lines for each shard's result bundle read, the wait for the
+  enumeration process after the shards finish, and each member's release. Release timings
+  distinguish the shutdown command from other work, including state confirmation and updating
+  the reservation record. Shards read their bundles in parallel, so those times can overlap.
 - `simctl boot` has a 120 s limit. `--boot-timeout` sets the separate limit for `simctl bootstatus -b`
   (600 s by default). A device that reaches either limit is unmeasured. A nonzero exit from simctl
   fails that device. The result names the command, its seconds and the device's state just after it,

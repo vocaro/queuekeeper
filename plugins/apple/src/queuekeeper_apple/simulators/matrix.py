@@ -926,6 +926,13 @@ class Run:
             self.loads[kind]["end"] = resources.one_minute_load()
             shutil.rmtree(scratch, ignore_errors=True)
 
+    def read_bundle(self, bundle, shard=None):
+        if shard is None: return bundle_record(bundle)
+        started = time.monotonic()
+        record = bundle_record(bundle)
+        self.say(f"TIMING {shard} result bundle read {time.monotonic() - started:.1f}s")
+        return record
+
     def run_test(self, kind, device, xctestrun, log, bundle, scratch, selection=None):
         """With selection, a shard's -only-testing arguments in place of the run's own selecting ones, and
         (status, executed, skipped, unmeasured lines, detail) returned, not reported."""
@@ -942,13 +949,14 @@ class Run:
                    "-derivedDataPath", str(scratch), *passed]
         self.say(f"TEST {kind} ({device.udid}); log: {log}")
         started = time.monotonic()
+        shard = kind if selection is not None else None
         cleanup = None
         try:
             status = processes.run(command, cwd=Path.cwd(), log_path=log, timeout=args.test_timeout,
                                    env={**os.environ, **forwarded(args.forward_env, os.environ),
                                         **system_views(args.app_accessibility, os.environ)})
         except processes.TimedOut:
-            kept(kind, log, bundle_record(bundle), None, None)
+            kept(kind, log, self.read_bundle(bundle, shard), None, None)
             if selection is not None: return lane_results.UNMEASURED, 0, 0, [], f"{kind}'s tests exceeded {args.test_timeout}s"
             return self.finish(kind, lane_results.UNMEASURED, f"the tests exceeded {args.test_timeout}s", log)
         except processes.Unconfirmed as error:
@@ -958,7 +966,7 @@ class Run:
         text = log.read_text(errors="replace") if log.is_file() else ""
         # Tests that skipped ran nothing, so they are reported beside the count, not in it. The result
         # bundle's record counts them; the console, with no bundle to read, is the fallback.
-        record = bundle_record(bundle)
+        record = self.read_bundle(bundle, shard)
         if status == 65 and runner_preparation_timed_out(record, text):
             detail = f"{RUNNER_PREPARATION_TIMEOUT} (xcodebuild status {status})"
             kept(kind, log, record, lane_results.UNMEASURED, seconds, unread=RUNNER_PREPARATION_TIMEOUT,
@@ -1088,7 +1096,11 @@ class Run:
     def listing_done(self):
         """Wait for the listing's xcodebuild, which the shards did not wait for, before the members go back."""
         thread = getattr(self, "listing_thread", None)
-        if thread is not None: thread.join()
+        if thread is not None:
+            started = time.monotonic()
+            thread.join()
+            if self.args.shards:
+                self.say(f"TIMING enumeration final wait {time.monotonic() - started:.1f}s")
 
     def shard(self, kind, number, device, built):
         """Run one member's share of a sharded device's tests; its outcome goes to self.shards under the shard label."""
@@ -1240,7 +1252,8 @@ def taken(pool, run, kind, runtime, purpose, keep_state=False, erase=False, labe
         yield lease
     finally:
         status = run.results.get(label or kind)
-        pool.release(lease, outcome=f"queuekeeper simulator-tests: {outcome(status) if status is not None else 'stopped'}")
+        pool.release(lease, outcome=f"queuekeeper simulator-tests: {outcome(status) if status is not None else 'stopped'}",
+                     report_timing=bool(run.args.shards) and not run.args.build_only)
 
 
 # What a run's console says of its failures when no result bundle does.
