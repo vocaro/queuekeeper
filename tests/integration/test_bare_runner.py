@@ -175,6 +175,25 @@ class CommandSent(Folder):
 
 
 class Runs(Folder):
+    def test_bad_unittest_arguments_are_refused_before_admission(self):
+        self.project()
+        cases = [
+            (["test_first", "-k", "test", "test_second"], "unrecognized arguments: test_second"),
+            (["--jobs", "0"], "--jobs needs at least 1"),
+            (["--batch-size", "2"], "--batch-size needs a positive count and --split class"),
+            (["--timeout", "0"], "--timeout needs a positive number of seconds"),
+        ]
+        for arguments, error in cases:
+            with self.subTest(arguments=arguments):
+                said = io.StringIO()
+                with patch.object(cli, "admitted_runner") as admit, contextlib.redirect_stderr(said):
+                    with self.assertRaises(SystemExit) as stopped:
+                        cli.main(["--project", str(self.root), "unittest", *arguments])
+                admit.assert_not_called()
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("usage: qk unittest ", said.getvalue())
+                self.assertIn(f"qk unittest: error: {error}\n", said.getvalue())
+
     def test_a_bare_unittest_in_a_project_runs_inside_an_admission(self):
         self.project()
         self.suite()

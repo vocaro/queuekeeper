@@ -1827,9 +1827,11 @@ def perform(argv, report):
     # unittest's options are its own runner's, which this parser would refuse. It reads no project.
     first = 2 if argv[:1] == ["--project"] else 1 if argv[:1] and argv[0].startswith("--project=") else 0
     project = argv[1] if first == 2 else argv[0].split("=", 1)[1] if first == 1 else None
-    # A runner started outside an admission is admitted and placed first, as a lane's command is (bare_runner).
+    # A runner started outside an admission is admitted and placed as a lane's command is (bare_runner).
     argv, bare = bare_runner(argv, first)
-    if bare: return admitted_runner(Path(project or ".").resolve(), argv, first)
+    if bare:
+        if argv[first:first + 1] == ["unittest"]: parallel.parse_unittest_args(argv[first + 1:])
+        return admitted_runner(Path(project or ".").resolve(), argv, first)
     if argv[first:first + 1] == ["unittest"]: return parallel.unittest_main(argv[first + 1:])
     if argv[first:first + 1] == ["progress"]: return run_progress.main(argv[first + 1:], project)
     if argv[first:first + 1] == ["timing"]: return lane_timing.main(Path(project or ".").resolve(), argv[first + 1:])
