@@ -225,6 +225,18 @@ def coding_agent(environment=None):
     return {}
 
 
+def withdrawal_owner():
+    """A coding agent's session, or the process session and its leader's start for other commands."""
+    if agent := coding_agent():
+        return agent
+    try:
+        session = os.getsid(0)
+        start = process_start(session) if session > 1 else None
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {"shellSession": session, "sessionStart": start} if start else {}
+
+
 # The longest path a guard entry names for where its work runs (work_place); a longer one is left out, not cut.
 PLACE_LIMIT = 1024
 
@@ -1004,6 +1016,10 @@ class AdmissionRecordError(RuntimeError):
     """An admission could not record its opening, before any command started."""
 
 
+class Withdrawn(RuntimeError):
+    """The caller withdrew this request before it received admission."""
+
+
 class Admission:
     def __init__(self, label, exclusive=False, timeout=5400, model=False, whole_host=False, place=None, placement=None,
                  supervised=False, *, wait_lane=None, limit=None):
@@ -1115,6 +1131,7 @@ class Admission:
         # whether writing it failed, which ends it for this request and changes nothing else.
         self.wait_record = self.directory / WAITS / f"{self.identity}.json"
         self.observed_at, self.unobserved, self.owner_start = None, False, None
+        self.withdraw_owner = {}
 
     def _observe(self):
         """Publish what this waiting request waits for, for `qk admissions now`: at its first refusal, and then at most
@@ -1130,6 +1147,9 @@ class Admission:
             if self.owner_start is None:
                 self.owner_start = process_start(os.getpid())
                 if self.owner_start is None: raise OSError("the waiting process's identity cannot be read")
+                # A farm dispatch or a shared merge-queue gate is not its launching session's private request.
+                if not (os.environ.get("QUEUEKEEPER_DISPATCHED_FROM") or os.environ.get("QUEUEKEEPER_QUEUE_GATE")):
+                    self.withdraw_owner = withdrawal_owner()
             waited = now - self.started
             record = {"schemaVersion": WAIT_SCHEMA, "identity": self.queued_as, "request": self.identity,
                       "pid": os.getpid(), "start": self.owner_start, "label": self.label[:LABEL_LIMIT],
@@ -1138,6 +1158,7 @@ class Admission:
                       "sampledAt": time.time(), "waited": round(waited, 3), "refusal": self.refusal,
                       "reason": self.waiting, **({"origin": self.origin} if self.origin else {})}
             if self.wait_lane: record["lane"] = self.wait_lane
+            if self.withdraw_owner: record["withdrawOwner"] = self.withdraw_owner
             with tempfile.NamedTemporaryFile("w", dir=folder, prefix=f".{self.identity}.", delete=False) as stream:
                 staged = Path(stream.name)
                 json.dump(record, stream)
@@ -1274,7 +1295,7 @@ class Admission:
         """Whether an earlier request holds this one back. Ordinary requests hold later exclusive and
         whole-host requests back, while ordinary requests can share. A retained place stops holding
         anything back once it has neither asked nor been said to wait still (Place.kept) within HEAVY_PLACE_SECONDS."""
-        if waiter.get("ordinary") and not (self.exclusive or self.whole_host):
+        if waiter.get("withdrawRequested") is True or (waiter.get("ordinary") and not (self.exclusive or self.whole_host)):
             return False
         seen = waiter.get("seen")
         if "seen" not in waiter and not (waiter.get("wholeHost") or waiter.get("ordinary")):
@@ -1326,16 +1347,31 @@ class Admission:
     def _withdraw(self, error):
         """Log that this request stopped waiting without admission, and take it out of the queue if it is there."""
         from queuekeeper.processes import Interrupted
-        outcome = ("stopped" if isinstance(error, (Interrupted, KeyboardInterrupt))
-                   else "timed-out" if isinstance(error, TimeoutError) else "failed")
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
-            # A request whose wait timed out keeps its place, if it has one, for its next wait; its caller leaves it.
-            if self.queued and not (self.place is not None and outcome == "timed-out"):
-                self._record([waiter for waiter in self._waiters() if waiter["identity"] != self.queued_as])
+            waiters = self._waiters() if self.queued else []
+            mine = next((waiter for waiter in waiters if waiter.get("request") == self.identity), None)
+            # A withdrawal accepted before the timeout must end the run, including any further farm offers.
+            if mine is not None and mine.get("withdrawRequested") is True and not isinstance(error, Withdrawn):
+                error = self._withdrawn()
+            outcome = ("withdrawn" if isinstance(error, Withdrawn)
+                       else "stopped" if isinstance(error, (Interrupted, KeyboardInterrupt))
+                       else "timed-out" if isinstance(error, TimeoutError) else "failed")
+            if self.queued:
+                # A timed-out wait keeps its place for another offer, with no active request left to withdraw.
+                if self.place is not None and outcome == "timed-out":
+                    if mine is not None:
+                        del mine["request"]
+                        self._record(waiters)
+                else:
+                    self._record([waiter for waiter in waiters if waiter["identity"] != self.queued_as])
             self._log("withdrawn", outcome=outcome, waited=round(time.monotonic() - self.started, 3),
                       wholeHost=self.whole_host, **self._seen())
         self.queued = False
+        return error
+
+    def _withdrawn(self):
+        return Withdrawn(f"admission request {self.identity} was withdrawn while waiting; nothing ran")
 
     def _extra_refusal(self):
         """Why no slot beyond the guaranteed ones may be taken now, as the refusal's kind and its reason, or None.
@@ -1554,6 +1590,8 @@ class Admission:
                 self.busies = [busy, busy, busy] if self.busies is None else [self.busies[0], busy, max(self.busies[2], busy)]
             waiters = self._waiters()
             mine = next((waiter for waiter in waiters if waiter["identity"] == self.queued_as), None)
+            if mine is not None and mine.get("request") == self.identity and mine.get("withdrawRequested") is True:
+                raise self._withdrawn()
             if mine is None:
                 born = process_start(os.getpid())
                 if born is None:
@@ -1569,6 +1607,7 @@ class Admission:
             self.queued = True
             # It asks now: what its caller said while it was away (Place.still_waiting) is over.
             mine.pop("asked", None)
+            mine["request"] = self.identity
             mine["seen"] = time.time()
             self._record(waiters)
             state = self._guard()
@@ -1734,11 +1773,13 @@ class Admission:
                 time.sleep(self.poll)
         except BaseException as error:
             try:
-                self._withdraw(error)
+                ended = self._withdraw(error)
             except Exception:
                 # A queued request that cannot leave the queue says so. The log alone never changes
                 # how a request fails: `qk run --if-free` tells a busy host by its TimeoutError.
                 if self.queued: raise
+            else:
+                if ended is not error: raise ended from None
             raise
         finally:
             # Admitted, timed out, stopped or failed: it waits no more.
@@ -2669,7 +2710,8 @@ def now_lines(reading, at=None):
                 else:
                     why = reason or "asking, with no reason recorded (a toolkit older than its record, or before its first refusal)"
                 status = "; its process could not be checked" if waiter.get("process") == "unknown" else ""
-                lines.append(f"    {waiter['label']}: {kind}, PID {waiter['pid']}, {waited}: {why}{status}")
+                request = f"; request {waiter['request']}" if waiter.get("withdrawable") else ""
+                lines.append(f"    {waiter['label']}: {kind}, PID {waiter['pid']}, {waited}: {why}{status}{request}")
                 if whence(waiter.get("origin")): lines.append(f"      from {whence(waiter['origin'])}")
     return lines
 
@@ -3304,6 +3346,66 @@ def remove(owner, why, out=print):
         return 0
 
 
+def withdraw(request, out=print):
+    """Ask a live request on this Mac to stop waiting, using the same lock as admission."""
+    if not re.fullmatch(r"[0-9a-f]{32}", request):
+        raise ValueError("give the request id shown by qk admissions now, not a PID or place id")
+    directory = slot_directory()
+    from . import offload_host
+    with locked_guard(out) as opened:
+        if opened is None:
+            return 1
+        _guard, _state, owners = opened
+        if request in owners:
+            out(f"Admission request {request} has already been admitted. It was left alone.")
+            return 1
+        try:
+            queue = json.loads((directory / QUEUE).read_text())
+        except FileNotFoundError:
+            queue = {"vocaroEngineering": 1, "waiters": []}
+        waiters = queue.get("waiters") if isinstance(queue, dict) and queue.get("vocaroEngineering") == 1 else None
+        if not isinstance(waiters, list) or not all(isinstance(waiter, dict) for waiter in waiters):
+            raise ValueError("the admission queue is unreadable; nothing was changed")
+        matches = [waiter for waiter in waiters if waiter.get("request") == request]
+        if len(matches) != 1:
+            out(f"No unique active admission request {request} on this Mac. Nothing was changed.")
+            return 1
+        waiter = matches[0]
+        try:
+            record = offload_host.read_json(directory / WAITS / f"{request}.json", 64 << 10)
+        except FileNotFoundError:
+            record = None
+        pid, start = waiter.get("pid"), waiter.get("start")
+        if (not isinstance(record, dict) or record.get("schemaVersion") != WAIT_SCHEMA
+                or record.get("request") != request or record.get("identity") != waiter.get("identity")
+                or record.get("pid") != pid or record.get("start") != start or type(pid) is not int or pid <= 0
+                or not isinstance(start, str) or not start or process_start(pid) != start):
+            out(f"Cannot verify admission request {request} is still waiting. Nothing was changed.")
+            return 1
+        owner = withdrawal_owner()
+        if not owner or record.get("withdrawOwner") != owner:
+            out(f"Admission request {request} is not owned by this session or cannot be withdrawn here. "
+                "Nothing was changed.")
+            return 1
+        if waiter.get("withdrawRequested") is not True:
+            waiter["withdrawRequested"] = True
+            record_queue(directory / QUEUE, waiters)
+        out(f"Withdrawal requested for admission request {request}. It will stop waiting on its next check.")
+        return 0
+
+
+def withdraw_main(argv=None):
+    parser = argparse.ArgumentParser(prog="qk admissions withdraw", description="Withdraw a still-waiting "
+                                     "admission request owned by this session on this Mac.")
+    parser.add_argument("request", metavar="REQUEST", help="the request id shown by qk admissions now --here")
+    args = parser.parse_args(argv)
+    try:
+        return withdraw(args.request)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"queuekeeper: {error}", file=sys.stderr)
+        return 2
+
+
 def remove_main(argv=None):
     """qk admissions remove OWNER --why TEXT: remove by hand an entry recovery cannot prove finished."""
     parser = argparse.ArgumentParser(prog="qk admissions remove", description="Remove by hand a guard entry that "
@@ -3365,7 +3467,7 @@ def main(argv=None):
                                              args.whole_host, supervised=True) as admission:
             environment = dict(os.environ)
             return supervise(command, cwd=Path.cwd(), env=environment, on_stop=admission.interrupted)
-    except AdmissionRecordError as error:
+    except (AdmissionRecordError, Withdrawn) as error:
         print(f"heavy: {error}", file=sys.stderr)
         return BUSY
 

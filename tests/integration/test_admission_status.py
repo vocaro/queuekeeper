@@ -760,6 +760,128 @@ class WaiterTests(Namespace):
             time.sleep(0.01)
         return thread, outcome
 
+    def test_only_its_session_can_withdraw_a_waiter_and_the_request_cannot_take_a_newly_freed_slot(self):
+        from queuekeeper import cli
+
+        held = self.hold_slots()
+        next_attempt = threading.Event()
+        queue = self.directory / resources.QUEUE
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            admission = resources.Admission("Queued gate", whole_host=True, place=resources.Place(),
+                                            timeout=stretched(30))
+            observe = admission._observe
+
+            def wait_after_observing():
+                observe()
+                if not next_attempt.wait(stretched(30)): raise TimeoutError("test did not release its waiter")
+
+            with patch.object(admission, "_observe", side_effect=wait_after_observing):
+                thread, outcome = self.waiting(admission)
+                try:
+                    waiter, = self.read()["waiters"]
+                    request = waiter["request"]
+                    self.assertEqual(request, admission.identity)
+                    self.assertNotEqual(request, waiter["identity"])
+                    self.assertTrue(waiter["withdrawable"])
+                    reading = {"hosts": [{**self.read(), "name": "this Mac"}]}
+                    self.assertIn(f"request {request}", "\n".join(resources.now_lines(reading)))
+
+                    received = StringIO()
+                    before = queue.read_bytes()
+                    with contextlib.redirect_stdout(received), patch.dict(os.environ, {"CODEX_THREAD_ID": "another-session"}):
+                        self.assertEqual(cli.main(["admissions", "withdraw", request]), 1)
+                    self.assertIn("not owned by this session", received.getvalue())
+                    self.assertEqual(queue.read_bytes(), before)
+
+                    received = StringIO()
+                    with contextlib.redirect_stdout(received):
+                        self.assertEqual(cli.main(["admissions", "withdraw", request]), 0)
+                        self.assertEqual(cli.main(["admissions", "withdraw", request]), 0)
+                    self.assertIn("Withdrawal requested", received.getvalue())
+                    self.assertIsNone(offload_host.queued_ahead(self.directory, 2, 3, []))
+                finally:
+                    for fd in held: os.close(fd)
+                    next_attempt.set()
+                    thread.join(stretched(30))
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("admitted", outcome)
+        self.assertIsInstance(outcome.get("error"), resources.Withdrawn)
+        self.assertEqual(self.records(), [])
+        self.assertFalse(queue.exists())
+        entries, _unread = resources.read_log()
+        self.assertEqual([(row["event"], row["outcome"]) for row in entries if row["identity"] == request],
+                         [("withdrawn", "withdrawn")])
+
+    def test_an_accepted_withdrawal_wins_over_a_local_timeout_before_a_farm_offer(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            admission = resources.Admission("Queued gate", whole_host=True, place=resources.Place())
+            self.assertFalse(admission._attempt())
+            admission._observe()
+            self.assertEqual(resources.withdraw(admission.identity, out=lambda _message: None), 0)
+            self.assertIsInstance(admission._withdraw(TimeoutError("the local wait expired")), resources.Withdrawn)
+            admission._unobserve()
+        self.assertEqual(self.records(), [])
+        self.assertFalse((self.directory / resources.QUEUE).exists())
+
+    def test_withdrawing_during_local_admission_ends_the_command_instead_of_trying_another_mac(self):
+        from queuekeeper import cli
+        from unittest.mock import Mock
+
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        offered = Mock(busy="the build Mac was busy", told=None, away=None, started=time.time())
+        offered.soon.return_value = None
+        offered.again.return_value = 0
+        observe = resources.Admission._observe
+
+        def withdraw_when_waiting(admission):
+            observe(admission)
+            self.assertEqual(resources.withdraw(admission.identity, out=lambda _message: None), 0)
+
+        with contextlib.ExitStack() as admitted, contextlib.redirect_stderr(StringIO()) as said, \
+                patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}), \
+                patch.object(resources.Admission, "_observe", withdraw_when_waiting), \
+                patch.object(remote, "places_for", return_value=None):
+            result = cli.admitted_here(admitted, "test lane", "Project test", offered=offered, timeout=stretched(30))
+        self.assertEqual(result, resources.BUSY)
+        self.assertIn("was withdrawn while waiting; nothing ran", said.getvalue())
+        offered.again.assert_not_called()
+        self.assertEqual(self.records(), [])
+        self.assertFalse((self.directory / resources.QUEUE).exists())
+
+    def test_a_retained_place_and_waits_for_farm_dispatch_or_a_shared_gate_are_not_withdrawable(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in (None, remote.DISPATCHER, remote.QUEUE_GATE):
+                with self.subTest(variable=variable), patch.dict(os.environ, {variable: "1"} if variable else {}):
+                    place = resources.Place()
+                    admission = resources.Admission("Queued gate", whole_host=True, place=place)
+                    self.assertFalse(admission._attempt())
+                    admission._observe()
+                    if variable is None:
+                        # The place is retained for the next offer, but the local admission attempt has ended.
+                        admission._withdraw(TimeoutError("the wait expired"))
+                    try:
+                        waiter, = self.read()["waiters"]
+                        self.assertFalse(waiter.get("withdrawable"))
+                        self.assertEqual(resources.withdraw(admission.identity, out=lambda _message: None), 1)
+                    finally:
+                        admission._unobserve()
+                        place.leave()
+
+    def test_a_request_that_has_admitted_is_reported_without_changing_its_guard(self):
+        with resources.Admission("Already running") as admission:
+            before = self.guard.read_bytes()
+            said = []
+            self.assertEqual(resources.withdraw(admission.identity, out=said.append), 1)
+            self.assertIn("already been admitted", said[0])
+            self.assertEqual(self.guard.read_bytes(), before)
+
     def test_a_waiter_says_how_long_and_exactly_why_and_its_record_goes_when_it_is_admitted(self):
         held = self.hold_slots()
         admission = resources.Admission("Delta unittest", timeout=stretched(30))
@@ -804,7 +926,7 @@ class WaiterTests(Namespace):
 
     def test_its_record_goes_when_it_times_out_or_is_stopped(self):
         held = self.hold_slots()
-        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        for fd in held: self.addCleanup(os.close, fd)
         with contextlib.redirect_stderr(StringIO()):
             with self.assertRaises(TimeoutError):
                 with resources.Admission("Timed", timeout=0): self.fail("admitted")
@@ -818,7 +940,7 @@ class WaiterTests(Namespace):
 
     def test_a_priority_waiter_has_its_place_and_a_model_waiter_names_the_holder(self):
         held = self.hold_slots()
-        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        for fd in held: self.addCleanup(os.close, fd)
         model = os.open(self.directory / "model", os.O_RDWR | os.O_CREAT)
         self.addCleanup(os.close, model)
         fcntl.flock(model, fcntl.LOCK_EX)
@@ -852,7 +974,7 @@ class WaiterTests(Namespace):
 
     def test_a_crashed_waiter_is_not_waiting_and_a_later_waiter_sweeps_its_record(self):
         held = self.hold_slots()
-        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        for fd in held: self.addCleanup(os.close, fd)
         script = ("from queuekeeper import resources\n"
                   f"with resources.Admission('Crashed', timeout={stretched(60)}): pass\n")
         environment = {**os.environ, "PYTHONPATH": host_isolation.pythonpath()}

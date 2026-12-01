@@ -1767,7 +1767,7 @@ def queued_ahead(directory, slots, maximum, owners, own=None, before=None):
         # The asking work's own place: nothing queued behind it holds it back.
         if own is not None and waiter.get("identity") == own: return None
         if before is not None and waiter.get("queuedAt", float("-inf")) > before: continue
-        if not alive(waiter) or waiter.get("ordinary"): continue
+        if waiter.get("withdrawRequested") is True or not alive(waiter) or waiter.get("ordinary"): continue
         if "seen" in waiter:
             seen = waiter["seen"]
             if not isinstance(seen, (int, float)) or isinstance(seen, bool) or time.time() - seen >= hold: continue
@@ -2455,7 +2455,10 @@ def waiter_reading(waiter, record, kind, position, process, at, hold):
     else: total = None
     lane = wait_lane_name(record.get("lane")) if (process == "running" and not waiter.get("heldFor")
                                                   and sampled is not None and 0 <= at - sampled <= NOW_STALE) else None
+    withdrawable = (process == "running" and bool(record.get("withdrawOwner"))
+                    and waiter.get("request") == record.get("request") and waiter.get("withdrawRequested") is not True)
     return {"identity": waiter.get("identity") or record.get("identity"), "request": record.get("request"), "kind": kind,
+            **({"withdrawable": True} if withdrawable else {}),
             "model": record.get("model") is True, "label": str(waiter.get("label") or record.get("label") or "an unnamed request")[:160],
             "pid": waiter.get("pid") if type(waiter.get("pid")) is int else record.get("pid"), "process": process,
             "position": position, "queued": bool(waiter), "waitedSeconds": None if total is None else round(total, 1),

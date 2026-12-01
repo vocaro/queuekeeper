@@ -707,7 +707,7 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
             record_admission_decline(refused[-1])
             return BUSY
         return admission
-    except resources.AdmissionRecordError as error:
+    except (resources.AdmissionRecordError, resources.Withdrawn) as error:
         print(f"queuekeeper: {name} not run on {this_mac()}: {error}", file=sys.stderr)
         return BUSY
     finally:
@@ -1283,7 +1283,7 @@ def admitted_run(root, argv, first):
     label = " ".join(["qk", *words])
     try:
         with resources.Admission(label): return main(argv)
-    except TimeoutError as error:
+    except (TimeoutError, resources.Withdrawn) as error:
         print(f"queuekeeper: {words[0]} not run on {this_mac()}: {error}", file=sys.stderr)
         return BUSY
 
@@ -1680,7 +1680,7 @@ def perform(argv, report):
         "       %(prog)s recover [--host HOST] [OWNER]\n       %(prog)s remove OWNER --why TEXT\n       %(prog)s limits\n"
         "       %(prog)s usage [--since WHEN] [--until WHEN] [--there LOG ...]\n"
         "       %(prog)s waits [--since WHEN] [--until WHEN] [--kind KIND ...] [--there LOG ...]\n"
-        "       %(prog)s now [--json] [--here]",
+        "       %(prog)s now [--json] [--here]\n       %(prog)s withdraw REQUEST",
         help="summarize this host's heavy-work admission "
         "log: for each kind and label, the requests admitted and withdrawn, how long they waited and held, and how "
         "admissions ended; qk admissions recover lists the guard's dead or uncertain entries, and qk admissions "
@@ -1691,7 +1691,8 @@ def perform(argv, report):
         "heavy jobs, and why this Mac's work ran here, never offered to another Mac or declined by it; qk admissions "
         "waits shows how often and how long each project's lanes waited, for an unlocked screen, admission, another "
         "Mac's foreground or disk space, on each Mac, from each Mac's wait history; qk admissions "
-        "now shows who holds and who waits for admission on each Mac now, how long and why",
+        "now shows who holds and who waits for admission on each Mac now, how long and why; qk admissions "
+        "withdraw REQUEST ends this session's waiting request on this Mac",
         description="Summarize the admission log, or, with recover, list the guard's dead or uncertain entries and "
         "recover one: its owner, named by PID or identity, has ended, and nothing of the commands its process "
         "record leaves unsettled still runs. A live owner's entry, an entry without a process record and a "
@@ -1851,6 +1852,7 @@ def perform(argv, report):
     if argv[first:first + 2] == ["admissions", "usage"]: return resources.usage_main(argv[first + 2:])
     if argv[first:first + 2] == ["admissions", "waits"]: return wait_history.main(argv[first + 2:])
     if argv[first:first + 2] == ["admissions", "now"]: return resources.now_main(argv[first + 2:])
+    if argv[first:first + 2] == ["admissions", "withdraw"]: return resources.withdraw_main(argv[first + 2:])
     split = argv.index("--") if "--" in argv else len(argv)
     try: args = parser.parse_args(argv[:split])
     except SystemExit as stopped:

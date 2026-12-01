@@ -2399,6 +2399,14 @@ exclusive one. A lane offered to other Macs keeps its place here meanwhile. A la
 these messages is its project and lane, such as `EPUBLib gate`; a `qk admit` request's is its
 command line.
 
+To give up a request still waiting on this Mac, get its request id from `qk admissions now --here`
+(`request` in the JSON), then run `qk admissions withdraw REQUEST` from the same agent or shell
+session. The request stops on its next admission check and exits 75. If its slot was granted first,
+Queuekeeper reports that the request was already admitted and lets the command continue.
+
+The command applies while the request is actively waiting for a slot here. A place kept between
+farm offers, a wait on another Mac, or a merge-queue gate uses its own lifecycle.
+
 When the wait times out, the request fails with nothing run and no lock reclaimed, naming the
 reason, the Mac and what held it. When no Mac admits the work, the message gives another Mac's
 reason and this Mac's.
