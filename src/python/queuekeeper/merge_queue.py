@@ -1464,35 +1464,43 @@ def unittest_passed(log):
 
 
 def failed_tests(log):
-    """(the ids of the tests an qk unittest lane's log reports failed, None), or (None, why it reports none it
-    can rerun): its last summary must say FAILED, with nothing UNMEASURED, and each failed process's output must
-    name at least one failed test, none of them a module that did not load, and none ran other than it was given.
-    What a --fail-fast run left unrun after a failure that repeated alone (parallel.STOPPED) is no failure: the
-    tests that did fail are read as any run's (cut_short)."""
-    summaries = UNITTEST_SUMMARY.findall(log)
+    """(the test ids in a qk unittest log, None), or (None, why it names none that can be rerun)."""
+    failures, why = unittest_failures(log)
+    return (list(failures), None) if failures is not None else (None, why)
+
+
+def unittest_failures(log):
+    """Map each failed test id to its failure blocks, or give the reason the log names none that can be rerun.
+    Use the last qk unittest summary and the output of each process it reports failed. A process that did
+    not measure its tests or load its module prevents reruns. Tests left unrun by --fail-fast are not failures."""
+    summaries = list(UNITTEST_SUMMARY.finditer(log))
     if not summaries: return None, "its log has no qk unittest summary"
-    verdict = summaries[-1].split(f"; {parallel.STOPPED}", 1)[0]
+    summary = summaries[-1]
+    verdict = summary[1].split(f"; {parallel.STOPPED}", 1)[0]
     if "UNMEASURED: " in verdict: return None, "qk unittest also left tests unmeasured"
     if not verdict.startswith("FAILED: "): return None, f"qk unittest's verdict is {verdict}"
     shards = FAILED_SHARD.findall(verdict[len("FAILED: "):])
     if not shards: return None, f"qk unittest's verdict names no process: {verdict}"
-    headers = list(SHARD_HEADER.finditer(log))
+    headers = list(SHARD_HEADER.finditer(log, 0, summary.start()))
     outputs = {}
     for number, header in enumerate(headers):
-        end = headers[number + 1].start() if number + 1 < len(headers) else len(log)
+        end = headers[number + 1].start() if number + 1 < len(headers) else summary.start()
         outputs.setdefault(header.group(1), log[header.end():end])
-    found = []
+    failures = {}
     for name, detail in shards:
         if detail.startswith("ran "): return None, f"{name} {detail}"
-        ids = []
-        for match in FAILED_TEST.finditer(outputs.get(name, "")):
+        output = outputs.get(name, "")
+        matches = list(FAILED_TEST.finditer(output))
+        if not matches: return None, f"the output of {name} names no failed test"
+        for index, match in enumerate(matches):
             method, where = match.groups()
             # unittest names the test's id in parentheses since Python 3.11, and its class before.
-            ids.append(where if where.endswith(f".{method}") else f"{where}.{method}")
-        if not ids: return None, f"the output of {name} names no failed test"
-        if any(identity.startswith("unittest.") for identity in ids): return None, f"{name} did not load"
-        found += ids
-    return list(dict.fromkeys(found)), None
+            identity = where if where.endswith(f".{method}") else f"{where}.{method}"
+            if identity.startswith("unittest."): return None, f"{name} did not load"
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(output)
+            separator = lane_report.UNITTEST_END.search(output, match.end(), end)
+            failures.setdefault(identity, []).append(output[match.end():separator.start() if separator else end])
+    return failures, None
 
 
 def cut_short(log):
@@ -7297,12 +7305,12 @@ class Worker:
         return entry, why
 
     def touched_words(self, entry, log, config):
-        """Whether entry's commits change a file of the tests the failed lane's log, log, names: a test's module or a
-        file it imports, as a flake's reach is judged (imported_files); and plainly that it could not be determined
-        when the tests, their modules or the commits cannot be read. A log with no qk unittest summary is read by the
-        summary qk run ends with instead (summary_words)."""
+        """Name changed modules and imports of failed tests, and changed paths their failure output names.
+        Say when the worker cannot tell whether the tests read other changed files. For a log without a qk unittest
+        summary, read the lane's summary instead (summary_words)."""
         said = Path(log).read_text(errors="replace")
-        tests, why = failed_tests(said)
+        failures, why = unittest_failures(said)
+        tests = list(failures) if failures is not None else None
         unknown = "so whether this entry changes their files is unknown"
         lanes = config.get("lanes", {})
         settings = lanes.get(self.failed_lane)
@@ -7332,12 +7340,21 @@ class Worker:
             if place not in modules: modules[place] = imported_files(self.checkout, top, test)
             if modules[place] is None: lost.append(test)
             else: reached |= changed & set(modules[place])
-        words = (f"This entry changes {', '.join(sorted(reached)[:REJECTION_SHOWN])}, a file of the failed tests {named}"
-                 if reached else None)
+        words = []
+        if reached:
+            paths = ", ".join(sorted(reached)[:REJECTION_SHOWN])
+            words.append(f"This entry changes {paths}, a file of the failed tests {named}")
+        output = "\n".join(block for blocks in failures.values() for block in blocks)
+        reported = sorted(path for path in changed - reached if named_in(path, output))
+        if reported:
+            paths = ", ".join(reported[:REJECTION_SHOWN])
+            words.append(f"The failure output for {named} names {paths}, which this entry changes")
         if lost:
-            missing = f"The module of {', '.join(lost[:REJECTION_SHOWN])} cannot be found, {unknown}"
-            return f"{words}. {missing}" if words else f"{named} failed. {missing}"
-        return words or f"This entry changes no file of the failed tests {named}: neither their modules nor what those import"
+            if not words: words.append(f"{named} failed")
+            words.append(f"The module of {', '.join(lost[:REJECTION_SHOWN])} cannot be found, {unknown}")
+        if words: return ". ".join(words)
+        return (f"This entry changes none of the modules or direct imports of the failed tests {named}. "
+                "Their failure output names no changed path. Whether the tests read other changed files is unknown")
 
     def summary_words(self, entry, ended):
         """touched_words for a failed lane whose log has no qk unittest summary but ends with qk run's
