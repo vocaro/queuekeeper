@@ -200,6 +200,9 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
                         "project's simulatorPool in queuekeeper.json)")
     parser.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE",
                         help="a build setting for the build, after CODE_SIGNING_ALLOWED=NO")
+    parser.add_argument("--xcodebuild-arg", action="append", default=[], metavar="ARG",
+                        help="one xcodebuild argument before build-for-testing, repeatable. Use --xcodebuild-arg=ARG "
+                             "for a leading dash or an empty value")
     parser.add_argument("--forward-env", action="append", default=[], metavar="PREFIX",
                         help="give the test process each variable starting with PREFIX: it goes to xcodebuild as "
                         "TEST_RUNNER_ + its name, unless that is already set; repeat for each prefix")
@@ -859,8 +862,8 @@ class Run:
         args, log = self.args, self.logs / "build.log"
         location = (["-project", args.xcode_project] if args.xcode_project else
                     ["-workspace", args.workspace] if args.workspace else [])
-        command = ["xcodebuild", "build-for-testing", "-scheme", args.scheme, *location, "-destination", destination,
-                   "-derivedDataPath", str(args.derived_data), "-jobs", str(args.build_jobs),
+        command = ["xcodebuild", *args.xcodebuild_arg, "build-for-testing", "-scheme", args.scheme, *location,
+                   "-destination", destination, "-derivedDataPath", str(args.derived_data), "-jobs", str(args.build_jobs),
                    "CODE_SIGNING_ALLOWED=NO", *args.setting]
         if args.xcodegen is not None:
             generated = self.logs / "xcodegen.log"

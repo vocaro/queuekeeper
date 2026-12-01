@@ -183,7 +183,8 @@ XCODEBUILD = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, pathlib, sys, time
     state = pathlib.Path(os.environ["FAKE_STATE"])
-    action, arguments = sys.argv[1], sys.argv[2:]
+    arguments = sys.argv[1:]
+    action = next(word for word in arguments if word in {"build-for-testing", "test-without-building"})
     value = lambda flag: arguments[arguments.index(flag) + 1]
     with (state / "xcodebuild.log").open("a") as log: log.write(json.dumps(sys.argv[1:]) + "\\n")
     with (state / "xcodebuild-env.log").open("a") as log:
@@ -757,6 +758,22 @@ class SimulatorMatrixTests(unittest.TestCase):
                          sorted(member["udid"] for member in members.values()))
         self.assertIn("TOOK Project iPhone 17 Pro 1", output)
         self.assert_every_device_returned()
+
+    def test_xcodebuild_options_go_only_to_the_build_in_the_order_given(self):
+        options = ["-clonedSourcePackagesDirPath", "Shared packages", "-disableAutomaticPackageResolution",
+                   "-onlyUsePackageVersionsFromResolvedFile", "-packageCachePath", ""]
+        status, output = self.run_matrix(*(f"--xcodebuild-arg={option}" for option in options),
+                                         "--setting", "SWIFT_VERSION=6", "--", "-only-testing:T/C", FAKE_MEET="2")
+        self.assertEqual(status, 0, output)
+        build, *tests = self.calls()
+        self.assertEqual(build[:len(options) + 1], [*options, "build-for-testing"])
+        self.assertEqual(build[-2:], ["CODE_SIGNING_ALLOWED=NO", "SWIFT_VERSION=6"])
+        self.assertNotIn("-only-testing:T/C", build)
+        self.assertEqual(len(tests), 2)
+        for test in tests:
+            self.assertEqual(test[0], "test-without-building")
+            self.assertEqual(test[-1], "-only-testing:T/C")
+            self.assertTrue(set(options).isdisjoint(test), test)
 
     def test_keep_state_takes_each_member_without_erasing_it(self):
         iphone = self.add("Project iPhone 17 Pro 1")
