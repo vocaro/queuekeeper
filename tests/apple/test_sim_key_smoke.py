@@ -235,10 +235,13 @@ class ReportTests(unittest.TestCase):
 
 class ScriptTests(unittest.TestCase):
     def test_the_script_refuses_arguments_it_does_not_take_before_taking_anything(self):
+        # Use the test interpreter even when PATH offers only the system Python.
+        command = [sys.executable, str(ROOT / "scripts/sim-key-smoke")]
+        environment = {**os.environ, "PATH": "/usr/bin:/bin"}
         for arguments in (["--bogus"], ["--deadline", "soon"], ["extra"]):
             with self.subTest(arguments=arguments):
-                result = subprocess.run([str(ROOT / "scripts/sim-key-smoke"), *arguments], capture_output=True,
-                                        text=True, timeout=stretched(60))
+                result = subprocess.run([*command, *arguments], env=environment, capture_output=True, text=True,
+                                        timeout=stretched(60))
                 self.assertEqual(result.returncode, 64, result.stderr)
                 self.assertIn("usage: sim-key-smoke", result.stderr)
                 self.assertEqual(result.stdout, "")
