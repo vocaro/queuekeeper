@@ -30,15 +30,14 @@
     const repository = found.repository || context.repository;
     const log = name => name ? h("a", { href: QK.logHref(context, repository, name) }, "log") : null;
     const settled = typeof found.settled === "number";
-    // options.terse leaves the id to the title's hover, for lists that need only what each entry is.
-    const facts = options.terse ? null : options.compact ? found.id : [found.id, found.branch, found.commits > 1 ? QK.count(found.commits, "commit") : null, found.note,
+    const facts = options.compact ? found.id : [found.id, found.branch, found.commits > 1 ? QK.count(found.commits, "commit") : null, found.note,
       found.front ? "front of the queue" : null, found.noGate ? "no gate" : null,
       found.flakes ? QK.count(found.flakes, "flaky test") : null, found.ungated ? "landed ungated" : null]
       .filter(Boolean).join(" · ");
     return h("li", null,
       h("span", { class: "pill " + found.state }, found.state),
       h("span", null,
-        h("a", { class: "entry-title ellipsis", title: options.terse ? found.id : null, href: QK.href(repository, "queue", { entry: found.id }) }, found.subject || found.id,
+        h("a", { class: "entry-title ellipsis", href: QK.href(repository, "queue", { entry: found.id }) }, found.subject || found.id,
           !options.compact && found.landedAs ? h("span", { class: "muted mono" }, " → " + short(found.landedAs)) : null),
         h("div", { class: "sub mono wrap" }, found.repository && !context.repository
           ? QK.tag(found.repository, (options.hues || {})[found.repository]) : null, facts),
@@ -95,6 +94,20 @@
       }),
       svg("text", { class: "middle", x: 60, y: 62, "text-anchor": "middle" }, middle),
       svg("text", { class: "caption", x: 60, y: 79, "text-anchor": "middle" }, caption));
+  };
+  // A ring of how far a run has gone against its median, with a tick at the median: it fills to the tick, then on
+  // in amber, and is full and amber at half again past it. The middle says the share of the median, as a percentage.
+  QK.ring = function (seconds, median) {
+    const svg = QK.svg, TOP = -Math.PI / 2, scale = median * 1.5, at = value => TOP + Math.min(1, value / scale) * 2 * Math.PI * 0.9999;
+    const tick = at(median), over = seconds > median;
+    return svg("svg", { class: "ring" + (over ? " over" : ""), viewBox: "0 0 64 64", role: "img",
+      "aria-label": QK.span(seconds) + " of a " + QK.span(median) + " median" },
+      svg("title", null, QK.span(seconds) + " so far; the last passing runs' median is " + QK.span(median)),
+      svg("circle", { class: "track", cx: 32, cy: 32, r: 26 }),
+      seconds > 0 ? svg("path", { class: "fill", d: QK.arc(32, 32, 26, TOP, at(Math.min(seconds, median))) }) : null,
+      over ? svg("path", { class: "fill late", d: QK.arc(32, 32, 26, tick, at(seconds)) }) : null,
+      svg("line", { class: "tick", x1: 32 + 20 * Math.cos(tick), y1: 32 + 20 * Math.sin(tick), x2: 32 + 31 * Math.cos(tick), y2: 32 + 31 * Math.sin(tick) }),
+      svg("text", { x: 32, y: 36, "text-anchor": "middle" }, Math.round(100 * seconds / median) + "%"));
   };
   // A half-circle gauge of a share from 0 to 100, with the part past its limit shaded and a tick at the limit: amber
   // at or past the limit. caption is the line under the share.
