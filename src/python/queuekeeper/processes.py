@@ -279,14 +279,23 @@ class Unconfirmed(RuntimeError):
     2235 tests passed and none failed, left one process its cleanup could not see end, and the queue sent the entry
     back as failed."""
 
-    def __init__(self, message, timed_out=False):
+    def __init__(self, message, timed_out=False, stop_reason=None):
         super().__init__(message)
         self.timed_out = timed_out
+        self.stop_reason = stop_reason
 
 
 class Canceled(TimedOut):
     """The caller canceled the run (supervise's cancel), and then the command and every observed descendant ended,
     as after a timeout: the merge queue throws away a gate stacked on a batch that did not land."""
+
+
+class ScreenLocked(TimedOut):
+    """A confirmed lock stopped the command that required an unlocked screen."""
+
+    def __init__(self, reading):
+        super().__init__("the screen is locked")
+        self.reading = reading
 
 
 class Stalled(TimedOut):
@@ -382,7 +391,7 @@ def logged(log, line):
 
 
 def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None, on_start=None,
-              kill_after=KILL_AFTER, cancel=None, progress=None, space=None, pace=None):
+              kill_after=KILL_AFTER, cancel=None, progress=None, space=None, pace=None, stop_when=None):
     """Wait for the owned root and observed descendants, including separate process groups.
 
     on_start(pid) runs once the root's process exists and before its command does, so the command
@@ -413,8 +422,10 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     once it says why, the same stop and cleanup follow, and the run raises OutOfSpace.
     pace, a lane's timing baseline (lane_timing.Pace), is asked every PACE_POLL seconds while the root runs: a line it
     gives goes to the log and standard error, and once it says the lane ran past its fail threshold the same stop and
-    cleanup follow, and the run raises TooSlow. Inside an admission this
-    process holds, it defaults to the admission's own (resources.Admission.short_of_space).
+    cleanup follow, and the run raises TooSlow.
+    Inside an admission this process holds, space defaults to the admission's own (resources.Admission.short_of_space).
+    stop_when may return a TimedOut subclass instance describing a condition that stops the command.
+    It is checked before launch and while the root runs, and raised only if no command started or cleanup confirmed.
     Any SIGKILL waits up to SETTLE_WAIT seconds more while the root or an observed descendant is
     an admission owner the guard records: a nested admission stops its own command and then
     settles its entry, which SIGKILL would strand. After the first SIGTERM or stop signal, such an
@@ -430,6 +441,9 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     """
     if requested() is not None:
         raise Interrupted(requested(), "before its command started")
+    if stop_when is not None and (reason := stop_when()) is not None:
+        logged(stdout, f"supervise: the command did not start because {reason}")
+        raise reason
     environment = dict(os.environ) if env is None else env
     descriptors = held_locks(environment)
     from queuekeeper.resources import holding
@@ -478,6 +492,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     expired, stopped, group_forwarded, forwarded = None, None, False, set()
     canceled, stalled, exhausted, spaced = False, None, None, time.monotonic()
     slow, paced = None, time.monotonic()
+    stop_reason = None
     # Whether the stop's or timeout's first signal went out, and when its SIGKILL began.
     signaled, killed = False, None
     # Each process seen as an admission owner, as (PID, start), and the PIDs SIGKILL was reported waiting for.
@@ -565,6 +580,13 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                          closed=closed_updates)
                 noted.update(fresh)
             spaces |= sampled
+            if stop_when is not None and root_active and expired is None and stopped is None and child.poll() is None:
+                reason = stop_when()
+                # A sample delayed past the command's own exit must not replace its verdict.
+                if reason is not None and child.poll() is None:
+                    expired, stop_reason = time.monotonic(), reason
+                    logged(stdout, f"supervise: {reason}; sending SIGTERM to the command (PID {child.pid}) "
+                           f"and its observed descendants, then SIGKILL after {kill_after:g}s")
             if progress is not None and root_active and expired is None and stopped is None:
                 # A nested admission's polling is control work, not evidence its command progresses.
                 observation = progress.last
@@ -643,6 +665,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                      else "Canceled" if canceled else f"Stalled: {stalled}" if stalled is not None
                      else f"Out of disk space: {exhausted}" if exhausted is not None
                      else f"Past its timing threshold: {slow}" if slow is not None
+                     else str(stop_reason) if stop_reason is not None
                      else f"Timed out after {timeout:g}s" if expired is not None
                      else f"{command[0]} exited with status {result}")
             # Ended by its own timeout or quiet bound, a backstop a busy host can reach, not by a stop.
@@ -663,10 +686,11 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                     raise Unconfirmed(f"{cause}, but {len(left)} process(es) remain in process groups or "
                                        "sessions it was seen using: " + ", ".join(
                                            f"PID {pid} (group {group}, session {sid})" for pid, group, sid in left)
-                                       + "; reservation retained", bounded)
+                                       + "; reservation retained", bounded, stop_reason)
                 # Confirmed, so recovery has nothing of this command to check.
                 note(settled="stopped" if signum is not None else "stalled" if stalled is not None
                      else "out-of-space" if exhausted is not None else "too-slow" if slow is not None
+                     else "condition-lost" if stop_reason is not None
                      else "timed-out" if expired is not None else "exited")
                 if signum is not None: raise Interrupted(signum, "after its command and observed descendants ended")
                 if canceled:
@@ -679,13 +703,15 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 if slow is not None:
                     raise TooSlow(f"Owned command ran past its timing threshold: {command[0]}; {slow}; it and its "
                                   "observed descendants ended")
+                if stop_reason is not None:
+                    raise stop_reason
                 if expired is not None:
                     raise TimedOut(f"Owned command timed out after {timeout:g}s: {command[0]}; it and its observed "
                                    "descendants ended")
                 return result
             if killed is not None and time.monotonic() - killed > KILL_WAIT:
                 raise Unconfirmed(f"{cause}, but owned descendants have no confirmed terminal result; "
-                                  "reservation retained", bounded)
+                                  "reservation retained", bounded, stop_reason)
             if result is not None and expired is None and stopped is None:
                 if exited is None: exited = time.monotonic()
                 helpers = False
@@ -826,7 +852,7 @@ def end_tree(child, kill_after=KILL_AFTER):
 
 
 def run(command, *, cwd, log_path, timeout=None, env=None, on_stop=None, kill_after=KILL_AFTER, cancel=None,
-        stall=None, progress_path=None, space=None, pace=None):
+        stall=None, progress_path=None, space=None, pace=None, stop_when=None):
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if stall is not None:
@@ -838,6 +864,7 @@ def run(command, *, cwd, log_path, timeout=None, env=None, on_stop=None, kill_af
         try:
             result = supervise(command, cwd=cwd, stdout=log, timeout=timeout, env=env, on_stop=on_stop,
                                kill_after=kill_after, cancel=cancel, space=space, pace=pace,
+                               **({"stop_when": stop_when} if stop_when is not None else {}),
                                **({"progress": monitor} if monitor else {}))
         except BaseException as error:
             if monitor is not None:

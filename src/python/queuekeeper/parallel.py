@@ -152,7 +152,7 @@ def keep_skip_evidence(results_directory, skipped):
 
 
 def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_directory=None, fail_fast=False,
-          pace=None, unselected=(), record_skips=False, timing_project=None):
+          pace=None, unselected=(), record_skips=False, timing_project=None, stop_when=None):
     """Run members, (name, lane) pairs, jobs at a time, each with its log at directory/NAME.log and
     its receipt at directory/NAME.json, and return the combined status. judge(name, lane, status, log) is
     a lane's status from its command's and its log, raising ValueError for a run that executed too
@@ -178,6 +178,8 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
     that its own timeout, stall bound or fail threshold stops shows its own notice (lane_timing.notice) in its log
     and the group's output.
 
+    stop_when is a stop condition shared by all members, such as a confirmed screen lock on their Mac.
+
     unselected, (name, lane) pairs, are the group's lanes this run was asked to leave out, as the merge queue asks
     for those whose inputs a batch does not change (vocaro/queuekeeper#289). Each has a log and a receipt that say
     so, in place of an earlier run's, with status 0 and the outcome NOT_SELECTED, and the group's receipt names them
@@ -194,7 +196,7 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
     def say(*lines):
         with lock: print(*lines, sep="\n", flush=True)
 
-    def conclude(name, lane, log, began, status, verdict, detail, timing=None):
+    def conclude(name, lane, log, began, status, verdict, detail, timing=None, screen_after=None):
         """Record a lane's end in the group's receipt and in its own, beside its log, with the tests
         its log counts, so that its counts read from its files wherever they are copied."""
         seconds = round(time.monotonic() - began)
@@ -204,6 +206,7 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
                   "executedTests": None if found is None else found[0] - found[1],
                   "skippedTests": None if found is None else found[1], **({"error": detail} if detail else {}),
                   **({"timing": timing} if timing else {})}
+        if screen_after is not None: result["screenAfter"] = screen_after
         if verdict != NOT_SELECTED: result.update(lane_timing.timeout_exclusion_fields())
         results[name] = result
         if record_skips and results_directory is not None and verdict == "passed" and found and found[1]:
@@ -227,10 +230,12 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
             return cut_short(name, lane, log, began)
         say(f"RUN {name}")
         timed, notice = pace(name, lane) if pace is not None else None, None
+        screen_after = None
         try:
             status = processes.run(lane["command"], cwd=root, log_path=log,
                                    timeout=lane.get("timeout", processes.DEFAULT_LIMIT),
                                    on_stop=on_stop, cancel=cut, pace=timed if timed is not None and timed.active() else None,
+                                   **({"stop_when": stop_when} if stop_when is not None else {}),
                                    **({"stall": lane["stall"], "progress_path": results_directory / name / "progress.json"
                                       if results_directory is not None else directory / f"{name}.progress.json"}
                                       if "stall" in lane else {}),
@@ -246,6 +251,8 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
             # Past its own fail threshold over its timing baseline it fails: it became that much slower.
             status, detail = 1, str(error)
             notice = lane_timing.notice_line(name, lane, "timing fail threshold")
+        except processes.ScreenLocked as error:
+            status, detail, screen_after = lane_results.UNMEASURED, str(error), error.reading
         except processes.TimedOut as error:
             # A lane's timeout is its backstop, so a run a busy host slowed past it is unmeasured.
             status, detail = lane_results.UNMEASURED, str(error)
@@ -272,7 +279,7 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
             if timed is not None and timed.summary() is not None else None
         # A passing member is one more in its own timing history on this Mac (lane_timing).
         if timed is not None and status == 0: timed.passed()
-        seconds = conclude(name, lane, log, began, status, verdict_of(status), detail, timing)
+        seconds = conclude(name, lane, log, began, status, verdict_of(status), detail, timing, screen_after)
         if cut is not None and outcome(status) == "FAIL":
             with lock:
                 if not cut.is_set(): failed.append(name)

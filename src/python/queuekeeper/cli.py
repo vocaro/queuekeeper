@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -106,6 +107,9 @@ def record(directory, receipt, work):
         receipt["outcome"] = "unmeasured" if isinstance(error, processes.TimedOut) or getattr(error, "timed_out", False) \
             or full else "failed-or-interrupted"
         receipt["error"] = str(error)
+        if isinstance(error, processes.Unconfirmed) and isinstance(error.stop_reason, processes.ScreenLocked):
+            # Keep the observed cause with the uncertain reservation. screenAfter marks a settled run for queue retry.
+            receipt["screenAtStop"] = error.stop_reason.reading
         if full: receipt["outOfSpace"] = str(error)
         raise
     finally:
@@ -274,7 +278,7 @@ def compile_failed(receipt):
     return receipt.get("compile", {}).get("outcome") == "failed"
 
 
-def compile_first(lane, root, directory, receipt, limit, env, on_stop, kill_after, wrap=()):
+def compile_first(lane, root, directory, receipt, limit, env, on_stop, kill_after, wrap=(), stop_when=None):
     """A lane's "compileFirst" command, run inside the lane's one admission and environment, so that its xcodebuild or
     swift has the stale-module rebuild the lane's own has (shims.py). Returns (status, seconds left): the
     status of a failed build with None, its output staying in run.log, or None with what remains of limit for the
@@ -289,7 +293,9 @@ def compile_first(lane, root, directory, receipt, limit, env, on_stop, kill_afte
     log = directory / "run.log"
     step = receipt["compile"] = {"command": command}
     began = time.monotonic()
-    status = processes.run([*wrap, *launched(command, root)], cwd=root, log_path=log, timeout=limit, on_stop=on_stop, env=env, kill_after=kill_after)
+    status = processes.run([*wrap, *launched(command, root)], cwd=root, log_path=log, timeout=limit,
+                           on_stop=on_stop, env=env, kill_after=kill_after,
+                           **({"stop_when": stop_when} if stop_when is not None else {}))
     seconds = time.monotonic() - began
     step.update(exitStatus=status, seconds=round(seconds, 3))
     if status == 0:
@@ -514,8 +520,10 @@ def this_mac():
     return offload_host.mac_name() if os.environ.get(remote.DISPATCHER) else f"this Mac ({offload_host.mac_name()})"
 
 
-# Seconds between readings of this Mac's screen while a lane that needs it unlocked waits for it.
+# Seconds between readings while a lane needs the screen unlocked.
 SCREEN_POLL = 30
+# Limit a reading made while the supervisor is also responsible for a running command.
+SCREEN_RUN_READ_LIMIT = 2
 # A test's own report that a lock left it unmeasured, such as Pagepour's `Unmeasured: the screen is locked`.
 SCREEN_LOCKED = re.compile(r"(?i)\bscreen is locked\b")
 
@@ -525,6 +533,27 @@ def screen_reading(stream=None):
     found = offload_host.screen()
     print(f"queuekeeper: {offload_host.screen_line(found, this_mac())}", file=stream or sys.stderr, flush=True)
     return found
+
+
+class ScreenWatch:
+    """Read the console once per interval, shared by the commands of one admitted lane or group."""
+
+    def __init__(self, reading):
+        self.mac = reading["mac"]
+        self.locked = reading if reading["state"] == "locked" else None
+        self.next_read = time.monotonic() + SCREEN_POLL
+        self.lock = threading.Lock()
+
+    def __call__(self):
+        with self.lock:
+            now = time.monotonic()
+            if self.locked is None and now >= self.next_read:
+                self.next_read = now + SCREEN_POLL
+                reading = offload_host.screen(mac=self.mac, timeout=SCREEN_RUN_READ_LIMIT)
+                if reading["state"] == "locked":
+                    self.locked = reading
+            if self.locked is not None:
+                return processes.ScreenLocked(self.locked)
 
 
 def scroll_bars_recorded(receipt, lane, inherited):
@@ -770,11 +799,15 @@ def fell_back(name, offered):
     print(f"queuekeeper: {name} runs on {this_mac()}, not another Mac: {offered.status}{above}", file=sys.stderr, flush=True)
 
 
-def unmeasured_screen(name, receipt):
-    """Read the screen again once a lane whose result depends on it ends unmeasured, and say on which Mac, so
-    that the verdict and the hold it leads to name the Mac whose screen was read (vocaro-engineering#185)."""
-    print(f"queuekeeper: {name} unmeasured on {this_mac()}", file=sys.stderr, flush=True)
-    receipt["screenAfter"] = screen_reading()
+def unmeasured_screen(name, receipt, reading=None):
+    """Report the lock that stopped the command, or read the screen when the command ended unmeasured on its own."""
+    where = this_mac()
+    print(f"queuekeeper: {name} unmeasured on {where}", file=sys.stderr, flush=True)
+    if reading is None:
+        reading = screen_reading()
+    else:
+        print(f"queuekeeper: {offload_host.screen_line(reading, where)}", file=sys.stderr, flush=True)
+    receipt["screenAfter"] = reading
 
 
 SCREEN_STATUS = {"unlocked": 0, "locked": 1, "unknown": 2}
@@ -2201,6 +2234,7 @@ def perform(argv, report):
             # the outer admission may not have placed work for an unlocked screen (#366).
             needs = unlocked_screen(config["lanes"], args.lane)
             reads_screen = needs or any(plugins.reads_screen(config["lanes"][name]) for name in (group or [args.lane]))
+            screen_watch = None
             policy_commit = refresh_policy(root) if resource != "self" else None
             directory = lane_directory(held, root, args.lane)
             receipt = {"project": source_identity(root), "toolkit": source_identity(TOOLKIT_ROOT),
@@ -2307,14 +2341,15 @@ def perform(argv, report):
                         if not wrap: refusals = None
                         def commands():
                             failed, left = compile_first(lane, tree, directory, receipt, limit,
-                                                         env, on_stop, kill_after, wrap)
+                                                         env, on_stop, kill_after, wrap, screen_watch)
                             if failed is not None: return failed
                             why = unstartable(lane["command"], tree)
                             if why: return not_started(directory, receipt, args.lane, why)
                             try:
                                 ended = processes.run([*wrap, *lane_command(lane, extra, tree)], cwd=tree, log_path=directory / "run.log",
                                                       timeout=left, on_stop=on_stop, env=env, kill_after=kill_after,
-                                                      pace=pace, **({"stall": lane["stall"],
+                                                      pace=pace, **({"stop_when": screen_watch} if screen_watch else {}),
+                                                      **({"stall": lane["stall"],
                                                                      "progress_path": directory / "results/progress.json"}
                                                                     if "stall" in lane else {}))
                             except processes.NotStarted as error:
@@ -2384,7 +2419,7 @@ def perform(argv, report):
                         return parallel.lanes(tree, wrapped, directory / "lanes", jobs, judged, receipt, on_stop,
                                               results_directory=directory / "results", fail_fast=fail_fast, pace=pace,
                                               unselected=unselected, record_skips=whole,
-                                              timing_project=None if args.serial else project)
+                                              timing_project=None if args.serial else project, stop_when=screen_watch)
                     return record(directory, receipt, lambda: prepared(work))
             try:
                 with processes.forwarding_signals():
@@ -2491,6 +2526,7 @@ def perform(argv, report):
                                       "release the outer admission before waiting for an unlocked screen and retry",
                                       file=sys.stderr, flush=True)
                                 return BUSY
+                            if needs: screen_watch = ScreenWatch(receipt["screen"])
                             unprovisioned = provisioned_here(root, config, args.lane, receipt, inherited, directory,
                                                              admission.interrupted, tree if tree != root else None)
                             if unprovisioned is not None: return unprovisioned
@@ -2504,6 +2540,11 @@ def perform(argv, report):
                             # A failed build ran no test an alert could have disturbed.
                             if alerts is not None and not compile_failed(receipt): result = alerts.judged(result)
             except processes.TimedOut as error:
+                if isinstance(error, processes.ScreenLocked):
+                    unmeasured_screen(args.lane, receipt, error.reading)
+                    concluded(lane_results.UNMEASURED, unmeasured=[str(error)], error=str(error))
+                    report.explain(error, complete=False)
+                    return lane_results.UNMEASURED
                 # The lane's timeout is its backstop, so a run a busy host slowed past it is
                 # unmeasured. Its log is incomplete and counts nothing.
                 if isinstance(error, processes.OutOfSpace):
@@ -2548,7 +2589,10 @@ def perform(argv, report):
                     words = slept_through(args.lane, slept)
                     concluded(lane_results.UNMEASURED, unmeasured=[words], error=words)
                     return lane_results.UNMEASURED
-                if reads_screen and result == lane_results.UNMEASURED: unmeasured_screen(args.lane, receipt)
+                if reads_screen and result == lane_results.UNMEASURED:
+                    locked = next((member["screenAfter"] for member in receipt.get("lanes", {}).values()
+                                   if "screenAfter" in member), None)
+                    unmeasured_screen(args.lane, receipt, locked)
                 concluded(result)
                 return result
             # A command that never started says nothing of the code it would have run (vocaro/queuekeeper#108).
@@ -2628,6 +2672,9 @@ def perform(argv, report):
         # A timeout whose cleanup could not confirm every process ended keeps its reservation, and is still a
         # backstop a busy host reached, not a verdict on the commit (processes.Unconfirmed).
         if isinstance(error, processes.Unconfirmed) and error.timed_out:
+            if isinstance(error.stop_reason, processes.ScreenLocked):
+                report.explain(error, complete=False)
+                return lane_results.UNMEASURED
             print("queuekeeper: unmeasured: the lane reached its limit", file=sys.stderr)
             with contextlib.suppress(Exception):
                 lane = config["lanes"][args.lane]
