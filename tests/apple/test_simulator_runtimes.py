@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from unittest.mock import patch
 import zlib
 
 import host_isolation  # first, as every test module
-from queuekeeper import offload_host, plugins, remote
+from queuekeeper import offload_host, plugins, processes, remote
 from queuekeeper_apple import doctor
 from queuekeeper_apple.simulators import runtime_host, runtimes
 
@@ -41,7 +42,6 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(how, {"iOS 27.0 (A)": "copy", "iOS 27.1 (B)": "delete", "iOS 27.2 (C)": "download",
                                "xrOS 3.0 (D)": None, "Oddly named": None})
         download = next(step for step in plan if step["how"] == "download")
-        # Core remote.download_runtime runs the command the plan names.
         self.assertEqual(download["command"], ["xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", "C",
                                                "-architectureVariant", "arm64"])
         self.assertEqual(download["command"], runtimes.download_command(download))
@@ -60,6 +60,44 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(runtimes.runtime_differences(["a", "b"], ["b", "c"], "fake"),
                          ["only this Mac has a", "only fake has c"])
         self.assertEqual(runtimes.runtime_differences(["a"], ["a"], "fake"), [])
+
+
+class DownloadTests(unittest.TestCase):
+    developer = "/Xcode's Tools/Contents/Developer"
+    arguments = ["xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", "C"]
+
+    def test_a_local_download_uses_the_selected_xcode_and_reports_the_status(self):
+        step = {"target": runtimes.HERE, "runtime": "iOS 27.2 (C)", "command": self.arguments}
+        with patch.object(subprocess, "Popen") as spawn, contextlib.redirect_stdout(StringIO()) as output:
+            running = spawn.return_value.__enter__.return_value
+            running.stdout = ["xcodebuild: no such runtime is offered\n"]
+            running.returncode = 70
+            self.assertEqual(runtimes.download_runtime("fake", step, self.developer), 70)
+        spawn.assert_called_once_with(["xcrun", *self.arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, text=True, errors="replace",
+                                      env={**os.environ, "DEVELOPER_DIR": self.developer})
+        running.terminate.assert_not_called()
+        self.assertEqual(output.getvalue(), "runtimes: this Mac: xcodebuild: no such runtime is offered\n")
+
+    def test_a_stop_ends_a_remote_download_and_names_the_runtime(self):
+        step = {"target": "fake", "runtime": "iOS 27.2 (C)", "command": self.arguments}
+        options = ["-o", "HostName=fake-2.local", "-o", "HostKeyAlias=fake"]
+        with patch.object(remote, "moved", return_value=options) as moved, \
+                patch.object(remote, "environment", return_value={"EXAMPLE": "transport"}), \
+                patch.object(processes, "requested", return_value=signal.SIGTERM), \
+                patch.object(subprocess, "Popen") as spawn, contextlib.redirect_stdout(StringIO()) as output:
+            running = spawn.return_value.__enter__.return_value
+            running.stdout = ["downloading\n"]
+            with self.assertRaisesRegex(processes.Interrupted, r"Stopped by SIGTERM while downloading iOS 27.2 \(C\)"):
+                runtimes.download_runtime("fake", step, self.developer)
+        moved.assert_called_once_with("fake")
+        command = remote.login(f"DEVELOPER_DIR={shlex.quote(self.developer)} "
+                               f"{shlex.join(['xcrun', *self.arguments])}")
+        spawn.assert_called_once_with([*remote.SSH, *options, "fake", command], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                      env={"EXAMPLE": "transport"})
+        running.terminate.assert_called_once_with()
+        self.assertEqual(output.getvalue(), "runtimes: fake: downloading\n")
 
 
 class RegistrationTests(unittest.TestCase):
@@ -130,8 +168,8 @@ class MixedVersionTests(unittest.TestCase):
     """A core and an Apple plugin from either side of the move of the runtime images into the plugin."""
 
     def test_a_newer_core_refuses_an_older_plugins_reads_by_name(self):
-        # An older plugin read the images through core remote and offload_host, which no longer hold them.
-        for name in ("runtime_images", "send_runtime", "fetch_runtime"):
+        # An older plugin read the images or ran a download through core remote.
+        for name in ("runtime_images", "send_runtime", "fetch_runtime", "download_runtime"):
             with self.subTest(name):
                 self.assertFalse(hasattr(remote, name))
                 with self.assertRaisesRegex(AttributeError, "moved to the Apple plugin's simulators.runtimes; use the "

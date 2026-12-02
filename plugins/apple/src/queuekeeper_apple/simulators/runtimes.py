@@ -3,12 +3,11 @@ directory, for `qk remote setup --runtimes` (queuekeeper.plugins.REMOTE_SETUP_RU
 (doctor.fix_hosts).
 
 The plan and its order are the Apple platform's: which runtime each Mac lacks, whether it is deleted where nothing
-uses it, copied as its disk image, or downloaded by its build, and how much free space each must leave. Core
-queuekeeper.remote keeps the transport: what each Mac lists (toolchains, runtime_images), the lock that keeps a
-second change from starting (runtime_lock), the transport that sends and fetches a file over SSH (ask, send_file,
-fetch_file) and the download (download_runtime). The runtime images' own reads and changes, on either Mac, are this
-plugin's: runtime_host.py, a standalone host program that core remote.ask sends whole to another Mac and that this
-Mac imports (runtime_images, delete_runtime, send_runtime, fetch_runtime).
+uses it, copied as its disk image, or downloaded by its build, and how much free space each must leave. This plugin
+runs the download (download_runtime) and uses its own standalone host program (runtime_host.py) for runtime image
+operations. Core queuekeeper.remote provides the inventory (toolchains), the lock that keeps a second change from
+starting (runtime_lock), and the SSH transport for the plugin's host program and image files (ask, send_file,
+fetch_file).
 
 An older core, from before that transport (older_core), lists, deletes and copies the images itself, and this module
 then asks it to."""
@@ -16,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
 
 from queuekeeper import offload_host, processes, remote
 from . import runtime_host
@@ -129,7 +129,6 @@ def runtime_plan(found, stores, host):
                 step.update(how="download", why=why, platform=platform,
                             size=images[0]["sizeBytes"] if known else RUNTIME_ESTIMATE,
                             architectures=images[0]["architectures"] if images else [])
-                # Core remote.download_runtime runs it on the target.
                 step["command"] = download_command(step)
             else:
                 step.update(how=None, why=f"{why}, and xcodebuild downloads no {platform} runtime")
@@ -155,6 +154,25 @@ def download_command(step):
     variant = ["-architectureVariant", "arm64"] if architectures == {"arm64"} else \
         ["-architectureVariant", "universal"] if {"arm64", "x86_64"} <= architectures else []
     return ["xcodebuild", "-downloadPlatform", step["platform"], "-buildVersion", step["build"], *variant]
+
+
+def download_runtime(host, step, developer):
+    """Run the plan's xcodebuild download on the target and report its progress and exit status."""
+    arguments = ["xcrun", *step["command"]]
+    if step["target"] == HERE:
+        command, variables = arguments, {**os.environ, "DEVELOPER_DIR": developer}
+    else:
+        script = f"DEVELOPER_DIR={shlex.quote(developer)} {shlex.join(arguments)}"
+        command = [*remote.SSH, *remote.moved(host), host, remote.login(script)]
+        variables = remote.environment()
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace", env=variables) as running:
+        for line in running.stdout:
+            print(f"runtimes: {step['target']}: {line.rstrip()}", flush=True)
+            if processes.requested() is not None: running.terminate()
+    if processes.requested() is not None:
+        raise processes.Interrupted(processes.requested(), f"while downloading {step['runtime']}")
+    return running.returncode
 
 
 def match_runtimes(host, check):
@@ -267,7 +285,7 @@ def bring_runtimes(host, developer, check):
                   f"runtimes: {runtime}: not added on {target}: {failure}; nothing of it stays staged there", flush=True)
         else:
             print(f"{heading} downloading on {target} {download}", flush=True)
-            status = remote.download_runtime(host, step, developer)
+            status = download_runtime(host, step, developer)
             print(f"runtimes: {runtime}: {'downloaded' if status == 0 else f'xcodebuild exited {status}'} on {target}",
                   flush=True)
     if check:

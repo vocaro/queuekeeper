@@ -1073,9 +1073,10 @@ command here.
 `qk remote setup --runtimes` asks the first function in `plugins.REMOTE_SETUP_RUNTIMES`. The Apple
 plugin registers its plan and its order there (`queuekeeper_apple/simulators/runtimes.py`): which
 runtime each Mac lacks, and whether it is deleted, copied as its disk image or downloaded by its
-build. `qk doctor` runs the same plan when the runtimes differ. Core `remote.py` keeps the
-transport: `runtime_lock`, the download, and the sending of a plugin's host program and a file
-over SSH. Without the plugin, the core refuses `--runtimes`.
+build. `qk doctor` runs the same plan when the runtimes differ. The Apple plugin runs the
+planned Xcode download on the target Mac. Core `remote.py` provides `runtime_lock` and the
+SSH transport it uses for the download, the plugin's host program and image files.
+Without the plugin, the core refuses `--runtimes`.
 
 The runtime images' own reads and changes are the plugin's too, on either Mac:
 `queuekeeper_apple/simulators/runtime_host.py` lists the images and what an earlier copy left
@@ -1091,7 +1092,7 @@ own toolkit and plugin revisions never decide what runs there. What matters is t
 the Apple plugin on the sending Mac come from the same revision:
 
 - An older plugin with a newer core is refused by name. Reading `remote.runtime_images`,
-  `send_runtime` or `fetch_runtime` raises an `AttributeError` that says where it went (the
+  `send_runtime`, `fetch_runtime` or `download_runtime` raises an `AttributeError` that says where it went (the
   core's `remote.__getattr__`). `offload_host.py` answers a moved request with a refusal in the
   words the older caller reads, and does not run it as a plan (`offload_host.MOVED_REQUESTS`).
   An older plugin's doctor also calls `remote.match_runtimes`, which the core no longer has.
