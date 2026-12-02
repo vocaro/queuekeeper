@@ -214,24 +214,12 @@ QK.panel("history", {
             moved(flaky, sum(before, "flaky"), true, value => String(Math.round(value))))));
     }
 
-    // The charts for looking into a lane or a Mac, folded under Details until opened. Opening it is remembered in this
-    // browser, and ?details=open opens it, as the README's picture of the tab does.
-    function details(...cards) {
-      const KEY = "queuekeeper.trends.details";
-      let open = context.query && context.query.details === "open";
-      try { open = open || localStorage.getItem(KEY) === "open"; } catch (error) { /* no storage: folded */ }
-      const element = h("details", { class: "more", open }, h("summary", { class: "card" },
-        h("h2", null, h("span", { class: "fold" }, "Details"), h("span", { class: "muted" }, all ? "Lane runs, when work lands and lane timing" : "Lane runs, when work lands, gate duration and lane timing"))), cards);
-      element.addEventListener("toggle", () => { try { localStorage.setItem(KEY, element.open ? "open" : "closed"); } catch (error) { /* kept for this view only */ } });
-      return element;
-    }
-
     const runs = data.gateSeconds || [];
     QK.fill(element,
       period(),
       all ? h("div", { class: "card" }, h("h2", null, "By repository", h("span", { class: "muted" }, "Today, against yesterday at this time")),
         repositories()) : null,
-      details(h("div", { class: "card" }, h("h2", null, "Lane runs", all ? h("span", { class: "chips", role: "group", "aria-label": "Color the runs by" },
+      h("div", { class: "card" }, h("h2", null, "Lane runs", all ? h("span", { class: "chips", role: "group", "aria-label": "Color the runs by" },
           [["repository", "By repository"], ["status", "By result"]].map(([value, label]) => h("button", { type: "button",
             "aria-pressed": String((value === "repository") === byRepository),
             onclick: () => { context.state.laneColor = value; context.refresh(); } }, label)))
@@ -247,6 +235,6 @@ QK.panel("history", {
         : h("div", { class: "columns" },
           h("div", { class: "card" }, h("h2", null, "When work lands", h("span", { class: "muted" }, "By day and hour")), heatmap()),
           h("div", { class: "card" }, h("h2", null, "Gate duration", h("span", { class: "muted" }, runs.length ? "Last " + QK.count(runs.length, "passing run") : "")), durations())),
-      h("div", { class: "card" }, h("h2", null, "Lane timing", h("span", { class: "muted" }, "Each lane's baseline on this Mac against its recent passing runs")), baselines())));
+      h("div", { class: "card" }, h("h2", null, "Lane timing", h("span", { class: "muted" }, "Each lane's baseline on this Mac against its recent passing runs")), baselines()));
   },
 });

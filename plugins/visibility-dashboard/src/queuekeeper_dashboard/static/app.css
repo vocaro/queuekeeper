@@ -215,17 +215,7 @@ a.tag:hover { color: var(--text); }
 .dot.good { background: var(--good); } .dot.unknown { background: var(--note); }
 .macgrid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; margin-top: 12px; }
 .macside { min-width: 0; }
-/* Trends' Details: the charts for looking into a lane or a Mac, folded under a heading. */
-details.more > summary { list-style: none; cursor: pointer; }
-details.more > summary::-webkit-details-marker { display: none; }
-details.more > summary h2 { margin: 0; font-size: var(--text-body); font-weight: 600; display: flex; justify-content: space-between; gap: 12px; }
-details.more > summary h2 .muted { font-weight: 400; }
-details.more .fold::before { content: "▸ "; color: var(--muted); } details.more[open] .fold::before { content: "▾ "; }
-/* What runs and waits on a Mac, folded to its counts. */
-.work-fold { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
-.work-fold > summary { cursor: pointer; font-size: var(--text-small); color: var(--muted); list-style: none; }
-.work-fold > summary::-webkit-details-marker { display: none; }
-.work-fold > summary::before { content: "▸ "; } .work-fold[open] > summary::before { content: "▾ "; }
+.macside .spark { height: 40px; }
 .signals { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 /* A Mac short of memory: a lead line, swap as a meter, the largest processes as rows, and what to free. */
 .shortage { display: grid; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--warn-bg); border-left: 4px solid var(--mark); font-size: var(--text-small); }
@@ -328,22 +318,19 @@ header .about:hover { color: var(--accent); }
 .success { color: var(--good); } .danger { color: var(--bad); } .warning { color: var(--warn); }
 .banner { border-radius: 8px; padding: 10px 12px; margin-top: 12px; overflow-wrap: anywhere; border-left: 4px solid var(--muted); }
 .banner.danger { background: var(--bad-bg); border-left-color: var(--bad); } .banner.warning { background: var(--warn-bg); border-left-color: var(--mark); }
+.gates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.gate { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.gate-link { display: block; color: inherit; text-decoration: none; }
+.gate-link:hover { background: var(--soft); }
 .entry-title { display: block; color: inherit; text-decoration: none; }
 .entry-title:hover { text-decoration: underline; }
-/* The Now tab's Testing list: a row for each gate being tested, with the entries in it and a slim bar of its time. */
-.rows.rounds .what { min-width: 0; display: grid; gap: 2px; }
-.rows.rounds .round-head { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
-.rows.rounds .round-head a.sub { color: var(--muted); text-decoration: none; } .rows.rounds .round-head a.sub:hover { text-decoration: underline; }
-.rows.rounds .bar { height: 4px; margin: 4px 0 0; max-width: 360px; } .rows.rounds .bar i { background: var(--accent); } .rows.rounds .bar i.over { background: var(--mark); }
-.rows.rounds li.waiting .round-head a.sub { color: var(--warn); }
-/* The Flow map, folded under its heading. */
-details.card.flow > summary { list-style: none; cursor: pointer; }
-details.card.flow > summary::-webkit-details-marker { display: none; }
-details.card.flow > summary h2 { margin: 0; font-size: var(--text-body); font-weight: 600; display: flex; justify-content: space-between; gap: 12px; }
-details.card.flow > summary h2 .muted { font-weight: 400; }
-details.card.flow .fold::before { content: "▸ "; color: var(--muted); }
-details.card.flow[open] .fold::before { content: "▾ "; }
-details.card.flow[open] > summary { margin-bottom: 8px; }
+.gate.ringed { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 12px; align-items: center; }
+.gate-text { min-width: 0; }
+.ring { width: 56px; height: 56px; display: block; }
+.ring .track { fill: none; stroke: var(--soft); stroke-width: 6; }
+.ring .fill { fill: none; stroke: var(--accent); stroke-width: 6; stroke-linecap: round; } .ring .fill.late { stroke: var(--mark); }
+.ring .tick { stroke: var(--text); stroke-width: 1.5; }
+.ring text { fill: var(--text); font-size: 13px; font-weight: 600; } .ring.over text { fill: var(--warn); }
 .today { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; align-items: center; }
 .today .numbers { margin-top: 0; }
 .settled { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 16px; align-items: center; }
@@ -357,13 +344,12 @@ details.card.flow[open] > summary { margin-bottom: 8px; }
 .keys li .muted { text-align: right; }
 .keys i { width: 10px; height: 10px; border-radius: 3px; background: var(--muted); }
 .keys i.good { background: var(--good); } .keys i.danger { background: var(--bad); } .keys i.warning { background: var(--mark); }
+.gate .top { display: flex; justify-content: space-between; gap: 8px; font-weight: 500; }
 .bar { height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; margin: 6px 0; }
 .bar i { display: block; height: 100%; background: var(--good); }
 .bar i.over { background: var(--mark); }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
 .columns .card { margin-top: 12px; }
-/* A Mac's card is as tall as what it says, not as its neighbor's. */
-.columns > .card.mac { align-self: start; }
 /* Logs: a split view filling the window below the header, the browser of logs by round on the left and the chosen
    log on the right, each scrolling on its own; the log's text takes what height its header, failures and overview
    leave, and wraps, so neither the page nor the text scrolls sideways. Below 900px the two stack and the page scrolls. */
@@ -393,6 +379,7 @@ main:has(> .logs) { max-width: 1400px; width: 100%; flex: 1; min-height: 0; disp
 /* The Now tab's Queue card: Testing, then Up next numbered by place. */
 .card.queue > h3.label { margin: 12px 0 6px; } .card.queue > h3.label:first-of-type { margin-top: 2px; }
 .card.queue > h3.label .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.card.queue > .gates { margin-bottom: 8px; }
 ol.rows.next { counter-reset: place; }
 ol.rows.next > li { counter-increment: place; position: relative; padding-left: 32px; }
 ol.rows.next > li::after { content: counter(place); position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 22px; height: 22px;

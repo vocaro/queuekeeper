@@ -170,34 +170,30 @@ qk visibility enable dashboard
 qk serve --open
 ```
 
-**Now** answers two questions: does anything need you, and is the work moving? It shows one
-verdict on every queue with a forecast of when they clear, any sign that is not fine, what needs
-attention, and one list of every round being tested, with its entries and how far its gate has gone,
-then what is up next. New arrivals tested on top of the current batch are labeled **Testing
-ahead**. Its **Flow** map, folded until you open it, follows each entry from the agent that queued
-it, Claude, Codex or a person, through its project's queue and the round's gates to the Macs they
-run on and to main.
+**Now** shows one verdict on every queue, naming any project that needs a look, the day's totals,
+a row for each project, every round being tested, and every entry in progress and up next. New
+arrivals tested on top of the current batch are labeled **Testing ahead**. Its **Flow** map follows
+each entry from the agent that queued it, Claude, Codex or a person, through its project's queue and
+the round's gates to the Macs they run on and to main.
 
 <p align="center">
-  <img src="assets/dashboard-home.svg" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast, an entry that came back and a flaky test needing attention, the Flow map with its dots moving from Claude, Codex and a person through each project's queue, the rounds' gates and two Macs to main, with two gates waiting for a Mac and an arc back to the agent whose entry came back, then one list of four gates being tested, each with its entry and a bar of its time against the usual, and three entries up next, each tagged with its project." width="100%">
+  <img src="assets/dashboard-home.svg" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast and five signs, daily totals, an entry that came back and a flaky test needing attention, the Flow map with its dots moving from Claude, Codex and a person through each project's queue, the rounds' gates and two Macs to main, with two gates waiting for a Mac and an arc back to the agent whose entry came back, then four gates being tested and three entries up next, each tagged with its project." width="100%">
 </p>
 
-**Farm** shows each Mac's slots and how busy its CPU is, with a warning only when its load,
-memory or screen holds work back, and how many runs are running and waiting on it, which open into
-the list. It also shows the farm's slots in use over the last hour, and phone and tablet
-connections and reservations.
+**Farm** shows each Mac's slots, its load, and the work running and waiting on it, for every
+project. It also shows phone and tablet connections and reservations.
 
 <p align="center">
-  <img src="assets/dashboard-farm.png" alt="The dashboard's Farm tab: two Macs, each drawn as a laptop or desktop with a badge for its state, its slots in use and its CPU, the second short of memory with its largest processes, a count of running and waiting work on each, the slots in use over the last hour by project, plus an iPhone connection and reservation." width="100%">
+  <img src="assets/dashboard-farm.png" alt="The dashboard's Farm tab: two Macs, each drawn as a laptop or desktop with a badge for its state, its slots in use, its CPU and memory, running and waiting work, plus an iPhone connection and reservation." width="100%">
 </p>
 
 **Trends** sets the last 7 or 30 days against the ones before: landings per day, how often entries
 came back, gate times against each project's usual, and flaky tests. It also shows each project's
-day so far. Under **Details**, folded until you open it, are today's lane runs on each Mac, when
-work lands by day and hour, and each lane's timing baseline against its recent passing runs.
+day so far, today's lane runs on each Mac, when work lands by day and hour, and each lane's timing
+baseline against its recent passing runs.
 
 <p align="center">
-  <img src="assets/dashboard-history.png" alt="The dashboard's Trends tab across four projects: landings per day, the share that came back, gate time against usual and flaky tests over the last 7 days against the 7 before; a row per project with today's landings, rounds and passing gate times; then, opened under Details, today's lane runs on two Macs; a grid of when work landed by day and hour over the last week; and each lane's p90 baseline and fail threshold drawn over its recent passing runs, with where a lane's history was marked stale." width="100%">
+  <img src="assets/dashboard-history.png" alt="The dashboard's Trends tab across four projects: landings per day, the share that came back, gate time against usual and flaky tests over the last 7 days against the 7 before; a row per project with today's landings, rounds and passing gate times; today's lane runs on two Macs; a grid of when work landed by day and hour over the last week; and each lane's p90 baseline and fail threshold drawn over its recent passing runs, with where a lane's history was marked stale." width="100%">
 </p>
 
 **Activity** lists each round, newest first, with how each entry ended and a link to every lane's
