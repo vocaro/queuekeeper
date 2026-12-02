@@ -1,5 +1,5 @@
 """When each entry in the merge queue may land: a range from the queue's own passing rounds of the same workload on
-the same Mac, for `qk queue status` and its JSON (vocaro/queuekeeper#49).
+the same Mac, for `qk queue status`, its JSON, and wait progress (vocaro/queuekeeper#49).
 
 A round that passes as an ordinary batch, one no bisect, stack, split, rerun or reused lane changed, writes how long
 it took from its start to its pass into its `batch.passed` event in the queue's journal (events.py), with its
@@ -142,7 +142,7 @@ def span_words(low, high):
 
 
 def words(estimate, at=None):
-    """What `qk queue status` says of an entry's estimate."""
+    """What queue status and wait progress say of an entry's estimate."""
     if "unknown" in estimate: return f"landing estimate unknown: {estimate['unknown']}"
     at = time.time() if at is None else at
     clock = lambda seconds: time.strftime("%H:%M", time.localtime(at + seconds))  # noqa: E731

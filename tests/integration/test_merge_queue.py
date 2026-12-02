@@ -16022,32 +16022,46 @@ class WaitFollows(Fixture):
             steps[len(slept) - 1]()
         with patch.object(mq.Queue, "start"), patch.object(mq.Queue, "working", return_value=True), \
                 patch.object(mq.time, "time", return_value=self.NOW), \
+                patch.object(mq, "landing_estimates", wraps=mq.landing_estimates) as estimates, \
                 LandWaitsForAhead.polls(poll), contextlib.redirect_stdout(io.StringIO()) as said:
             self.assertEqual(mq.wait(self.repo, b), 1)
         lines = said.getvalue().splitlines()
+        unknown = "; landing estimate unknown: the running round recorded no workload to compare"
         self.assertEqual(lines[:4], [
-            f"{b} waits behind round R1 ({a}), which has run 2m05s",
-            f"{b} is in round R2, 1 entry, whose gate runs: gate lane on no Mac yet",
-            f"{b} is in round R2, 1 entry, whose gate runs: gate lane on {self.MAC}",
+            f"{b} waits behind round R1 ({a}), which has run 2m05s{unknown}",
+            f"{b} is in round R2, 1 entry, whose gate runs: gate lane on no Mac yet{unknown}",
+            f"{b} is in round R2, 1 entry, whose gate runs: gate lane on {self.MAC}{unknown}",
             f"{b} had its batch halved after a failure: the older half of round R2, 1 entry of 2: gate lane on "
-            f"{self.MAC}"])
-        # The result, exactly as before.
+            f"{self.MAC}; landing estimate unknown: a bisect is under way, whose rounds depend on which entries fail"])
+        # The silent poll asks for no estimate. The result stays exactly as before.
+        self.assertEqual(estimates.call_count, 4)
         self.assertEqual(lines[4:], mq.describe(self.state(b)).splitlines())
 
     def test_queue_wait_follows_each_entry_it_waits_for(self):
         self.commit("a", "a"); self.commit("b", "b")
         a, b = self.add("a", "b")
         queue = mq.Queue(self.repo)
+        workload = mq.landing_estimate.workload(self.config(), ["gate"])
         self.round(queue, "R1", [a], {"batch": self.gate([a], self.MAC)})
+        queue.note(lambda state: state.update(workload=workload))
+        for seconds in (200, 210, 220, 230, 240):
+            mq.events.emit(queue.directory, "batch.passed", workload=workload, mac=self.MAC, roundSeconds=seconds)
         def poll():
             for identifier in (a, b): queue.settle(self.state(identifier), mq.FAILED, why="its gate failed")
         with patch.object(mq.Queue, "start"), patch.object(mq.Queue, "working", return_value=True), \
                 patch.object(mq.time, "time", return_value=self.NOW), \
+                patch.object(mq, "landing_estimates", wraps=mq.landing_estimates) as estimates, \
                 LandWaitsForAhead.polls(poll), contextlib.redirect_stdout(io.StringIO()) as said:
+            expected = {entry["id"]: mq.landing_estimate.words(entry["landingEstimate"], self.NOW)
+                        for entry in mq.snapshot(self.repo)["waiting"]}
+            estimates.reset_mock()
             self.assertEqual(mq.wait_for(self.repo, [a, b]), 1)
         self.assertEqual(said.getvalue().splitlines()[:2], [
-            f"{a} is in round R1, 1 entry, whose gate runs: gate lane on {self.MAC}",
-            f"{b} waits behind round R1 ({a}), which has run 2m05s"])
+            f"{a} is in round R1, 1 entry, whose gate runs: gate lane on {self.MAC}; {expected[a]}",
+            f"{b} waits behind round R1 ({a}), which has run 2m05s; {expected[b]}"])
+        self.assertIn("lands in roughly 1m35s to 1m55s", expected[a])
+        self.assertIn("lands in roughly 5m15s to 5m55s", expected[b])
+        estimates.assert_called_once()
 
     def test_a_heartbeat_while_nothing_changes_says_what_status_shows(self):
         self.commit("a", "a"); self.commit("b", "b")
