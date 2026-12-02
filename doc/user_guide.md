@@ -4769,9 +4769,10 @@ these idle limits so that it can delete more, aiming for **100 GiB** free:
   idle; idle caches, DerivedData and disposable simulators go after at least an hour. Under pressure a
   pool's template goes with its kind once every member of the kind is a candidate. Kept lane results
   and pinned checkouts keep their own rules.
-- **It says so.** The report starts with a `Short of space:` line giving the free space, the trigger,
-  the limit chosen and how much more it aims to free. Each item that only the shortened limits make a
-  candidate says `loosened:`, and `--json` carries a `pressure` object with the same values in bytes.
+- **It says so.** The report starts with a `Short of space:` line giving the free space, the trigger
+  and the limit chosen. It then gives the candidates' allocated size and any remaining shortfall by
+  that measure. The freeable size is unknown before removal. Each new candidate says `loosened:`.
+  In `--json`, the `pressure` object's `basis` is `allocated`, and its sizes are in bytes.
 - **`--delete` checks again at the same limit,** and skips a template already deleted with its kind's
   last member.
 
@@ -4800,8 +4801,9 @@ python3 scripts/qk disk --delete [--yes 'WHO ASKED']
   blocks: a pool's members are clones of their template, so removing them can free far less than
   their sizes add up to, and other work may write meanwhile. `--delete` reads the volume's free space
   before and after each removal and records both, and the difference as `freed`, in its ledger
-  entry. Its last line gives the free space before and after the whole run beside the allocated size
-  removed. Report that measured figure, and call the dry run's total "allocated size".
+  entry. Its last line gives the signed change in volume free space across the whole run beside the
+  allocated size removed. Other work can change the volume's free space during that interval. The
+  dry run labels its totals as allocated sizes.
 
 ### Free disk space
 

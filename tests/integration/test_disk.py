@@ -173,8 +173,11 @@ class DeletionTests(Extended):
         entries = [json.loads(line) for line in self.ledger.read_text().splitlines()]
         self.assertEqual([(entry["freeBefore"], entry["freeAfter"], entry["freed"]) for entry in entries],
                          [(100, 103, 3), (103, 104, 1)])
-        self.assertIn("Freed 4 B of free space (100 B to 104 B free); the removed items' allocated size was 0 B",
-                      lines[-1])
+        self.assertIn("Measured change in free space was +4 B (100 B to 104 B free). "
+                      "The removed items' allocated size was 0 B", lines[-1])
+        readings = iter([104, 100])
+        disk.delete([], lambda category: [], self.ledger, out=lines.append, free=lambda: next(readings))
+        self.assertIn("Measured change in free space was -4 B (104 B to 100 B free)", lines[-1])
         lines.clear()
         disk.delete(self.collect(), lambda category: self.collect(categories=[category]), self.ledger,
                     out=lines.append, free=lambda: None)
@@ -505,6 +508,7 @@ class CommandTests(Extended):
         self.assertIn(f"$ rm -rf -- {self.scratch}", text)
         self.assertNotIn(str(self.other), text)  # kept: a process works in it
         self.assertIn("In all: 1 items", text)
+        self.assertIn("allocated", text.splitlines()[-1])
         self.assertTrue(self.scratch.exists())
         _, text = self.run_disk("--dry-run", "--json", processes=busy)
         self.assertEqual([item["path"] for item in json.loads(text)["items"]], [str(self.scratch)])
@@ -564,12 +568,21 @@ class PressureTests(Extended):
         self.assertEqual(host.cutoff, pressure.cutoff)
         self.assertIn("loosened: 40.0 GiB free is under 50.0 GiB, so idle limits shorten", items["days"].reason)
         self.assertNotIn("loosened", items["old"].reason)  # a candidate under the standard rules
+        lines = []
+        pressure.report(lines.append)
+        self.assertIn("45.0 GiB of allocated space", lines[1])
+        self.assertIn("covers the 40.0 GiB shortfall by allocated size", lines[1])
 
     def test_an_unreachable_goal_shortens_to_the_floor_and_no_further(self):
         items, pressure, _ = self.loosened([("hours", 5 * 3600, 1), ("now", 600, 1)], free=10)
         self.assertEqual(items["hours"].status, disk.CANDIDATE)
         self.assertEqual(items["now"].status, disk.KEPT)  # within IDLE_FLOOR
         self.assertLess(pressure.reached, pressure.needed)
+        lines = []
+        pressure.report(lines.append)
+        self.assertIn("1.0 GiB of allocated space", lines[1])
+        self.assertIn("falls 89.0 GiB short", lines[1])
+        self.assertIn("How much space the removals can free is unknown", lines[1])
 
     def test_enough_free_space_or_enough_standard_candidates_keep_the_standard_limits(self):
         idles = [("old", 8 * 86400, 60), ("days", 3 * 86400, 20)]
@@ -578,6 +591,11 @@ class PressureTests(Extended):
             self.assertEqual(items["days"].status, disk.KEPT, free)
             self.assertIsNone(pressure.cutoff)
             self.assertIsNone(host.cutoff)
+        lines = []
+        pressure.report(lines.append)
+        self.assertIn("the standard rules stay in force based on allocated size", lines[0])
+        self.assertIn("60.0 GiB of allocated space", lines[1])
+        self.assertIn("How much space the removals can free is unknown", lines[1])
         # The trigger at 0 keeps the standard limits however little is free.
         items, pressure, _ = self.loosened(idles[1:], free=1, low=0)
         self.assertEqual(items["days"].status, disk.KEPT)
@@ -613,6 +631,7 @@ class PressureTests(Extended):
         self.assertIn(f"$ rm -rf -- {self.scratch}", text)
         self.assertNotIn("loosened", run("--low-free-gb", "0"))
         value = json.loads(run("--json"))
+        self.assertEqual(value["pressure"]["basis"], "allocated")
         self.assertEqual(value["pressure"]["low"], 50 * self.GIB)
         self.assertIsNotNone(value["pressure"]["cutoff"])
         with patch.dict(os.environ, {"QUEUEKEEPER_DISK_LOW_GB": "30"}):

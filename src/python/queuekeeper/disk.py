@@ -765,14 +765,23 @@ class Pressure:
     reached: int = 0
 
     def words(self):
-        """The pressure in words, for the report and each item it made a candidate."""
+        """The reason for the idle limit, for the report and each item it made a candidate."""
         short = f"{human(self.free)} free is under {human(self.low)}"
         if self.cutoff is None:
-            return f"{short}, but the standard rules' candidates reach {human(self.goal)} free" if not self.needed \
+            return f"{short}, but the standard rules stay in force based on allocated size" if not self.needed \
                 else f"{short}, but no rule's idle limit can shorten further"
         return (f"{short}, so idle limits shorten to {age(self.cutoff)}, the least recently used first, "
-                f"to remove {human(self.needed)} more of allocated size toward {human(self.goal)} free; clones share "
-                "blocks, so it can free less")
+                f"toward {human(self.goal)} free based on allocated size")
+
+    def report(self, out):
+        """Name the basis of the plan and any shortfall in its allocated-size comparison."""
+        allocated = self.standard if self.cutoff is None else self.reached
+        gap = max(0, self.goal - self.free - allocated)
+        out(f"Short of space: {self.words()}.")
+        out(f"The candidates occupy {human(allocated)} of allocated space. "
+            + (f"The plan falls {human(gap)} short of the {human(self.goal)} free-space goal by allocated size. "
+               if gap else f"That covers the {human(self.goal - self.free)} shortfall by allocated size. ")
+            + "How much space the removals can free is unknown.")
 
 
 def candidate_size(items):
@@ -832,7 +841,7 @@ def report(items, volume, unreadable, min_size, out=print, pressure=None):
         total, used, free = volume
         out(f"Data volume {DATA_VOLUME}: {human(used)} used of {human(total)}, {human(free)} free.")
     if pressure and pressure.free < pressure.low:
-        out(f"Short of space: {pressure.words()}.")
+        pressure.report(out)
     out("This inventory changed nothing. Sizes are allocated sizes from du; APFS clones share blocks, "
         "so removing one can free less.\n")
     for category, title in CATEGORIES.items():
@@ -868,16 +877,17 @@ def report(items, volume, unreadable, min_size, out=print, pressure=None):
 def plan(items, out=print):
     """What --delete would remove, category by category: every candidate and its command."""
     chosen = [item for item in items if item.status == CANDIDATE]
-    out("Dry run: nothing was removed. Each item is checked again before removal.\n")
+    out("Dry run: nothing was removed. Each item is checked again before removal. "
+        "Sizes are allocated sizes from du.\n")
     for category, title in CATEGORIES.items():
         group = sorted((item for item in chosen if item.category == category), key=lambda item: -item.size)
         if not group: continue
-        out(f"{title}: {len(group)} items, {human(sum(item.size for item in group))}")
+        out(f"{title}: {len(group)} items, {human(sum(item.size for item in group))} allocated")
         for item in group:
             out(f"  {human(item.size):>10}  {item.path}")
             out(f"            $ {shlex.join(item.command)}")
         out("")
-    out(f"In all: {len(chosen)} items, {human(sum(item.size for item in chosen))}.")
+    out(f"In all: {len(chosen)} items, {human(sum(item.size for item in chosen))} allocated.")
 
 
 def ledger_path(home):
@@ -989,9 +999,11 @@ def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, p
     out(f"Removed {removed} items; the record of every decision is in {ledger}.")
     ended = free()
     if started is not None and ended is not None:
-        out(f"Freed {human(max(0, ended - started))} of free space ({human(started)} to {human(ended)} free); the "
-            f"removed items' allocated size was {human(allocated)}. APFS clones share blocks, and other work writes "
-            "meanwhile, so the two differ.")
+        delta = ended - started
+        change = f"{'-' if delta < 0 else '+'}{human(abs(delta))}"
+        out(f"Measured change in free space was {change} ({human(started)} to {human(ended)} free). "
+            f"The removed items' allocated size was {human(allocated)}. APFS clones share blocks, "
+            "and other work can change free space during removal.")
     else:
         out(f"The volume's free space could not be read, so only the removed items' allocated size is known: "
             f"{human(allocated)}.")
@@ -1054,10 +1066,10 @@ def execute(args, run=subprocess.run, out=print):
         items, pressure = loosen(host, sizes, items, pressure.free, pressure.low, pressure.goal)
     if args.dry_run: items = [item for item in items if item.status == CANDIDATE]
     if args.json:
-        out(json.dumps({"volume": volume, "pressure": pressure and asdict(pressure),
+        out(json.dumps({"volume": volume, "pressure": pressure and {"basis": "allocated", **asdict(pressure)},
                         "items": [asdict(item) for item in items]}, indent=2))
     elif args.dry_run:
-        if pressure and pressure.free < pressure.low: out(f"Short of space: {pressure.words()}.")
+        if pressure and pressure.free < pressure.low: pressure.report(out)
         plan(items, out)
     else:
         report(items, volume, sizes.unreadable, args.min_size_mb * 1024 * 1024, out, pressure)
