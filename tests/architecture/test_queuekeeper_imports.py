@@ -95,7 +95,7 @@ assert not hasattr(remote, "simulators")
 assert plugins.kept_here(["xcrun", "simctl", "boot", "5B0E6C51-2D3A-4F7B-9C1E-0A4B8D2F6E13"]) is None
 # Without the Apple plugin, `qk remote setup --runtimes` is refused before it reaches another Mac.
 assert plugins.REMOTE_SETUP_RUNTIMES == []
-assert not any(hasattr(remote, name) for name in ("match_runtimes", "runtime_plan", "download_command"))
+assert not any(hasattr(remote, name) for name in ("match_runtimes", "runtime_plan", "download_command", "download_runtime"))
 # The runtime images' reads and changes are the Apple plugin's (queuekeeper_apple/simulators/runtime_host.py); the core
 # keeps only the transport that sends a plugin's host program and a file (ask, send_file, fetch_file).
 from queuekeeper import offload_host

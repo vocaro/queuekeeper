@@ -3294,10 +3294,10 @@ def toolchains(host, developer):
     return {HERE: offload_host.toolchain(developer), host: survey(host, developer)}
 
 
-# What an Apple plugin from before its runtime images moved into it reads of this module, which that plugin now holds
+# What an older Apple plugin reads here for runtime images and downloads, which that plugin now holds
 # (queuekeeper_apple/simulators/runtimes.py and runtime_host.py): a read of one is refused by name (__getattr__).
 MOVED_TO_PLUGINS = {name: "the Apple plugin's simulators.runtimes" for name in
-                    ("runtime_images", "send_runtime", "fetch_runtime")}
+                    ("runtime_images", "send_runtime", "fetch_runtime", "download_runtime")}
 
 
 def __getattr__(name):
@@ -3388,28 +3388,6 @@ def fetch_file(host, path, read):
         failure += (f"; {'ssh' if channel.returncode == 255 else 'cat'} exited {channel.returncode}: "
                     f"{last_line(error) or 'no output'}")
     return failure
-
-
-def download_runtime(host, step, developer):
-    """Download step's runtime on the Mac that lacks it, its target, with step's command, the xcodebuild download its
-    plan names (the Apple plugin's simulators.runtimes.download_command); return xcodebuild's status."""
-    arguments = ["xcrun", *step["command"]]
-    if step["target"] == HERE:
-        command, variables = arguments, {**os.environ, "DEVELOPER_DIR": developer}
-    else:
-        command = [*SSH, *moved(host), host, login(f"DEVELOPER_DIR={shlex.quote(developer)} {shlex.join(arguments)}")]
-        variables = environment()
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, errors="replace", env=variables) as running:
-        for line in running.stdout:
-            print(f"runtimes: {step['target']}: {line.rstrip()}", flush=True)
-            if processes.requested() is not None: running.terminate()
-    if processes.requested() is not None:
-        raise processes.Interrupted(processes.requested(), f"while downloading {step['runtime']}")
-    return running.returncode
-
-
-
 
 
 def first(root, config, lane, arguments, expect, fallback=True, queue_gate=False, exclude=None, *, hosts=None):
