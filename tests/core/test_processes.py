@@ -263,6 +263,34 @@ class ProcessTests(unittest.TestCase):
                                            timeout=stretched(60)),
                          (4, "done\n"))
 
+    def test_a_command_that_exits_while_a_stop_condition_is_checked_keeps_its_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            finish = Path(directory) / "finish"
+            command = [sys.executable, "-c", "from pathlib import Path; import sys, time\n"
+                       "while not Path(sys.argv[1]).exists(): time.sleep(0.01)\n"
+                       "raise SystemExit(4)", str(finish)]
+            popen = subprocess.Popen
+            child = None
+
+            def launch(arguments, *args, **kwargs):
+                nonlocal child
+                started = popen(arguments, *args, **kwargs)
+                if arguments == command:
+                    child = started
+                return started
+
+            def stop_when():
+                if child is None:
+                    return None
+                finish.touch()
+                child.wait(timeout=stretched(15))
+                return processes.ScreenLocked({"state": "locked"})
+
+            with patch.object(processes.subprocess, "Popen", side_effect=launch):
+                self.assertEqual(processes.supervise(command, cwd=directory, timeout=stretched(30),
+                                                     stop_when=stop_when), 4)
+            self.assertTrue(finish.exists())
+
     def process_rows(self, pids, *, timeout):
         """Read real process identities for the PIDs a fixture owns or has observed."""
         if not pids: return {}

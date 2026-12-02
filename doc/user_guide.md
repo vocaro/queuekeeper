@@ -949,7 +949,9 @@ A lane ends as **passed**, **failed** or **unmeasured**. A timeout, a lost conne
 busy to admit the lane, a misconfigured Mac, a screen that locked during a UI test or a build plan
 that names a Metal Toolchain mount macOS has since replaced (see [The simulator pool](#the-simulator-pool)) are all
 unmeasured. The worker waits for a Mac to settle (CPU under its busy limit and memory pressure
-normal, for up to an hour) and runs the lanes again.
+normal, for up to an hour) and runs the lanes again. A confirmed lock during a command that
+requires an unlocked screen ends that command early and records the lock as the reason.
+See [Screen lock](#screen-lock).
 
 If a gate repeatedly ends unmeasured, read its lane log for the command's reason. When a
 measurement reports that other work interfered, check whether the lane uses shared admission.
@@ -3111,7 +3113,14 @@ every group that runs it. Such a lane:
   unmeasured. A gate reads the screen again once admitted; if it locked meanwhile, the gate gives
   back its admission unstarted and waits again.
 - **has the screen read and logged** as it starts (`queuekeeper: screen: STATE ...`), kept in its
-  receipt as `screen`, and read again as `screenAfter` when it ends unmeasured.
+  receipt as `screen`.
+- **checks for a lock every 30 seconds while its commands run.** A confirmed lock stops the lane's
+  supervised commands, including an active build step or group member. The lane ends unmeasured
+  and releases its admission once cleanup is confirmed. The receipt keeps the reading that
+  caused the stop as `screenAfter`, even if the screen unlocks during cleanup. If cleanup
+  remains uncertain, the admission stays reserved for recovery and the receipt records
+  `screenAtStop`. An unknown reading lets the command continue. When a lane ends unmeasured on
+  its own, Queuekeeper reads the screen again for `screenAfter`.
 
 A group takes one admission on one Mac. Its screen requirement applies even when only headless
 members are selected, including selection by [changed paths](#gate-lanes-chosen-by-changed-paths).

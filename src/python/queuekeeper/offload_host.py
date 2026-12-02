@@ -607,7 +607,7 @@ SCREEN_KEYS = ("CGSSessionScreenIsLocked", "IOConsoleLocked")
 SCREEN_RECORDING = "QUEUEKEEPER_SCREEN_IOREG"
 
 
-def screen(found=None, mac=None, at=None):
+def screen(found=None, mac=None, at=None, *, timeout=30):
     """Whether this Mac's console screen is locked now, read from the IORegistry root where the tests' own
     check reads it (vocaro-engineering#185): state is `unlocked`, `locked` or `unknown`. found is the bytes of
     `ioreg -n Root -d1 -a`, read now when None. Only the login session on the console counts: its
@@ -623,7 +623,7 @@ def screen(found=None, mac=None, at=None):
         except OSError as error: return unknown(f"the recording {SCREEN_RECORDING} names cannot be read: {error}")
     if found is None:
         try:
-            ran = subprocess.run(["ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, timeout=30)
+            ran = subprocess.run(["ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, timeout=timeout)
         except (OSError, subprocess.SubprocessError) as error:
             return unknown(f"ioreg could not run: {error}")
         if ran.returncode:

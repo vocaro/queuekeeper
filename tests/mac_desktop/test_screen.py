@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401  Keeps every test out of the host's heavy-work admission.
-from queuekeeper import cli, config, merge_queue as mq, offload_host, remote, resources
+from queuekeeper import cli, config, merge_queue as mq, offload_host, processes, remote, resources
 
 SCREENS = Path(__file__).resolve().parents[1] / "mac_desktop/fixtures/ScreenState"
 # offload_host.screen itself, which some tests replace with readings it gives.
@@ -429,6 +429,114 @@ class InheritedAdmissionTests(unittest.TestCase):
             with self.subTest(state=state):
                 status, ran, error, reads = self.run_lane(state, declared=False)
                 self.assertEqual((status, ran, reads), (0, True, 0), error)
+
+
+class RunningScreenTests(unittest.TestCase):
+    def run_lane(self, state, *, declared=True, explicit=False, compile_first=False, group=False,
+                 uncertain=False, failing_member=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            began, resumed, finished = (root / name for name in ("began", "resumed", "finished"))
+            command = [sys.executable, "-c",
+                       "from pathlib import Path\nimport time\n"
+                       f"Path({str(began)!r}).touch()\n"
+                       f"resumed = Path({str(resumed)!r})\n"
+                       "deadline = time.monotonic() + 6\n"
+                       "while not resumed.exists() and time.monotonic() < deadline: time.sleep(0.02)\n"
+                       f"Path({str(finished)!r}).touch()"]
+            lane = {"command": command, "timeout": 15, "unlockedScreen": declared}
+            if compile_first:
+                lane.update(compileFirst=command, command=["/usr/bin/touch", "after-compile"])
+            name = "gate"
+            lanes = {name: lane}
+            if group:
+                lanes = {"first": lane, "later": {"command": ["/usr/bin/touch", "later-ran"]},
+                         name: {"parallel": ["first", "later"], "jobs": 1, "unlockedScreen": declared}}
+                if failing_member:
+                    lanes["fails"] = {"command": [sys.executable, "-c", "raise SystemExit(4)"]}
+                    lanes[name]["parallel"].insert(0, "fails")
+            (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Watched", "lanes": lanes}))
+
+            observed = []
+            def screen(**kwargs):
+                if not began.exists() or observed:
+                    return reading("unlocked")
+                observed.append(kwargs)
+                if state == "unknown":
+                    resumed.touch()
+                return reading(state)
+
+            environment = {"HEAVY_SLOT_DIR": str(root / "slots"),
+                           "QUEUEKEEPER_GATE_LOCK_FILE": str(root / "gate-lock")}
+            guard = resources.guard_path(environment)
+            if not declared and not explicit:
+                resumed.touch()
+            with patch.dict(os.environ, environment), \
+                    patch.object(cli, "SCREEN_POLL", 0.05), \
+                    patch.object(cli, "refresh_policy", return_value=None), \
+                    patch.object(cli, "source_identity", return_value={}), \
+                    patch.object(offload_host, "screen", side_effect=screen), \
+                    patch.object(processes, "survivors", return_value=[(12345, 12345, 12345)]) if uncertain \
+                    else contextlib.nullcontext(), \
+                    contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as error:
+                status = cli.main(["--project", str(root), "run", "--here",
+                                   *(["--unlocked-screen"] if explicit else []), name])
+            output = root / ".build/queuekeeper" / name
+            receipt = json.loads((output / "source.json").read_text())
+            self.assertTrue(began.exists(), error.getvalue())
+            self.assertFalse((root / "after-compile").exists())
+            self.assertFalse((root / "later-ran").exists())
+            owners = json.loads(guard.read_text()).get("owners", {}) if guard.exists() else {}
+            return status, receipt, error.getvalue(), observed, finished.exists(), owners
+
+    def test_a_confirmed_lock_stops_the_command_and_releases_the_admission(self):
+        for options in ({}, {"declared": False, "explicit": True}, {"compile_first": True}, {"group": True}):
+            with self.subTest(options=options):
+                status, receipt, error, observed, completed, owners = self.run_lane("locked", **options)
+                self.assertEqual(status, 3, error)
+                self.assertFalse(completed, error)
+                self.assertFalse(owners, error)
+                self.assertEqual(receipt["outcome"], "unmeasured")
+                self.assertEqual(receipt["screenAfter"], reading("locked"))
+                self.assertEqual(len(observed), 1)
+                self.assertEqual(observed[0]["timeout"], cli.SCREEN_RUN_READ_LIMIT)
+                self.assertIn("the screen is locked", error if not options.get("group") else receipt["lanes"]["first"]["error"])
+
+    def test_an_unknown_reading_leaves_a_required_lane_running(self):
+        status, receipt, error, observed, completed, owners = self.run_lane("unknown")
+        self.assertEqual((status, completed, bool(owners)), (0, True, False), error)
+        self.assertEqual(receipt["outcome"], "passed")
+        self.assertNotIn("screenAfter", receipt)
+        self.assertEqual(len(observed), 1)
+
+    def test_a_lane_allowed_behind_a_lock_has_no_stop_check(self):
+        status, receipt, error, observed, completed, owners = self.run_lane("locked", declared=False)
+        self.assertEqual((status, completed, bool(owners)), (0, True, False), error)
+        self.assertEqual(receipt["outcome"], "passed")
+        self.assertNotIn("screenAfter", receipt)
+        self.assertEqual(observed, [])
+
+    def test_an_unconfirmed_stop_keeps_the_admission_for_recovery(self):
+        for group in (False, True):
+            with self.subTest(group=group):
+                status, receipt, error, observed, completed, owners = self.run_lane("locked", group=group, uncertain=True)
+                self.assertEqual((status, completed, len(owners)), (3, False, 1), error)
+                self.assertTrue(next(iter(owners.values()))["uncertain"])
+                self.assertEqual(receipt["outcome"], "unmeasured")
+                self.assertEqual(receipt["screenAtStop"], reading("locked"))
+                self.assertNotIn("screenAfter", receipt)
+                self.assertIn("reservation retained", receipt["error"])
+                self.assertIn("the screen is locked", error)
+                self.assertEqual(len(observed), 1)
+
+    def test_a_group_keeps_the_verdict_of_a_member_that_failed_on_its_own(self):
+        status, receipt, error, observed, completed, owners = self.run_lane("locked", group=True, failing_member=True)
+        self.assertEqual((status, completed, bool(owners)), (1, False, False), error)
+        self.assertEqual(receipt["outcome"], "failed")
+        self.assertNotIn("screenAfter", receipt)
+        self.assertEqual(receipt["lanes"]["fails"]["outcome"], "failed")
+        self.assertEqual(receipt["lanes"]["first"]["screenAfter"], reading("locked"))
+        self.assertEqual(len(observed), 1)
 
 
 class MessageTests(unittest.TestCase):
