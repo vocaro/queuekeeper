@@ -102,10 +102,11 @@ class AgentCli(Fixture):
             with self.subTest(command=command):
                 queue.save(original)
                 with patch.object(mq, "add", return_value=identifier), patch.object(mq.time, "sleep", settle):
-                    status, result, _ = self.invoke(*command, "--json")
+                    status, result, progress = self.invoke(*command, "--json")
                 self.assertEqual(status, 0)
                 self.assertEqual(result["state"], mq.LANDED)
                 self.assertTrue(result["terminal"])
+                self.assertIn("landing estimate unknown: no worker runs", progress)
                 self.assertIsNone(result["failure"])
                 self.assertIsNone(result["tests"])
                 self.assertEqual(result["flakes"], [{**flake, "reruns": {"status": "passed", "count": 3}}])

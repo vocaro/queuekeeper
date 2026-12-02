@@ -4205,7 +4205,9 @@ wake you.
 - **While it waits**, it prints a line each time the entry's situation changes: waiting behind a
   round, gating on a Mac, a failed gate's tests rerunning alone (each rerun, its log and what it
   waits for), halved in a bisect, passed and waiting for the push. When nothing changes, a
-  `heartbeat:` line comes at most every five minutes. With `--json`, these lines go to stderr.
+  `heartbeat:` line comes at most every five minutes. Each progress line includes the same
+  landing range as `qk queue status` or the reason an estimate is unavailable. With `--json`,
+  these lines go to stderr.
 - **A send-back ends the wait within seconds**, naming the conflicting files and entries, or the
   failed tests and the log.
   When a failed `gate` and the passing queue gate that tested and published its exact

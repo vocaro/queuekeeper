@@ -4346,14 +4346,26 @@ def failed_lane_excerpt(lane_log, dispatch_output, lane, swift_assertions=()):
 
 
 def followed(queue, looks):
-    """Print what each (Follow, entry) of looks has to say now, by the round's account while a worker runs. Nothing
-    here may end the wait: a line that cannot be made is left out."""
+    """Print the progress each (Follow, entry) has to say, with one shared estimate pass when there is a line."""
     try:
-        state = rerun_waits(queue.round_state() or {}) if queue.working() else None
+        working = queue.working()
+        state = rerun_waits(queue.round_state()) if working else None
+        progress_state = (state or {}) if working else None
+        at = time.time()
+        lines = []
         for follow, entry in looks:
-            line = follow.look(queue, entry, state)
-            if line: print(line, flush=True)
-    except Exception: pass  # noqa: BLE001
+            line = follow.look(queue, entry, progress_state, at)
+            if line: lines.append((entry["id"], line))
+        if not lines: return
+        missing = landing_estimate.unknown("the entry is in no round ahead" if working else "no worker runs")
+        found = {}
+        if state is not None:
+            try: found = landing_estimates(queue, queue.root, state, queue.waiting(), at)
+            except Exception as error:  # noqa: BLE001 - the estimate must not hide progress
+                missing = landing_estimate.unknown(f"the estimate could not be made: {error}")
+        for identifier, line in lines:
+            print(f"{line}; {landing_estimate.words(found.get(identifier, missing), at)}", flush=True)
+    except Exception: pass  # noqa: BLE001 - a progress line must not end the wait
 
 
 def wait(root, identifier, limit=WAIT_LIMIT):
