@@ -1071,6 +1071,11 @@ class Command(Fixture):
         self.addCleanup(environment.stop)
         os.environ.pop(visibility.SWITCH, None)
         for name in ("serve", "dashboard"): plugins.COMMANDS.pop(name, None)
+        # A server's warming reads the farm in threads that outlive its test, and filled in the reading that a later
+        # test of this process found missing (vocaro/queuekeeper#448).
+        warming = patch.object(server, "warm", lambda app: None)
+        warming.start()
+        self.addCleanup(warming.stop)
 
     def command(self, *words, project=None):
         printed, errors, status = io.StringIO(), io.StringIO(), None
