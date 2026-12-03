@@ -368,6 +368,15 @@ REFUSAL = re.compile(r"^queuekeeper unittest: .*; nothing ran$", re.M)
 # (lane_results.require_tests).
 COUNT_SHORT = re.compile(r"\S+ executed \d+ tests, \d+ fewer than the \d+ its last passing whole run[^\n]*"
                          r"|Expected (?:at least|exactly) \d+ executed tests; observed[^\n]*")
+# The same, when main took commits since that run, one of which may have removed the tests the gate lacks
+# (count_history.MAIN_MOVED, vocaro/queuekeeper#446): the queue blames no entry for it.
+COUNT_SHORT_MAIN_MOVED = re.compile(COUNT_SHORT.pattern.split("|")[0] + r"[^\n]*\. Since that run "
+                                    + re.escape(count_history.MAIN_MOVED) + r" \d+ commits?[^\n]*")
+# Where a count line names the run it is held to: the short id after "executed at" or "'s at".
+COUNT_BASELINE = re.compile(r"(?:executed at|'s at) ([0-9a-f]{7,40})\b")
+# A test's definition in any language a lane may test, as a diff line adds or removes it: Python's def test, Swift's
+# func test, Kotlin's fun test, Java's void test, and an @Test annotation (moved_count).
+ANY_TEST_DEFINITION = re.compile(r"^([-+])[ \t]*(?:@Test\b|(?:async\s+)?(?:def|func|fun|void)\s+test\w*\s*\()", re.M)
 # A test method's definition a commit removes or adds, in a diff of a suite's Python files (removers).
 TEST_DEFINITION = re.compile(r"^([-+])\s*(?:async\s+)?def test\w*\s*\(", re.M)
 # How many of the newest gate logs `qk queue doctor` reads back to the last that gave a verdict, and how many of
@@ -6884,6 +6893,8 @@ class Worker:
                 if unread: self.say(f"{name}'s qk unittest command cannot be rerun one test at a time, as {unread}: "
                                     "its failed tests are not rerun alone")
         if command is None:
+            moved = self.moved_count(applied, lane, log, base)
+            if moved: return None
             declared = declared_failures(lanes, lane, self.group_failed) if lane else None
             return self.rerun_declared(declared, applied, base, head, log, round_name) if declared else None
         others = [name for name in self.group_failed if name != member]
@@ -7427,6 +7438,37 @@ class Worker:
                  f"no rerun would change the count: {line}")
         self.say(f"{cause}: holding")
         self.voided = (cause, True)
+
+    def net_removed(self, *diff):
+        """How many more test definitions (ANY_TEST_DEFINITION) the diff of git's arguments removes than it adds."""
+        return sum(1 if each.group(1) == "-" else -1
+                   for each in ANY_TEST_DEFINITION.finditer(text(self.checkout, *diff, "--no-renames", "-U0")))
+
+    def moved_count(self, applied, lane, log, base):
+        """Whether a gate of lane that failed only as its count fell short of a pass main has since moved on from
+        (COUNT_SHORT_MAIN_MOVED) is held, with no entry blamed, and so not bisected: when no entry of applied removes
+        more test definitions than it adds, and the commits main took from that pass to base together do, the fall is
+        main's and no entry's (#446). With an entry that removes tests, none that does, or any doubt, such as a pass
+        the repository does not hold or a Git error, it is blamed or bisected as any failed gate."""
+        if len(self.group_failed) > 1: return False  # another lane of the group failed too, for what may be an entry's
+        try: found = COUNT_SHORT_MAIN_MOVED.findall(log.read_text(errors="replace"))
+        except OSError: return False
+        named = COUNT_BASELINE.search(found[-1]) if found else None
+        if not named: return False
+        try:
+            since = text(self.checkout, "rev-parse", "--verify", "--quiet", f"{named.group(1)}^{{commit}}")
+            if any(self.net_removed("log", "--no-walk", "-p", "--format=", *entry["commits"]) > 0 for entry in applied):
+                return False
+            if not since or self.net_removed("diff", since, base) <= 0: return False
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+            return False
+        line = found[-1].strip()
+        cause = (f"{lane} ran too few tests, though every test it ran passed, and the commits main took since the count "
+                 f"it is held to remove test definitions while no entry of the batch's {len(applied)} does, so no entry "
+                 f"is blamed and no rerun would change the count: {line}")
+        self.say(f"{cause}: holding")
+        self.voided = (cause, True)
+        return True
 
     def removers(self, applied, lane, config):
         """{entry ID: what it removes} of the entries of applied whose commits remove more test definitions from

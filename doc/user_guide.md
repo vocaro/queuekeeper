@@ -1603,6 +1603,18 @@ With no number in `queuekeeper.json`:
   falls short fails with exit 2, naming the count, the Mac, the commit and the receipt to compare
   with. A count that rises needs nothing. When no eligible receipt exists on any Mac, the run has
   no history floor. Runs with arguments skip the history check.
+- **A fall that `main` already shows is not held against a run.** A Mac's own last pass can predate
+  commits `main` has taken since. When another Mac's whole run passed at one of them, at or below the
+  run's base on `main`, that Mac's own newest pass at or below the baseline selected exactly what the
+  baseline selected (the same executed plus skipped, both skipped counts recorded), and this run reaches
+  the tests that run selected (executed plus skipped), less those this run skipped, the run passes and
+  says so. A Mac that selects fewer tests, or has no such pair, excuses nothing. A run that falls below
+  that count, or has no such pass to compare with, still fails, and its message names the commits `main`
+  took since the pass it was held to. In the merge queue, a lane that is not `qk unittest` and fails so
+  holds the queue for a session, sending back no entry, only when the commits `main` took since that pass
+  remove test definitions (Python `def test`, Swift `func test`, Kotlin `fun test`, Java `void test` or
+  `@Test`) and no entry of the batch does; add `Tests-Removed: LANE` to a commit, as the message says.
+  Otherwise, or on any doubt, the entry that removes tests is sent back, or the batch bisected, as before.
 - **A whole lane group checks each member's count independently.** Each member reads its counts
   from passing whole runs of that group on `main`. The same checks apply with `--serial` and
   when an outer gate invokes the group. The group's whole, passing parallel runs supply baselines.

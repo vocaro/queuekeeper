@@ -11,6 +11,16 @@ other is no fall: on 2026-11-19 a gate on a Mac with no count of its own passed 
 or `*` for every lane. Additions need nothing. A run with arguments selects part of the lane and is compared with no
 whole run.
 
+A Mac's own run can predate commits main has taken since, which removed tests (vocaro/queuekeeper#446: nine iOS test
+functions, 18 tests, were removed on main with no trailer, and the next unrelated entry on a Mac whose last pass
+preceded them ran 18 fewer). Such a fall is not held against an entry when a later whole run passed on main, at a
+commit at or below the run's base, on another Mac that selected as many tests as the baseline did (its own newest
+pass at or below the baseline has the same executed plus skipped), and this run reaches the tests that run selected,
+executed and skipped together, less those this run skipped: the lane's count was lower on main itself at that
+commit. Nothing else explains a fall away: without such a run the failure names the commits main took since the
+baseline, in the words the queue reads (MAIN_MOVED) to hold with no entry blamed when the sources show main removed
+tests and no entry did.
+
 Between 2026-10-01 and 2026-11-18 the projects committed about 100 edits to their lanes' minimumTests, 30 of them
 Pagepour's, the number following the tests rather than guarding them.
 """
@@ -28,6 +38,9 @@ TRAILER = "Tests-Removed"
 EVERY_LANE = "*"
 # How many commits of main below a run are searched for its last passing run, newest first.
 DEPTH = 200
+# How many commits of main a failure names that took tests since a baseline, and the words the merge queue reads it by.
+MENTIONED = 5
+MAIN_MOVED = "main took"
 # The branch a run's history is read on, as the merge queue lands it: origin's first, else the local one.
 MAINS = ("refs/remotes/origin/main", "refs/heads/main")
 # A nested group on another Mac sends its verdict back through the outer lane's results.
@@ -192,6 +205,36 @@ def record_correction(path, record):
             raise ValueError(f"a correction already exists at {path}") from error
 
 
+def read_run(store, older, lane, here, group=None):
+    """(path, the bytes kept, the lane's receipt, the tests it counted) of the pass of the whole lane kept at commit
+    older, as baseline reads it; or None when none is kept, it did not pass, or it recorded no executed count. A group
+    member reads the named member of the group's kept receipt (group), with the same eligibility rules."""
+    recorded_lane = group or lane
+    path = Path(store) / older / f"{recorded_lane}.json"
+    try:
+        try:
+            original = path.read_bytes()
+        except FileNotFoundError:
+            # A verified local pass may have satisfied the lane on this exact landing tree.
+            path = path.parent / "reused" / path.name
+            original = path.read_bytes()
+        kept = json.loads(original)
+    except (OSError, ValueError):
+        return None
+    if not passing(kept, older, recorded_lane, here): return None
+    inner = lane_receipt(kept)
+    tests = inner.get("tests") if isinstance(inner.get("tests"), dict) else {}
+    if group is not None:
+        members = inner.get("lanes")
+        member = members.get(lane) if isinstance(members, dict) else None
+        if inner.get("notSelected") or not isinstance(member, dict) or member.get("outcome") != "passed" \
+                or member.get("status") != 0:
+            return None
+        tests = member_tests(member)
+    if count(tests.get("executed")) is None: return None
+    return path, original, inner, tests
+
+
 def baseline(root, store, lane, mac, commit, here, group=None):
     """The newest passing whole run of the lane at a commit of main at or below commit, on the Mac named mac, that
     recorded its count, as a Baseline; else the newest on any Mac that recorded both its executed and its skipped
@@ -199,31 +242,11 @@ def baseline(root, store, lane, mac, commit, here, group=None):
     over. A group member reads the named member of the group's kept receipt, with the same eligibility rules."""
     if not mac or not commit: return None
     other = None
-    recorded_lane = group or lane
     for older in below(root, commit):
-        path = Path(store) / older / f"{recorded_lane}.json"
-        try:
-            try:
-                original = path.read_bytes()
-            except FileNotFoundError:
-                # A verified local pass may have satisfied the lane on this exact landing tree.
-                path = path.parent / "reused" / path.name
-                original = path.read_bytes()
-            kept = json.loads(original)
-        except (OSError, ValueError):
-            continue
-        if not passing(kept, older, recorded_lane, here): continue
-        inner = lane_receipt(kept)
-        tests = inner.get("tests") if isinstance(inner.get("tests"), dict) else {}
-        if group is not None:
-            members = inner.get("lanes")
-            member = members.get(lane) if isinstance(members, dict) else None
-            if inner.get("notSelected") or not isinstance(member, dict) or member.get("outcome") != "passed" \
-                    or member.get("status") != 0:
-                continue
-            tests = member_tests(member)
+        run = read_run(store, older, lane, here, group)
+        if run is None: continue
+        path, original, inner, tests = run
         executed, skipped = count(tests.get("executed")), count(tests.get("skipped"))
-        if executed is None: continue
         if inner.get("mac") == mac:
             if group is not None:
                 executed, skipped, correction = corrected(store, group, lane, original, mac, tests)
@@ -232,6 +255,56 @@ def baseline(root, store, lane, mac, commit, here, group=None):
         if other is None and skipped is not None:
             other = Baseline(older, executed, skipped, inner.get("mac") or "another Mac", path, own=False)
     return other
+
+
+def main_since(root, found, commit):
+    """The commits of main after the run found keeps, up to the base of commit, newest first, or [] when found is not
+    among main's recent history below commit."""
+    history = below(root, commit)
+    return history[:history.index(found.commit)] if found.commit in history else []
+
+
+def selects_alike(root, store, lane, found, mac, commit, here, group=None):
+    """Whether the Mac named mac has a passing whole run at or below the baseline found, newest first, that recorded its
+    skipped count and whose executed plus skipped equals the baseline's, so that it selects the tests the baseline's
+    Mac does. Without that pair a Mac that selects fewer, such as one simulator or no bundle, would excuse a Mac that
+    lost tests."""
+    if found.skipped is None: return False
+    history = below(root, commit)
+    for older in history[history.index(found.commit):] if found.commit in history else []:
+        run = read_run(store, older, lane, here, group)
+        if run is None or run[2].get("mac") != mac: continue
+        executed, skipped = count(run[3].get("executed")), count(run[3].get("skipped"))
+        return skipped is not None and executed + skipped == found.executed + found.skipped
+    return False
+
+
+def later_pass(root, since, store, lane, found, mac, commit, here, group=None):
+    """The newest passing whole run of the lane at one of the commits of main in since (main_since), on another Mac
+    than mac, that recorded its executed and skipped counts and that selects the tests the baseline found does
+    (selects_alike), as a Baseline that is not its own; or None. It is the evidence that main's count fell since the
+    baseline: a run that passed at that commit."""
+    alike = {}
+    for newer in since:
+        run = read_run(store, newer, lane, here, group)
+        if run is None: continue
+        path, _, inner, tests = run
+        executed, skipped = count(tests.get("executed")), count(tests.get("skipped"))
+        other = inner.get("mac") or "another Mac"
+        if other == mac or skipped is None: continue
+        if other not in alike: alike[other] = selects_alike(root, store, lane, found, other, commit, here, group)
+        if alike[other]: return Baseline(newer, executed, skipped, other, path, own=False)
+    return None
+
+
+def named(root, commits):
+    """The newest few of commits as short ids with their subjects."""
+    shown = []
+    for each in commits[:MENTIONED]:
+        subject = git(root, "log", "-1", "--format=%s", each) or ""
+        shown.append(f"{each[:12]} {subject}".strip())
+    more = f" and {len(commits) - MENTIONED} more" if len(commits) > MENTIONED else ""
+    return ", ".join(shown) + more
 
 
 def acknowledged(root, since, commit, lane):
@@ -281,6 +354,14 @@ def dropped(root, store, lane, receipt, here, say=None, group=None):
                 f"executed {found.executed} and skipped {found.skipped} ({found.path})"))
     if found.correction is not None:
         words += f", as corrected in {found.correction}"
+    since = main_since(root, found, commit)
+    later = later_pass(root, since, store, lane, found, receipt.get("mac"), commit, here, group=group)
+    if later is not None and executed >= max(later.executed + later.skipped - skipped, 0):
+        # Main itself selected no more than this run does at a commit after the baseline, on a Mac that passed there.
+        if say:
+            say(f"{words}, which main's own count explains: {later.mac}'s whole run passed at {later.commit[:12]} "
+                f"({later.path}), executing {later.executed} and skipping {later.skipped}, after {named(root, since)}")
+        return None
     if acknowledged(root, found.commit, commit, lane):
         if say: say(f"{words}, which a commit since says with {TRAILER}: {lane}")
         return None
@@ -288,6 +369,8 @@ def dropped(root, store, lane, receipt, here, say=None, group=None):
     hint = (f". {', '.join(wrong)} {'has' if len(wrong) == 1 else 'have'} a {TRAILER} line that is not in the final "
             f"paragraph of its message, where Git reads trailers, so it does not count: move it beside the other "
             f"trailers, such as Co-Authored-By, with no blank line between them") if wrong else ""
-    return (f"{words}. If tests were removed on purpose, add the trailer `{TRAILER}: {lane}` to a commit after "
+    moved = (f". Since that run {MAIN_MOVED} {len(since)} commit{'' if len(since) == 1 else 's'} ({named(root, since)}), "
+             f"none of which says {TRAILER}: {lane}") if since else ""
+    return (f"{words}{moved}. If tests were removed on purpose, add the trailer `{TRAILER}: {lane}` to a commit after "
             f"{found.commit[:12]}; otherwise find what stopped running, such as a bundle, module or file the lane no "
             f"longer selects or whose tests now skip{hint}")
