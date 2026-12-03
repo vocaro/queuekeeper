@@ -1,0 +1,267 @@
+"""The copies of landed commits that the installed `qk` runs from (queuekeeper.copies, vocaro/queuekeeper#179)."""
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src/python"))
+import host_isolation  # noqa: F401 -- first, as every test module
+from host_isolation import stretched
+from queuekeeper import copies, disk, merge_queue, offload_host, restartable
+
+
+def git(where, *words):
+    return subprocess.run(["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@t", *words],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.addCleanup(self.writable)
+        self.pins = self.base / "pins"
+        self.enterContext(patch.dict(os.environ, {offload_host.PINS_DIRECTORY: str(self.pins)}))
+        for name in (copies.ROOT, copies.COPY, copies.INSTALLED): os.environ.pop(name, None)
+        # A copy's own pruning is started apart, where no test could wait for it.
+        self.pruned = self.enterContext(patch.object(copies, "prune_later"))
+        self.checkout = self.base / "queuekeeper"
+        for name in ("bin/qk", "scripts/qk", "pyproject.toml", "queuekeeper-workspace.json", "tools/install-checkout.py"):
+            (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, self.checkout / name)
+        shutil.copytree(ROOT / "src/python", self.checkout / "src/python", ignore=shutil.ignore_patterns("__pycache__"))
+        # --version prints the checkout it runs from, and the two variables it hands on.
+        main = self.checkout / "src/python/queuekeeper/cli.py"
+        main.write_text("import os\nfrom pathlib import Path\ndef main(words=None):\n"
+                        "    print(Path(__file__).resolve().parents[3], os.environ.get('QUEUEKEEPER_ROOT'), "
+                        "os.environ.get('QUEUEKEEPER_COPY'), os.environ.get('QUEUEKEEPER_INSTALLED'))\n    return 0\n")
+        (self.checkout / "src/python/queuekeeper/merge_queue.py").write_text("")
+        (self.checkout / ".gitignore").write_text("__pycache__/\n")
+        git(self.checkout, "init", "-q", "-b", "main")
+        self.first = self.land("first")
+
+    def writable(self):
+        subprocess.run(["chmod", "-R", "u+w", str(self.base)])
+
+    def land(self, message, **files):
+        for name, text in files.items(): (self.checkout / name.replace("__", "/")).write_text(text)
+        git(self.checkout, "add", "-A")
+        git(self.checkout, "commit", "-q", "--allow-empty", "-m", message)
+        commit = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "update-ref", copies.MAIN, commit)
+        return commit
+
+    def copy(self, commit):
+        return self.pins / "queuekeeper" / commit / "queuekeeper"
+
+    def broken(self):
+        path = self.checkout / "src/python/queuekeeper/merge_queue.py"
+        path.write_text("raise ImportError('no such thing')\n")
+        commit = self.land("broken")
+        path.write_text("")
+        return commit
+
+
+class Newest(Fixture):
+    def test_the_copy_is_a_whole_checkout_of_origin_main_whatever_the_checkout_holds(self):
+        second = self.land("second")
+        git(self.checkout, "reset", "-q", "--hard", self.first)
+        (self.checkout / "bin/qk").write_text("an edit in progress")
+        found = copies.newest(self.checkout)
+        self.assertEqual(found, self.copy(second))
+        self.assertEqual(git(found, "rev-parse", "HEAD"), second)
+        self.assertEqual((found / "bin/qk").read_bytes(), (ROOT / "bin/qk").read_bytes())
+        self.assertFalse(os.stat(found / "bin/qk").st_mode & 0o222)
+        self.assertEqual(copies.linked(self.checkout), found)
+        self.assertTrue(copies.is_copy(found))
+        self.assertFalse(copies.is_copy(self.checkout))
+
+    def test_a_landing_makes_a_new_copy_and_leaves_the_one_before(self):
+        first = copies.newest(self.checkout)
+        second = self.land("second")
+        self.assertEqual(copies.newest(self.checkout), self.copy(second))
+        self.assertTrue(copies.usable(first))
+        with patch.object(copies, "make") as make:
+            self.assertEqual(copies.newest(self.checkout), self.copy(second))
+        make.assert_not_called()
+
+    def test_origin_main_is_read_from_packed_refs_too(self):
+        git(self.checkout, "pack-refs", "--all")
+        self.assertEqual(copies.landed(self.checkout), self.first)
+
+    def test_a_commit_that_does_not_import_is_passed_over_and_tried_once(self):
+        before, said = copies.newest(self.checkout), []
+        broken = self.broken()
+        self.assertEqual(copies.newest(self.checkout, said.append), before)
+        self.assertIn("no such thing", said[0])
+        self.assertEqual(copies.linked(self.checkout), before)
+        with patch.object(copies, "imports") as imports:
+            self.assertEqual(copies.newest(self.checkout, said.append), before)
+        imports.assert_not_called()
+        self.assertEqual(len(said), 1)
+        fixed = self.land("fixed")
+        self.assertNotEqual(fixed, broken)
+        self.assertEqual(copies.newest(self.checkout), self.copy(fixed))
+
+    def test_an_import_that_takes_too_long_is_tried_again(self):
+        with patch.object(copies, "imports", side_effect=subprocess.TimeoutExpired("python", 1)):
+            self.assertIsNone(copies.newest(self.checkout, lambda words: None))
+        self.assertEqual(copies.newest(self.checkout), self.copy(self.first))
+
+    def test_the_copy_before_is_used_while_another_process_makes_the_new_one(self):
+        before = copies.newest(self.checkout)
+        self.land("second")
+        with (self.pins / "queuekeeper/choosing").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(copies.newest(self.checkout), before)
+
+    def test_only_a_main_checkout_on_main_has_copies(self):
+        tree = self.base / "tree"
+        git(self.checkout, "worktree", "add", "-q", "-b", "work", str(tree))
+        self.assertIsNone(copies.newest(tree))
+        git(self.checkout, "checkout", "-q", "--detach")
+        self.assertIsNone(copies.newest(self.checkout))
+        git(self.checkout, "checkout", "-q", "-b", "other")
+        self.assertIsNone(copies.newest(self.checkout))
+        git(self.checkout, "checkout", "-q", "main")
+        git(self.checkout, "update-ref", "-d", copies.MAIN)
+        self.assertIsNone(copies.newest(self.checkout))
+
+    def test_pruning_takes_only_old_copies_no_process_uses(self):
+        made = [copies.newest(self.checkout)]
+        for message in ("second", "third", "fourth"):
+            self.land(message)
+            made.append(copies.newest(self.checkout))
+        old = time.time() - (copies.KEEP_DAYS + 1) * 24 * 60 * 60
+        for copy in (made[0], made[1], made[3]):
+            os.utime(copy.parent.with_name(f"{copy.parent.name}.ready"), (old, old))
+        process = disk.Process(1, "python", "/", (), f"python3 {made[1]}/bin/qk land", 0)
+        # The first is old and unused; the second is used, the third recent and the fourth the newest.
+        self.assertEqual(copies.prune(self.checkout, processes=[process]), [made[0]])
+        self.assertEqual([copies.usable(copy) for copy in made], [False, True, True, True])
+
+
+class Started(Fixture):
+    """bin/qk as the installed command starts it."""
+
+    def qk(self, home, where=None, script="bin/qk", **variables):
+        environment = host_isolation.reduced(os.environ, **variables)
+        done = subprocess.run([sys.executable, str(home / script), "--version"], env=environment, cwd=where or self.base,
+                              capture_output=True, text=True, timeout=stretched(120))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.split()
+
+    def test_the_installed_command_hands_over_to_the_newest_copy_and_names_it(self):
+        copy = str(self.copy(self.first))
+        self.assertEqual(self.qk(self.checkout, QUEUEKEEPER_INSTALLED="1"), [copy, copy, copy, "None"])
+        second = str(self.copy(self.land("second")))
+        self.assertEqual(self.qk(Path(copy), QUEUEKEEPER_INSTALLED="1"), [second, second, second, "None"])
+
+    def test_a_command_started_from_a_copy_keeps_to_it(self):
+        copy = str(copies.newest(self.checkout))
+        newer = copies.newest(self.checkout) if self.land("second") else None
+        self.assertNotEqual(str(newer), copy)
+        self.assertEqual(self.qk(newer, QUEUEKEEPER_INSTALLED="1", QUEUEKEEPER_ROOT=copy, QUEUEKEEPER_COPY=copy),
+                         [copy, copy, copy, "None"])
+        self.assertEqual(self.qk(Path(copy), QUEUEKEEPER_ROOT=copy, QUEUEKEEPER_COPY=copy), [copy, copy, copy, "None"])
+        # One that has gone is not kept to.
+        gone = str(self.base / "gone")
+        self.assertEqual(self.qk(newer, QUEUEKEEPER_INSTALLED="1", QUEUEKEEPER_ROOT=gone, QUEUEKEEPER_COPY=gone)[0],
+                         str(newer))
+
+    def test_a_root_a_person_or_a_worker_names_stands(self):
+        copy = str(copies.newest(self.checkout))
+        for variables in ({}, {"QUEUEKEEPER_COPY": copy}):
+            with self.subTest(variables=variables):
+                self.assertEqual(self.qk(Path(copy), QUEUEKEEPER_INSTALLED="1", QUEUEKEEPER_ROOT=str(self.checkout),
+                                         **variables)[:2], [str(self.checkout)] * 2)
+
+    def test_a_checkouts_own_command_runs_that_checkout(self):
+        copy = str(copies.newest(self.checkout))
+        for script in ("bin/qk", "scripts/qk"):
+            with self.subTest(script=script):
+                self.assertEqual(self.qk(self.checkout, script=script, QUEUEKEEPER_ROOT=copy, QUEUEKEEPER_COPY=copy),
+                                 [str(self.checkout), "None", "None", "None"])
+                self.assertEqual(self.qk(self.checkout, script=script), [str(self.checkout), "None", "None", "None"])
+                self.assertEqual(self.qk(self.checkout, script=script, QUEUEKEEPER_ROOT=copy)[0], copy)
+        # A copy's own launcher keeps naming the copy, which a project's hooks ask for.
+        self.assertEqual(self.qk(Path(copy), script="scripts/qk", QUEUEKEEPER_ROOT=copy, QUEUEKEEPER_COPY=copy)[:3],
+                         [copy] * 3)
+
+    def test_a_copy_that_cannot_be_chosen_leaves_the_command_running(self):
+        (self.base / "file").write_text("")
+        done = self.qk(self.checkout, QUEUEKEEPER_INSTALLED="1", **{offload_host.PINS_DIRECTORY: str(self.base / "file")})
+        self.assertEqual(done, [str(self.checkout), "None", "None", "None"])
+
+    def test_the_installed_script_starts_in_the_copy_and_falls_back_to_the_checkout(self):
+        home = self.base / "home"
+        (home / ".local/bin").mkdir(parents=True)
+        environment = host_isolation.reduced(HOME=str(home), PYTHONUSERBASE=str(home / "base"),
+                                             PATH=f"{home}/.local/bin:/usr/bin:/bin", HEAVY_SLOT_DIR=str(home / "slots"),
+                                             **{offload_host.PINS_DIRECTORY: str(self.pins)})
+        def run(*words):
+            done = subprocess.run(words, env=environment, cwd=self.base, capture_output=True, text=True,
+                                  timeout=stretched(120))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+        run(sys.executable, str(self.checkout / "tools/install-checkout.py"))
+        copy, command = self.copy(self.first), str(home / ".local/bin/qk")
+        self.assertTrue(copies.usable(copy))
+        written = (home / ".local/bin/qk").read_text()
+        # An edit, or a commit that does not import, in the checkout reaches no command.
+        broken = self.checkout / "src/python/queuekeeper/cli.py"
+        held = broken.read_text()
+        broken.write_text("this is not Python")
+        self.assertEqual(run(command, "--version").split()[0], str(copy))
+        broken.write_text(held)
+        # Run from the copy, the script installs the same: the checkout the copy is of.
+        run(sys.executable, str(copy / "tools/install-checkout.py"))
+        self.assertEqual((home / ".local/bin/qk").read_text(), written)
+        self.assertNotIn(str(copy), next((home / "base").rglob("queuekeeper.pth")).read_text())
+        # With the copies gone it starts in the checkout, which makes one again; off main it runs the checkout.
+        (self.pins / "queuekeeper/current").unlink()
+        self.assertEqual(run(command, "--version").split()[0], str(copy))
+        git(self.checkout, "checkout", "-q", "--detach")
+        self.assertEqual(run(command, "--version").split()[0], str(self.checkout))
+
+
+class Elsewhere(Fixture):
+    def test_the_choice_is_told_from_a_persons(self):
+        self.assertEqual(copies.chosen({copies.ROOT: "/a", copies.COPY: "/a"}), "/a")
+        self.assertIsNone(copies.explicit({copies.ROOT: "/a", copies.COPY: "/a"}))
+        self.assertEqual(copies.explicit({copies.ROOT: "/b", copies.COPY: "/a"}), "/b")
+        self.assertEqual(copies.without({copies.ROOT: "/a", copies.COPY: "/a", "X": "1"}), {"X": "1"})
+        self.assertEqual(copies.without({copies.ROOT: "/b", copies.COPY: "/a"}), {copies.ROOT: "/b"})
+
+    def test_a_queues_rounds_and_worker_inherit_no_choice_and_keep_a_persons(self):
+        with patch.dict(os.environ, {copies.ROOT: "/a", copies.COPY: "/a"}):
+            self.assertNotIn(copies.ROOT, merge_queue.environment())
+        with patch.dict(os.environ, {copies.ROOT: "/b", copies.COPY: "/a"}):
+            self.assertEqual(merge_queue.environment()[copies.ROOT], "/b")
+
+    def test_a_process_of_a_copy_restarts_when_the_newest_copy_changes(self):
+        copy = copies.newest(self.checkout)
+        self.assertEqual(restartable.head(copy), self.first)
+        second = self.land("second")
+        self.assertEqual(restartable.head(copy), self.first)  # not before its copy is made
+        copies.newest(self.checkout)
+        self.assertEqual(restartable.head(copy), second)
+
+    def test_a_restart_chooses_its_copy_again(self):
+        for variables, installed in (({copies.ROOT: "/a", copies.COPY: "/a"}, "1"), ({copies.ROOT: "/b"}, None)):
+            with self.subTest(variables=variables), patch.dict(os.environ, variables), \
+                    patch.object(os, "execve") as execve:
+                restartable.restart(lambda words: None)
+                given = execve.call_args.args[2]
+                self.assertEqual(given.get(copies.INSTALLED), installed)
+                self.assertEqual(given.get(copies.ROOT), variables[copies.ROOT] if installed is None else None)
+
+
+if __name__ == "__main__":
+    unittest.main()

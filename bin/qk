@@ -26,6 +26,21 @@ home = Path(__file__).resolve().parents[1]
 # its lanes and the commands they start must load: another checkout's qk, the installed one, hands over to it,
 # rather than load a second Queuekeeper that a project's hooks refuse (vocaro/queuekeeper#340). The checkout handed
 # to marks its handover, so that it never hands over again.
+# A copy that the installed command chose (queuekeeper.copies) is named there too, and in QUEUEKEEPER_COPY, and is
+# followed only by the installed command: a checkout's own bin/qk, run by its path, runs that checkout.
+installed = os.environ.pop("QUEUEKEEPER_INSTALLED", None)
+chosen = os.environ.get("QUEUEKEEPER_COPY")
+chosen = chosen if chosen and chosen == os.environ.get("QUEUEKEEPER_ROOT") else None
+if chosen and not installed and Path(chosen) != home: del os.environ["QUEUEKEEPER_ROOT"], os.environ["QUEUEKEEPER_COPY"]
+if installed and (chosen or not os.environ.get("QUEUEKEEPER_ROOT")):
+    sys.path.insert(0, str(home / "src/python"))
+    try:
+        from queuekeeper import copies
+        copies.start(home, lambda words: print(f"queuekeeper: {words}", file=sys.stderr, flush=True))
+    except Exception as error:  # noqa: BLE001 -- nothing about choosing a copy may stop the command
+        for name in ("QUEUEKEEPER_ROOT", "QUEUEKEEPER_COPY"): os.environ.pop(name, None)
+        print(f"queuekeeper: running from {home}, since no copy could be chosen: {error}", file=sys.stderr, flush=True)
+    sys.path.pop(0)
 named = os.environ.get("QUEUEKEEPER_ROOT")
 followed = os.environ.pop("QUEUEKEEPER_FOLLOWED_ROOT", None)
 if named and followed is None:

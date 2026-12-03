@@ -70,7 +70,7 @@ class Setup(unittest.TestCase):
         self.assertRegex(ran.stdout, r"\d+\.\d+")
         text = (self.local / "qk").read_text()
         self.assertIn(sys.executable, text)
-        self.assertIn(str(ROOT / "bin/qk"), text)
+        self.assertIn(f"home={ROOT}\n", text)
 
     def test_a_shell_finds_the_installed_qk_on_the_path_and_runs_its_help(self):
         # As a reader of the Install section types it: by name, found on the PATH (vocaro/queuekeeper#39).

@@ -336,6 +336,9 @@ inputs a provisioning lane made. Older `../NAME-queue` checkouts move here by th
   and the carry-over checks run with `QUEUEKEEPER_ROOT` naming it. A landed Queuekeeper commit so
   reaches every project's next round; a lagging shared checkout reaches none. A `QUEUEKEEPER_ROOT`
   set where the worker started is left alone.
+- **The copy the installed `qk` chose is no such setting.** `copies.explicit` tells it by
+  `QUEUEKEEPER_COPY`, which names the same folder, and a worker started from one follows
+  `origin/main` ([The copy `qk` runs](#the-copy-qk-runs)).
 - **A Queuekeeper installed from a release stays on it.** When Queuekeeper's main checkout is
   detached at a release tag such as `v1.1.0` (`git_state.release`), a project's worker moves its
   copy to that tag's commit instead, without fetching, and follows the owner to the next tag they
@@ -378,6 +381,28 @@ inputs a provisioning lane made. Older `../NAME-queue` checkouts move here by th
   another Mac is configured, the worker checks before each round, and a lane's `qk run` exiting 69
   finds it too; either way the worker exits holding nothing, and the next `qk land`,
   `qk queue wait` or `qk queue resume` starts another.
+
+#### The copy `qk` runs
+
+Many sessions' commands once kept the shared checkout behind for hours, since it moves only while
+nothing runs from it ([#179](https://github.com/vocaro/queuekeeper/issues/179)). So while the
+installed checkout is on `main`, the `qk` that `tools/install-checkout.py` writes runs from a copy
+of a landed commit, a pinned checkout (`offload_host.pinned_checkout`) that nothing moves:
+
+- **Choosing.** The command starts in the copy that the link `queuekeeper-pins/queuekeeper/current`
+  names, and sets `QUEUEKEEPER_INSTALLED`. That copy's `bin/qk` reads the checkout's
+  `origin/main`, makes a copy of a commit that has none (`copies.newest`), moves the link once the
+  copy imports, and hands over to it. While another process makes the copy, or when the commit does
+  not import (`COMMIT.failed`), the copy before is used.
+- **What it starts.** `QUEUEKEEPER_ROOT` names the copy, as a project's hooks require, and
+  `QUEUEKEEPER_COPY` names it again to say that no person chose it. A `bin/qk`, or Queuekeeper's own
+  `scripts/qk`, run by its path in another checkout drops both and runs its own checkout.
+- **Staying up.** A process that restarts itself, such as the dashboard's server, watches the link
+  (`restartable.head`) and chooses again when it restarts.
+- **Still from the shared checkout:** a project's own `scripts/qk` run with no `QUEUEKEEPER_ROOT`, a
+  program that imports the package through the `.pth` file, and a signed queue launcher's plist
+  until its worker moves to its copy. Run `tools/install-checkout.py` once more on a Mac whose `qk`
+  is older than this; running it from a copy installs the checkout the copy is of.
 
 **The shared checkout follows each Queuekeeper landing.** After each push, Queuekeeper's own worker
 fast-forwards `~/Development/queuekeeper` to `origin/main`, without hooks, only when that checkout
@@ -2476,8 +2501,9 @@ it off: a project fixes its own hits before turning it on.
   toolkit in a temporary worktree at the recorded revision. The message and receipt identify the
   revision and changed paths. Land through Queuekeeper's own queue, which moves the main checkout
   only when nothing runs from it.
-- **Keep the main checkout on `main`.** Every project's launcher loads Queuekeeper from it, so a
-  branch there runs that branch's code for every `qk`. When the loaded Queuekeeper is a main
+- **Keep the main checkout on `main`.** Off `main`, the installed `qk` runs it in place of a
+  [copy](#the-copy-qk-runs), and a project's own `scripts/qk` loads it always, so a branch there runs
+  that branch's code. When the loaded Queuekeeper is a main
   checkout on another branch, or detached at a commit `main` lacks, every command warns first on
   stderr (`queuekeeper: Queuekeeper loads from PATH, on branch NAME at COMMIT, not main, ...`) and
   `qk doctor` lists it among its warnings.
@@ -2549,7 +2575,7 @@ search completes the pre-landing consumer check.
 
 The merge queue judges every entry by `origin/main`'s `queuekeeper.json`, read with the strict `parse`
 (`merge_queue.main_config`), and a landed Queuekeeper commit reaches every project at once: each project's
-`qk land` runs the shared checkout, and each worker moves its copy to Queuekeeper's `origin/main` every round
+`qk land` runs the newest landed commit or the shared checkout, and each worker moves its copy to Queuekeeper's `origin/main` every round
 (or, where Queuekeeper is installed from a release, to that release).
 A release that refuses a key some project's `main` still gives makes that `main` unreadable for every entry of
 that project (#295). So a `queuekeeper.json` key is renamed or retired in two landings with every project moved
@@ -2561,8 +2587,8 @@ between them, as `extensions` became `plugins` (#48) and `queue.unread` replaced
    `qk doctor`'s warnings and in `qk land`, as `config.old_plugins_warning` did (7441b051). A key retired with
    no replacement is read as before and warned of. A module renamed with it keeps a forwarder
    ([Moving a module](#moving-a-module)).
-2. **Wait for the shared checkout to hold step 1.** Every project's `qk` runs from `~/Development/queuekeeper`,
-   which follows `origin/main` only while nothing runs from it. Wait for a file or line that step 1 adds, not
+2. **Wait for the shared checkout to hold step 1.** A project's own `scripts/qk` and a program that
+   imports Queuekeeper load `~/Development/queuekeeper`, which follows `origin/main` only while nothing runs from it. Wait for a file or line that step 1 adds, not
    for its SHA, which a rewrite of `main` would change.
 3. **Move every project's `main`.** Each project lands its own change through its own queue, from a session
    started in that project. Rename only the key: a plain text replacement of `extension` also rewrote git's
@@ -2636,7 +2662,7 @@ Explicit commands in the project still run as written. To remove a copy:
    The project's pre-push hook needs the same fallback when it calls Queuekeeper. The worker runs
    the hook itself, through `git hook run pre-push` with the round's environment (`pre_push`),
    and then pushes with `--no-verify`, so `QUEUEKEEPER_ROOT` names the worker's copy. A hook that
-   runs the installed `qk` loads `~/Development/queuekeeper` instead, and a pinned plugin such as
+   loads `~/Development/queuekeeper` by its path does not follow it, and a pinned plugin such as
    vocaro-engineering's refuses because Queuekeeper "was already loaded from another checkout"
    (exit 70). That happens after the gate has passed, so the landing fails at the push. Hooks that
    only a developer runs, such as post-checkout or a SessionStart hook, can use the installed `qk`.

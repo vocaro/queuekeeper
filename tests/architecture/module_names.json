@@ -8,6 +8,7 @@
     "queuekeeper.checkout",
     "queuekeeper.cli",
     "queuekeeper.config",
+    "queuekeeper.copies",
     "queuekeeper.count_history",
     "queuekeeper.disk",
     "queuekeeper.docs",

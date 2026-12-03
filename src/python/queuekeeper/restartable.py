@@ -22,6 +22,8 @@ import sys
 import threading
 import time
 
+from . import copies, git_state
+
 FOLDER = "queuekeeper-restartable"
 POLL = 5.0  # seconds between the watcher's readings of the checkout's HEAD
 SETTLE = 1.0  # seconds a moved HEAD is left before the process replaces itself, so a checkout in motion settles
@@ -96,6 +98,11 @@ def passed(checkout):
 
 
 def head(checkout):
+    """The commit checkout's next process would run: for a copy the installed qk runs from, which never moves, the
+    newest copy's (copies)."""
+    if copies.is_copy(checkout):
+        newest = copies.linked(git_state.main_checkout(checkout) or checkout)
+        if newest: checkout = newest
     return git(checkout, "rev-parse", "HEAD")
 
 
@@ -104,7 +111,9 @@ def restart(say=print):
     say(f"queuekeeper: the toolkit moved; restarting from it (PID {os.getpid()})")
     sys.stdout.flush()
     sys.stderr.flush()
-    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], {**os.environ, RESTARTED: "1"})
+    environment = {**copies.without(os.environ), RESTARTED: "1"}
+    if copies.chosen(): environment[copies.INSTALLED] = "1"  # to choose its copy again
+    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], environment)
 
 
 def watch(checkout, then, poll=POLL, settle=SETTLE, stop=None, *, initial=None):
