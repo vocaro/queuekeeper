@@ -301,6 +301,22 @@ class Panels(Fixture):
         self.assertEqual((shown["by"], "directory" in shown, queue.agent(shown)), ("Claude", False, "Claude"))
         self.assertEqual(queue.data(self.one, {})["flow"]["agents"], [])
 
+    def test_an_entry_carries_its_session_and_when_it_may_land_by_the_clock(self):
+        known = {"low": 60.4, "high": 300, "rounds": 1, "basis": ["the running round has run 10s"]}
+        with patch.object(queue.time, "time", return_value=1000.0):
+            shown = queue.entry({"id": "x", "agentSession": "s1", "landingEstimate": known})
+            self.assertEqual((shown["session"], shown["landing"]),
+                             ("s1", {"from": 1060, "to": 1300, "rounds": 1, "basis": known["basis"]}))
+            unknown = queue.entry({"id": "x", "landingEstimate": {"unknown": "the queue is held"}})
+            self.assertEqual((unknown["landing"], "session" in unknown), ({"unknown": "the queue is held"}, False))
+            # A settled entry, and one an older Queuekeeper queued, has neither.
+            plain = queue.entry({"id": "x", "state": "landed"})
+            self.assertEqual({"session", "landing"} & set(plain), set())
+            # An entry's own page is given both.
+            found = {"id": "x", "agentSession": "s1", "landingEstimate": known, "commits": []}
+            detail = queue.detail(self.one, {"entry": "x"}, {"waiting": [found]})["entry"]
+            self.assertEqual((detail["session"], detail["landing"]["to"]), ("s1", 1300))
+
     def test_each_mac_is_drawn_by_its_kind_which_a_battery_tells_and_a_model_alone_does_not(self):
         from queuekeeper import offload_host
         battery = '+-o AppleSmartBattery\n    {\n      "BatteryInstalled" = Yes\n'

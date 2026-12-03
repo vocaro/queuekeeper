@@ -69,8 +69,11 @@ class MadeUpData(test_dashboard.Fixture):
 
     def test_an_entry_and_a_gate_have_only_fields_the_queue_panel_shows(self):
         queue = panels.load("queue")
-        shown = {*queue.ENTRY, "log", "commits", "flakes", "ungated", "by"}
+        shown = {*queue.ENTRY, "log", "commits", "flakes", "ungated", "by", "session", "landing"}
         for found in [*self.script.WAITING, *self.script.RECENT]: self.assertLessEqual(set(found), shown)
+        landing = queue.estimate({"low": 1, "high": 2, "rounds": 1, "basis": []})
+        for found in self.script.WAITING:
+            if "landing" in found: self.assertEqual(set(found["landing"]), set(landing))
         for found in self.script.PANELS["queue"]["round"]["gates"]:
             self.assertLessEqual(set(found), {*queue.GATE, "role", "log", "phase"})
 
