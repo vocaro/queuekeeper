@@ -958,6 +958,14 @@ that test's issue before you land again, so the flake becomes somebody's to fix.
   beside code, documentation lands first, in a round of its own.
 - **Removing an entry** (`qk queue remove ID`, or landing its branch again) stops its gate within
   seconds on whichever Mac, frees the admission, and gates the rest again with no verdict counted.
+- **A lane stopped part way** (an entry removed, a limit reached, a signal, the worker ending) can leave an
+  ignored file half written in the worker's checkout, which the next lane may read back and fail on. Each
+  checkout records its stopped lanes in `.build/queuekeeper/stopped-lanes.json` until a whole gate passes
+  there. When a lane fails on such a checkout, the queue moves the ignored files written while the stopped
+  lanes ran into `.build/queuekeeper/set-aside/` (nothing is deleted; the newest two folders stay) and runs the
+  lane once more before blaming any entry. A pass is recorded on the entries as `stoppedLane` and in the log. A
+  failure that returns says a lane was stopped there and what was set aside. Queuekeeper's own results and
+  logs, and what the lane's provision step wrote, are never moved.
 - **After a failure**, `qk queue status` and `qk land --wait` follow it: the worker reading the
   failure, the failed tests waiting to rerun alone, then each rerun with its log and what its
   admission waits for.

@@ -61,7 +61,7 @@ from xml.etree import ElementTree
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
-    worktree_ownership
+    stopped_lane, worktree_ownership
 from . import config as configuration
 from .config import PULL_REQUEST_QUEUE
 from .config import DOCS, IMPLICIT_DOCS, NOT_PREFLIGHT, PREFLIGHT_LIMIT, QUICK_LIMIT, quick, quick_check, \
@@ -4803,6 +4803,7 @@ class Worker:
         self.reused_gates = {}
         self.gating = ()  # the IDs of the entries integrate last put on top, which the gate tests (Removal)
         self.withdrawn = []  # those of them that left the queue, which stopped the last gate (gate)
+        self.stopped_note = ""  # what the last gate said of a lane stopped in this checkout, for a rejection (gate)
         self.role = "batch"  # what its gate is in the round's account (GateWatch): the batch, or a bisect's older half
         # {"base", "entries"}: the entries the bisect going on landed, and the main before the first (bisected).
         self.bisect_landed = None
@@ -5666,6 +5667,7 @@ class Worker:
         log, self.ran_on, self.measured, self.timed_out, self.ran_where = None, None, None, None, ""
         self.gate_executions = {}
         self.failed_lane, self.failed_load, self.withdrawn, self.ahead = None, None, [], None
+        self.stopped_note = ""
         self.failed_results = None
         self.failed_dispatch = self.failed_toolkit = None
         self.tooling = None
@@ -5676,7 +5678,12 @@ class Worker:
         removal = Removal(self.queue, self.gating, cancel, first=self.first_ungated)
         if quick is None: quick = self.checks
         for identifier in self.gating: self.queue.record({"id": identifier}, stopsWhenRemoved=REMOVAL_POLL)
-        for lane in lanes:
+        # A lane an earlier worker left recorded as running here ended with that worker (stopped_lane).
+        stopped_lane.adopt(self.checkout)
+        pending, rerun = collections.deque(lanes), {}  # rerun: lane -> what was set aside before it ran again
+        whole = set()  # the lanes that ran whole and passed in this checkout, which alone clear its stops
+        while pending:
+            lane = pending.popleft()
             if removal.look() and removal.gone:
                 self.withdrawn = removal.gone
                 self.say(f"{lane} not started, as {', '.join(removal.gone)} left the queue")
@@ -5737,7 +5744,8 @@ class Worker:
             started = time.monotonic()  # for the gate's measured duration
             placed = tuple(where)
             retry_here = not placed and lane == self.local_retry_lane and self.retrying == tuple(self.gating)
-            if retry_here: placed = ("--here",)
+            # Nor does a pass on another Mac say anything of what a stopped lane left here.
+            if retry_here or (lane in rerun and not placed): placed = ("--here",)
             self.lane_now = (lane, began, placed)
             admission = Admission(self.checkout, lane, began).start() if lane == budgets.GATE else None
             sampler = BusySampler(self.checkout, lane, began, admission).start() if lane == budgets.GATE else None
@@ -5759,6 +5767,7 @@ class Worker:
                 self.say(f"{lane}: the project has no {lane} lane, so qk run runs the toolkit's: "
                          f"{shlex.join(self.implicit(lane))}")
             watch = GateWatch(self, lane, began, log).start()
+            if lane != PROVISION: stopped_lane.begin(self.checkout, lane, began)
             try:
                 try:
                     status_ = processes.run(command, cwd=self.checkout, log_path=log, timeout=LANE_LIMIT,
@@ -5773,6 +5782,10 @@ class Worker:
                 if retry_here: self.local_retry_lane = None
                 self.ran_on = remote.dispatched(self.checkout, lane, began)
                 self.ran_where = self.mac(lane, began)
+                if isinstance(error, processes.Canceled) and removal.ahead:
+                    stopped_lane.finished(self.checkout)  # it never started its work
+                else:
+                    self.lane_stopped(lane, began, error, removal)
                 if isinstance(error, processes.Canceled) and removal.gone:
                     self.withdrawn = removal.gone
                     self.say(f"{lane}: stopped{self.ran_where}, as {', '.join(removal.gone)} left the queue")
@@ -5808,6 +5821,7 @@ class Worker:
                 with contextlib.suppress(OSError), log.open("a") as kept: kept.write(f"\nqueuekeeper: {stopped}\n")
                 self.timed_out = f"{stopped}, so it gave no verdict"
                 self.say(f"{lane}: unmeasured: {stopped}")
+                if lane != PROVISION: stopped_lane.stopped(self.checkout, lane, began, stopped)
                 status_ = lane_results.UNMEASURED
             ran, self.ran_on = remote.dispatch(self.checkout, lane, began)
             if (remote.GATE_OFFER_HOSTS in placed and status_ in (2, lane_results.TOOL_NOT_STARTED)
@@ -5842,12 +5856,24 @@ class Worker:
             admitted = admission.finish() if admission else None
             self.say(f"{lane} exited {status_}{self.placed(lane, began)}")
             self.gate_ended(lane, round_name, status_, log, ended - started)
+            if status_ >= 0: stopped_lane.finished(self.checkout)
+            if (status_ and status_ not in UNITTEST_RERUN_NO_VERDICT and ran is None and lane not in rerun
+                    and (aside := self.set_aside_for(lane, log))):
+                # What a stopped lane may have left part-written is aside: the lane runs once more before any
+                # entry is blamed for its failure (vocaro/queuekeeper#438).
+                rerun[lane] = aside
+                pending.appendleft(lane)
+                continue
             if not status_: status_ = self.unaltered(lane, tested, log, ran)
             if status_ and self.altered_files is not None:
                 self.failed_lane = lane
                 return status_, log
             if status_:
                 self.failed_lane = lane
+                if lane in rerun:
+                    self.stopped_note = f"{rerun[lane]}, and it failed again"
+                    with contextlib.suppress(OSError), log.open("a") as kept:
+                        kept.write(f"\nqueuekeeper: {self.stopped_note}\n")
                 if status_ == lane_results.UNMEASURED and gate_host_fault(ran, lane_log, tested, began):
                     self.gate_host_fault = log
                     if ran is not None and self.ran_on and gate_host_fault(
@@ -5874,6 +5900,8 @@ class Worker:
                         with contextlib.suppress(OSError), log.open("a") as kept:
                             kept.write("\n" + "\n".join([*group_assertions, *recorded, *dispatch_logs(ran)]) + "\n")
                 return status_, log
+            if lane in rerun: self.reran_after_stop(lane, log, rerun[lane])
+            if ran is None and not only: whole.add(str(lane))
             if not only and (revision := gate_toolkit(printed.parent, tested, began, ran is not None, ("passed",))):
                 self.gate_executions[lane] = {"testedRevision": tested, "toolkitRevision": revision}
             if lane == budgets.GATE:
@@ -5888,7 +5916,43 @@ class Worker:
                     with contextlib.suppress(OSError), log.open("a") as kept: kept.write(said + "\n")
                     self.say(said)
                     if self.measured: self.measured.update(results=said, log=str(log))
+        stopped_lane.passed(self.checkout, whole)
         return 0, log
+
+    def lane_stopped(self, lane, began, error, removal):
+        """Record that lane, which began at began, was stopped, and how (stopped_lane)."""
+        if lane == PROVISION: return
+        how = (f"stopped as {', '.join(removal.gone)} left the queue" if removal.gone
+               else "stopped for a stack or probe thrown away" if isinstance(error, processes.Canceled)
+               else f"stopped at its limit: {error}")
+        stopped_lane.stopped(self.checkout, lane, began, how)
+
+    def set_aside_for(self, lane, log):
+        """Of a lane that failed here, what was set aside before it runs once more: a sentence, or None when no lane
+        was stopped in this checkout since a whole gate passed here or nothing a stopped lane wrote is left to set aside.
+        The failed run's log stays beside the new one's as its own file (vocaro/queuekeeper#438)."""
+        found = stopped_lane.stops(self.checkout)
+        if not found: return None
+        try: folder, moved = stopped_lane.set_aside(self.checkout, found)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.say(f"{lane} failed after a lane was stopped here, and what that lane wrote could not be set aside: {error}")
+            return None
+        if not moved: return None
+        first = log.with_name(f"{log.stem}-before-set-aside.log")
+        with contextlib.suppress(OSError): shutil.copyfile(log, first)
+        words = (f"A lane was stopped in this checkout before ({stopped_lane.words(found)}), so "
+                 f"{moved} ignored {'file' if moved == 1 else 'files'} it wrote {'was' if moved == 1 else 'were'} set "
+                 f"aside in {folder} and {lane} ran again")
+        self.say(f"{lane} failed: {words}; its first run's log is {first}")
+        return words
+
+    def reran_after_stop(self, lane, log, words):
+        """Say, in the log and the records of the entries gating, that lane passed only once the files a stopped lane
+        wrote were set aside: the failure it gave first may have been a real one that the files' absence hides."""
+        said = f"{words} and passed"
+        with contextlib.suppress(OSError), log.open("a") as kept: kept.write(f"\nqueuekeeper: {said}\n")
+        self.say(f"{lane}: {said}")
+        for identifier in self.gating: self.queue.record({"id": identifier}, stoppedLane=said)
 
     def unaltered(self, lane, tested, log, ran=None):
         """0 when lane, which passed on tested, left the tracked tree as it found it, here and, when ran names its
@@ -5921,7 +5985,7 @@ class Worker:
         kept = {name: getattr(self, name, None) for name in (
             "ran_on", "measured", "timed_out", "ran_where", "failed_lane", "failed_load", "withdrawn", "ahead",
             "failed_results", "failed_dispatch", "failed_toolkit", "gate_executions", "tooling", "altered_files",
-            "altered_paths", "lane_now")}
+            "altered_paths", "lane_now", "stopped_note")}
         self.say(f"{lane} changed the tree it tested: running it on origin/main at {base[:12]}, without the batch")
         try:
             self.reset(base)
@@ -7533,6 +7597,7 @@ class Worker:
         fails it too (main_fails). Only information: what it cannot read it says so, and nothing it raises reaches the
         rejection. A lane that passed but changed the tree it tested (unaltered) is said instead."""
         if self.altered_files: return f" {self.altered_files}."
+        stopped = f" {self.stopped_note}." if self.stopped_note else ""
         load = self.failed_load or "The load during the failed lane could not be determined"
         try: touched = self.touched_words(entry, log, config)
         except Exception as error:  # noqa: BLE001
@@ -7545,7 +7610,8 @@ class Worker:
         except Exception:  # noqa: BLE001
             copies = ""
         toolkit = self.toolkit_comparison(base)
-        return f" {load}. {touched}" + (f".{main}" if main else "") + (f" {copies}." if copies else "") + toolkit
+        return (f" {load}. {touched}" + (f".{main}" if main else "") + (f" {copies}." if copies else "") + toolkit
+                + stopped)
 
     def landed_gate_toolkit(self, base):
         """The one recorded revision of a whole gate that tested and landed exactly base, if known."""
@@ -9396,7 +9462,7 @@ class Joint:
             raise Unsettled(members, result, log, head, runner)
         account = {"failed_load": runner.failed_load, "failed_lane": runner.failed_lane,
                    "failed_dispatch": runner.failed_dispatch, "failed_toolkit": runner.failed_toolkit,
-                   "altered_files": runner.altered_files}
+                   "altered_files": runner.altered_files, "stopped_note": runner.stopped_note}
         failed = runner.confirm(self.config, members, self.base, head, log, name) if result else False
         self.known[self.key(members)] = (failed, log, account, runner)
         runner.say(f"probe {self.probes}: {ids} "
