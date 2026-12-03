@@ -78,6 +78,47 @@ def html_images(markdown):
     return parser.sources
 
 
+def without_code(text):
+    """text, a Markdown document, with each fenced block set apart and each code span blanked, as CommonMark
+    reads them: a span closes at the next backtick run of the opening run's length and may cross a line break,
+    but not the end of its inline content: a blank line or the start of another block (a heading, list item,
+    quote, table row, thematic break or HTML block). An unmatched run is literal text. A backslash is literal
+    inside a span, so it escapes only a run that would open one."""
+    text = re.sub(r"```.*?```", "\n\n", text, flags=re.S)
+    chunks, current = [], []
+    for line in text.splitlines(keepends=True):
+        alone = (not line.strip() or ATX.match(line.rstrip("\r\n")) or BREAK.match(line.rstrip("\r\n"))
+                 or SETEXT.match(line.rstrip("\r\n")) or "|" in line)
+        if alone or OTHER_BLOCK.match(line):
+            if current: chunks.append("".join(current))
+            current = []
+        current.append(line)
+        if alone:
+            chunks.append("".join(current))
+            current = []
+    if current: chunks.append("".join(current))
+    return "".join(map(_without_spans, chunks))
+
+
+def _without_spans(text):
+    runs = [(m.start(), m.end()) for m in re.finditer(r"`+", text)]
+    out, last, i = [], 0, 0
+    while i < len(runs):
+        start, end = runs[i]
+        backslashes = len(text[:start]) - len(text[:start].rstrip("\\"))
+        if backslashes % 2 and last <= start: start += 1   # the escape takes the run's first backtick
+        if end == start:
+            i += 1
+            continue
+        close = next((j for j in range(i + 1, len(runs)) if runs[j][1] - runs[j][0] == end - start), None)
+        if close is None:
+            i += 1
+            continue
+        out += [text[last:start], re.sub(r"[^\n]", " ", text[start:runs[close][1]])]
+        last, i = runs[close][1], close + 1
+    return "".join(out + [text[last:]])
+
+
 def slug(text):
     """GitHub's heading anchor: lowercase, keeping only word characters, hyphens and spaces, and
     each space a hyphen. Word characters are letters, marks, decimal digits and connectors (_)."""
@@ -200,7 +241,7 @@ def check(root, paths=None, citations=False, commands=()):
         if commands:
             failures += [f"{path}:{number}: names no qk command: qk {word}"
                          for number, word in commands_typed(whole) if word not in commands]
-        text = re.sub(r"```.*?```", "", whole, flags=re.S)
+        text = without_code(whole)
         links = re.findall(r"\[[^\]]*\]\(([^\s)]+)(?:\s+[^)]*)?\)", text)
         for raw, image in [(link, False) for link in links] + [(src, True) for src in html_images(whole)]:
             target = raw if image else unquote(raw.strip("<>"))
