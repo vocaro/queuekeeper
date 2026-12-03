@@ -32,6 +32,57 @@ class DocumentationTests(unittest.TestCase):
             self.assertEqual(len(failures), 1, failures)
             self.assertIn("missing link: absent.md", failures[0])
 
+    def test_links_in_code_spans_are_ignored_as_commonmark_reads_spans(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "ok.md").write_text("# Ok\n")
+            readme = root / "README.md"
+            readme.write_text(
+                "`[a](gone1.md)` and ``[b](gone2.md) ` tick`` and `![c](gone3.png)`\n"
+                "a span `across\n[d](gone4.md)\nlines` ends\n"
+                "```\n[e](gone5.md)\n```\n"
+                "[`name`](missing.md)\n"
+                "stray ` tick\n\nand [f](gone6.md) after a blank line `\n\n"
+                "``double [g](gone7.md) ` is unmatched\n"
+                "\n\\`[h](gone8.md)`\n")
+            self.assertEqual(docs.check(root, [readme]), [
+                f"{readme}: missing link: missing.md",
+                f"{readme}: missing link: gone6.md",
+                f"{readme}: missing link: gone7.md",
+                f"{readme}: missing link: gone8.md"])
+
+    def check_readme(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            readme = root / "README.md"
+            readme.write_text(text)
+            return [failure.split(": ", 1)[1] for failure in docs.check(root, [readme])]
+
+    def test_a_span_never_pairs_across_the_start_of_another_block(self):
+        missing = ["missing link: y.md"]
+        for text in ("- item ` one\n- [x](y.md) ` two\n", "# head ` x\n[x](y.md) ` z\n",
+                     "| a ` | b |\n| [x](y.md) ` |\n", "text `\n---\n[x](y.md) `\n",
+                     "title `\n===\n[x](y.md) `\n", "> quote `\n[x](y.md)\n> more `\n",
+                     "text `\n***\n[x](y.md) `\n", "text `\n<div>\n[x](y.md) `\n",
+                     "text `\n```\ncode\n```\n[x](y.md) `\n"):
+            self.assertEqual(self.check_readme(text), missing, text)
+
+    def test_a_lazily_wrapped_list_item_line_continues_its_span(self):
+        self.assertEqual(self.check_readme("- item `starts\n[x](y.md) ends` here\n"), [])
+
+    def test_a_backslash_is_literal_inside_a_span_and_escapes_only_an_opening_run(self):
+        self.assertEqual(self.check_readme("`a\\` [x](y.md) `b`\n"), ["missing link: y.md"])
+        self.assertEqual(self.check_readme("\\\\`[x](y.md)`\n"), [])
+        self.assertEqual(self.check_readme("\\`[x](y.md)`\n"), ["missing link: y.md"])
+
+    def test_heading_slugs_still_use_the_text_of_code_spans(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "t.md").write_text("## The `[x](y.md)` check\n")
+            readme = root / "README.md"
+            readme.write_text("[ok](t.md#the-xymd-check)\n[bad](t.md#the-check)\n")
+            self.assertEqual(docs.check(root, [readme]), [f"{readme}: missing anchor: t.md#the-check"])
+
     def test_readme_image_sources_must_resolve_to_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
