@@ -1,5 +1,6 @@
 """farm: the Macs beside this one that take work, as their owner adds, renames, pauses and removes them."""
 import contextlib
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -27,6 +28,7 @@ class FarmCase(unittest.TestCase):
         environment = patch.dict(os.environ, {"HEAVY_SLOT_DIR": folder.name})
         environment.start()
         self.addCleanup(environment.stop)
+        for name in (offload_host.OWNER, "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"): os.environ.pop(name, None)
         self.macs = {"studio.local": STUDIO, "mini.local": MINI}
 
     def join(self, ssh):
@@ -85,9 +87,10 @@ class RegistryTests(FarmCase):
 
     def test_a_paused_mac_takes_no_work_until_it_is_resumed(self):
         self.add("studio.local"), self.add("mini.local")
-        self.assertEqual(farm.pause("Studio", "its disk is being replaced")["pausedBecause"], "its disk is being replaced")
+        mac, before = farm.pause("Studio", "its disk is being replaced")
+        self.assertEqual((mac["pausedBecause"], before), ("its disk is being replaced", None))
         self.assertEqual((remote.configured(), farm.destinations()), ("mini.local", ("mini.local",)))
-        self.assertIn("paused (its disk is being replaced)", farm.line(farm.find("studio")))
+        self.assertIn("paused (its disk is being replaced; by no named session, ", farm.line(farm.find("studio")))
         # Named, it is still reached, as setup and a check of it need.
         self.assertEqual(remote.chosen("Studio"), "studio.local")
         self.assertNotIn("pausedBecause", farm.resume("Studio"))
@@ -129,6 +132,117 @@ class RegistryTests(FarmCase):
         self.assertEqual(remote.running_on("studio.local"), ["live"])
 
 
+class PauseRecordTests(FarmCase):
+    """Who paused a farm Mac, why and when, kept until it is resumed (vocaro/queuekeeper#427)."""
+    AT = datetime(2026, 11, 30, 13, 39, tzinfo=timezone.utc)
+
+    def setUp(self):
+        super().setUp()
+        self.add("studio.local"), self.add("mini.local")
+
+    def qk(self, *arguments, owner=""):
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": owner}): return CommandTests.qk(self, *arguments)
+
+    def test_the_session_is_the_one_qk_devices_would_name(self):
+        for environment, owner in (({offload_host.OWNER: "a", "CODEX_THREAD_ID": "b", "CLAUDE_CODE_SESSION_ID": "c"}, "a"),
+                                   ({"CODEX_THREAD_ID": "b", "CLAUDE_CODE_SESSION_ID": "c"}, "b"),
+                                   ({"CLAUDE_CODE_SESSION_ID": "c"}, "c"), ({}, None)):
+            with self.subTest(environment), patch.dict(os.environ, environment):
+                status, output, error = CommandTests.qk(self, "pause", "studio")
+                self.assertEqual((status, error), (0, ""))
+                self.assertIn(f"paused (no reason given; by {owner or 'no named session'}, ", output)
+                self.assertEqual(farm.find("Studio")[farm.PAUSE]["owner"], owner)
+                self.assertEqual(CommandTests.qk(self, "resume", "studio")[1], "Resumed Studio  active  ssh studio.local\n")
+                self.assertEqual(set(farm.find("Studio")), {"id", "name", "ssh", "state", "added"})
+
+    def test_every_other_change_to_the_farm_keeps_the_record(self):
+        farm.pause("Studio", "gate pass\non the workstation", owner="flexolio", now=self.AT)
+        kept = {"reason": "gate pass on the workstation", "owner": "flexolio", "at": "2026-11-30T13:39:00Z"}
+        self.macs["third.local"] = {"id": "CCCC-3", "name": "Third"}
+        with farm.changing() as macs: farm.find("mini", macs)["foreground"] = True
+        for change in (lambda: self.add("third.local"), lambda: farm.rename("Studio", "Desk"), lambda: farm.pause("Mini"),
+                       lambda: farm.resume("Mini"), lambda: farm.mark_foreground("Mini", mark=lambda ssh, on: {}),
+                       lambda: farm.keep_device_record("Desk"), lambda: farm.remove("Third")):
+            change()
+            self.assertEqual(json.loads(farm.path().read_text())["macs"][0][farm.PAUSE], kept)
+        self.assertEqual(json.loads(self.qk("list", "--json")[1])["macs"][0][farm.PAUSE], kept)
+        self.assertIn("Desk  paused (gate pass on the workstation; by flexolio, 2026-11-30T13:39:00Z)  ssh studio.local\n",
+                      self.qk("list")[1])
+
+    def test_a_second_pause_keeps_the_first_ones_record_and_says_so(self):
+        self.qk("pause", "studio", "--reason", "gate pass", owner="first")
+        kept = farm.find("Studio")
+        for words, owner in (((), "second"), (("--reason", "mine"), "second"), (("--reason", "mine"), ""), ((), "first")):
+            with self.subTest(words=words, owner=owner):
+                status, output, error = self.qk("pause", "studio", *words, owner=owner)
+                self.assertEqual((status, error), (0, ""))
+                self.assertIn("Already paused: Studio  paused (gate pass; by first, ", output)
+                self.assertIn("this one is not recorded", output)
+                self.assertEqual(farm.find("Studio"), kept)
+        status, output, error = self.qk("pause", "studio", "--reason", "disk swap", owner="first")
+        self.assertEqual((status, error), (0, ""))
+        self.assertIn("Changed the reason it is paused, which was gate pass: Studio  paused (disk swap; by first, ", output)
+        self.assertEqual(farm.find("Studio")[farm.PAUSE]["at"], kept[farm.PAUSE]["at"])
+
+    def rewrite(self, change):
+        """Change Studio in the farm file as an earlier Queuekeeper, which knows nothing of PAUSE, would."""
+        found = json.loads(farm.path().read_text())
+        change(found["macs"][0])
+        farm.path().write_text(json.dumps(found))
+
+    def test_a_pause_an_earlier_queuekeeper_made_says_that_it_was_not_recorded(self):
+        self.rewrite(lambda mac: mac.update(state="paused"))
+        self.assertIn("Studio  paused (who paused it, why and when were not recorded)  ssh", self.qk("list")[1])
+        # It stays so: the session that paused it again is not known to be the one that stopped the work.
+        self.assertIn("Already paused: Studio", self.qk("pause", "studio", "--reason", "mine", owner="second")[1])
+        self.assertNotIn(farm.PAUSE, farm.find("Studio"))
+        self.rewrite(lambda mac: mac.update(pausedBecause="on loan"))
+        self.assertIn("Studio  paused (on loan; who paused it and when were not recorded)  ssh", self.qk("list")[1])
+
+    def test_a_later_pause_by_an_earlier_queuekeeper_is_not_put_down_to_the_first_session(self):
+        for reason in (None, "gate pass"):
+            for again in (None, "its own"):
+                with self.subTest(reason=reason, again=again):
+                    farm.pause("Studio", reason, owner="first")
+
+                    def resumed(mac):
+                        mac["state"] = "active"
+                        mac.pop("pausedBecause", None)
+                    self.rewrite(resumed)
+                    self.assertNotIn(farm.PAUSE, farm.find("Studio"))
+
+                    def paused(mac):
+                        mac["state"] = "paused"
+                        mac.pop("pausedBecause", None)
+                        if again: mac["pausedBecause"] = again
+                    self.rewrite(paused)
+                    self.assertEqual(farm.pause_record(farm.find("Studio")),
+                                     {"recorded": False, "reason": again, "owner": None, "at": None})
+                    farm.resume("Studio")
+
+    def test_a_record_of_another_shape_is_no_record(self):
+        for found in ("first", {"owner": "first"}, {"reason": None, "owner": 7, "at": "2026-11-30T13:39:00Z"}):
+            with self.subTest(found):
+                self.rewrite(lambda mac: mac.update(state="paused", pausedBecause="", pause=found))
+                self.assertFalse(farm.pause_record(farm.find("Studio"))["recorded"])
+
+    def test_doctor_names_each_paused_mac(self):
+        farm.pause("Studio", "gate pass", owner="flexolio", now=self.AT)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(remote, "compare_hosts", return_value={"host": None, "errors": [], "unchecked": [],
+                                                                    "pythonCrashes": {}}), \
+                patch.object(cli.shutil, "which", return_value="/usr/bin/true"), \
+                patch.object(cli, "source_identity", return_value={}), \
+                patch.object(offload_host, "host_health", return_value={}), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            Path(directory, "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example",
+                "integration": "direct-main", "lanes": {"gate": {"command": ["true"], "timeout": 60}}}))
+            cli.main(["--project", directory, "doctor"])
+        self.assertEqual([warning for warning in json.loads(output.getvalue())["warnings"] if "is paused" in warning],
+                         ["Studio is paused (gate pass; by flexolio, 2026-11-30T13:39:00Z) and is offered no work until "
+                          "`qk farm resume Studio`"])
+
+
 class CommandTests(FarmCase):
     def qk(self, *arguments):
         with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as error, \
@@ -151,8 +265,10 @@ class CommandTests(FarmCase):
             "If lanes may take its screen, say so in its settings: `qk farm foreground Studio`"])
         self.assertEqual(self.qk("add", "mini.local", "--name", "render")[0], 0)
         self.assertEqual(self.qk("rename", "render", "Render-Box"), (0, "render is now Render-Box\n", ""))
-        self.assertEqual(self.qk("pause", "render-box", "--reason", "on loan")[1], "Paused Render-Box  paused (on loan)  ssh mini.local\n")
-        self.assertEqual(self.qk("list")[1], "Studio  active  ssh studio.local\nRender-Box  paused (on loan)  ssh mini.local\n")
+        status, output, error = self.qk("pause", "render-box", "--reason", "on loan")
+        self.assertEqual((status, error), (0, ""))
+        self.assertRegex(output, r"\APaused Render-Box  paused \(on loan; by no named session, [-0-9T:]+Z\)  ssh mini\.local\n\Z")
+        self.assertEqual(self.qk("list")[1], "Studio  active  ssh studio.local\n" + output.removeprefix("Paused "))
         self.assertEqual([(mac["name"], mac["state"]) for mac in json.loads(self.qk("list", "--json")[1])["macs"]],
                          [("Studio", "active"), ("Render-Box", "paused")])
         self.assertEqual(self.qk("resume", "Render-Box")[1], "Resumed Render-Box  active  ssh mini.local\n")

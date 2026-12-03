@@ -65,7 +65,7 @@ POLL = 10
 # The owner's screen, keyboard, pointer, focus and speech, held like a device.
 FOREGROUND = "mac-foreground"
 # The session a foreground driver acts for, as its reservation names it.
-OWNER = "QUEUEKEEPER_DEVICE_OWNER"
+OWNER = offload_host.OWNER
 # How a foreground release left the frontmost app: restored, or no longer the session's to restore.
 FRONTMOST = ("restored", "not-ours")
 # Seconds a bounded run keeps before its reservation ends for its own end once its bound expires:
@@ -108,9 +108,8 @@ def restart_emptied(path):
     return False
 
 
-def default_owner():
-    """The session a reservation names: its device-record owner, else its agent session."""
-    return os.environ.get(OWNER) or os.environ.get("CODEX_THREAD_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+# The session a reservation names unless the caller names one.
+default_owner = offload_host.default_owner
 
 
 def approval_refusal(key):

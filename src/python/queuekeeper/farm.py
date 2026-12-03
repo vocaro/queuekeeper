@@ -29,6 +29,11 @@ from . import offload_host, trial
 FILE = "farm.json"
 VERSION = 1
 ACTIVE, PAUSED = "active", "paused"
+# The key of a paused Mac that records its pause: {"reason", "owner", "at"}, the reason or owner None when not given.
+# pausedBecause repeats the reason, "" for none: a Queuekeeper from before this key shows that one, and takes it out
+# or replaces it, leaving this one, when it resumes or pauses the Mac. A record is believed only while they agree
+# (believed), so that a later pause is never put down to the session that made an earlier one.
+PAUSE = "pause"
 # A Mac's name: what a local host name may be, so that the name a Mac gives of itself serves.
 NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?")
 # Words a command already gives another meaning.
@@ -59,7 +64,7 @@ UNREAD = object()
 
 def read(found=UNREAD):
     """The farm's Macs, in the order they are tried: each {"id", "name", "ssh", "state", "added"}, and
-    "pausedBecause" while paused. No file is no Mac. A file that is not a farm stops whatever reads it, with what is
+    "pausedBecause" and PAUSE while paused. No file is no Mac. A file that is not a farm stops whatever reads it, with what is
     wrong, rather than sending work past the Macs it names. A trial's farm has no Mac (trial.py)."""
     found = contents() if found is UNREAD else found
     if found is None: return []
@@ -73,7 +78,31 @@ def read(found=UNREAD):
             raise ValueError(f"{path()} holds a Mac without a name, an SSH destination or a state: {mac!r}")
     if len({mac["name"].lower() for mac in macs}) != len(macs):
         raise ValueError(f"{path()} names two Macs alike")
+    for mac in macs:
+        if PAUSE in mac and not believed(mac): del mac[PAUSE]
     return macs
+
+
+def believed(mac):
+    """Whether the Mac's PAUSE is of the pause it is under, and is one this toolkit wrote."""
+    found = mac[PAUSE]
+    return (mac["state"] == PAUSED and isinstance(found, dict) and isinstance(found.get("at"), str)
+            and all(found.get(key) is None or isinstance(found[key], str) for key in ("reason", "owner"))
+            and mac.get("pausedBecause") == (found.get("reason") or ""))
+
+
+def pause_record(mac):
+    """Why, by which session and when a paused Mac was paused: {"recorded", "reason", "owner", "at"}. recorded is
+    False for a pause that kept neither a session nor a time, as an earlier Queuekeeper's does not."""
+    found = mac.get(PAUSE)
+    reason = mac.get("pausedBecause")
+    return {"recorded": found is not None, "reason": reason if isinstance(reason, str) and reason else None,
+            "owner": (found or {}).get("owner"), "at": (found or {}).get("at")}
+
+
+def paused():
+    """The Macs that are paused, in order."""
+    return [mac for mac in read() if mac["state"] == PAUSED]
 
 
 def active():
@@ -224,14 +253,25 @@ def rename(old, new):
     return mac
 
 
-def pause(name, reason=None):
-    """Stop offering the Mac work, until it is resumed. What runs there runs on."""
+def pause(name, reason=None, *, owner=None, now=None):
+    """Stop offering the Mac work, until it is resumed, and record why, the session that did and when. What runs there
+    runs on. Returns the Mac and, when it was paused already, how that pause stood (pause_record), else None: the
+    first pause's record stays, since the next session to wonder has to ask whoever made it, except that the same
+    owner may give a new reason."""
+    reason = " ".join((reason or "").split()) or None
+    before = None
     with changing() as macs:
         mac = find(name, macs)
-        mac["state"] = PAUSED
-        mac.pop("pausedBecause", None)
-        if reason: mac["pausedBecause"] = reason
-    return mac
+        if mac["state"] == PAUSED:
+            before = pause_record(mac)
+            if reason and before["recorded"] and before["owner"] == owner:
+                mac[PAUSE]["reason"] = mac["pausedBecause"] = reason
+        else:
+            mac["state"] = PAUSED
+            mac["pausedBecause"] = reason or ""
+            mac[PAUSE] = {"reason": reason, "owner": owner,
+                          "at": (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    return mac, before
 
 
 def resume(name):
@@ -239,6 +279,7 @@ def resume(name):
         mac = find(name, macs)
         mac["state"] = ACTIVE
         mac.pop("pausedBecause", None)
+        mac.pop(PAUSE, None)
     return mac
 
 
@@ -294,9 +335,34 @@ def keeper_line():
             if keeper else "Device record: kept by this Mac")
 
 
+def described(found):
+    """What a message says of a pause_record: its reason, the session that paused the Mac and when, and plainly
+    which of them was not recorded."""
+    if not found["recorded"]:
+        return f"{found['reason']}; who paused it and when were not recorded" if found["reason"] \
+            else "who paused it, why and when were not recorded"
+    by = f"by {found['owner']}" if found["owner"] else "by no named session"
+    return f"{found['reason'] or 'no reason given'}; {by}, {found['at']}"
+
+
 def line(mac):
-    state = mac["state"] + (f" ({mac['pausedBecause']})" if mac.get("pausedBecause") else "")
+    state = mac["state"] + (f" ({described(pause_record(mac))})" if mac["state"] == PAUSED else "")
     return f"{mac['name']}  {state}  ssh {mac['ssh']}"
+
+
+def pause_warnings():
+    """What `qk doctor` warns of each paused Mac, which it compares with nothing and which is offered no work."""
+    return [f"{mac['name']} is paused ({described(pause_record(mac))}) and is offered no work until "
+            f"`qk farm resume {mac['name']}`" for mac in paused()]
+
+
+def paused_line(mac, before):
+    """What `qk farm pause` says it did with the Mac, whose pause stood as before, or None when it was active."""
+    if before is None: return f"Paused {line(mac)}"
+    if pause_record(mac) != before:
+        return f"Changed the reason it is paused, which was {before['reason'] or 'not given'}: {line(mac)}"
+    return (f"Already paused: {line(mac)}. That pause's record stays, and this one is not recorded: "
+            f"`qk farm resume {mac['name']}` ends it for every session")
 
 
 def main(argv):
@@ -314,7 +380,7 @@ def main(argv):
     renaming.add_argument("new")
     pausing = operations.add_parser("pause", help="offer a Mac no work until it is resumed")
     pausing.add_argument("name")
-    pausing.add_argument("--reason")
+    pausing.add_argument("--reason", help="why, for whoever finds it paused: recorded with this session and the time")
     operations.add_parser("resume", help="offer a paused Mac work again").add_argument("name")
     operations.add_parser("remove", help="take a Mac out of the farm for good").add_argument("name")
     marking = operations.add_parser("foreground", help="let foreground lanes take a Mac's screen, or with --off not: "
@@ -358,7 +424,7 @@ def main(argv):
             mac = rename(args.name, args.new)
             print(f"{args.name} is now {mac['name']}")
         elif args.operation == "pause":
-            print(f"Paused {line(pause(args.name, args.reason))}")
+            print(paused_line(*pause(args.name, args.reason, owner=offload_host.default_owner())))
         elif args.operation == "resume":
             print(f"Resumed {line(resume(args.name))}")
         elif args.operation == "foreground":

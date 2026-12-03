@@ -171,6 +171,8 @@ DEFAULT_ADB_SERVER = re.compile(r"(?:[^\s'\"]*/)?adb -L tcp:5037 fork-server ser
 COMMAND_LIMIT = 1000
 # How ps prints a process's start (lstart), with its spacing collapsed.
 STARTED = "%a %b %d %H:%M:%S %Y"
+# The session a device reservation or a farm Mac's pause names, when its session sets it (default_owner).
+OWNER = "QUEUEKEEPER_DEVICE_OWNER"
 # What the work's Python processes are given: no bytecode, whose __pycache__ directories a
 # project's .gitignore need not name, and which would leave its checkout with changes (claim).
 NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}
@@ -791,6 +793,11 @@ def physical_device_entry(entry):
     device = entry.get("device")
     return isinstance(device, str) and bool(device) and (
         entry.get(PHYSICAL_DEVICE) is True or PHYSICAL.fullmatch(device.upper()) is not None)
+
+
+def default_owner():
+    """The session a reservation or a pause names: its device-record owner, else its agent session; None for neither."""
+    return os.environ.get(OWNER) or os.environ.get("CODEX_THREAD_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
 
 
 def device_record():
