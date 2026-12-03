@@ -6219,6 +6219,79 @@ class DefaultDocsOnly(Fixture):
         self.assertEqual(self.gates(), 1)
 
 
+class LanePython(Fixture):
+    """The python3 that a worker's lanes meet when the PATH of the shell that started the worker puts an older one
+    first, as a Codex shell's did with Xcode's 3.9.6 (vocaro/queuekeeper#441)."""
+
+    def stand_in(self, name, version, ok):
+        folder = Path(tempfile.mkdtemp(prefix="lane-python-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        host_isolation.executable(folder / name, f"#!/bin/sh\necho {version}\nexit {0 if ok else 1}\n")
+        return str(folder)
+
+    def with_path(self, *folders):
+        # The tools the worker runs follow, as they are first found.
+        path = os.pathsep.join([*folders, os.environ["PATH"]])
+        patcher = patch.dict(os.environ, {"PATH": path})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return path
+
+    def lane_version(self):
+        done = subprocess.run(["python3", "-c", "import sys; print(sys.version_info >= (3, 14))"],
+                              capture_output=True, text=True, env=mq.environment())
+        return done.stdout.strip()
+
+    def test_an_older_python3_first_on_the_path_is_replaced_for_the_lanes_by_a_supported_one(self):
+        old = self.stand_in("python3", "3.9.6", False)
+        self.with_path(old)
+        self.assertEqual(self.lane_version(), "True")
+        self.assertNotEqual(mq.environment()["PATH"].split(os.pathsep)[0], old)
+        self.assertEqual(mq.environment()["PATH"].split(os.pathsep)[1], old)
+
+    def test_a_folder_with_python314_and_no_python3_still_supplies_one(self):
+        old = self.stand_in("python3", "3.9.6", False)
+        self.with_path(old)
+        with patch.object(mq.sys, "executable", str(Path(shutil.which("python3.14") or mq.sys.executable))):
+            folder = mq.environment()["PATH"].split(os.pathsep)[0]
+        self.assertNotEqual(folder, old)
+        self.assertTrue(os.access(Path(folder) / "python3", os.X_OK))
+
+    def test_a_python3_that_is_supported_leaves_the_path_as_it_is(self):
+        new = self.stand_in("python3", "3.15.2", True)
+        path = self.with_path(new)
+        self.assertEqual(mq.environment()["PATH"], path)
+
+    def test_an_older_python3_of_an_activated_environment_or_one_too_slow_to_answer_stands(self):
+        old = self.stand_in("python3", "3.9.6", False)
+        path = self.with_path(old)
+        with patch.dict(os.environ, {"VIRTUAL_ENV": old}): self.assertEqual(mq.environment()["PATH"], path)
+        mq.LANE_PYTHONS.clear()
+        with patch.object(mq, "python_version", return_value=(None, None)):
+            self.assertEqual(mq.environment()["PATH"], path)
+        # Asked again once it can answer.
+        self.assertNotEqual(mq.environment()["PATH"], path)
+
+    def test_a_link_cleaned_out_of_the_temporary_folder_is_made_again(self):
+        self.with_path(self.stand_in("python3", "3.9.6", False))
+        link = Path(mq.environment()["PATH"].split(os.pathsep)[0]) / "python3"
+        link.unlink()
+        self.assertEqual(self.lane_version(), "True")
+
+    def test_no_supported_python3_holds_the_queue_for_a_session_and_returns_no_entry(self):
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        old = self.stand_in("python3", "3.9.6", False)
+        self.with_path(old)
+        with patch.object(mq, "python_version", lambda path: (False, "3.9.6")), patch("builtins.print"):
+            self.assertEqual(self.work(), 1)
+        held = mq.Queue(self.repo).held()
+        self.assertIn(f"{old}/python3 is Python 3.9.6", held)
+        self.assertTrue(held.startswith("for a session, not the owner: "), held)
+        self.assertEqual(self.state(identifier)["state"], "queued")
+        self.assertEqual(self.gates(), 0)
+
+
 class PreflightLaneInRounds(Fixture):
     """A project's own preflight lane, listed in queue.preflight, which the queue runs first in a round: unadmitted and,
     when it does not end in time, through qk run, as any lane (vocaro/queuekeeper#169). A project that lists none has

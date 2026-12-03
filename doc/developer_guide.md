@@ -336,6 +336,18 @@ inputs a provisioning lane made. Older `../NAME-queue` checkouts move here by th
   and the carry-over checks run with `QUEUEKEEPER_ROOT` naming it. A landed Queuekeeper commit so
   reaches every project's next round; a lagging shared checkout reaches none. A `QUEUEKEEPER_ROOT`
   set where the worker started is left alone.
+- **A worker's lanes meet a supported `python3` whatever shell started it.** The worker takes its
+  `PATH` from the process that started it, and a lane's bare `python3` finds the first one there:
+  a Codex shell's login `PATH` found Xcode's 3.9.6, so entries came back before a test ran
+  (vocaro/queuekeeper#441). `merge_queue.environment` leaves a `PATH` whose `python3` is 3.14 or
+  newer, or in an activated virtual environment, as it is, so a person's own choice stands. Otherwise it puts first a folder
+  (`queuekeeper-python-UID` in the temporary folder) whose `python3` links to the first later
+  `python3` on the `PATH` that is supported, else to the interpreter running the worker, which
+  may be a `python3.14` with no `python3` beside it. Gates, preflights, hooks and the worker's
+  own moves use it. If none can be had, the round holds for a session, naming the `python3`, before
+  it touches an entry. Commands that name a Python by path, and the copy the installed `qk`
+  starts with a fixed Python, are unchanged. A lane offloaded to another Mac runs under that Mac's
+  `PATH`, which `qk remote check` tests for a supported `python3`.
 - **The copy the installed `qk` chose is no such setting.** `copies.explicit` tells it by
   `QUEUEKEEPER_COPY`, which names the same folder, and a worker started from one follows
   `origin/main` ([The copy `qk` runs](#the-copy-qk-runs)).
