@@ -490,7 +490,88 @@ def environment():
     # Nor the pin set of a run the worker was started from inside: each round makes its own (Worker.pin).
     drop = git_state.local_variables() | {resources.TOKEN, pins.VARIABLE}
     # Nor the copy the installed qk chose for this command: each round has the toolkit's (Worker.toolkit).
-    return {key: value for key, value in copies.without(os.environ).items() if key not in drop}
+    variables = {key: value for key, value in copies.without(os.environ).items() if key not in drop}
+    # Nor an older python3 first on the PATH: the lanes' bare python3 meets a supported one (lane_python).
+    folder, _ = lane_python(variables.get("PATH") or os.defpath)
+    if folder: variables["PATH"] = os.pathsep.join([folder, variables.get("PATH") or os.defpath])
+    return variables
+
+
+# The oldest Python that Queuekeeper and the lanes of the projects that use it run under (scripts/qk).
+SUPPORTED_PYTHON = (3, 14)
+LANE_PYTHONS = {}  # PATH -> (folder, why), as lane_python answered it, so that a process probes each PATH once
+
+
+def python_version(path):
+    """(whether path runs a supported Python, its version as it says, or None when it does not run). One too slow to
+    answer, as on a busy Mac, is (None, None): nothing is known of it."""
+    try:
+        done = subprocess.run([path, "-c", f"import sys; print(sys.version.split()[0]); "
+                                           f"sys.exit(sys.version_info < {SUPPORTED_PYTHON})"],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    except subprocess.TimeoutExpired: return None, None
+    except (OSError, subprocess.SubprocessError): return False, None
+    return done.returncode == 0, done.stdout.strip() or None
+
+
+def python_link(target):
+    """A folder holding python3, a link to target, that stays where it is made for any later process to share: not
+    beside target, which may hold no python3 (a python3.14 only) and is no folder to put first on a PATH, and made
+    atomically, since workers and lanes start at once. None when the folder is not this account's own."""
+    folder = Path(tempfile.gettempdir()) / f"queuekeeper-python-{os.getuid()}"
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if folder.stat().st_uid != os.getuid(): return None
+        link = folder / "python3"
+        if link.is_symlink() and os.readlink(link) == str(target): return str(folder)
+        fresh = folder / f".python3.{os.getpid()}"
+        fresh.unlink(missing_ok=True)
+        fresh.symlink_to(target)
+        os.replace(fresh, link)
+    except OSError: return None
+    return str(folder)
+
+
+def activated(path):
+    """Whether path is in the virtual environment the process was started in, a person's own choice of Python."""
+    return any(os.environ.get(name) and Path(path).is_relative_to(os.environ[name])
+               for name in ("VIRTUAL_ENV", "CONDA_PREFIX"))
+
+
+def lane_python(search):
+    """(folder, why) for the lanes of a worker whose PATH is search. A lane's command often names a bare python3, which
+    the PATH of the shell that started the worker chose: Xcode's 3.9.6 first, from a Codex shell that rebuilds its
+    PATH, so that every entry came back before a test ran, for a failure that was not the change's own
+    (vocaro/queuekeeper#441). When that python3 is a supported one, is too slow to say, or is in an activated virtual
+    environment, folder and why are None, and that choice stands. Otherwise folder is one to put first, holding a python3 that is: the first later one on the
+    PATH, else the interpreter running this process, which is one. When no supported python3 can be had, folder is
+    None and why names the interpreter, for the worker to hold on (Worker.round). Commands that name a Python by its
+    path, and a copy the installed qk starts with a fixed Python (copies), are not changed."""
+    # A folder since cleaned out of the temporary folder is made again.
+    if search not in LANE_PYTHONS or (LANE_PYTHONS[search][0]
+                                      and not os.access(Path(LANE_PYTHONS[search][0]) / "python3", os.X_OK)):
+        first = shutil.which("python3", path=search)
+        ok, version = (True, None) if first and activated(first) else python_version(first) if first else (False, None)
+        if ok is None: return None, None  # and asked again
+        if ok: LANE_PYTHONS[search] = (None, None)
+        else:
+            seen = {os.path.realpath(first)} if first else set()
+            candidates = []
+            for entry in search.split(os.pathsep):
+                other = os.path.join(entry, "python3")
+                if entry and os.path.realpath(other) not in seen and os.access(other, os.X_OK):
+                    seen.add(os.path.realpath(other))
+                    candidates.append(other)
+            if sys.executable: candidates.append(sys.executable)
+            target = next((other for other in candidates if python_version(other)[0]), None)
+            folder = python_link(target) if target else None
+            now = f"{first} is Python {version}" if first and version else f"{first} does not run" if first \
+                else "no python3 is on it"
+            LANE_PYTHONS[search] = (folder, None) if folder else (None, (
+                f"the worker's PATH finds no python3 that is Python {'.'.join(map(str, SUPPORTED_PYTHON))} or "
+                f"newer: {now}, and neither a later one on the PATH nor {sys.executable or 'this interpreter'} "
+                "could stand in for it"))
+    return LANE_PYTHONS[search]
 
 
 def git(directory, *arguments, hooks=True, check=False, timeout=GIT_TIMEOUT, started=None):
@@ -7582,6 +7663,9 @@ class Worker:
         self.reused_gates = {}
         passed = [entry for entry in batch if entry["state"] == PASSED] if not self.stacked else []
         if not fetch_main(queue.main_checkout, self.say): return self.first_landing(batch[0])
+        # An environment's fault is no entry's: nothing is run, nor is an entry sent back, until it is mended.
+        _, why = lane_python(self.environment.get("PATH") or os.defpath)
+        if why: raise Hold(SESSION, why)
         self.prepare()
         self.toolkit()
         self.pin()

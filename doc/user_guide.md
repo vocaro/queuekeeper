@@ -554,6 +554,11 @@ qk queue launcher-plist "$app" > "$draft" &&
 rm -f "$draft"
 ```
 
+A worker whose `PATH` finds `python3` older than 3.14 first, such as Xcode's 3.9, runs its lanes
+under a supported `python3` instead: its own interpreter, or a later one on the `PATH`. A `PATH` that
+finds a supported one, or one in an activated virtual environment, is left as it is. When none can be had, the queue holds for a session before it
+touches an entry, naming the `python3` it found.
+
 `qk land`, `qk queue wait` and `qk queue resume` ask launchd to start the agent, which runs the
 same worker at login and on its interval. An empty or held queue returns at once, and the queue's
 lock keeps out a second worker. If launchd refuses a start, `worker.log` records why and the
