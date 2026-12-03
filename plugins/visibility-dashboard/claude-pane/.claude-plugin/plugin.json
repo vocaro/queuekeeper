@@ -1,0 +1,7 @@
+{
+  "name": "queuekeeper",
+  "version": "0.1.0",
+  "description": "A pane of this session's merge-queue entries and the current round",
+  "license": "Apache-2.0",
+  "types": "./types/index.d.ts"
+}

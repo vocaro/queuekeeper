@@ -1,0 +1,7 @@
+{
+  "name": "queuekeeper",
+  "owner": { "name": "Queuekeeper" },
+  "plugins": [
+    { "name": "queuekeeper", "source": "./", "description": "A pane of this session's merge-queue entries and the current round" }
+  ]
+}

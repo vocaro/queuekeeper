@@ -4615,6 +4615,27 @@ or with `--all` every repository's; `--session ID` keeps one agent session's ent
 or device, so the verdict cannot be better than "Can't tell". The
 [developer guide](developer_guide.md#the-now-tabs-sections) documents the JSON.
 
+### The Claude pane
+
+In Claude Code and the Claude desktop app's Code tab, a pane beside the chat shows a session its own
+entries, with each one's place in line and when it may land, what needs attention, and the round
+being tested. It draws the dashboard's data and makes no model calls. Install it once on a Mac, from
+the checkout of Queuekeeper that `qk` runs from:
+
+```sh
+claude plugin marketplace add ~/Development/queuekeeper/plugins/visibility-dashboard/claude-pane
+claude plugin install queuekeeper@queuekeeper
+```
+
+Sessions started afterward load it. It opens when a session first runs `qk land` or `qk queue add`,
+or with `/queue`. Once you close it, only `/queue` opens it again.
+
+- It reads the dashboard's server on port 8750 every 5 seconds, and links to its pages, where the
+  server answers. Otherwise it runs `qk dashboard now --json` every 30 seconds, which needs the
+  dashboard feature on. It reads nothing while closed.
+- It finds a repository on the server by the name of its main checkout's folder, so it can show the
+  wrong one where two repositories' folders have the same name.
+
 ### The event journal
 
 Every change of queue state is appended to a journal in the repository's Git directory, which

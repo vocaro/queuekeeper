@@ -2298,7 +2298,8 @@ in `dashboard-admission-ids.json` beside the dashboard's repository registry.
 The Now tab's verdict, Needs attention and Queue sections are data, so that a second UI can draw
 the same ones. `queuekeeper_dashboard/now.py` decides what they show, in which words and order, and
 how pressing each piece is. A renderer draws them and decides nothing: the dashboard's is
-`QK.section` in `static/app.js`. The flow map, the number tiles and their sparklines are not
+`QK.section` in `static/app.js`, and the [Claude pane](../plugins/visibility-dashboard/claude-pane/README.md)
+draws some of them too. The flow map, the number tiles and their sparklines are not
 sections; the page draws them.
 
 The panel's answer holds them as `sections`, a list in the order the tab shows them, at
@@ -2340,6 +2341,17 @@ queue, for one that waits), `landing` (a text: when it may land, or why that is 
 
 An entry's and a gate's own pages carry `detail.facts` (each `label`, `text` and perhaps `link`), and
 a gate's also `detail.rows`, the entries it tests, and `detail.notes` (each `heading`, `text`).
+
+The Claude pane is a Claude Code plugin whose hooks module is drawn by Claude. The gate has no Claude, so
+`tests/visibility/test_claude_pane.py` checks only its manifests, and its own tests are run by hand after a change:
+
+```sh
+python3 scripts/qk admit -- claude plugin validate plugins/visibility-dashboard/claude-pane
+python3 scripts/qk admit -- claude plugin test plugins/visibility-dashboard/claude-pane
+```
+
+Claude writes `.claude-plugin/types/` and, where there is none, `tsconfig.json` beside a plugin it loads from a
+folder. The first is ignored and the second tracked, so that neither makes the shared checkout dirty.
 
 ### The event journal
 
