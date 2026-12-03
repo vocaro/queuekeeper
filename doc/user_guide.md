@@ -141,7 +141,18 @@ whatever release tag it holds.
 
 To follow unreleased changes instead, as Queuekeeper's own development does, keep the checkout on
 `main` and update with `git pull --ff-only`: each queue then moves to Queuekeeper's `origin/main`
-every round.
+every round, and so does `qk`. Run the setup script again when you switch to `main`. On `main`, the
+installed `qk` does not run the checkout's own files. Each command runs a read-only copy of the
+newest commit of `origin/main` the checkout has fetched, in
+`~/Development/queuekeeper-pins/queuekeeper/COMMIT/queuekeeper`:
+
+- The first command after a commit is fetched makes its copy, which takes a few seconds, and later
+  commands use it at once. A command already running keeps the copy it started with, and so does
+  each `qk` it starts.
+- A commit that does not import is passed over with a message, and the copy before it stays in use.
+- A copy no command has used for two days and no process uses is removed when a newer one is made.
+- A `QUEUEKEEPER_ROOT` you set yourself still chooses the Queuekeeper that runs. A command that
+  runs from a copy names it there for what it starts, and in `QUEUEKEEPER_COPY` too.
 
 While the checkout is at a release tag, `qk doctor` asks the remote for its release tags with
 `git ls-remote --tags`, bounded to 10 seconds, and when a newer release is out it says so among its

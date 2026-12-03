@@ -8766,6 +8766,15 @@ class ToolkitCopy(Fixture):
         os.environ["QUEUEKEEPER_ROOT"] = str(self.kit)
         self.assertEqual(self.fresh(), (self.kit, ""))
 
+    def test_a_copy_the_installed_qk_chose_pins_no_worker(self):
+        # It is named in QUEUEKEEPER_ROOT for what a command starts; a worker follows origin/main all the same (#179).
+        landed = self.advance_origin("landed")
+        with patch.dict(os.environ, {"QUEUEKEEPER_ROOT": str(self.kit), "QUEUEKEEPER_COPY": str(self.kit)}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.gate_once("a")
+        self.assertEqual(self.seen.read_text().split("\n"), [str(self.copy), landed, ""])
+        self.assertEqual(len(self.moves), 1)
+
     def knowing(self, key):
         """A landed toolkit commit whose config module accepts the lane key that this toolkit's own refuses."""
         other = self.base / f"other-knows-{key}"

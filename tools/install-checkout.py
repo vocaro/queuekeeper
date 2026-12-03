@@ -8,10 +8,11 @@ Queuekeeper's modules (`from queuekeeper import processes`). Installing also giv
     python3 tools/install-checkout.py --remove     remove both; the CPU limit stays
     python3 tools/install-checkout.py --bin DIR    put the command in DIR instead; with --check and --remove too
 
-The command is a two-line script, `qk`, that runs this checkout's bin/qk with the interpreter that ran this
-script, whatever `python3` a shell finds first. It goes in the first folder of BIN that is on the PATH and can be
-written, or in ~/.local/bin when none is, which the script then says to add to the PATH. A `qk` that this script
-did not write is left alone and reported.
+The command is a short script, `qk`, that runs this checkout with the interpreter that ran this script, whatever
+`python3` a shell finds first. While the checkout is on main, it runs the newest landed commit from a copy
+(queuekeeper.copies), so that no running command keeps the checkout from moving. It goes in the first folder of BIN
+that is on the PATH and can be written, or in ~/.local/bin when none is, which the script then says to add to the
+PATH. A `qk` that this script did not write is left alone and reported.
 
 The packages are this checkout's core and plugin source roots, one per line in a .pth file in the interpreter's user site folder, as
 `pip install --editable` would write. Run the script once on each Mac with the interpreter that runs Queuekeeper
@@ -34,12 +35,14 @@ if sys.version_info < (3, 14):
     print(f"queuekeeper: needs Python 3.14 or newer, and {sys.executable} is {sys.version.split()[0]}", file=sys.stderr)
     raise SystemExit(2)
 
-CHECKOUT = Path(__file__).resolve().parents[1]
-SOURCE = CHECKOUT / "src/python"
-sys.path.insert(0, str(SOURCE))
-from queuekeeper import git_state, resources
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE / "src/python"))
+from queuekeeper import copies, git_state, resources
 from queuekeeper.checkout import source_paths
 
+# Run from a copy of a landed commit (copies), as to update a command whose checkout cannot move yet, the script
+# installs the checkout the copy is of.
+CHECKOUT = (git_state.main_checkout(HERE) if copies.is_copy(HERE) else None) or HERE
 COMMAND = "qk"
 # Where the command may go, in order of preference: each is a folder shells commonly have on the PATH.
 BIN = ("~/.local/bin", "~/bin", "/opt/homebrew/bin", "/usr/local/bin")
@@ -73,8 +76,20 @@ def command_folder(given=None):
 
 
 def wanted():
+    """The command: while the checkout is on main, it starts in the newest copy of a landed commit, which hands over to
+    a newer one (copies), so that no command keeps the checkout from moving; otherwise it runs the checkout. The copy
+    is entered by its own path, not the link's, so that what runs from it is seen to."""
+    checkout, link = shlex.quote(str(CHECKOUT)), shlex.quote(str(copies.link(CHECKOUT)))
     return (f"#!/bin/sh\n{MARK}: it runs this checkout\n# with the Python that installed it.\n"
-            f"exec {shlex.quote(sys.executable)} {shlex.quote(str(CHECKOUT / 'bin' / COMMAND))} \"$@\"\n")
+            f"home={checkout}\n"
+            "head=\n"
+            "[ -f \"$home/.git/HEAD\" ] && read -r head < \"$home/.git/HEAD\"\n"
+            "if [ \"$head\" = \"ref: refs/heads/main\" ]; then\n"
+            f"  copy=$(cd -P {link} 2>/dev/null && pwd -P)\n"
+            "  [ -n \"$copy\" ] && [ -f \"$copy/bin/qk\" ] && home=$copy\n"
+            "  export QUEUEKEEPER_INSTALLED=1\n"
+            "fi\n"
+            f"exec {shlex.quote(sys.executable)} \"$home/bin/{COMMAND}\" \"$@\"\n")
 
 
 def ours(path):
@@ -155,6 +170,8 @@ def main(arguments):
               file=sys.stderr)
         return 1
     folder.mkdir(parents=True, exist_ok=True)
+    # The first copy, so that the command starts in one at once; with none, it runs the checkout and makes it then.
+    copies.newest(CHECKOUT, lambda words: print(f"queuekeeper: {words}", file=sys.stderr))
     staged = command.with_name(f".{COMMAND}.{os.getpid()}.tmp")
     staged.write_text(wanted())
     staged.chmod(0o755)

@@ -60,7 +60,7 @@ from xml.etree import ElementTree
 
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
-from . import add_only_json, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
+from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     worktree_ownership
 from . import config as configuration
 from .config import PULL_REQUEST_QUEUE
@@ -489,7 +489,8 @@ def environment():
     lanes as nested work whose owner has gone."""
     # Nor the pin set of a run the worker was started from inside: each round makes its own (Worker.pin).
     drop = git_state.local_variables() | {resources.TOKEN, pins.VARIABLE}
-    return {key: value for key, value in os.environ.items() if key not in drop}
+    # Nor the copy the installed qk chose for this command: each round has the toolkit's (Worker.toolkit).
+    return {key: value for key, value in copies.without(os.environ).items() if key not in drop}
 
 
 def git(directory, *arguments, hooks=True, check=False, timeout=GIT_TIMEOUT, started=None):
@@ -1336,7 +1337,7 @@ def preflight_run(queue, root, commit, name):
     with scratch(queue, commit, name) as path:
         env = environment()
         env[PROJECT_CHECKOUT_VARIABLE] = project_checkout(root)
-        if not os.environ.get(TOOLKIT_VARIABLE):
+        if not copies.explicit():
             # A project's launcher finds the toolkit beside its own checkout, which a scratch worktree has not: this
             # one runs it. The toolkit's own entry runs the toolkit it brings, as its queue's gate does.
             ours = git(TOOLKIT_ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
@@ -2484,7 +2485,7 @@ class Queue:
         The copy only ever moves to a landed commit, and the round moves the worker on from it as from any other
         toolkit. With no usable copy, as before a queue's first round, the loaded Queuekeeper is used and the log
         says why. An explicit QUEUEKEEPER_ROOT stands, as Worker.toolkit leaves it."""
-        if os.environ.get(TOOLKIT_VARIABLE): return TOOLKIT_ROOT
+        if copies.explicit(): return TOOLKIT_ROOT
         if git_state.shared_changes(TOOLKIT_ROOT): unlanded = "has uncommitted changes"
         elif git_state.off_main(TOOLKIT_ROOT): unlanded = "is not on main"
         else: return TOOLKIT_ROOT
@@ -4909,7 +4910,7 @@ class Worker:
         self.environment = environment()
         self.lagging = None
         self.following = "origin/main"
-        if os.environ.get(TOOLKIT_VARIABLE): return
+        if copies.explicit(): return
         common = git(TOOLKIT_ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if common.returncode: return  # a toolkit that is no repository has no origin/main to follow
         own = common.stdout.strip() == text(self.queue.main_checkout, "rev-parse", "--path-format=absolute",

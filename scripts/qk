@@ -27,6 +27,11 @@ if sys.version_info < (3, 14):
 os.environ.pop("QUEUEKEEPER_LAUNCHER_PYTHON", None)
 
 root = Path(__file__).resolve().parents[1]
+if (root / "src/python/queuekeeper/cli.py").is_file() and os.environ.get("QUEUEKEEPER_COPY") \
+        and os.environ["QUEUEKEEPER_COPY"] == os.environ.get("QUEUEKEEPER_ROOT") != str(root):
+    # A copy the installed qk chose for the command that runs this one (queuekeeper.copies): Queuekeeper's own checkout
+    # runs itself, and a copy that a person or a worker names still stands.
+    del os.environ["QUEUEKEEPER_ROOT"], os.environ["QUEUEKEEPER_COPY"]
 named = os.environ.get("QUEUEKEEPER_ROOT")
 home = (root / named).resolve() if named else root if (root / "src/python/queuekeeper/cli.py").is_file() \
     else Path.home() / "Development/queuekeeper"
