@@ -317,6 +317,19 @@ path in its tree, and on a pass runs the pre-push hook with the all-zero old val
 `--force-with-lease=refs/heads/main:`. A lease refused because `main` now exists queues the entry
 again, and the next round integrates it as any entry.
 
+### A lane stopped in a worker's checkout
+
+`reset` keeps ignored files between rounds, so a lane stopped part way (`Worker.gate`: withdrawn, canceled,
+timed out, ended by a signal, or recorded as running when the next gate starts, which means the worker ended)
+can leave one half written. `stopped_lane` keeps `.build/queuekeeper/stopped-lanes.json` per checkout: the
+running lane, and the stops (lane, start, stop, how) until a gate that ran every stopped lane passes. A verdict
+failure from a lane run here, with stops recorded, goes to `Worker.set_aside_for`, which moves the ignored files
+with a modification time inside a stop's window (from the end of the provision step's log, when it ran inside
+the window) to `.build/queuekeeper/set-aside/STAMP/`, never under `.build/queuekeeper` or through a symlink, keeps
+the newest `KEPT` folders, and puts the lane back at the front of the gate once. `Worker.stopped_note` carries
+the sentence a rejection adds (`rejection_facts`) when the rerun fails too; `reran_after_stop` says a pass in the
+log and in the entries' `stoppedLane` field (vocaro/queuekeeper#438).
+
 ### The Queuekeeper a worker runs
 
 Each project's queue has one folder beside the main checkouts, outside every repository:
