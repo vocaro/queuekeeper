@@ -650,6 +650,10 @@ session only when the last of those fails too, about an hour in. Repository acce
 as an invalid key, an HTTP 4xx status or a missing repository hold for the owner. Git's explicit
 rejection of the proposed update follows the send-back rule below.
 
+**A fetch that lost a race for its ref**, as when two queues fetch one sibling checkout at once
+(`cannot lock ref …: is at X but expected Y`), is retried after `RACE_WAITS` (1, 2, 5 s) and then holds
+for a session. Any other failure to lock a ref, such as a leftover lock file, holds at once.
+
 **A push refused for its credentials** while the fetch just before it succeeded from the same URL is
 retried through `BACKOFF`. On GitHub the worker then reads githubstatus.com and, while Git Operations
 is not operational, retries every minute for up to `SETTLE_LIMIT`. Otherwise it holds, giving

@@ -206,6 +206,13 @@ REFUSED = re.compile(r"denied|Authentication failed|could not read Username|retu
                      r"rejected|Host key verification failed|does not appear to be a git repository")
 # Seconds before each further try of a fetch or push that did not reach the remote; after the last, the round fails.
 BACKOFF = (10, 30, 90, 270)
+# What git says of a fetch whose ref another process, such as another queue's fetch of the same sibling checkout, moved
+# between this fetch's reading it and locking it (vocaro/queuekeeper#434). A fetch again reads the ref afresh. No other
+# reason a ref cannot be locked, such as a lock file left behind or a ref where a directory must be, clears so, and
+# remote.RACED is a push's race.
+LOST_RACE = re.compile(r"^error: cannot lock ref '[^'\n]+': is at [0-9a-f]+ but expected [0-9a-f]+$", re.MULTILINE)
+# Seconds before each further try of a fetch that lost such a race: short, since the winner has finished with the ref.
+RACE_WAITS = (1, 2, 5)
 # Seconds before the round runs again after a cause that clears by itself, a remote out of reach past its backoff:
 # one, five and fifteen minutes, about an hour with the backoffs, no longer than the gate a hold costs; after the
 # last, the queue holds for a session (run).
@@ -629,16 +636,23 @@ def now():
 
 def reach(directory, *arguments, say=print, check=False, allow=None, started=None, retrying=None):
     """Git in directory for what talks to the remote, a fetch or a push: one that did not reach it is tried
-    again after each of BACKOFF, and only then fails, as anything else does at once. With check, a failure is a
-    Hold: one that clears by itself for a remote still out of reach, the owner's for a refusal, which only he
+    again after each of BACKOFF, and a fetch that lost a race for its ref (LOST_RACE) after each of RACE_WAITS, and
+    only then fails, as anything else does at once. With check, a failure is a Hold: one that clears by itself for a remote still out of reach, the owner's for a refusal, which only he
     can fix, and a session's for anything else; a failure whose message allow, a pattern, finds is returned instead.
     started is git's, for each try. retrying records a lost reply before starting the next one."""
-    for tries, delay in enumerate((*BACKOFF, None), start=1):
+    backoff, races, tries = iter(BACKOFF), iter(RACE_WAITS), 0
+    while True:
+        tries += 1
         done = git(directory, *arguments, **({"started": started} if started else {}))
         said = done.stderr.strip()
-        if done.returncode == 0 or delay is None or not unreached(said): break
+        if done.returncode == 0: break
+        raced = LOST_RACE.search(said) if arguments[0] == "fetch" else None
+        if raced: delay, what, why = next(races, None), "lost a race for its ref", raced[0]
+        elif unreached(said): delay, what, why = next(backoff, None), "did not reach the remote", said.splitlines()[-1]
+        else: break
+        if delay is None: break
         if retrying is not None: retrying()
-        say(f"`git {arguments[0]}` did not reach the remote, so trying again in {delay}s: {said.splitlines()[-1]}")
+        say(f"`git {arguments[0]}` {what}, so trying again in {delay}s: {why}")
         pause(delay)
     if check and done.returncode and not (allow and allow.search(said)):
         raise Hold(CLEARS if unreached(said) else OWNER if REFUSED.search(said) else SESSION, failure(done, arguments, tries))
