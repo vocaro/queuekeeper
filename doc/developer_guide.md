@@ -2285,12 +2285,56 @@ The three features are the examples:
   alert's whole unattended path can be proved without making the queue stuck.
 - **dashboard** has panels. A panel is `panels/NAME.py`, with `TITLE`, `ORDER`,
   `data(repository, query)` and optionally `everywhere(repositories, query)` and `summary`, and
-  `panels/NAME.js`, which draws what they return. A panel that fails shows its fault in its own
+  `panels/NAME.js`, which draws what they return. The Now tab's is drawn from
+  [sections another UI can draw too](#the-now-tabs-sections). A panel that fails shows its fault in its own
   tab while the others go on. The server answers only GET, binds `127.0.0.1`, and answers only a
   request that names this Mac, so another site cannot read the queue through a browser.
 
 Admission names in the dashboard use the same `qk7318-description` format as queue entries, kept
 in `dashboard-admission-ids.json` beside the dashboard's repository registry.
+
+### The Now tab's sections
+
+The Now tab's verdict, Needs attention and Queue sections are data, so that a second UI can draw
+the same ones. `queuekeeper_dashboard/now.py` decides what they show, in which words and order, and
+how pressing each piece is. A renderer draws them and decides nothing: the dashboard's is
+`QK.section` in `static/app.js`. The flow map, the number tiles and their sparklines are not
+sections; the page draws them.
+
+The panel's answer holds them as `sections`, a list in the order the tab shows them, at
+`/api/r/REPOSITORY/panel/queue` for one repository and `/api/all/panel/queue` for all. With
+`?session=ID` the sections hold one agent session's entries alone: its entries, the gates that test
+them, the Needs attention rows about them, and the rows about no entry, such as a hold. The verdict
+stays the whole queue's. The rest of the answer is the panel's own and may change.
+
+Sections are plain JSON, with no markup, style names or addresses. **Draw every text as text, never
+as markup**, since subjects and reasons are whatever was committed or logged. A key with nothing to
+say is left out unless the tables say otherwise, and a reader ignores what it does not know.
+
+| Piece | Form |
+|---|---|
+| Text | A string, or a list of strings and times said one after the other. A fact is a text; join a row's facts with " · " |
+| Time | `{"at": SECONDS, "as": HOW}`, seconds since the epoch. `since` is the time since then and `ago` the same with "ago", both ticking; `time` is an hour and minute in the reader's locale; `minute` is an hour and minute, and `clock` adds seconds, both with the date unless it is today. `""` when not known |
+| Link | `{"to": KIND}` with `panel` (`panel`, `repository`, null for all), `entry` (`repository`, `entry`), `gate` (`repository`, `gate`, `round`), `log` (`repository`, `log`) or `url` (`url`). Each renderer resolves it, as `QK.target` does |
+| Tag | `{text, repository, link}`: the repository a row belongs to, where several are shown |
+| Pill | `{text, tone}`: an entry's state, its tone `plain`, `active`, `good` or `danger` |
+| Bar | A gate's is `{from, usual, lateAt, text}`: it began at `from`, usually takes `usual` seconds and is late past `lateAt`. A forecast's is `{from, to, late}`, with no `from` when there is no share to fill |
+| Level | A verdict's and a sign's are `ok`, `warning`, `danger`, `unknown` or `idle`; a verdict with no `label` has the overview's, `active`, `idle`, `warning` or `danger`. A Needs attention row's are `danger`, `warning` or `notice` |
+
+| Section's `kind` | Its keys besides `id` |
+|---|---|
+| `verdict` | `level`, `label`, `summary` (what the queues are doing), `text` (the sentence), `signs` (each `id`, `level`, `title`, `text`, the fuller `detail` and `link`) and, when there is one, `forecast` (`heading`, `text`, `bar`). With no judgment of health it has `heading` and perhaps `level` and `text` instead of `label` |
+| `needs` | `heading`, `summary` and `rows`. A row has `id`, `level`, `title`, `text`, `links` (each `text`, `link`) and, when it has them, `repository`, `tag`, `time`, `reason`, `detail` (`heading`, `text`: the whole reason, to show when asked), `entry` and `session`. The section is left out when nothing needs attention |
+| `lists` | `heading`, `summary` and `groups`. A group has `id` (`testing` or `next`), `heading`, `summary`, `ordered`, `notes` (texts), `gates`, `rows`, and `empty`, what to say when it has nothing to show |
+
+A gate has `id` (its role), `repository`, `title`, `facts`, `time`, `state` (`waiting` or `running`),
+`link`, `entries` (the IDs it tests), `bar` and, where several repositories are shown, `mark` (the
+repository whose color it bears). An entry's row has `id`, `repository`, `state`, `pill`, `title`,
+`link`, `facts`, `time` and, when it has them, `session`, `place` (from 1, in its own repository's
+queue, for one that waits), `landing` (a text: when it may land, or why that is not known) and `tag`.
+
+An entry's and a gate's own pages carry `detail.facts` (each `label`, `text` and perhaps `link`), and
+a gate's also `detail.rows`, the entries it tests, and `detail.notes` (each `heading`, `text`).
 
 ### The event journal
 

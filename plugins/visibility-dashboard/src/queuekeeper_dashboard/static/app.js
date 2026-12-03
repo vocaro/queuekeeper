@@ -23,27 +23,113 @@
     }
     return element;
   };
-  // An entry as a row. Where every repository is shown, the entry carries its repository's name, which the row
-  // shows with that repository's hue (options.hues, from QK.hues), and its links go to that repository's pages.
-  QK.entry = function (found, context, options = {}) {
-    const h = QK.h, short = commit => commit ? String(commit).slice(0, 12) : "";
-    const repository = found.repository || context.repository;
-    const log = name => name ? h("a", { href: QK.logHref(context, repository, name) }, "log") : null;
-    const settled = typeof found.settled === "number";
-    const landing = found.landing && !found.landing.unknown ? "lands " + QK.landing(found.landing) : null;
-    const facts = options.compact ? [found.id, landing].filter(Boolean).join(" · ") : [found.id, landing, found.branch, found.commits > 1 ? QK.count(found.commits, "commit") : null, found.note,
-      found.front ? "front of the queue" : null, found.noGate ? "no gate" : null,
-      found.flakes ? QK.count(found.flakes, "flaky test") : null, found.ungated ? "landed ungated" : null]
-      .filter(Boolean).join(" · ");
-    return h("li", null,
-      h("span", { class: "pill " + found.state }, found.state),
+  // The sections a panel's Python describes as data (now.py), drawn. They say what is shown, in which words and how
+  // pressing it is; these only draw it. The developer guide documents their vocabulary.
+  // A text is a string, or a list of strings and times, {at, as}, each said as the page's clock has it.
+  QK.said = function (text) {
+    const how = { since: QK.since, ago: QK.ago, clock: QK.clock, minute: at => QK.clock(at).replace(/:\d\d$/, ""),
+      time: at => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) };
+    if (Array.isArray(text)) return text.map(QK.said).join("");
+    return text && typeof text === "object" ? how[text.as](text.at) : text === null || text === undefined ? "" : String(text);
+  };
+  // The address of a section's link target.
+  QK.target = function (link, context) {
+    return link.to === "entry" ? QK.href(link.repository, "queue", { entry: link.entry })
+      : link.to === "gate" ? QK.href(link.repository, "queue", { gate: link.gate, round: link.round })
+      : link.to === "log" ? QK.logHref(context, link.repository, link.log)
+      : link.to === "url" ? link.url : QK.href(link.repository, link.panel);
+  };
+  QK.linkTo = function (one, context) {
+    return QK.h("a", { href: QK.target(one.link, context), target: one.link.to === "url" ? "_blank" : null,
+      rel: one.link.to === "url" ? "noopener" : null }, QK.said(one.text));
+  };
+  // Entries as rows. hues, where every repository is shown, colors each one's tag.
+  QK.entryRows = function (rows, context, hues) {
+    const h = QK.h;
+    return rows.map(row => h("li", null,
+      h("span", { class: "pill " + row.state }, row.pill.text),
       h("span", null,
-        h("a", { class: "entry-title ellipsis", href: QK.href(repository, "queue", { entry: found.id }) }, found.subject || found.id,
-          !options.compact && found.landedAs ? h("span", { class: "muted mono" }, " → " + short(found.landedAs)) : null),
-        h("div", { class: "sub mono wrap" }, found.repository && !context.repository
-          ? QK.tag(found.repository, (options.hues || {})[found.repository]) : null, facts),
-        !options.compact && found.why ? h("div", { class: "sub wrap" }, found.why, " ", log(found.log)) : null),
-      h("span", { class: "muted" }, settled ? QK.ago(found.settled) : QK.since(found.submitted)));
+        h("a", { class: "entry-title ellipsis", href: QK.target(row.link, context) }, row.title),
+        h("div", { class: "sub mono wrap" }, row.tag ? QK.tag(row.tag.repository, (hues || {})[row.tag.repository]) : null,
+          row.facts.map(QK.said).filter(Boolean).join(" · "))),
+      h("span", { class: "muted" }, QK.said(row.time))));
+  };
+  QK.facts = function (facts, context) {
+    const h = QK.h;
+    return h("dl", { class: "facts" }, facts.flatMap(one => [h("dt", { class: "muted" }, one.label),
+      h("dd", { class: "wrap" }, one.link ? QK.linkTo(one, context) : QK.said(one.text))]));
+  };
+  // A gate as a tile, with a ring of how far it has gone when it has a bar.
+  function tile(gate, context, hues) {
+    const h = QK.h, ring = gate.bar ? QK.ring(Date.now() / 1000 - gate.bar.from, gate.bar.usual) : null;
+    return h("a", { class: "gate gate-link" + (ring ? " ringed" : ""), href: QK.target(gate.link, context) },
+      ring, h("div", { class: "gate-text" },
+        h("div", { class: "top" }, h("span", { class: "ellipsis" }, gate.mark ? [h("i", { class: "dot " + (hues[gate.mark] || "other") }), " "] : null, gate.title),
+          h("span", { class: "muted nowrap" }, QK.said(gate.time), " ›")),
+        h("div", { class: "sub ellipsis" }, gate.facts.map(QK.said).join(" · ")),
+        ring ? h("div", { class: "sub" }, gate.bar.text) : null));
+  }
+  const SECTIONS = {
+    // Whether the queues are healthy, then what they are doing, the forecast and the signs: the head of a hero card.
+    verdict(found, context) {
+      const h = QK.h, glyph = { ok: "✓", warning: "!", danger: "✕", unknown: "?", idle: "–" }, cast = found.forecast;
+      if (!found.label) return [h("h1", null, found.level ? [h("span", { class: "dot " + found.level }), found.heading] : found.heading),
+        found.text ? h("p", { class: "wrap" }, found.text) : null];
+      const bar = cast && cast.bar;
+      const share = bar && bar.from ? Math.min(100, Math.max(2, 100 * (Date.now() / 1000 - bar.from) / (bar.to - bar.from))) : null;
+      return [
+        h("div", { class: "status" },
+          h("span", { class: "chip " + found.level }, h("span", { class: "dot" }), found.label),
+          h("span", { class: "sub wrap" }, QK.said(found.summary))),
+        h("p", { class: "verdict wrap" }, QK.said(found.text)),
+        cast ? h("div", { class: "forecast" },
+          h("span", { class: "sub" }, cast.heading),
+          h("div", { class: "bar" }, share === null ? null : h("i", { class: bar.late ? "over" : null, width: Math.round(share) + "%" })),
+          h("span", { class: "sub" }, QK.said(cast.text))) : null,
+        h("div", { class: "signs" }, found.signs.map(one =>
+          h("a", { class: "sign " + one.level, href: QK.target(one.link, context), title: one.detail },
+            h("span", { class: "glyph", "aria-label": one.level }, glyph[one.level]),
+            h("b", null, one.title), h("span", { class: "sub" }, one.text)))),
+      ];
+    },
+    // What is open and needs someone: each row says what, where and when, and links to what acts on it. Its full
+    // reason is behind a toggle that stays open across the page's redraw every two seconds.
+    needs(found, context, hues) {
+      const h = QK.h, GLYPH = { danger: "✕", warning: "!", notice: "≈" };
+      const opened = context.state.why || (context.state.why = new Set());
+      function why(row) {
+        const element = h("details", { open: opened.has(row.id) }, h("summary", null, row.detail.heading), h("p", { class: "wrap" }, row.detail.text));
+        element.addEventListener("toggle", () => { if (element.open) opened.add(row.id); else opened.delete(row.id); });
+        return element;
+      }
+      return h("section", { class: "card attention", "aria-label": found.heading },
+        h("h2", null, found.heading, h("span", { class: "muted" }, found.summary)),
+        h("ul", { class: "rows needs" }, found.rows.map(row => h("li", { class: row.level },
+          h("span", { class: "glyph", "aria-hidden": "true" }, GLYPH[row.level] || "!"),
+          h("div", { class: "what" },
+            h("div", { class: "head" }, h("b", null, row.title), row.tag ? QK.tag(row.tag.repository, hues && hues[row.tag.repository]) : null,
+              row.time ? h("span", { class: "sub" }, QK.said(row.time)) : null),
+            h("div", { class: "text ellipsis", title: row.text }, row.text),
+            row.reason ? h("div", { class: "reason sub" }, row.reason, row.detail ? why(row) : null) : null),
+          h("span", { class: "acts" }, row.links.map(one => QK.linkTo(one, context)))))));
+    },
+    // Groups of gates and entries in one card, front to back.
+    lists(found, context, hues) {
+      const h = QK.h;
+      return h("div", { class: "card queue" },
+        h("h2", null, found.heading, h("span", { class: "muted" }, found.summary)),
+        found.groups.map(group => [
+          h("h3", { class: "label" }, group.heading, group.summary ? h("span", { class: "muted" }, " · " + group.summary) : null),
+          group.notes.map(note => h("p", { class: "sub" }, note)),
+          group.gates.length ? h("div", { class: "gates" }, group.gates.map(gate => tile(gate, context, hues || {}))) : null,
+          group.rows.length ? h(group.ordered ? "ol" : "ul", { class: "rows entries" + (group.ordered ? " next" : "") }, QK.entryRows(group.rows, context, hues))
+            : group.empty ? h("p", { class: "sub" }, group.empty) : null]));
+    },
+  };
+  // The section of sections named id, drawn; nothing when there is none.
+  QK.section = function (sections, id, context, hues) {
+    const found = sections.find(one => one.id === id);
+    return found ? SECTIONS[found.kind](found, context, hues) : null;
   };
   // An SVG element, set as QK.h sets an HTML one, with its children's arrays nested to any depth: its colors come from app.css by class, never from an attribute.
   QK.svg = function (tag, attributes, ...children) {
@@ -190,13 +276,6 @@
     const when = new Date(at * 1000), today = new Date().toDateString() === when.toDateString();
     const time = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
     return today ? time : when.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + time;
-  };
-  // An entry's estimated landing (queue.py's estimate): the hours it may land between, or why there is none.
-  QK.landing = function (found) {
-    if (!found) return "";
-    if (found.unknown) return "unknown: " + found.unknown;
-    const hour = at => QK.clock(at).replace(/:\d\d$/, ""), from = hour(found.from), to = hour(found.to);
-    return "about " + (from === to ? from : from + " to " + to);
   };
   QK.count = function (number, noun, plural) { return number + " " + (number === 1 ? noun : plural || noun + "s"); };
   QK.size = function (bytes) {

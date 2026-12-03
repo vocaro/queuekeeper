@@ -9,6 +9,7 @@ import time
 
 from queuekeeper import health, lane_wait, merge_queue, remote
 from . import each
+from .. import now as sections
 
 TITLE, ORDER = "Now", 10  # the Now tab, whose address is still `queue`
 ENTRY = ("id", "state", "subject", "note", "branch", "submitted", "settled", "landedAs", "why", "front", "noGate")
@@ -45,7 +46,7 @@ def estimate(found):
 
 
 def gate(role, found):
-    shown = {"role": role, **{key: found[key] for key in GATE if found.get(key) is not None}}
+    shown = {"role": role, "name": sections.role_name(role), **{key: found[key] for key in GATE if found.get(key) is not None}}
     if found.get("log"): shown["log"] = Path(str(found["log"])).name
     phases = [record["phase"] for record in found.get("progress") or [] if isinstance(record, dict) and record.get("phase")]
     if phases: shown["phase"] = phases[-1]
@@ -70,8 +71,8 @@ def detail(repository, query, state):
         identifier = query["entry"]
         found = lookup(repository, identifier, state)
         if found is None: return {"kind": "missing", "id": identifier}
-        return {"kind": "entry", "entry": {**entry(found), "tip": found.get("tip"), "base": found.get("base"),
-                                           "commitList": found.get("commits") or []}}
+        shown = {**entry(found), "tip": found.get("tip"), "base": found.get("base"), "commitList": found.get("commits") or []}
+        return {"kind": "entry", "entry": shown, "facts": sections.entry_facts(shown, repository.name)}
     current = state.get("round") or {}
     role = query.get("gate")
     found = (current.get("gates") or {}).get(role)
@@ -81,7 +82,10 @@ def detail(repository, query, state):
     for identifier in found.get("entries") or []:
         record = lookup(repository, identifier, state)
         entries.append(entry(record) if record else {"id": identifier, "subject": identifier, "state": "unknown"})
-    return {"kind": "gate", "gate": gate(role, found), "round": current.get("round"), "entries": entries}
+    shown = gate(role, found)
+    return {"kind": "gate", "gate": shown, "round": current.get("round"), "entries": entries,
+            "facts": sections.gate_facts(shown, repository.name), "notes": sections.gate_notes(shown),
+            "rows": [sections.entry_row(one, repository.name) for one in entries]}
 
 
 # Each coding agent's name as the flow map shows it, by its key in resources.CODING_AGENTS, and where its worktrees live.
@@ -190,7 +194,7 @@ def data(repository, query):
     current = state.get("round") or {}
     order = {"batch": 0, "older half": 1, "newer half": 2, "stacked": 3}
     gates = sorted((current.get("gates") or {}).items(), key=lambda item: (order.get(item[0], 9), item[0]))
-    return {**({"detail": detail(repository, query, state)} if query.get("entry") or query.get("gate") else {}),
+    found = {**({"detail": detail(repository, query, state)} if query.get("entry") or query.get("gate") else {}),
             "overview": load("home").data(repository, query), "health": health_of(repository, state), "worker": bool(state.get("worker")), "held": state.get("held"),
             "round": {"name": current.get("round"), "base": current.get("base"), "entries": current.get("entries") or [],
                       "bisect": current.get("bisect"), "gates": [gate(role, found) for role, found in gates]}
@@ -199,6 +203,19 @@ def data(repository, query):
             "recent": [entry(found) for found in reversed(state.get("recent") or [])],
             "ungated": state.get("ungated") or [], "flow": flow(state, gates, time.time()),
             "attention": attention(state, repository.events(), time.time())}
+    return finish(repository.name, found, query.get("session"))
+
+
+def finish(name, found, session=None):
+    """A repository's Queue answer found, completed by what it says of itself: each waiting entry's place, the flow map's
+    counts, and the sections any UI draws (queuekeeper_dashboard.now), of one agent session's entries alone when
+    session names it."""
+    active, pending = split(found)
+    for place, one in enumerate(pending, 1): one["place"] = place
+    current = found.get("round") or {}
+    return {**found, "flow": {**found["flow"], "waiting": len(pending),
+                              "testing": len(current.get("entries") or []) if current.get("gates") else 0},
+            "sections": sections.one(name, found, active, pending, session)}
 
 
 def reason(why):
@@ -240,7 +257,8 @@ def attention(state, journal, now):
         found.append({"level": "warning", "title": "Conflict" if one["state"] == "conflict" else "Came back", "at": settled,
                       "text": one.get("subject") or one.get("id") or "an entry",
                       **({"reason": reason(one["why"]), "detail": one["why"]} if one.get("why") else {}),
-                      "entry": one.get("id"), **({"log": Path(str(one["log"])).name} if one.get("log") else {})})
+                      "entry": one.get("id"), **({"session": one["agentSession"]} if one.get("agentSession") else {}),
+                      **({"log": Path(str(one["log"])).name} if one.get("log") else {})})
     flaky = {}
     for event in journal:
         if event["kind"] == "test.flaky" and now - event.get("time", 0) <= OPEN and isinstance(event.get("test"), str):
@@ -278,10 +296,7 @@ def split(found):
     return active, [one for one in found.get("waiting") or [] if one not in active]
 
 
-def plural(count, noun, nouns=None):
-    return f"{count} {noun if count == 1 else nouns or noun + 's'}"
-
-
+plural = sections.plural
 SHARED = ("macs", "devices")  # the signs that are every repository's, since the Macs and devices are
 
 
@@ -352,11 +367,12 @@ def verdict(parts):
     return {"level": level, "label": label, "sentence": sentence, "signs": signs, "forecast": forecast}
 
 
-def combine(parts, now=None):
+def combine(parts, now=None, session=None):
     """Every repository's Queue at once, from parts, [(name, its Queue answer (data), None)] or (name, None, why
     it cannot be read): its health, the day's numbers summed, what needs the owner in any of them, a row for each
     repository, the rounds being tested, the entries in progress and waiting oldest first, and the flow map's
-    queues, agents and Macs. An entry or gate carries its repository's name."""
+    queues, agents and Macs. An entry or gate carries its repository's name. Its sections (queuekeeper_dashboard.now)
+    are of one agent session's entries alone when session names it."""
     now = time.time() if now is None else now
     read = [(name, found) for name, found, _ in parts if found]
     total = lambda key: sum(found["overview"]["counts"].get(key) or 0 for _, found in read)
@@ -417,17 +433,18 @@ def combine(parts, now=None):
             kept = next(kept for kept in macs_ if kept["name"] == mac["name"])
             kept["gates"] += [{"repository": name, "role": role} for role in mac.get("gates") or []]
     submitted = lambda one: one.get("submitted") or 0
-    return {"health": verdict(parts),
-            "counts": {"waiting": total("waiting"), "landed": total("landed"), "cameBack": total("cameBack"),
-                       "testing": len(active)},
-            "trend": {key: summed(key) for key in ("waiting", "landed", "cameBack")},
-            "worker": any(found.get("worker") for _, found in read),
-            "repositories": rows, "lines": lines, "rounds": rounds,
-            "attention": sorted(([{**one, "repository": name} for name, found in read for one in found.get("attention") or []]),
-                                key=lambda one: ({"danger": 0, "warning": 1}.get(one["level"], 2), -(one.get("at") or now))),
-            "active": sorted(active, key=submitted), "pending": sorted(pending, key=submitted),
-            "flow": {"queues": queues, "agents": agents, "macs": macs_, "back": back}}
+    answer = {"health": verdict(parts),
+              "counts": {"waiting": total("waiting"), "landed": total("landed"), "cameBack": total("cameBack"),
+                         "testing": len(active)},
+              "trend": {key: summed(key) for key in ("waiting", "landed", "cameBack")},
+              "worker": any(found.get("worker") for _, found in read),
+              "repositories": rows, "lines": lines, "rounds": rounds,
+              "attention": sorted(([{**one, "repository": name} for name, found in read for one in found.get("attention") or []]),
+                                  key=lambda one: ({"danger": 0, "warning": 1}.get(one["level"], 2), -(one.get("at") or now))),
+              "active": sorted(active, key=submitted), "pending": sorted(pending, key=submitted),
+              "flow": {"queues": queues, "agents": agents, "macs": macs_, "back": back}}
+    return {**answer, "sections": sections.everywhere(answer, session)}
 
 
 def everywhere(repositories, query):
-    return combine(each(repositories, lambda repository: data(repository, {})))
+    return combine(each(repositories, lambda repository: data(repository, {})), session=query.get("session"))

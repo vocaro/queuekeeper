@@ -1,0 +1,256 @@
+"""The Now tab's sections as data, which any UI can draw: the verdict with its signs, Needs attention, and the Queue's
+Testing and Up next lists, for one repository (one) and for every repository (everywhere). Everything here is plain
+JSON, with no markup and no style names. The developer guide documents the vocabulary ("The Now tab's sections").
+
+A panel's script and any other renderer only draw what these sections say: what is shown, in what order, in what words
+and how pressing it is are decided here. A renderer fills in only what ticks or depends on its reader's clock, from the
+times the sections give it (at)."""
+import re
+
+ROLES = {"batch": "Current batch", "stacked": "Testing ahead"}
+# Each entry state's tone; another state's is plain.
+TONES = {"testing": "active", "passed": "active", "landed": "good", "failed": "danger", "conflict": "danger"}
+
+
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def plural(count, noun, nouns=None):
+    return f"{count} {noun if count == 1 else nouns or noun + 's'}"
+
+
+def span(seconds):
+    """A fixed duration in two units, as the renderers show a ticking one: 45s, 4m 10s, 1h 5m."""
+    seconds = max(0, round(seconds or 0))
+    for unit, size, below, part in (("d", 86400, "h", 3600), ("h", 3600, "m", 60), ("m", 60, "s", 1)):
+        if seconds >= size: return f"{seconds // size}{unit} {seconds % size // part}{below}"
+    return f"{seconds}s"
+
+
+def role_name(role):
+    return ROLES.get(role, role)
+
+
+# Text: a string, or a list of strings and times.
+
+def at(when, how):
+    """A time in a text, for the renderer to say: how is "since", "ago", "time", "minute" or "clock". A time that is not
+    known is nothing."""
+    return {"at": when, "as": how} if number(when) else ""
+
+
+def landing(found):
+    """An entry's estimated landing (the Queue panel's estimate) as text: when it may land, or why that is unknown."""
+    if not found: return ""
+    if found.get("unknown"): return f"unknown: {found['unknown']}"
+    first, last = found["from"], found["to"]
+    if first // 60 == last // 60: return ["about ", at(first, "minute")]
+    return ["about ", at(first, "minute"), " to ", at(last, "minute")]
+
+
+# Link targets.
+
+def to_panel(panel, repository=None):
+    return {"to": "panel", "panel": panel, "repository": repository}
+
+
+def to_entry(repository, entry):
+    return {"to": "entry", "repository": repository, "entry": entry}
+
+
+def to_gate(repository, role, round_):
+    return {"to": "gate", "repository": repository, "gate": role, "round": round_}
+
+
+def to_log(repository, log):
+    return {"to": "log", "repository": repository, "log": log}
+
+
+def tag(repository):
+    return {"text": repository, "repository": repository, "link": to_panel("queue", repository)}
+
+
+# The pieces of the sections. `several` is whether every repository is shown, so that each piece names its own.
+
+def entry_row(found, repository, several=False):
+    repository = found.get("repository") or repository
+    state = found.get("state")
+    estimate = found.get("landing")
+    facts = [found.get("id")]
+    if estimate and not estimate.get("unknown"): facts.append(["lands ", *landing(estimate)])
+    row = {"id": found.get("id"), "repository": repository, "state": state,
+           "pill": {"text": state, "tone": TONES.get(state, "plain")},
+           "title": found.get("subject") or found.get("id"), "link": to_entry(repository, found.get("id")),
+           "facts": [fact for fact in facts if fact],
+           "time": at(found["settled"], "ago") if number(found.get("settled")) else at(found.get("submitted"), "since")}
+    for key in ("session", "place"):
+        if found.get(key): row[key] = found[key]
+    if estimate: row["landing"] = landing(estimate)
+    if several and found.get("repository"): row["tag"] = tag(repository)
+    return row
+
+
+def gate_tile(found, usual, round_, repository, several=False):
+    """A gate as a tile. A gate of the gate lane has a bar of how far it has gone against usual, that lane's median in
+    its repository, past which it is late."""
+    name, began = role_name(found.get("role")), found.get("began")
+    repository = found.get("repository") or repository
+    doing = "Waiting" if found.get("waiting") else found.get("phase") or "Running"
+    tile = {"id": found.get("role"), "repository": repository, "title": repository if several else name,
+            "link": to_gate(repository, found.get("role"), round_), "entries": found.get("entries") or [],
+            "state": "waiting" if found.get("waiting") else "running",
+            "facts": [fact for fact in (name if several else None, found.get("lane"), doing, found.get("mac")) if fact],
+            "time": at(began, "since")}
+    if several: tile["mark"] = repository
+    if found.get("lane") == "gate" and usual and number(began):
+        tile["bar"] = {"from": began, "usual": usual, "lateAt": began + usual, "text": f"Median {span(usual)}"}
+    return tile
+
+
+def bisecting(found, repository=None):
+    found, who = found or {}, f"{repository}: " if repository else ""
+    return (f"{who}bisecting {plural(found.get('suspects') or 0, 'entry', 'entries')}: older half {found.get('older') or 0}, "
+            f"newer half {found.get('newer') or 'waiting for the older'}")
+
+
+def verdict(health, said, began, repository):
+    """Whether the queues are healthy, as `qk queue health` says it (health), then what they are doing (said), the
+    forecast and the signs. began is when the earliest running gate began, for the forecast's bar."""
+    level, cast = health["level"], health.get("forecast")
+    found = {"id": "verdict", "kind": "verdict", "level": level, "label": health["label"], "summary": said,
+             "text": health["sentence"],
+             "signs": [{"id": one["name"], "level": one["level"], "title": one["title"], "text": one.get("short") or one["text"],
+                        "detail": one["text"], "link": to_panel(one["panel"], repository)} for one in health["signs"]]}
+    if cast:
+        slow = level == "warning"
+        found["forecast"] = {"heading": "Forecast", "text": ["Clears around " if slow else "Clears about ", at(cast["clearsAt"], "time")],
+                             "bar": {"to": cast["clearsAt"], "late": slow,
+                                     **({"from": began} if began and cast["clearsAt"] > began else {})}}
+    return found
+
+
+def attention(items, lines, repository, several=False):
+    """What needs someone: the queues' own items, then the other panels' lines. None when nothing does."""
+    rows = []
+    for one in [*items, *lines]:
+        about = one.get("repository") or repository
+        links = []
+        if one.get("entry"): links.append({"text": "Entry", "link": to_entry(about, one["entry"])})
+        if one.get("log"): links.append({"text": "Log", "link": to_log(about, one["log"])})
+        if one.get("issue"):
+            links.append({"text": re.sub(r"^.*/issues/", "Issue ", one["issue"]), "link": {"to": "url", "url": one["issue"]}})
+        if one.get("panel"): links.append({"text": "Open", "link": to_panel(one["panel"], None if several else repository)})
+        row = {"id": f"{one.get('repository') or ''}\n{one.get('entry') or one.get('text')}", "level": one["level"],
+               "title": one["title"], "text": one["text"], "links": links}
+        if about: row["repository"] = about
+        if several and one.get("repository"): row["tag"] = tag(about)
+        if number(one.get("at")): row["time"] = at(one["at"], "ago")
+        if one.get("reason"):
+            row["reason"] = one["reason"]
+            if one.get("detail") and one["detail"] != one["reason"]: row["detail"] = {"heading": "Why", "text": one["detail"]}
+        if one.get("entry"): row["entry"] = one["entry"]
+        if one.get("session"): row["session"] = one["session"]
+        rows.append(row)
+    if not rows: return None
+    return {"id": "attention", "kind": "needs", "heading": "Needs attention", "summary": plural(len(rows), "item"), "rows": rows}
+
+
+def queue(rounds, active, pending, repository, several=False, session=None):
+    """The queue front to back: the rounds being tested, each gate a tile, and the entries in them; then what waits, in
+    the order it is taken, or oldest first where every repository's is shown."""
+    tiles = [gate_tile(gate, round_.get("medianGateSeconds"), round_.get("name"), repository, several)
+             for round_ in rounds for gate in round_.get("gates") or []]
+    rows = lambda found: [entry_row(one, repository, several) for one in found]
+    testing = {"id": "testing", "heading": "Testing", "gates": tiles, "rows": rows(active),
+               "notes": [bisecting(round_["bisect"], round_.get("repository") if several else None)
+                         for round_ in rounds if round_.get("bisect")]}
+    if not active and not tiles:
+        testing["empty"] = "None of this session's entries is being tested." if session else "Nothing is being tested."
+    following = {"id": "next", "heading": "Up next", "ordered": True, "rows": rows(pending), "gates": [], "notes": [],
+                 "summary": "oldest first, each in its own repository's queue" if several else "in the order it is taken"}
+    if not pending:
+        following["empty"] = "None of this session's entries waits for a round." if session else "Nothing is waiting for a round."
+    return {"id": "queue", "kind": "lists", "heading": "Queue",
+            "summary": f"{len(active)} testing · {len(pending)} waiting", "groups": [testing, following]}
+
+
+def kept(session, rounds, active, pending, items):
+    """(rounds, active, pending, items) with the entries of one agent session alone: its entries, the gates that test
+    them, the items about them, and the items about no entry, such as a hold, which concern every session."""
+    if not session: return rounds, active, pending, items
+    own = lambda found: [one for one in found if one.get("session") == session]
+    active, pending = own(active), own(pending)
+    mine = {(one.get("repository"), one.get("id")) for one in active}
+    rounds = [{**round_, "gates": gates} for round_ in rounds
+              if (gates := [gate for gate in round_.get("gates") or []
+                            if any((round_.get("repository"), one) in mine for one in gate.get("entries") or [])])]
+    return rounds, active, pending, [one for one in items if not one.get("entry") or one.get("session") == session]
+
+
+def earliest(rounds):
+    return min((gate["began"] for round_ in rounds for gate in round_.get("gates") or [] if number(gate.get("began"))), default=None)
+
+
+def one(repository, found, active, pending, session=None):
+    """The sections of one repository's Queue answer (found, queue.data)."""
+    overview = found["overview"]
+    rounds = [{**found["round"], "medianGateSeconds": (overview.get("trend") or {}).get("medianGateSeconds")}] if found.get("round") else []
+    first = (verdict(found["health"], f"{overview['headline']}. {overview['detail']}", earliest(rounds), repository)
+             if found.get("health") else {"id": "verdict", "kind": "verdict", "level": overview["level"],
+                                          "heading": overview["headline"], "text": overview["detail"]})
+    lines = [line for line in overview["lines"] if line.get("panel") != "queue" and line.get("level") in ("danger", "warning")]
+    rounds, active, pending, items = kept(session, rounds, active, pending, found.get("attention") or [])
+    return [section for section in (first, attention(items, lines, repository),
+                                    queue(rounds, active, pending, repository, session=session)) if section]
+
+
+def everywhere(found, session=None):
+    """The sections of every repository's Queue answers combined (found, queue.combine)."""
+    counts = found["counts"]
+    said = " · ".join(filter(None, (plural(len(found["repositories"]), "repository", "repositories"),
+                                    f"{counts['testing']} testing" if counts["testing"] else None,
+                                    f"{counts['waiting']} in the queues")))
+    first = (verdict(found["health"], said, earliest(found["rounds"]), None) if found.get("health")
+             else {"id": "verdict", "kind": "verdict", "heading": said})
+    lines = [line for line in found["lines"] if line.get("panel") != "queue"]
+    rounds, active, pending, items = kept(session, found["rounds"], found["active"], found["pending"], found.get("attention") or [])
+    return [section for section in (first, attention(items, lines, None, several=True),
+                                    queue(rounds, active, pending, None, several=True, session=session)) if section]
+
+
+# An entry's and a gate's own pages: their facts, {label, text, link}, with what is not known left out.
+
+def facts(rows):
+    return [{"label": label, "text": text if isinstance(text, (str, list, dict)) else str(text), **({"link": link} if link else {})}
+            for label, text, link in rows if text not in (None, "")]
+
+
+def log_fact(repository, log):
+    return ("Output", "log" if log else None, to_log(repository, log) if log else None)
+
+
+def entry_facts(found, repository):
+    estimate = found.get("landing") or {}
+    checks = "Gate bypass requested" if found.get("noGate") else "Landed ungated" if found.get("ungated") else None
+    return facts([(label, text, None) for label, text in (
+        ("Status", found.get("state")), ("Branch", found.get("branch")), ("Submitted", at(found.get("submitted"), "clock")),
+        ("Estimated landing", landing(estimate)),
+        ("Estimated from", "; ".join(estimate["basis"]) if estimate.get("basis") else None),
+        ("Session", found.get("session")), ("Settled", at(found.get("settled"), "clock")), ("Commits", found.get("commits")),
+        ("Tip", found.get("tip")), ("Base", found.get("base")), ("Landed as", found.get("landedAs")),
+        ("Priority", "Front of the queue" if found.get("front") else None), ("Checks", checks),
+        ("Flaky tests", found.get("flakes")))] + [log_fact(repository, found.get("log"))])
+
+
+def gate_facts(found, repository):
+    return facts([(label, text, None) for label, text in (
+        ("Status", "Waiting" if found.get("waiting") else "Running"), ("Lane", found.get("lane")), ("Mac", found.get("mac")),
+        ("Elapsed", at(found.get("began"), "since")), ("Phase", found.get("phase")), ("Waiting for", found.get("waiting")),
+        ("Waiting since", at(found.get("waitingSince"), "clock")))] + [log_fact(repository, found.get("log"))])
+
+
+def gate_notes(found):
+    if found.get("role") != "stacked": return []
+    return [{"heading": role_name("stacked"), "text": "New arrivals are tested on top of the current batch. They can land after that "
+             "batch lands; if its result changes, they are tested again."}]

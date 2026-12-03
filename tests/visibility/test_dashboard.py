@@ -130,7 +130,7 @@ class QueueDetails(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.repository = type("Repository", (), {"directory": Path(self.directory.name)})()
+        self.repository = type("Repository", (), {"name": "project", "directory": Path(self.directory.name)})()
         (self.repository.directory / "entries").mkdir()
 
     def test_entry_details_retain_notes_commits_and_metadata(self):
@@ -255,7 +255,7 @@ class Panels(Fixture):
         with patch.object(self.one, "snapshot", lambda: state): found = queue.data(self.one, {})
         self.assertEqual([gate["role"] for gate in found["round"]["gates"]], ["batch", "stacked"])
         self.assertEqual(found["round"]["gates"][0], {
-            "role": "batch", "lane": "gate", "mac": "this Mac", "began": 1.0, "waiting": "admission", "waitingSince": 2.0,
+            "role": "batch", "name": "Current batch", "lane": "gate", "mac": "this Mac", "began": 1.0, "waiting": "admission", "waitingSince": 2.0,
             "stuck": "no output", "entries": [identifier], "log": "round-gate.log", "phase": "testing"})
         self.assertEqual((found["round"]["name"], found["worker"], found["held"]), ("r1", True, None))
         waiting, = found["waiting"]

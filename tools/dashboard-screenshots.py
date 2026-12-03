@@ -144,11 +144,11 @@ PANELS = {
         "worker": True, "held": None,
         "round": {"name": ROUND, "base": "4c9a1e7b02d3f8", "entries": [E["0412"], E["0413"]], "bisect": None,
                   "gates": [
-                      {"role": "batch", "lane": "gate", "mac": "studio.local", "began": ago(252),
+                      {"role": "batch", "name": "Current batch", "lane": "gate", "mac": "studio.local", "began": ago(252),
                        "phase": "simulator tests, 212 of 340", "entries": [E["0412"]],
                        "log": ROUND + "-gate.log"},
                       # Testing ahead: the batch with the next entry stacked on it, waiting for a Mac with room.
-                      {"role": "stacked", "lane": "gate", "began": ago(240), "waiting": "4 slots, which no Mac has free",
+                      {"role": "stacked", "name": "Testing ahead", "lane": "gate", "began": ago(240), "waiting": "4 slots, which no Mac has free",
                        "waitingSince": ago(240), "entries": [E["0412"], E["0413"]]},
                   ]},
         "waiting": WAITING, "recent": RECENT, "ungated": [],
@@ -414,7 +414,7 @@ def others():
     orbit["queue"]["overview"].update(level="active", headline="Testing 1 entry", detail="The gate lane is running on This Mac.",
                                       began=ago(431), counts={"waiting": 1, "landed": 5, "cameBack": 0})
     orbit["queue"].update(waiting=[LEVEL, HINTS], round={"name": ORBIT, "base": "9e21b4c0f2a7d1", "entries": [LEVEL["id"]], "bisect": None,
-        "gates": [{"role": "batch", "lane": "gate", "mac": "This Mac", "began": ago(431), "phase": "unit tests, 88 of 140",
+        "gates": [{"role": "batch", "name": "Current batch", "lane": "gate", "mac": "This Mac", "began": ago(431), "phase": "unit tests, 88 of 140",
                    "entries": [LEVEL["id"]], "log": ORBIT + "-gate.log"}]})
     orbit["queue"]["flow"]["agents"] = [{"name": "codex", "waiting": 0, "testing": 1}]
     orbit["queue"]["flow"]["macs"][0]["gates"] = ["batch"]
@@ -425,7 +425,7 @@ def others():
     notes["queue"]["overview"].update(level="active", headline="Testing 1 entry", detail="The gate lane is waiting for a Mac.",
                                       began=ago(95), counts={"waiting": 0, "landed": 7, "cameBack": 0})
     notes["queue"].update(waiting=[SYNC], round={"name": NOTES, "base": "51f0c3e8a92d7b", "entries": [SYNC["id"]], "bisect": None,
-        "gates": [{"role": "batch", "lane": "gate", "began": ago(95), "waiting": "2 slots, which no Mac has free",
+        "gates": [{"role": "batch", "name": "Current batch", "lane": "gate", "began": ago(95), "waiting": "2 slots, which no Mac has free",
                    "waitingSince": ago(95), "entries": [SYNC["id"]]}]})
     notes["queue"]["health"].update(sentence="Testing 1 entry, its gate waiting 1m 35s for a Mac with room.", forecast={"waiting": 1, "clearsAt": ago(-420)})
     notes["queue"]["health"]["signs"][0] = health.sign("progress", health.OK, "testing 1 entry", "Testing 1")
@@ -445,6 +445,8 @@ def others():
 
 
 MADE_UP = {REPOSITORY: PANELS, **others()}
+# What each queue's answer says of itself, its sections among it, is the panel's own work.
+for name, found in MADE_UP.items(): found["queue"] = panels.load("queue").finish(name, found["queue"])
 OTHER_LOGS = {"orbit-game": [{"name": "worker.log", "size": 20117, "modified": ago(5)},
                              {"name": ORBIT + "-gate.log", "size": 88213, "modified": ago(5), "round": ORBIT[:15], "commit": ORBIT[16:],
                               "lane": "gate", "running": True}],
@@ -496,7 +498,7 @@ class App(server.App):
                 raw = [{**entry, "commits": ["a" * 40] * entry.get("commits", 1)} for entry in [*WAITING, *RECENT]]
                 state = {"waiting": raw, "round": {"round": ROUND, "gates": {
                     gate["role"]: {**gate, "progress": [{"phase": gate.get("phase")}]} for gate in PANELS["queue"]["round"]["gates"]}}}
-                repository = type("Repository", (), {"directory": Path("/nonexistent-dashboard-fixture")})()
+                repository = type("Repository", (), {"name": REPOSITORY, "directory": Path("/nonexistent-dashboard-fixture")})()
                 return {**PANELS["queue"], "detail": panels.load("queue").detail(repository, query, state)}
             if parts[3] == "farm" and query.get("admission"):
                 detail = {"id": query["admission"], "state": "missing"}
