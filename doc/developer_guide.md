@@ -2030,6 +2030,9 @@ must be named by UDID.
   seen.
 - **`--git-commit`** verifies the full hash as a commit in that local repository before sending; only an
   exact, separate positional argument is exempt from the device checks.
+- **A pinned checkout's path** holds its commit's 40 digits, which an older device's UDID looks like, so the
+  device checks leave that commit out of the path of one that is on this Mac at that commit, as Queuekeeper's own
+  copy is (`devices.without_pins`). The digits anywhere else are still judged.
 
 ### Notification watch
 

@@ -19,8 +19,8 @@ from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
 sys.path.insert(0, str(SOURCE))
-from queuekeeper import cli, config, resources
-from queuekeeper_apple import device_notifications
+from queuekeeper import cli, config, offload_host, resources
+from queuekeeper_apple import app_builds, device_notifications
 from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
 import host_isolation
@@ -1240,6 +1240,40 @@ class BoundedRunTests(unittest.TestCase):
                 self.assertEqual(devices.named(words), {udid})
         # A device the record knows is named wherever it appears.
         self.assertEqual(devices.named([f"SIGN_IDENTITY={identity}"], [identity.lower()]), {identity})
+
+    def test_the_path_of_a_pinned_checkout_names_no_device(self):
+        # A copy of Queuekeeper, whose commit the project's Git does not know (vocaro/queuekeeper#449).
+        pins, commit, absent = self.root / "pins", "ab12" * 10, "cd34" * 10
+        copy = pins / "queuekeeper" / commit / "queuekeeper"
+        git = self.root / "private"
+        git.mkdir()
+        (git / "HEAD").write_text(commit + "\n")
+        copy.mkdir(parents=True)
+        (copy / ".git").write_text(f"gitdir: {git}\n")
+        self.hold()
+        with patch.dict(os.environ, {offload_host.PINS_DIRECTORY: str(pins)}):
+            # What `qk app run` runs on a device, from the copy.
+            with patch.object(app_builds, "python_path", lambda module: f"{copy}/src/python:{copy}/plugins/apple/src"):
+                command = app_builds.device_command({"app": "/builds/Demo.app", "bundle": "com.example.demo"})
+            self.assertIn(commit, " ".join(command))
+            command = [word.replace("{udid}", TABLET) for word in command]
+            devices.BoundedRun(["iPad"], "session-a", command, record=self.record, root=self.root)
+            for words in [[f"{copy}/bin/qk"], ["bash", "-c", f"'{copy}/bin/qk' doctor"], [str(copy)]]:
+                with self.subTest(words):
+                    self.assertEqual(devices.named(words, root=self.root), set())
+            # Any other device the command names is still refused, forty digits or not, whoever knows it.
+            for other in [PHONE, absent.upper()]:
+                with self.subTest(other), self.assertRaisesRegex(devices.Refused, f"the command names {other}"):
+                    devices.BoundedRun(["iPad"], "session-a", [*command, other], record=self.record, root=self.root)
+            # The commit anywhere but in the copy's path, and a path that is no such copy's.
+            for words, udid in [([str(copy), commit], commit), ([f"id={commit}"], commit),
+                                ([f"{copy}-other"], commit), ([f"/elsewhere{copy}"], commit),
+                                ([f"{pins}/other/{commit}/other"], commit),
+                                ([f"{pins}/queuekeeper/{commit}"], commit),
+                                ([f"{pins}/queuekeeper/{absent}/queuekeeper"], absent)]:
+                with self.subTest(words):
+                    self.assertEqual(devices.named(words, root=self.root), {udid.upper()})
+            self.assertEqual(devices.named([str(copy)], known=[commit], root=self.root), {commit.upper()})
 
     def test_a_declared_commit_exempts_only_its_exact_argument_and_never_a_known_device(self):
         commit = "ab12" * 10

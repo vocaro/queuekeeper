@@ -77,6 +77,7 @@ from itertools import count
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -630,6 +631,19 @@ def git_object(word, root=None):
         return False
 
 
+def without_pins(text):
+    """text with "_" for the commit in each path of a pinned checkout on this Mac, PINS/NAME/COMMIT/NAME
+    (offload_host.pin_path), such as the copy of Queuekeeper this command runs from (vocaro/queuekeeper#449). The
+    commit is another repository's than the project's, so the project's Git does not know it. Only a checkout that is
+    there, at that commit, is left out, and only in its path: the same digits anywhere else are judged as ever."""
+    pins = offload_host.pins_root()
+    for base in {str(pins), str(pins.resolve())}:
+        text = re.sub(rf"(?<![\w./-])({re.escape(base)}/([^/\s]+)/)([0-9a-f]{{40}})(?=/\2(?![\w.-]))",
+                      lambda found: f"{found[1]}_" if offload_host.pin_head(
+                          offload_host.pin_path(found[2], found[3])) == found[3] else found[0], text)
+    return text
+
+
 def named(words, known=(), root=None, *, commits=()):
     """The device identifiers words name, in their canonical forms: each that a platform finds by its pattern alone
     (Platform.named, such as every hardware UDID), and each of known that appears, whatever its case.
@@ -637,7 +651,8 @@ def named(words, known=(), root=None, *, commits=()):
     A platform's pattern judges the text itself: forty hex digits, say, are an older iPhone's UDID, a commit's whole
     SHA-1 or a code-signing identity's, so the Apple platform leaves out one that Git knows (git_object). Explicitly
     verified foreign commits exempt only a whole argument, never an identifier in a device option or shell string:
-    such an argument is replaced by a placeholder before any platform reads the text. Known devices remain devices
+    such an argument is replaced by a placeholder before any platform reads the text, and so is the commit in a
+    pinned checkout's path (without_pins). Known devices remain devices
     even when their identifiers also name Git objects."""
     words = [str(word) for word in words]
     text = " ".join(words).upper()
@@ -645,9 +660,9 @@ def named(words, known=(), root=None, *, commits=()):
     # Retain a placeholder rather than deleting a word: deleting a signing identity's value
     # could make its option appear to take the next argument instead. An option's value remains
     # subject to the ordinary check; the declaration is for bare positional commit arguments.
-    scanned = " ".join("_" if word.upper() in commits and not (
+    scanned = without_pins(" ".join("_" if word.upper() in commits and not (
         index and words[index - 1].startswith("-") and words[index - 1] != "--") else word
-        for index, word in enumerate(words)).upper()
+        for index, word in enumerate(words))).upper()
     found = {identifier for platform in platforms.PLATFORMS for identifier in platform.named(scanned, root)}
     found.update(canonical(udid) for udid in known if isinstance(udid, str) and udid and udid.upper() in text)
     return found
