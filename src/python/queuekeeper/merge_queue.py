@@ -2588,11 +2588,14 @@ def _land(root, args, directory=None, details=None):
                                recovery=error.recovery)
             print(f"queuekeeper: {error}", file=sys.stderr)
             if not args.wait or not error.waits_for: return 1
-            # Refused for entries ahead alone: wait for them, then check again against the whole queue, which may
-            # name an entry queued meanwhile (vocaro-engineering#302).
+            # Refused for entries ahead alone: wait until one of them settles, then check again against the whole
+            # queue, which may name an entry queued meanwhile (vocaro-engineering#302). Waiting for the rest first
+            # would only put off a conflict with origin/main, which that one's landing can leave and no wait ends
+            # (vocaro/queuekeeper#440).
+            many = len(error.waits_for) > 1
             print(f"qk land --wait: waits for {', '.join(error.waits_for)}, then checks again against the whole "
-                  "queue", file=sys.stderr, flush=True)
-            waited = wait_for(target, error.waits_for, max(0.0, deadline - time.monotonic()))
+                  f"queue{' as each settles' if many else ''}", file=sys.stderr, flush=True)
+            waited = wait_for(target, error.waits_for, max(0.0, deadline - time.monotonic()), first_settled=True)
             if waited == resources.BUSY: return waited
     if details is not None:
         details["id"] = identifier
@@ -4400,12 +4403,14 @@ def wait(root, identifier, limit=WAIT_LIMIT):
         time.sleep(POLL)
 
 
-def wait_for(root, identifiers, limit=WAIT_LIMIT):
+def wait_for(root, identifiers, limit=WAIT_LIMIT, first_settled=False):
     """`qk queue wait ID ID ...`, as an qk land refusal names it: return once none of the entries is queued, in its
     gate or passed, so that one a `--front` entry sends back to queued keeps the wait going, saying where each ended
     and what is worth doing next: 0 each landed, so rebase; 1 one came back, so the commit it conflicted with may
     apply as it is; 75 while the queue is held or the limit passes with one still waiting (vocaro-engineering#304).
-    `qk queue wait` with one ID is `wait`'s, which follows an entry of your own; qk land --wait waits here."""
+    `qk queue wait` with one ID is `wait`'s, which follows an entry of your own; qk land --wait waits here, with
+    first_settled, which returns once any of the entries has settled: 1 while others still wait, as qk land checks
+    again whatever the settled one's result."""
     identifiers = list(dict.fromkeys(identifiers))
     queue = Queue(root)
     unknown = [identifier for identifier in identifiers if queue.read(identifier) is None]
@@ -4428,6 +4433,13 @@ def wait_for(root, identifiers, limit=WAIT_LIMIT):
                   "may apply as it is: `qk land` again checks again")
             return 1
         said = ", ".join(f"{entry['id']} ({entry['state']})" for entry in waiting)
+        if first_settled and len(waiting) < len(entries):
+            for entry in entries:
+                if entry["state"] not in WAITING: print(describe(entry))
+            back = [entry["id"] for entry in entries if entry["state"] not in (*WAITING, LANDED)]
+            print((f"{', '.join(back)} came back, and " if back else "") + f"{said} still waiting: checks again now",
+                  flush=True)
+            return 1
         why = queue.held()
         if why:
             print(f"{said} waiting, and the queue is held {why}")
@@ -5348,8 +5360,9 @@ class Worker:
         (vocaro-engineering#247). When no entry ahead changes a file in conflict, HEAD's files are origin/main's, so
         origin/main; when some do and origin/main holds those files as commit's parent did, those entries alone, by
         ID; otherwise origin/main and every entry ahead. only_ahead holds those entries in the second case alone, the
-        ones `qk land --wait` waits for (vocaro-engineering#302)."""
-        self.only_ahead = []
+        ones `qk land --wait` waits for (vocaro-engineering#302); maybe_ahead, in the last, what Trial needs to say
+        the second once it finds the entry applies to origin/main alone."""
+        self.only_ahead, self.maybe_ahead = [], None
         if not ahead:
             return f"{commit[:12]} conflicts with origin/main, in {files}: rebase onto origin/main and add it again"
         touching = [other["id"] for other in ahead if set(conflicted) & set(text(
@@ -5357,9 +5370,9 @@ class Worker:
         if conflicted and not touching:
             return f"{commit[:12]} conflicts with origin/main, in {files}: rebase onto origin/main and add it again"
         if touching and not git(self.checkout, "diff", "--quiet", f"{commit}^", MAIN, "--", *conflicted).returncode:
-            many, self.only_ahead = len(touching) > 1, touching
-            return (f"{commit[:12]} conflicts with {', '.join(touching)}, ahead of it, not with origin/main, in {files}: "
-                    f"once {'they land' if many else 'it lands'}, rebase onto origin/main and add it again")
+            self.only_ahead = touching
+            return conflict_ahead(commit, touching, files)
+        if touching: self.maybe_ahead = (commit, touching, files)
         return (f"{commit[:12]} conflicts with what is ahead of it, origin/main and {', '.join(o['id'] for o in ahead)}, "
                 f"in {files}: once those land, rebase onto origin/main and add it again")
 
@@ -9769,6 +9782,12 @@ class Trial(Worker):
         return conflict_hunks(self.checkout, conflicted)
 
 
+def conflict_ahead(commit, touching, files):
+    """Why commit did not apply when it conflicts with touching, entries ahead of it, and not with origin/main."""
+    return (f"{commit[:12]} conflicts with {', '.join(touching)}, ahead of it, not with origin/main, in {files}: "
+            f"once {'they land' if len(touching) > 1 else 'it lands'}, rebase onto origin/main and add it again")
+
+
 def conflict_hunks(checkout, conflicted):
     """Each conflict block Git left in the files of conflicted in checkout, as `PATH:FIRST-LAST`, the lines of the
     picked commit's own version of the file that the block holds (`PATH:N` for one line, `PATH before line N` where
@@ -9821,8 +9840,18 @@ def trial(queue, entry, ahead, base):
             for other in against:
                 changed = text(path, "diff", "--name-only", "--no-renames", f"{other['commits'][0]}^", other["tip"])
                 if conflicted & set(changed.splitlines()): touching.append(other["id"])
+        waits = list(getattr(worker, "only_ahead", ())) if why else []
+        # origin/main has changed the files in conflict as well, as after one entry ahead of several landed: whether
+        # the conflict is with it, which no wait ends, is what the entry alone on it says (vocaro/queuekeeper#440).
+        maybe = getattr(worker, "maybe_ahead", None) if why else None
+        if maybe:
+            alone = Trial(queue, path)
+            alone.integrate([entry], base)
+            state, why_alone = alone.outcomes.get(entry["id"], (None, None))
+            if state is None: why, waits = conflict_ahead(*maybe), maybe[1]
+            elif state == CONFLICT: why, touching, worker.hunks = why_alone, [], getattr(alone, "hunks", ())
         return {"why": why, "against": [other["id"] for other in against], "touching": touching,
-                "waits": list(getattr(worker, "only_ahead", ())) if why else [],
+                "waits": waits,
                 "hunks": list(getattr(worker, "hunks", ())) if why else [],
                 "left": {other["id"]: worker.outcomes[other["id"]][1] for other in ahead
                          if other["id"] in worker.outcomes},
@@ -10016,7 +10045,7 @@ def refusal(tip, found, base, root):
                   f"{qk_said(['queue', 'wait', *found['touching']], root, anywhere=True)}, which says "
                   f"whether {'they all' if many else 'it'} landed, so rebase, or came back, so `qk land` may apply it "
                   "as it is" + (f"; `qk land --wait` waits for {'them' if many else 'it'} itself and checks again"
-                                if found["waits"] else ""))
+                                + (" as each settles" if many else "") if found["waits"] else ""))
     return words
 
 
@@ -10319,7 +10348,7 @@ def land_arguments(parser):
     parser.add_argument("--wait", action="store_true", help="follow it to its result and print the landed commit: "
                         "0 landed, 1 came back or was refused, as it conflicts with what is ahead of it, 75 held or "
                         "still waiting at the limit. Refused for entries ahead alone, it waits for them and checks "
-                        "again")
+                        "again as each settles")
     parser.add_argument("--limit", type=float, default=WAIT_LIMIT, metavar="SECONDS")
     parser.add_argument("--detach-landed", action="store_true", help="with --wait, once the branch is proven landed "
                         "and this worktree has it checked out at the landed tip with no change to a tracked file, "
