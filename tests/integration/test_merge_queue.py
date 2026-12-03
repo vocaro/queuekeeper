@@ -6975,6 +6975,55 @@ class PinnedFolders(Fixture):
         with contextlib.redirect_stdout(said): self.work()
         return identifier, said.getvalue()
 
+    def test_a_fetch_of_a_folder_that_loses_a_ref_race_is_tried_again(self):
+        """vocaro/queuekeeper#434, with Git's own words: another fetch moves origin/main of the kit's shared checkout
+        after the round's fetch read it and before that fetch locks it."""
+        two = self.kit_lands("two", here=False)
+        run(self.kit, "git", "update-ref", mq.MAIN, self.one)
+        # A commit the kit lacks, so that the fetch asks for a pack: it then waits for upload-pack to end before it
+        # locks the ref, which the wrapper has moved by then, once.
+        three = run(self.kit_origin, "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit-tree", f"{two}^{{tree}}", "-p", two, "-m", "three")
+        run(self.kit_origin, "git", "update-ref", "refs/heads/main", three)
+        racing = self.base / "racing-upload-pack"
+        racing.write_text(f'#!/bin/sh\ngit-upload-pack "$@"\nstatus=$?\n'
+                          f'git -C {shlex.quote(str(self.kit))} update-ref {mq.MAIN} {two} {self.one} 2>/dev/null\n'
+                          'exit $status\n')
+        host_isolation.executable(racing)
+        run(self.kit, "git", "config", "remote.origin.uploadpack", str(racing))
+        with patch.object(mq, "pause") as slept: identifier, said = self.round("raced")
+        self.assertEqual(self.state(identifier)["state"], "landed", said)
+        self.assertIsNone(mq.Queue(self.repo).held())
+        self.assertEqual(self.loaded(), {"two"})
+        self.assertIn(f"error: cannot lock ref '{mq.MAIN}': is at {two} but expected {self.one}", said)
+        self.assertIn(f"folders beside the project: kit at {three[:12]}", said)
+        self.assertEqual([call.args[0] for call in slept.call_args_list], [mq.RACE_WAITS[0]])
+
+    def test_a_ref_a_fetch_cannot_lock_for_another_reason_holds_at_once(self):
+        def stale_lock():
+            self.kit_lands("two", here=False)
+            run(self.kit, "git", "update-ref", mq.MAIN, self.one)
+            lock = self.kit / ".git" / f"{mq.MAIN}.lock"
+            lock.write_text("")
+            return lock.unlink
+
+        def directory():
+            run(self.kit, "git", "update-ref", "-d", mq.MAIN)
+            run(self.kit, "git", "update-ref", f"{mq.MAIN}/inside", self.one)
+            return lambda: None
+
+        for name, broken, words in (("lock", stale_lock, "main.lock': File exists"),
+                                    ("directory", directory, "unable to update local ref")):
+            with self.subTest(name):
+                mend = broken()
+                with patch.object(mq, "pause") as slept: identifier, said = self.round(name)
+                self.assertEqual(self.state(identifier)["state"], "queued", said)
+                self.assertEqual(slept.call_args_list, [])
+                self.assertIn(words, mq.Queue(self.repo).held())
+                mend()
+                mq.Queue(self.repo).hold_file.unlink()
+                mq.remove(mq.Queue(self.repo), identifier, quiet=True)
+
     def test_every_lane_loads_origin_main_not_what_the_shared_checkout_holds(self):
         # A session's edit in the shared checkout, and then a landing that the checkout has not followed.
         (self.kit / "src/python/fixture_kit.py").write_text(self.KIT.format(value="a session's edit"))
@@ -9907,6 +9956,12 @@ REFUSED = {
 }
 
 
+# What git says of a fetch whose ref another fetch moved meanwhile, as it held a queue (vocaro/queuekeeper#434).
+LOST_RACE = ("error: cannot lock ref 'refs/remotes/origin/main': is at ba30714d8c9afe8deb1d1aedf1db8562639d24c7 but "
+             "expected 74ef6b4ab71a826bb342d3ced617ad0902c2f9cd\nFrom github.com:vocaro/vocaro-engineering\n"
+             " ! 74ef6b4a..ba30714d  main       -> origin/main  (unable to update local ref)")
+
+
 class Unreachable(Fixture):
     """A fetch or push that did not reach the remote is tried again with a backoff, and holds only when it keeps
     failing; one the remote refused holds at once (vocaro-engineering#113)."""
@@ -9933,6 +9988,41 @@ class Unreachable(Fixture):
         self.assertIsNone(mq.Queue(self.repo).held())
         self.assertEqual(self.gates(), 1)
         self.assertEqual(slept, list(mq.BACKOFF[:2]))
+
+    def test_a_fetch_that_loses_a_ref_race_every_time_holds_with_gits_message(self):
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        with self.remote_says(LOST_RACE, range(1, 999)) as (fetches, slept), patch("builtins.print"):
+            self.assertEqual(self.work(), 1)
+        self.assertEqual((len(fetches), slept), (len(mq.RACE_WAITS) + 1, list(mq.RACE_WAITS)))
+        held = mq.Queue(self.repo).held()
+        self.assertTrue(held.startswith("for a session, not the owner: `git fetch"), held)
+        self.assertIn(f"exited 128 {len(mq.RACE_WAITS) + 1} times: {LOST_RACE}", held)
+        self.assertEqual(self.state(identifier)["state"], "queued")
+        self.assertEqual(self.gates(), 0)
+
+    def test_an_unreachable_remote_and_a_lost_race_each_keep_their_own_tries(self):
+        real, slept = mq.git, []
+        said = [LOST_RACE, UNREACHED["ssh name"], LOST_RACE, UNREACHED["ssh name"]]
+        def git(directory, *arguments, **options):
+            if arguments[0] == "fetch" and said:
+                return subprocess.CompletedProcess(["git", *arguments], 1, "", said.pop(0))
+            return real(directory, *arguments, **options)
+        with patch.object(mq, "git", git), patch.object(mq, "pause", slept.append):
+            self.assertTrue(mq.fetch_main(self.repo, say=lambda _: None))
+        self.assertEqual(slept, [mq.RACE_WAITS[0], mq.BACKOFF[0], mq.RACE_WAITS[1], mq.BACKOFF[1]])
+
+    def test_only_a_fetchs_own_lost_race_is_tried_again(self):
+        """Not a push's, nor the remote's words, nor another reason a ref could not be locked."""
+        refused = f"error: cannot lock ref '{mq.MAIN}': "
+        for command, said in (("push", LOST_RACE), ("fetch", f"remote: {LOST_RACE}"),
+                              ("fetch", f"{refused}reference already exists"),
+                              ("fetch", f"{refused}Unable to create '/x/.git/{mq.MAIN}.lock': File exists."),
+                              ("fetch", f"{refused}'{mq.MAIN}/inside' exists; cannot create '{mq.MAIN}'")):
+            with self.subTest(command=command, said=said), \
+                    self.remote_says(said, range(1, 999), command) as (calls, slept):
+                mq.reach(self.repo, command, "origin")
+                self.assertEqual((len(calls), slept), (1, []))
 
     def test_a_passed_gate_survives_an_outage_at_the_fetch_before_the_push(self):
         """The case of 2026-11-02: the round's own fetch worked, the push's did not, for a while."""

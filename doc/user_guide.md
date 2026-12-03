@@ -999,6 +999,8 @@ take exclusive admission for the measurement. See [Choosing the request](#choosi
 - **An unreachable remote** is retried for about an hour before the queue holds. A push refused
   for its key while fetches succeed is retried too, for up to an hour while GitHub reports Git
   operations as degraded.
+- **A fetch that lost a race** with another fetch into the same checkout is retried a few times
+  before the queue holds.
 
 ### Documentation changes
 
