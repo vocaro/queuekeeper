@@ -1409,6 +1409,30 @@ class Placement(Fixture):
         self.assertTrue(all(call.kwargs == {"diagnostic": True} for call in probe.call_args_list))
         here.assert_called_once_with(diagnostic=True)
 
+    def test_a_paused_mac_is_named_with_who_paused_it_and_why(self):
+        config = self.config()
+        config["lanes"]["local"] = {"command": ["true"], "here": "it reads this Mac's keychain"}
+        self.publish(config)
+        kept = farm_fixture.mac("gate-03", state="paused")
+        kept.update(pausedBecause="gate pass",
+                    pause={"reason": "gate pass", "owner": "flexolio", "at": "2026-11-30T13:39:00Z"})
+
+        def said(*words):
+            with farm_fixture.only(kept, farm_fixture.mac("old", state="paused")), \
+                    patch.object(offload_host, "capacity", return_value={"slots": 3, "slotsMax": 7, "busy": [], "busyLimit": 90}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(cli.main(["--project", str(self.repo), "queue", "placement", *words]), 0)
+            return output.getvalue()
+        text = said("gate")
+        self.assertIn("the farm's Macs: none\npaused: gate-03 (gate pass; by flexolio, 2026-11-30T13:39:00Z)\n"
+                      "paused: old (who paused it, why and when were not recorded)\n", text)
+        self.assertEqual(json.loads(said("gate", "--json"))["paused"], [
+            {"host": "gate-03", "ssh": "gate-03", "recorded": True, "reason": "gate pass", "owner": "flexolio",
+             "at": "2026-11-30T13:39:00Z"},
+            {"host": "old", "ssh": "old", "recorded": False, "reason": None, "owner": None, "at": None}])
+        self.assertNotIn("paused:", said("local"))
+        self.assertEqual(json.loads(said("local", "--json"))["paused"], [])
+
     def probe(self, *words):
         """(exit status, output) of `qk queue placement` with words, on a farm of one other Mac, studio, which has the label
         apple-m5-max, and this Mac, which has none."""

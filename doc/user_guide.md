@@ -2603,7 +2603,7 @@ The build farm is the Mac you work on plus any other Mac you can reach over SSH.
 qk farm add DESTINATION [--name NAME]   # add a Mac, last in the order
 qk farm list                            # the Macs, in the order work is offered to them
 qk farm rename NAME NEW
-qk farm pause NAME                      # offer it no work until `qk farm resume NAME`
+qk farm pause NAME [--reason TEXT]      # offer it no work until `qk farm resume NAME`
 qk farm remove NAME                     # take it out for good
 qk farm foreground NAME [--off]         # allow lanes that take its screen, or not
 qk farm device-record [NAME|here]       # which Mac's device record reserves physical devices
@@ -2617,6 +2617,14 @@ with no Mac that takes work runs every lane on this Mac.
   UUID tells Macs apart, so this Mac, or a Mac already listed under another name, is refused.
 - A Mac's history follows its hardware, not its name, so renaming it is safe.
 - A paused Mac stays listed, is offered nothing, and finishes what it is running.
+- A pause stops every project's work there, so say why with `--reason`. `qk farm pause` records the
+  reason, the time and the session that paused the Mac (`QUEUEKEEPER_DEVICE_OWNER`, else the agent's
+  session, as `qk devices` does); a command in your own terminal records no session.
+  `qk farm list`, `qk queue placement` and `qk doctor` show them, and say when they were not
+  recorded, as for a pause an older Queuekeeper made. `qk farm resume` clears the record.
+- Pausing a Mac that is already paused exits 0 and keeps the first pause's record, saying so, so
+  that the session to ask stays named. The same owner's new `--reason` replaces its earlier one.
+  Pauses are not counted: one `qk farm resume` ends the pause for every session.
 - Removal is refused while work this Mac sent is still running there; pause it meanwhile. Its
   checkouts stay on it until you delete them, and earlier records of it are kept. The Mac that keeps
   the device record is not removed until another keeps it.
@@ -2787,6 +2795,8 @@ working tree changes the lane's placement (its `labels`, `resource`, `wholeHost`
 `unlockedScreen`, `foreground`, `model` or `here`). To check such a change before it lands, run
 it with `--worktree` or `--ref`. The first line names the file it read and the labels the lane
 needs; `--json` gives them as `source` (`main`, `worktree` or `ref`), `config` and `labels`.
+Unless the lane stays on this Mac, each paused Mac is named with who paused it, why and when
+(`paused` in `--json`).
 
 ### What a Mac takes
 

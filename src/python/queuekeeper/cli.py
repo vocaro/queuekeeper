@@ -2005,6 +2005,7 @@ def perform(argv, report):
             compared = [consider(remote.compare_hosts(host, **survey)) for host in farm.destinations()] \
                 or [consider(remote.compare_hosts(**survey))]
             warnings += lane_timing.timeout_warnings(project, timeouts, timing_histories)
+            warnings += farm.pause_warnings()
             for check in callbacks(plugins.HOST_CHECKS): check(root, config, compared)
             if trial.active(): warnings.append(f"{trial.refusal('the fixes')}; its state is under {trial.folder()}")
             # Each lane no Mac of the farm takes by its own settings: its labels or its kind (vocaro/queuekeeper#224).

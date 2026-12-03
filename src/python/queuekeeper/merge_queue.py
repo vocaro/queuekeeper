@@ -4090,6 +4090,8 @@ def placement(root, name=None, as_json=False, worktree=False, ref=None):
     # The Macs the lane may go to: none for one that stays here, those that take foreground work for a foreground
     # lane, this Mac among them when its own settings say so, else all.
     hosts = () if local else remote.foreground_hosts() if foreground else farm.destinations()
+    # The Macs whose pause keeps the lane from them (vocaro/queuekeeper#427).
+    paused = [] if local else farm.paused()
     checked = []
     here = local or not foreground or offload_host.mac_settings()["takes"]["foreground"]
     candidates = hosts + ((None,) if here else ())
@@ -4117,7 +4119,8 @@ def placement(root, name=None, as_json=False, worktree=False, ref=None):
     report = {"lane": name, "commit": base, "source": source, "config": where, "wholeHost": whole_host,
               "exclusive": exclusive, "unlockedScreen": screen, "foreground": foreground, "model": model,
               "localOnly": local, "labels": settings["labels"],
-              **({"workingTreeDiffers": differs} if differs else {}), "remoteHosts": list(hosts), "hosts": checked}
+              **({"workingTreeDiffers": differs} if differs else {}), "remoteHosts": list(hosts), "hosts": checked,
+              "paused": [{"host": mac["name"], "ssh": mac["ssh"], **farm.pause_record(mac)} for mac in paused]}
     if as_json:
         print(json.dumps(report, indent=2))
     else:
@@ -4126,6 +4129,7 @@ def placement(root, name=None, as_json=False, worktree=False, ref=None):
         if differs: print(f"note: {differs}")
         print(f"the farm's Macs: {', '.join(map(lane_wait.farm_mac, hosts)) or 'none'}"
               + (f"; local only: {local}" if local else ""))
+        for mac in paused: print(f"paused: {mac['name']} ({farm.described(farm.pause_record(mac))})")
         for row in checked:
             slots = ""
             if "busySlots" in row:
