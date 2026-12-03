@@ -1070,7 +1070,7 @@ class Command(Fixture):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop(visibility.SWITCH, None)
-        plugins.COMMANDS.pop("serve", None)
+        for name in ("serve", "dashboard"): plugins.COMMANDS.pop(name, None)
 
     def command(self, *words, project=None):
         printed, errors, status = io.StringIO(), io.StringIO(), None
@@ -1095,6 +1095,34 @@ class Command(Fixture):
         self.assertRegex(printed, r"serving 1 repository at http://localhost:\d+/; Ctrl-C stops it")
         self.assertEqual(list(made[0].app.repositories), ["project"])
         self.assertEqual(registry.stored(), [str(self.repo)])
+
+    def test_the_now_tabs_sections_are_printed_with_no_server_and_no_mac_asked(self):
+        visibility.switch("dashboard", True)
+        for name in ("one", "two"):
+            self.commit(f"{name}.txt", name)
+            self.add(name)
+        state = mq.snapshot(self.repo)
+        for entry, session in zip(state["waiting"], ("s1", "s2")): entry["agentSession"] = session
+        self.addCleanup(queue.DOCTOR.clear)
+        def asked(*words):
+            printed, errors = io.StringIO(), io.StringIO()
+            with patch("sys.stdout", printed), patch("sys.stderr", errors), \
+                    patch.object(farm, "refresh", side_effect=AssertionError("a Mac was asked")) as refresh, \
+                    patch.object(mq, "diagnose", side_effect=AssertionError("doctor ran")) as diagnose, \
+                    patch.object(repository.merge_queue, "snapshot", return_value=state):
+                self.assertEqual(cli.main(["--project", str(self.repo), "dashboard", "now", *words]), 0, errors.getvalue())
+            self.assertFalse(refresh.called or diagnose.called)
+            return {one["id"]: one for one in json.loads(printed.getvalue())["sections"]}
+        sessions = lambda found: [row["session"] for row in found["queue"]["groups"][1]["rows"]]
+        self.assertEqual(sessions(asked("--json")), ["s1", "s2"])
+        self.assertEqual(sessions(asked("--json", "--session", "s2")), ["s2"])
+        found = asked("--all")
+        self.assertEqual((found["verdict"]["signs"][2]["level"], found["queue"]["groups"][1]["rows"][0]["tag"]["text"]), ("unknown", self.repo.name))
+        self.assertEqual(registry.stored(), [])  # reading lists nothing
+        printed, errors = io.StringIO(), io.StringIO()
+        with patch("sys.stdout", printed), patch("sys.stderr", errors):
+            self.assertEqual(cli.main(["--project", str(self.base), "dashboard", "now"]), 2)
+        self.assertIn("is no checkout of a repository", errors.getvalue())
 
     def test_another_address_is_served_only_with_a_warning(self):
         visibility.switch("dashboard", True)
