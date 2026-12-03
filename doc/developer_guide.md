@@ -255,7 +255,9 @@ therefore names that Mac's checkout. `config.queuekeeper_at` reads Queuekeeper's
 
 **The checks before queuing** use the worker's own integration code (`Worker.pick`), so a commit
 that conflicts there conflicts in a round. The trial is made after every entry ahead, in the order
-rounds land them; a `--front` entry is checked against `origin/main` alone. The closing-claim check
+rounds land them; a `--front` entry is checked against `origin/main` alone. When both `origin/main`
+and an entry ahead changed the files in conflict, a second trial on `origin/main` alone decides which
+the refusal names, since `qk land --wait` waits only for entries ahead. The closing-claim check
 reads `landing_proofs.CLAIM`: a keyword negated by `not`, `cannot`, `n't`, `never`, `no longer` or
 `without` within three words before it in the same clause. The unittest check runs `qk unittest`'s
 pre-run checks on the entry's tree with each `qk unittest` queue lane's `-s` and `-p`. Preflight

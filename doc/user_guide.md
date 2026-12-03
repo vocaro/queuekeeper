@@ -645,8 +645,11 @@ back later. `--front` and `--no-gate` skip none of these checks.
 - **Conflicts** with `origin/main` or any entry ahead. `qk land` replays the entry the way a round
   would, after every entry ahead, in a scratch worktree. The refusal names the files and your own
   lines in conflict (`PATH:FIRST-LAST`) and the entries ahead that change those files.
-  - A conflict with entries ahead only: `qk land --wait` waits for them to land and tries again
-    by itself. Without `--wait`, the refusal gives a `qk queue wait ID ID ...` command to run in
+  - A conflict with entries ahead only: `qk land --wait` waits for them and tries again by itself
+    each time one of those entries lands or comes back. It then queues the commit, waits again for
+    the entries the new check names, or exits 1 when the commit conflicts with `origin/main` itself,
+    so that you can rebase while other entries still wait. `--limit` covers all these waits together.
+    Without `--wait`, the refusal gives a `qk queue wait ID ID ...` command to run in
     the background; it exits 0 when they all landed (rebase and land again), 1 when one came back
     (land again), and 75 while the queue is held.
   - A conflict with `origin/main` is refused at once, since only a rebase ends it.

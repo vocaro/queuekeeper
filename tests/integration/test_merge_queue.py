@@ -1119,10 +1119,10 @@ class LandWaitsForAhead(Fixture):
         parser = argparse.ArgumentParser()
         mq.land_arguments(parser)
         real_wait, real_wait_for, given = mq.wait, mq.wait_for, []
-        def wait_for(root, identifiers, limit=mq.WAIT_LIMIT):
+        def wait_for(root, identifiers, limit=mq.WAIT_LIMIT, **how):
             given.append(list(identifiers))
             (waits or {}).get(len(given), self.work)()
-            return real_wait_for(root, identifiers, limit)
+            return real_wait_for(root, identifiers, limit, **how)
         def wait(root, identifier, limit=mq.WAIT_LIMIT):
             self.work()
             return real_wait(root, identifier, limit)
@@ -1216,6 +1216,100 @@ class LandWaitsForAhead(Fixture):
         # And once that one landed, its conflict is with origin/main: rebase.
         self.assertEqual(status, 1, said)
         self.assertIn("conflicts with origin/main, in same: rebase", said)
+
+    def lined(self, **branches):
+        """Push a file `same` of 16 lines to main, then make each branch from there, replacing its own line of it."""
+        lines = "".join(f"{line}\n" for line in "abcdefghijklmnop")
+        self.commit("same", "start", lines)
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        start = run(self.repo, "git", "rev-parse", "HEAD")
+        for branch, line in branches.items():
+            self.commit("same", branch, lines.replace(f"{line}\n", f"{branch} {line}\n"), start)
+
+    def land_first(self, first, second):
+        """A step in which first lands while second stays queued, as when second's lanes wait for a Mac."""
+        def step():
+            queue = mq.Queue(self.repo)
+            [record] = queue.directory.rglob(f"{second}.json")
+            kept = record.read_bytes()
+            record.unlink()
+            try: self.work()
+            finally: record.write_bytes(kept)
+            self.assertEqual([self.state(i)["state"] for i in (first, second)], ["landed", "queued"])
+        return step
+
+    def come_back(self, identifier):
+        return lambda: mq.Queue(self.repo).settle(self.state(identifier), mq.FAILED, why="its gate failed")
+
+    def test_the_first_landing_that_leaves_a_conflict_with_main_ends_the_wait_while_another_is_queued(self):
+        """vocaro/queuekeeper#440: two entries change the file and only the first conflicts. Once it lands the conflict
+        is with origin/main, so the wait ends for the rebase rather than lasting as long as the second."""
+        self.lined(one="b", two="o", mine="b")
+        first, second = self.add("one", "two")
+        status, said, given = self.land("mine", waits={1: self.land_first(first, second)})
+        self.assertEqual(status, 1, said)
+        self.assertEqual(given, [[first, second]])
+        self.assertIn(f"{second} (queued) still waiting: checks again now", said)
+        # Nothing more to wait for, though the second changes the file too.
+        self.assertIn("conflicts with origin/main, in same: rebase onto origin/main", said)
+        self.assertEqual(said.count("queue wait"), 1, said)
+        self.assertEqual(self.state(second)["state"], "queued")
+        self.assertFalse(any(e["branch"] == "mine" for e in mq.Queue(self.repo).all()))
+
+    def test_the_first_return_that_clears_the_conflict_queues_the_commit_while_another_is_queued(self):
+        """vocaro/queuekeeper#440. A landing leaves the commit the same changes to apply onto, so what clears its
+        conflict is an entry that comes back."""
+        self.lined(one="b", two="o", mine="b")
+        first, second = self.add("one", "two")
+        seen, real_add = [], mq.add
+        def add(*words, **options):
+            identifier = real_add(*words, **options)
+            seen.append(self.state(second)["state"])
+            return identifier
+        with patch.object(mq, "add", add): status, said, given = self.land("mine", waits={1: self.come_back(first)})
+        self.assertEqual(status, 0, said)
+        self.assertEqual((given, seen), ([[first, second]], ["queued"]))
+        self.assertIn(f"{first} came back", said)
+
+    def test_a_landing_elsewhere_in_the_file_keeps_the_wait_for_the_entry_that_conflicts(self):
+        """The first landing changes the file too, but the commit applies to origin/main itself, so the wait goes on for
+        the second alone, whose return lets the commit land as it is."""
+        self.lined(one="o", two="b", mine="b")
+        first, second = self.add("one", "two")
+        status, said, given = self.land("mine", waits={1: self.land_first(first, second), 2: self.come_back(second)})
+        self.assertEqual(status, 0, said)
+        self.assertEqual(given, [[first, second], [second]])
+        self.assertIn(f"conflicts with {second}, ahead of it, not with origin/main", said)
+
+    def test_the_limit_covers_every_wait_and_a_held_queue_ends_one(self):
+        import argparse
+        self.lined(one="o", two="b", mine="b")
+        first, second = self.add("one", "two")
+        parser = argparse.ArgumentParser()
+        mq.land_arguments(parser)
+        limits, checks, clock, real_wait_for, real_add = [], [], [1000.0], mq.wait_for, mq.add
+        def wait_for(root, identifiers, limit, **how):
+            limits.append(limit)
+            if len(limits) == 1: self.land_first(first, second)()
+            return real_wait_for(root, identifiers, limit, **how)
+        def add(*words, **options):
+            checks.append(clock[0])
+            clock[0] += 30  # each check takes 30 s of the limit
+            return real_add(*words, **options)
+        def poll(): clock[0] += 60
+        said = io.StringIO()
+        with patch.object(mq.Queue, "start"), patch.object(mq, "wait_for", wait_for), patch.object(mq, "add", add), \
+                patch.object(mq.time, "monotonic", lambda: clock[0]), self.polls(poll), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            status = mq.land(self.repo, parser.parse_args(["mine", "--wait", "--limit", "100"]))
+        self.assertEqual(status, mq.resources.BUSY, said.getvalue())
+        self.assertEqual(limits, [70, 40])
+        # The first check and one for the landing: a poll at which nothing settled makes none.
+        self.assertEqual(len(checks), 2)
+        self.assertEqual(self.state(second)["state"], "queued")
+        status, said, given = self.land("mine", waits={1: lambda: mq.Queue(self.repo).hold("for a test")})
+        self.assertEqual((status, given), (mq.resources.BUSY, [[second]]), said)
+        self.assertIn(f"{second} (queued) waiting, and the queue is held", said)
 
     def test_eng_queue_wait_takes_several_entries_and_a_return_to_queued_keeps_it_going(self):
         self.commit("a", "a"); self.commit("bad", "b")
