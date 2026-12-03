@@ -4638,6 +4638,7 @@ class Worker:
         self.rounds = 0  # the rounds this worker has finished, which run reads to count its tries
         self.deferred = None  # why follow last left the shared checkout behind for a run from it, or None
         self.holders = []  # the (process, how, path) that stays last found running from the shared checkout
+        self.dirty_paths = []  # the changed or untracked paths that stays last found in the shared checkout
         self.left = None  # why follow last left the shared checkout as it is, for any reason, or None
         self.timed_out = None  # why the last gate's lane reached its limit or a signal ended its qk run, or None (gate)
         self.failed_dispatch = None  # the last failed gate log and its dispatch evidence (gate)
@@ -5094,7 +5095,7 @@ class Worker:
         catch_up tries again; quiet, for those tries, says only a fast-forward."""
         shared = self.queue.main_checkout
         self.deferred = self.left = None
-        self.holders, self.changed = [], []
+        self.holders, self.dirty_paths = [], []
         try:
             why = self.stays(shared)
             if why is None:
@@ -5153,13 +5154,13 @@ class Worker:
         if behind == 0:
             self.queue.note_left(None)
             return
-        cause = ("changes" if self.changed else "running" if why.startswith(IN_USE)
+        cause = ("changes" if self.dirty_paths else "running" if why.startswith(IN_USE)
                  else "unknown" if why.startswith(UNKNOWN_USE) else "branch" if why.startswith("it is on ")
                  else "commits" if why.startswith("its HEAD ") else "other")
         before, now = self.queue.left_record() or {}, time.time()
         self.queue.note_left({
             "checkout": str(shared), "cause": cause, "reason": why, "behind": behind,
-            "changed": len(self.changed), "paths": self.changed[:SHOWN_PATHS],
+            "changed": len(self.dirty_paths), "paths": self.dirty_paths[:SHOWN_PATHS],
             "since": before["since"] if isinstance(before.get("since"), (int, float)) else now,
             "landings": int(before.get("landings") or 0) + (1 if landing else 0), "updated": now})
 
@@ -5169,7 +5170,7 @@ class Worker:
         if branch != "main": return f"it is on {branch or 'a detached HEAD'}, not main"
         changed = changed_paths(shared)
         if changed:
-            self.changed = [line[3:] for line in changed]
+            self.dirty_paths = [line[3:] for line in changed]
             return f"it has {len(changed)} changed or untracked path(s), such as {changed[0][3:]}"
         head, target = text(shared, "rev-parse", "HEAD"), text(shared, "rev-parse", MAIN)
         if head == target: return ""

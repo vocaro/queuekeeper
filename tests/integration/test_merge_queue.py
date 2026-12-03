@@ -14771,6 +14771,66 @@ class Stacked(Fixture):
         self.assertEqual(log.count("carried the result over 1 file(s) on main: doc/guide.md"), 2, log)
         self.assertLessEqual({"hold", "b", "doc"}, self.main_files())
 
+    def follow_landings(self):
+        """Have the queue fast-forward its main checkout after a landing, as a project's does by default."""
+        config = self.config()
+        del config["queue"]["followLandings"]
+        self.publish(config, "Follow landings")
+
+    def stacked_ends(self):
+        """What the journal records of each gate lane that ended in a stacked gate."""
+        return [event["status"] for event in mq.events.read(mq.Queue(self.repo).directory, kinds=["gate.ended"])
+                if event["role"] == "stacked" and event["lane"] == "gate"]
+
+    def test_a_queue_that_follows_its_landings_adopts_a_stack_over_a_document_landed_beside_the_gate(self):
+        """vocaro/queuekeeper#431: following the batch's landing left a list where the worker's `changed` method was,
+        so deciding whether the stack's result carries over the document raised a TypeError, which ended the worker
+        with no record of what became of the stack."""
+        self.follow_landings()
+        self.commit("hold", "a"); self.commit("b", "b"); self.commit("doc/guide.md", "guide", "# Guide\n")
+        [first] = self.add("a")
+        added = []
+        def then(log):
+            if not self.stacked_started(log): return False
+            if not added:
+                with patch.object(mq, "check"): mq.add(self.repo, "guide")
+                added.append(True)
+            return "docs beside the gate: pushed" in log
+        log = self.worked("b", then)
+        b = self.added("b")
+        self.assertEqual([self.state(first)["state"], b["state"], self.added("guide")["state"]], ["landed"] * 3, log)
+        self.assertEqual(self.gates(), 2, log)
+        self.assertIn("as origin/main is that tip with documents its result carries over", log)
+        self.assertEqual(log.count("carried the result over 1 file(s) on main: doc/guide.md"), 2, log)
+        self.assertEqual(self.stacked_ends(), [0], log)
+
+    def test_a_queue_that_follows_its_landings_drops_a_stack_that_changes_the_document_main_gained(self):
+        """vocaro/queuekeeper#431, the other decision: the batch carries its result over a document on main that the
+        stacked entry changes too, so the stack is thrown away, as recorded, and its entry gates again and lands."""
+        self.follow_landings()
+        lines = [f"{number}\n" for number in range(20)]
+        self.commit("doc/guide.md", "start", "".join(lines))
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        self.commit("hold", "a")
+        self.commit("b", "b"); self.commit("doc/guide.md", "b", "".join([*lines, "b\n"]), start="b")
+        moved = self.commit("doc/guide.md", "guide", "".join(["main\n", *lines]))
+        run(self.repo, "git", "push", "-q", "origin", "guide")
+        [first] = self.add("a")
+        def then(log):
+            if not self.stacked_started(log): return False
+            # In the bare origin, so that no fetch of the worker's meets a lock on the clone's refs.
+            run(self.origin, "git", "update-ref", "refs/heads/main", moved)
+            return True
+        log = self.worked("b", then, ends=(1, 3))  # the stacked gate's lane ends only by its cancel
+        b = self.added("b")
+        self.assertEqual((self.state(first)["state"], b["state"]), ("landed", "landed"), log)
+        self.assertIn("carried the result over 1 file(s) on main: doc/guide.md", log)
+        self.assertIn("is thrown away, since the batch below it did not land at the tip it was stacked on: queued "
+                      "again", log)
+        self.assertEqual(self.stacked_ends(), [mq.CANCELED], log)
+        self.assertEqual([item["status"] for item in b["logs"] if item["lane"] == "gate"], [mq.CANCELED, 0], log)
+        self.assertEqual(self.gates(), 3, log)
+
     def test_a_batch_that_fails_throws_away_the_gate_stacked_on_it(self):
         """The batch below fails: its stacked gate is canceled, and the entry gates again on main and lands."""
         self.commit("bad", "a", "x"); self.commit("hold", "a", start="a"); self.commit("b", "b")
