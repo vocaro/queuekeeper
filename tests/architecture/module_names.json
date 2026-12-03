@@ -104,6 +104,7 @@
     "queuekeeper_apple.xctest_shards",
     "queuekeeper_dashboard",
     "queuekeeper_dashboard.admission_ids",
+    "queuekeeper_dashboard.now",
     "queuekeeper_dashboard.panels",
     "queuekeeper_dashboard.panels.about",
     "queuekeeper_dashboard.panels.activity",

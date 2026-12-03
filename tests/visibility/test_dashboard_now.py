@@ -1,0 +1,239 @@
+"""The Now tab's sections as data (queuekeeper_dashboard.now): that any UI can draw them, what they say in each state,
+and that one agent session's entries can be had alone."""
+import json
+from pathlib import Path
+import re
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
+import host_isolation  # noqa: F401 -- first, as every test module
+from queuekeeper import health, merge_queue as mq
+from queuekeeper_dashboard import now
+from queuekeeper_dashboard.panels import queue
+from test_support import dashboard as test_dashboard
+
+# Each kind of text a section holds as an object rather than as a string.
+TIMES = {"since", "ago", "time", "minute", "clock"}
+LINKS = {"panel": {"panel", "repository"}, "entry": {"repository", "entry"}, "gate": {"repository", "gate", "round"},
+         "log": {"repository", "log"}, "url": {"url"}}
+
+
+def waiting():
+    return [{"id": "a1", "state": "testing", "subject": "Add <b>bold</b>", "submitted": 100.0, "session": "s1",
+             "landing": {"from": 3600, "to": 7200, "rounds": 1, "basis": ["x"]}},
+            {"id": "a2", "state": "testing", "subject": "Two", "submitted": 110.0, "session": "s2"},
+            {"id": "a3", "state": "queued", "subject": "Three", "submitted": 120.0, "session": "s2",
+             "landing": {"unknown": "the queue is held"}},
+            {"id": "a4", "state": "queued", "submitted": 130.0, "session": "s1"}]
+
+
+def answer(waiting=(), gates=(), bisect=None, attention=(), lines=(), **changes):
+    """A repository's Queue answer before queue.finish, with a forecast and a sign."""
+    round_ = {"name": "r1", "entries": [one["id"] for one in waiting if one["state"] == "testing"], "bisect": bisect,
+              "gates": list(gates)} if gates else None
+    return {"overview": {"level": "active", "headline": "Testing 2 entries", "detail": "2 more waiting.", "lines": list(lines),
+                         "counts": {"waiting": len(waiting), "landed": 0, "cameBack": 0}, "trend": {"medianGateSeconds": 250}},
+            "health": {"verdict": "good", "level": health.OK, "label": "All good", "sentence": "All is well.",
+                       "signs": [health.sign("progress", health.OK, "testing 2 entries", "Testing 2")],
+                       "forecast": {"waiting": 2, "clearsAt": 900.0}, "findings": []},
+            "worker": True, "held": None, "round": round_, "waiting": list(waiting), "recent": [], "ungated": [],
+            "flow": {"agents": [], "macs": [], "back": None}, "attention": list(attention), **changes}
+
+
+GATES = [{"role": "batch", "lane": "gate", "mac": "this Mac", "began": 50.0, "phase": "testing", "entries": ["a1"], "log": "r1-gate.log"},
+         {"role": "stacked", "lane": "lint", "began": 60.0, "waiting": "a Mac", "entries": ["a1", "a2"]}]
+ITEMS = [{"level": "danger", "title": "Held", "text": "The queue is held for the owner"},
+         {"level": "warning", "title": "Came back", "at": 40.0, "text": "Zero", "entry": "a0", "session": "s1", "log": "r0-gate.log",
+          "reason": "Its gate failed.", "detail": "its gate failed: fix it"},
+         {"level": "notice", "title": "Flaky", "at": 30.0, "text": "t.T.test_x", "issue": "https://x/y/issues/7"}]
+LINES = [{"panel": "farm", "title": "Macs", "text": "short of memory", "level": "warning"},
+         {"panel": "history", "title": "Day", "text": "fine", "level": "plain"},
+         {"panel": "queue", "title": "Needs you", "text": "held", "level": "danger"}]
+
+
+def full():
+    return answer(waiting(), [dict(one) for one in GATES], attention=ITEMS, lines=LINES)
+
+
+def sections(found, session=None, several=False):
+    """{id: section} of the answer found, for one repository or, several, for every repository with it as alpha."""
+    done = queue.finish("alpha", found, session)
+    if several: done = queue.combine([("alpha", done, None)], 1000.0, session)
+    return {one["id"]: one for one in done["sections"]}
+
+
+def nested(value):
+    """Every object inside value, with the key each is under."""
+    found = []
+    def walk(key, one):
+        if isinstance(one, dict):
+            found.append((key, one))
+            for name, inside in one.items(): walk(name, inside)
+        elif isinstance(one, list):
+            for inside in one: walk(key, inside)
+    walk(None, value)
+    return found
+
+
+class Sections(unittest.TestCase):
+    def test_they_are_plain_json_with_no_markup_styles_or_addresses_of_the_dashboards(self):
+        for several in (False, True):
+            with self.subTest(several=several):
+                found = list(sections(full(), several=several).values())
+                self.assertEqual(json.loads(json.dumps(found, allow_nan=False)), found)
+                for key, one in nested(found):
+                    self.assertEqual({"class", "html", "href", "style", "tag_name"} & set(one), set())
+                    if key == "link": self.assertEqual(set(one) - {"to"}, LINKS[one["to"]])
+                    if "as" in one: self.assertTrue(set(one) == {"at", "as"} and one["as"] in TIMES, one)
+                # A subject that looks like markup is text as it is; nothing else does.
+                self.assertEqual(set(re.findall(r"</?\w+>", json.dumps(found))), {"<b>", "</b>"})
+                self.assertNotIn("/r/alpha", json.dumps(found))
+                self.assertEqual([one["id"] for one in found], ["verdict", "attention", "queue"])
+
+    def test_the_queue_lists_gates_and_entries_front_to_back(self):
+        found = sections(full())["queue"]
+        self.assertEqual((found["heading"], found["summary"]), ("Queue", "2 testing · 2 waiting"))
+        testing, following = found["groups"]
+        self.assertEqual((testing["heading"], following["heading"], following["summary"]), ("Testing", "Up next", "in the order it is taken"))
+        batch, stacked = testing["gates"]
+        self.assertEqual((batch["title"], batch["facts"], batch["time"]), ("Current batch", ["gate", "testing", "this Mac"], {"at": 50.0, "as": "since"}))
+        self.assertEqual(batch["bar"], {"from": 50.0, "usual": 250, "lateAt": 300.0, "text": "Median 4m 10s"})
+        # Only the gate lane has a usual time here, and a gate that waits says so rather than its phase.
+        self.assertEqual((stacked["title"], stacked["facts"], "bar" in stacked), ("Testing ahead", ["lint", "Waiting"], False))
+        one = testing["rows"][0]
+        self.assertEqual((one["pill"], one["title"], one["link"]), ({"text": "testing", "tone": "active"}, "Add <b>bold</b>",
+                         {"to": "entry", "repository": "alpha", "entry": "a1"}))
+        self.assertEqual(one["facts"], ["a1", ["lands ", "about ", {"at": 3600, "as": "minute"}, " to ", {"at": 7200, "as": "minute"}]])
+        self.assertEqual([(row["id"], row["place"], row["title"]) for row in following["rows"]], [("a3", 1, "Three"), ("a4", 2, "a4")])
+        self.assertNotIn("empty", testing)
+        self.assertNotIn("tag", one)
+
+    def test_an_unknown_estimate_is_left_out_of_a_rows_facts_and_said_on_the_entrys_page(self):
+        row = sections(full())["queue"]["groups"][1]["rows"][0]
+        self.assertEqual((row["facts"], row["landing"]), (["a3"], "unknown: the queue is held"))
+        facts = {one["label"]: one["text"] for one in now.entry_facts(waiting()[2], "alpha")}
+        self.assertEqual((facts["Estimated landing"], facts["Session"]), ("unknown: the queue is held", "s2"))
+        self.assertNotIn("Estimated from", facts)
+        # A range within one minute is one time.
+        self.assertEqual(now.landing({"from": 3600, "to": 3659}), ["about ", {"at": 3600, "as": "minute"}])
+        self.assertEqual(now.landing(None), "")
+
+    def test_an_empty_queue_says_so(self):
+        for several in (False, True):
+            found = sections(answer(), several=several)
+            self.assertEqual(set(found), {"verdict", "queue"})
+            self.assertEqual([group["empty"] for group in found["queue"]["groups"]],
+                             ["Nothing is being tested.", "Nothing is waiting for a round."])
+        # A round whose entries are gone still shows its gates, with no line that nothing is tested.
+        self.assertNotIn("empty", sections(answer(gates=GATES))["queue"]["groups"][0])
+
+    def test_a_bisect_says_its_halves(self):
+        for bisect, said in (({"suspects": 4, "older": 2, "newer": 0}, "bisecting 4 entries: older half 2, newer half waiting for the older"),
+                             ({"suspects": 1, "older": 1, "newer": 1}, "bisecting 1 entry: older half 1, newer half 1")):
+            found = answer(waiting(), GATES, bisect)
+            self.assertEqual(sections(found)["queue"]["groups"][0]["notes"], [said])
+            self.assertEqual(sections(found, several=True)["queue"]["groups"][0]["notes"], ["alpha: " + said])
+
+    def test_what_needs_attention_is_the_queues_items_then_the_other_panels_lines_that_press(self):
+        found = sections(full())["attention"]
+        self.assertEqual((found["heading"], found["summary"]), ("Needs attention", "4 items"))
+        self.assertEqual([(row["level"], row["title"]) for row in found["rows"]],
+                         [("danger", "Held"), ("warning", "Came back"), ("notice", "Flaky"), ("warning", "Macs")])
+        held, back, flaky, macs = found["rows"]
+        self.assertEqual((held["text"], "time" in held, held["links"]), ("The queue is held for the owner", False, []))
+        self.assertEqual((back["time"], back["reason"], back["detail"]["text"]), ({"at": 40.0, "as": "ago"}, "Its gate failed.", "its gate failed: fix it"))
+        self.assertEqual([one["text"] for one in back["links"]], ["Entry", "Log"])
+        self.assertEqual(flaky["links"], [{"text": "Issue 7", "link": {"to": "url", "url": "https://x/y/issues/7"}}])
+        self.assertEqual(macs["links"], [{"text": "Open", "link": {"to": "panel", "panel": "farm", "repository": "alpha"}}])
+        # Where every repository is shown, an item names its own and a shared panel opens for all of them.
+        rows = sections(full(), several=True)["attention"]["rows"]
+        self.assertEqual((rows[0]["tag"]["repository"], rows[-1]["links"][0]["link"]["repository"]), ("alpha", None))
+        # A reason that is the whole of it has nothing more to open.
+        same = answer(attention=[{**ITEMS[1], "detail": ITEMS[1]["reason"]}])
+        self.assertNotIn("detail", sections(same)["attention"]["rows"][0])
+
+    def test_no_worker_and_stuck_are_worded_as_the_queue_panel_says_them(self):
+        items = queue.attention({"waiting": [{"id": "a"}], "round": {"gates": {"batch": {"lane": "gate", "stuck": "silent"}}}}, [], 1000.0)
+        rows = sections(answer(attention=items))["attention"]["rows"]
+        self.assertEqual([(row["title"], row["text"]) for row in rows],
+                         [("No worker", "1 waiting with no worker; `qk queue resume` starts one"), ("Stuck", "The batch gate: silent")])
+
+    def test_the_verdict_has_its_forecast_and_signs(self):
+        found = sections(full())["verdict"]
+        self.assertEqual((found["level"], found["label"], found["summary"], found["text"]),
+                         ("ok", "All good", "Testing 2 entries. 2 more waiting.", "All is well."))
+        self.assertEqual(found["forecast"], {"heading": "Forecast", "text": ["Clears about ", {"at": 900.0, "as": "time"}],
+                                             "bar": {"to": 900.0, "late": False, "from": 50.0}})
+        sign, = found["signs"]
+        self.assertEqual((sign["title"], sign["text"], sign["detail"], sign["link"]),
+                         ("Progress", "Testing 2", "testing 2 entries", {"to": "panel", "panel": "queue", "repository": "alpha"}))
+        slow = full()
+        slow["health"] = {**slow["health"], "level": "warning", "forecast": {"waiting": 2, "clearsAt": 20.0}}
+        # Slower than usual: around, and late; and with nothing left of the forecast there is no share to fill.
+        self.assertEqual(sections(slow)["verdict"]["forecast"], {"heading": "Forecast", "text": ["Clears around ", {"at": 20.0, "as": "time"}],
+                                                                 "bar": {"to": 20.0, "late": True}})
+        self.assertNotIn("forecast", sections({**full(), "health": {**full()["health"], "forecast": None}})["verdict"])
+        unjudged = sections({**full(), "health": None})["verdict"]
+        self.assertEqual((unjudged["heading"], unjudged["text"], "label" in unjudged), ("Testing 2 entries", "2 more waiting.", False))
+
+    def test_every_repositorys_pieces_name_their_own(self):
+        done = [(name, queue.finish(name, full()), None) for name in ("alpha", "beta")]
+        found = {one["id"]: one for one in queue.combine(done, 1000.0)["sections"]}
+        self.assertEqual(found["verdict"]["summary"], "2 repositories · 4 testing · 8 in the queues")
+        testing, following = found["queue"]["groups"]
+        self.assertEqual([(gate["title"], gate["mark"], gate["facts"][0]) for gate in testing["gates"]],
+                         [("alpha", "alpha", "Current batch"), ("alpha", "alpha", "Testing ahead"),
+                          ("beta", "beta", "Current batch"), ("beta", "beta", "Testing ahead")])
+        self.assertEqual({row["tag"]["text"] for row in testing["rows"]}, {"alpha", "beta"})
+        # A place is an entry's in its own repository's queue.
+        self.assertEqual([(row["repository"], row["place"]) for row in following["rows"]], [("alpha", 1), ("beta", 1), ("alpha", 2), ("beta", 2)])
+        self.assertEqual(following["summary"], "oldest first, each in its own repository's queue")
+
+    def test_a_session_has_its_own_entries_their_gates_and_what_concerns_every_session(self):
+        for several in (False, True):
+            with self.subTest(several=several):
+                found = sections(full(), "s2", several)
+                testing, following = found["queue"]["groups"]
+                self.assertEqual([row["id"] for group in (testing, following) for row in group["rows"]], ["a2", "a3"])
+                self.assertEqual({row["session"] for row in testing["rows"] + following["rows"]}, {"s2"})
+                self.assertEqual([gate["id"] for gate in testing["gates"]], ["stacked"])
+                self.assertEqual(found["queue"]["summary"], "1 testing · 1 waiting")
+                # The place is still the one in the whole queue, and the verdict is the whole queue's.
+                self.assertEqual(sections(full(), "s1", several)["queue"]["groups"][1]["rows"][0]["place"], 2)
+                self.assertEqual(found["verdict"], sections(full(), None, several)["verdict"])
+                # s1's entry that came back is not s2's to see; the hold is.
+                titles = [row["title"] for row in found["attention"]["rows"]]
+                self.assertEqual(("Held" in titles, "Came back" in titles), (True, False))
+                self.assertIn("Came back", [row["title"] for row in sections(full(), "s1", several)["attention"]["rows"]])
+                none = sections(full(), "another", several)["queue"]
+                self.assertEqual([group["empty"] for group in none["groups"]],
+                                 ["None of this session's entries is being tested.", "None of this session's entries waits for a round."])
+
+    def test_a_gates_page_says_its_facts_and_what_testing_ahead_means(self):
+        facts = {one["label"]: one for one in now.gate_facts(GATES[0], "alpha")}
+        self.assertEqual((facts["Status"]["text"], facts["Elapsed"]["text"]), ("Running", {"at": 50.0, "as": "since"}))
+        self.assertEqual(facts["Output"]["link"], {"to": "log", "repository": "alpha", "log": "r1-gate.log"})
+        self.assertNotIn("Waiting for", facts)
+        self.assertEqual([len(now.gate_notes(gate)) for gate in GATES], [0, 1])
+
+    def test_a_fixed_duration_reads_as_a_ticking_one(self):
+        self.assertEqual([now.span(seconds) for seconds in (0, 45, 250, 3900, 90061)], ["0s", "45s", "4m 10s", "1h 5m", "1d 1h"])
+
+
+class FromAQueue(test_dashboard.Fixture):
+    def test_a_real_queues_answer_has_the_sections_and_is_filtered_by_the_requests_session(self):
+        for name in ("one", "two"):
+            self.commit(f"{name}.txt", name)
+            self.add(name)
+        state = mq.snapshot(self.repo)
+        for entry, session in zip(state["waiting"], ("s1", "s2")): entry["agentSession"] = session
+        self.one.snapshot = lambda: state
+        of = lambda found: next(one for one in found["sections"] if one["id"] == "queue")["groups"][1]["rows"]
+        self.assertEqual([row["session"] for row in of(queue.data(self.one, {}))], ["s1", "s2"])
+        self.assertEqual([row["session"] for row in of(queue.data(self.one, {"session": "s2"}))], ["s2"])
+        self.assertEqual([row["place"] for row in of(queue.everywhere({"project": self.one}, {"session": "s2"}))], [2])
+        json.dumps(queue.data(self.one, {}), allow_nan=False)
+
+
+if __name__ == "__main__": unittest.main()
