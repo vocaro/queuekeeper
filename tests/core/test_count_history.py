@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import count_history, remote
+from queuekeeper import count_history, merge_queue, remote
 
 HERE = "this Mac"
 
@@ -187,6 +187,88 @@ class CountHistoryTests(unittest.TestCase):
                 self.assertNotIn("final paragraph", why)
         git(self.root, "reset", "-q", "--hard", first)
         self.assertEqual(self.run_at(self.commit("Remove tests\n\nTests-Removed: gate"), 25)[0], None)
+
+    def moved_history(self, paired=5314, paired_skipped=0, skipped=0):
+        """mac-b's pass, then mac-a's last pass, then a commit that removed 18 tests with no trailer, which mac-b passed with 5296, then
+        an unrelated commit that is main's base. Returns (mac-a's baseline, the removing commit, the base)."""
+        before = self.commit("Add more tests")
+        self.keep(before, paired, mac="mac-b", skipped=paired_skipped)
+        old = self.commit("Add tests")
+        self.keep(old, 5314 - (skipped or 0), mac="mac-a", skipped=skipped)
+        removing = self.commit("Remove nine test functions")
+        self.keep(removing, 5296, mac="mac-b")
+        return old, removing, self.commit("An unrelated change")
+
+    def test_a_fall_that_a_later_pass_on_main_on_another_mac_shows_is_not_held_against_a_run(self):
+        """vocaro/queuekeeper#446: 18 tests removed on main with no trailer, and the next unrelated entry on a Mac whose
+        last pass preceded them ran 18 fewer."""
+        old, removing, base = self.moved_history()
+        why, said = self.run_at(base, 5296, mac="mac-a")
+        self.assertIsNone(why)
+        self.assertIn(f"which main's own count explains: mac-b's whole run passed at {removing[:12]}", said[0])
+        self.assertIn(f"after {base[:12]} An unrelated change, {removing[:12]} Remove nine test functions", said[0])
+        self.assertIn("18 fewer than the 5314", said[0])
+        # The tests that run selected, less those this run skipped, are the count: skips differ between Macs.
+        self.assertIsNone(self.run_at(base, 5290, mac="mac-a", skipped=6)[0])
+        self.assertIsNotNone(self.run_at(base, 5289, mac="mac-a", skipped=6)[0])
+
+    def test_a_run_below_the_later_pass_still_fails_and_names_the_commits_main_took(self):
+        """The negative controls: an entry that removes more, or a run that skips some, is not excused, and without a
+        later pass no count can tell the entry's removal from main's."""
+        old, removing, base = self.moved_history()
+        why, said = self.run_at(base, 5295, mac="mac-a")
+        self.assertEqual(said, [])
+        self.assertIn(f"gate executed 5295 tests, 19 fewer than the 5314 its last passing whole run on mac-a executed "
+                      f"at {old[:12]}", why)
+        self.assertIn(f"Since that run main took 2 commits ({base[:12]} An unrelated change, "
+                      f"{removing[:12]} Remove nine test functions), none of which says Tests-Removed: gate", why)
+        self.assertIn(f"add the trailer `Tests-Removed: gate` to a commit after {old[:12]}", why)
+        self.assertTrue(merge_queue.COUNT_SHORT_MAIN_MOVED.search(why))
+        # A run that skips more than its tests selected falls short of main's selection.
+        self.assertIsNotNone(self.run_at(base, 5290, mac="mac-a", skipped=5)[0])
+        # Without a passing run after the baseline the fall stands, with the commits named, and no entry is blamed.
+        self.keep(removing, 5296, mac="mac-b", outcome="failed", status=2)
+        why, _ = self.run_at(base, 5296, mac="mac-a")
+        self.assertIn("18 fewer than the 5314", why)
+        self.assertTrue(merge_queue.COUNT_SHORT_MAIN_MOVED.search(why))
+
+    def test_a_mac_that_selects_fewer_or_unpaired_excuses_nothing(self):
+        """A Mac with one simulator, or no bundle, passes with fewer tests: only a Mac whose own pass at or below the
+        baseline selected exactly what the baseline selected can show what main removed since."""
+        for label, arguments, skipped in (("a smaller selection", {"paired": 5000}, 0),
+                                          ("a larger selection", {"paired": 5400}, 0),
+                                          ("no skipped count of its own", {"paired_skipped": None}, 0),
+                                          ("no skipped count in the baseline", {"skipped": None}, None)):
+            with self.subTest(label):
+                old, removing, base = self.moved_history(**arguments)
+                self.assertIsNotNone(self.run_at(base, 5296, mac="mac-a")[0], label)
+        # The same selection, split differently between executed and skipped, pairs.
+        old, removing, base = self.moved_history(paired=5300, paired_skipped=14)
+        self.assertIsNone(self.run_at(base, 5296, mac="mac-a")[0])
+        # The newest eligible later pass is used: a smaller-selecting Mac's run after it excuses nothing, and a third
+        # Mac that pairs excuses what it shows.
+        newest = self.commit("Remove more")
+        self.keep(newest, 5000, mac="mac-c")
+        self.assertIsNone(self.run_at(newest, 5296, mac="mac-a")[0])
+        self.assertIsNotNone(self.run_at(newest, 5295, mac="mac-a")[0])
+
+    def test_only_a_later_whole_pass_with_both_counts_on_another_mac_at_a_commit_of_main_explains_a_fall(self):
+        old, removing, base = self.moved_history()
+        cases = [{"arguments": ["-k", "x"]}, {"snapshot": True}, {"skipped": None}, {"executed": None}]
+        for keys in cases:
+            with self.subTest(keys):
+                self.keep(removing, **{"executed": 5296, "mac": "mac-b", **keys})
+                self.assertIsNotNone(self.run_at(base, 5296, mac="mac-a")[0])
+        self.keep(removing, 5296, mac="mac-b")
+        self.assertIsNone(self.run_at(base, 5296, mac="mac-a")[0])
+        # A pass on a branch not yet on main is no evidence of what main has: an entry's own pass lowers nothing.
+        git(self.root, "checkout", "-q", "-b", "entry", base)
+        head = self.commit("The entry removes more tests")
+        self.keep(head, 5200, mac="mac-b")
+        self.assertIsNotNone(self.run_at(head, 5200, mac="mac-a")[0])
+        # A trailer still acknowledges a fall, as before.
+        trailer = self.commit("Remove more\n\nTests-Removed: gate")
+        self.assertIsNone(self.run_at(trailer, 5200, mac="mac-a")[0])
 
     def test_no_history_holds_a_run_to_nothing(self):
         self.assertEqual(self.run_at(self.commit(), 0), (None, []))

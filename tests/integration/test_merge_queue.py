@@ -2271,6 +2271,126 @@ class PassingTestsFailedGate(Fixture):
         self.assertIn("gate failed though qk unittest's verdict was OK", why)
 
 
+# A lane that is no qk unittest, whose tests all passed, and whose count is short as qk run says it
+# (vocaro/queuekeeper#446): with a file named short in its tree it exits 2 as the count check does, held to the pass
+# at the commit that published the lane, and with one named moved it adds that main took commits since.
+SHORT_COUNT_LANE = """import pathlib, subprocess, sys
+with open(sys.argv[-1], "a") as counter: counter.write("x")
+if pathlib.Path("short").exists():
+    baseline = subprocess.run(["git", "log", "-1", "--format=%h", "--grep=Gate on a lane that counts"],
+                              capture_output=True, text=True).stdout.strip()
+    moved = (". Since that run main took 1 commit (89abcdef0123 Change the tests), none of which says "
+             "Tests-Removed: gate" if pathlib.Path("moved").exists() else "")
+    print("queuekeeper: gate executed 5296 tests, 18 fewer than the 5314 its last passing whole run on mac-a executed "
+          f"at {baseline} (gate.json){moved}. If tests were removed on purpose, add the trailer "
+          "`Tests-Removed: gate` to a commit after " + baseline, file=sys.stderr)
+    sys.exit(2)
+"""
+SWIFT_TESTS = "final class AppTests: XCTestCase {\n    func testOne() {}\n    func testTwo() {}\n    func testThree() {}\n}\n"
+SWIFT_FEWER = "final class AppTests: XCTestCase {\n    func testOne() {}\n}\n"
+
+
+class CountFellSinceBaselineGate(Fixture):
+    """A gate whose count is short of a pass main has moved on from holds the queue, and sends back no entry, only when
+    the sources show that main removed tests and no entry did (vocaro/queuekeeper#446); with an entry that removes
+    tests, or none that does, it is blamed or bisected as any failed gate."""
+    def setUp(self):
+        super().setUp()
+        config = self.config()
+        config["lanes"]["gate"] = {"command": ["python3", "tools/gate.py", str(self.counter)]}
+        (self.repo / "tools").mkdir(exist_ok=True)
+        (self.repo / "tools/gate.py").write_text(SHORT_COUNT_LANE)
+        (self.repo / "Tests").mkdir(exist_ok=True)
+        (self.repo / "Tests/AppTests.swift").write_text(SWIFT_TESTS)
+        (self.repo / "Tests/MoreTests.swift").write_text(SWIFT_TESTS)
+        run(self.repo, "git", "add", ".")
+        self.publish(config, "Gate on a lane that counts")
+
+    def main_takes(self, removes, message="Change the tests"):
+        """A commit on main, which removes tests from one file when removes, and marks that main moved."""
+        run(self.repo, "git", "fetch", "-q", "origin")
+        run(self.repo, "git", "checkout", "-q", "-B", "work", "origin/main")
+        (self.repo / "moved").write_text("moved")
+        if removes: (self.repo / "Tests/MoreTests.swift").write_text(SWIFT_FEWER)
+        run(self.repo, "git", "add", ".")
+        run(self.repo, "git", "commit", "-qm", message)
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+
+    def entry_short(self, branch, removes):
+        """An entry that makes the gate's count short, and removes tests from one file when removes."""
+        run(self.repo, "git", "fetch", "-q", "origin")
+        run(self.repo, "git", "checkout", "-q", "-B", branch, "origin/main")
+        (self.repo / "short").write_text("short")
+        if removes: (self.repo / "Tests/AppTests.swift").write_text(SWIFT_FEWER)
+        run(self.repo, "git", "add", ".")
+        run(self.repo, "git", "commit", "-qm", f"Entry {branch}")
+
+    def queued(self, *branches):
+        with patch.object(mq, "checked_before_running"): return self.add(*branches)
+
+    def work_said(self):
+        with contextlib.redirect_stdout(io.StringIO()) as said: self.assertEqual(self.work(), 0)
+        return said.getvalue()
+
+    def test_a_short_count_that_main_removed_and_no_entry_did_holds_and_sends_back_nobody(self):
+        self.main_takes(removes=True)
+        self.commit("c", "c")
+        self.entry_short("short", removes=False)
+        ids = self.queued("c", "short")
+        log = self.work_said()
+        self.assertEqual([self.state(i)["state"] for i in ids], ["queued"] * 2, log)
+        self.assertEqual(self.gates(), 1, log)
+        held = mq.Queue(self.repo).held()
+        self.assertTrue(held.startswith("for a session, not the owner: gate ran too few tests, though every test it ran "
+                                        "passed, and the commits main took since the count it is held to remove test "
+                                        "definitions while no entry of the batch's 2 does"), held)
+        self.assertIn("gate executed 5296 tests, 18 fewer than the 5314", held)
+        self.assertIn("No entry is sent back", held)
+        self.assertNotIn(": bisecting", log)
+
+    def test_an_entry_that_removes_tests_with_no_trailer_is_sent_back_though_main_moved_too(self):
+        for main_removes in (False, True):
+            with self.subTest(main_removes=main_removes):
+                self.main_takes(removes=main_removes)
+                self.entry_short(f"short{main_removes}", removes=True)
+                [entry] = self.queued(f"short{main_removes}")
+                self.work_said()
+                self.assertEqual(self.state(entry)["state"], "failed")
+                self.assertIsNone(mq.Queue(self.repo).held())
+
+    def test_a_short_count_that_neither_main_nor_an_entry_removed_is_blamed_as_any_failure(self):
+        self.main_takes(removes=False)
+        self.commit("c", "c")
+        self.entry_short("short", removes=False)
+        ids = self.queued("c", "short")
+        log = self.work_said()
+        self.assertEqual([self.state(i)["state"] for i in ids], ["landed", "failed"], log)
+        self.assertNotIn("holding", log)
+        self.assertIsNone(mq.Queue(self.repo).held())
+
+    def test_a_group_in_which_another_lane_failed_too_is_blamed_as_any_failure(self):
+        self.main_takes(removes=True)
+        self.entry_short("short", removes=False)
+        [entry] = self.queued("short")
+        read = mq.Worker.read_group
+        def two_failed(worker, *args, **kwargs):
+            found = read(worker, *args, **kwargs)
+            worker.group_failed = ["ios-tests", "mac-tests"]
+            return found
+        with patch.object(mq.Worker, "read_group", two_failed): self.work_said()
+        self.assertEqual(self.state(entry)["state"], "failed")
+        self.assertIsNone(mq.Queue(self.repo).held())
+
+    def test_a_git_error_leaves_the_failure_as_it_was(self):
+        self.main_takes(removes=True)
+        self.entry_short("short", removes=False)
+        [entry] = self.queued("short")
+        with patch.object(mq.Worker, "net_removed", side_effect=subprocess.CalledProcessError(128, "git")):
+            self.work_said()
+        self.assertEqual(self.state(entry)["state"], "failed")
+        self.assertIsNone(mq.Queue(self.repo).held())
+
+
 # A stand-in smoke lane, run by the real qk run with the Apple plugin. Each gate takes the next word of the fixture's
 # plan file: pass passes; crash fails its one test with XCTest's SpringBoard crash and leaves the simulator's crash
 # report in the fixture's reports folder; uncorroborated fails so with no report; mixed adds a test that failed an

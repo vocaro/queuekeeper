@@ -892,6 +892,17 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   group is judged by the dispatching Mac, including groups whose receipts come back in an outer
   lane's results. A serial reference is checked but does not set the baseline. A `Tests-Removed:`
   trailer names the member and counts only in a commit after the run compared with.
+  A run short of its Mac's own baseline is excused when `later_pass` finds a passing whole run on
+  another Mac, at a commit of `main` after the baseline and at or below the run's base, with both
+  counts, from a Mac that `selects_alike` (its newest pass at or below the baseline has the baseline's
+  executed plus skipped, and both skipped counts are recorded), and the run reaches that run's
+  selected tests less its own skips (vocaro/queuekeeper#446). Without one, the message names the
+  commits of `main` since the baseline (`MAIN_MOVED`). For a lane that is not `qk unittest`,
+  `Worker.moved_count` then reads the baseline's id from the line (`COUNT_BASELINE`) and holds the queue
+  with no entry blamed only when no applied entry's commits remove more test definitions than they add
+  (`ANY_TEST_DEFINITION`, a small cross-language match) and the diff from the baseline to the gate's
+  base does; otherwise, or on any Git error, the failure is blamed or bisected as before. A `qk unittest`
+  lane goes through `weigh_passed`.
   `exactTests` lanes are held to their own count instead.
 - **Outcome details.** A failure before any test (exit 4, `lane_report.before_tests`) quotes the
   log's last error under `beforeTests`. A run that failed or was unmeasured without counting or
