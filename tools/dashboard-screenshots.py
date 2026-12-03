@@ -107,12 +107,14 @@ REPOSITORIES = [
     {"name": "harbor-mac", "level": "idle", "headline": "Idle", "detail": "Nothing is waiting.", "waiting": 0},
 ]
 
+# When the round may land (queue.estimate).
+ESTIMATE = {"from": ago(-180), "to": ago(-540), "rounds": 1, "basis": ["20 passing rounds on studio.local"]}
 # Each entry as the panel gives it, with whose it is (queue.agent) as "by".
 WAITING = [
     {"id": E["0412"], "state": "testing", "subject": "Cache decoded thumbnails between launches",
-     "branch": "claude/thumbnail-cache", "commits": 2, "submitted": ago(410), "by": "Claude"},
+     "branch": "claude/thumbnail-cache", "commits": 2, "submitted": ago(410), "by": "Claude", "landing": ESTIMATE},
     {"id": E["0413"], "state": "testing", "subject": "Fix the share sheet on iPad",
-     "branch": "claude/issue-42-share-sheet-ipad", "submitted": ago(365), "by": "Claude"},
+     "branch": "claude/issue-42-share-sheet-ipad", "submitted": ago(365), "by": "Claude", "landing": ESTIMATE},
     {"id": E["0415"], "state": "queued", "subject": "Add VoiceOver labels to the editor toolbar",
      "branch": "toolbar-labels", "submitted": ago(120), "by": "Person"},
     {"id": E["0416"], "state": "queued", "subject": "Show progress while a notebook imports",

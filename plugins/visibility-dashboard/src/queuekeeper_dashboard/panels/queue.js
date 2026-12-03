@@ -263,7 +263,9 @@ QK.panel("queue", {
             h("p", { class: "mono wrap" }, one.id)),
           h("div", { class: "card" }, h("h2", null, "Details"), facts([
             ["Status", one.state], ["Branch", one.branch], ["Submitted", QK.clock(one.submitted)],
-            ["Settled", QK.clock(one.settled)], ["Commits", one.commits], ["Tip", one.tip], ["Base", one.base],
+            ["Estimated landing", QK.landing(one.landing)],
+            ["Estimated from", one.landing && one.landing.basis ? one.landing.basis.join("; ") : null],
+            ["Session", one.session], ["Settled", QK.clock(one.settled)], ["Commits", one.commits], ["Tip", one.tip], ["Base", one.base],
             ["Landed as", one.landedAs], ["Priority", one.front ? "Front of the queue" : null],
             ["Checks", one.noGate ? "Gate bypass requested" : one.ungated ? "Landed ungated" : null],
             ["Flaky tests", one.flakes], ["Output", log(one.log)]])),

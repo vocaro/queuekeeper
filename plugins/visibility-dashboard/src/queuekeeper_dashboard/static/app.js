@@ -30,7 +30,8 @@
     const repository = found.repository || context.repository;
     const log = name => name ? h("a", { href: QK.logHref(context, repository, name) }, "log") : null;
     const settled = typeof found.settled === "number";
-    const facts = options.compact ? found.id : [found.id, found.branch, found.commits > 1 ? QK.count(found.commits, "commit") : null, found.note,
+    const landing = found.landing && !found.landing.unknown ? "lands " + QK.landing(found.landing) : null;
+    const facts = options.compact ? [found.id, landing].filter(Boolean).join(" · ") : [found.id, landing, found.branch, found.commits > 1 ? QK.count(found.commits, "commit") : null, found.note,
       found.front ? "front of the queue" : null, found.noGate ? "no gate" : null,
       found.flakes ? QK.count(found.flakes, "flaky test") : null, found.ungated ? "landed ungated" : null]
       .filter(Boolean).join(" · ");
@@ -189,6 +190,13 @@
     const when = new Date(at * 1000), today = new Date().toDateString() === when.toDateString();
     const time = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
     return today ? time : when.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + time;
+  };
+  // An entry's estimated landing (queue.py's estimate): the hours it may land between, or why there is none.
+  QK.landing = function (found) {
+    if (!found) return "";
+    if (found.unknown) return "unknown: " + found.unknown;
+    const hour = at => QK.clock(at).replace(/:\d\d$/, ""), from = hour(found.from), to = hour(found.to);
+    return "about " + (from === to ? from : from + " to " + to);
   };
   QK.count = function (number, noun, plural) { return number + " " + (number === 1 ? noun : plural || noun + "s"); };
   QK.size = function (bytes) {

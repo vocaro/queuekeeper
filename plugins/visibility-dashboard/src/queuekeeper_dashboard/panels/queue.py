@@ -28,7 +28,20 @@ def entry(found):
     if found.get("flakes"): shown["flakes"] = len(found["flakes"])
     if found.get("ungated"): shown["ungated"] = True
     shown["by"] = agent(found)
+    if found.get("agentSession"): shown["session"] = found["agentSession"]
+    if landing := estimate(found.get("landingEstimate")): shown["landing"] = landing
     return shown
+
+
+def estimate(found):
+    """When an entry may land, from its snapshot's estimate (landing_estimate.estimates): {"from", "to", "rounds",
+    "basis"} with the clock's times, since a page is drawn after the snapshot the estimate counts from, or {"unknown":
+    why}; None for an entry with no estimate, as one settled."""
+    if not isinstance(found, dict): return None
+    if "unknown" in found: return {"unknown": found["unknown"]}
+    now = time.time()
+    return {"from": round(now + found["low"]), "to": round(now + found["high"]), "rounds": found["rounds"],
+            "basis": found["basis"]}
 
 
 def gate(role, found):
