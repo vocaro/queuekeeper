@@ -292,10 +292,10 @@ class CommandTests(unittest.TestCase):
             (root / "README.md").write_text("`qk land`, `qk docs check`, `qk serve --open`, `qk watch`, `qk unity test`\n")
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(cli.main(["--project", str(root), "docs", "check"]), 0, printed.getvalue())
-            (root / "README.md").write_text("Then type `qk dashboard`.\n")
+            (root / "README.md").write_text("Then type `qk sevre`.\n")
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(cli.main(["--project", str(root), "docs", "check"]), 1)
-            self.assertEqual(printed.getvalue().strip(), f"{root / 'README.md'}:1: names no qk command: qk dashboard")
+            self.assertEqual(printed.getvalue().strip(), f"{root / 'README.md'}:1: names no qk command: qk sevre")
 
 
 if __name__ == "__main__":

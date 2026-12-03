@@ -12,6 +12,7 @@ HELP = "serve a read-only web page of the queue on this Mac"
 
 
 def register():
-    from . import registry, server
+    from . import command, registry, server
     plugins.COMMANDS["serve"] = (HELP, server.main)
+    plugins.COMMANDS["dashboard"] = (command.HELP, command.main)
     plugins.AFTER_EVENT.append(registry.note)

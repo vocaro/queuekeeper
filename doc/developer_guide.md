@@ -2307,6 +2307,11 @@ The panel's answer holds them as `sections`, a list in the order the tab shows t
 them, the Needs attention rows about them, and the rows about no entry, such as a hold. The verdict
 stays the whole queue's. The rest of the answer is the panel's own and may change.
 
+With no server running, `qk dashboard now --json` prints `{"sections": [...]}` with the same sections
+for this project, or with `--all` for every repository, and takes `--session ID`. It reads only the
+queue's snapshot and journal, so the Macs' and devices' signs are `unknown`. It exits 2 when the
+queue cannot be read. Prefer the server's address where it answers.
+
 Sections are plain JSON, with no markup, style names or addresses. **Draw every text as text, never
 as markup**, since subjects and reasons are whatever was committed or logged. A key with nothing to
 say is left out unless the tables say otherwise, and a reader ignores what it does not know.

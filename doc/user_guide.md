@@ -4467,7 +4467,7 @@ until you turn it on, and each can be turned off without affecting the queue:
 |---|---|---|
 | `watch` | A live view of the queue in the terminal | `qk watch` |
 | `notify` | A banner, command or webhook when the queue needs you | `qk notify` |
-| `dashboard` | A read-only web page of every queue and Mac | `qk serve` |
+| `dashboard` | A read-only web page of every queue and Mac | `qk serve`, `qk dashboard` |
 
 ```sh
 qk visibility status            # each feature, and whether it is on
@@ -4608,6 +4608,12 @@ qk serve ../other-project # show another repository too
 - It listens on `127.0.0.1` only. `--bind ADDRESS` serves another address, with no sign-in, so
   anyone who can reach it can read the queue and its logs.
 - Serving again replaces a dashboard already on the port; `--no-replace` refuses instead.
+
+`qk dashboard now --json` prints what the Now tab shows, its verdict, what needs attention and the
+queue, as JSON for another program to draw, with no server running. It shows this project's queue,
+or with `--all` every repository's; `--session ID` keeps one agent session's entries. It asks no Mac
+or device, so the verdict cannot be better than "Can't tell". The
+[developer guide](developer_guide.md#the-now-tabs-sections) documents the JSON.
 
 ### The event journal
 
