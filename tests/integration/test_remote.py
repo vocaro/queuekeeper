@@ -4568,7 +4568,7 @@ class RemoteTests(unittest.TestCase):
     def busy_here(self):
         return self.busy_mac("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE")
 
-    def quick_dispatcher(self, *arguments):
+    def quick_dispatcher(self, *arguments, first_wait=1):
         """Run the toolkit's launcher with shorter local admission waits and retry intervals.
 
         The shorter intervals apply to this dispatcher process. Both Macs still use real admission,
@@ -4580,19 +4580,20 @@ class RemoteTests(unittest.TestCase):
             "sys.argv = sys.argv[1:]\n"
             "sys.path.insert(0, str(Path(sys.argv[0]).resolve().parents[1] / 'src/python'))\n"
             "from queuekeeper import remote\n"
-            "remote.FREE_WAIT = 1\n"
+            f"remote.FREE_WAIT = {first_wait}\n"
             "remote.OVERFLOW_WAIT = 2\n"
             "runpy.run_path(sys.argv[0], run_name='__main__')"
         )
         return [sys.executable, "-c", launch, str(self.toolkit / "bin/qk"), "--project", str(self.project), *arguments]
 
-    def waits_there(self, lane, phrase, release, hold=0):
+    def waits_there(self, lane, phrase, release, hold=0, *, first_wait=1):
         """Run `qk run LANE` from a dispatcher of its own, call release once its output has said phrase
         and the dispatcher has gone on waiting for hold seconds more, and return its status and output
         once it has ended."""
         log = Path(self.temp.name) / "dispatch.log"
         with log.open("w") as output:
-            dispatcher = subprocess.Popen(self.quick_dispatcher("run", lane), stdout=output, stderr=subprocess.STDOUT)
+            dispatcher = subprocess.Popen(self.quick_dispatcher("run", lane, first_wait=first_wait),
+                                          stdout=output, stderr=subprocess.STDOUT)
         try:
             self.until_said(log, phrase, dispatcher)
             time.sleep(hold)
@@ -5449,12 +5450,20 @@ class RemoteTests(unittest.TestCase):
     def test_a_lane_this_mac_takes_after_sending_a_snapshot_runs_only_the_tree_it_sent(self):
         # vocaro-engineering#79: a session removed a file after the snapshot went, and this Mac then ran
         # the lane over the tree without it.
+        # Both holders stay busy until the dispatcher says both Macs declined. Make one real admission
+        # attempt on each Mac before releasing the local holder.
+        free_wait(self.toolkit, 0, self.free_wait)
+        commit_all(self.toolkit)
         self.work_in_progress()
         waiting, lane = "waits for whichever Mac admits it first", self.project / ".build/queuekeeper/gate"
+
+        def fall_back(release):
+            return self.waits_there("gate", waiting, release, first_wait=0)
+
         with self.subTest("unchanged"), contextlib.ExitStack() as here, contextlib.ExitStack() as there:
             here.enter_context(self.busy_here())
             there.enter_context(self.busy_farm_mac())
-            status, output = self.waits_there("gate", waiting, here.close)
+            status, output = fall_back(here.close)
             self.assertEqual(status, 0, output)
             receipt = self.ran_here()
             sent = re.search(r"remote: sending (\w+), a snapshot of the working tree", output).group(1)
@@ -5470,7 +5479,7 @@ class RemoteTests(unittest.TestCase):
                 (self.project / "edited.txt").write_text("edited again\n")
                 here.close()
             # vocaro/queuekeeper#136: the lane refused here, exit 2, after its wait for a slot. It runs what was sent.
-            status, output = self.waits_there("gate", waiting, change)
+            status, output = fall_back(change)
             self.assertEqual(status, 0, output)
             self.assertNotIn("not run on this Mac", output)
             self.assertIn("queuekeeper: gate runs on this Mac from what was sent, ", output)
@@ -5519,7 +5528,7 @@ class RemoteTests(unittest.TestCase):
             def change():
                 settings.write_text(sent_settings + "\n")
                 here.close()
-            status, output = self.waits_there("gate", waiting, change)
+            status, output = fall_back(change)
             self.assertEqual(status, 0, output)
             self.assertNotIn("not run on this Mac", output)
             self.assertIn("queuekeeper: gate runs on this Mac with the toolkit that was sent, ", output)
@@ -5550,7 +5559,7 @@ class RemoteTests(unittest.TestCase):
             def change():
                 (self.project / "notes.txt").write_text("a session edited this meanwhile\n")
                 here.close()
-            status, output = self.waits_there("gate", waiting, change)
+            status, output = fall_back(change)
             self.assertEqual(status, 0, output)
             self.assertIn(f"queuekeeper: gate runs on this Mac from what was sent, {commit[:12]}, ", output)
             self.assertIn("A\tnotes.txt", output)
