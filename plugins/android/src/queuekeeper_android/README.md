@@ -69,7 +69,8 @@ The pool has a retention policy, which is off by default:
 While the policy is off, `qk emulator-pool reap` and its `--dry-run` work as before. They also list each member
 the policy would delete, with its last-use evidence and the note `emulatorRetention.deleteUnused is off`. A member
 whose last use cannot be shown reliably is listed as kept. The farm dry run, `reap --farm --dry-run`, reports the
-same for every active farm Mac.
+same for every active farm Mac. A dry run also reports the recorded release and newest file modification time
+for recently released members that are still within the retention window.
 
 Turn it on only after the farm dry run has shown reliable last-use times on every farm Mac
 ([#245](https://github.com/vocaro/queuekeeper/issues/245)). To turn the policy on, add this key to the project's

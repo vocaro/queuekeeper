@@ -6,6 +6,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ## Unreleased
 
 - The user guide shows how to recover a replaced commit by its kept ref from a fresh clone.
+- Android `qk emulator-pool reap --dry-run` shows last-use evidence for recently released members inside the retention window.
 - `qk devices run` warns when a reservation's notifications were already restored.
 - `qk devices take` accepts any recorded physical-device key, including names with spaces.
 - Claude Code's push guard follows the target checkout's integration rules in its refusal advice.

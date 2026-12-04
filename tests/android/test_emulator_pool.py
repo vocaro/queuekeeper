@@ -716,6 +716,22 @@ class Retention(unittest.TestCase):
                       self.pool().reap(dry_run=True)[1][0])
         self.assertEqual(self.present(), [self.FIRST, self.SECOND, self.TEMPLATE])
 
+    def test_a_dry_run_reports_last_use_for_members_inside_the_window(self):
+        for name in (self.FIRST, self.SECOND):
+            self.age(name, 1)
+        before = self.record.load()
+        released = devices.moment(before["devices"][self.FIRST]["releasedAt"]).isoformat(timespec="seconds")
+        modified = (self.folder / f"{self.FIRST}.ini").stat().st_mtime
+        changed = datetime.fromtimestamp(modified, timezone.utc).isoformat(timespec="seconds")
+        with patch.object(reap_report.farm, "active", return_value=[]), redirect_stdout(StringIO()) as stdout:
+            self.assertEqual(reap_report.print_farm(self.pool()), 0)
+        self.assertIn(f"this Mac: {self.FIRST}: retention keeps it: used within the 14-day window "
+                      f"(released {released}, files last changed {changed})", stdout.getvalue().splitlines())
+        self.inventory.assert_not_called()
+        self.assertEqual(self.record.load(), before)
+        self.assertEqual(self.present(), [self.FIRST, self.SECOND, self.TEMPLATE])
+        self.assertFalse(self.deletions.exists())
+
     def test_the_setting_is_off_and_fourteen_days_unless_the_project_says_otherwise(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.assertEqual(emulator_pool.configured_retention(root), emulator_pool.Retention(False, 14))
