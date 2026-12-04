@@ -1920,6 +1920,34 @@ gate label. The November 15 baseline covers 24 hours and six gate labels. A comp
 the same gate cohort remains open.
 [November 30 measurements in #232](https://github.com/vocaro/queuekeeper/issues/232#issuecomment-7327220862)
 
+The next three matched working days, December 1–3, use the same 09:00 to 17:00 Pacific
+window. The one-slot percentiles below cover requests that took a slot. The timeout column
+counts withdrawals with a timeout, and the blocker estimates use refused attempts.
+
+| Date | Mac | Mean jobs | Whole-host occupancy | Admitted one-slot requests | One-slot wait p95 | One-slot timeouts |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Dec 1 | Workstation | 0.39 | 8.4% | 37 | 15m19s | 58 |
+| Dec 1 | Build-host | 0.71 | 16.4% | 80 | 5s | 67 |
+| Dec 2 | Workstation | 0.08 | 4.0% | 12 | 12s | 0 |
+| Dec 2 | Build-host | 0.34 | 9.1% | 59 | 7m14s | 0 |
+| Dec 3 | Workstation | 0.60 | 8.1% | 157 | 5m31s | 11 |
+| Dec 3 | Build-host | 0.32 | 4.5% | 31 | 0s | 8 |
+
+On December 1, the largest estimate for one-slot wait on each Mac came from refusals at
+its CPU limit, about 1h41m on the workstation and 13m34s on build-host. On December 2 the
+build-host's largest estimate was also from CPU refusals (33m07s). On December 3 the
+workstation's largest was behind a whole-host holder (about 1h08m). One build-host
+whole-host request on December 2 waited 7m15s, of which an estimated 7m10s was behind older
+one-slot work. All 266 requests with recorded refusals across these six host windows had
+detailed blocker counts.
+
+EPUBLib and BreezEPUB were the only whole-host gate labels from the original six in these
+windows. The workstation's two retained journal generations start on November 20, after
+the November 15 baseline. The surviving build-host baseline uses the older wait categories
+and leaves withdrawal scope unrecorded. The new windows show how the cost varied by Mac
+and day under the current rules. Isolating the effect of the November 17 change would need
+a matching workload and more detailed baseline records.
+
 ### Weighing a change
 
 A proposal to change a rule says which goal it serves, which it costs, what bounds the cost, and
