@@ -96,6 +96,7 @@ HOLD = timedelta(hours=8)
 TAKE_HOLD = timedelta(hours=1)
 # What `release` records of a member it releases by UDID, and `release --mine` of each, unless --outcome says.
 RELEASED, CLOSEOUT = "Released", "Released at the session's closeout"
+TEMPLATE_FOR_TAKE = "templateForPoolTake"
 # Seconds a take or a creation waits for the kind's template while another session holds it, as for its
 # own copy or clone of a few seconds, polling every TEMPLATE_POLL, before it erases or creates instead.
 TEMPLATE_WAIT, TEMPLATE_POLL = 60, 2
@@ -712,6 +713,8 @@ class Pool:
                               f"{until.isoformat(timespec='minutes')}: {self.refresh_hint(device_type, runtime)}")
         usable = existing is not None and existing.kind == (device_type, runtime) and current_now
         details = {"template": current["template"]} if usable else {}
+        if self._warmed is not None and not self.alone:
+            details[TEMPLATE_FOR_TAKE] = self.name
         # The count of failed warm-ups in a row stays with the name across reservations.
         if (current or {}).get("warmFailures"): details["warmFailures"] = current["warmFailures"]
         try:
@@ -832,13 +835,17 @@ class Pool:
                 # delete: release the name unless a device of that name now exists, which keeps it for
                 # recovery, as create() does for a member.
                 held = self.record.entry(key) or {}
-                if held.get("ownerChatID") == self.owner and not held.get("device") and not self._named(key):
-                    self.record.release(key, owner=self.owner, revision=held["revision"],
-                                        outcome=f"Not warmed: {str(error) or type(error).__name__}",
-                                        restoration="Nothing was created")
-                else:
-                    self.log(f"{key}: stopped with a device of its name stored but not recorded; its reservation "
-                             "is kept for recovery")
+                try:
+                    if held.get("revision") == lease.revision and not held.get("device") and not self._named(key):
+                        self.record.release(key, owner=self.owner, revision=lease.revision,
+                                            outcome=f"Not warmed: {str(error) or type(error).__name__}",
+                                            restoration="Nothing was created")
+                    else:
+                        self.log(f"{key}: stopped with a device of its name stored but not recorded; its reservation "
+                                 "is kept for recovery")
+                except (OSError, ValueError, RuntimeError, TimeoutError) as cleanup:
+                    if not isinstance(error, Stopped): raise
+                    self.log(f"{key}: reservation kept for recovery: {cleanup}")
 
         try:
             return device_record.prepare_template(lease, find=find, create=create, warm=warm, ready=ready,
@@ -1030,17 +1037,19 @@ class Pool:
             current = self.record.entry(key)
             return key not in names and (current is None or device_record.condition(current) == "released")
 
-        def abandon(key, _revision, error):
+        def abandon(key, revision, error):
             # A stop or failure after the reservation and before a UDID was recorded: release the
             # name unless a device of that name now exists, which keeps it for recovery.
             current = self.record.entry(key) or {}
-            if current.get("ownerChatID") == self.owner and not current.get("device") and \
-                    not any(entry.get("name") == key for entries in self.listing().get("devices", {}).values()
-                            for entry in entries):
-                self.record.release(key, owner=self.owner, revision=current["revision"],
-                                    # An exception is truthy even when its message is empty.
-                                    outcome=f"Not created: {str(error) or type(error).__name__}",
-                                    restoration="Nothing was created")
+            if current.get("revision") != revision or current.get("device"): return
+            try:
+                if not self._named(key):
+                    self.record.release(key, owner=self.owner, revision=revision,
+                                        outcome=f"Not created: {str(error) or type(error).__name__}",
+                                        restoration="Nothing was created")
+            except (OSError, ValueError, RuntimeError, TimeoutError) as cleanup:
+                if not isinstance(error, Stopped): raise
+                self.log(f"{key}: reservation kept for recovery: {cleanup}")
 
         return device_record.create_numbered(
             f"{self.name} {label} ", available,
@@ -1157,40 +1166,78 @@ class Pool:
                 return Lease(key, udid.upper(), entry["revision"], bool(entry.get("created")))
         raise device_record.Refused(f"{self.owner} holds no reservation of {udid}")
 
+    def _release_unlisted(self, key, entry, udid, outcome):
+        """Release an ended take's unlisted reservation once a fresh inventory establishes what remains."""
+        def stopped(_current):
+            listing = self.listing()
+            if not isinstance(listing.get("devices"), dict):
+                return "simctl returned no device inventory"
+            simulators = self.entries(listing)
+            if udid in simulators:
+                return f"simctl now lists {udid}; check its reservation before releasing it"
+            named = [device for device in simulators.values() if device.get("name") == key]
+            if len(named) > 1 or (named and named[0].get("state") != "Shutdown"):
+                return f"simctl could not confirm that {key} is absent or shut down"
+            if udid and not offload_host.DEVICE.fullmatch(udid):
+                return "the reservation did not record a simulator UDID"
+            if udid:
+                return offload_host.absent_hold(key, udid, simulators, (self.name,), {})
+            return None
+
+        return device_record.release_confirmed(
+            self.record, key, owner=self.owner, outcome=outcome,
+            restoration="Confirmed the recorded simulator is absent and any simulator of that name is Shutdown",
+            unchanged=lambda current: current["revision"] == entry["revision"], stop=stopped,
+            kept=lambda error: self.log(f"{key}: reservation kept for recovery: {error}"))
+
     def release_mine(self, outcome=CLOSEOUT):
         """Shut down and release every member this owner holds from a take: (released, kept), each a list
-        of (key, udid, why). A take's holder is the `take` command, which has ended once the session has the
+        of (key, udid, why). Also recover an ended take's unfinished template or member creation. A take's holder
+        is the `take` command, which has ended once the session has the
         UDID; a reservation whose holder still runs is a run's own, in progress, and stays with it. One that
         is orphaned or uncertain stays for its recovery, and one whose shutdown is not confirmed is kept, as
         release keeps it (vocaro-engineering#179). Each release is logged (offload_host.HOLD_LOG)."""
         listing = self.listing()
         udids = {member.udid for member in self.members(listing)}
+        template_keys = {(template.name, template.udid) for template in templates(self.name, listing)}
         released, kept = [], []
         for key, entry in sorted(self.record.load().get("devices", {}).items()):
             if not isinstance(entry, dict) or entry.get("ownerChatID") != self.owner: continue
             udid = str(entry.get("device") or "").upper()
-            if udid not in udids: continue
+            template_take = entry.get(TEMPLATE_FOR_TAKE) == self.name
+            unlisted_take = udid not in udids and entry.get(offload_host.TAKEN) == self.name
+            if udid not in udids and not (template_take or unlisted_take): continue
+            shown = udid or "no UDID"
             state = device_record.condition(entry)
             if state == "released": continue
             if state != "held":
-                kept.append((key, udid, f"its reservation is {state}: recover it"))
+                kept.append((key, shown, f"its reservation is {state}: recover it"))
                 continue
             holder = entry.get(device_record.HOLDER)
             if isinstance(holder, dict) and isinstance(holder.get("pid"), int) and holder.get("start") is not None:
                 try:
                     running = process_start(holder["pid"]) == holder["start"]
                 except OSError as error:
-                    kept.append((key, udid, f"whether its holder process {holder['pid']} runs is unknown: {error}"))
+                    kept.append((key, shown, f"whether its holder process {holder['pid']} runs is unknown: {error}"))
                     continue
                 if running:
-                    kept.append((key, udid, f"its holder process {holder['pid']} still runs"))
+                    kept.append((key, shown, f"its holder process {holder['pid']} still runs"))
                     continue
-            lease = Lease(key, udid, entry["revision"], bool(entry.get("created")))
-            if self.release(lease, outcome=outcome):
-                released.append((key, udid, "shut down and released"))
-                self.log_hold("release", key, entry, after=None, ended=outcome, form="mine")
+            elif template_take or unlisted_take:
+                kept.append((key, shown, "its take recorded no holder process to check"))
+                continue
+            if udid in udids or (key, udid) in template_keys:
+                done = self.release(Lease(key, udid, entry["revision"]), outcome=outcome)
+                why = "shut down and released"
             else:
-                kept.append((key, udid, "its shutdown or release was not confirmed; kept for recovery"))
+                done = self._release_unlisted(key, entry, udid, outcome)
+                why = "confirmed absent or shut down and released"
+            if done:
+                released.append((key, shown, why))
+                if not template_take:
+                    self.log_hold("release", key, entry, after=None, ended=outcome, form="mine")
+            else:
+                kept.append((key, shown, "its shutdown or release was not confirmed; kept for recovery"))
         return released, kept
 
     def eligible(self, device_type=None, runtime=None, listing=None, kind_after=KIND_PRUNE_AFTER):
@@ -1535,8 +1582,8 @@ def main(argv, project=None):
     release = action("release", help="shut a member you hold down and release it; --mine, every member you "
                                      "hold from a take, as closeout does")
     release.add_argument("udid", nargs="?")
-    release.add_argument("--mine", action="store_true", help="every member the owner holds whose take has ended, "
-                         "not a running lane's own; exit 1 if any is kept")
+    release.add_argument("--mine", action="store_true", help="the owner's members and unfinished reservations from "
+                         "takes that have ended; exit 1 if any is kept")
     release.add_argument("--outcome", help=f"what the record says of the release (default: {RELEASED!r}; with "
                          f"--mine, {CLOSEOUT!r})")
     prune = action("prune", help=f"delete members unused and released for {span(PRUNE_AFTER)}, the lowest of a "
