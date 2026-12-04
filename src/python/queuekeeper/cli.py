@@ -1146,7 +1146,12 @@ def admit(root, args, config=None, *, device_window=None):
     offered = None
     if reason is None:
         # The Mac with spare capacity for it and the most headroom (remote.first_command, admitted_here).
-        offered = remote.first_command(root, config, command, kind, labels=labels)
+        offered_command = command
+        if command == RUN_AGAIN and command[1] == str(TOOLKIT_ROOT / "bin/qk"):
+            # The receiver sets QUEUEKEEPER_ROOT to the toolkit dispatched with the project.
+            # Only the generated launcher changes. Runner arguments still go through the path checks.
+            offered_command = ["/bin/sh", "-c", 'exec python3 "$QUEUEKEEPER_ROOT/bin/qk" "$@"', "qk", *command[2:]]
+        offered = remote.first_command(root, config, offered_command, kind, labels=labels)
         if not isinstance(offered.status, str):
             if missing is not None and offered.status == remote.MISCONFIGURED and offered.hosts \
                     and all(host in offered.unfit for host in offered.hosts):
@@ -1261,7 +1266,8 @@ def bare_runner(argv, first):
 
 def runner_command(root, words):
     """The command line that runs a runner's words again, in the current directory, written so that another Mac
-    can run it too: the project's launcher by its path from here, else the toolkit's own command with the project."""
+    can run it too: the project's launcher by its path from here, else the toolkit's own command with the project,
+    whose launcher path admit replaces for the remote offer."""
     launcher = root / "scripts/qk"
     if launcher.is_file(): return ["python3", os.path.relpath(launcher), *words]
     return ["python3", str(TOOLKIT_ROOT / "bin/qk"), "--project", os.path.relpath(root), *words]

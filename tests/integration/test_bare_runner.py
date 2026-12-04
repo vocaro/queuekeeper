@@ -248,7 +248,12 @@ class Runs(Folder):
         self.assertNotIn("the older python3 ran", said)
         self.assertRegex(said, r"(?m)^queuekeeper unittest: 1 tests ")
         self.assertEqual(cli.merge_queue.UNITTEST_SUMMARY.findall(said), ["OK"], said)
-        self.assertEqual(offered.call_args.args[2][0], "python3")
+        command = offered.call_args.args[2]
+        if (self.root / "scripts/qk").is_file():
+            self.assertEqual(command[:2], ["python3", "scripts/qk"])
+        else:
+            self.assertEqual(command[0], "/bin/sh")
+            self.assertEqual(command[4:6], ["--project", "."])
 
     def test_a_bare_unittest_runs_under_the_python_that_started_it_whatever_python3_the_path_finds(self):
         self.runs_under_this_python("--project", str(self.root))
