@@ -11,6 +11,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - Apply a standalone lane’s test-count history when it runs inside a gate on another Mac.
 - If `simctl boot` rejects a reset pool member with an invalid-argument error, the take log
   shows the member and template runtimes and the build the template was warmed on.
+- Use `qk simulator-pool release UDID --reclaim` to discard simulator data at release while keeping its UDID.
 - Use `qk admit --json` to read a structured admission timeout with the wait limit and blocker.
 - Release summaries now start in this changelog and ship with the tagged source.
 

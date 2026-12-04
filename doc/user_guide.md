@@ -3749,6 +3749,12 @@ and with it the simulator tool's approval.
 - `--keep-state` (`qk simulator-tests --keep-state`) boots the member as its last holder left it: apps,
   data and settings included. Use it only for tests that depend on none of that, and still set what you
   rely on, such as appearance or volume.
+- To discard a member's apps and data as you release it, run
+  `qk admit --here -- qk simulator-pool release UDID --reclaim`. Copy any evidence you need first.
+  The command resets the named member from its current warmed template and keeps its UDID. It
+  releases the member and exits 1 if the template is unavailable. If a reset begins and cannot be
+  confirmed, the reservation stays for recovery. A reclaimed member's next `--keep-state` take
+  finds the template's state.
 - `--erase` gives pristine data instead of the template's. A take also falls back to erasing when no
   template can be copied, and says why.
 - `qk simulator-pool template --device TYPE --runtime RUNTIME [--refresh]` warms a kind's template with

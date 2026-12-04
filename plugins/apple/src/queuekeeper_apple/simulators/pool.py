@@ -664,7 +664,7 @@ class Pool:
 
     def template(self, device_type, runtime, label, purpose, *, boot_timeout=warmed.TAKE_BOOT,
                  voiceover_limit=warmed.TAKE_VOICEOVER_LIMIT, voices_limit=warmed.TAKE_VOICES_LIMIT,
-                 bounded=True, refresh=False, wait=TEMPLATE_WAIT, use="clone"):
+                 bounded=True, refresh=False, wait=TEMPLATE_WAIT, use="clone", current_only=False):
         """(lease, None): a held, shut-down, current template of the kind, to clone a new member from or to
         copy into a taken one, warmed first when the kind has none current, as when its runtime's installed
         builds changed, it predates settled voices or its warm-up failed a step; else (None, why), why None
@@ -678,7 +678,7 @@ class Pool:
         session holds the template, as for its own copy or clone of a few seconds, this waits up to wait
         seconds. A take warms within the shorter template.TAKE_* limits, so that a kind's first creation or
         reset does not eat a lane's time. use, clone or copy, names what the caller does with the template,
-        for the reasons."""
+        for the reasons. current_only copies an existing current, shut-down template or declines without warming."""
         if self.warm is None: return None, None
         used = {"clone": "cloned", "copy": "copied"}[use]
         device_type, runtime = qualified(DEVICE_TYPE, device_type), qualified(RUNTIME, runtime)
@@ -704,6 +704,11 @@ class Pool:
         current_now, why = template_current(existing, current, builds) if existing is not None else (False, None)
         if refresh and existing is not None:
             current_now, why = False, "qk simulator-pool template --refresh asked for a new one"
+        if current_only:
+            if not current_now or existing.kind != (device_type, runtime):
+                return None, f"{key}: {why or 'no current template of this kind'}"
+            if existing.state != "Shutdown":
+                return None, f"{key} is {existing.state}, not Shutdown"
         if not current_now and bounded and not refresh:
             if self._warmed is not None and key in self._warmed:
                 return None, (f"{key}: {why or 'its warm-up failed'}; it was warmed once in this take already, and the "
@@ -1131,6 +1136,46 @@ class Pool:
     def _named(self, key):
         return [entry["udid"].upper() for entries in self.listing().get("devices", {}).values()
                 for entry in entries if entry.get("name") == key]
+
+    def reclaim_before_release(self, lease):
+        """Reset the caller's reserved member from an already-warmed template, or give the reason it was skipped."""
+        member = self.check(lease.udid)
+        entry = self.record.entry(lease.key)
+        if not entry or entry.get("revision") != lease.revision or entry.get("ownerChatID") != self.owner or \
+                device_record.condition(entry) != "held" or device_record.running(entry):
+            raise device_record.Refused(f"{lease.key} does not have an idle reservation to reclaim")
+        source, why = self.template(*member.kind, member.label, "reclaim member disk space",
+                                    use="copy", wait=0, current_only=True)
+        if source is None:
+            return why or "this pool does not keep templates"
+        reclaimed = False
+        run = {"command": ["qk", "simulator-pool", "release", lease.udid, "--reclaim"],
+               "startedAt": self.clock().isoformat(), "processes": []}
+        try:
+            # Only this release's reset owns the reservation while it changes the member's data.
+            active = self.record.update(lease.key, owner=self.owner, revision=lease.revision, activeRun=True,
+                                        hostProcessIdentifier=os.getpid(), run=run)
+            lease.revision = active["revision"]
+            uncertain = None
+            try:
+                self.run("shutdown", lease.udid, timeout=300)
+                if self.state(lease.udid) != "Shutdown":
+                    return "the member's shutdown could not be confirmed"
+                uncertain = "the simulator data reset did not finish"
+                reclaimed, why = self.reset(lease, source, purpose="reclaim member disk space")
+                if not reclaimed:
+                    uncertain = why
+                    raise device_record.Refused(f"{lease.key}: {why}; reservation kept for recovery")
+                uncertain = None
+                return None
+            finally:
+                changes = {"activeRun": False} if uncertain is None else {
+                    "uncertain": True, "run": {**run, "endedAt": self.clock().isoformat(), "outcome": uncertain}}
+                lease.revision = self.record.update(lease.key, owner=self.owner, revision=lease.revision,
+                                                    **changes)["revision"]
+        finally:
+            self.release(source, outcome=f"{'Copied' if reclaimed else 'Not copied'} into {lease.key} during "
+                                          "disk reclamation", shutdown=False)
 
     def release(self, lease, *, outcome, shutdown=True, report_timing=False):
         """Shut the member down and release the unchanged reservation once a fresh observation
@@ -1612,6 +1657,8 @@ def main(argv, project=None):
     release.add_argument("udid", nargs="?")
     release.add_argument("--mine", action="store_true", help="the owner's members and unfinished reservations from "
                          "takes that have ended; exit 1 if any is kept")
+    release.add_argument("--reclaim", action="store_true", help="discard the named member's apps and data "
+                         "by resetting it from an already-warmed template before release, keeping its UDID")
     release.add_argument("--outcome", help=f"what the record says of the release (default: {RELEASED!r}; with "
                          f"--mine, {CLOSEOUT!r})")
     prune = action("prune", help=f"delete members unused and released for {span(PRUNE_AFTER)}, the lowest of a "
@@ -1642,6 +1689,8 @@ def main(argv, project=None):
     args = parser.parse_args(argv)
     if args.action == "release" and (args.udid is None) == (not args.mine):
         parser.error("name one member's UDID or --mine: one of them, not both")
+    if args.action == "release" and args.mine and args.reclaim:
+        parser.error("--reclaim requires one member's UDID")
     if args.action == "reap":
         try:
             return reap_command(args.pool, project, dry_run=args.dry_run, here=args.here)
@@ -1720,8 +1769,15 @@ def main(argv, project=None):
         elif args.action == "release":
             lease = pool.held(args.udid)
             entry, outcome = pool.record.entry(lease.key) or {}, RELEASED if args.outcome is None else args.outcome
-            if not pool.release(lease, outcome=outcome): return 1
+            if args.reclaim:
+                for number in (signal.SIGTERM, signal.SIGHUP):
+                    signal.signal(number, stopped)
+            why = pool.reclaim_before_release(lease) if args.reclaim else None
+            if not pool.release(lease, outcome=outcome, shutdown=not args.reclaim or why is not None): return 1
             pool.log_hold("release", lease.key, entry, after=None, ended=outcome, form="udid")
+            if why is not None:
+                pool.log(f"{lease.key}: released without reclaiming disk space: {why}")
+                return 1
         elif args.action == "prune":
             wanted = {str(uuid.UUID(udid)).upper() for udid in args.udids} or None
             listed = lambda: {entry["udid"].upper() for entries in pool.listing().get("devices", {}).values()

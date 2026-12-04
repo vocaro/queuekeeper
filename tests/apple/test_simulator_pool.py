@@ -1838,6 +1838,81 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.simctl.origin(free), f"warmed {source}")
         self.assertEqual(self.sleeps, [])
 
+    def test_reclaim_on_release_discards_growth_and_keeps_the_member_and_template(self):
+        warm = Warm()
+        pool = self.make("me", warm=warm)
+        lease = pool.take(DUO, RUNTIME, purpose="Tests")
+        source, = (udid for udid, device in self.simctl.devices.items() if " template " in device["name"])
+        self.simctl("boot", lease.udid)
+        growth = self.simctl.data(lease.udid) / "large-test-output"
+        growth.write_bytes(b"grown member" * 1024)
+        before = len(self.simctl.calls)
+
+        status, output, error = self.command(warm, "release", lease.udid, "--reclaim")
+
+        self.assertEqual(status, 0, output + error)
+        self.assertFalse(growth.exists())
+        self.assertEqual(self.simctl.origin(lease.udid), f"warmed {source}")
+        self.assertEqual(self.simctl.origin(source), f"warmed {source}")
+        self.assertEqual(set(self.simctl.devices), {lease.udid, source})
+        self.assertEqual(self.simctl.devices[lease.udid]["state"], "Shutdown")
+        changes = [call for call in self.simctl.calls[before:] if call[0] in ("erase", "clone", "create", "delete")]
+        self.assertEqual(changes, [("erase", lease.udid)])
+        self.assertEqual(len(warm.calls), 1)
+        entry = pool.record.entry(lease.key)
+        self.assertEqual((entry["state"], entry["resetFrom"]["udid"]), ("released", source))
+
+    def test_reclaim_without_a_current_template_releases_without_erasing_or_warming(self):
+        warm = Warm()
+        pool = self.make("me", warm=warm)
+        lease = pool.take(DUO, RUNTIME, purpose="Tests")
+        self.simctl.runtimes[RUNTIME] = ["24B9000"]
+        evidence = self.simctl.data(lease.udid) / "retained-test-output"
+        evidence.write_text("keep")
+        before = len(self.simctl.calls)
+
+        status, output, error = self.command(warm, "release", lease.udid, "--reclaim")
+
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("released without reclaiming", error)
+        self.assertIn("the runtime moved", error)
+        self.assertEqual(evidence.read_text(), "keep")
+        self.assertEqual(len(warm.calls), 1)
+        self.assertFalse(any(call[0] in ("erase", "create", "clone", "delete") for call in self.simctl.calls[before:]))
+        self.assertEqual(pool.record.entry(lease.key)["state"], "released")
+
+    def test_reclaim_refuses_an_active_run_without_shutting_down_the_member(self):
+        warm = Warm()
+        pool = self.make("me", warm=warm)
+        lease = pool.take(DUO, RUNTIME, purpose="Tests")
+        self.simctl("boot", lease.udid)
+        pool.record.update(lease.key, owner="me", revision=lease.revision, activeRun=True,
+                           hostProcessIdentifier=os.getpid())
+        before = len(self.simctl.calls)
+
+        status, output, error = self.command(warm, "release", lease.udid, "--reclaim")
+
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("does not have an idle reservation", error)
+        self.assertEqual(self.simctl.devices[lease.udid]["state"], "Booted")
+        self.assertFalse(any(call[0] in ("erase", "shutdown") for call in self.simctl.calls[before:]))
+
+    def test_unconfirmed_reclamation_keeps_the_member_reserved_for_recovery(self):
+        warm = Warm()
+        pool = self.make("me", warm=warm)
+        lease = pool.take(DUO, RUNTIME, purpose="Tests")
+        source, = (device["name"] for device in self.simctl.devices.values() if " template " in device["name"])
+
+        with mock.patch.object(simulator_pool, "copy_data", side_effect=OSError("clone failed")):
+            status, output, error = self.command(warm, "release", lease.udid, "--reclaim")
+
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("reservation kept for recovery", error)
+        entry = pool.record.entry(lease.key)
+        self.assertEqual(devices.condition(entry), "uncertain")
+        self.assertIn("clone failed", entry["run"]["outcome"])
+        self.assertEqual(pool.record.entry(source)["state"], "released")
+
     def test_relocate_points_a_copy_at_its_own_device_and_stray_finds_what_it_missed(self):
         data, own, other, older = Path(tempfile.mkdtemp(prefix="relocate-")), *(str(uuid.uuid4()).upper() for _ in range(3))
         self.addCleanup(shutil.rmtree, data)
