@@ -4312,7 +4312,7 @@ wake you.
   `queue: deleted branch NAME at TIP: ...; restore with git branch NAME TIP`, or
   `queue: kept branch NAME: WHY`. The usual reason to keep it is that your worktree has it
   checked out. `qk land --wait --detach-landed` deletes it anyway once it is proven landed, by
-  detaching your worktree at the same commit, which changes no file. Otherwise the next worker to
+  detaching your worktree without changing a file. Otherwise the next worker to
   start deletes it once no worktree has it checked out. `--json` gives the same as
   `branchCleanup` ([Cleaning up after a landing](#cleaning-up-after-a-landing)).
 - **Each project lands in its own repository.** To land a commit in another project's queue, use
@@ -5039,14 +5039,17 @@ the landing's exit status. `qk land --repo` leaves the other repository's branch
 that has it checked out. You can have it removed in either of two ways:
 
 - **At landing:** `qk land --wait --detach-landed`. After the branch passes every other check above,
-  it detaches the worktree you ran `qk land` in, and only that one, at the branch's tip, then
-  deletes the branch. Detaching at the same commit changes no file. It does this only when that
-  worktree has the branch checked out at that tip, with no change to a tracked file and no merge,
-  rebase, cherry-pick, revert or bisect under way, and no other worktree holds the branch.
+  it detaches the worktree you ran `qk land` in, and only that one, then deletes the branch.
+  It uses the landed commit if its tree matches the branch tip's, and the original tip otherwise,
+  so no file changes. When the original tip is outside `origin/main` and the worktree stays
+  there, some clients may warn when archiving it. Detaching requires the branch checked out at
+  its tip, a clean tracked tree, no merge, rebase, cherry-pick, revert or bisect under way, and
+  no other worktree holding the branch.
   Untracked and ignored files are not touched, and the worktree is never removed. The message
-  and `branchCleanup` add `detached` (the worktree) and `reattach`. To undo, run `restore` and
-  then `reattach` (`git -C WORKTREE switch NAME`). If Git refuses the deletion, the worktree goes
-  back on the branch. Use it only when you don't need that branch checked out after landing;
+  gives the commit where the worktree is detached. In `branchCleanup`, `detached` names the worktree,
+  `detachedAt` names that commit, and `detachWarning` carries the archive warning when applicable.
+  To undo, run `restore` and then `reattach` (`git -C WORKTREE switch NAME`). If Git refuses the
+  deletion, the worktree goes back on the branch. Use it only when you don't need that branch checked out after landing;
   some clients track the session's branch by name.
 - **Later:** each worker, when it starts, deletes every branch the queue proves landed that no
   worktree has checked out, using `origin/main` as last fetched. Each deletion is printed in the

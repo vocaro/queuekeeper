@@ -790,7 +790,9 @@ gate's log when the lane ends.
   `qk land` ran in: a branch kept only because that worktree has it checked out goes through
   `landed_cleanup.detach`. It runs the same rule as though no worktree held the branch, requires
   that worktree's HEAD to name the branch at its tip with no tracked change and no operation under
-  way, runs `git switch --detach TIP` (same commit, hooks off), then `git update-ref -d`. If the
+  way, compares the trees of the branch tip and the landed commit, and detaches at the landed
+  commit if they match and at the tip otherwise. It uses `git switch --detach` with hooks off and
+  ignored files protected, then runs `git update-ref -d`. If the
   deletion is refused, it writes HEAD back to the branch. No other worktree is ever changed
   (vocaro/queuekeeper#311).
 - What a dead worker was testing was never pushed, so the next worker tests it again.
@@ -2445,7 +2447,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 | `entry.failed` | An entry came back from its gate | `entry`, `subject`, `tip`, `patchId`, `failureKind`, `why`, `log` |
 | `entry.conflict` | An entry came back with a conflict | `entry`, `subject`, `tip`, `patchId`, `why` |
 | `entry.removed` | An entry was taken out | `entry`, `subject`, `tip`, `patchId` |
-| `branch.deleted` | A landed entry's local branch was deleted (`landed_cleanup`) | `branch`, `tip`, `entry`, `how`, and `detached` (the worktree) for `--detach-landed` |
+| `branch.deleted` | A landed entry's local branch was deleted (`landed_cleanup`) | `branch`, `tip`, `entry`, `how`, and `detached` (the worktree) and `detachedAt` (the commit) for `--detach-landed` |
 | `entries.testing` | Entries went under test | `entries` |
 | `entries.requeued` | Entries went back to waiting | `entries` |
 | `round.began` | The worker started a round | `round`, `head`, `base`, `entries`, `bisect`, `adopted` |
