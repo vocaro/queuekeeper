@@ -4219,7 +4219,7 @@ def wait_beside(offered, admit, timeout, companion, release):
         if places is not None: places.leave()
 
 
-def overflow(offered, admit, timeout=OVERFLOW_TIMEOUT, once=False, refused=()):
+def overflow(offered, admit, timeout=OVERFLOW_TIMEOUT, once=False, refused=(), *, on_timeout=None):
     """This Mac's admission of work another Mac declined as busy, the work's status when another Mac
     took it after all or its configuration stopped it, or BUSY when no Mac admitted it in timeout
     seconds, after saying so.
@@ -4273,11 +4273,12 @@ def overflow(offered, admit, timeout=OVERFLOW_TIMEOUT, once=False, refused=()):
                 if places is not None: places.leave()
                 return admission
             if once or time.monotonic() >= deadline:
-                who = "no Mac" if offered.several() else "no Mac"
-                print(f"queuekeeper: {offered.name} not run: {who} admitted it {'now' if once else f'in {timeout:g}s'}"
-                      + (f"; {offered.remote_macs} cannot be reached: {offered.away}" if offered.away
-                         else f"; {offered.busy}" if offered.busy else "")
-                      + (f"; this Mac's last wait: {refused[-1]}" if refused else ""), file=sys.stderr, flush=True)
+                why = (f"no Mac admitted it {'now' if once else f'in {timeout:g}s'}"
+                       + (f"; {offered.remote_macs} cannot be reached: {offered.away}" if offered.away
+                          else f"; {offered.busy}" if offered.busy else "")
+                       + (f"; this Mac's last wait: {refused[-1]}" if refused else ""))
+                print(f"queuekeeper: {offered.name} not run: {why}", file=sys.stderr, flush=True)
+                if on_timeout is not None: on_timeout(min(FREE_WAIT, timeout) if once else timeout, why)
                 return BUSY
             if offered.busy is not None and offered.away is None and offered.busy != said:
                 print(f"queuekeeper: {offered.name} waits for whichever Mac admits it first, {offered.remote_macs} asked again every "

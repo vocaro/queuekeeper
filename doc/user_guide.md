@@ -2343,7 +2343,11 @@ the option to require several labels. The Mac checks those labels before it star
 `--timeout SECONDS` bounds the wait for admission (5,400 s by default). With `qk admit --here`,
 the command gets its full `--time-limit SECONDS` (2 hours by default) once it starts. If local
 admission times out, `qk admit` exits 75 without running the command. It reports the wait and its
-blocker on stderr, and the Mac's admission log records the request as `timed-out`. For a
+blocker on stderr, and the Mac's admission log records the request as `timed-out`. Add `--json`
+to put one result on stdout and route the command's output to stderr. For an exhausted admission
+wait this result includes `outcome: "timed-out"`, `commandRan: false`, `timeoutSeconds`, and a
+`reason` naming the blocker. The `exitStatus` is 75, the same as the command's exit status. A
+command that actually runs and returns 75 has no admission timeout outcome. For a
 [bounded device run](#bounded-runs-on-a-device) that is already underway, waiting for admission
 still reduces the time left in the device reservation.
 

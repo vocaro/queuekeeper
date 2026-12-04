@@ -655,7 +655,7 @@ def space_wait(name, seconds, paths, floor=None):
 
 def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusive=False, model=False, whole_host=False,
                   screen=False, placement=None, space=None, floor=None, *, beside=None, foreground=None, wait_lane=None,
-                  limit=None):
+                  limit=None, on_timeout=None):
     """This Mac's heavy-work admission of the work label names, entered in stack, or the work's status
     instead: its status on another Mac when another Mac took it after all, MISCONFIGURED, or
     BUSY when no admission came, after saying so. Work another Mac did not take (offered), declined
@@ -728,13 +728,15 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
             companion, release = beside
             return remote.wait_beside(offered, admit, timeout, companion, release)
         if offered is not None and offered.busy is not None:
-            return remote.overflow(offered, admit, timeout, once, refused)
+            return remote.overflow(offered, admit, timeout, once, refused, on_timeout=on_timeout)
         # A wait that runs out is BUSY, as with once: nothing ran, which the merge queue counts as no verdict.
         # Raised, TimeoutError is an OSError, which qk run reports as its own error, exit 2 (#268).
-        admission = admit(min(FREE_WAIT, timeout) if once else timeout)
+        wait_limit = min(FREE_WAIT, timeout) if once else timeout
+        admission = admit(wait_limit)
         if admission is None:
             print(f"queuekeeper: {name} not run on {this_mac()}: {refused[-1]}", file=sys.stderr)
             record_admission_decline(refused[-1])
+            if on_timeout is not None: on_timeout(wait_limit, str(refused[-1]))
             return BUSY
         return admission
     except (resources.AdmissionRecordError, resources.Withdrawn) as error:
@@ -1095,7 +1097,16 @@ def screen_window_wait(name, label, waiting, *, fallback=None):
     return screen if screen is not None and (waiting is None or screen.latest < waiting.latest) else waiting
 
 
-def admit(root, args, config=None, *, device_window=None):
+def admit_report(root, args, config, device_window):
+    if not args.json: return admit(root, args, config, device_window=device_window)
+    result = {"schemaVersion": 1, "operation": "admit"}
+    with contextlib.redirect_stdout(sys.stderr):
+        status = admit(root, args, config, device_window=device_window, json_result=result)
+    print(json.dumps({**result, "exitStatus": status}), flush=True)
+    return status
+
+
+def admit(root, args, config=None, *, device_window=None, json_result=None):
     # A command goes to the Mac with spare capacity for it and the most headroom, as a lane does, and runs there
     # in the checkout's directory that matches the current one; what it changed in the checkout's files that Git does
     # not ignore comes back (remote.brought_back). --here, its paths and devices, nested and foreground work, and a
@@ -1187,9 +1198,13 @@ def admit(root, args, config=None, *, device_window=None):
         if waited is not None: return plugins.DEVICES.not_admitted("the command", waiting, waited)
         closed = plugins.DEVICES.window_closed("the command", waiting)
         if closed is not None: return closed
+        def timed_out(seconds, why):
+            json_result.update(outcome="timed-out", commandRan=False, timeoutSeconds=seconds, reason=why)
+
         admission = admitted_here(stack, "the command", " ".join(command), allowed(args.timeout), offered, args.if_free,
                                   args.exclusive, args.model, placement=admission_placement(offered, reason),
-                                  limit=args.time_limit if args.time_limit != processes.DEFAULT_LIMIT else None)
+                                  limit=args.time_limit if args.time_limit != processes.DEFAULT_LIMIT else None,
+                                  on_timeout=timed_out if json_result is not None else None)
         if isinstance(admission, int): return plugins.DEVICES.not_admitted("the command", waiting, admission)
         sent = offered.sent if offered is not None else {}
         # Once the tree here is no longer what was sent, the command runs from what was sent (#276).
@@ -1227,6 +1242,7 @@ def admit(root, args, config=None, *, device_window=None):
                 # A foreground command restores what it changed on the Mac before SIGKILL, VoiceOver first.
                 with plugins.around_run([command], directory):
                     status = processes.supervise(here_command(command), cwd=directory, env=variables,
+                                                 stdout=sys.stderr if json_result is not None else None,
                                                  on_stop=admission.interrupted, timeout=args.time_limit,
                                                  kill_after=processes.FOREGROUND_KILL_AFTER if args.foreground
                                                  else processes.KILL_AFTER)
@@ -1714,6 +1730,8 @@ def perform(argv, report):
     admission.add_argument("--time-limit", type=float, default=processes.DEFAULT_LIMIT, metavar="SECONDS",
         help=f"seconds the command may run once admitted before it and its processes are stopped and it exits "
         f"{lane_results.UNMEASURED}, unmeasured (default {processes.DEFAULT_LIMIT}); a backstop for a hang")
+    admission.add_argument("--json", action="store_true", help="write a structured result to stdout and send the "
+        "command's output to stderr")
     admission.add_argument("command", nargs=argparse.REMAINDER, help="the command and its arguments, after --; "
         "it runs in the current directory")
     logged = commands.add_parser("admissions", usage="%(prog)s [-h] [--since WHEN] [--until WHEN] [--wait-breakdown] [log ...]\n"
@@ -2057,7 +2075,7 @@ def perform(argv, report):
                 indent=2))
             return int(bool(missing or errors or any(hosts["errors"] for hosts in compared)))
         elif args.action == "pre-push": return pre_push.main(root, config, args.remote)
-        elif args.action == "admit": return admit(root, args, config, device_window=device_window)
+        elif args.action == "admit": return admit_report(root, args, config, device_window)
         elif args.action == "remote": return remote.main(root, config, args)
         elif args.action == "docs":
             failures = docs.check(root, args.paths or None, citations=config.get("docs", {}).get("citations", False),
