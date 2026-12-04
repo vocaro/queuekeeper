@@ -2158,6 +2158,10 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   (`var/db/lsd/*.csstore`); otherwise members shared the template's app-group containers. A copy that
   still names another device is refused: a reset falls back to an erase, a clone is erased. Entries
   record `resetFrom`, `clonedFrom` or `erasedBecause`, and `keptState` for a kept take.
+  When `simctl boot` rejects a reset member with POSIX invalid argument (22), the log reports the
+  member and template runtime settings from their `device.plist` files and the template's recorded
+  warm-up build. The normal retry can use another member. A `bootstatus -b` failure is reported
+  separately.
 - **Warming a template** (`POOL LABEL template (RUNTIME)`, which the member pattern never matches): create
   and boot it, read the guest's runtime build, switch VoiceOver's sound cues off, mute it until the
   volume reads 0 twenty times running, switch VoiceOver on until the speech extension logs `Processing
