@@ -1461,6 +1461,64 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(devices.Record(self.path).entry("Project iPhone Duo 1")["state"], "released")
         self.assertEqual(self.simctl.deleted(), [])
 
+    def test_release_mine_recovers_a_template_and_pruned_member_after_an_interrupted_warm(self):
+        member = "Project iPhone Duo 1"
+        template = "Project iPhone Duo template (iOS-27-1)"
+        pruned = str(uuid.uuid4()).upper()
+        self.release_entry(member, pruned, days=1)
+        sibling = self.simctl.add("Other Duo 1", state="Booted")
+        self.hold("Other Duo 1", sibling, owner="me")
+
+        def interrupted(udid, runtime, *, simctl, **limits):
+            simctl("boot", udid)
+            # Admission's stop also reaches the new simctl processes used during cleanup.
+            simctl.fail.update({command: lambda rest: (-15, "", "") for command in ("shutdown", "list")})
+            simulator_pool.stopped(15, None)
+
+        with mock.patch.object(simulator_pool.warmed, "warm", interrupted), mock.patch.object(simulator_pool.signal, "signal"):
+            status, output, error = self.pool_command("take", "--device", "iPhone-Duo", "--runtime", "iOS-27-1")
+        self.assertEqual((status, output), (143, ""), error)
+        self.assertIn("simctl list failed with status -15", error)
+        self.simctl.fail.clear()
+        record = devices.Record(self.path)
+        self.assertEqual({record.entry(key)["state"] for key in (member, template)}, {"reserved"})
+        self.assertEqual(record.entry(member)["device"], pruned)
+        self.assertEqual(self.pool_command("release", "--mine")[0], 1)  # The recorded holder is still this test.
+        with mock.patch.object(simulator_pool, "process_start", return_value=None), \
+                mock.patch.object(offload_host, "device_folder", side_effect=lambda udid: self.simctl.root / udid):
+            status, output, error = self.pool_command("release", "--mine")
+        self.assertEqual(status, 0, error)
+        self.assertIn(f"RELEASED {member}", output)
+        self.assertIn(f"RELEASED {template}", output)
+        self.assertEqual({record.entry(key)["state"] for key in (member, template)}, {"released"})
+        self.assertEqual(self.simctl.devices[record.entry(template)["device"]]["state"], "Shutdown")
+        self.assertEqual(self.simctl.devices[sibling]["state"], "Booted")
+        self.assertEqual(record.entry("Other Duo 1")["state"], "reserved")
+
+    def test_release_mine_checks_an_interrupted_creates_unrecorded_device(self):
+        made = []
+
+        def interrupted(arguments):
+            made.append(self.simctl.add(arguments[0], state="Booted"))
+            simulator_pool.stopped(15, None)
+
+        self.simctl.fail["create"] = interrupted
+        with mock.patch.object(simulator_pool.signal, "signal"):
+            status, output, error = self.pool_command("take", "--device", "iPhone-Duo", "--runtime", "iOS-27-1", "--erase")
+        self.assertEqual((status, output), (143, ""), error)
+        member = "Project iPhone Duo 1"
+        record = devices.Record(self.path)
+        self.assertIsNone(record.entry(member).get("device"))
+        with mock.patch.object(simulator_pool, "process_start", return_value=None):
+            self.assertEqual(self.pool_command("release", "--mine")[0], 1)
+            self.assertEqual(record.entry(member)["state"], "reserved")
+            self.simctl.devices[made[0]]["state"] = "Shutdown"
+            status, output, error = self.pool_command("release", "--mine")
+        self.assertEqual(status, 0, error)
+        self.assertIn(f"RELEASED {member} (no UDID)", output)
+        self.assertEqual(record.entry(member)["state"], "released")
+        self.assertNotIn(("shutdown", made[0]), self.simctl.calls)
+
     def test_a_template_reaped_after_its_warm_up_was_killed_is_replaced_once_recovered(self):
         """A warm-up killed outright (SIGKILL, or the Mac stopping) leaves its template booted and its entry held
         with no template details. Reap shuts it down once its release is past and it has run 2 hours, and leaves

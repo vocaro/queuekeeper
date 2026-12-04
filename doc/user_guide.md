@@ -3704,7 +3704,7 @@ them side by side. A project's own runner takes members itself:
 udid=$(qk admit --here -- qk simulator-pool take --device iPhone-17-Pro --runtime iOS-27-2)
 qk simulator-pool extend UDID [--hold MINUTES]
 qk simulator-pool release UDID
-qk simulator-pool release --mine     # every member you hold whose take has ended
+qk simulator-pool release --mine     # your members and unfinished reservations from takes that ended
 qk simulator-pool check [--held] UDID
 qk simulator-pool list
 ```
@@ -3717,7 +3717,10 @@ qk simulator-pool list
   it reached its limit, its seconds against that limit, the member's state just after it, and
   simctl's error text, which names the error's domain and any underlying error.
 - **A member is held for an hour** (`--hold MINUTES`). Extend it if you need longer; once its time has
-  passed and its session has gone, it may be reaped. Session closeout runs `release --mine`.
+  passed and its session has gone, it may be reaped. Session closeout runs `release --mine`. If a take
+  was interrupted during template warming or member creation, this command also checks its unfinished
+  reservations and releases them once it confirms the holder has ended and the simulator is shut down
+  or absent.
 - **`check UDID`** exits 1 for anything but a pool member, so a script that takes a UDID from its caller
   fails loudly rather than filling a default simulator with apps. `check --held` also requires that you
   hold it. `qk doctor` and `qk disk --delete` delete Xcode's default simulators when they are shut down
