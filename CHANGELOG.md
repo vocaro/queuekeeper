@@ -1,0 +1,71 @@
+# Changelog
+
+User-facing changes to Queuekeeper are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## Unreleased
+
+- Release summaries now start in this changelog and ship with the tagged source.
+
+## 1.2.0 - 2026-11-28
+
+### Changed
+
+- Install from a release tag and update by fetching tags and checking out a newer one. A tagged
+  Queuekeeper checkout keeps project queues on that release. Use `main` to follow development.
+- The default `release.maxCommits` is now chosen by Queuekeeper. Set it explicitly if your
+  project relied on the old default of 100. Use `release.maxDays` and `release.limits` to
+  tune the limits.
+
+### Added
+
+- Projects can use `direct-main`, `pull-request` or `pull-request-queue` integration. With
+  `pull-request`, `qk pr check` tests a pull request merged with the base and posts lane statuses.
+  With `pull-request-queue`, a person labels a pull request to approve it for the merge queue.
+  The queue tests it with earlier entries and merges it on a pass. Both pull-request modes
+  require a GitHub origin and a signed-in `gh`.
+- `qk agents setup` writes guidance for the project's integration mode. The guard reserves
+  merging and applying the queue label for a person, and recognizes a chained `git switch`.
+- The setup guide covers how an agent can identify a project's current integration and help
+  its owner choose a mode.
+- A lane can set `targetMinutes` and warn when it exceeds that target.
+- `qk disk` adapts idle limits to available space, measures space freed by `--delete`,
+  and lists retained pull-request checkouts.
+- `qk devices status --owner NAME` and `--mine` filter reservations by owner.
+
+### Known limits
+
+- Automatic pull-request checks and queuing of labeled pull requests need a signed queue
+  launcher and an Apple signing identity. For manual operation, use `qk pr check --open`
+  or `qk pr queue`.
+- Farms with more than one other Mac have only been exercised with test stand-ins.
+  Android physical-device paths have yet to be verified on a phone.
+
+## 1.1.0 - 2026-11-25
+
+### Changed
+
+- A project can use Queuekeeper without a copy of `scripts/qk`. A lane's bare `qk` uses its
+  selected checkout, and app keep and the MCP server work without a project launcher.
+- The signed queue launcher starts its worker from the queue's clean toolkit copy. Run
+  `qk queue launcher-plist` to remake an installed LaunchAgent. Use `qk queue doctor`
+  to see which LaunchAgent is loaded.
+- Declared quick checks can run without admission beside whole-host work. Placement selects
+  a Mac that reaches a lane's declared devices, and doctor warns about offline device requirements.
+- An explicit `--project` selects that project's plugins even when given through a launcher.
+
+### Added
+
+- `qk queue status` estimates each entry's landing time using comparable past rounds.
+- `qk progress` recognizes a Mac across network changes and reports sleep time.
+- The Android emulator pool can remove idle members when retention is explicitly enabled.
+- Release tooling checks and bumps package versions and prepares publication.
+
+## 1.0.0 - 2026-11-22
+
+### Added
+
+- Queuekeeper batches agent commits submitted with `qk land`, tests them, and publishes
+  passing changes. Gates can run on one Mac or across a farm over SSH.
+- Follow landings through the CLI, dashboard or MCP server.
+- Optional plugins cover Apple and Android builds, Unity, and visibility features.

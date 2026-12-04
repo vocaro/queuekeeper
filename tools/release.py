@@ -2,22 +2,24 @@
 """Cut a Queuekeeper release in two steps (vocaro/queuekeeper#348; the developer guide's "Cutting a release").
 
     python3 tools/release.py check                 list the 10 version fields; exit 1 on any problem
-    python3 tools/release.py bump X.Y.Z            rewrite each field to X.Y.Z and commit it on release-X.Y.Z
+    python3 tools/release.py bump X.Y.Z            rewrite the version fields and cut the changelog on release-X.Y.Z
     python3 tools/release.py publish X.Y.Z         draft the notes and print the tag and release commands
     python3 tools/release.py publish X.Y.Z --yes   ... and run them
 
 `bump` refuses a tree with any change or untracked file, a HEAD other than origin/main once origin is fetched, and a
 version no greater than the current one or one that a range between this repository's packages does not admit.
-It commits on a new branch and prints the `qk land` command that lands it;
+It also requires changes under Unreleased in CHANGELOG.md. It moves them to a dated release section,
+commits on a new branch and prints the `qk land` command that lands it;
 it does not land by itself. `publish` runs only after that landing: it refuses unless every field at origin/main
-reads X.Y.Z and tag vX.Y.Z does not exist. It drafts the release notes, a placeholder summary, the install section of
+reads X.Y.Z, the changelog on origin/main has a nonempty section for that version, and tag vX.Y.Z does not exist.
+It drafts the release notes from that section, the install section of
 v1.0.0's notes with the new tag and the subjects of the commits since the previous tag other than the release's own bump
 commit, to --notes (by default a file in the temporary folder), and keeps a notes file that is already there, so that an
 edit made after a dry run is what --yes publishes. Without --yes it runs nothing and prints the commands it would run;
 with --yes it refuses notes that still hold the placeholder summary (vocaro/queuekeeper#354).
 
 The references are the `version` fields of the core's pyproject.toml and of each plugins/*/pyproject.toml, which is
-all a release rewrites (vocaro/queuekeeper#350). `queuekeeper.__version__` and the MCP server read the core's field
+all the version fields a release rewrites (vocaro/queuekeeper#350). `queuekeeper.__version__` and the MCP server read the core's field
 rather than storing a copy, and the packages here depend on each other by a compatible range such as
 `queuekeeper>=1.1,<2`, which a release within the major number leaves as it is. tests/core/test_release.py fails when
 the fields disagree, when a plugin appears that this script would not rewrite, when a package here pins another
@@ -25,6 +27,7 @@ exactly or by a range that does not admit the version, or when Python source sto
 (`__version__ = "..."` or `VERSION = "..."`).
 """
 import argparse
+from datetime import UTC, datetime
 from pathlib import Path
 import re
 import shlex
@@ -35,6 +38,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = "pyproject.toml"
+CHANGELOG = "CHANGELOG.md"
 # Python sources searched for a stored version constant, which would be one more reference to rewrite.
 SOURCES = ("src/python", "plugins")
 CONSTANT = re.compile(r"""^(__version__|VERSION)\s*=\s*["']""", re.M)
@@ -45,11 +49,8 @@ TEMPLATE = "v1.0.0"  # The release whose notes hold the install section every re
 ISSUE = 348
 LAND = "python3 scripts/qk land --wait --json"
 BUMP = "Release Queuekeeper {version}"  # The subject of the commit bump makes, which the drafted notes leave out.
-# The drafted notes' summary, which publish --yes refuses until it is replaced (vocaro/queuekeeper#354).
+# Drafts kept from older versions of the tool may still contain this marker.
 PLACEHOLDER = "(Summary to write before `publish --yes`"
-SUMMARY = (f"{PLACEHOLDER}: replace this paragraph with a few sentences on what changed for people who use "
-           "Queuekeeper, such as a setting that changed or a step an installed Mac needs, like v1.1.0's remade "
-           "LaunchAgent.)")
 
 
 class Refused(Exception):
@@ -231,6 +232,31 @@ def rewrite(root, references, version):
         file.write_text(text)
 
 
+def changelog_section(text, name):
+    """Find one second-level release heading, optionally followed by its date, and the end of its section."""
+    heading = re.compile(rf"^## {re.escape(name)}(?: - [0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})?[ \t]*$", re.M)
+    matches = list(heading.finditer(text))
+    if len(matches) > 1:
+        raise Refused(f"{CHANGELOG} has more than one {name} section")
+    if not matches:
+        return None
+    match = matches[0]
+    following = re.compile(r"^#{1,2} ", re.M).search(text, match.end())
+    return match, following.start() if following else len(text)
+
+
+def require_changelog_section(text, name):
+    section = changelog_section(text, name)
+    if section is None:
+        raise Refused(f"{CHANGELOG} has no {name} section")
+    heading, end = section
+    body = text[heading.end():end].strip()
+    visible = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    if not re.sub(r"^#{3,6} .*$", "", visible, flags=re.M).strip():
+        raise Refused(f"the {name} section of {CHANGELOG} is empty")
+    return heading, body
+
+
 def bump(root, version, out=sys.stdout):
     wanted = parse(version)
     if git(root, "status", "--porcelain", "--untracked-files=all"):
@@ -250,12 +276,19 @@ def bump(root, version, out=sys.stdout):
     if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{branch}"], cwd=root,
                       capture_output=True).returncode == 0:
         raise Refused(f"branch {branch} already exists")
+    changelog = WorkingTree(root).read(CHANGELOG) or ""
+    heading, _ = require_changelog_section(changelog, "Unreleased")
+    if changelog_section(changelog, version):
+        raise Refused(f"{CHANGELOG} already has a {version} section")
+    date = datetime.now(UTC).date()
+    changelog = changelog[:heading.start()] + f"## Unreleased\n\n## {version} - {date}" + changelog[heading.end():]
     git(root, "switch", "-q", "-c", branch)
+    (Path(root) / CHANGELOG).write_text(changelog)
     rewrite(root, references, version)
     now, _ = current(WorkingTree(root))
     assert now == version, now
     git(root, "commit", "-q", "-a", "-m", f"{BUMP.format(version=version)}\n\nRefs #{ISSUE}")
-    print(f"Rewrote {len(references)} version fields from {old} to {version} and committed them on {branch}.", file=out)
+    print(f"Rewrote {len(references)} version fields from {old} to {version} and updated the changelog on {branch}.", file=out)
     print(f"Land it through the queue, then run `python3 tools/release.py publish {version}`:\n\n  {LAND}", file=out)
 
 
@@ -269,8 +302,8 @@ def install_section(body, tag):
     return body[match.start():end.start() if end else len(body)].strip().replace(TEMPLATE, tag)
 
 
-def notes(root, version, previous, main):
-    """The drafted notes: a placeholder summary, the install section, and the subject of each commit since previous
+def notes(root, version, previous, main, summary):
+    """The drafted notes: the changelog summary, the install section, and the subject of each commit since previous
     other than the release's own bump."""
     tag = f"v{version}"
     done = subprocess.run(["gh", "release", "view", TEMPLATE, "--json", "body", "--jq", ".body"], cwd=root,
@@ -282,7 +315,7 @@ def notes(root, version, previous, main):
     subjects = [s for s in git(root, "log", "--no-merges", "--format=%s", span).splitlines() if s != bump]
     since = f"since {previous}" if previous else "in this release"
     changes = "\n".join(f"- {subject}" for subject in subjects) or "- (none)"
-    return f"### Summary\n\n{SUMMARY}\n\n{install_section(done.stdout, tag)}\n\n### Changes {since}\n\n{changes}\n"
+    return f"### Summary\n\n{summary}\n\n{install_section(done.stdout, tag)}\n\n### Changes {since}\n\n{changes}\n"
 
 
 def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
@@ -293,11 +326,13 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
                       capture_output=True).returncode == 0:
         raise Refused(f"tag {tag} already exists")
     main = git(root, "rev-parse", "origin/main")
-    found, problems = survey(Revision(root, main))
+    tree = Revision(root, main)
+    found, problems = survey(tree)
     wrong = problems + [f"{r!r}, not {version}" for r in found if r.value != version]
     if wrong:
         raise Refused(f"origin/main ({main[:12]}) does not hold the bump to {version}; land "
                       f"`python3 tools/release.py bump {version}` first:\n" + "\n".join(f"  {w}" for w in wrong))
+    _, summary = require_changelog_section(tree.read(CHANGELOG) or "", version)
     described = subprocess.run(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", main], cwd=root,
                                capture_output=True, text=True)
     previous = described.stdout.strip() if described.returncode == 0 else None
@@ -305,12 +340,12 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
     if path.exists():
         print(f"Keeping the release notes already at {path}; delete it to draft them again.", file=out)
     else:
-        path.write_text(notes(root, version, previous, main))
+        path.write_text(notes(root, version, previous, main, summary))
         print(f"Drafted the release notes at {path}.", file=out)
     unwritten = PLACEHOLDER in path.read_text()
     if unwritten and yes:
-        raise Refused(f"the release notes at {path} still hold the placeholder summary; replace it with a summary "
-                      "of what changed, then run this step again with --yes")
+        raise Refused(f"the release notes at {path} still hold the placeholder summary; delete the draft "
+                      f"to regenerate it from {CHANGELOG} and run this step again")
     commands = [["git", "tag", "-a", tag, "-m", f"Queuekeeper {version}", main],
                 ["git", "push", "origin", tag],
                 ["gh", "release", "create", tag, "--verify-tag", "--title", f"Queuekeeper {version}",
@@ -320,7 +355,7 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
         print(f"  {shlex.join(command)}", file=out)
     if not yes:
         if unwritten:
-            print(f"Before --yes, replace the placeholder summary at the top of {path}.", file=out)
+            print(f"Before --yes, delete the old draft at {path} to regenerate it from {CHANGELOG}.", file=out)
         return
     for command in commands:
         out.flush()
@@ -340,7 +375,7 @@ def main(argv=None, root=ROOT, out=sys.stdout):
     parser = argparse.ArgumentParser(prog="tools/release.py", description=__doc__.split("\n\n")[0])
     steps = parser.add_subparsers(dest="step", required=True)
     steps.add_parser("check", help="list every version field and each problem")
-    step = steps.add_parser("bump", help="rewrite every version field and commit it on release-X.Y.Z")
+    step = steps.add_parser("bump", help="cut the changelog and commit the version fields on release-X.Y.Z")
     step.add_argument("version")
     step = steps.add_parser("publish", help="tag the landed bump and create its GitHub release")
     step.add_argument("version")

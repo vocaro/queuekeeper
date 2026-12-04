@@ -34,6 +34,8 @@ queues, including other local queues for AI agents, and says where they are the 
   <img src="assets/overview.svg" alt="You direct AI agents, each in a worktree of one of your projects. They land commits with qk land and get verdicts back, and run builds and tests with qk run. Inside Queuekeeper, preflight checks refuse bad entries in seconds, each project's merge queue batches and tests entries, admission and placement share every Mac's slots, and plugins drive the platform tools. It runs lanes on your build farm of Macs, simulators, emulators, editors and phones, pushes only what passed to main of each project, and shows you its state on the dashboard and in notifications." width="100%">
 </p>
 
+See the [changelog](CHANGELOG.md) for changes by release.
+
 ## Getting started
 
 Queuekeeper needs macOS, Python 3.14 or newer and Git. Each project needs an `origin` remote it can
