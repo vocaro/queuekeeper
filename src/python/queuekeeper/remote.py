@@ -136,7 +136,8 @@ NEGOTIATION_FAILED = "push negotiation failed"
 STOP_WAIT = 120
 # Seconds a run the dispatcher lost contact with may wait on another Mac beyond its own timeouts: for a checkout
 # (offload_host.CLAIM_TIMEOUT) or for its admission, whose wait `qk run` and `qk admit` bound by default at this.
-UNATTENDED_WAIT = 5400 + 300
+UNATTENDED_GRACE = 300
+UNATTENDED_WAIT = 5400 + UNATTENDED_GRACE
 # Seconds between tries at a connection to collect a run from, and how long past that run's own bound a
 # dispatcher keeps trying, in this Mac's waking time (time.monotonic stops for sleep on macOS).
 REATTACH_PAUSE, REATTACH_GRACE = 15, 300
@@ -1860,11 +1861,11 @@ def lost(host, status, said, dispatched, slept, output, journal=None, gone=False
             + f"Its output is in {output}")
 
 
-def detached_seconds(config, lane, work, *, provision=True):
+def detached_seconds(config, lane, work, *, provision=True, checkout_wait=None):
     """How long a run on another Mac may last with nobody attending it: its own timeouts, each lane's,
     N times the lane's for a --repeat series as qk run limits it there, or the time limit work's `qk admit`
-    carries, with UNATTENDED_WAIT for what comes before them. queuekeeper stops each of them at its timeout there, and
-    this bounds an queuekeeper that does not."""
+    carries, with UNATTENDED_WAIT for what comes before them. A command with an explicit admission timeout can
+    wait for that long after its checkout wait. This bounds the receiving Queuekeeper if it never returns."""
     lanes = config.get("lanes", {})
     def own(name):
         entry = lanes.get(name, {})
@@ -1874,6 +1875,10 @@ def detached_seconds(config, lane, work, *, provision=True):
     limit = own(lane) * (lane_results.repeats_asked(work) or 1) if lane is not None else \
         float(head[head.index("--time-limit") + 1]) if "--time-limit" in head else processes.DEFAULT_LIMIT
     if provision and "provision" in lanes and lane != "provision": limit += own("provision")
+    if lane is None and "--timeout" in head:
+        admission_wait = float(head[head.index("--timeout") + 1])
+        checkout_wait = offload_host.CLAIM_TIMEOUT if checkout_wait is None else checkout_wait
+        return limit + checkout_wait + admission_wait + UNATTENDED_GRACE
     return limit + UNATTENDED_WAIT
 
 
@@ -2370,7 +2375,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             **({"checkoutSlot": slot, "checkoutWait": slot_wait} if slot is not None else {})}
     # A run that uses this Mac's device reservations ends with its connection (Lease). Any other outlives it, within
     # its own bound, for a later connection to collect (Frames, offload_host.Journal; vocaro-engineering#321).
-    detached = detached_seconds(config, lane, work, provision=provision) if lease is None else None
+    detached = detached_seconds(config, lane, work, provision=provision, checkout_wait=slot_wait) \
+        if lease is None else None
     journal = f"{dispatch}-{uuid.uuid4().hex[:8]}"
     if detached is not None: plan["detach"] = {"id": journal, "seconds": detached}
     if strict_offer: plan["admissionOffer"] = journal
@@ -2847,6 +2853,8 @@ def main(root, config, args):
     command = args.command + ([] if args.passed is None else ["--", *args.passed]) if args.command else args.passed
     if not command:
         raise ValueError("Name the command: qk remote admit [--exclusive | --model] [--foreground] -- COMMAND")
+    if args.timeout is not None and not (math.isfinite(args.timeout) and args.timeout >= 0):
+        raise ValueError("--timeout needs a number of seconds, 0 or more")
     if args.time_limit is not None and args.time_limit <= 0:
         raise ValueError("--time-limit needs a positive number of seconds")
     if getattr(args, "app", None) and not args.foreground:
@@ -2868,6 +2876,8 @@ def main(root, config, args):
             print(f"queuekeeper: the command not run: {missing}", file=sys.stderr, flush=True)
             return lane_results.UNMEASURED
     kind += command_label_arguments(labels)
+    if args.timeout is not None:
+        kind += ["--timeout", str(args.timeout)]
     commits = commit_arguments(getattr(args, "git_commit", None) or [])
     held = plugins.DEVICES.lease(args.device or [], args.device_owner, command, root=root,
                                      budget=args.time_limit, commits=commits)

@@ -680,6 +680,12 @@ class RemoteReportingTests(unittest.TestCase):
         self.assertEqual(seconds(), 100 + remote.UNATTENDED_WAIT)
         self.assertEqual(seconds("--", "--repeat", "3"), 300 + remote.UNATTENDED_WAIT)
 
+    def test_an_explicit_admission_wait_counts_after_the_checkout_wait_in_the_detached_bound(self):
+        work = ["admit", "--timeout", "7000", "--time-limit", "100", "--", "true"]
+        self.assertEqual(remote.detached_seconds({}, None, work, checkout_wait=5), 5 + 7000 + 100 + 300)
+        work = ["admit", "--", "command", "--timeout", "7000"]
+        self.assertEqual(remote.detached_seconds({}, None, work), processes.DEFAULT_LIMIT + remote.UNATTENDED_WAIT)
+
     def test_elapsed_work_heartbeat_reports_only_recent_observations_on_the_original_connection(self):
         now = [0.0]
         progress = remote.Progress("lane", "fake", (), "its clock", clock=lambda: now[0])
@@ -1716,6 +1722,47 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("not the dispatcher's Xcode 99.0", error)
         self.assertFalse(self.checkout(0).exists())
+
+    def test_local_admit_names_the_holder_when_its_wait_runs_out(self):
+        with self.busy_mac("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "--whole-host"):
+            status, output, error = self.qk("admit", "--here", "--timeout", "1",
+                                            "--", sys.executable, "-c", "print('work ran')")
+        self.assertEqual(status, resources.BUSY, output + error)
+        self.assertNotIn("work ran", output)
+        self.assertIn("whole-host lane holding the host:", error)
+        self.assertRegex(error, r"held.*; waited \d+s; nothing ran")
+        events, unreadable = resources.read_log()
+        self.assertEqual(unreadable, 0)
+        self.assertTrue(any(event["event"] == "withdrawn" and event["outcome"] == "timed-out"
+                            and "work ran" in event["label"] for event in events))
+
+    def test_remote_admit_timeout_bounds_its_admission_wait_there(self):
+        # Provisioning has its own admission, before the command asks for a slot.
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        del project["lanes"]["provision"]
+        settings.write_text(json.dumps(project))
+        execute = remote.execute
+
+        def dispatch(root, config, host, work, **kwargs):
+            self.assertEqual(work[:work.index("--")], ["admit", "--timeout", "1.0"])
+            return execute(root, config, host, work, **kwargs)
+
+        with self.busy_mac(kind="--whole-host"), patch.object(remote, "execute", side_effect=dispatch):
+            status, output, error = self.qk("remote", "admit", "--timeout", "1",
+                                            "--", sys.executable, "-c", "print('work ran')")
+        self.assertEqual(status, resources.BUSY, output + error)
+        self.assertNotIn("work ran", output)
+        self.assertIn("whole-host lane holding the host:", output)
+        self.assertRegex(output, r"held.*; waited \d+s; nothing ran")
+
+    def test_remote_admit_refuses_invalid_timeout_before_dispatch(self):
+        for value in ("-1", "nan", "inf"):
+            with self.subTest(value=value), patch.object(remote, "execute") as dispatch:
+                status, output, error = self.qk("remote", "admit", "--timeout", value, "--", "true")
+                self.assertEqual(status, 2, output + error)
+                self.assertIn("--timeout needs a number of seconds, 0 or more", error)
+                dispatch.assert_not_called()
 
     def test_admit_runs_a_command_in_the_checkout_root(self):
         status, output, _error = self.qk("remote", "admit", "--", sys.executable, "-c",
