@@ -747,8 +747,15 @@ stay in the local repository, so you can push them later with
 `git push origin 'refs/queuekeeper/landed/*:refs/queuekeeper/landed/*'`.
 
 There is one ref for each replaced commit, and Queuekeeper never deletes them: its branch deletion
-and `qk queue reclaim` touch only branches. Clones don't fetch them unless asked. To
-remove the refs no evidence cites any more:
+and `qk queue reclaim` touch only branches. A normal clone fetches branches and tags. To recover a
+replaced commit from a fresh clone, substitute the full hash cited by the evidence for `OLD`:
+
+```sh
+git fetch origin refs/queuekeeper/landed/OLD:refs/queuekeeper/landed/OLD
+git show OLD
+```
+
+To remove the refs no evidence cites any more:
 
 ```sh
 git push origin --delete refs/queuekeeper/landed/OLD     # one, on origin
