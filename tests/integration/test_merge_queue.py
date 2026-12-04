@@ -10960,7 +10960,7 @@ class ReplacedCommits(Fixture):
 
     def test_a_replayed_entry_keeps_each_old_commit_on_origin_and_maps_it(self):
         first = self.commit("a1", "a")
-        (self.repo / "a2").write_text("x")
+        (self.repo / "a2").write_text(first + "\n")
         run(self.repo, "git", "add", "a2")
         run(self.repo, "git", "commit", "-qm", "Add a2")
         second = run(self.repo, "git", "rev-parse", "HEAD")
@@ -10988,6 +10988,19 @@ class ReplacedCommits(Fixture):
         with contextlib.redirect_stdout(io.StringIO()):
             mq.reclaim(self.repo)
         self.assertEqual(run(self.repo, "git", "rev-parse", f"{mq.LANDED_REF}{first}"), first)
+
+        # Fetch through Git's transport so cloning does not copy the bare origin's object store wholesale.
+        fresh = self.base / "fresh"
+        run(self.base, "git", "clone", "-q", "--no-local", "--branch", "main", str(self.origin), str(fresh))
+        cited = run(fresh, "git", "show", "HEAD:a2")
+        self.assertEqual(cited, first)
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(fresh, "git", "cat-file", "-e", f"{cited}^{{commit}}")
+        ref = entry["replaced"][0]["ref"]
+        run(fresh, "git", "fetch", "-q", "origin", f"{ref}:{ref}")
+        self.assertEqual(run(fresh, "git", "rev-parse", f"{cited}^{{commit}}"), first)
+        self.assertEqual(run(fresh, "git", "rev-parse", ref), first)
+        self.assertEqual(run(fresh, "git", "rev-parse", "HEAD^"), new_first)
 
     def test_an_entry_landing_under_its_own_hashes_keeps_no_ref(self):
         fixed = {"GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
