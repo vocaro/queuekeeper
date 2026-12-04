@@ -44,7 +44,7 @@ WORDS = {ADMISSION: "admission on {mac}: {reason}",
          ALONE: "this Mac alone, as another Mac cannot take it: {reason}",
          OVERFLOW: "whichever Mac admits it first, the farm's other Macs asked again{probes}: {reason}"}
 # What identifies a state of the record, apart from when it was written.
-STATE = ("kind", "reason", "mac", "offer", "stranded", "pid", "admitted", "probes", "destination")
+STATE = ("kind", "reason", "mac", "offer", "stranded", "pid", "admitted", "probes", "destination", "admissionGuard")
 
 _owned = None  # the record this process named, and so removes (begin, finish)
 _offer = None  # why this run waits for this Mac instead of another Mac, until it is admitted
@@ -159,6 +159,13 @@ def same(found, record):
             and found.get("progressRun") == os.environ.get("QUEUEKEEPER_LANE_PROGRESS_RUN"))
 
 
+def matching_guard(found):
+    """A nested command may inherit the wait path while selecting a private guard, as pytest fixtures do."""
+    from . import resources
+    guard = str(resources.guard_path(os.environ))
+    return guard if found is None or found.get("admissionGuard", guard) == guard else None
+
+
 def waiting(kind, reason, mac=HERE, stranded=False, probes=None):
     """The lane now waits for this, for a reason in plain words, on mac; since when carries over a wait that goes on
     under other words, so that its start is the wait's and not the latest wording's. A wait on this Mac says beside
@@ -167,10 +174,11 @@ def waiting(kind, reason, mac=HERE, stranded=False, probes=None):
     (remote.Offer.probes), whose age words() gives as it reads the record (vocaro/queuekeeper#25)."""
     global _offer
     if not os.environ.get(VARIABLE): return
+    found = read(os.environ[VARIABLE])
+    if (guard := matching_guard(found)) is None: return
     if mac == HERE and kind in OFFERS: _offer = {"kind": kind, "reason": reason, "probes": probes}
     record = {"kind": kind, "reason": reason, "mac": mac, "offer": _offer if mac == HERE and kind not in OFFERS else None,
-              "stranded": stranded, "pid": os.getpid(), "admitted": False, "probes": probes}
-    found = read(os.environ[VARIABLE])
+              "stranded": stranded, "pid": os.getpid(), "admitted": False, "probes": probes, "admissionGuard": guard}
     if same(found, record): return
     now = time.time()
     since = found.get("since") if found and found.get("kind") else None
@@ -187,11 +195,12 @@ def running(mac=HERE, *, admitted=True, destination=None):
     A relayed admission keeps its SSH destination independently of the farm's display name."""
     global _offer
     if not os.environ.get(VARIABLE): return
+    found = read(os.environ[VARIABLE])
+    if (guard := matching_guard(found)) is None: return
     _offer = None
     record = {"kind": None, "reason": None, "mac": mac, "offer": None, "stranded": False,
-              "pid": os.getpid(), "admitted": admitted, "probes": None}
+              "pid": os.getpid(), "admitted": admitted, "probes": None, "admissionGuard": guard}
     if destination is not None: record["destination"] = destination
-    found = read(os.environ[VARIABLE])
     if same(found, record): return
     ended(found, "cleared")
     write({**record, "since": None})
