@@ -7406,7 +7406,102 @@ assert subprocess.check_output(['git', '-C', root, 'rev-parse', 'HEAD'], text=Tr
                       "fetching it failed (", said.getvalue())
         self.assertEqual(self.state(entry)["state"], "landed", said.getvalue())
 
-    def test_a_candidate_pin_that_cannot_be_fetched_does_not_gate_with_the_main_pin(self):
+    def unavailable_exact_pin(self):
+        config = json.loads((self.repo / "queuekeeper.json").read_text())
+        config["siblings"] = {"kit": {"variable": "KIT_ROOT", "revision": self.one}}
+        self.publish(config, "Declare the initial kit revision")
+        two = run(self.kit_origin, "git", "commit-tree", f"{self.one}^{{tree}}", "-p", self.one, "-m", "two")
+        run(self.kit_origin, "git", "update-ref", "refs/heads/two", two)
+        config["siblings"]["kit"]["revision"] = two
+        self.commit("queuekeeper.json", "new-pin", content=json.dumps(config))
+        run(self.kit, "git", "remote", "set-url", "origin", str(self.base / "unreachable.git"))
+        return two
+
+    def assert_pin_fetch_held(self, entry, revision):
+        self.assertEqual(self.state(entry)["state"], "queued")
+        held = mq.Queue(self.repo).held()
+        self.assertIn(f"kit could not be pinned at {revision}", held)
+        self.assertIn("restore access to the sibling's origin", held)
+        self.assertIn("none is sent back", held)
+
+    def test_an_unreachable_sibling_origin_holds_until_the_candidate_pin_can_be_fetched(self):
+        two = self.unavailable_exact_pin()
+        [entry] = self.add("new-pin")
+        self.work()
+        self.assert_pin_fetch_held(entry, two)
+        self.assertEqual(self.gates(), 0)
+
+        run(self.kit, "git", "remote", "set-url", "origin", str(self.kit_origin))
+        queue = mq.Queue(self.repo)
+        queue.hold_file.unlink()
+        self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(entry)["state"], "landed")
+        receipt = json.loads((queue.checkout / ".build/queuekeeper/gate/source.json").read_text())
+        self.assertEqual(receipt["siblings"]["kit"]["commit"], two)
+
+    def test_an_unreachable_exact_pin_holds_an_entry_gated_alone(self):
+        two = self.unavailable_exact_pin()
+        with patch.object(mq.Queue, "start"), patch("builtins.print"):
+            entry = mq.add(self.repo, "new-pin", alone=True)
+        self.work()
+        self.assert_pin_fetch_held(entry, two)
+        self.assertEqual(self.gates(), 0)
+
+    def test_an_unreachable_exact_pin_holds_an_entry_put_first_and_leaves_the_rest_queued(self):
+        two = self.unavailable_exact_pin()
+        self.commit("other", "other")
+        [other] = self.add("other")
+        with patch.object(mq.Queue, "start"), patch("builtins.print"):
+            entry = mq.add(self.repo, "new-pin", front=True)
+        self.work()
+        self.assert_pin_fetch_held(entry, two)
+        self.assertEqual(self.state(other)["state"], "queued")
+        self.assertEqual(self.gates(), 0)
+
+    def test_an_unreachable_exact_pin_holds_the_older_bisect_half(self):
+        two = self.unavailable_exact_pin()
+        self.commit("other", "other")
+        entry, other = self.add("new-pin", "other")
+        worker = mq.Worker(mq.Queue(self.repo))
+        worker.limit, worker.suspects = 1, 2
+        self.assertTrue(worker.round())
+        self.assert_pin_fetch_held(entry, two)
+        self.assertEqual(self.state(other)["state"], "queued")
+
+    def test_an_unreachable_exact_pin_leaves_the_newer_bisect_half_queued_again(self):
+        two = self.unavailable_exact_pin()
+        self.commit("other", "other")
+        other, entry = self.add("other", "new-pin")
+        worker = mq.Worker(mq.Queue(self.repo))
+        worker.limit, worker.suspects = 1, 2
+        with (patch.object(mq, "apart", BOTH_HERE), patch.object(mq, "BESIDE_POLL", 0.02),
+              patch.object(mq, "offerable", return_value=None), contextlib.redirect_stdout(io.StringIO()) as said):
+            self.assertTrue(worker.round())
+        self.assertIn(f"kit could not be pinned at {two}", said.getvalue())
+        self.assertIn("queued again, behind the older half", said.getvalue())
+        self.assertEqual(self.state(other)["state"], "landed", said.getvalue())
+        self.assertEqual(self.state(entry)["state"], "queued", said.getvalue())
+
+    def test_an_unreachable_exact_pin_holds_when_its_stacked_gate_is_adopted(self):
+        two = self.unavailable_exact_pin()
+        [entry] = self.add("new-pin")
+        queue = mq.Queue(self.repo)
+        worker = mq.Worker(queue)
+        worker.prepare()
+        worker.pin()
+        base = mq.text(self.repo, "rev-parse", mq.MAIN)
+        runner = mq.Beside(worker, label="stacked", settles=False)
+        stack = mq.Stack(worker, runner, [self.state(entry)], base, ["gate"], (), paths=["queuekeeper.json"])
+        self.assertTrue(stack.begin())
+        try:
+            worker.stacked = stack
+            self.assertTrue(worker.round())
+        finally:
+            stack.wait()
+        self.assert_pin_fetch_held(entry, two)
+        self.assertEqual(self.gates(), 0)
+
+    def test_a_candidate_pin_the_remote_rejects_does_not_gate_with_the_main_pin(self):
         config = json.loads((self.repo / "queuekeeper.json").read_text())
         config["siblings"] = {"kit": {"variable": "KIT_ROOT", "revision": self.one}}
         self.publish(config, "Declare the initial kit revision")
@@ -7416,7 +7511,10 @@ assert subprocess.check_output(['git', '-C', root, 'rev-parse', 'HEAD'], text=Tr
         self.assertEqual(self.work(), 0)
         self.assertEqual(self.state(entry)["state"], "failed")
         self.assertEqual(self.gates(), 0)
-        self.assertIn("kit could not be pinned at " + "4" * 40, Path(self.state(entry)["log"]).read_text())
+        self.assertIsNone(mq.Queue(self.repo).held())
+        log = Path(self.state(entry)["log"]).read_text()
+        self.assertIn("kit could not be pinned at " + "4" * 40, log)
+        self.assertIn("upload-pack: not our ref " + "4" * 40, log)
 
     def test_a_set_that_does_not_start_is_not_adopted_and_the_round_runs_with_the_last_that_did(self):
         first, _ = self.round("first")
@@ -7566,6 +7664,8 @@ class QueuekeeperThatCannotStart(Fixture):
         self.assertFalse(asked(True))
         self.assertEqual(resets, [])
         self.assertIn("so the fault is in what that Mac holds", worker.probed)
+        self.assertFalse(asked(None))
+        self.assertEqual(worker.probed, "")
         # One that starts here at neither is the folders' fault here too; at main alone, the batch's.
         self.assertFalse(asked(False, False))
         self.assertTrue(asked(False, True))

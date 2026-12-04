@@ -4777,6 +4777,7 @@ class Worker:
         self.failed_results = None  # that lane's results folder, where a failedTests lane names its failures (gate)
         self.failed_load = None  # load_words for that lane, or None (gate)
         self.tooling = None  # why Queuekeeper itself could not start for that lane, or None (tool_unstarted)
+        self.pin_fetch_unavailable = False  # the gate could not establish whether its exact pin was available
         self.probed = ""  # what starting Queuekeeper with and without the batch found (batch_stops_start)
         self.group_failed = []  # the lanes of the last group lane that did not pass (read_group)
         self.group_cut = []  # the lanes its first failed lane cut short, under the group's failFast (read_group)
@@ -5679,6 +5680,7 @@ class Worker:
         self.failed_results = None
         self.failed_dispatch = self.failed_toolkit = None
         self.tooling = None
+        self.pin_fetch_unavailable = False
         self.altered_files = self.altered_paths = None
         self.gate_host_fault = None
         self.gate_remote_host_fault = None
@@ -5711,6 +5713,7 @@ class Worker:
                             entries=list(self.gating))
             try: env = self.run_environment()
             except pins.Unpinned as error:
+                self.pin_fetch_unavailable = isinstance(error, pins.FetchUnavailable)
                 log.write_text(f"{lane_results.TOOL_SAID}Unpinned: {error}\n")
                 self.failed_lane, self.tooling = lane, self.tool_said(log, False)
                 self.gate_ended(lane, round_name, lane_results.TOOL_NOT_STARTED, log)
@@ -6202,8 +6205,8 @@ class Worker:
         try:
             status_ = processes.run(command, cwd=self.checkout, log_path=log.with_name(f"{log.stem}-start.log"),
                                     timeout=START_LIMIT, env=self.run_environment())
+        except (pins.FetchUnavailable, OSError, processes.TimedOut): return None
         except pins.Unpinned: return False
-        except (OSError, processes.TimedOut): return None
         return True if status_ == 0 else False if status_ == lane_results.TOOL_NOT_STARTED else None
 
     def batch_stops_start(self, base, head, log):
@@ -6217,8 +6220,11 @@ class Worker:
         Queuekeeper starts here at head, so that the fault is in what that Mac holds. The checkout is at head when
         this is asked, and is left there. probed says what was found, for the hold's reason (start_fix)."""
         self.probed = ""
-        if self.ran_on and self.starts(log) is not False:
-            self.probed = "Queuekeeper starts on this Mac with the batch's commits, so the fault is in what that Mac holds"
+        if self.pin_fetch_unavailable: return False
+        if self.ran_on and (started := self.starts(log)) is not False:
+            if started:
+                self.probed = ("Queuekeeper starts on this Mac with the batch's commits, "
+                               "so the fault is in what that Mac holds")
             return False
         try:
             self.reset(base)
@@ -6233,6 +6239,8 @@ class Worker:
 
     def start_fix(self):
         """What a session does about the lane the last gate could not start (unstarted), in a hold's reason."""
+        if self.pin_fetch_unavailable:
+            return "restore access to the sibling's origin and run `qk queue resume`"
         if self.tooling:
             return ((f"{self.probed}: " if self.probed else "")
                     + "bring Queuekeeper and the folders the project's plugins load from to commits that work "

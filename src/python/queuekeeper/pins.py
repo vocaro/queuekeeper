@@ -37,6 +37,10 @@ class Unpinned(RuntimeError):
     not start (cli.could_not_start): nothing ran, and it says nothing of the project's commits."""
 
 
+class FetchUnavailable(Unpinned):
+    """The requested sibling revision could not be checked because its fetch failed."""
+
+
 def held(variables=None):
     """The pin set this process runs under, {NAME: {"commit", "root"}}, or None when it runs under none."""
     text = (os.environ if variables is None else variables).get(VARIABLE)
@@ -189,6 +193,8 @@ def make(root, names, choices=None, fetch=False, say=None, reuse=None):
             continue
         exact = revision if where is None else None
         try: checkout = offload_host.pinned_checkout(own, name, commit, fetch=exact is not None)
+        except offload_host.PinFetchUnavailable as error:
+            raise FetchUnavailable(f"{name} could not be pinned at {commit}: {error}") from error
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             raise Unpinned(f"{name} could not be pinned at {commit}: {error}") from error
         discover(checkout)
