@@ -1870,8 +1870,8 @@ def lost(host, status, said, dispatched, slept, output, journal=None, gone=False
             + (f". The run is unmeasured, and {host} stops it once its end of the connection closes. "
                if journal is None else
                f". The run is unmeasured: it ended on {host} and left no result in {journal}. " if gone else
-               f". The run is unmeasured: no later connection collected it. {host} goes on with it until its bound "
-               f"at most, and keeps what it said in {journal}. ")
+               f". The run is unmeasured: no later connection collected it. Its status on {host} is unknown. "
+               f"It may continue until its unattended bound. Look for its journal in {journal}. ")
             + f"Its output is in {output}")
 
 
@@ -2554,8 +2554,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             """Reconnect, as often as it takes, until a connection brings the run's result or says it has gone. This
             Mac's waking time counts, so that a sleep of any length leaves the tries it allows. A stop has its usual
             wait, within which a connection says it to another Mac."""
-            print(f"remote: the connection to {host} ended; the run goes on there, and this dispatch reconnects to "
-                  "collect it", file=sys.stderr, flush=True)
+            print(f"remote: the connection to {host} ended. Reconnecting to collect the run's result",
+                  file=sys.stderr, flush=True)
             if progress is not None: progress.disconnected()
             limit, tries = time.monotonic() + detached + REATTACH_GRACE, 0
             while frames.result is None and not frames.gone:

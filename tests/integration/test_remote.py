@@ -2891,7 +2891,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(output.splitlines().count(completion), 1, output)
         kept = self.project / ".build/queuekeeper/remote/admit/output.log"
         self.assertEqual(kept.read_text().splitlines().count(completion), 1)
-        self.assertIn("the connection to fake ended; the run goes on there", error)
+        self.assertIn("the connection to fake ended. Reconnecting to collect the run's result", error)
         receipt = self.slot_receipt("admit")
         self.assertGreaterEqual(receipt["connection"]["reconnections"], 1)
         self.assertEqual(receipt["connection"]["reconnections"], len(connections.read_text().splitlines()))
@@ -3130,7 +3130,7 @@ class RemoteTests(unittest.TestCase):
         status, output, error, connections = self.outlasting("outlast")
         self.assertEqual(status, 0, output + error)
         self.assertGreaterEqual(connections, 1)
-        self.assertIn("remote: the connection to fake ended; the run goes on there", error)
+        self.assertIn("remote: the connection to fake ended. Reconnecting to collect the run's result", error)
         results = self.project / ".build/queuekeeper/remote/outlast"
         log = (results / "run.log").read_text()
         # Each line once: what came before the connection was lost is not repeated when the journal is replayed.
@@ -3245,8 +3245,8 @@ class RemoteTests(unittest.TestCase):
             self.assertRegex(error, r"queuekeeper: No result from fake \(ssh exited 255: Timeout, server fake not responding\.\); "
                                     r"dispatched at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC and lost at \d{4}-\d\d-\d\d "
                                     r"\d\d:\d\d:\d\d UTC, and this Mac slept for 300 s of that\. The run is unmeasured: no "
-                                    r"later connection collected it\. fake goes on with it until its bound at most, and "
-                                    rf"keeps what it said in ~/{re.escape(remote.ROOT)}/{offload_host.JOURNALS}/")
+                                    r"later connection collected it\. Its status on fake is unknown\. It may continue until "
+                                    rf"its unattended bound\. Look for its journal in ~/{re.escape(remote.ROOT)}/{offload_host.JOURNALS}/")
             results = self.project / ".build/queuekeeper/remote/linger"
             self.assertIn("Timeout, server fake not responding.", (results / "output.log").read_text())
             self.assertFalse((results / "source.json").exists())
@@ -3264,6 +3264,7 @@ class RemoteTests(unittest.TestCase):
                 status, output, error = self.qk("remote", "run", "linger")
             lane = int(marker.read_text())
             self.assertEqual(status, lane_results.UNMEASURED, output + error)
+            self.assertIn("the connection to fake ended. Reconnecting to collect the run's result", error)
             self.assertIn("The run is unmeasured: it ended on fake and left no result in ", error)
             self.assertFalse((self.project / ".build/queuekeeper/remote/linger/source.json").exists())
             self.assertEqual(self.qk("remote", "passed", "linger")[0], 1)
