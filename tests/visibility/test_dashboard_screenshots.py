@@ -7,6 +7,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -124,6 +125,34 @@ class Served(test_dashboard.Fixture):
             self.addCleanup(connection.close)
             connection.request("GET", path, headers={"Host": f"localhost:{made.server_address[1]}"})
             self.assertEqual(connection.getresponse().status, 200, path)
+
+
+class Compare(unittest.TestCase):
+    def test_comparison_reports_picture_and_dom_differences_by_page(self):
+        script = loaded()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "queuekeeper-workspace.json").touch()
+
+            def draw(command):
+                target = Path(command[-1])
+                first = target.name == "before"
+                (target / "all-queue.html").write_text("same markup")
+                (target / "all-queue.png").write_bytes(b"same picture" if first else b"new picture")
+                (target / "entry.html").write_text("before" if first else "after")
+                (target / "entry.png").write_bytes(b"same entry picture")
+                (target / "gate.html").write_text("same gate markup")
+                (target / "gate.png").write_bytes(b"same gate picture")
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(script.subprocess, "run", side_effect=draw) as run, redirect_stdout(io.StringIO()) as said:
+                code = script.compare("chrome", "dark", root)
+        self.assertEqual(code, 1)
+        self.assertEqual([call.args[0][-4] for call in run.call_args_list], [str(root.resolve()), str(script.CHECKOUT)])
+        self.assertIn("all-queue: changed picture", said.getvalue())
+        self.assertIn("entry: changed DOM", said.getvalue())
+        self.assertIn("2 of 3 pages differ", said.getvalue())
+        self.assertNotIn("gate:", said.getvalue())
 
 
 class CheckMotion(unittest.TestCase):
