@@ -2342,7 +2342,8 @@ Use `--label NAME` for a command requiring a host capability recorded in its Mac
 the option to require several labels. The Mac checks those labels before it starts the command.
 `--timeout SECONDS` bounds the wait for admission (5,400 s by default). With `qk admit --here`,
 the command gets its full `--time-limit SECONDS` (2 hours by default) once it starts. If local
-admission times out, no command starts and `qk admit` exits 75. For a
+admission times out, `qk admit` exits 75 without running the command. It reports the wait and its
+blocker on stderr, and the Mac's admission log records the request as `timed-out`. For a
 [bounded device run](#bounded-runs-on-a-device) that is already underway, waiting for admission
 still reduces the time left in the device reservation.
 
@@ -2897,7 +2898,7 @@ qk run --offload-wait LANE               # wait for admission on another Mac, ne
 qk admit -- COMMAND                      # any other heavy command, placed as a lane is
 qk admit --here -- COMMAND               # this Mac, for a build whose output the session uses here
 qk remote run LANE [--host NAME]         # a lane, on another Mac
-qk remote admit -- COMMAND               # a command, in the root of a checkout on another Mac
+qk remote admit [--timeout SECONDS] -- COMMAND  # in the root of a checkout on another Mac
 qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at exactly that commit
 ```
 
@@ -2928,6 +2929,10 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
 - **A named checkout.** `qk remote run LANE --checkout-slot N` (0 to 3) runs in that checkout and
   no other, for a check that depends on its path or warm products. It waits for that checkout,
   up to `--checkout-wait SECONDS` (default 5400), and exits 75 having run nothing if it runs out.
+- **`qk remote admit --timeout SECONDS`** bounds the wait for admission on the receiving Mac
+  (default 5400). It starts after the checkout and provisioning steps. If admission times out,
+  the command exits 75 without running. Use `--time-limit SECONDS` to bound the command once it
+  starts, and `--checkout-wait SECONDS` with `--checkout-slot N` to bound the wait for that checkout.
 - `qk remote` always means another Mac: the first in the farm that takes work now, or the one
   `--host` names by farm name or SSH destination. It takes no slot here.
 

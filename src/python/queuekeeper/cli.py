@@ -1807,6 +1807,8 @@ def perform(argv, report):
         "command, as Mac VoiceOver and Mac UI tests need, waiting while another run holds it")
     remote_admit.add_argument("--app", action="append", metavar="NAME", help="with --foreground, the app under "
         "test, as qk admit's")
+    remote_admit.add_argument("--timeout", type=float, metavar="SECONDS",
+        help="seconds to wait for admission on the other Mac (default 5400)")
     remote_admit.add_argument("--time-limit", type=float, metavar="SECONDS", help="seconds the command may run "
         f"there once admitted, as qk admit's (default {processes.DEFAULT_LIMIT})")
     remote_admit.add_argument("--git-commit", action="append", metavar="REPOSITORY=SHA", help="verify a full "
