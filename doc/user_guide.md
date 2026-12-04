@@ -4396,8 +4396,12 @@ a rebase. It says nothing otherwise, and never creates a queue.
 ```
 
 **`qk hook pre-tool-use`**, with the matcher `Bash`, refuses a command that would land on `main`
-by hand and points the agent to `qk land --wait`, or, in a project with
-`"integration": "pull-request"`, to a pull request that a person merges:
+by hand. It reads the target checkout's fetched `origin/main` configuration or, for a first
+landing, the branch's configuration. It points the agent to `qk land --wait` or to the
+configured pull request process. If the target checkout or its integration mode is unknown, the
+guard refuses the detected change and asks a person to follow that repository's integration rules.
+
+The hook checks these changes.
 
 - `git push` to `main`: a refspec whose destination is `main`, `--all` or `--mirror`, or a bare
   push from `main` or from a branch whose push destination is `main`;

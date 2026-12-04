@@ -7,6 +7,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 - `qk devices run` warns when a reservation's notifications were already restored.
 - `qk devices take` accepts any recorded physical-device key, including names with spaces.
+- Claude Code's push guard follows the target checkout's integration rules in its refusal advice.
 - Use `qk admit --json` to read a structured admission timeout with the wait limit and blocker.
 - Release summaries now start in this changelog and ship with the tagged source.
 

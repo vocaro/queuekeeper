@@ -32,6 +32,8 @@ class Repository(unittest.TestCase):
         self.main = self.root / "main"
         self.git(self.root, "init", "-q", "-b", "main", str(self.main))
         (self.main / "file").write_text("one\n")
+        (self.main / "queuekeeper.json").write_text(json.dumps(
+            {"schemaVersion": 1, "name": "guard-fixture", "lanes": {"gate": {"command": ["true"]}}}))
         self.git(self.main, "add", "-A")
         self.git(self.main, "commit", "-q", "-m", "First")
         self.linked = self.root / "linked"
@@ -133,12 +135,13 @@ class SessionStart(Repository):
 
 
 class Guard(Repository):
-    def decision(self, command, directory=None):
+    def decision(self, command, directory=None, *, queue_advice=True):
         found = self.hook("pre-tool-use", {"hook_event_name": "PreToolUse", "tool_name": "Bash",
                                            "tool_input": {"command": command}, "cwd": str(directory or self.linked)})
         if found is None: return None
         self.assertEqual(found["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIn("qk land --wait", found["hookSpecificOutput"]["permissionDecisionReason"])
+        if queue_advice:
+            self.assertIn("qk land --wait", found["hookSpecificOutput"]["permissionDecisionReason"])
         return found["hookSpecificOutput"]["permissionDecisionReason"]
 
     def test_landing_on_main_by_hand_is_refused(self):
@@ -151,6 +154,60 @@ class Guard(Repository):
                         f"git -C {self.main} merge work"):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decision(command))
+
+    def test_a_push_to_an_unconfigured_checkout_keeps_the_refusal_without_queue_advice(self):
+        other = self.root / "other checkout"
+        self.git(self.root, "init", "-q", "-b", "main", str(other))
+        nested = other / "nested"
+        nested.mkdir()
+        for command in (f"cd '{nested}' && git push origin HEAD:main",
+                        f"git -C '{other}' -C nested push origin HEAD:main",
+                        f'''bash -c "cd '{nested}' && git push origin HEAD:main"'''):
+            with self.subTest(command=command):
+                why = self.decision(command, queue_advice=False)
+                self.assertIn("git push would update main", why)
+                self.assertIn(str(other), why)
+                self.assertIn("no known queuekeeper.json", why)
+                self.assertIn("follow the target repository's integration rules", why)
+                self.assertNotIn("qk land", why)
+
+    def test_the_target_branch_can_supply_its_first_queuekeeper_configuration(self):
+        other = self.root / "adopting"
+        self.git(self.root, "init", "-q", "-b", "work", str(other))
+        (other / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "adopting",
+                                                            "lanes": {"gate": {"command": ["true"]}}}))
+        self.git(other, "add", "queuekeeper.json")
+        self.git(other, "commit", "-q", "-m", "Adopt Queuekeeper")
+        (other / "queuekeeper.json").unlink()
+        why = self.decision(f"git -C '{other}' push origin HEAD:main")
+        self.assertIn("qk land --wait", why)
+
+    def test_the_target_fetched_main_controls_its_integration_mode(self):
+        other = self.root / "reviews"
+        self.git(self.root, "init", "-q", "-b", "main", str(other))
+        config = other / "queuekeeper.json"
+        config.write_text(json.dumps({"schemaVersion": 1, "name": "reviews", "integration": "pull-request"}))
+        self.git(other, "add", "queuekeeper.json")
+        self.git(other, "commit", "-q", "-m", "Use pull requests")
+        self.git(other, "update-ref", "refs/remotes/origin/main", "HEAD")
+        config.unlink()
+        why = self.decision(f"git -C '{other}' push origin HEAD:main", queue_advice=False)
+        self.assertIn("changes reach main only through a pull request", why)
+        self.assertNotIn("qk land", why)
+
+    def test_a_repository_override_or_an_unreadable_configuration_keeps_the_refusal(self):
+        for command in ("git --git-dir=unknown push origin HEAD:main",
+                        "GIT_DIR=unknown git push origin HEAD:main",
+                        "GIT_WORK_TREE=unknown sh -c 'git push origin HEAD:main'",
+                        "gh pr merge --repo owner/repo 12"):
+            with self.subTest(command=command):
+                why = self.decision(command, queue_advice=False)
+                self.assertIn("could not identify a local target checkout", why)
+                self.assertNotIn("qk land", why)
+        (self.linked / "queuekeeper.json").write_bytes(b"\xff")
+        why = self.decision("git push origin HEAD:main", queue_advice=False)
+        self.assertIn("could not read the target's queuekeeper.json", why)
+        self.assertNotIn("qk land", why)
 
     def test_ordinary_work_passes(self):
         for command in ("git push origin work", "git push -u origin HEAD", "git merge origin/main", "git status",
@@ -178,8 +235,10 @@ class Guard(Repository):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decision(command, self.main))
         # A switch whose branch the guard cannot read is judged by the branch checked out now, which it says.
-        why = self.decision("git switch -q not-a-branch; git push", self.main)
+        why = self.decision("git switch -q not-a-branch; git push", self.main, queue_advice=False)
         self.assertIn("judged by the branch checked out now, main", why)
+        self.assertIn("could not identify the target branch", why)
+        self.assertNotIn("qk land", why)
 
     def test_a_bare_push_is_refused_where_it_would_reach_main(self):
         self.assertIsNotNone(self.decision("git push", self.main))

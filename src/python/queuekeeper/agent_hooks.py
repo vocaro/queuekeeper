@@ -10,10 +10,9 @@ nothing and exits 0.
 - pre-tool-use refuses a Bash command that would land on main by hand, `git push` to main, `git merge` or `git pull`
   on main other than a fast-forward to the remote's main, moving main with `git update-ref` or `git branch -f`, and
   `gh pr merge`; in a pull-request-queue project, adding the queue's label too (labeling, vocaro/queuekeeper#391).
-  It points the agent to `qk land`, or, in a project whose queuekeeper.json says
-  `"integration": "pull-request"`, to a pull request that a person merges (vocaro/queuekeeper#374). It is a guard rail
-  against a mistake, not a security boundary: it reads the command's words, follows `cd`, `git -C` and `sh -c`, and
-  lets through anything it cannot parse."""
+  It gives next steps from the target checkout's integration mode (vocaro/queuekeeper#374, #437). It reads the
+  command's words, follows `cd`, `git -C` and `sh -c`, and lets through anything it cannot parse."""
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -44,13 +43,19 @@ def git(directory, *words):
     return found.stdout.strip() if found.returncode == 0 else None
 
 
+def integration_from_json(source):
+    try: value = json.loads(source).get("integration", DIRECT_MAIN)
+    except (ValueError, AttributeError): return None
+    return value if value in (DIRECT_MAIN, PULL_REQUEST, PULL_REQUEST_QUEUE) else None
+
+
 def integration(root):
     """How the project checked out at root integrates, from its queuekeeper.json: pull-request, pull-request-queue
     or direct-main, the default, which a missing or unreadable file gives too. A hook reads it raw, as it must not
     fail over a setting."""
-    try: value = json.loads((Path(root) / "queuekeeper.json").read_text()).get("integration", DIRECT_MAIN)
-    except (OSError, ValueError, AttributeError): return DIRECT_MAIN
-    return value if value in (PULL_REQUEST, PULL_REQUEST_QUEUE) else DIRECT_MAIN
+    try: source = (Path(root) / "queuekeeper.json").read_text()
+    except (OSError, UnicodeError): return DIRECT_MAIN
+    return integration_from_json(source) or DIRECT_MAIN
 
 
 def queue_label(root):
@@ -350,14 +355,27 @@ def switched_to(action, arguments, directory):
     return None if action == "checkout" else UNREAD
 
 
-def git_refusal(words, directory, switched=None):
-    """Why the git command words, run in directory, lands on main by hand, or None. switched holds, by directory, what
+@dataclass(frozen=True)
+class Refusal:
+    reason: str
+    directory: Path | None
+    switched: object = None
+
+
+GIT_TARGET_OPTIONS = {"--git-dir", "--work-tree", "--namespace", "--config-env"}
+GIT_TARGET_ENV = {"GIT_DIR", "GIT_WORK_TREE", "GIT_NAMESPACE"}
+
+
+def git_refusal(words, directory, switched, target_known=True):
+    """The refusal for the git command words, run in directory, or None. switched holds, by directory, what
     an earlier `git switch` or `git checkout` of the same command checked out there (switched_to), which this updates:
     a push or merge after it is judged by that branch, not the one checked out when the guard reads the command."""
-    switched = {} if switched is None else switched
     index = 1
     while index < len(words) and words[index].startswith("-"):
         option = words[index]
+        if option.split("=", 1)[0] in GIT_TARGET_OPTIONS or (
+                option == "-c" and index + 1 < len(words) and words[index + 1].lower().startswith("core.worktree=")):
+            target_known = False
         if option in GIT_VALUED and index + 1 < len(words):
             if option == "-C": directory = directory / words[index + 1]
             index += 2
@@ -372,8 +390,8 @@ def git_refusal(words, directory, switched=None):
         if target is not None: switched[where] = target
         return None
     branch, unread = None, False
+    earlier = switched.get(where)
     if action in ("push", "merge", "pull"):
-        earlier = switched.get(where)
         if earlier is UNREAD: unread = True
         if earlier is None or earlier is UNREAD: branch = git(directory, "symbolic-ref", "--short", "-q", "HEAD")
         elif earlier is not DETACHED: branch = earlier
@@ -381,44 +399,51 @@ def git_refusal(words, directory, switched=None):
     judged = (f" (judged by the branch checked out now, {branch}, since an earlier git switch or checkout in this "
               "command names no branch the guard can read: name the branch, or switch in a command of its own)"
               if unread else "")
+    def denied(reason):
+        return Refusal(reason, directory if target_known else None, earlier)
+
     if action == "push" and push_targets_main(arguments, directory, branch):
-        return "git push would update main" + judged
+        return denied("git push would update main" + judged)
     if action == "merge" and branch == MAIN and not {"--abort", "--continue", "--quit"} & set(arguments) \
             and not fast_forwards_to_remote_main(arguments, directory):
-        return "git merge would change main other than by fast-forwarding it to the remote's main" + judged
+        return denied("git merge would change main other than by fast-forwarding it to the remote's main" + judged)
     if action == "pull" and branch == MAIN and not pull_fast_forwards_to_remote_main(arguments, directory):
-        return "git pull would change main other than by fast-forwarding it to the remote's main" + judged
+        return denied("git pull would change main other than by fast-forwarding it to the remote's main" + judged)
     if action == "update-ref" and any(is_main(word) for word in arguments if not word.startswith("-")):
-        return "git update-ref would move main"
+        return denied("git update-ref would move main")
     if action == "branch" and any(word in ("-f", "--force", "-D", "-M", "-C") or word.startswith("--force")
                                   for word in arguments) and any(is_main(word) for word in arguments):
-        return "git branch would move or delete main"
+        return denied("git branch would move or delete main")
     return None
 
 
-def refusal(command, directory, depth=0, switched=None):
-    """Why command lands on main by hand, or None. Its commands are read in order, following cd and each git switch or
-    checkout (git_refusal)."""
+def refusal(command, directory, depth=0, switched=None, *, target_known=True):
+    """The first refusal, or None. Follow each cd and Git switch or checkout (git_refusal)."""
     found = segments(command)
     if found is None or depth > 3: return None
     switched = {} if switched is None else switched
-    for words in found:
-        words = plain(words)
+    for segment in found:
+        words = plain(segment)
         if not words: continue
         name = Path(words[0]).name
         if name == "cd":
             target = next((word for word in words[1:] if not word.startswith("-")), None)
             directory = (directory / os.path.expanduser(target)) if target and target != "-" else Path.home()
             continue
+        # A repository override on a command or a wrapping shell leaves no known checkout for advice.
+        assigned = {word.split("=", 1)[0] for word in segment[:segment.index(words[0])] if "=" in word}
+        known = target_known and not GIT_TARGET_ENV & (assigned | os.environ.keys())
         if name in SHELLS and "-c" in words[1:-1]:
-            inner = refusal(words[words.index("-c", 1) + 1], directory, depth + 1, switched)
+            inner = refusal(words[words.index("-c", 1) + 1], directory, depth + 1, switched, target_known=known)
             if inner: return inner
             continue
         if name == "git":
-            why = git_refusal(words, directory, switched)
-            if why: return why
+            denied = git_refusal(words, directory, switched, known)
+            if denied: return denied
         if name == "gh" and words[1:3] == ["pr", "merge"]:
-            return "gh pr merge would merge a pull request into main"
+            explicit = ("GH_REPO" in os.environ or "GH_REPO" in assigned
+                        or any(word.startswith(("--repo", "-R", "https://", "http://")) for word in words[3:]))
+            return Refusal("gh pr merge would merge a pull request into main", directory if known and not explicit else None)
     return None
 
 
@@ -476,17 +501,41 @@ def labeling(command, label, depth=0):
     return None
 
 
+def refusal_integration(refusal):
+    """Use the target's fetched main, or the branch's configuration when adopting Queuekeeper."""
+    top = git(refusal.directory, "rev-parse", "--show-toplevel") if refusal.directory is not None else None
+    if not top:
+        return None, "The guard could not identify a local target checkout"
+    root = Path(top)
+    try:
+        source = git(root, "show", "refs/remotes/origin/main:queuekeeper.json")
+        if source is None:
+            if refusal.switched is None:
+                try: source = (root / "queuekeeper.json").read_text()
+                except FileNotFoundError: source = git(root, "show", "HEAD:queuekeeper.json")
+            elif isinstance(refusal.switched, str):
+                source = git(root, "show", f"refs/heads/{refusal.switched}:queuekeeper.json")
+            else:
+                return None, f"The guard could not identify the target branch in {root}"
+    except (OSError, UnicodeError):
+        return None, f"The guard could not read the target's queuekeeper.json in {root}"
+    if source is None:
+        return None, f"The target branch and its fetched origin/main have no known queuekeeper.json in {root}"
+    mode = integration_from_json(source)
+    return mode, None if mode else f"The guard could not read the target's integration mode from queuekeeper.json in {root}"
+
+
 def pre_tool_use(payload):
     if os.environ.get(GUARD_SWITCH, "").strip().lower() == "off": return None
     if payload.get("tool_name") != "Bash": return None
     command = (payload.get("tool_input") or {}).get("command")
     if not isinstance(command, str): return None
     directory = Path(payload.get("cwd") or os.getcwd())
-    why = refusal(command, directory)
+    denied = refusal(command, directory)
     switch = f"A person can turn this guard off with {GUARD_SWITCH}=off in Claude Code's environment."
     # Only a gh command that may name labels reads the project's mode for them, so that the guard stays quick: one
     # with "label" in it, or -l, gh pr create's short --label.
-    if not why and "gh" in command and ("label" in command.lower() or re.search(r"(?:^|\s)-l", command)):
+    if not denied and "gh" in command and ("label" in command.lower() or re.search(r"(?:^|\s)-l", command)):
         top = git(directory, "rev-parse", "--show-toplevel")
         if top and integration(top) == PULL_REQUEST_QUEUE:
             label = queue_label(top)
@@ -494,9 +543,12 @@ def pre_tool_use(payload):
                 return (f"Queuekeeper refused this: {labeled}. In this project the {label} label approves a pull "
                         "request for the merge queue, which then merges it, so only a person adds it: open the pull "
                         f"request and leave the label to a person. {switch}")
-    if not why: return None
-    top = git(directory, "rev-parse", "--show-toplevel")
-    mode = integration(top) if top else DIRECT_MAIN
+    if not denied: return None
+    why = denied.reason
+    mode, uncertain = refusal_integration(denied)
+    if uncertain:
+        return (f"Queuekeeper refused this: {why}. {uncertain}. "
+                "Ask a person to follow the target repository's integration rules.")
     if mode == PULL_REQUEST:
         return (f"Queuekeeper refused this: {why}, and in this project changes reach main only through a pull request "
                 "that a person merges. Commit on your own branch, push it and open a pull request, and leave the "
