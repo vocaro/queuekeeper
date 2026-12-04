@@ -3097,6 +3097,8 @@ observed stop request. A request may arrive while the run is already ending. If 
 or run process received a signal of unknown origin, the reason names that signal and says the
 sender is unknown. The sender includes the reason in its result line, including after a
 reconnection. If no result comes back, use the sender's SSH diagnostic and the unmeasured verdict.
+When the sender cannot confirm that a journaled run ended, it reports an unknown remote status
+and names the journal to look for.
 
 **Reading an uncollected journal.** If the sender reports an unmeasured run and names a retained
 journal, use the host and journal ID from that message to copy its frame file into a scratch
