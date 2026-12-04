@@ -6343,6 +6343,13 @@ class LanePython(Fixture):
     """The python3 that a worker's lanes meet when the PATH of the shell that started the worker puts an older one
     first, as a Codex shell's did with Xcode's 3.9.6 (vocaro/queuekeeper#441)."""
 
+    def setUp(self):
+        super().setUp()
+        # One case deletes the link to check recovery. Give each fixture its own link so split processes
+        # cannot remove another test's interpreter between choosing it and running a lane.
+        self.enterContext(patch.object(tempfile, "tempdir", str(self.base)))
+        self.enterContext(patch.object(mq, "LANE_PYTHONS", {}))
+
     def stand_in(self, name, version, ok):
         folder = Path(tempfile.mkdtemp(prefix="lane-python-"))
         self.addCleanup(shutil.rmtree, folder, True)
