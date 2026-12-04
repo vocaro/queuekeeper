@@ -1736,6 +1736,44 @@ class RemoteTests(unittest.TestCase):
         self.assertTrue(any(event["event"] == "withdrawn" and event["outcome"] == "timed-out"
                             and "work ran" in event["label"] for event in events))
 
+    def test_local_admit_reports_an_exhausted_wait_as_json(self):
+        with self.busy_mac("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "--whole-host"):
+            status, output, error = self.qk("admit", "--here", "--json", "--timeout", "1",
+                                            "--", sys.executable, "-c", "print('work ran')")
+        self.assertEqual(status, resources.BUSY, output + error)
+        result = json.loads(output)
+        self.assertEqual({key: value for key, value in result.items() if key != "reason"},
+                         {"schemaVersion": 1, "operation": "admit", "exitStatus": resources.BUSY,
+                          "outcome": "timed-out", "commandRan": False, "timeoutSeconds": 1})
+        self.assertIn("whole-host lane holding the host:", result["reason"])
+        self.assertIn(result["reason"], error)
+        self.assertNotIn("work ran", output)
+
+    def test_admit_json_reports_an_exhausted_farm_wait(self):
+        offered = remote.Offer("the command", "run here", None, hosts=("build-host",))
+        offered.status = offered.busy = "build-host is busy"
+        with self.busy_mac("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "--whole-host"), \
+                patch.object(cli, "redirected_stdin", return_value=False), \
+                patch.object(remote, "first_command", return_value=offered):
+            status, output, error = self.qk("admit", "--json", "--timeout", "0", "--", "true")
+        self.assertEqual(status, resources.BUSY, output + error)
+        result = json.loads(output)
+        self.assertEqual((result["outcome"], result["commandRan"], result["timeoutSeconds"]),
+                         ("timed-out", False, 0))
+        self.assertIn("build-host is busy", result["reason"])
+        self.assertIn("whole-host lane holding the host:", result["reason"])
+        self.assertIn(result["reason"], error)
+
+    def test_admit_json_keeps_command_output_out_of_its_result(self):
+        done = subprocess.run([sys.executable, str(Path(cli.__file__).resolve().parents[3] / "scripts/qk"),
+                               "--project", str(self.project), "admit", "--here", "--json", "--",
+                               sys.executable, "-c", "print('child stdout'); raise SystemExit(75)"],
+                              cwd=self.project, capture_output=True, text=True, timeout=stretched(60))
+        self.assertEqual(done.returncode, resources.BUSY, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout),
+                         {"schemaVersion": 1, "operation": "admit", "exitStatus": resources.BUSY})
+        self.assertIn("child stdout", done.stderr)
+
     def test_remote_admit_timeout_bounds_its_admission_wait_there(self):
         # Provisioning has its own admission, before the command asks for a slot.
         settings = self.project / "queuekeeper.json"

@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Use `qk admit --json` to read a structured admission timeout with the wait limit and blocker.
 - Release summaries now start in this changelog and ship with the tagged source.
 
 ## 1.2.0 - 2026-11-28
