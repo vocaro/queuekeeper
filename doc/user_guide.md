@@ -4197,8 +4197,9 @@ qk app status           # the kept builds, and how far each is behind origin/mai
 - `qk app run` refuses while another copy of the app runs from somewhere else, such as a gate's test
   host, and names it; `--replace` quits it, which fails that gate's run. `--no-build` runs the kept build
   as it is. It uses the owner's screen, so run it only when asked.
-- `--ipad` and `--iphone` run as a device pass: the device is taken in turn (or your reservation used),
-  notifications silenced and put back, and the app left running. Use `--iphone` only when the owner has
+- `--ipad` and `--iphone` run as a device pass. When the command takes the device, it puts back
+  notifications before installing and launching the app. When it uses your reservation, it leaves your
+  reservation held. The app is left running in front for the owner. Use `--iphone` only when the owner has
   asked or agreed.
 
 **Probe builds.** A diagnostic may need a build that never lands, such as the app with one added
