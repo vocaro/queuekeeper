@@ -655,7 +655,7 @@ def run_on_device(kept, key, *, owner, wait=device_pass.WAIT, record=None, pass_
                            purpose=f"qk app run of {Path(kept['app']).name}{probe}",
                            minutes=DEVICE_MINUTES, wait=wait, launched=[kept["bundle"]],
                            apps_quit="left running on the device for the owner to use", record=record,
-                           said=say, results=None)
+                           said=say, results=None, restore_before_run=True)
     for part in parts:
         if part.outcome != device_pass.PASSED: say(f"{key}: {part.outcome}: {part.detail}")
     if code == 0: say(f"{key} runs {Path(kept['app']).name} {origin(kept)}")

@@ -178,13 +178,14 @@ def status(parts):
 
 
 def run(keys, command, *, owner=None, purpose="release device pass", minutes=MINUTES, wait=WAIT, limit=None,
-        apps_quit=None, launched=(), cwd=None, results=None, record=None, said=None):
+        apps_quit=None, launched=(), cwd=None, results=None, record=None, said=None, restore_before_run=False):
     """Run command on each device keys names, in turn; each device's Part and the pass's status.
 
     command is a list of words, or a function of (key, udid) that returns them, for a project script that
     gives each device its own steps. launched names the apps the command launches on each device, by bundle
     identifier, which its entry records before the run (`devices update --launched`); apps_quit then says how
-    the command quits them, which a device's release records."""
+    the command quits them, which a device's release records. restore_before_run puts notifications back before
+    the command on devices this pass took, for a command that leaves an app in front for the owner."""
     if launched and not apps_quit:
         raise ValueError("a pass whose command launches apps says how it quits them: apps_quit")
     said = said or (lambda text: print(text, file=sys.stderr, flush=True))
@@ -204,6 +205,10 @@ def run(keys, command, *, owner=None, purpose="release device pass", minutes=MIN
         else:
             given = command(key, acquired["device"].upper()) if callable(command) else command
             try:
+                if took and restore_before_run:
+                    # The restore shortcut goes to the Home Screen. Run it before a command that leaves an app in front.
+                    acquired = devices.restore_notifications(record, key, owner=owner, revision=acquired["revision"],
+                                                            said=said)
                 part = execute(record, key, owner, acquired, given, limit=limit, cwd=cwd, results=results, said=said,
                                launched=launched)
             except BaseException:

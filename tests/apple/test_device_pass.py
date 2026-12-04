@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import host_isolation  # noqa: F401  (first: keeps every test out of the host's admission)
 from queuekeeper import budgets, cli
-from queuekeeper_apple import core_device, device_notifications
+from queuekeeper_apple import app_builds, core_device, device_notifications
 from queuekeeper_mobile import device_pass, devices
 from test_support.devices import BANNER, Devicectl, PHONE, TABLET, Watches, approval, later, scratch
 
@@ -65,6 +65,53 @@ class Fixture(unittest.TestCase):
 
 
 class DevicePass(Fixture):
+    def test_app_run_restores_notifications_before_launch_even_if_launch_fails(self):
+        app = {"app": "/a/Demo.app", "bundle": "com.example.demo", "commit": "a" * 40}
+        for key, udid, launch_status in (("iPad", TABLET, 0), ("iPhone", PHONE, 1)):
+            with self.subTest(key=key):
+                self.record.notification_setup(key, by="owner", at=later(-1))
+                events = []
+
+                def shortcut(command):
+                    events.append(command[command.index("--payload-url") + 1])
+                    return 0, ""
+
+                def devicectl(command, **_options):
+                    self.assertEqual(command[command.index("--device") + 1], udid)
+                    operation = "install" if "install" in command else "launch"
+                    events.append(operation)
+                    return subprocess.CompletedProcess(command, launch_status if operation == "launch" else 0, "", "")
+
+                def run(_bounded, _key, _command, _extra, _said, **_options):
+                    return app_builds.install_and_launch(udid, app["app"], app["bundle"], run=devicectl,
+                                                         sleep=lambda _: None)
+
+                with patch.object(device_notifications, "run", shortcut), \
+                        patch.object(devices, "watched_run", run), patch.object(app_builds, "say"):
+                    code = app_builds.run_on_device(app, key, owner="session-a", wait=0, record=self.record)
+                self.assertEqual(code, launch_status)
+                self.assertEqual(events, [device_notifications.url(device_notifications.SILENCE),
+                                          device_notifications.url(device_notifications.RESTORE),
+                                          "install", "launch", *(["launch"] if launch_status else [])])
+                entry = self.record.entry(key)
+                self.assertEqual(devices.condition(entry), "released")
+                self.assertEqual(entry["notifications"]["restore"], "done")
+
+    def test_app_run_uses_an_existing_reservations_notifications_and_leaves_it_held(self):
+        app = {"app": "/a/Demo.app", "bundle": "com.example.demo", "commit": "a" * 40}
+        self.record.notification_setup("iPhone", by="owner", at=later(-1))
+        held = self.hold_iphone()
+        devices.silence_notifications(self.record, "iPhone", owner="session-a", revision=held["revision"],
+                                      said=lambda _: None)
+        shortcuts = Devicectl()
+        with patch.object(device_notifications, "run", shortcuts), patch.object(devices, "watched_run", return_value=0), \
+                patch.object(app_builds, "say"):
+            self.assertEqual(app_builds.run_on_device(app, "iPhone", owner="session-a", wait=0, record=self.record), 0)
+        entry = self.record.entry("iPhone")
+        self.assertEqual(devices.condition(entry), "held")
+        self.assertEqual(entry["notifications"]["restore"], "pending")
+        self.assertEqual(shortcuts.commands, [])
+
     def test_the_ipad_is_taken_in_turn_run_on_and_released_and_a_held_iphone_is_used_and_kept(self):
         self.hold_iphone()
         results = self.root / "results"
