@@ -774,6 +774,10 @@ def scroll_bars_line(reading, where=None):
     return f"scroll bars: {reading['kind']} ({', '.join(detail)}) on {where or reading.get('mac')} at {reading.get('at')}"
 
 
+# A saved system_profiler JSON report, for tests that must not query their Mac.
+DISPLAY_RECORDING = "QUEUEKEEPER_DISPLAY_RECORDING"
+
+
 def display_modes(report):
     """Online displays from a system_profiler JSON report, with the scale implied by both resolutions."""
     def dimensions(value):
@@ -801,17 +805,24 @@ def display_modes(report):
 
 def display_reading():
     """A bounded, read-only probe. An unreadable display report must not prevent the lane from running."""
+    if recording := os.environ.get(DISPLAY_RECORDING):
+        try:
+            report = Path(recording).read_bytes()
+        except OSError as error:
+            return {"reason": f"the recording {DISPLAY_RECORDING} names cannot be read: {error}"}
+    else:
+        try:
+            result = subprocess.run(["/usr/sbin/system_profiler", "-json", "SPDisplaysDataType"],
+                                    capture_output=True, timeout=2)
+        except subprocess.TimeoutExpired:
+            return {"reason": "system_profiler timed out"}
+        except OSError as error:
+            return {"reason": f"system_profiler could not run: {error}"}
+        if result.returncode:
+            return {"reason": f"system_profiler exited {result.returncode}"}
+        report = result.stdout
     try:
-        result = subprocess.run(["/usr/sbin/system_profiler", "-json", "SPDisplaysDataType"],
-                                capture_output=True, timeout=2)
-    except subprocess.TimeoutExpired:
-        return {"reason": "system_profiler timed out"}
-    except OSError as error:
-        return {"reason": f"system_profiler could not run: {error}"}
-    if result.returncode:
-        return {"reason": f"system_profiler exited {result.returncode}"}
-    try:
-        return {"online": display_modes(json.loads(result.stdout))}
+        return {"online": display_modes(json.loads(report))}
     except (ValueError, TypeError, KeyError, AttributeError):
         return {"reason": "unexpected system_profiler display report"}
 

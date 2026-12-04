@@ -225,6 +225,12 @@ os.environ.pop('QUEUEKEEPER_DEVICE_RESTORE_GRACE', None)
     "defaults": [1, "", "Error: Could not find key 'AppleShowScrollBars' in domain 'kCFPreferencesAnyApplication'.\n"],
     "ioreg": [0, "", ""]}))
 os.environ[offload_host.SCROLL_BARS_RECORDING] = str(ROOT / "scroll-bars.json")
+# Give each test lane a synthetic display report to keep system_profiler off the physical host.
+(ROOT / "displays.json").write_text(json.dumps({"SPDisplaysDataType": [{"spdisplays_ndrvs": [{
+    "_name": "Test display", "spdisplays_online": "spdisplays_yes", "spdisplays_main": "spdisplays_yes",
+    "_spdisplays_pixels": "2560 x 1440", "_spdisplays_resolution": "2560 x 1440",
+}]}]}))
+os.environ[offload_host.DISPLAY_RECORDING] = str(ROOT / "displays.json")
 # Nor does any `doctor` or `queue doctor` a test runs read this Mac's memory, which the suite's own load can leave short
 # (vocaro/queuekeeper#215): it reads 64 GB, no swap, normal pressure and no process. A test of the reading clears it.
 (ROOT / "host-health.json").write_text(json.dumps({"memoryBytes": 64 * 1024 ** 3, "swapUsedBytes": 0, "swapTotalBytes": 0,
@@ -375,7 +381,7 @@ ISOLATION = {name: os.environ[name] for name in (
     "HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "HEAVY_QUIET_SECONDS", "HEAVY_BUSY_LIMIT", "QUEUEKEEPER_START_FREE_GB",
     "QUEUEKEEPER_RUN_FREE_GB", "QUEUEKEEPER_DISK_LOW_GB", "QUEUEKEEPER_DISK_GOAL_GB",
     "QUEUEKEEPER_CRASH_DIALOG_RECORD", "QUEUEKEEPER_DIAGNOSTIC_REPORTS", 'QUEUEKEEPER_DEVICE_LOG_WATCH', offload_host.SCROLL_BARS_RECORDING,
-    offload_host.HEALTH_RECORDING, "QUEUEKEEPER_EVIDENCE_RETRY", cli.REAP_SWITCH, offload_host.PINS_DIRECTORY, 'QUEUEKEEPER_QUIT_OPENED_APPS', 'QUEUEKEEPER_DEVICE_UPKEEP',
+    offload_host.DISPLAY_RECORDING, offload_host.HEALTH_RECORDING, "QUEUEKEEPER_EVIDENCE_RETRY", cli.REAP_SWITCH, offload_host.PINS_DIRECTORY, 'QUEUEKEEPER_QUIT_OPENED_APPS', 'QUEUEKEEPER_DEVICE_UPKEEP',
     'QUEUEKEEPER_OWNER_NOTICE', TOLD,
     remote.RESPONSIBLE, "QUEUEKEEPER_DEVICE_LISTING", "QUEUEKEEPER_ADB_LISTING", "QUEUEKEEPER_DEVICE_PROBE",
     "QUEUEKEEPER_DEVICE_RECORD")}
