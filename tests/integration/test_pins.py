@@ -288,6 +288,32 @@ class MakeTests(Fixture):
         with self.assertRaisesRegex(pins.Unpinned, "this Mac has no .*/Development/absent"):
             pins.make(self.project, ["absent"])
 
+    def test_a_failed_fetch_pins_the_origin_main_held_and_says_so(self):
+        # A session's commit in the shared checkout, which an unpinned folder would load.
+        (self.kit / "src/python/fixture_kit.py").write_text(KIT.format(value="committed here"))
+        git(self.kit, "commit", "-qam", "a session's commit")
+        git(self.kit, "remote", "set-url", "origin", str(self.home / "unreachable.git"))
+        said = []
+        made = pins.make(self.project, ["kit"], fetch=True, say=said.append)
+        self.assertEqual(made, {"kit": {"commit": self.one, "root": str(self.pinned("kit", self.one))}})
+        self.assertEqual(len(said), 1)
+        self.assertRegex(said[0], f"^kit at {self.one[:12]}, the origin/main this Mac already held, as fetching it "
+                                  r"failed \(`git fetch .*unreachable\.git")
+
+    def test_a_folder_with_no_origin_main_is_left_out_when_fetching_and_says_why_the_fetch_failed(self):
+        for name, origin in (("alone", None), ("empty", self.home / "empty.git"), ("cut", self.home / "missing.git")):
+            folder = self.home / "Development" / name
+            folder.mkdir()
+            git(folder, "init", "-q", "-b", "main")
+            if name == "empty": git(self.home, "init", "-q", "--bare", "-b", "main", str(origin))
+            if origin: git(folder, "remote", "add", "origin", str(origin))
+            with self.subTest(name):
+                said = []
+                self.assertEqual(pins.make(self.project, [name], fetch=True, say=said.append), {})
+                self.assertEqual(len(said), 1)
+                self.assertIn(f"{name} as {folder} stands: it names no origin/main to pin it at, and fetching one "
+                              "failed: `git fetch", said[0])
+
     def test_sibling_chooses_a_commit_or_a_checkouts_working_tree_and_one_not_pushed_is_local(self):
         two = self.publish("two")
         chosen = pins.chosen(self.project, ["kit"], [f"kit={self.one}"])

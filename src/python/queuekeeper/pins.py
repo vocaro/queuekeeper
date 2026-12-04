@@ -82,9 +82,15 @@ def git(directory, *arguments):
     except (RuntimeError, OSError) as error: raise Unpinned(str(error))
 
 
-def main_commit(checkout, fetch=False):
-    """The commit checkout's origin/main names, fetched first with fetch."""
-    if fetch: git(checkout, "fetch", "--no-tags", "--quiet", "origin", f"refs/heads/main:{MAIN}")
+def fetch_main(checkout):
+    """Fetch checkout's origin/main: None, or why it could not be fetched."""
+    try: git(checkout, "fetch", "--no-tags", "--quiet", "origin", f"refs/heads/main:{MAIN}")
+    except Unpinned as error: return str(error)
+    return None
+
+
+def main_commit(checkout):
+    """The commit checkout's origin/main names, as last fetched."""
     return git(checkout, "rev-parse", "--verify", "--quiet", f"{MAIN}^{{commit}}")
 
 
@@ -127,7 +133,12 @@ def make(root, names, choices=None, fetch=False, say=None, reuse=None):
     """Make a run's pin set from its sibling declarations (config.siblings_in). An explicit choice
     wins over an exact revision, which wins over origin/main. Reuse carries floating pins into
     another tree the same queue round evaluates. Read each selected sibling's dependencies from
-    that checkout. A floating folder can load as it stands when there is no origin/main to pin."""
+    that checkout. A floating folder can load as it stands when there is no origin/main to pin.
+
+    Fetch is True to fetch each floating folder first, or a function of its checkout that does so and raises for
+    itself. With True, a fetch that fails pins the origin/main already held, and says so: an Unpinned here would
+    be read as the fault of the tree that declares the folder (Worker.batch_stops_start), though the failed fetch
+    says nothing of it (vocaro/queuekeeper#450)."""
     from . import config  # which imports this module
     if isinstance(names, dict):
         wanted = dict(names)
@@ -161,13 +172,18 @@ def make(root, names, choices=None, fetch=False, say=None, reuse=None):
         if not own.is_dir():
             raise Unpinned(f"this Mac has no {own}, which the project's plugin loads from: clone it there")
         earlier = (reuse or {}).get(name)
+        source = "its origin/main"
         if commit is None and earlier and "revision" not in earlier:
-            commit = earlier["commit"]
+            commit, source = earlier["commit"], "as the round pinned it"
         if commit is None and (own / ".git").exists():
+            unfetched = None
             if callable(fetch): fetch(own)
-            try: commit = main_commit(own, fetch is True)
+            elif fetch: unfetched = fetch_main(own)
+            if unfetched: source = f"the origin/main this Mac already held, as fetching it failed ({unfetched})"
+            try: commit = main_commit(own)
             except Unpinned:
-                if say: say(f"{name} as {own} stands: it names no origin/main to pin it at")
+                if say: say(f"{name} as {own} stands: it names no origin/main to pin it at"
+                            + (f", and fetching one failed: {unfetched}" if unfetched else ""))
         if commit is None:
             discover(own)
             continue
@@ -183,7 +199,8 @@ def make(root, names, choices=None, fetch=False, say=None, reuse=None):
         # A declared commit can be fetched by ID on the receiving Mac.
         if not exact and not pushed(own, commit): pins[name]["local"] = True
         if say:
-            source = f"chosen with --sibling {name}={where}" if where else "declared revision" if exact else "its origin/main"
+            if where: source = f"chosen with --sibling {name}={where}"
+            elif exact: source = "declared revision"
             say(f"{name} at {commit[:12]}, {source}, from {checkout}")
     for name, pin in pins.items():
         entry = wanted[name]
