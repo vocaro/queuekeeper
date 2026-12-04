@@ -3002,7 +3002,7 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(receipt["result"]["stopReason"], reason)
             self.assertIn(f"exit {-signal.SIGTERM} ({reason}); results in", output)
 
-    def test_a_run_that_lost_its_dispatcher_is_listed_before_the_next_is_sent_and_left_running(self):
+    def test_dispatch_reports_an_orphan_run_but_omits_the_shared_adb_server(self):
         # Keep this fake host's census independent of the time to list every process on this Mac.
         ps = self.tools / "ps.txt"
         lsof = self.tools / "lsof.txt"
@@ -3054,9 +3054,14 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(census["leftovers"], [])
 
             # Kill the dispatcher there. The surviving queuekeeper process now belongs to launchd.
+            # The account's adb daemon shares its checkout but should never appear in dispatch output.
+            adb_pid = 105001  # Larger than macOS's highest PID.
+            adb_command = "adb -L tcp:5037 fork-server server --reply-fd 4"
             os.kill(record["pid"], signal.SIGKILL)
             dispatcher.communicate(timeout=stretched(60))
-            ps.write_text(launchd + f"{supervisor} 1 {uid} {start} {command}\n" + lane_row)
+            ps.write_text(launchd + f"{supervisor} 1 {uid} {start} {command}\n" + lane_row
+                          + f"{adb_pid} 1 {uid} {start} {adb_command}\n")
+            lsof.write_text(f"p{supervisor}\nn{checkout}\np{adb_pid}\nn{checkout}\n")
             census, missing = remote.leftover_census("fake")
             self.assertIsNone(missing)
             self.assertEqual([row["pid"] for row in census["leftovers"]], [supervisor], census)
@@ -3069,7 +3074,10 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(status, 0, output + error)
             self.assertIn("remote: fake runs 1 process left over from runs, which no live run or admission there "
                           "accounts for. These were not stopped; tell the owner", error)
+            self.assertIn(f"remote: on fake, did not stop PID {supervisor}", error)
             self.assertIn(f"remote:   PID {supervisor}, parent 1, started {row['start']}, has written", error)
+            self.assertNotIn(adb_command, error)
+            self.assertNotIn(f"PID {adb_pid}", error)
             self.assertLess(error.index("left over from runs"), error.index("check at"))
             self.assertEqual(git(self.checkout(1), "rev-parse", "HEAD"), self.commit)
             os.kill(lane, 0)
