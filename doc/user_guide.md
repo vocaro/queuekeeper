@@ -4690,15 +4690,22 @@ or device, so the verdict cannot be better than "Can't tell". The
 
 In Claude Code and the Claude desktop app's Code tab, a pane beside the chat shows a session its own
 entries, with each one's place in line and when it may land, what needs attention, and the round
-being tested. It draws the dashboard's data and makes no model calls. Install it once on a Mac, from
-the checkout of Queuekeeper that `qk` runs from:
+being tested. It draws the dashboard's data and makes no model calls. If your installed `qk`
+follows Queuekeeper's `main`, run it once to prepare the current copy, then install the pane from
+the link that follows that copy:
 
 ```sh
-claude plugin marketplace add ~/Development/queuekeeper/plugins/visibility-dashboard/claude-pane
+claude plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/claude-pane
 claude plugin install queuekeeper@queuekeeper
 ```
 
-Sessions started afterward load it. It opens when a session first runs `qk land` or `qk queue add`,
+If you already added the marketplace from the shared checkout, run the add command above to point
+it at the current copy. Claude Code reads this local marketplace's plugin files at session start,
+so new sessions use the files the link then points to. If your Queuekeeper checkout is at a release
+tag, use `~/Development/queuekeeper/plugins/visibility-dashboard/claude-pane` as the marketplace path
+to keep the pane on that release too.
+
+The pane opens when a session first runs `qk land` or `qk queue add`,
 or with `/queue`. Once you close it, only `/queue` opens it again.
 
 - It reads the dashboard's server on port 8750 every 5 seconds, and links to its pages, where the
