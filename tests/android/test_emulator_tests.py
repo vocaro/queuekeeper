@@ -83,5 +83,41 @@ class Judging(unittest.TestCase):
         self.assertIn("pixel_8: 0 passed, 0 failed, 0 skipped, 0 unmeasured (adb exit status unavailable)", lines)
 
 
+class Plans(unittest.TestCase):
+    def run_parts(self, *options):
+        def part(run, label, built, shard):
+            observed.append((run, run.args.kinds[label], label, shard, built.result()))
+            run.statuses[label] = 1 if label == "pixel_tablet-run2-2" else 0
+
+        observed = []
+        apks = ("app.apk", "tests.apk")
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(StringIO()), \
+                patch.object(emulator_tests.Run, "build", return_value=apks) as build, \
+                patch.object(emulator_tests.Run, "part", autospec=True, side_effect=part):
+            status = emulator_tests.main(["--pool", "Example", "--owner", "Test", "--logs", root, *options], root)
+        build.assert_called_once()
+        self.assertEqual([built for *_, built in observed], [apks] * len(observed))
+        return status, observed
+
+    def test_a_single_round_and_shard_keep_the_device_label(self):
+        status, parts = self.run_parts("--device", "pixel_8", "--repeat", "1", "--shards", "1")
+        self.assertEqual(status, 0)
+        self.assertEqual([(kind, label, shard) for _, kind, label, shard, _ in parts], [
+            ("pixel_8", "pixel_8", None),
+        ])
+
+    def test_each_round_has_distinct_labels_and_zero_based_shard_indexes(self):
+        status, parts = self.run_parts("--device", "pixel_8", "--device", "pixel_tablet", "--repeat", "2", "--shards", "2")
+        self.assertEqual(status, 1)
+        first, second = parts[:4], parts[4:]
+        self.assertIsNot(first[0][0], second[0][0])
+        for number, round_parts in enumerate((first, second), start=1):
+            self.assertTrue(all(run is round_parts[0][0] for run, *_ in round_parts))
+            self.assertEqual(sorted((kind, label, shard) for _, kind, label, shard, _ in round_parts), [
+                (kind, f"{kind}-run{number}-{shard + 1}", shard)
+                for kind in ("pixel_8", "pixel_tablet") for shard in range(2)
+            ])
+
+
 if __name__ == "__main__":
     unittest.main()

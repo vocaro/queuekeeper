@@ -472,7 +472,12 @@ class SimulatorMatrixTests(unittest.TestCase):
     def test_a_series_counts_iphone_and_ipad_tests_once_per_repeat(self):
         status, output = self.run_matrix("--repeat", "2")
         self.assertEqual(status, 0, output)
-        self.assertEqual(self.series_record()["tests"]["passed"], 12)
+        record = self.series_record()
+        self.assertEqual(record["tests"]["passed"], 12)
+        self.assertEqual([part["label"] for part in record["eachRun"]], [
+            "iPhone-17-Pro-run1", "iPad-Air-13-inch-M4-run1",
+            "iPhone-17-Pro-run2", "iPad-Air-13-inch-M4-run2",
+        ])
         self.assertEqual(lane_results.require_tests(output, expected=12), 12)
 
     def test_each_of_a_series_runs_keeps_its_own_log_and_load_words(self):
