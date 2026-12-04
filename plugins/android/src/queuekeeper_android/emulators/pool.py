@@ -384,7 +384,7 @@ class Pool:
                 results.append((f"{name}: {said}", False))
         if inventory:
             results.extend(self._retain(inventory, self.record.load()["devices"],
-                                        apply=self.retention.delete and not dry_run))
+                                        apply=self.retention.delete and not dry_run, report_recent=dry_run))
         return results
 
     def _reap_inventory(self, entries):
@@ -561,11 +561,12 @@ class Pool:
         for root, folders, files in os.walk(top, onerror=failed):
             for each in (*folders, *files): yield Path(root) / each
 
-    def _retain(self, inventory, entries, *, apply):
+    def _retain(self, inventory, entries, *, apply, report_recent=False):
         """Apply the retention policy to this Mac's verified inventory, or report what it would delete: [(line,
         whether it failed)]. A member is deleted when its last recorded use is older than the policy's days, its
         evidence is reliable and its emulator is shown stopped; a template when it qualifies the same way, counting
-        its kind's members' use as its own, and no member of its kind is left. The pool's last template stays."""
+        its kind's members' use as its own, and no member of its kind is left. The pool's last template stays.
+        A dry run shows the last-use evidence of recently released members as well."""
         now = datetime.now(timezone.utc)
         window = timedelta(days=self.retention.unused_days)
         rows, due, templates, kinds = [], {}, {}, {}
@@ -578,7 +579,7 @@ class Pool:
                 continue
             if name not in self.members(image, profile, [name]).values(): continue
             kinds.setdefault(self.template_name(image, profile), []).append(name)
-            found = self._retention_check(name, item, entries, now, window)
+            found = self._retention_check(name, item, entries, now, window, report_recent=report_recent)
             if isinstance(found, str): rows.append((f"{name}: retention keeps it: {found}", False))
             elif found: due[name] = ("member", *found)
         for name, item in templates.items():
@@ -610,7 +611,7 @@ class Pool:
                                                                  "unusedDays": round(unused, 2), "policyDays": days}))
         return rows
 
-    def _retention_check(self, name, item, entries, now, window, *, members=None, due=None):
+    def _retention_check(self, name, item, entries, now, window, *, members=None, due=None, report_recent=False):
         """(last use, evidence, entry) when the AVD qualifies for deletion, None when it is in use or used within
         the window, or why its evidence keeps it. A template counts its members' uses, and qualifies only when all
         of them do."""
@@ -625,7 +626,11 @@ class Pool:
             waiting = [member for member in members if member not in due]
             if waiting: return None
             last = max([last, *(due[member][1] for member in members)])
-        if now - last <= window: return None
+        if now - last <= window:
+            if report_recent:
+                return (f"used within the {window.days}-day window (released {evidence['releasedAt']}, "
+                        f"files last changed {evidence['filesChangedAt']})")
+            return None
         unused = self._unused_now(name, entry)
         if unused: return unused
         return last, evidence, entry
