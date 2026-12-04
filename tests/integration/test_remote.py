@@ -7023,6 +7023,30 @@ exec {shlex.quote(real)} "$@"
         self.assertIn("then `qk admit --here`", error)
         self.assertFalse((self.project / ".build/queuekeeper/admit").exists())
 
+    def test_bare_unittest_without_a_launcher_uses_the_toolkit_sent_to_the_farm_mac(self):
+        self.assertFalse((self.project / "scripts/qk").exists())
+        suite = self.project / "pkg/test_dispatch.py"
+        suite.write_text(
+            "import os, unittest\n"
+            "from pathlib import Path\n"
+            "class Dispatch(unittest.TestCase):\n"
+            "    def test_toolkit(self):\n"
+            "        Path('runner-toolkit').write_text(os.environ['QUEUEKEEPER_ROOT'])\n"
+        )
+        previous = os.getcwd()
+        os.chdir(suite.parent)
+        try:
+            status, output, error = self.qk("unittest", "-s", ".", "test_dispatch")
+        finally:
+            os.chdir(previous)
+        self.assertEqual(status, 0, output + error)
+        results = self.project / ".build/queuekeeper/remote/admit"
+        receipt = json.loads((results / "source.json").read_text())
+        self.assertEqual(receipt["ranOn"], "fake")
+        kit = self.checkout(0).parent / self.toolkit.name
+        self.assertEqual(git(kit, "rev-parse", "HEAD"), receipt["toolkit"])
+        self.assertEqual((suite.parent / "runner-toolkit").read_text(), str(kit))
+
     def test_plain_admit_goes_to_the_farm_mac_first_and_here_keeps_it_on_this_mac(self):
         # The owner's decision, 2026-11-07: qk admit without --verify is offered as a lane is, another Mac first.
         probe = self.probe()
