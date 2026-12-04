@@ -2721,7 +2721,7 @@ def _land(root, args, directory=None, details=None):
 def tidy_branch(root, identifier, say=print, detach_landed=False):
     """After qk land --wait saw identifier land: delete the local branch it came from when landed_cleanup proves
     it landed, and say so, or why it stays. With detach_landed (qk land --detach-landed), a branch that root's own
-    worktree has checked out at the landed tip goes too, once that worktree's HEAD is detached at the same commit
+    worktree has checked out goes too, once that worktree's HEAD is detached at a commit with the same tree
     (landed_cleanup.detach); without it, a branch kept for that alone is said to go with the next worker or
     `qk queue reclaim` once no worktree has it checked out (vocaro/queuekeeper#311). The result dict, or None when
     there is no branch to look at. A failure says so and changes nothing else: the landing stands."""
@@ -10562,7 +10562,7 @@ def land_arguments(parser):
     parser.add_argument("--limit", type=float, default=WAIT_LIMIT, metavar="SECONDS")
     parser.add_argument("--detach-landed", action="store_true", help="with --wait, once the branch is proven landed "
                         "and this worktree has it checked out at the landed tip with no change to a tracked file, "
-                        "detach this worktree's HEAD at that same commit, changing no file, and delete the branch")
+                        "detach this worktree's HEAD without changing a file and delete the branch")
     parser.add_argument("--note", help="what the entry is, for `qk queue status`")
     parser.add_argument("--json", action="store_true", help="write one versioned JSON result; progress goes to standard error")
     options(parser)

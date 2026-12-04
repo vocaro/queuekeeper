@@ -19,10 +19,10 @@ It is deleted with `git update-ref -d` naming the tip that was checked, so a bra
 A session lands from its own worktree, where its branch is checked out, so that rule alone keeps every session's
 branch (vocaro/queuekeeper#311). `qk land --wait --detach-landed` asks for it to go anyway, and only from the
 worktree `qk land` ran in: once the rule proves it landed in every other respect, and that worktree has it checked
-out at that very tip with no change to a tracked file and no operation under way, its HEAD is detached at the same
-commit, which changes no file, and the branch is deleted. Each worker deletes, when it starts, whatever branch the
-rule proves landed, so a branch left by a worktree since gone or detached goes without anyone running
-`qk queue reclaim`.
+out at that very tip with no change to a tracked file and no operation under way, its HEAD is detached at the landed
+commit if its tree matches the tip's, or at the tip otherwise, and the branch is deleted without changing a file.
+Each worker deletes, when it starts, whatever branch the rule proves landed, so a branch left by a worktree since
+gone or detached goes without anyone running `qk queue reclaim`.
 
 `worktrees` lists each linked worktree whose branch landed by that same rule, or that is detached at a commit
 origin/main holds, and says whether it is disposable: no change, untracked file or operation under way, no
@@ -203,11 +203,11 @@ def operation(path, git):
 
 def detach(root, branch, entry, top, names, *, dry_run=False, emit=None, git=wo.run_git):
     """Delete branch, which the worktree at top has checked out, once the rule proves it landed: detach top's HEAD
-    at the branch's tip, the commit it is already at, so that no file changes, then delete the branch, putting HEAD
-    back on it should the deletion be refused. A result dict as judge's, with `detached` (top) and `reattach` for a
-    deletion; KEPT, saying why, when another worktree holds it too, top is rebasing or bisecting it, is not at its
-    tip, has a change to a tracked file or an operation under way, or the rule keeps it for any other reason. None
-    when the branch is not there."""
+    at the landed commit if it has the same tree as the tip, or at the tip otherwise, then delete the branch,
+    putting HEAD back on it should the deletion be refused. A result dict as judge's, with `detached` (top),
+    `detachedAt` (commit) and `reattach` for a deletion; KEPT, saying why, when another worktree holds it too, top
+    is rebasing or bisecting it, is not at its tip, has a change to a tracked file or an operation under way, or
+    the rule keeps it for any other reason. None when the branch is not there."""
     ref = f"refs/heads/{branch}"
     found = git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
     if found.returncode: return None
@@ -233,23 +233,32 @@ def detach(root, branch, entry, top, names, *, dry_run=False, emit=None, git=wo.
     judged = judge(root, branch, entry, {}, names, git)
     if judged is None: return None
     if judged["outcome"] == KEPT: return {**judged, "heldAt": str(top)}
-    judged = {**judged, "detached": str(top), "reattach": ["git", "-C", str(top), "switch", branch]}
-    if dry_run: return judged
-    switched = git(top, "switch", "--quiet", "--detach", tip)
+    if judged["tip"] != tip: return kept(f"{branch} moved from {tip[:12]} during cleanup")
+    landed = entry["landedAs"]
+    trees = git(root, "rev-parse", f"{tip}^{{tree}}", f"{landed}^{{tree}}")
+    tree_hashes = trees.stdout.splitlines()
+    same_tree = trees.returncode == 0 and len(tree_hashes) == 2 and tree_hashes[0] == tree_hashes[1]
+    target = landed if same_tree else tip
+    detached = {"detached": str(top), "detachedAt": target, "reattach": ["git", "-C", str(top), "switch", branch]}
+    if target != landed and git(root, "merge-base", "--is-ancestor", tip, MAIN).returncode:
+        detached["detachWarning"] = ("the branch tip is outside origin/main, and its tree could not be matched to "
+                                     "the landed commit's tree; some clients may warn when archiving this worktree")
+    if dry_run: return {**judged, **detached}
+    switched = git(top, "switch", "--quiet", "--no-overwrite-ignore", "--detach", target)
     if switched.returncode: return kept(f"`git switch --detach` refused: {switched.stderr.strip() or 'no output'}")
-    done = delete(root, judged, emit, git, detached=str(top))
+    done = delete(root, judged, emit, git, detached=str(top), detachedAt=target)
     if done["outcome"] == KEPT:
-        # The branch stays, so its worktree goes back on it, at the same commit.
+        # The original branch tip has the same tree, so moving HEAD back changes no file.
         git(top, "symbolic-ref", "HEAD", ref)
-        done.pop("detached", None)
-        done.pop("reattach", None)
-    return done
+        return done
+    return {**done, **detached}
 
 
 def branch_words(result, dry_run=False):
     if result["outcome"] == DELETED and result.get("detached"):
-        return (f"{'would detach' if dry_run else 'detached'} {result['detached']} at {result['tip'][:12]}, changing "
+        return (f"{'would detach' if dry_run else 'detached'} {result['detached']} at {result['detachedAt'][:12]}, changing "
                 f"no file, and {'delete' if dry_run else 'deleted'} branch {result['branch']}: {result['why']}"
+                + (f"; {result['detachWarning']}" if result.get("detachWarning") else "")
                 + ("" if dry_run else f"; restore with `{' '.join(result['restore'])}` and then "
                                       f"`{' '.join(result['reattach'])}`"))
     if result["outcome"] == DELETED:

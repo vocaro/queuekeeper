@@ -23,11 +23,11 @@ def nobody():
 
 
 class Landed(Fixture):
-    def land(self, branch, name=None, reclaim=False):
+    def land(self, branch, name=None, reclaim=False, *, start="origin/main"):
         """Commit name on a new branch, land it with a worker, and leave the checkout detached, so that no worktree
         has the branch checked out. The entry. The worker's start leaves the branches landed before alone unless
         reclaim, so that a test sets up several before judging them."""
-        tip = self.commit(name or branch, branch)
+        tip = self.commit(name or branch, branch, start=start)
         [identifier] = self.add(branch)
         quiet = patch.object(mq, "reclaim_branches") if not reclaim else contextlib.nullcontext()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), quiet:
@@ -200,7 +200,7 @@ class Worktrees(Landed):
 
 class DetachLanded(Landed):
     """qk land --wait --detach-landed: the branch the session's own worktree has checked out goes once proven landed,
-    that worktree detached at the same commit, with no file changed and no worktree removed (#311)."""
+    that worktree detached with no file changed and no worktree removed (#311, #433)."""
     def setUp(self):
         super().setUp()
         self.entry = self.land("a")
@@ -228,7 +228,7 @@ class DetachLanded(Landed):
         self.assertEqual((result["outcome"], result["how"], result["detached"]),
                          (lc.DELETED, "exact", str(self.tree)))
         self.assertIsNone(self.branch("a"))
-        self.assertEqual(self.head(), self.entry["tip"])
+        self.assertEqual(self.head(), self.entry["landedAs"])
         # No file changed and the worktree stays, its untracked and ignored files with it.
         self.assertEqual((self.tree / "notes.txt").read_text(), "untracked\n")
         self.assertEqual((self.tree / "build/receipt.json").read_text(), "{}")
@@ -238,7 +238,36 @@ class DetachLanded(Landed):
         queue = mq.Queue(self.repo)
         [event] = [each for each in map(json.loads, events.path_of(queue.directory).read_text().splitlines())
                    if each["kind"] == "branch.deleted"]
-        self.assertEqual((event["branch"], event["detached"]), ("a", str(self.tree)))
+        self.assertEqual((event["branch"], event["detached"], event["detachedAt"]),
+                         ("a", str(self.tree), self.entry["landedAs"]))
+
+    def test_a_distinct_tip_with_the_same_tree_detaches_at_the_landed_commit_and_can_be_restored(self):
+        run(self.tree, "git", "commit", "-q", "--amend", "--no-edit", "--date=2001-01-01T00:00:00")
+        original_tip = self.branch("a")
+        landed = self.entry["landedAs"]
+        self.assertNotEqual(original_tip, landed)
+        result, said = self.tidy_here(detach_landed=True)
+        self.assertEqual((result["outcome"], result["tip"], result["detachedAt"]), (lc.DELETED, original_tip, landed))
+        self.assertEqual(self.head(), landed)
+        self.assertIn(f"detached {self.tree} at {landed[:12]}", said[-1])
+        self.assertNotIn("detachWarning", result)
+        run(self.tree, *result["restore"])
+        run(self.tree, *result["reattach"])
+        self.assertEqual(self.head(), "a")
+        self.assertEqual(self.branch("a"), original_tip)
+
+    def test_a_landing_with_a_different_tree_detaches_at_the_original_tip_with_an_archive_warning(self):
+        entry = self.land("b", start=f"{self.entry['landedAs']}^")
+        tree = self.base / "other"
+        run(self.repo, "git", "worktree", "add", "-q", str(tree), "b")
+        said = []
+        result = mq.tidy_branch(tree, entry["id"], say=said.append, detach_landed=True)
+        self.assertEqual((result["outcome"], result["detachedAt"]), (lc.DELETED, entry["tip"]))
+        self.assertIsNone(self.branch("b"))
+        self.assertEqual(self.head(tree), entry["tip"])
+        self.assertFalse((tree / "a").exists())
+        self.assertIn(result["detachWarning"], said[-1])
+        self.assertIn("may warn when archiving", said[-1])
 
     def test_without_the_option_it_is_kept_and_said_how_it_goes(self):
         result, said = self.tidy_here()
