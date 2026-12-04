@@ -162,7 +162,7 @@ class Waits(Named):
         admission.descriptors, admission.held_model, admission.label, admission.counted = [(1, 0)], None, "gate", []
         admission.identity, admission.exclusive, admission.model = "test", False, False
         # Waiting behind no holder whose stated time limit it judges (#255).
-        admission.holder_limit, admission.said_late = None, set()
+        admission.blocking_holder, admission.said_late = None, set()
         def attempt():
             step = attempts.pop(0)
             if step is True: return True

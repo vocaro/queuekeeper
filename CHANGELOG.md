@@ -19,6 +19,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - Use `qk admit --json` to read a structured admission timeout with the wait limit and blocker.
 - Release summaries now start in this changelog and ship with the tagged source.
 - The user guide shows how to diagnose a gate waiting for a screen and when it keeps its admission place.
+- Admission's deadline warning shows how long the blocker has held the host and its usual lane time when measured.
 
 ## 1.2.0 - 2026-11-28
 

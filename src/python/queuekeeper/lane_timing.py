@@ -220,10 +220,10 @@ def carried():
         if isinstance(marks, dict) else {}
 
 
-def stale_marks(project, entries=None):
+def stale_marks(project, entries=None, *, carried_marks=None):
     """The newest stale mark of each lane of project, EVERY_LANE's among them, as {LANE: epoch time}, with those a
-    dispatch carried here."""
-    marks = carried()
+    dispatch carried here or the supplied carried_marks for another lane."""
+    marks = carried() if carried_marks is None else dict(carried_marks)
     for entry in read() if entries is None else entries:
         if entry.get("event") != "stale" or entry.get("project") != project or not isinstance(entry.get("lane"), str):
             continue
@@ -243,11 +243,11 @@ def percentile(values, share=PERCENTILE):
     return ordered[max(math.ceil(share / 100 * len(ordered)) - 1, 0)]
 
 
-def baseline(project, lane, entries=None):
+def baseline(project, lane, entries=None, *, carried_marks=None):
     """Lane's baseline on this Mac: {"p90", "median", "samples", "staleSince"} over its newest RECENT passing runs
     since its last stale mark, or None with fewer than FEWEST of them."""
     entries = read() if entries is None else entries
-    since = stale_since(stale_marks(project, entries), lane)
+    since = stale_since(stale_marks(project, entries, carried_marks=carried_marks), lane)
     runs = recent_runs(project, lane, entries, since)
     if not runs: return None
     ordered = sorted(runs)
@@ -470,6 +470,20 @@ def baseline_words(record):
                 and type(samples) is int and samples >= FEWEST:
             lines.append(f"{name}: median {words(median)}, p90 {words(p90)} over {samples} passing runs on that Mac")
     return "; ".join(lines) or None
+
+
+def holder_baseline_words(identity):
+    """Past own work of the configured lane an admission holds, on the Mac that holds it."""
+    if not isinstance(identity, dict): return None
+    project, lane, since = (identity.get(key) for key in ("project", "lane", "staleSince"))
+    if not all(isinstance(name, str) and name for name in (project, lane)): return None
+    # The waiter's dispatch may have carried marks for its own project. Use the marks the holder received.
+    marks = {lane: since} if number(since) else {}
+    try: history = baseline(project, lane, carried_marks=marks)
+    except Exception: return None  # noqa: BLE001 - an unreadable history gives no baseline
+    if history is None: return None
+    return baseline_words({"lane": lane, "medianSeconds": history["median"], "p90Seconds": history["p90"],
+                           "samples": history["samples"]})
 
 
 def remaining_work(record):
