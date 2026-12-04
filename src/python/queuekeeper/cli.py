@@ -2179,10 +2179,17 @@ def perform(argv, report):
             # each judged by its own settings as it is read. Work nested in an admission runs inside it, and work
             # another Mac sent here was placed by this Mac's reading there.
             declined = None
-            if not unadmitted(lane) and not os.environ.get(resources.TOKEN) and not os.environ.get(remote.DISPATCHER):
+            inherited = bool(os.environ.get(resources.TOKEN))
+            dispatched = bool(os.environ.get(remote.DISPATCHER))
+            requirements = remote.lane_needs(config["lanes"], args.lane)
+            if not unadmitted(lane) and not inherited and not dispatched:
                 # Not by foreground work, which this Mac runs only as its foreground allows, above.
                 declined = remote.here_unfit(bool(lane.get("wholeHost")), admission_of(lane) == "exclusive",
-                                             **{**remote.lane_needs(config["lanes"], args.lane), "foreground": False})
+                                             **{**requirements, "foreground": False})
+            elif requirements["labels"] and (inherited or os.environ.get(remote.CHECK_LANE_LABELS)):
+                # The enclosing admission or placement cannot stand in for this lane's explicit labels.
+                if missing := remote.here_unfit(labels=requirements["labels"]):
+                    return declined_everywhere(args.lane, missing)
             if declined is not None and not (args.offload_only or args.offload_wait) and beside is None:
                 if args.here and queue_context == remote.QUEUE_GATE_RETRY_HERE:
                     return declined_everywhere(args.lane, f"the local retry cannot run here, and {declined}")
@@ -2222,7 +2229,6 @@ def perform(argv, report):
                 return remote.first(root, config, args.lane, extra, args.expect, fallback=False,
                                     queue_gate=queue_gate, exclude=exclude).status
             # Nested work runs inside the admission it inherits, here. The serial reference runs here too.
-            inherited = bool(os.environ.get(resources.TOKEN))
             reason = reason or ("--here" if args.here else "--serial runs the serial reference here" if args.serial
                                 else "nested in the admission it inherits" if inherited else None)
             if reason is None and unsent:

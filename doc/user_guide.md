@@ -2879,6 +2879,8 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
   what it needs in `"labels"` and runs only on a Mac that has every one; a group needs its lanes'
   labels as well as its own. A lane whose results hold only on one chip, such as one that compares
   rendered images byte for byte, needs a label naming it, such as `apple-m5-max`.
+  An automatically dispatched lane checks its labels again on the receiving Mac. A nested
+  `qk run` checks its own lane's labels even when it inherits admission.
 
   For a project toolchain, put the label on every lane that needs the tools. Explicit
   `qk remote run LANE --host NAME` runs let you qualify the Mac before it carries the label.

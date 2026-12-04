@@ -122,7 +122,8 @@ os.environ.update(HEAVY_SLOT_DIR=str(ROOT / "slots"), QUEUEKEEPER_GATE_LOCK_FILE
 os.environ.pop(resources.TOKEN, None)
 # A suite another Mac runs for a dispatch, as the toolkit's gate is, inherits the dispatch's variables, which make every
 # receipt a test writes say it ran there; a test of a dispatch sets them itself.
-for variable in (remote.DISPATCHER, "QUEUEKEEPER_DEVICE_LEASE"): os.environ.pop(variable, None)
+for variable in (remote.DISPATCHER, remote.CHECK_LANE_LABELS, "QUEUEKEEPER_DEVICE_LEASE"):
+    os.environ.pop(variable, None)
 # Nor does a Mac a test adds to its farm take a hardware UUID the suite was handed for its own (farm.add).
 os.environ.pop(offload_host.HARDWARE_VARIABLE, None)
 # The gate is a lane, so its suite inherits the name of the gate's own wait record: a lane a test runs would report its

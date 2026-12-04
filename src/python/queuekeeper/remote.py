@@ -201,6 +201,8 @@ RENAMED = {}
 # is set is also the documented way a project's script asks whether it runs on another Mac
 # (vocaro/queuekeeper#93), so neither its name nor when it is set changes without the user guide.
 DISPATCHER = "QUEUEKEEPER_DISPATCHED_FROM"
+# An automatically placed lane checks its explicit labels again when it reaches the receiving Mac.
+CHECK_LANE_LABELS = "QUEUEKEEPER_CHECK_LANE_LABELS"
 # Seconds `qk doctor` waits for another Mac to report its Xcodes and runtimes.
 SURVEY_TIMEOUT = 180
 # Seconds `qk doctor` waits for the census of another Mac's leftover processes.
@@ -2282,7 +2284,7 @@ def timing_marks(root, config):
 
 
 def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, decline=False, lease=None,
-            serial=False, subdirectory=None, sent=None, changes=False, slot=None, slot_wait=None, says_load=False,
+            serial=False, subdirectory=None, sent=None, changes=False, slot=None, slot_wait=None, explicit_run=False,
             strict_offer=False, admission_deadline=None, provision=True):
     """Run queuekeeper's work on another Mac and return its exit status, with the log and receipt kept here.
 
@@ -2304,10 +2306,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     does not ignore comes back as a patch, CHANGES, beside the results (offload_host.gather_changes), and sent's
     ran says where the results are and what the patch holds (brought_back). With slot, only that checkout slot
     will do, and another Mac waits for it for slot_wait seconds (offload_host.claim); the receipt's
-    checkoutSlot says which was asked for and given, where it is, and how long the wait for it took. With says_load,
-    for `qk remote run`, whose output has no summary of qk run's to say it, a lane's run there ends by saying the load
-    of that Mac over the run, as its receipt there keeps it (lane_report.load_said). An automatic offer of a raw
-    `qk admit` command sets provision=False, so the receiving Mac runs only the requested command.
+    checkoutSlot says which was asked for and given, where it is, and how long the wait for it took. An explicit_run
+    (`qk remote run`) can qualify a Mac before labeling it and says the load of that Mac over the run, as its receipt
+    there keeps it (lane_report.load_said). An automatically placed lane checks its labels again there. An automatic
+    offer of a raw `qk admit` command sets provision=False, so the receiving Mac runs only the requested command.
 
     The receipt's preparation records what came before another Mac's queue: the seconds of
     staging the commits, the preparing connection and the pushes here, each push's record (send),
@@ -2369,6 +2371,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             # Mac takes from its own checkout of the folder (pins.dispatched, offload_host.place_siblings).
             "siblings": pins.dispatched(root, sibling_declarations(root)),
             "decline": decline, "busy": BUSY,
+            **({"checkLaneLabels": True} if not explicit_run and lane is not None
+               and needed_labels(config.get("lanes", {}), lane) else {}),
             "unlockedScreen": lane is not None and unlocked_screen(config.get("lanes", {}), lane),
             "provision": provision and "provision" in config.get("lanes", {}) and lane != "provision",
             "developerDir": developer, "xcode": local["xcode"],
@@ -2672,7 +2676,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     print(f"remote: {name} at {at} on {describe(remote)} in {result.get('checkout')}: "
           f"{verdict}; results in {results}, and this dispatch's alone in "
           f"{own}", file=sys.stderr, flush=True)
-    if says_load and lane is not None and work[:1] == ["run"] and result.get("stage") == "work":
+    if explicit_run and lane is not None and work[:1] == ["run"] and result.get("stage") == "work":
         # The load of the Mac that ran the lane, a group's or one lane's, over its admitted run, as its own receipt
         # there keeps it, passed or not (vocaro/queuekeeper#133). lane_report imports this module.
         from . import lane_report
@@ -2856,7 +2860,7 @@ def main(root, config, args):
         sent = {}
         send = lambda: execute(root, config, host, work, lane=args.lane, arguments=extra, expect=args.expect,
                                lease=held, serial=args.serial, sent=sent, slot=slot, slot_wait=slot_wait,
-                               says_load=True)
+                               explicit_run=True)
         if slot is not None:
             sending = send
             send = lambda: not_run_if_busy(args.lane, sending, called(host))
