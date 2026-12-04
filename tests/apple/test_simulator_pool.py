@@ -1057,6 +1057,37 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(devices.Record(self.path).entry("Project Duo 1")["run"],
                          "The boot ended with status 60 before Simulator tests")
 
+    def test_simctl_boot_einval_after_reset_reports_both_runtimes_and_retries_a_sibling(self):
+        pool = self.make("me", warm=self.warm)
+        failed = self.simctl.add("Project Duo 1")
+        sibling = self.simctl.add("Project Duo 2")
+        lease = pool.take(DUO, RUNTIME, purpose="Warm a template")
+        self.assertEqual(lease.udid, failed)
+        self.assertTrue(pool.release(lease, outcome="Ready"))
+        template, = [udid for udid, entry in self.simctl.devices.items() if entry["name"] == lease.reset]
+        for udid, runtime in ((failed, OTHER_RUNTIME), (template, RUNTIME)):
+            (self.simctl.data(udid).parent / "device.plist").write_bytes(
+                plistlib.dumps({"runtime": runtime, "runtimePolicy": "System"}))
+        def boot(rest):
+            if rest[0] == failed:
+                return 22, "", "An error was encountered (domain=NSPOSIXErrorDomain, code=22): Invalid argument"
+            self.simctl.devices[rest[0]]["state"] = "Booted"
+            return 0, "", ""
+
+        self.simctl.fail["boot"] = boot
+        code, output, error = self.pool_command("take", "--device", "iPhone-Duo", "--runtime", "iOS-27-1")
+
+        self.assertEqual((code, output.strip()), (0, sibling), error)
+        self.assertIn(f"Member runtime {OTHER_RUNTIME} (policy System). Template runtime {RUNTIME} (policy System), "
+                      "warmed on build 24B8117.", error)
+        self.assertIn("simctl rejected boot after copying Project Duo template", error)
+        entry = devices.Record(self.path).entry("Project Duo 1")
+        self.assertEqual((entry["state"], entry["run"]),
+                         ("released", "The boot ended with status 22 before Simulator tests"))
+        self.assertEqual(self.simctl.devices[sibling]["state"], "Booted")
+        self.assertEqual(self.simctl.deleted(), [])
+        self.assertEqual(self.pool_command("release", sibling)[0], 0)
+
     def test_a_failed_bootstatus_is_named_with_its_error_text_and_keeps_its_status(self):
         code, lines = self.failed_take("bootstatus", 60, "Unable to boot (domain=com.apple.SimError, code=60)")
         self.assertEqual(code, 60)
@@ -1065,6 +1096,7 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(rest, "of its 600 s limit, leaving the member Booted: "
                                "Unable to boot (domain=com.apple.SimError, code=60)")
         self.assertIn("queuekeeper simulator-pool: Project Duo 1 did not finish booting (status 60)", lines)
+        self.assertFalse(any("simctl rejected boot after copying" in line for line in lines))
 
     def test_a_bootstatus_past_its_limit_is_named_and_stays_unmeasured(self):
         code, lines = self.failed_take("bootstatus", 124, "timed out after 600 s")

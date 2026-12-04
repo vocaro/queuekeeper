@@ -34,6 +34,7 @@ import ctypes
 import ctypes.util
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -1457,6 +1458,28 @@ def observed_state(run, udid):
     return "unlisted" if state is None else state
 
 
+def reset_boot_details(pool, lease, listed):
+    """Read the runtime identities left beside the data when a copied member's boot is rejected."""
+    try:
+        reset = (pool.record.entry(lease.key) or {}).get("resetFrom") or {}
+    except (OSError, ValueError):
+        reset = {}
+
+    def runtime(udid):
+        if udid not in listed: return "unlisted"
+        path = data_path(listed[udid], udid).parent / "device.plist"
+        try:
+            with path.open("rb") as stream:
+                device = plistlib.load(stream)
+            return f"{device.get('runtime') or 'unknown'} (policy {device.get('runtimePolicy') or 'unknown'})"
+        except (OSError, ValueError, AttributeError, ExpatError):
+            return "unread"
+
+    return (f"{lease.key}: simctl rejected boot after copying {lease.reset}. "
+            f"Member runtime {runtime(lease.udid)}. Template runtime {runtime(reset.get('udid'))}, "
+            f"warmed on build {reset.get('runtimeBuild') or 'unknown'}.")
+
+
 def boot(pool, lease, timeout, *, app_accessibility=False):
     """Boot a member to bootstatus -b; None when it booted, else a status (UNMEASURED for a timeout). A
     command that fails is logged with its error text, its seconds against its limit and the member's state
@@ -1468,8 +1491,10 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
     is logged, not a failed boot: a lane without VoiceOver plays no cues. With app_accessibility its app
     processes get UIKit's and SwiftUI's own accessibility (set_app_accessibility); a setting that does not read as asked fails the boot with status 1, since the
     lane asked for it, and is logged."""
+    listed = {}
     try:
-        speech.silence_cues_at_rest(data_path(pool.entries().get(lease.udid) or {}, lease.udid))
+        listed = pool.entries()
+        speech.silence_cues_at_rest(data_path(listed.get(lease.udid) or {}, lease.udid))
     except (OSError, ValueError) as error:
         pool.log(f"CUES {lease.key}: VoiceOver's sound cues could not be switched off, so VoiceOver would play "
                  f"them through the Mac: {error}")
@@ -1478,6 +1503,9 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
     if started.returncode != 0:
         pool.log(f"{lease.key}: " + boot_failure("boot", started, seconds=time.monotonic() - began,
                                                  limit=BOOT_COMMAND, state=observed_state(pool.run, lease.udid)))
+        if lease.reset and started.returncode == errno.EINVAL and re.search(
+                r"\bdomain=NSPOSIXErrorDomain,\s*code=22\b", started.stderr or ""):
+            pool.log(reset_boot_details(pool, lease, listed))
         return started.returncode
     began = time.monotonic()
     finished = pool.run("bootstatus", lease.udid, "-b", timeout=timeout)
