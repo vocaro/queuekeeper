@@ -891,8 +891,9 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   less those this run skipped, so a test that skips on one Mac and not the other is no fall, and
   the message names that Mac and commit. Only runs on `main` set the count, so a branch cannot
   lower it. Members use the counts under their own name in the group's kept receipt. An offloaded
-  group is judged by the dispatching Mac, including groups whose receipts come back in an outer
-  lane's results. A serial reference is checked but does not set the baseline. A `Tests-Removed:`
+  group is judged by the dispatching Mac. Whole standalone lanes and groups send their receipts
+  back in an enclosing dispatch's results so the sender can check their counts and keep eligible
+  passes. A serial reference is checked but does not set the baseline. A `Tests-Removed:`
   trailer names the member and counts only in a commit after the run compared with.
   A run short of its Mac's own baseline is excused when `later_pass` finds a passing whole run on
   another Mac, at a commit of `main` after the baseline and at or below the run's base, with both

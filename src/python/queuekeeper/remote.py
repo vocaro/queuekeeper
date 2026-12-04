@@ -1499,17 +1499,18 @@ def held_to_history(root, lane, receipt):
     inner.update(outcome="failed", error=why)
 
 
-def hand_up_group(group, receipt, serial):
-    """Send a nested group's receipt with the enclosing dispatch's results, even when its commands wrote no results."""
+def hand_up_lane(lane, receipt, *, group=False, serial=False):
+    """Send a nested lane's receipt with the enclosing dispatch's results, even when it wrote no results."""
     outer = os.environ.get(parallel.RESULTS_VARIABLE)
     if not outer: return
     try:
-        directory = Path(outer) / group
+        directory = Path(outer) / lane
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{count_history.GROUP_RECEIPT_PREFIX}{uuid.uuid4().hex}.json"
+        prefix = count_history.GROUP_RECEIPT_PREFIX if group else count_history.LANE_RECEIPT_PREFIX
+        path = directory / f"{prefix}{uuid.uuid4().hex}.json"
         path.write_text(json.dumps({"serial": serial, "receipt": receipt}) + "\n")
     except OSError as error:
-        print(f"remote: {group}'s receipt could not be copied into {outer}: {error}", file=sys.stderr, flush=True)
+        print(f"remote: {lane}'s receipt could not be copied into {outer}: {error}", file=sys.stderr, flush=True)
 
 
 def group_held_to_history(root, config, store_path, group, inner, commit):
@@ -1533,8 +1534,8 @@ def group_held_to_history(root, config, store_path, group, inner, commit):
     return failed
 
 
-def dispatched_groups(root, config, store_path, receipt, staging, returned):
-    """Judge a dispatch's group and any groups it invoked. Return the nested passes eligible to keep by commit."""
+def dispatched_lanes(root, config, store_path, receipt, staging, returned):
+    """Judge a dispatch's group and nested lanes. Return the nested passes eligible to keep by commit."""
     result = receipt["result"]
     inner = count_history.lane_receipt(receipt)
     if result.get("exitStatus") != 0 or result.get("stopped") or result.get("stage", "work") != "work" or not inner:
@@ -1555,23 +1556,36 @@ def dispatched_groups(root, config, store_path, receipt, staging, returned):
     passes = []
     for file in returned:
         relative = Path(file)
-        if not file.startswith(RESULTS) or not relative.name.startswith(count_history.GROUP_RECEIPT_PREFIX):
+        prefix = relative.name
+        is_group = prefix.startswith(count_history.GROUP_RECEIPT_PREFIX)
+        if not file.startswith(RESULTS) or not (is_group or prefix.startswith(count_history.LANE_RECEIPT_PREFIX)):
             continue
-        nested_group = relative.parent.name
-        if not lanes.get(nested_group, {}).get("parallel"): continue
+        name = relative.parent.name
+        lane = lanes.get(name)
+        if lane is None or bool(lane.get("parallel")) != is_group: continue
         path = staging / relative
         try: nested = json.loads(path.read_text())
         except (OSError, ValueError): continue
         nested_inner = nested.get("receipt") if isinstance(nested, dict) else None
         if not isinstance(nested_inner, dict) or (nested_inner.get("project") or {}).get("revision") != commit:
             continue
-        if group_held_to_history(root, config, store_path, nested_group, nested_inner, commit):
+        if is_group:
+            failed = group_held_to_history(root, config, store_path, name, nested_inner, commit)
+        else:
+            why = None if lane.get("exactTests") else count_history.dropped(
+                root, store_path, name, nested_inner, HERE,
+                say=lambda words: print(f"remote: {words}", file=sys.stderr, flush=True))
+            failed = why is not None
+            if failed:
+                print(f"queuekeeper: {why}", file=sys.stderr, flush=True)
+                nested_inner.update(exitStatus=2, outcome="failed", error=why)
+        if failed:
             path.write_text(json.dumps(nested) + "\n")
-            result["exitStatus"] = 1
+            result["exitStatus"] = 1 if is_group else 2
             inner.update(outcome="failed", error=nested_inner["error"])
         elif not nested.get("serial") and not nested_inner.get("checkoutChanged") and \
                 nested_inner["project"].get("workingChangesSHA256") == CLEAN:
-            passes.append((nested_group, nested_inner, relative.parent))
+            passes.append((name, nested_inner, relative.parent))
     return passes
 
 
@@ -2617,7 +2631,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     # it holds none of this repository's (count_history).
     nested_passes = []
     if lane is not None and not arguments and expect is None:
-        nested_passes = dispatched_groups(root, config, kept.parent, receipt, staging, returned)
+        nested_passes = dispatched_lanes(root, config, kept.parent, receipt, staging, returned)
         if commit == head and not serial and not members:
             held_to_history(root, lane, receipt)
     own = file_results(base, name, dispatch, staging, receipt)
@@ -2630,9 +2644,9 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             and not kit_snapshot(kit):
         keep(kept, lane, receipt, own / RESULTS)
         if result["exitStatus"] == 0:
-            for group, inner, results_path in nested_passes:
-                group_result = {"exitStatus": 0, "outcome": "passed", "stopped": False, "receipt": inner}
-                keep(kept, group, {**receipt, "lane": group, "outerLane": lane, "result": group_result},
+            for nested_name, inner, results_path in nested_passes:
+                nested_result = {"exitStatus": 0, "outcome": "passed", "stopped": False, "receipt": inner}
+                keep(kept, nested_name, {**receipt, "lane": nested_name, "outerLane": lane, "result": nested_result},
                      own / results_path)
     if slot is not None and result.get("slot") is not None:
         print(f"remote: checkout slot {slot}, as requested, at {result.get('checkout')}, after {wait}s waiting for it",

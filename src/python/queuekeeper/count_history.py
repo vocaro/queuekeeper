@@ -45,6 +45,7 @@ MAIN_MOVED = "main took"
 MAINS = ("refs/remotes/origin/main", "refs/heads/main")
 # A nested group on another Mac sends its verdict back through the outer lane's results.
 GROUP_RECEIPT_PREFIX = ".queuekeeper-group-"
+LANE_RECEIPT_PREFIX = ".queuekeeper-lane-"
 
 
 def counts(log_counts):
