@@ -127,7 +127,36 @@ class RegistrationTests(unittest.TestCase):
 
 
 class HostProgramTests(unittest.TestCase):
-    """The runtime images' own host program (runtime_host.py), which core remote.ask sends whole to another Mac."""
+    """The runtime inventory and images' host program, which core remote.ask sends whole to another Mac."""
+
+    def test_the_selected_xcodes_runtime_listing(self):
+        with tempfile.TemporaryDirectory() as developer:
+            listing = json.dumps({"runtimes": [
+                {"name": "iOS 27", "buildversion": "B", "isAvailable": True},
+                {"name": "iOS 26", "buildversion": "P", "isAvailable": False},
+                {"name": "iOS 27", "buildversion": "A", "isAvailable": True},
+            ]})
+            for version, listed, expected in [("Xcode 27", listing, ["iOS 27 (A)", "iOS 27 (B)"]),
+                                              ("Xcode 27", '{"runtimes": [null]}', None), (None, None, None)]:
+                with self.subTest(version=version, listed=listed), \
+                        patch.object(runtime_host, "output", side_effect=[version, listed]) as output:
+                    self.assertEqual(runtime_host.answer({"toolchain": developer}),
+                                     {"xcode": version, "runtimes": expected})
+                    environment = {**os.environ, "DEVELOPER_DIR": developer}
+                    self.assertEqual(output.call_args_list[0].args, (["xcrun", "xcodebuild", "-version"], environment))
+                    self.assertEqual(output.call_count, 2 if version else 1)
+                    if version:
+                        self.assertEqual(output.call_args.args,
+                                         (["xcrun", "simctl", "list", "runtimes", "-j"], environment))
+
+    def test_the_runtime_plan_uses_the_plugins_toolchain_program(self):
+        here = {"xcode": "Xcode 27", "runtimes": ["iOS 27 (A)"]}
+        there = {"xcode": "Xcode 27", "runtimes": []}
+        with patch.object(runtime_host, "selected_toolchain", return_value=here) as selected, \
+                patch.object(remote, "ask", return_value=there) as ask:
+            self.assertEqual(runtimes.toolchains("fake", "/X.app"), {runtimes.HERE: here, "fake": there})
+        selected.assert_called_once_with("/X.app")
+        ask.assert_called_once_with("fake", {"toolchain": "/X.app"}, program=runtimes.PROGRAM)
 
     def test_another_macs_images_are_asked_of_the_plugins_own_program(self):
         sent = []

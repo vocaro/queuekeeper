@@ -1,11 +1,11 @@
-"""Another Mac's side of the Apple plugin's runtime images, sent over SSH and run there by that Mac's own Python,
-and this Mac's side of the same reads, for `qk remote setup --runtimes` and `qk doctor` (simulators.runtimes) and
-`qk disk` (disk.runtimes_there).
+"""The Apple plugin's runtime inventory and image operations, run on this Mac and sent over SSH to another Mac
+for `qk remote setup --runtimes` and `qk doctor` (simulators.runtimes) and `qk disk` (disk.runtimes_there).
 
 Like core queuekeeper/offload_host.py, it imports nothing but the standard library, because it runs before the
 toolkit or this plugin is checked out there, and Python 3.9, a Mac's system Python, runs it. Core remote.ask sends
-it whole, with a request as its one argument (remote.ask's program): `{"images": DEVELOPER_DIR, ...}` lists the
-Mac's runtime images and what an earlier copy left staged (images, stage), `{"deleteRuntime": ...}` deletes one that
+it whole, with a request as its one argument (remote.ask's program): `{"toolchain": DEVELOPER_DIR}` reads that
+Xcode's version and available runtimes. `{"images": DEVELOPER_DIR, ...}` lists the Mac's runtime images and
+what an earlier copy left staged (images, stage), `{"deleteRuntime": ...}` deletes one that
 no simulator but Xcode's defaults uses (delete_runtime), and `{"receive": ...}` adds one read from standard input,
 which core remote.send_file streams to it (receive). It prints its answer as one line of JSON.
 
@@ -45,6 +45,23 @@ def output(command, environment=None, *, timeout=60):
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout.strip() if result.returncode == 0 else None
+
+
+def selected_toolchain(developer_dir):
+    """The selected Xcode's version and the available runtimes it lists, for the runtime plan."""
+    if not developer_dir or not Path(developer_dir).is_dir():
+        return {"xcode": None, "runtimes": None}
+    environment = {**os.environ, "DEVELOPER_DIR": developer_dir}
+    version = output(["xcrun", "xcodebuild", "-version"], environment)
+    runtimes = None
+    if version:
+        listed = output(["xcrun", "simctl", "list", "runtimes", "-j"], environment)
+        try:
+            runtimes = sorted(f"{runtime['name']} ({runtime['buildversion']})"
+                              for runtime in json.loads(listed)["runtimes"] if runtime.get("isAvailable"))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass
+    return {"xcode": version, "runtimes": runtimes}
 
 
 def record_path():
@@ -286,6 +303,8 @@ def receive(stream, directory, build, size, developer_dir, progress=None):
 
 def answer(request):
     """The answer to one of the requests this file's docstring names."""
+    if "toolchain" in request:
+        return selected_toolchain(request["toolchain"])
     if "deleteRuntime" in request:
         deleted = request["deleteRuntime"]
         return {"problem": delete_runtime(deleted["developer"], deleted["build"], deleted.get("pinned") or ())}
