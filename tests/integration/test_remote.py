@@ -5308,6 +5308,29 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(status, 2, output + error)
         self.assertIn("Invalid Mac settings", error)
 
+    def test_a_dispatched_lane_checks_its_labels_on_the_receiver(self):
+        settings = json.loads((self.project / "queuekeeper.json").read_text())
+        settings["lanes"]["gate"]["labels"] = ["unity-license"]
+        (self.project / "queuekeeper.json").write_text(json.dumps(settings))
+        self.mac_settings("FAKE_SLOTS", labels=["unity-license"])
+        earlier = remote.capacity_there("fake")
+        self.mac_settings("FAKE_SLOTS", labels=[])
+        # Explicit qualification may run before the receiving Mac has been labeled.
+        status, output, error = self.qk("remote", "run", "gate", "--host", "fake")
+        self.assertEqual(status, 0, output + error)
+        for labels, expected, reason in (([], remote.MISCONFIGURED, "lacks the label unity-license"),
+                                         ("unity-license", 2, "Invalid Mac settings"),
+                                         (["unity-license"], 0, None)):
+            with self.subTest(labels=labels), patch.object(remote, "capacity_there", return_value=earlier):
+                self.mac_settings("FAKE_SLOTS", labels=labels)
+                status, output, error = self.run_here("gate")
+                self.assertEqual(status, expected, output + error)
+                if reason is not None:
+                    self.assertIn(reason, output + error)
+                result = self.slot_receipt("gate")["result"]
+                self.assertEqual(result["exitStatus"], expected)
+                self.assertEqual("receipt" in result, expected == 0)
+
     def test_a_place_that_cannot_be_given_up_does_not_change_how_the_work_ended(self):
         places = remote.Places("suites", uuid.uuid4().hex, "Example suites", time.time(), ("fake",), every=0)
         with patch.object(places, "_release", side_effect=RuntimeError("the holder would not end")):
@@ -6929,6 +6952,30 @@ exec {shlex.quote(real)} "$@"
                       (self.project / ".build/queuekeeper/gate/run.log").read_text())
         self.assertEqual(json.loads((self.project / ".build/queuekeeper/gate/source.json").read_text())["hereBecause"],
                          "nested in the admission it inherits")
+        self.assertFalse((self.home / remote.ROOT).exists())
+
+    def test_nested_work_keeps_its_own_lane_labels(self):
+        settings = json.loads((self.project / "queuekeeper.json").read_text())
+        settings["lanes"]["gate"]["labels"] = ["unity-license"]
+        (self.project / "queuekeeper.json").write_text(json.dumps(settings))
+        self.mac_settings("FAKE_SLOTS", labels=["unity-license"])
+        inner = [sys.executable, str(self.toolkit / "bin/qk"), "--project", str(self.project), "run", "--here", "gate"]
+        nested_log = self.project.parent / "nested-label.log"
+        command = ("--here", "--", "/bin/sh", "-c", f"exec {shlex.join(inner)} >{shlex.quote(str(nested_log))} 2>&1")
+        gate_results = self.project / ".build/queuekeeper/gate"
+        self.mac_settings("HEAVY_SLOT_DIR", labels=[])
+        status, output, error = self.run_here("--here", "gate")
+        self.assertEqual(status, 2, output + error)
+        self.assertIn("lacks the label unity-license", output + error)
+        status, output, error = self.admit_in(self.project, *command)
+        self.assertEqual(status, remote.MISCONFIGURED, output + error)
+        self.assertIn("lacks the label unity-license", nested_log.read_text())
+        self.assertFalse(gate_results.exists())
+        self.assertFalse((self.home / remote.ROOT).exists())
+        self.mac_settings("HEAVY_SLOT_DIR", labels=["unity-license"])
+        status, output, error = self.admit_in(self.project, *command)
+        self.assertEqual(status, 0, output + error)
+        self.assertIn("Ran 2 tests", (gate_results / "run.log").read_text())
         self.assertFalse((self.home / remote.ROOT).exists())
 
     def test_configuration_refuses_buildhost_on_any_lane_or_group_whatever_its_value(self):

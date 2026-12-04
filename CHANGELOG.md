@@ -20,6 +20,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - Release summaries now start in this changelog and ship with the tagged source.
 - The user guide shows how to diagnose a gate waiting for a screen and when it keeps its admission place.
 - Admission's deadline warning shows how long the blocker has held the host and its usual lane time when measured.
+- Automatically dispatched and nested `qk run` lanes check required host labels before starting their commands.
 
 ## 1.2.0 - 2026-11-28
 

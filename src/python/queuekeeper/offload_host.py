@@ -5045,6 +5045,8 @@ def main(plan):
             work_environment = environment
             if stage == "work" and "cleanupSeconds" in (plan.get("lease") or {}):
                 work_environment = {**environment, "QUEUEKEEPER_DEVICE_WINDOW": environment["QUEUEKEEPER_DEVICE_LEASE"]}
+            if stage == "work" and plan.get("checkLaneLabels"):
+                work_environment = {**work_environment, "QUEUEKEEPER_CHECK_LANE_LABELS": "1"}
             member_logs = back if stage == "work" and returns and plan.get("memberStages") else None
             result.update(stage=stage, exitStatus=step(command, directory, work_environment, lock, log, wait,
                                                        stage == "work", launches, member_logs))
