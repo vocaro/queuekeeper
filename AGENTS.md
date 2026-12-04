@@ -20,6 +20,9 @@ These rules repeat the owner's shared rules in vocaro-engineering's `doc/agents/
 here does not load; change them there first. Rules about how sessions work across every project,
 such as when a session may land without asking, belong there and are not repeated here.
 
+Add a line under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) for a change users would notice.
+Name any setting, command, exit code or plugin behavior they need to act on.
+
 ## Verify through admission
 
 Run focused tests with:

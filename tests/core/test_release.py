@@ -48,6 +48,10 @@ To everyone.
 """
 
 
+SUMMARY = "### Added\n\n- A lane now estimates its wait."
+CHANGELOG = f"# Changelog\n\n## Unreleased\n\n{SUMMARY}\n\n## 1.0.0 - 2026-11-22\n\n- First release.\n"
+
+
 def write(root, path, text):
     file = Path(root) / path
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -194,6 +198,7 @@ if sys.argv[1:3] == ["release", "view"]: print({NOTES!r})
         self.git(self.base, "init", "-q", "--bare", "-b", "main", str(self.origin))
         self.git(self.base, "clone", "-q", str(self.origin), str(self.repo))
         tree(self.repo)
+        write(self.repo, "CHANGELOG.md", CHANGELOG)
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "-qm", "Start")
         self.git(self.repo, "tag", "-a", "v1.0.0", "-m", "Queuekeeper 1.0.0")
@@ -230,9 +235,15 @@ if sys.argv[1:3] == ["release", "view"]: print({NOTES!r})
         self.assertEqual(self.step("bump", "1.1.0")[0], 0)
         self.git(self.repo, "push", "-q", "origin", "HEAD:main")
 
+    def land_changelog(self, contents):
+        """Move origin/main to the given changelog, leaving the local checkout at that same commit."""
+        write(self.repo, "CHANGELOG.md", contents)
+        self.git(self.repo, "commit", "-qam", "Edit changelog")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+
 
 class Bump(Repository):
-    def test_it_rewrites_only_the_version_fields_and_commits_on_a_release_branch(self):
+    def test_it_rewrites_the_version_fields_and_cuts_the_changelog_on_a_release_branch(self):
         status, out, err = self.step("bump", "1.1.0")
         self.assertEqual(status, 0, err)
         self.assertEqual(self.git(self.repo, "branch", "--show-current"), "release-1.1.0")
@@ -242,6 +253,9 @@ class Bump(Repository):
         self.assertEqual(problems, [])
         self.assertEqual({r.value for r in found}, {"1.1.0"})
         self.assertEqual(len(found), 4)
+        changelog = (self.repo / "CHANGELOG.md").read_text()
+        self.assertRegex(changelog, r"## Unreleased\n\n## 1\.1\.0 - \d{4}-\d{2}-\d{2}\n")
+        self.assertEqual(changelog.split("\n", 5)[5], CHANGELOG.split("\n", 3)[3])
         self.assertEqual(self.git(self.repo, "diff", "--stat", "HEAD~1", "HEAD", "--", "src", "plugins/mcp/src"), "")
         # The ranges between the packages stay as they were.
         self.assertIn('"queuekeeper>=1.0,<2", "queuekeeper-mobile>=1.0,<2"',
@@ -251,6 +265,12 @@ class Bump(Repository):
         # It lands nothing by itself.
         self.assertEqual(self.git(self.repo, "rev-parse", "origin/main"), self.git(self.repo, "rev-parse", "main"))
         self.assertEqual(self.gh(), [])
+
+    def test_it_refuses_an_empty_unreleased_section_before_switching_branches(self):
+        self.land_changelog(CHANGELOG.replace(SUMMARY, "### Added\n\n<!-- Write an entry here. -->"))
+        self.refused("the Unreleased section of CHANGELOG.md is empty", "bump", "1.1.0")
+        self.assertEqual(self.git(self.repo, "branch", "--list", "release-*"), "")
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
     def test_it_refuses_a_tree_with_a_change_or_an_untracked_file(self):
         write(self.repo, "notes.txt", "edited")
@@ -312,7 +332,7 @@ class Publish(Repository):
         self.assertFalse(self.notes.exists())
         self.assertEqual(self.gh(), [])
 
-    def test_a_dry_run_drafts_a_summary_to_write_and_the_changes_but_not_the_bump(self):
+    def test_a_dry_run_drafts_the_landed_summary_and_changes_but_not_the_bump(self):
         self.land()
         main = self.git(self.repo, "rev-parse", "origin/main")
         status, out, err = self.step("publish", "1.1.0", "--notes", str(self.notes))
@@ -321,10 +341,9 @@ class Publish(Repository):
         self.assertIn("  git push origin v1.1.0\n", out)
         self.assertIn(f"  gh release create v1.1.0 --verify-tag --title 'Queuekeeper 1.1.0' --notes-file {self.notes}\n",
                       out)
-        self.assertIn(f"Before --yes, replace the placeholder summary at the top of {self.notes}.", out)
         self.assertEqual(self.notes.read_text(), f"""### Summary
 
-{release.SUMMARY}
+{SUMMARY}
 
 ### Install
 
@@ -363,18 +382,29 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
 
     def test_with_yes_it_refuses_notes_that_still_hold_the_placeholder_summary(self):
         self.land()
-        # Drafted by the --yes run itself, or by a dry run and left as it was.
-        self.refused("still hold the placeholder summary", "publish", "1.1.0", "--notes", str(self.notes), "--yes")
-        self.assertIn(release.PLACEHOLDER, self.notes.read_text())
+        self.notes.write_text(release.PLACEHOLDER)
         self.refused("still hold the placeholder summary", "publish", "1.1.0", "--notes", str(self.notes), "--yes")
         self.assertEqual(self.git(self.repo, "tag", "--list", "v1.1.0"), "")
-        self.assertEqual(self.git(self.repo, "ls-remote", "--tags", "origin", "v1.1.0"), "")
-        self.assertEqual([call for call in self.gh() if call[:2] == ["release", "create"]], [])
-        # Once the summary is written, the same notes publish.
-        self.notes.write_text(self.notes.read_text().replace(release.SUMMARY, "The queue lands faster."))
+        self.assertEqual(self.gh(), [])
+        self.notes.unlink()
         status, _, err = self.step("publish", "1.1.0", "--notes", str(self.notes), "--yes")
         self.assertEqual(status, 0, err)
+        self.assertIn(SUMMARY, self.notes.read_text())
         self.assertEqual(self.gh()[-1][:2], ["release", "create"])
+
+    def test_publish_refuses_missing_and_empty_landed_sections_even_with_a_draft(self):
+        self.land()
+        self.notes.write_text("A kept draft.\n")
+        self.land_changelog(CHANGELOG)
+        self.refused("CHANGELOG.md has no 1.1.0 section", "publish", "1.1.0", "--notes", str(self.notes))
+        changelog = CHANGELOG.replace(SUMMARY, "## 1.1.0 - 2026-11-25\n\n### Added")
+        self.land_changelog(changelog)
+        write(self.repo, "CHANGELOG.md", changelog.replace("### Added", SUMMARY))
+        self.refused("the 1.1.0 section of CHANGELOG.md is empty", "publish", "1.1.0", "--notes", str(self.notes),
+                     "--yes")
+        self.assertEqual(self.notes.read_text(), "A kept draft.\n")
+        self.assertEqual(self.git(self.repo, "tag", "--list", "v1.1.0"), "")
+        self.assertEqual(self.gh(), [])
 
     def test_it_refuses_a_tag_that_exists_on_origin_only(self):
         self.land()
