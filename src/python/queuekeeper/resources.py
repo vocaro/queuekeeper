@@ -1022,15 +1022,16 @@ class Withdrawn(RuntimeError):
 
 class Admission:
     def __init__(self, label, exclusive=False, timeout=5400, model=False, whole_host=False, place=None, placement=None,
-                 supervised=False, *, wait_lane=None, limit=None):
+                 supervised=False, *, wait_lane=None, limit=None, timing_lane=None):
         self.label, self.exclusive, self.timeout = label, exclusive, timeout
         # The seconds its command may run, when its caller states a limit of its own (`qk admit --time-limit`): its
         # entry then says when that limit ends (limitEndsAt), which a waiter behind exclusive or whole-host work
-        # judges its own deadline by (holder_limit, vocaro/queuekeeper#255). None states nothing.
+        # judges its own deadline by (_late, vocaro/queuekeeper#255). None states nothing.
         self.limit = limit
-        # The holder the latest refusal waited behind and when its stated limit ends: (label, limitEndsAt), or None;
-        # and the holders whose late limit this wait has said already, each said once.
-        self.holder_limit, self.said_late = None, set()
+        # A configured lane's timing identity, for a waiter's deadline warning.
+        self.timing_lane = timing_lane
+        # The owner holding the host at the latest refusal, and the holders whose late limit this wait said already.
+        self.blocking_holder, self.said_late = None, set()
         # Whether this process starts every command of the admission through processes.supervise, as qk admit, qk run
         # and the resource CLI do, so that supervision records each before it starts it: then an entry whose record
         # names no command ended before its first, and recovery checks its owner's process group instead (#315). A
@@ -1490,9 +1491,7 @@ class Admission:
                        if owner.get("exclusive") and identity not in self.stranded), None)
         lane = self._whole_host_holder(state) if holder is None else None
         if holder is not None or (lane is not None and not (self.exclusive or self.whole_host)):
-            blocking = holder if holder is not None else lane
-            self.holder_limit = (str(blocking.get("label") or "an unnamed owner")[:LABEL_LIMIT],
-                                 blocking.get("limitEndsAt"))
+            self.blocking_holder = holder if holder is not None else lane
         if holder is not None:
             self.blocker = "exclusiveHolding"
             self.refusal, self.waiting = "exclusive", ("it waits behind exclusive work holding the host: "
@@ -1540,17 +1539,27 @@ class Admission:
         wait goes on to its deadline all the same, since the work may end well before its limit; nothing shortens it.
         Returns the words the wait's TimeoutError adds, or "" for a holder whose limit ends in time or that states
         none."""
-        label, due = holder
+        label, due = str(holder.get("label") or "an unnamed owner")[:LABEL_LIMIT], holder.get("limitEndsAt")
         limit_ends = lane_wait.after_deadline(due, ends)
         if limit_ends is None: return ""
         # A wait that outlasts the limit: from when this one began to the limit's end, and a minute more.
-        outlast = math.ceil(time.monotonic() - started + (limit_ends - datetime.now(timezone.utc)).total_seconds()) + 60
-        if holder not in self.said_late:
-            self.said_late.add(holder)
+        now = datetime.now(timezone.utc)
+        outlast = math.ceil(time.monotonic() - started + (limit_ends - now).total_seconds()) + 60
+        key = (holder["pid"], holder["start"], label, due)
+        if key not in self.said_late:
+            from . import lane_timing
+            self.said_late.add(key)
+            baseline = lane_timing.holder_baseline_words(holder.get("timingLane"))
+            elapsed = ""
+            with contextlib.suppress(KeyError, ValueError, TypeError):
+                seconds = (now - datetime.fromisoformat(holder["admitted"])).total_seconds()
+                if seconds >= 0: elapsed = f" It has held the host for {lane_timing.words(seconds)}."
+            timing = f" Recent run timing for {baseline}." if baseline else " No comparable passing timing is available."
             print(f"heavy: {label} holds the host with a time limit that ends at {due}, after this wait's deadline, "
                   f"{ends.isoformat(timespec='seconds')}: it may hold the host until then, so this request may not be "
                   f"admitted in time. It waits to its deadline all the same, in case that work ends early. To outlast "
-                  f"the limit, wait at least {outlast}s (`--timeout {outlast}`), or run the work on another Mac",
+                  f"the limit, wait at least {outlast}s (`--timeout {outlast}`), or run the work on another Mac."
+                  f"{elapsed}{timing}",
                   file=sys.stderr, flush=True)
         return f"; {label}'s time limit ends at {due}, after this wait's deadline; a wait of {outlast}s outlasts it"
 
@@ -1578,7 +1587,7 @@ class Admission:
 
     def _attempt(self):
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.blocker = self.holder_limit = None
+        self.blocker = self.blocking_holder = None
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             load = one_minute_load()
@@ -1696,6 +1705,7 @@ class Admission:
                                                    "exclusive": self.exclusive, "model": self.model,
                                                    "admitted": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                                    **({"limitEndsAt": self._limit_ends()} if self.limit else {}),
+                                                   **({"timingLane": self.timing_lane} if self.timing_lane else {}),
                                                    **({"wholeHost": True} if self.whole_host else {}),
                                                    **({"origin": self.origin} if self.origin else {}),
                                                    **work_place(), **unmoved_bound()}
@@ -1743,8 +1753,8 @@ class Admission:
         try:
             while not self._attempt():
                 self._count()
-                if self.holder_limit != judged:
-                    judged = self.holder_limit
+                if self.blocking_holder != judged:
+                    judged = self.blocking_holder
                     late = self._late(judged, ends, started) if judged is not None else ""
                 lane_wait.waiting(lane_wait.ADMISSION, self.waiting, stranded=self.refusal == "stranded")
                 self._observe()

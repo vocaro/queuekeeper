@@ -655,7 +655,7 @@ def space_wait(name, seconds, paths, floor=None):
 
 def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusive=False, model=False, whole_host=False,
                   screen=False, placement=None, space=None, floor=None, *, beside=None, foreground=None, wait_lane=None,
-                  limit=None, on_timeout=None):
+                  limit=None, on_timeout=None, timing_lane=None):
     """This Mac's heavy-work admission of the work label names, entered in stack, or the work's status
     instead: its status on another Mac when another Mac took it after all, MISCONFIGURED, or
     BUSY when no admission came, after saying so. Work another Mac did not take (offered), declined
@@ -669,7 +669,8 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
     admitted only once they have the free space it needs, floor or the default, and waits for it the same way
     (space_wait). Its admission
     line says placement (admission_placement). limit is the seconds the work may run when its caller states a limit of
-    its own, which its entry records for the work that waits behind it (resources.Admission)."""
+    its own, which its entry records for the work that waits behind it (resources.Admission). timing_lane is the
+    identity of the lane whose own work can be compared with earlier passes on this Mac."""
     refused, said = [], []
     place = resources.Place()
     if offered is not None: place.started = getattr(offered, "started", place.started)
@@ -696,7 +697,7 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
                 left = max(deadline - time.monotonic(), 0) if space or screen else seconds
                 context = resources.Admission(label, exclusive=exclusive, timeout=left,
                                               model=model, whole_host=whole_host, place=place, placement=placement,
-                                              supervised=True, wait_lane=wait_lane, limit=limit)
+                                              supervised=True, wait_lane=wait_lane, limit=limit, timing_lane=timing_lane)
                 admission = context.__enter__()
             except TimeoutError as error:
                 # Admission published nothing but the place, which the finally below leaves.
@@ -2513,6 +2514,11 @@ def perform(argv, report):
                                 record_admission_decline(why)
                                 print(f"queuekeeper: {args.lane} not run: {why}", file=sys.stderr, flush=True)
                                 return BUSY
+                            timing_lane = None
+                            if (whole and group is None and args.lane in config["lanes"] and args.lane != PROVISION
+                                    and "timeout" in lane and (resource == "exclusive" or lane.get("wholeHost"))):
+                                timing_lane = {"project": project_name(root, config), "lane": args.lane,
+                                               "staleSince": lane_timing.stale_since(lane_timing.carried(), args.lane)}
                             admission = admitted_here(stack, args.lane, lane_label(root, config, args.lane),
                                                       remaining, offered, args.if_free,
                                                       resource == "exclusive", lane.get("model", False),
@@ -2527,7 +2533,7 @@ def perform(argv, report):
                                                       # A lane that sets its timeout states its limit, which its entry
                                                       # records for whoever waits behind it (#255). The 2-hour default
                                                       # is no stated limit.
-                                                      limit=limit if "timeout" in lane else None)
+                                                      limit=limit if "timeout" in lane else None, timing_lane=timing_lane)
                             if isinstance(admission, int): return plugins.DEVICES.not_admitted(args.lane, waiting, admission)
                             if offer_id:
                                 os.environ.pop(offload_host.ADMISSION_OFFER, None)

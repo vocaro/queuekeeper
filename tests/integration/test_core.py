@@ -19,7 +19,7 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, config, lane_results, offload_host, place_holder, processes, remote, resources
+from queuekeeper import cli, config, lane_results, lane_timing, offload_host, place_holder, processes, remote, resources
 from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
 from queuekeeper_mac_desktop import display, foreground
@@ -2493,6 +2493,8 @@ class ResourceTests(unittest.TestCase):
                 self.assertIn(f"heavy: Pagepour bench holds the host with a time limit that ends at {entry['limitEndsAt']}, "
                               "after this wait's deadline, ", late[0])
                 self.assertIn("It waits to its deadline all the same", late[0])
+                self.assertIn("It has held the host for", late[0])
+                self.assertIn("No comparable passing timing is available.", late[0])
                 outlast = int(re.search(r"--timeout (\d+)", late[0]).group(1))
                 self.assertAlmostEqual(outlast, 8100 + 60, delta=30)
                 self.assertIn("or run the work on another Mac", late[0])
@@ -2502,6 +2504,20 @@ class ResourceTests(unittest.TestCase):
                 self.assertIn(f"Pagepour bench's time limit ends at {entry['limitEndsAt']}, after this wait's deadline; "
                               f"a wait of {outlast}s outlasts it", str(error))
                 self.assertIn("nothing ran", str(error))
+
+    def test_the_deadline_warning_uses_the_blocking_lanes_own_passing_history(self):
+        for time_, seconds in enumerate((720, 780, 840, 900, 960), start=30):
+            lane_timing.record("Pagepour", "gate", seconds, at=time_)
+        lane_timing.record("Pagepour", "gate", 4000, at=20)
+        lane_timing.record("FlexolioLib", "gate", 4000, at=40)
+        holder = {"project": "Pagepour", "lane": "gate", "staleSince": 25}
+        with patch.dict(os.environ, {lane_timing.STALE_VARIABLE: '{"*": 50}'}):
+            _, error, printed, took = self.wait_behind("Pagepour gate", 0.2, limit=8100,
+                                                      whole_host=True, timing_lane=holder)
+        self.assertIn("gate: median 14m00s, p90 16m00s over 5 passing runs on that Mac", printed)
+        self.assertIn("may hold the host until then", printed)
+        self.assertGreaterEqual(took, 0.2)
+        self.assertIn("nothing ran", str(error))
 
     def test_a_holder_whose_limit_ends_in_time_or_that_states_none_waits_as_before(self):
         """vocaro/queuekeeper#255: a holder whose stated limit ends before the waiter's deadline, or that states no limit
@@ -2600,11 +2616,12 @@ class ResourceTests(unittest.TestCase):
             "timed": {"command": probe, "resource": "heavy", "wholeHost": True, "timeout": 8100},
             "untimed": {"command": probe, "resource": "heavy", "wholeHost": True}}}))
         os.environ["HEAVY_SETTLE_SECONDS"] = "0"
-        for lane, limit in [("timed", 8100), ("untimed", None)]:
+        for lane, limit, extra in [("timed", 8100, []), ("untimed", None, []), ("timed", 8100, ["--", "filter"])]:
             with self.subTest(lane), patch.object(cli, "refresh_policy", return_value="policy"), \
                     patch.object(cli, "source_identity", return_value={}), \
+                    patch.dict(os.environ, {lane_timing.STALE_VARIABLE: '{"*": 25, "timed": 20}'}), \
                     contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()):
-                self.assertEqual(cli.main(["--project", str(root), "run", lane]), 0)
+                self.assertEqual(cli.main(["--project", str(root), "run", lane, *extra]), 0)
                 printed = (root / f".build/queuekeeper/{lane}/run.log").read_text()
                 owners = json.loads(printed.split("guard ", 1)[1].splitlines()[0])["owners"]
                 [entry] = [owner for owner in owners.values() if owner.get("wholeHost")]
@@ -2613,6 +2630,10 @@ class ResourceTests(unittest.TestCase):
                 else:
                     ends = datetime.fromisoformat(entry["limitEndsAt"])
                     self.assertAlmostEqual((ends - datetime.now(timezone.utc)).total_seconds(), limit, delta=60)
+                if limit is not None and not extra:
+                    self.assertEqual(entry["timingLane"], {"project": "Limits", "lane": "timed", "staleSince": 25})
+                else:
+                    self.assertNotIn("timingLane", entry)
 
     def test_a_display_lane_runs_under_a_wake_and_then_the_display_assertion_and_its_receipt_shows_them(self):
         # A caffeinate on PATH that records each call and, for -d, runs the command in its own process, as
