@@ -1271,7 +1271,9 @@ round adopts a new set, the worker starts Queuekeeper with it at `origin/main`; 
 retrying the last working floating revisions. Exact declarations are required. A gate or probe
 uses the exact declarations in the tree it evaluates, including a candidate changing a pin. It
 fetches a floating sibling the round has not pinned; when that fetch fails, it pins the `origin/main`
-this Mac already holds and says so in the worker's log.
+this Mac already holds and says so in the worker's log. An exact fetch that fails for a host
+reason holds the queue with every entry still waiting. When the remote explicitly rejects the
+requested object, the worker can send back the entry that declares it.
 Main still defines which gate lanes the queue requires.
 
 A plugin folder inside the project is not pinned: `config.plugins_of` resolves it against

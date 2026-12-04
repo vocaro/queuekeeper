@@ -4140,6 +4140,10 @@ def pin_path(name, commit, home=None):
     return pins_root(home) / name / commit / name
 
 
+class PinFetchUnavailable(RuntimeError):
+    """Git could not fetch the exact pin without a definitive rejection of that object."""
+
+
 def pinned_checkout(clone, name, commit, home=None, fetch=True, environment=None):
     """The one checkout of name at commit that every run on this Mac pinned to it loads from, made when it is not
     there yet: ~/Development/queuekeeper-pins/NAME/COMMIT/NAME (pin_path), a detached worktree of clone, this Mac's
@@ -4168,12 +4172,17 @@ def pinned_checkout(clone, name, commit, home=None, fetch=True, environment=None
         if not has() and fetch:
             # Everything its origin's branches hold first, which most often brings the commit; then the commit by
             # name, for one that only another ref there holds.
-            with contextlib.suppress(RuntimeError):
-                pin_git(clone, "fetch", "--no-tags", "--quiet", "origin", environment=environment,
-                        timeout=UPDATE_FETCH_SECONDS)
-            if not has():
-                pin_git(clone, "fetch", "--no-tags", "--quiet", "origin", commit, environment=environment,
-                        timeout=UPDATE_FETCH_SECONDS)
+            try:
+                with contextlib.suppress(RuntimeError):
+                    pin_git(clone, "fetch", "--no-tags", "--quiet", "origin", environment=environment,
+                            timeout=UPDATE_FETCH_SECONDS)
+                if not has():
+                    pin_git(clone, "fetch", "--no-tags", "--quiet", "origin", commit, environment=environment,
+                            timeout=UPDATE_FETCH_SECONDS)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                # Only upload-pack's reply about this object proves the origin rejected the revision.
+                if str(error).endswith(f"upload-pack: not our ref {commit}"): raise
+                raise PinFetchUnavailable(str(error)) from error
         if not has(): raise RuntimeError(f"{clone} does not hold {commit}")
         # Whatever is in the commit's folder goes: one left half-made, or a checkout of another layout.
         if checkout.parent.is_symlink(): checkout.parent.unlink()
