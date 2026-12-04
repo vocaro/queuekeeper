@@ -5,6 +5,10 @@ Now tab (`queue`) assets/dashboard-home.svg, its picture with the Flow map's dot
     python3 tools/dashboard-screenshots.py                    Now (queue), Farm, Trends (history) and Activity, in the dark theme
     python3 tools/dashboard-screenshots.py --tabs logs activity
     python3 tools/dashboard-screenshots.py --theme light --out /tmp/shots
+    python3 tools/dashboard-screenshots.py --compare ../queuekeeper-before
+
+In comparison mode, both checkouts draw the same fixtures with a frozen clock and motion disabled.
+The script compares the rendered HTML and pixels without saving README assets.
 
 What is captured is the dashboard itself: this checkout's page, scripts and styles, served by the dashboard's own
 server. Each tab is taken where the page opens, showing every repository at once. Only the data is made up, the same
@@ -39,6 +43,7 @@ one in --out) in headless Chrome over its DevTools pipe, pauses the image's cloc
 saves the Flow map then as FOLDER/flow-at-Ts.png, and says where each dot was: exit 0 when a dot is somewhere else at
 each time, 1 when none moved (vocaro/queuekeeper#237)."""
 import argparse
+from contextlib import contextmanager
 import base64
 import copy
 import html
@@ -46,6 +51,7 @@ import json
 import math
 import os
 from pathlib import Path
+from urllib.parse import urlencode
 import random
 import re
 import select
@@ -55,10 +61,12 @@ import tempfile
 import threading
 import time
 
-CHECKOUT = Path(__file__).resolve().parents[1]
+SCRIPT = Path(__file__).resolve()
+CHECKOUT = globals().get("COMPARISON_CHECKOUT", SCRIPT.parents[1])
+FROZEN = "COMPARISON_CHECKOUT" in globals()
 sys.path.insert(0, str(CHECKOUT / "src/python"))
 from queuekeeper.checkout import activate
-activate(Path(__file__).resolve().parents[1])
+activate(CHECKOUT)
 from queuekeeper import health, host_health, lane_timing  # noqa: E402
 from queuekeeper.remote import DISPATCHER  # noqa: E402
 from queuekeeper_dashboard import panels, server  # noqa: E402
@@ -80,7 +88,11 @@ MEASURE = """setInterval(() => { const page = document.documentElement.dataset;
   page.flow = [box.left + scrollX, box.top + scrollY, box.width, box.height].join(" ");
   page.flowUnder = under ? getComputedStyle(under).backgroundColor : ""; }, 100);"""
 
-NOW = time.time()
+COMPARE_AT = 1794844800
+NOW = COMPARE_AT if FROZEN else time.time()
+if FROZEN:
+    # This process only serves comparison pictures. Panel helpers also read the clock.
+    time.time = lambda: COMPARE_AT
 # The second Mac's memory: swap nearly full under pressure, and its largest processes (host_health.shortage).
 SHORT = {"memoryBytes": 32 << 30, "swapUsedBytes": 14 << 30, "swapTotalBytes": 15 << 30, "memoryLevel": 2,
          "largest": [{"pid": 41661, "name": "Xcode", "residentBytes": 6 << 30, "seconds": 41580},
@@ -454,7 +466,7 @@ OTHER_LOGS = {"orbit-game": [{"name": "worker.log", "size": 20117, "modified": a
               "harbor-mac": [{"name": "worker.log", "size": 6342, "modified": ago(6800)}]}
 
 
-def everywhere(tab, query):
+def everywhere(tab, query, data=MADE_UP):
     """What a tab is answered for every repository at once, from each one's made-up answer."""
     if tab == "farm": return PANELS["farm"]
     if tab == "about": return panels.load("about").answer()
@@ -465,7 +477,7 @@ def everywhere(tab, query):
         found = logs(query)
         return {**found, "repository": query.get("repository"), "log": {**found["log"], "repository": query.get("repository")},
                 "logs": listed, "unread": []}
-    return panels.load(tab).combine([(name, found[tab], None) for name, found in MADE_UP.items()])
+    return panels.load(tab).combine([(name, found[tab], None) for name, found in data.items()])
 
 
 def logs(query):
@@ -485,21 +497,24 @@ def logs(query):
 class App(server.App):
     """The dashboard's own, answering with the data above in place of a queue's."""
 
-    def __init__(self):
-        pass
+    def __init__(self, data=MADE_UP, repositories=REPOSITORIES):
+        self.data, self.repositories = data, repositories
 
     def answer(self, path, query):
         parts = [part for part in path.split("/") if part]
         if parts == ["panels"]: return panels.listed()
-        if parts == ["repositories"]: return REPOSITORIES
-        if len(parts) == 3 and parts[:2] == ["all", "panel"] and parts[2] in TABS: return everywhere(parts[2], query)
+        if parts == ["repositories"]: return self.repositories
+        if FROZEN and parts[-2:] == ["panel", "about"]:
+            return {**panels.load("about").answer(), "commit": "0" * 40}
+        if len(parts) == 3 and parts[:2] == ["all", "panel"] and parts[2] in TABS: return everywhere(parts[2], query, self.data)
         if len(parts) == 4 and parts[:3] == ["r", REPOSITORY, "panel"] and parts[3] in TABS:
+            own = self.data[REPOSITORY]
             if parts[3] == "queue" and (query.get("entry") or query.get("gate")):
                 raw = [{**entry, "commits": ["a" * 40] * entry.get("commits", 1)} for entry in [*WAITING, *RECENT]]
                 state = {"waiting": raw, "round": {"round": ROUND, "gates": {
                     gate["role"]: {**gate, "progress": [{"phase": gate.get("phase")}]} for gate in PANELS["queue"]["round"]["gates"]}}}
                 repository = type("Repository", (), {"name": REPOSITORY, "directory": Path("/nonexistent-dashboard-fixture")})()
-                return {**PANELS["queue"], "detail": panels.load("queue").detail(repository, query, state)}
+                return {**own["queue"], "detail": panels.load("queue").detail(repository, query, state)}
             if parts[3] == "farm" and query.get("admission"):
                 detail = {"id": query["admission"], "state": "missing"}
                 for host in PANELS["farm"]["hosts"]:
@@ -510,7 +525,7 @@ class App(server.App):
                                 detail = {**entry, "state": state, "host": host["name"], "kind": "ordinary", "pid": 4021,
                                           "process": "running", "origin": {"repository": "fieldnotes", "branch": "codex/sync-tests"}}
                 return {**PANELS["farm"], "admission": detail}
-            return logs(query) if parts[3] == "logs" else PANELS[parts[3]]
+            return logs(query) if parts[3] == "logs" else own[parts[3]]
         raise server.Refused(404, "no such address")
 
 
@@ -520,24 +535,35 @@ class Handler(server.Handler):
         return super().do_GET()
 
     def file(self, path):
-        if path.name == "index.html":
+        if path.name == "index.html" and not FROZEN:
             body = path.read_text().replace("</body>", '<script src="/static/measure.js"></script>\n</body>')
             return self.send(200, body.encode(), server.TYPES[".html"])
+        if FROZEN and path.name == "app.js":
+            # Keep explicit dates and Date's static methods, and freeze both readings of the current time.
+            clock = f"""Date = new Proxy(Date, {{
+  get: (date, key) => key === "now" ? () => {NOW * 1000} : date[key],
+  apply: date => new date({NOW * 1000}).toString(),
+  construct: (date, args, target) => Reflect.construct(date, args.length ? args : [{NOW * 1000}], target),
+}});
+"""
+            return self.send(200, (clock + path.read_text()).encode(), server.TYPES[".js"])
         if path.name == "app.css":
             # The page is dark where the system is; the picture is of the theme asked for, whatever this Mac's is.
             dark = "(prefers-color-scheme: dark)"
             body = path.read_text()
+            if FROZEN:
+                body += "\n.moving { display: none !important; }\n* { animation: none !important; transition: none !important; }\n"
             if dark not in body: raise server.Refused(500, "app.css no longer chooses its theme by " + dark)
             return self.send(200, body.replace(dark, "all" if self.server.theme == "dark" else "not all").encode(),
                              server.TYPES[".css"])
         return super().file(path)
 
 
-def serve(theme):
+def serve(theme, app=None):
     made = server.http.server.ThreadingHTTPServer((server.BIND, 0), Handler)
     made.daemon_threads = True
     # The commit a page is served from is none here: the page reloads only when a server says it moved.
-    made.app, made.bound, made.theme, made.commit = App(), server.BIND, theme, None
+    made.app, made.bound, made.theme, made.commit = app or App(), server.BIND, theme, None
     threading.Thread(target=made.serve_forever, daemon=True).start()
     return made
 
@@ -709,6 +735,139 @@ def check_motion(binary, image, folder):
     return 1 if why else 0
 
 
+# A separate server per fixture keeps the dashboard's routes and API requests exactly as on a real server.
+def comparison_cases():
+    all_tabs = [(f"all-{tab}", f"/all/{tab}") for tab in TABS]
+    one_tab = f"/r/{REPOSITORY}/"
+    one_tabs = [(f"repository-{tab}", one_tab + tab) for tab in TABS]
+    details = {
+        "entry": {"entry": E["0412"]},
+        "gate": {"gate": "batch", "round": ROUND},
+        "testing-ahead": {"gate": "stacked", "round": ROUND},
+        "missing-entry": {"entry": "qk0000-missing"},
+    }
+    yield App(), all_tabs + one_tabs + [(name, one_tab + "queue?" + urlencode(query)) for name, query in details.items()]
+    for scenario in ("empty", "held", "bisecting", "no-worker", "unknown-estimate", "no-health", "slow", "other-panels"):
+        data = copy.deepcopy(MADE_UP)
+        queue = data[REPOSITORY]["queue"]
+        overview = queue["overview"]
+        if scenario == "empty":
+            queue.update(worker=False, waiting=[], recent=[], attention=[], round=None, health=None)
+            queue["flow"].update(agents=[], back=None, macs=[])
+            overview.update(level="idle", headline="Idle", detail="Nothing is waiting.", began=None,
+                            counts={"waiting": 0, "landed": 0, "cameBack": 0})
+        elif scenario == "held":
+            queue["held"] = "waiting for the owner to resume the queue"
+        elif scenario == "bisecting":
+            queue["round"]["bisect"] = {"suspects": 4, "older": 2, "newer": 2}
+        elif scenario == "no-worker":
+            queue.update(worker=False, round=None)
+        elif scenario == "unknown-estimate":
+            for entry in queue["waiting"]:
+                entry["landing"] = {"unknown": "Too few passing rounds"}
+        elif scenario == "no-health":
+            queue["health"] = None
+        elif scenario == "slow":
+            queue["round"]["gates"][0]["began"] = ago(1800)
+        elif scenario == "other-panels":
+            overview["lines"] = [{"level": "warning", "panel": "farm", "title": "Host busy", "text": "All slots are in use"}]
+        data[REPOSITORY]["queue"] = panels.load("queue").finish(REPOSITORY, queue)
+        # In the all-repository variants, show the scenario on the lively repository beside the others.
+        # For the completely empty view the all-repository picker and panel have no repositories at all.
+        if scenario == "empty":
+            yield App(data, []), [("all-empty", "/all/queue"), ("repository-empty", one_tab + "queue")]
+        else:
+            yield App(data), [(f"all-{scenario}", "/all/queue"), (f"repository-{scenario}", one_tab + "queue")]
+
+
+@contextmanager
+def comparison_server(theme, app):
+    with serve(theme, app) as made:
+        try:
+            yield f"http://{server.BIND}:{made.server_address[1]}"
+        finally:
+            made.shutdown()
+
+
+def comparison_picture(binary, profile, address, picture):
+    """Take the picture of the same loaded page whose DOM is saved beside it."""
+    browser = DevTools(binary, profile, address)
+    try:
+        tallest = 'document.documentElement.scrollHeight'
+        loaded = 'document.querySelector("#live .active") && !document.querySelector("main p.waiting[role=status]")'
+        deadline = time.monotonic() + 20
+        while not browser.evaluate(f"Boolean({loaded})"):
+            if time.monotonic() >= deadline:
+                return "the page did not finish drawing", ""
+            time.sleep(0.05)
+        if browser.evaluate('Boolean(document.querySelector("main p.danger"))'):
+            return "the page drew a fault, so its data here no longer fits the panel", ""
+        browser.evaluate("document.fonts.ready")
+        height = browser.evaluate(tallest)
+        browser.call("Emulation.setDeviceMetricsOverride", width=WIDTH, height=height, deviceScaleFactor=SCALE, mobile=False)
+        # Let layout catch up before reading its height or asking the compositor for pixels.
+        browser.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+        shot = browser.call("Page.captureScreenshot", captureBeyondViewport=True,
+                            clip={"x": 0, "y": 0, "width": WIDTH, "height": browser.evaluate(tallest), "scale": 1})
+        picture.write_bytes(base64.b64decode(shot["data"]))
+        return None, browser.evaluate("document.documentElement.outerHTML")
+    finally:
+        browser.close()
+
+
+def comparison_pictures(binary, theme, folder):
+    """The same fixtures in both checkouts, paired by name as a picture and rendered DOM."""
+    failed = False
+    with tempfile.TemporaryDirectory() as profile:
+        for app, cases in comparison_cases():
+            with comparison_server(theme, app) as origin:
+                for name, route in cases:
+                    problem, drawn = comparison_picture(binary, profile, origin + route, folder / (name + ".png"))
+                    if problem:
+                        print(f"dashboard-screenshots: {CHECKOUT}: {name}: {problem}", file=sys.stderr)
+                        failed = True
+                    else:
+                        (folder / (name + ".html")).write_text(drawn.replace(origin, "http://dashboard"))
+    return 2 if failed else 0
+
+
+def compare(binary, theme, other):
+    other = other.resolve()
+    if not (other / "queuekeeper-workspace.json").is_file():
+        print(f"dashboard-screenshots: {other} is not a Queuekeeper checkout", file=sys.stderr)
+        return 2
+
+    # Load this script's fixtures with each checkout's own Python modules and web files in an isolated interpreter.
+    worker = """from pathlib import Path
+import runpy
+import sys
+script, checkout, binary, theme, folder = sys.argv[1:]
+loaded = runpy.run_path(script, init_globals={"COMPARISON_CHECKOUT": Path(checkout)})
+raise SystemExit(loaded["comparison_pictures"](binary, theme, Path(folder)))
+"""
+    with tempfile.TemporaryDirectory() as directory:
+        before, after = (Path(directory) / side for side in ("before", "after"))
+        for checkout, folder in ((other, before), (CHECKOUT, after)):
+            folder.mkdir()
+            print(f"dashboard-screenshots: capturing {checkout}", flush=True)
+            result = subprocess.run([sys.executable, "-c", worker, str(SCRIPT), str(checkout), binary, theme, str(folder)])
+            if result.returncode:
+                return 2
+        names = sorted({path.stem for folder in (before, after) for path in folder.iterdir()})
+        changed = []
+        for name in names:
+            differences = []
+            for extension, label in (("html", "DOM"), ("png", "picture")):
+                first, second = (folder / f"{name}.{extension}" for folder in (before, after))
+                if not first.is_file() or not second.is_file() or first.read_bytes() != second.read_bytes():
+                    differences.append(label)
+            if differences:
+                changed.append(name)
+                print(f"dashboard-screenshots: {name}: changed {' and '.join(differences)}")
+    print(f"dashboard-screenshots: {len(changed)} of {len(names)} pages differ")
+    return 1 if changed else 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="dashboard-screenshots.py", description="Retake the README's screenshots "
                                      "of the dashboard, from made-up data.")
@@ -718,7 +877,10 @@ def main(argv):
     parser.add_argument("--out", type=Path, default=CHECKOUT / "assets", metavar="FOLDER",
                         help="where the pictures go (default: this checkout's assets)")
     parser.add_argument("--chrome", default=CHROME, metavar="PATH", help="the Chromium browser to take them with")
-    parser.add_argument("--check-motion", type=Path, metavar="FOLDER", help="take no pictures; check that the Flow map's "
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare", type=Path, metavar="CHECKOUT",
+                      help="compare all dashboard pages with another checkout at a fixed time")
+    mode.add_argument("--check-motion", type=Path, metavar="FOLDER", help="take no pictures; check that the Flow map's "
                         "dots in --out's dashboard-home.svg move, saving a still of the map at each time to FOLDER")
     args = parser.parse_args(argv)
     if os.environ.get(DISPATCHER):
@@ -730,6 +892,8 @@ def main(argv):
         print(f"dashboard-screenshots: no browser at {args.chrome}; name one with --chrome", file=sys.stderr)
         return 2
     if args.check_motion: return check_motion(args.chrome, args.out / "dashboard-home.svg", args.check_motion)
+    if args.compare is not None:
+        return compare(str(Path(args.chrome).resolve()), args.theme, args.compare)
     args.out.mkdir(parents=True, exist_ok=True)
     made, failed = serve(args.theme), 0
     try:

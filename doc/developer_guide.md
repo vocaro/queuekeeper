@@ -2757,6 +2757,19 @@ view, with its Flow map animated by SVG and still where the viewer asks for redu
 samples are drawn at random from a fixed seed, so that they look as uneven as real work and every
 retake draws the same.
 
+To compare with another Queuekeeper checkout, run:
+
+```sh
+python3 tools/dashboard-screenshots.py --compare ../queuekeeper-before
+```
+
+The comparison uses the same made-up data in both checkouts. It captures every panel for all
+repositories and for one repository, including queue states such as a hold or a bisect and the
+entry and gate detail pages. Both clocks are fixed, motion is paused, and the About page uses a
+sample commit hash. The command names the pages whose rendered HTML or pictures differ. It exits
+0 if all pages match, 1 if any differ, or 2 if it cannot capture them. It uses temporary files
+and leaves the README assets alone. Use `--theme light` to compare the light theme.
+
 **Check that the Flow map moves with `--check-motion FOLDER`**, not with two headless screenshots:
 headless Chrome's `--virtual-time-budget` does not advance SVG animation, so such pictures show the
 dots in one place even when the image is fine. The flag sets the image's own clock to two times,
