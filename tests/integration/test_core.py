@@ -3353,8 +3353,11 @@ class HeldPlaceTests(unittest.TestCase):
         # Unlocked again, the next word puts it back.
         self.show(recording, "second-mac-unlocked.plist")
         word(holder)
-        self.assertEqual(said(holder)["place"], "held")
+        held_again = said(holder)
+        self.assertEqual((held_again["place"], held_again["queuedAt"]), ("held", held["queuedAt"]))
         self.until(self.waiters, "the place was not taken again")
+        [restored] = self.waiters()
+        self.assertEqual((restored["identity"], restored["queuedAt"]), (self.identity, place["queuedAt"]))
         # It ends as any holder does, and leaves nothing.
         holder.stdin.close()
         self.assertEqual(self.ended(holder), 0, holder.stderr.read())

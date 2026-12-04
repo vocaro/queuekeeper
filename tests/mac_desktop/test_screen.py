@@ -307,11 +307,13 @@ class AdmissionTests(unittest.TestCase):
         self.read = patch.object(offload_host, "screen")
         self.screen = self.read.start()
         self.addCleanup(self.read.stop)
-        self.admitted, self.released = [], []
+        self.admitted, self.released, self.places = [], [], []
 
         @contextlib.contextmanager
         def admission(label, **options):
             self.admitted.append(label)
+            place = options["place"]
+            self.places.append((place.identity, place.started))
             try:
                 yield "admission"
             except BaseException as error:
@@ -363,6 +365,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(status, "admission")
         self.assertEqual(self.admitted, ["Example gate", "Example gate"])
         self.assertEqual([type(error) for error in self.released], [cli.processes.NotStarted])
+        self.assertEqual(self.places[0], self.places[1])
         self.assertIn("queuekeeper: gate gave back its admission, unstarted, and waits: the lane needs an unlocked "
                       "screen, and this Mac (Trevors-MacBook-Pro-715)'s is locked", error)
         # The lock is said once, by the reading that gave the slots back, not again by the wait that follows.

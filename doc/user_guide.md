@@ -985,7 +985,13 @@ that names a Metal Toolchain mount macOS has since replaced (see [The simulator 
 unmeasured. The worker waits for a Mac to settle (CPU under its busy limit and memory pressure
 normal, for up to an hour) and runs the lanes again. A confirmed lock during a command that
 requires an unlocked screen ends that command early and records the lock as the reason.
-See [Screen lock](#screen-lock).
+
+A gate that gives back its admission because the screen locked before it started waits again
+within the same attempt. If that wait expires, exit 75 means the lane ran nothing and counts
+toward `queue.noVerdictRuns`. When a screen lock leaves a run unmeasured, the queue retries the
+lane only on a Mac whose screen reads unlocked. Five runs in a row that start unlocked and end
+locked send back the batch under a separate limit. Entries behind the batch in the same project
+can still wait for that retry. See [Screen lock](#screen-lock) for how to tell these waits apart.
 
 If a gate repeatedly ends unmeasured, read its lane log for the command's reason. When a
 measurement reports that other work interfered, check whether the lane uses shared admission.
@@ -3182,7 +3188,10 @@ every group that runs it. Such a lane:
   and the placement line says which Mac was locked.
 - **waits while none is**, and is offered again like any waiting lane, instead of running
   unmeasured. A gate reads the screen again once admitted; if it locked meanwhile, the gate gives
-  back its admission unstarted and waits again.
+  back its admission unstarted and waits again. The same attempt keeps its original arrival time
+  when it asks for slots again. A waiting whole-host lane keeps no reserved place on a locked Mac
+  because that place could hold slots away from work the Mac can run. If the attempt ends before
+  it can start, a new attempt has a new place.
 - **has the screen read and logged** as it starts (`queuekeeper: screen: STATE ...`), kept in its
   receipt as `screen`.
 - **checks for a lock every 30 seconds while its commands run.** A confirmed lock stops the lane's
@@ -3201,10 +3210,16 @@ To run a headless member under its own requirements, call `qk run MEMBER` direct
 lane whose tests can't measure behind a lock also says `"unlockedScreen": true`; one that can says
 `"unlockedScreen": false`. `qk doctor` warns about a display lane that says neither.
 
-A run that ended unmeasured because the screen locked is not held against the commits and does
-not count toward a hold. The queue runs that lane next with `qk run --unlocked-screen`, which
-places it as if it declared `"unlockedScreen": true`. Queuekeeper cannot unlock a screen.
-`qk admissions waits --kind screen` shows how often and how long each lane waited for one.
+A lock that leaves a run unmeasured puts its next gate run on `qk run --unlocked-screen`, which
+places it as if it declared `"unlockedScreen": true`. If the lane's tests need the screen, declare
+that requirement so the first run uses it too. Queuekeeper cannot unlock a screen.
+
+Use `qk queue status` to find the waiting round and `qk queue logs ID` to read its gate log. A line
+saying the gate `gave back its admission, unstarted, and waits` means it reached the front of the
+slot line and found the screen locked. A lock during the run appears in the lane's `screenAfter`
+reading when cleanup is confirmed. Use `qk host screen` to check the screen now and
+`qk admissions waits --kind screen` to see how often and how long each lane waited for a screen
+over the reporting period.
 
 ### macOS Local Network privacy
 
