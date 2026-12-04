@@ -11,6 +11,22 @@ import json
 from pathlib import Path
 
 
+def part_label(kind, *, repeat=None, shard=None):
+    """The log and result label for a device kind, with optional round and shard numbers."""
+    label = f"{kind}-run{repeat}" if repeat is not None else kind
+    return f"{label}-{shard + 1}" if shard is not None else label
+
+
+def parts(kinds, *, repeat=None, shard_count=None):
+    """Yield (kind, label, zero-based shard) in device order for one round."""
+    for kind in kinds:
+        if shard_count is None:
+            yield kind, part_label(kind, repeat=repeat), None
+        else:
+            for shard in range(shard_count):
+                yield kind, part_label(kind, repeat=repeat, shard=shard), shard
+
+
 def packed(units, seconds, count):
     """count lists of the names in units, an iterable, packed by seconds, {name: seconds}."""
     units = list(dict.fromkeys(units))

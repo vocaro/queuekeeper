@@ -316,21 +316,13 @@ def main(argv, project=None):
         built = builder.submit(run.build)
         for repeat in range(args.repeat):
             run = Run(args, root) if repeat else run
-            parts = []
-            args.kinds = {}
-            for profile in profiles:
-                prefix = profile if args.repeat == 1 else f"{profile}-run{repeat + 1}"
-                if args.shards == 1:
-                    args.kinds[prefix] = profile
-                    parts.append((prefix, None))
-                else:
-                    for shard in range(args.shards):
-                        args.kinds[f"{prefix}-{shard + 1}"] = profile
-                        parts.append((f"{prefix}-{shard + 1}", shard))
+            parts = list(shards.parts(profiles, repeat=repeat + 1 if args.repeat > 1 else None,
+                                      shard_count=args.shards if args.shards > 1 else None))
+            args.kinds = {label: profile for profile, label, _ in parts}
             with ThreadPoolExecutor(max_workers=len(parts)) as workers:
-                for done in [workers.submit(run.part, kind, built, shard) for kind, shard in parts]: done.result()
+                for done in [workers.submit(run.part, label, built, shard) for _, label, shard in parts]: done.result()
             shards.keep_timings(args.logs / TIMINGS, run.seconds)
-            statuses.extend(run.statuses.get(kind, 1) for kind, _shard in parts)
+            statuses.extend(run.statuses.get(label, 1) for _, label, _ in parts)
     status = combined(statuses)
     print(f"queuekeeper emulator-tests: {outcome(status)}", flush=True)
     return status

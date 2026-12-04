@@ -1104,7 +1104,7 @@ class Run:
 
     def shard(self, kind, number, device, built):
         """Run one member's share of a sharded device's tests; its outcome goes to self.shards under the shard label."""
-        label = f"{kind}-{number + 1}"
+        label = shards.part_label(kind, shard=number)
         record = lambda result: self.shards.__setitem__(label, result)
         if not self.boot(label, device):
             return record((self.results.pop(label), 0, 0, [], f"{label} did not boot"))
@@ -1118,10 +1118,10 @@ class Run:
         record(self.test(label, device, xctestrun, shares[number]))
 
     def shards_finished(self, kind):
-        results = [self.shards.get(f"{kind}-{number + 1}", (1, 0, 0, [], "no result"))
-                   for number in range(self.args.shards)]
+        labels = [label for _, label, _ in shards.parts([kind], shard_count=self.args.shards)]
+        results = [self.shards.get(label, (1, 0, 0, [], "no result")) for label in labels]
         executed, skipped = sum(r[1] for r in results), sum(r[2] for r in results)
-        failed = sum((self.tallies.get(f"{kind}-{number + 1}") or {}).get("failed", 0) for number in range(self.args.shards))
+        failed = sum((self.tallies.get(label) or {}).get("failed", 0) for label in labels)
         unmeasured = [line for r in results for line in r[3]]
         problems = [r[4] for r in results if r[4]]
         counted = f"Executed {executed} tests" + (f", {skipped} skipped" if skipped else "") + \
@@ -1362,14 +1362,14 @@ def series(run, pool, args, kinds):
                 "other test arguments, so no run can show that exact test alone: unmeasured, and nothing ran")
         return lane_results.UNMEASURED
     purpose = f"qk simulator-tests {args.scheme}, repeat series"
-    asked = [(number, kind, f"{kind}-run{number}") for number in range(1, args.repeat + 1) for kind in kinds]
+    plan = {number: list(shards.parts(kinds, repeat=number)) for number in range(1, args.repeat + 1)}
+    asked = [(number, kind, label) for number, parts in plan.items() for kind, label, _ in parts]
     members, built = {}, None
     def take_and_test(number):
         nonlocal built
         with contextlib.ExitStack() as stack:
             leases = []
-            for kind in kinds:
-                label = f"{kind}-run{number}"
+            for kind, label, _ in plan[number]:
                 lease = stack.enter_context(taken(pool, run, kind, args.runtime, purpose, args.keep_state, args.erase, label))
                 members[label] = lease
                 leases.append((label, lease))
@@ -1422,16 +1422,16 @@ def series(run, pool, args, kinds):
         run.say(series_line(summary))
     try:
         with ThreadPoolExecutor(max_workers=1) as builder:
-            for number in range(1, args.repeat + 1):
+            for number, parts in plan.items():
                 if built is not None and built.done() and built.exception() is None and built.result() is None:
                     run.say(f"SERIES: the build failed, so runs {number} to {args.repeat} did not happen")
                     break
                 try: take_and_test(number)
                 except (OSError, ValueError, RuntimeError, TimeoutError) as error:
-                    for kind in kinds:
-                        if f"{kind}-run{number}" not in run.results:
-                            run.results[f"{kind}-run{number}"] = lane_results.UNMEASURED
-                            run.details[f"{kind}-run{number}"] = f"the run could not start or finish: {error}"
+                    for _, label, _ in parts:
+                        if label not in run.results:
+                            run.results[label] = lane_results.UNMEASURED
+                            run.details[label] = f"the run could not start or finish: {error}"
     finally:
         report()
     return combined([run.results.get(label, lane_results.UNMEASURED) for _, _, label in asked])
