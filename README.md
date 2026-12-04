@@ -36,6 +36,22 @@ queues, including other local queues for AI agents, and says where they are the 
 
 See the [changelog](CHANGELOG.md) for changes by release.
 
+## Resource queues and the merge queue
+
+Resource queues decide when a run can start. `qk run` and `qk admit` wait for a slot on a Mac.
+Queuekeeper also reserves physical devices and the Mac desktop for runs that need them. The
+merge queue decides what reaches `main`. It batches commits submitted with `qk land` and uses
+the same run capacity for its gate. A project can use resource management without a merge queue
+by setting `"integration": "pull-request"`.
+
+<p align="center">
+  <img src="assets/resources.svg" alt="An agent's run waits for a Mac slot. Once admitted, it takes a simulator from the project's pool, resets a released member from a warmed template, then tests and releases the simulator for a later run." width="100%">
+</p>
+
+In the [iOS simulator pool](doc/user_guide.md#the-simulator-pool), a run can reuse a released
+simulator. The default take resets it from a warmed template before booting it. If every member
+of that kind is in use, the admitted run can create another.
+
 ## Getting started
 
 Queuekeeper needs macOS, Python 3.14 or newer and Git. Each project needs an `origin` remote it can
