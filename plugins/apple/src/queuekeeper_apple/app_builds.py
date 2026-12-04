@@ -628,7 +628,7 @@ def install_and_launch(udid, app, bundle, run=subprocess.run, sleep=time.sleep):
         say(f"the install did not end within {INSTALL_LIMIT}s, so whether it installed is unknown")
         return 1
     if done.returncode:
-        say(f"the install failed: {(done.stderr or done.stdout).strip()[-400:]}")
+        say(f"the install failed: {(done.stderr or done.stdout).strip()}")
         return 1
     say(f"installed {Path(app).name}")
     for attempt in (1, 2):
@@ -640,7 +640,7 @@ def install_and_launch(udid, app, bundle, run=subprocess.run, sleep=time.sleep):
         if done.returncode == 0:
             say(f"launched {bundle}")
             return 0
-        said = (done.stderr or done.stdout).strip()[-400:]
+        said = (done.stderr or done.stdout).strip()
         if attempt == 1:
             say(f"the launch failed, so trying once more: {said}")
             sleep(5)
