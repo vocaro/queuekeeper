@@ -211,6 +211,10 @@ class ScrollBarTests(unittest.TestCase):
 
 
 class DisplayTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop(offload_host.DISPLAY_RECORDING, None)
+
     def test_online_displays_include_main_and_external_modes_at_different_scales(self):
         retina = {"_name": "Built-in", "spdisplays_online": "spdisplays_yes", "spdisplays_main": "spdisplays_yes",
                   "_spdisplays_pixels": "3024 x 1964", "_spdisplays_resolution": "1512 x 982 @ 60.00Hz"}
