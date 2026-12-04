@@ -519,6 +519,20 @@ class Devices(unittest.TestCase):
             self.assertEqual(app_builds.install_and_launch("U", "/a", BUNDLE, run=run), 1)
             self.assertEqual(len(run.calls), 1)
 
+    def test_a_long_devicectl_error_keeps_its_first_line(self):
+        long_error = "ERROR: the first line\n" + "detail " * 99 + "end"
+        for failing in ("install", "launch"):
+            def run(command, **_options):
+                failed = failing in command
+                return subprocess.CompletedProcess(command, int(failed), "", long_error if failed else "")
+            with self.subTest(failing=failing):
+                self.said.clear()
+                self.assertEqual(app_builds.install_and_launch("U", "/a", BUNDLE, run=run, sleep=lambda _: None), 1)
+                said = [line for line in self.said if "failed" in line]
+                self.assertTrue(said)
+                for line in said:
+                    self.assertIn(long_error, line)
+
     def test_a_device_run_is_a_device_pass_on_the_one_device(self):
         seen = {}
         def pass_run(keys, command, **options):
