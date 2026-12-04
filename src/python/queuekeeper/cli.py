@@ -2306,8 +2306,11 @@ def perform(argv, report):
                 counts = whole and not (tree != root and offered.sent["commit"] != offered.sent.get("head")) \
                     and not receipt.get("checkoutMoved") and not receipt.get("checkoutChanged")
                 remote.keep_here(root, args.lane, receipt, status, counts, results=directory / "results")
-                if group is not None and not extra and status == 0 and os.environ.get(remote.DISPATCHER):
-                    remote.hand_up_group(args.lane, receipt, args.serial)
+                if status == 0 and os.environ.get(remote.DISPATCHER):
+                    if group is not None and not extra:
+                        remote.hand_up_lane(args.lane, receipt, group=True, serial=args.serial)
+                    elif counts and group is None:
+                        remote.hand_up_lane(args.lane, receipt)
                 # A lane's output goes to its log; the Mac that sent a dispatch prints these once they are back.
                 if not os.environ.get(remote.DISPATCHER): plugins.report_results(directory / "results")
             def prepared(work):

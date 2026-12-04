@@ -3948,6 +3948,38 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(status, 0, output + error)
         self.assertIn("which a commit since says with Tests-Removed: gate", error)
 
+    def test_a_standalone_lane_inside_a_remote_gate_is_kept_and_held_to_its_count(self):
+        settings = json.loads((self.project / "queuekeeper.json").read_text())
+        settings["lanes"]["ios"] = {"command": [sys.executable, "-c",
+            "from pathlib import Path; print(f'Ran {Path(\"selected\").read_text()} tests\\n\\nOK')"]}
+        settings["lanes"]["outer"] = {"command": ["sh", "-c",
+            '"$0" "$QUEUEKEEPER_ROOT/bin/qk" --project . run --here ios', sys.executable]}
+        (self.project / "queuekeeper.json").write_text(json.dumps(settings))
+        (self.project / "selected").write_text("5")
+        baseline = commit_all(self.project)
+        git(self.project, "update-ref", "refs/heads/main", baseline)
+
+        status, output, error = self.qk("remote", "run", "outer")
+        self.assertEqual(status, 0, output + error)
+        kept = remote.store(self.project) / baseline / "ios.json"
+        receipt = json.loads(kept.read_text())
+        self.assertEqual(receipt["outerLane"], "outer")
+        self.assertEqual(receipt["result"]["receipt"]["tests"], {"executed": 5, "skipped": 0})
+
+        (self.project / "selected").write_text("4")
+        candidate = commit_all(self.project)
+        status, output, error = self.qk("remote", "run", "outer")
+        self.assertEqual(status, 2, output + error)
+        self.assertIn("ios executed 4 tests, 1 fewer than the 5", error)
+        self.assertIn("Tests-Removed: ios", error)
+        self.assertFalse((remote.store(self.project) / candidate / "ios.json").exists())
+
+        git(self.project, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q",
+            "--allow-empty", "-m", "Remove an iOS test\n\nTests-Removed: ios")
+        status, output, error = self.qk("remote", "run", "outer")
+        self.assertEqual(status, 0, output + error)
+        self.assertIn("which a commit since says with Tests-Removed: ios", error)
+
     def test_dispatched_groups_hold_their_members_to_history_even_inside_a_gate(self):
         settings = json.loads((self.project / "queuekeeper.json").read_text())
         for name in ("ios", "mac"):
