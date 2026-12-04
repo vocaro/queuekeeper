@@ -750,6 +750,45 @@ class Relay(unittest.TestCase):
         self.assertTrue(waiter.wait(host_isolation.stretched(30)))
         waiter.clear()
 
+    def test_an_isolated_admission_guard_cannot_replace_the_remote_lanes_state(self):
+        host = self.path.parent / "host.lock"
+        fixture = self.path.parent / "pytest-of-user" / "popen-gw0" / "test_wait" / "host.lock"
+        fixture.parent.mkdir(parents=True)
+        environment = {lane_wait.VARIABLE: str(self.path), "QUEUEKEEPER_GATE_LOCK_FILE": str(host),
+                       "HEAVY_SLOT_DIR": str(host.with_suffix(".slots"))}
+        with patch.dict(os.environ, environment), contextlib.redirect_stderr(StringIO()):
+            lane_wait.running()
+            with patch.dict(os.environ, {"QUEUEKEEPER_GATE_LOCK_FILE": str(fixture),
+                                         "HEAVY_SLOT_DIR": str(fixture.with_suffix(".slots"))}):
+                resources.guard_path(os.environ).write_text("unreadable fixture guard")
+                with self.assertRaises(TimeoutError):
+                    with resources.Admission(label="fixture", timeout=0):
+                        self.fail("the fixture guard did not block its own admission")
+
+            # The receiver still relays admission, even though the fixture's own admission was blocked.
+            finished = threading.Event()
+            finished.set()
+            with patch.object(offload_host, "emit") as emitted:
+                offload_host.relay_wait(self.path, finished, work=True)
+            kind, payload = emitted.call_args.args
+            self.assertEqual(kind, b"W")
+            self.assertIsNone(json.loads(payload)["kind"])
+            self.assertTrue(json.loads(payload)["admitted"])
+
+            # The same unreadable guard in the lane's own namespace does block and remains visible.
+            guard = resources.guard_path(os.environ)
+            guard.write_text("unreadable lane guard")
+            with self.assertRaises(TimeoutError):
+                with resources.Admission(label="same lane", timeout=0):
+                    self.fail("the lane's guard did not block admission")
+            with patch.object(offload_host, "emit") as emitted:
+                offload_host.relay_wait(self.path, finished, work=True)
+            kind, payload = emitted.call_args.args
+            self.assertEqual(kind, b"W")
+            state = json.loads(payload)
+            self.assertEqual(state["kind"], lane_wait.ADMISSION)
+            self.assertIn(f"the guard {guard} is unreadable", state["reason"])
+
     def test_a_wait_comes_back_as_it_changes_and_clears(self):
         def change(waiter):
             self.record("admission", "all 3 are busy")
