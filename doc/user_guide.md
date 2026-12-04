@@ -3402,8 +3402,9 @@ qk devices release iPhone --owner SESSION --revision N --outcome "…" --restora
 
 #### Taking a device
 
-`qk devices take` waits in line for the paired iPad or iPhone, first come first served, one holder at a
-time, and reserves it until `--release-by`:
+`qk devices take` waits in line for a physical device already in the record, first come first
+served, one holder at a time. It reserves the device until `--release-by`. Quote a key that
+contains spaces, such as `"iPhone Duo"`.
 
 ```sh
 qk devices take iPad --purpose "…" --release-by 2026-10-31T09:00:00Z
@@ -3562,6 +3563,9 @@ qk devices notifications setup iPad --by owner --at 2026-11-04T09:00:00Z --words
   --revision N --by owner --at TIME`.
 - A silencing that fails, for example on a locked device, stays pending. Try again once the device is
   unlocked: `qk devices notifications silence KEY --owner SESSION --revision N`.
+- `qk devices run` warns before starting when the device has no current silencing on record,
+  including after notifications have been restored while the reservation stays held. Silence
+  notifications before capturing a transcript or recording.
 - `qk devices run` watches the device's log for a banner while its command runs, over USB or the
   network (`idevicesyslog`, from `brew install libimobiledevice`). A run a banner reached is unmeasured
   and runs once more; if a banner reaches the rerun too, it exits 3, so ask the owner to check Do Not

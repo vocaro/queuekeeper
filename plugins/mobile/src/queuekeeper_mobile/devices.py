@@ -51,7 +51,7 @@ output counts no test that ran, such as an xcodebuild selection that matched non
 `--no-tests` says it was meant to select none (vocaro/queuekeeper#100). `qk remote --device`
 bounds a run on another Mac the same way, and there a bounded run takes its reservation from the lease.
 
-`devices take KEY` takes a paired device (platforms.paired) in turn: it joins the device's queue, waits while another
+`devices take KEY` takes a recorded physical device in turn: it joins the device's queue, waits while another
 session holds it or waits ahead, and reserves it. The queue lives
 beside the entries, so joining it never changes a holder's revision, and a waiter whose process is
 gone drops out. While anyone waits, only the first in line may reserve the entry. A session records each app it
@@ -78,6 +78,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -165,7 +166,7 @@ def canonical(udid):
 
 
 def paired():
-    """The keys `devices take` waits in line for, every platform's (Platform.paired)."""
+    """The conventional paired keys each platform advertises (Platform.paired)."""
     return platforms.paired()
 
 
@@ -392,14 +393,23 @@ class Record(reservations.Record):
             return entry
         return super()._change(key, revision, classify)
 
+    @staticmethod
+    def _take_entry(value, key):
+        entry = value["devices"].get(key) or {}
+        if not entry.get("device"):
+            raise Refused(f"{key} records no physical device yet; its first reservation, `devices reserve "
+                          f"{shlex.quote(key)} --device ID`, records the device. Nothing was changed")
+        if not physical(entry["device"]):
+            raise Refused(f"{key} does not name a physical device; take simulators and emulators from their pools. "
+                          "Nothing was changed")
+        return entry
+
     def take(self, key, *, owner, purpose, release_by, timeout, title=None, details=None, poll=POLL, said=None):
         """Reserve key in turn, first come first served, waiting up to timeout seconds in its line.
 
         The entry already records the device, from its first reservation, so the take names no other. An
         orphaned or uncertain entry needs attended recovery; waiting leaves the line on any end."""
-        if key not in paired():
-            raise ValueError(f"take waits only for {' or '.join(paired()) or 'a paired device'}; reserve {key} with "
-                             "`devices reserve`")
+        self._take_entry(self.load(), key)
         said = said or (lambda text: print(text, file=sys.stderr, flush=True))
         place = self.join(key, owner=owner, purpose=purpose)
         said(f"devices: {owner} waits for {key}, place {place} in line")
@@ -407,10 +417,7 @@ class Record(reservations.Record):
         try:
             while True:
                 value = self.load()
-                entry = value["devices"].get(key)
-                if entry is None or not physical(entry.get("device")):
-                    raise Refused(f"{key} records no physical device yet; its first reservation, `devices reserve "
-                                  f"{key} --device ID`, records the device. Nothing was changed")
+                entry = self._take_entry(value, key)
                 state = condition(entry)
                 line = waiting(value, key)
                 if state == "released" and line and line[0]["owner"] == owner:
@@ -986,6 +993,14 @@ def watched_run(run, key, command, extra, said, cwd=None, env=None, kept=None):
     return code
 
 
+def notification_silence(notifications):
+    """The recorded silencing still in force, or why a run cannot rely on it."""
+    silence = notifications.get("silence") or "nothing was done"
+    if silence == "requested" and notifications.get("restore") != "pending":
+        return {"done": "put back", "failed": "restore failed"}.get(notifications.get("restore"), "no restore is pending")
+    return silence
+
+
 def silence_notifications(record, key, *, owner, revision, said):
     """Silence the owner's notifications on the physical device key's entry holds, for the caller's run, as its
     platform can (Platform.silence), or else say what to ask him.
@@ -999,9 +1014,7 @@ def silence_notifications(record, key, *, owner, revision, said):
     entry = value["devices"].get(key)
     _owned(key, entry, owner)
     notifications = entry.get("notifications") or {}
-    done = notifications.get("silence")
-    silenced = done == "owner" or (done in SILENCED and notifications.get("restore") == "pending")
-    if not physical(entry.get("device")) or silenced or value.get(DEFERRED):
+    if not physical(entry.get("device")) or notification_silence(notifications) in SILENCED or value.get(DEFERRED):
         return entry
     return platforms.of(entry["device"]).silence(record, key, entry, value, owner=owner, revision=revision, said=said)
 
@@ -1033,13 +1046,14 @@ def _notification_state(key, entry):
     if condition(entry) == "released":
         return (f"notifications: not put back after the last run ({value.get('restoreDetail')}); Do Not Disturb may "
                 "still be on, tell the owner") if value.get("restore") in ("failed", "pending") else None
-    silence = value.get("silence")
+    silence = notification_silence(value)
     failed = (f"; the last automatic restore failed ({value['lastRestoreFailure']})"
               if value.get("restore") == "pending" and value.get("lastRestoreFailure") else "")
     if silence == "requested": return f"notifications: {platform.silenced_words(value)}{failed}"
     if silence == "owner": return f"notifications: Do Not Disturb turned on by {value.get('by')} at {value.get('at')}"
-    return (f"notifications: not silenced ({value.get('detail') or 'nothing was done'}); "
-            f"`devices notifications silence {key}`, or {platform.ask(key)}")
+    detail = (value.get("detail") or silence) if silence == value.get("silence") else silence
+    return (f"notifications: not silenced ({detail}); "
+            f"`devices notifications silence {shlex.quote(key)}`, or {platform.ask(key)}")
 
 
 def _describe(key, entry, line=(), window=True):
@@ -1056,7 +1070,7 @@ def _describe(key, entry, line=(), window=True):
     if isinstance(recovered, dict):
         held.append(f"Queuekeeper recovered its last run at {recovered.get('at')}, since {recovered.get('proof')}")
     return reservations.describe(key, entry, line, window, held=held, notes=[notified] if notified else [],
-                                 hints=[f"take it in turn with `devices take {key}`"] if key in paired() else [])
+                                 hints=[f"take it in turn with `devices take {shlex.quote(key)}`"] if device else [])
 
 
 def overdue_silences(entries, at=None):
@@ -1133,10 +1147,9 @@ def main(argv=None):
     declare.add_argument("--absent", choices=reach.ABSENT, help="reached by no Mac is an error, or the device is "
                          "offline, which is no error")
     declare.add_argument("--clear", action="store_true", help="remove the declaration")
-    take = commands.add_parser("take", help=f"wait in line for {' or '.join(paired()) or 'a paired device'}, first "
-                               "come first served, "
+    take = commands.add_parser("take", help="wait in line for a recorded physical device, first come first served, "
                                "and reserve it; prints the entry")
-    take.add_argument("key", choices=sorted(paired()))
+    take.add_argument("key", help="the physical device's key in the device record")
     take.add_argument("--owner", default=default_owner(), help=f"the session (default: {OWNER}, else the agent session)")
     take.add_argument("--purpose", required=True)
     take.add_argument("--release-by", required=True)
@@ -1282,12 +1295,12 @@ def main(argv=None):
             # A run that starts without its notifications silenced says so, and its entry records it.
             notified = None
             if run.revisions is not None:
-                notified = (record.entry(args.key).get("notifications") or {}).get("silence") or "nothing was done"
+                notified = notification_silence(record.entry(args.key).get("notifications") or {})
                 if notified not in SILENCED:
-                    said(f"devices: {args.key}'s notifications are not silenced ({notified}), so a notification can "
-                         f"reach this run's transcript and move the screen reader's focus; discard a session that picks one "
-                         f"up. Run `devices notifications silence {args.key}` first, or "
-                         f"{platforms.of(run.devices[args.key]).ask(args.key)}")
+                    said(f"devices: warning: {args.key}'s notifications are not silenced ({notified}). A notification "
+                         "can appear in a transcript or recording and move the screen reader's focus. Discard a run "
+                         f"that picks one up. Use `devices notifications silence {shlex.quote(args.key)}` before "
+                         f"recording, or {platforms.of(run.devices[args.key]).ask(args.key)}.")
             kept = []
             with processes.forwarding_signals():
                 try:
