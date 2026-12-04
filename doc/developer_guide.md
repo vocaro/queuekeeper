@@ -1150,8 +1150,8 @@ planned Xcode download on the target Mac. Core `remote.py` provides `runtime_loc
 SSH transport it uses for the download, the plugin's host program and image files.
 Without the plugin, the core refuses `--runtimes`.
 
-The runtime images' own reads and changes are the plugin's too, on either Mac:
-`queuekeeper_apple/simulators/runtime_host.py` lists the images and what an earlier copy left
+The plugin reads the selected Xcode and available runtimes when it plans a repair and after it runs.
+`queuekeeper_apple/simulators/runtime_host.py` also lists the images and what an earlier copy left
 staged, deletes one that nothing uses, and adds one read from standard input. Like
 `offload_host.py`, it imports only the standard library and runs on Python 3.9. This Mac imports
 it. For another Mac, `remote.ask` with `program` sends it whole with the request,

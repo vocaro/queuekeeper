@@ -4,13 +4,12 @@ directory, for `qk remote setup --runtimes` (queuekeeper.plugins.REMOTE_SETUP_RU
 
 The plan and its order are the Apple platform's: which runtime each Mac lacks, whether it is deleted where nothing
 uses it, copied as its disk image, or downloaded by its build, and how much free space each must leave. This plugin
-runs the download (download_runtime) and uses its own standalone host program (runtime_host.py) for runtime image
-operations. Core queuekeeper.remote provides the inventory (toolchains), the lock that keeps a second change from
-starting (runtime_lock), and the SSH transport for the plugin's host program and image files (ask, send_file,
-fetch_file).
+runs the download (download_runtime) and uses its own standalone host program (runtime_host.py) for Xcode runtime
+inventory and image operations. Core queuekeeper.remote provides the lock that keeps a second change from starting
+(runtime_lock) and the SSH transport for the plugin's host program and image files (ask, send_file, fetch_file).
 
-An older core, from before that transport (older_core), lists, deletes and copies the images itself, and this module
-then asks it to."""
+An older core, from before that transport (older_core), answers the inventory itself and lists, deletes and copies
+the images, and this module then asks it to."""
 import os
 from pathlib import Path
 import re
@@ -31,11 +30,11 @@ RUNTIME_MARGIN = 40 << 30
 RUNTIME_ESTIMATE = 10 << 30
 # The platforms whose runtimes `xcodebuild -downloadPlatform` downloads (Xcode 27.2's help).
 DOWNLOADABLE = {"iOS", "watchOS", "tvOS", "visionOS"}
-# A runtime as offload_host.toolchain names it: NAME (BUILD).
+# A runtime as selected_toolchain names it: NAME (BUILD).
 RUNTIME = re.compile(r"^(.*) \(([^()]+)\)$")
 
 
-# The host program another Mac runs for runtime_images, delete_runtime and send_runtime.
+# The host program another Mac runs for toolchains, runtime_images, delete_runtime and send_runtime.
 PROGRAM = Path(runtime_host.__file__)
 
 
@@ -43,6 +42,13 @@ def older_core():
     """Whether the core predates send_file and the rest of the transport this module's images use, and answers for
     the images itself (remote.runtime_images and the rest; offload_host.delete_runtime)."""
     return not hasattr(remote, "send_file")
+
+
+def toolchains(host, developer):
+    """The Xcode at developer and its available runtimes on each Mac in the plan."""
+    if older_core(): return remote.toolchains(host, developer)
+    return {HERE: runtime_host.selected_toolchain(developer),
+            host: remote.ask(host, {"toolchain": developer}, program=PROGRAM)}
 
 
 def runtime_images(host, side, developer, clear=False):
@@ -209,7 +215,7 @@ def match_runtimes(host, check):
 
 def bring_runtimes(host, developer, check):
     """match_runtimes' work, once this Mac holds the lock that a change takes."""
-    found = remote.toolchains(host, developer)
+    found = toolchains(host, developer)
     version = lambda text: ", ".join((text or "no Xcode").splitlines())
     if not found[HERE]["xcode"]:
         print(f"runtimes: the Xcode at {developer} does not run on this Mac", flush=True)
@@ -293,7 +299,7 @@ def bring_runtimes(host, developer, check):
               flush=True)
         return 1
     # What the Macs list now decides the outcome, not what each step reported.
-    found = remote.toolchains(host, developer)
+    found = toolchains(host, developer)
     for side in (HERE, host):
         if found[side].get("runtimes") is None:
             print(f"runtimes: simctl did not list the runtimes again on {side}", flush=True)
