@@ -5111,9 +5111,8 @@ class Worker:
         if names != self.pin_names:
             key = pins.encoded(names)
             if key not in self.evaluated_pins:
-                self.evaluated_pins[key] = pins.make(self.queue.main_checkout, names, fetch=True, reuse=made)
-                for name, pin in self.evaluated_pins[key].items():
-                    self.say(f"the evaluated tree selects {name} at {pin['commit'][:12]}")
+                self.evaluated_pins[key] = pins.make(self.queue.main_checkout, names, fetch=True, reuse=made,
+                                                     say=lambda said: self.say(f"the evaluated tree loads {said}"))
             made = self.evaluated_pins[key]
         return {**self.environment, **pins.exported(made), pins.VARIABLE: pins.encoded(made)}
 

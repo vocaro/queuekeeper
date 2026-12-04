@@ -1265,7 +1265,9 @@ names a local package by its folder. Another Mac is sent only the commits, takes
 own `~/Development/FOLDER`, and links the pinned checkout beside the dispatched one. Before a
 round adopts a new set, the worker starts Queuekeeper with it at `origin/main`; exit 70 allows
 retrying the last working floating revisions. Exact declarations are required. A gate or probe
-uses the exact declarations in the tree it evaluates, including a candidate changing a pin.
+uses the exact declarations in the tree it evaluates, including a candidate changing a pin. It
+fetches a floating sibling the round has not pinned; when that fetch fails, it pins the `origin/main`
+this Mac already holds and says so in the worker's log.
 Main still defines which gate lanes the queue requires.
 
 A plugin folder inside the project is not pinned: `config.plugins_of` resolves it against

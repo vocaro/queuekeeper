@@ -7385,6 +7385,27 @@ assert subprocess.check_output(['git', '-C', root, 'rev-parse', 'HEAD'], text=Tr
                 self.assertEqual(receipt["siblings"]["kit"]["commit"], expected)
         self.assertEqual(run(self.kit, "git", "rev-parse", "HEAD"), two)
 
+    def test_a_candidate_whose_floating_folder_cannot_be_fetched_gates_with_the_origin_main_held(self):
+        """vocaro/queuekeeper#450: never with the shared checkout as it stands, and with no verdict on the entry."""
+        two = self.kit_lands("two", here=False)
+        (self.kit / "src/python/fixture_kit.py").write_text(self.KIT.format(value="edited"))
+        config = json.loads((self.repo / "queuekeeper.json").read_text())
+        config["siblings"] = {"kit": {"variable": "KIT_ROOT", "revision": self.one}}
+        self.publish(config, "Declare the initial kit revision")
+        config["siblings"]["kit"] = "KIT_ROOT"
+        self.commit("queuekeeper.json", "float", content=json.dumps(config))
+        [entry] = self.add("float")
+        run(self.kit, "git", "remote", "set-url", "origin", str(self.base / "unreachable.git"))
+        self.loaded()
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said): self.work()
+        receipt = json.loads((mq.Queue(self.repo).checkout / ".build/queuekeeper/gate/source.json").read_text())
+        self.assertEqual(receipt["siblings"]["kit"]["commit"], two)
+        self.assertNotIn("edited", self.loaded())
+        self.assertIn(f"the evaluated tree loads kit at {two[:12]}, the origin/main this Mac already held, as "
+                      "fetching it failed (", said.getvalue())
+        self.assertEqual(self.state(entry)["state"], "landed", said.getvalue())
+
     def test_a_candidate_pin_that_cannot_be_fetched_does_not_gate_with_the_main_pin(self):
         config = json.loads((self.repo / "queuekeeper.json").read_text())
         config["siblings"] = {"kit": {"variable": "KIT_ROOT", "revision": self.one}}
