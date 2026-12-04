@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -177,20 +178,26 @@ class ScrollBarTests(unittest.TestCase):
 
     def test_a_lane_says_it_once_and_nested_work_records_it_silently(self):
         recording = {"mac": "m", "at": "03:18:00", "kind": "legacy", "setting": "unset", "pointingDevices": ["USB Mouse"]}
-        said = lambda receipt, lane, inherited: cli.scroll_bars_recorded(receipt, lane, inherited)
+        displays = {"online": [{"name": "Built-in", "pixels": [2880, 1800], "looksLike": [1440, 900],
+                                "main": True, "scale": 2}]}
+        said = cli.drawing_recorded
         with patch.object(offload_host, "scroll_bars", return_value=recording), patch.dict(os.environ), \
+                patch.object(offload_host, "display_reading", return_value=displays), \
                 patch.object(offload_host, "mac_name", return_value="m"), patch("sys.stderr", new_callable=StringIO) as error:
             for name in (cli.SELF_LANE, remote.DISPATCHER): os.environ.pop(name, None)
             receipt = {}
             said(receipt, "gate", False)
             self.assertEqual(receipt["scrollBars"], recording)
+            self.assertEqual(receipt["displays"], displays)
             self.assertEqual(error.getvalue(), "queuekeeper: scroll bars: legacy (AppleShowScrollBars unset, pointing devices: USB "
-                                               "Mouse) on this Mac (m) at 03:18:00\n")
+                                               "Mouse) on this Mac (m) at 03:18:00\n"
+                                               "queuekeeper: displays: Built-in (main): 2880 x 1800 pixels, looks like "
+                                               "1440 x 900, scale 2x on this Mac (m) at 03:18:00\n")
             # The negative controls: work nested in an admission or a self lane, and a dispatch's provision lane.
             error.truncate(0), error.seek(0)
             receipt = {}
             said(receipt, "gate", True)
-            self.assertEqual((receipt["scrollBars"], error.getvalue()), (recording, ""))
+            self.assertEqual((receipt["scrollBars"], receipt["displays"], error.getvalue()), (recording, displays, ""))
             with patch.dict(os.environ, {cli.SELF_LANE: "own"}): said({}, "part", False)
             with patch.dict(os.environ, {remote.DISPATCHER: "sender"}): said({}, "provision", False)
             self.assertEqual(error.getvalue(), "")
@@ -201,6 +208,32 @@ class ScrollBarTests(unittest.TestCase):
     def test_the_host_identity_carries_the_reading(self):
         with patch.object(offload_host, "scroll_bars", return_value={"kind": "overlay"}):
             self.assertEqual(offload_host.identity(None)["scrollBars"], {"kind": "overlay"})
+
+
+class DisplayTests(unittest.TestCase):
+    def test_online_displays_include_main_and_external_modes_at_different_scales(self):
+        retina = {"_name": "Built-in", "spdisplays_online": "spdisplays_yes", "spdisplays_main": "spdisplays_yes",
+                  "_spdisplays_pixels": "3024 x 1964", "_spdisplays_resolution": "1512 x 982 @ 60.00Hz"}
+        external = {"_name": "LG UltraFine", "spdisplays_online": "spdisplays_yes",
+                    "_spdisplays_pixels": "2560 x 1440", "spdisplays_resolution": "2560 x 1440 @ 60.00Hz"}
+        offline = {"_name": "Offline", "spdisplays_online": "spdisplays_no"}
+        incomplete = {"_name": "Asleep", "spdisplays_online": "spdisplays_yes"}
+        report = {"SPDisplaysDataType": [{"spdisplays_ndrvs": [retina]},
+                                         {"spdisplays_ndrvs": [external, offline, incomplete]}, {}]}
+        with patch.object(offload_host.subprocess, "run", return_value=Namespace(returncode=0, stdout=json.dumps(report))):
+            self.assertEqual(offload_host.display_reading(), {"online": [
+                {"name": "Built-in", "pixels": [3024, 1964], "looksLike": [1512, 982], "main": True, "scale": 2},
+                {"name": "LG UltraFine", "pixels": [2560, 1440], "looksLike": [2560, 1440], "main": False, "scale": 1},
+                {"name": "Asleep", "pixels": None, "looksLike": None, "main": False, "scale": None},
+            ]})
+
+    def test_an_unavailable_display_report_gives_a_reason(self):
+        with patch.object(offload_host.subprocess, "run", side_effect=subprocess.TimeoutExpired("system_profiler", 2)):
+            found = offload_host.display_reading()
+        self.assertEqual(offload_host.display_line(found, "Mac", "03:18:00"),
+                         "displays: unknown (system_profiler timed out) on Mac at 03:18:00")
+        with patch.object(offload_host.subprocess, "run", return_value=Namespace(returncode=0, stdout=b"{}")):
+            self.assertEqual(offload_host.display_reading(), {"reason": "unexpected system_profiler display report"})
 
 
 class PlacementTests(unittest.TestCase):

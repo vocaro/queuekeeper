@@ -916,7 +916,9 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   of `qk remote run` (`remote.execute`'s `says_load`), which has no summary of its own.
 - **Scroll bars.** Each Mac run records the host's scroll-bar kind, read and never set: the global
   `AppleShowScrollBars` (or `unset`) and any external pointing device, under `scrollBars`, with one
-  `queuekeeper: scroll bars:` log line per Mac. An unreadable value is `unknown`, never `unset`.
+  `queuekeeper: scroll bars:` log line per Mac. An unreadable value appears as `unknown`.
+  The next line records the online displays' pixel and apparent resolutions, their scale, and
+  which display is main. The lane receipt keeps this reading under `displays`.
 - **Stall observation.** With `stall`, the supervisor samples the lane's log metadata and its owned
   processes' cumulative CPU once a second, checking each PID's start identity and leaving out nested
   admission owners. A changed process set or log counts as progress; an unreadable sample or a gap
