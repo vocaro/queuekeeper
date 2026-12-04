@@ -2847,22 +2847,22 @@ class Launches:
             # What earlier runs recorded stays while its process runs, for the stop that proves it theirs.
             lines = self.path.read_text(errors="replace").splitlines()[-LAUNCHED_KEPT:]
             if not lines: return
-            # Pruning needs PID and start time. Only sampling new launches needs arguments.
-            table = process_table(listed(["ps", "-ax", "-o", "pid=,ppid=,uid=,lstart="]))
-            if table:
-                kept = [line for line in lines if self.running(line, table)]
+            records = []
+            for line in lines:
+                try: entry = json.loads(line)
+                except ValueError: continue
+                if isinstance(entry, dict) and type(entry.get("pid")) is int and entry["pid"] > 0 \
+                        and collapsed(entry.get("start")):
+                    records.append((line, entry))
+            # Pruning needs only the recorded PIDs. A failed lookup or an unknown start keeps its evidence.
+            listed_starts = census(entry["pid"] for _, entry in records)
+            if listed_starts is not None:
+                kept = [line for line, entry in records if process_state(entry, listed_starts) != "ended"]
                 temporary = self.path.with_name(self.path.name + ".new")
                 temporary.write_text("".join(line + "\n" for line in kept))
                 temporary.replace(self.path)
-        except (OSError, ValueError):
+        except (OSError, OverflowError, ValueError):
             pass
-
-    @staticmethod
-    def running(line, table):
-        try: entry = json.loads(line)
-        except ValueError: return False
-        found = table.get(entry.get("pid")) if isinstance(entry, dict) else None
-        return found is not None and found["start"] == collapsed(entry.get("start"))
 
     def sample(self):
         if self.broken or self.run["start"] is None: return
