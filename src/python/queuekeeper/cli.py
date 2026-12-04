@@ -556,14 +556,15 @@ class ScreenWatch:
                 return processes.ScreenLocked(self.locked)
 
 
-def scroll_bars_recorded(receipt, lane, inherited):
-    """Record in a lane's receipt which scroll-bar kind this Mac gives as it starts, and say so in one line naming the
-    Mac (offload_host.scroll_bars, vocaro-engineering#229). A lane's log says it once for its Mac: work nested in
-    an admission or a self lane says nothing of its own, nor does the provision lane a dispatch runs before its work,
-    though each still records the reading."""
+def drawing_recorded(receipt, lane, inherited):
+    """Record the host's scroll-bar kind and display modes at lane start. A lane's log says them once per Mac:
+    nested work and provision before a dispatch record the readings silently."""
     found = receipt["scrollBars"] = offload_host.scroll_bars()
+    displays = receipt["displays"] = offload_host.display_reading()
     if inherited or os.environ.get(SELF_LANE) or (lane == "provision" and os.environ.get(remote.DISPATCHER)): return
-    print(f"queuekeeper: {offload_host.scroll_bars_line(found, this_mac())}", file=sys.stderr, flush=True)
+    where = this_mac()
+    print(f"queuekeeper: {offload_host.scroll_bars_line(found, where)}", file=sys.stderr, flush=True)
+    print(f"queuekeeper: {offload_host.display_line(displays, where, found['at'])}", file=sys.stderr, flush=True)
 
 
 def screen_wait(name, seconds, said):
@@ -2426,7 +2427,7 @@ def perform(argv, report):
                 with processes.forwarding_signals():
                     if resource == "self":
                         if device_window is not None: plugins.DEVICES.report_window(device_window, 0)
-                        scroll_bars_recorded(receipt, args.lane, inherited)
+                        drawing_recorded(receipt, args.lane, inherited)
                         unprovisioned = provisioned_here(root, config, args.lane, receipt, inherited, directory)
                         if unprovisioned is not None: return unprovisioned
                         # Each part its script admits stays on this Mac, which holds what an earlier part built.
@@ -2512,7 +2513,7 @@ def perform(argv, report):
                                 receipt["hereBecause"] = offered.status
                                 fell_back(args.lane, offered)
                             reap_here(root, inherited)
-                            scroll_bars_recorded(receipt, args.lane, inherited)
+                            drawing_recorded(receipt, args.lane, inherited)
                             alerts = plugins.FOREGROUND.guarded_alerts(stack, args.lane, receipt, lane.get("apps", ())) \
                                 if lane.get("foreground") else None
                             if isinstance(alerts, int): return alerts

@@ -774,6 +774,67 @@ def scroll_bars_line(reading, where=None):
     return f"scroll bars: {reading['kind']} ({', '.join(detail)}) on {where or reading.get('mac')} at {reading.get('at')}"
 
 
+def display_modes(report):
+    """Online displays from a system_profiler JSON report, with the scale implied by both resolutions."""
+    def dimensions(value):
+        found = re.match(r"([0-9]+) x ([0-9]+)\b", value) if isinstance(value, str) else None
+        if found:
+            size = [int(part) for part in found.groups()]
+            if all(size): return size
+        return None
+
+    modes = []
+    for gpu in report["SPDisplaysDataType"]:
+        for display in gpu.get("spdisplays_ndrvs", []):
+            if display.get("spdisplays_online") != "spdisplays_yes": continue
+            pixels = dimensions(display.get("_spdisplays_pixels"))
+            logical = dimensions(display.get("_spdisplays_resolution") or display.get("spdisplays_resolution"))
+            scale = None
+            if pixels and logical and pixels[0] * logical[1] == pixels[1] * logical[0]:
+                scale = pixels[0] / logical[0]
+            name = display.get("_name")
+            modes.append({"name": name if isinstance(name, str) and name.strip() else "unnamed",
+                          "pixels": pixels, "looksLike": logical,
+                          "scale": scale, "main": display.get("spdisplays_main") == "spdisplays_yes"})
+    return modes
+
+
+def display_reading():
+    """A bounded, read-only probe. An unreadable display report must not prevent the lane from running."""
+    try:
+        result = subprocess.run(["/usr/sbin/system_profiler", "-json", "SPDisplaysDataType"],
+                                capture_output=True, timeout=2)
+    except subprocess.TimeoutExpired:
+        return {"reason": "system_profiler timed out"}
+    except OSError as error:
+        return {"reason": f"system_profiler could not run: {error}"}
+    if result.returncode:
+        return {"reason": f"system_profiler exited {result.returncode}"}
+    try:
+        return {"online": display_modes(json.loads(result.stdout))}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {"reason": "unexpected system_profiler display report"}
+
+
+def display_line(reading, where, at):
+    """One line with the online display modes, or why they could not be read."""
+    def resolution(size):
+        return f"{size[0]} x {size[1]}" if size else "unknown"
+
+    def describe(display):
+        name = " ".join(display["name"].split())
+        if display["main"]: name += " (main)"
+        scale = f"{display['scale']:g}x" if display["scale"] is not None else "unknown"
+        return (f"{name}: {resolution(display['pixels'])} pixels, looks like {resolution(display['looksLike'])}, "
+                f"scale {scale}")
+
+    if "reason" in reading:
+        detail = f"unknown ({reading['reason']})"
+    else:
+        detail = " | ".join(describe(display) for display in reading["online"]) or "none reported online"
+    return f"displays: {detail} on {where} at {at}"
+
+
 def identity(developer_dir):
     """The Mac a result was measured on, its macOS, the Xcode at developer_dir and the scroll-bar kind it gives."""
     number = lambda name: int(output(["sysctl", "-n", name]) or 0) or None

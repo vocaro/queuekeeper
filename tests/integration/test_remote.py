@@ -3635,6 +3635,8 @@ class RemoteTests(unittest.TestCase):
                          ("legacy", ["USB Mouse"]))
         self.assertEqual(receipt["local"]["scrollBars"]["kind"], "overlay")
         self.assertEqual(receipt["result"]["receipt"]["scrollBars"]["kind"], "legacy")
+        self.assertIn("displays", receipt["result"]["receipt"])
+        self.assertEqual((output + error).count("queuekeeper: displays: "), 1, output + error)
         # check has a provision lane, which runs first on another Mac and says nothing of its own.
         self.assertRegex(output + error, r"queuekeeper: scroll bars: legacy \(AppleShowScrollBars Automatic, pointing devices: USB Mouse\) "
                                          r"on \S+ at ")
@@ -3648,6 +3650,8 @@ class RemoteTests(unittest.TestCase):
         self.assertRegex(error, r"queuekeeper: scroll bars: overlay \(AppleShowScrollBars Automatic, no pointing device but a built-in "
                                 r"one\) on this Mac \(\S+\) at ")
         self.assertEqual(error.count("queuekeeper: scroll bars: "), 1, error)
+        self.assertIn("displays", receipt)
+        self.assertEqual(error.count("queuekeeper: displays: "), 1, error)
 
     def test_a_reading_that_cannot_be_taken_says_so_in_the_record_and_the_log(self):
         """vocaro-engineering#229: the lane still runs, and nothing unread is recorded as a value."""
