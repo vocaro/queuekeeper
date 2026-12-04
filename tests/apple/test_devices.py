@@ -915,17 +915,18 @@ class DeviceRecordTests(unittest.TestCase):
         self.assertEqual(devices.waiting(self.record.load(), "iPad"), [])
         self.assertEqual(self.record.load()[devices.QUEUES]["iPad"], [])
 
-    def test_only_paired_devices_that_record_their_device_are_taken(self):
-        # Their 1 s timeouts stay fixed: each take is refused before it waits.
-        with self.assertRaisesRegex(ValueError, "take waits only for iPad or iPhone"):
-            self.record.take("Example Duo 1", owner="s", purpose="p", release_by=later(), timeout=1)
-        with self.assertRaisesRegex(devices.Refused, "records no physical device yet"):
-            self.record.take("iPad", owner="s", purpose="p", release_by=later(), timeout=1, poll=0.01,
-                             said=lambda _text: None)
-        self.assertEqual(devices.waiting(self.record.load(), "iPad"), [])
-        with self.assertRaises(SystemExit), contextlib.redirect_stderr(StringIO()) as error:
-            devices.main(["take", "Example Duo 1", "--owner", "s", "--purpose", "p", "--release-by", later()])
-        self.assertIn("invalid choice", error.getvalue())
+    def test_take_requires_a_recorded_physical_device_before_joining_the_line(self):
+        self.reserve("Example Duo 1", device=DUO)
+        for key, expected in [("unknown device", "records no physical device yet"),
+                              ("iPad", "records no physical device yet"),
+                              ("Example Duo 1", "does not name a physical device")]:
+            with self.subTest(key=key):
+                code, output, error = self.cli("take", key, "--owner", "s", "--purpose", "p",
+                                               "--release-by", later())
+                self.assertEqual((code, output), (2, ""))
+                self.assertIn(expected, error)
+                self.assertNotIn("waits", error)
+                self.assertEqual(devices.waiting(self.record.load(), key), [])
 
     def test_a_take_that_waits_too_long_leaves_the_line_and_reserves_nothing(self):
         held = self.reserve("iPad", device=TABLET)
@@ -1730,6 +1731,41 @@ class NotificationTests(unittest.TestCase):
                                        "--outcome", "o", "--restoration", "r", "--apps-quit", "terminated")
         self.assertEqual(code, 0, error)
         return json.loads(output)["entry"]
+
+    def test_take_of_a_named_physical_device_uses_the_same_notification_setup(self):
+        key = "iPhone Duo"
+        self.first(key, PHONE)
+        self.setup(key)
+        code, output, error = self.cli("take", key, "--owner", "session-a", "--purpose", "VoiceOver run",
+                                       "--release-by", later())
+        self.assertEqual(code, 0, error)
+        entry = json.loads(output)["entry"]
+        self.assertEqual((entry["device"], entry["notifications"]["silence"]), (PHONE, "requested"))
+        self.assertEqual(self.device.shortcuts(), [(PHONE, self.silence_url(), "com.apple.shortcuts")])
+
+    def test_a_run_warns_after_restoration_until_notifications_are_silenced_again(self):
+        self.first()
+        self.setup()
+        entry, _error = self.take()
+        command = ("run", "iPad", "--owner", "session-a", "--", sys.executable, "-c", "print('ran')")
+        code, output, error = self.cli(*command)
+        self.assertEqual((code, output), (0, "ran\n"))
+        self.assertNotIn("not silenced", error)
+
+        entry = self.notifications_command("restore", self.record.entry("iPad"))
+        self.assertEqual(entry["notifications"]["restore"], "done")
+        self.assertIn("notifications: not silenced (put back)", self.cli("status")[1])
+        code, output, error = self.cli(*command)
+        self.assertEqual((code, output), (0, "ran\n"))
+        self.assertIn("warning: iPad's notifications are not silenced (put back)", error)
+        self.assertLess(error.index("warning:"), error.index("exited with status 0"))
+        entry = self.record.entry("iPad")
+        self.assertEqual(entry["run"]["notifications"], "put back")
+
+        self.notifications_command("silence", entry)
+        code, output, error = self.cli(*command)
+        self.assertEqual((code, output), (0, "ran\n"))
+        self.assertNotIn("not silenced", error)
 
     def test_a_silencing_after_a_restore_in_one_hold_is_put_back_again_at_release(self):
         self.first()

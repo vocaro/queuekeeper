@@ -137,9 +137,14 @@ class Record(unittest.TestCase):
         self.assertEqual(entry["notifications"]["restore"], "done")
         self.assertIn("restoredAt", entry["notifications"])
 
-    def test_take_waits_only_for_a_platform_s_paired_keys(self):
-        with self.assertRaisesRegex(ValueError, "FakePhone"):
+    def test_take_accepts_a_registered_physical_device_outside_the_paired_keys(self):
+        with self.assertRaisesRegex(devices.Refused, "records no physical device yet"):
             self.record.take("tablet", owner="a", purpose="p", release_by=later(), timeout=1)
+        entry = self.record.reserve("tablet", owner="a", revision=0, purpose="p", release_by=later(),
+                                    device="FAKE-1")
+        self.record.release("tablet", owner="a", revision=entry["revision"], outcome="o", restoration="r")
+        taken = self.record.take("tablet", owner="b", purpose="p", release_by=later(), timeout=1, said=print)
+        self.assertEqual((taken["ownerChatID"], taken["device"]), ("b", "FAKE-1"))
 
     def test_a_pool_release_waits_for_a_confirmed_stop_of_the_unchanged_reservation(self):
         entry = self.record.reserve("Pool Kind 1", owner="a", revision=0, purpose="p", release_by=later(),
