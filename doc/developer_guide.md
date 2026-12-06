@@ -16,8 +16,8 @@ this guide assumes you know what a lane, a gate, admission and the farm are.
 - [Visibility features](#visibility-features): the event journal, and writing a feature
 - [Checks this repository runs](#checks-this-repository-runs): spelling and the docs check
 - [Maintenance](#maintenance): changing Queuekeeper while work runs, moving a module,
-  checking consumers, renaming a setting, the README's screenshots, the dashboard reel and
-  [cutting a release](#cutting-a-release)
+  checking consumers, renaming a setting, the README's screenshots, the dashboard reel, the social
+  preview card and [cutting a release](#cutting-a-release)
 
 ## Working on Queuekeeper
 
@@ -2843,6 +2843,23 @@ GitHub plays a README video inline only when GitHub hosts it, so the README link
 of the reel rather than the file in `assets/`. After replacing the checked-in video, drag the new
 file into any issue or pull request comment box on GitHub without posting the comment, and replace
 the README's `https://github.com/user-attachments/assets/…` line with the URL that the upload gives.
+
+### The social preview card
+
+[The social preview card](../assets/social-preview.png) is the 1280 × 640 image that GitHub shows
+when someone shares a link to the repository. It is the README's banner with the repository
+description under it, laid out in [its HTML source](../assets/social-preview.html). After changing
+the banner or the description, edit the HTML and render it from the checkout root with Google
+Chrome:
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
+  --force-prefers-reduced-motion --allow-file-access-from-files --window-size=1280,640 \
+  --screenshot="$PWD/assets/social-preview.png" "file://$PWD/assets/social-preview.html"
+```
+
+GitHub has no API for the card, so the checked-in file does nothing by itself. After landing a new
+one, the owner uploads it under the repository's Settings → General → Social preview.
 
 ### Cutting a release
 
