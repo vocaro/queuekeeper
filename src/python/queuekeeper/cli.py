@@ -1330,12 +1330,37 @@ def admitted_runner(root, argv, first):
     return outcome["status"]
 
 
+def runner_placement(root, words):
+    """(the `qk admit` options, the line that says why) a runner started by hand takes from the lanes that select its
+    tests: --here when one has `here`, and each of their labels (lane_coverage.placement, vocaro/queuekeeper#464).
+    No options and no line where no lane that selects them asks for anything, or where that cannot be told."""
+    try:
+        config = load(root)
+        found = lane_coverage.placement(root, config, words)
+    except (OSError, ValueError, subprocess.SubprocessError): return [], None
+    if found is None: return [], None
+    options = (["--here"] if found.here else []) + remote.command_label_arguments(found.labels)
+    parts = [f"the `{name}` lane, which {found.lanes[name]}, runs here ({reason})" for name, reason in found.here.items()]
+    if not parts:
+        parts = [f"the `{name}` lane, which {what}, needs a Mac labeled {', '.join(f'`{label}`' for label in lane_labels)}"
+                 for name, what in found.lanes.items()
+                 for lane_labels in [config["lanes"][name].get("labels", [])] if lane_labels]
+    line = ("stays here: " if found.here else "placed for its lanes: ") + "; ".join(parts)
+    if found.here and found.labels: line += f"; it needs a Mac labeled {', '.join(f'`{label}`' for label in found.labels)}"
+    if found.disagree:
+        line += (f". The lanes {', '.join(f'`{name}`' for name in found.disagree)} ask for less: the strictest "
+                 "placement is taken")
+    return options, line
+
+
 def admitted_run(root, argv, first):
     words = argv[first:]
     if (root / CONFIG_FILE).is_file():
         global RUN_AGAIN
         previous, RUN_AGAIN = RUN_AGAIN, runner_command(root, words)
-        try: return main([*argv[:first], "admit", "--", *RUN_AGAIN])
+        options, why = runner_placement(root, words)
+        if why: print(f"queuekeeper: qk {words[0]} {why}", file=sys.stderr, flush=True)
+        try: return main([*argv[:first], "admit", *options, "--", *RUN_AGAIN])
         finally: RUN_AGAIN = previous
     label = " ".join(["qk", *words])
     try:

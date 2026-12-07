@@ -2941,6 +2941,16 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
   such as `/usr` and `/opt/homebrew` do not count. Bare runners such as `qk unittest` in a
   project without `scripts/qk` use the dispatched toolkit on the receiving Mac. Their own
   arguments still follow the same path rules.
+- **A runner started by hand takes the placement of the lanes that select its tests.** When
+  `qk unittest` or another bare runner reads which tests its discovery reaches (the way `qk doctor`
+  reads a lane's selection, from each lane's command and `testLanes.selects`), it gives the admission
+  the `labels` of every lane that selects any of them, and `--here` when one of them has `here`. It
+  says why first: ``qk unittest stays here: the `code` lane, which selects `tools/tests/`, runs here
+  (REASON)``. A runner started by hand needs no setting for this. Here means the Mac the session is on,
+  as for a lane. Where the lanes disagree, the strictest placement wins (here if any says so, and every
+  label) and the line names the lanes that ask for less. No selecting lane, a lane whose selection is
+  not read, or a runner option that narrows the selection beyond what is read, leaves the placement as
+  it was. A command that no lane selects still needs `qk admit --here` or `--label`.
 - **Redirected standard input.** `qk admit` keeps commands fed by a pipe, a here-document or an
   input file on this Mac and passes that input to the command. Closed input and `/dev/null` still
   allow offloading. A command explicitly sent with `qk remote admit` gets no caller input. To use
