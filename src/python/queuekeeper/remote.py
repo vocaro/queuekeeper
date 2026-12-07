@@ -1324,6 +1324,24 @@ def kept_runs(folder):
     return runs
 
 
+def pruned_runs(base, lane):
+    """How many of a lane's runs in a store (store(root)) kept results that are gone now, which pruning
+    (KEPT_RESULTS_RULE) or a hand removal took: a receipt, which is never pruned, that names keptResults beside no
+    results folder. The per-test outcomes of these runs can no longer be read (`qk results history` says so). A
+    receipt that cannot be read is not counted."""
+    gone = 0
+    if not Path(base).is_dir(): return gone
+    for commit in Path(base).iterdir():
+        if commit.name.startswith(".") or not commit.is_dir() or commit.is_symlink(): continue
+        receipts = [(commit / f"{lane}.json", kept_results(commit, lane))]
+        receipts += [(own / "receipt.json", own / "results") for _, own in attempts(kept_attempts(commit, lane))]
+        for receipt, results in receipts:
+            try: named = json.loads(receipt.read_text()).get("keptResults")
+            except (OSError, ValueError, AttributeError): continue
+            if named and not results.is_dir(): gone += 1
+    return gone
+
+
 def kept_lane(folder):
     """The lane of a LANE.results or LANE.attempts folder."""
     name = Path(folder).name

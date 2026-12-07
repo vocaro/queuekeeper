@@ -136,7 +136,9 @@ def history(root, lane, test, out=print):
     (remote.kept_runs). Then its flake history: how often it failed of the runs that measured it, at how many
     commits one result file both failed and passed it across attempts, and the flakes the merge queue proved,
     the tests that failed a gate and passed alone (flakes.proven, vocaro/queuekeeper#2)."""
-    try: folders = remote.all_kept_results(remote.store(root)).get(lane, [])
+    try:
+        base = remote.store(root)
+        folders, pruned = remote.all_kept_results(base).get(lane, []), remote.pruned_runs(base, lane)
     except (OSError, RuntimeError) as error:
         print(f"queuekeeper results: cannot read the project's retained results: {error}", file=sys.stderr)
         return 1
@@ -181,6 +183,10 @@ def history(root, lane, test, out=print):
             f"({rate(len(mixed), len(commits))})")
     out("Showing every kept attempt at each retained commit; a commit kept before attempts were kept shows only "
         "its latest run.")
+    if pruned:
+        out(f"{lane}: {pruned} run{'' if pruned == 1 else 's'} whose kept results were removed (pruning removes a "
+            "passing run's) cannot be counted, so the totals and failure shares above cover only the retained runs "
+            "and read higher than they were")
     proved = [commit for name, commit in flakes.proven(root) if name in names]
     out(f"{test}: {len(proved)} flake{'' if len(proved) == 1 else 's'} the merge queue proved, failing a gate and "
         "passing alone on every rerun, in any lane" + (f": at {', '.join(proved)}" if proved else ""))

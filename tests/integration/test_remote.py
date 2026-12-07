@@ -8279,6 +8279,25 @@ class KeptResultsPruneTests(unittest.TestCase):
         self.assertEqual(json.loads((old.parent / "gate.json").read_text())["keptResults"], "gate.results")
         self.assertEqual(remote.prune_results(self.base), [])
 
+    def test_pruned_runs_counts_the_runs_whose_kept_results_are_gone(self):
+        self.assertEqual(remote.pruned_runs(self.base, "gate"), 0)
+        self.kept("c1")
+        self.kept("c1")  # a rerun: the first becomes attempt 1
+        self.kept("c2", results=False)  # a run that kept no results has none to lose
+        self.kept("c3", "check")
+        self.kept("c4")
+        self.assertEqual(remote.pruned_runs(self.base, "gate"), 0)
+        failed = self.kept("c5", result={"exitStatus": 1, "outcome": "failed"})
+        self.kept("c6")
+        self.assertEqual(len(remote.prune_results(self.base)), 3)
+        # The two passing runs at c1 and the one at c4 are gone; the failed run's results, c6's and another lane's stay.
+        self.assertEqual(remote.pruned_runs(self.base, "gate"), 3)
+        self.assertEqual(remote.pruned_runs(self.base, "check"), 0)
+        self.assertTrue(failed.exists())
+        # A receipt that cannot be read counts for nothing.
+        (self.base / "c4" / "gate.json").write_text("[")
+        self.assertEqual(remote.pruned_runs(self.base, "gate"), 2)
+
     def test_results_stay_while_the_process_that_kept_them_lives(self):
         old = self.kept("c1", writer=os.getpid())
         self.kept("c2")
