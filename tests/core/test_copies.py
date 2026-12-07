@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from host_isolation import stretched
-from queuekeeper import copies, disk, merge_queue, offload_host, restartable
+from queuekeeper import copies, disk, merge_queue, offload_host, resources, restartable
 
 
 def git(where, *words):
@@ -244,6 +244,14 @@ class Elsewhere(Fixture):
             self.assertNotIn(copies.ROOT, merge_queue.environment())
         with patch.dict(os.environ, {copies.ROOT: "/b", copies.COPY: "/a"}):
             self.assertEqual(merge_queue.environment()[copies.ROOT], "/b")
+
+    def test_a_queues_worker_inherits_no_agent_session_so_its_lanes_are_the_queues(self):
+        session = {variable: "session-1" for variable in resources.AGENT_SESSION_VARIABLES}
+        with patch.dict(os.environ, session):
+            self.assertTrue(resources.coding_agent())
+            kept = merge_queue.environment()
+        self.assertFalse(set(kept) & resources.AGENT_SESSION_VARIABLES)
+        self.assertEqual(resources.coding_agent(kept), {})
 
     def test_a_process_of_a_copy_restarts_when_the_newest_copy_changes(self):
         copy = copies.newest(self.checkout)

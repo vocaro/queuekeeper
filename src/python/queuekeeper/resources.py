@@ -215,6 +215,12 @@ def work_origin(directory=None):
 CODING_AGENTS = {"claude": ("CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_SESSION_ID"), "codex": ("CODEX_THREAD_ID",)}
 
 
+# Every variable a coding agent's session sets to say it is the one running a command, which a detached worker the
+# session started must not inherit: its lanes would be recorded as the session's own (vocaro/queuekeeper#459).
+AGENT_SESSION_VARIABLES = frozenset(variable for variables in CODING_AGENTS.values() for variable in variables) | {
+    "CLAUDE_CODE_CHILD_NOTES_DIR"}
+
+
 def coding_agent(environment=None):
     """The coding agent whose session runs this command, as {"agent": its key in CODING_AGENTS, "agentSession": its
     session}, read from the environment that session gave it; {} when none did, as for a person at a terminal."""

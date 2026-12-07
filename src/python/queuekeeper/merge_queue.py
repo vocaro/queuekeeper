@@ -498,6 +498,9 @@ def environment():
     lanes as nested work whose owner has gone."""
     # Nor the pin set of a run the worker was started from inside: each round makes its own (Worker.pin).
     drop = git_state.local_variables() | {resources.TOKEN, pins.VARIABLE}
+    # Nor the session that started it: the worker's lanes are the queue's, not that of whichever session's
+    # `qk land` happened to start it, so a session's closeout does not find them as its own (#459).
+    drop |= resources.AGENT_SESSION_VARIABLES
     # Nor the copy the installed qk chose for this command: each round has the toolkit's (Worker.toolkit).
     variables = {key: value for key, value in copies.without(os.environ).items() if key not in drop}
     # Nor an older python3 first on the PATH: the lanes' bare python3 meets a supported one (lane_python).
