@@ -177,7 +177,11 @@ FIELDS, LATER = {"pid": int, "start": str, "label": str, "exclusive": bool}, {"m
 # sent them (remote.dispatch), since their own checkout is a copy that names no session (work_origin).
 ORIGIN = "QUEUEKEEPER_ADMISSION_ORIGIN"
 # The fields of an origin, each a string, and the longest each keeps.
-ORIGIN_FIELDS, ORIGIN_LIMIT = ("repository", "branch", "worktree", "session", "mac"), 300
+ORIGIN_FIELDS, ORIGIN_LIMIT = ("queue", "repository", "branch", "worktree", "session", "mac"), 300
+# The round the merge queue's worker is running, as "round NAME (entries A, B)", in the environment of every lane it
+# starts: work_origin records it as the origin's queue, so `qk admissions now` says a worker's lane is the queue's
+# (vocaro/queuekeeper#459).
+QUEUE_ROUND = "QUEUEKEEPER_MERGE_QUEUE_ROUND"
 
 
 def clean_origin(found):
@@ -196,7 +200,8 @@ def work_origin(directory=None):
         sent = clean_origin(json.loads(os.environ[ORIGIN])) if os.environ.get(ORIGIN) else None
     except ValueError: sent = None
     if sent: return sent
-    found = {"session": os.environ.get("CLAUDE_CODE_HOST_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
+    found = {"queue": os.environ.get(QUEUE_ROUND),
+             "session": os.environ.get("CLAUDE_CODE_HOST_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
              "mac": os.uname().nodename.split(".")[0]}
     try:
         read = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
@@ -280,7 +285,8 @@ def whence(origin):
     """An origin as a report line's words, or None."""
     origin = clean_origin(origin)
     if not origin: return None
-    return ", ".join(f"{field} {origin[field]}" for field in ORIGIN_FIELDS if field in origin)
+    return ", ".join(f"the merge queue, {origin[field]}" if field == "queue" else f"{field} {origin[field]}"
+                     for field in ORIGIN_FIELDS if field in origin)
 
 
 def entries(state):

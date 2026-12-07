@@ -2555,7 +2555,7 @@ def origin_of(found):
     """Where an admission's work comes from, as its guard entry or wait record says (resources.work_origin): its string
     fields, each cut to 300 characters, or None."""
     if not isinstance(found, dict): return None
-    kept = {field: found[field][:300] for field in ("repository", "branch", "worktree", "session", "mac")
+    kept = {field: found[field][:300] for field in ("queue", "repository", "branch", "worktree", "session", "mac")
             if isinstance(found.get(field), str) and found[field]}
     return kept or None
 

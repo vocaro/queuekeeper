@@ -500,7 +500,7 @@ def environment():
     drop = git_state.local_variables() | {resources.TOKEN, pins.VARIABLE}
     # Nor the session that started it: the worker's lanes are the queue's, not that of whichever session's
     # `qk land` happened to start it, so a session's closeout does not find them as its own (#459).
-    drop |= resources.AGENT_SESSION_VARIABLES
+    drop |= resources.AGENT_SESSION_VARIABLES | {resources.QUEUE_ROUND}
     # Nor the copy the installed qk chose for this command: each round has the toolkit's (Worker.toolkit).
     variables = {key: value for key, value in copies.without(os.environ).items() if key not in drop}
     # Nor an older python3 first on the PATH: the lanes' bare python3 meets a supported one (lane_python).
@@ -5121,9 +5121,9 @@ class Worker:
         round's selection, including when the base and candidate are tested in different checkouts."""
         try: names = project_siblings(self.checkout)
         except (OSError, ValueError, AttributeError):
-            return self.environment  # The lane's own configuration check can report this.
+            return {**self.environment, **self.round_variable()}  # The lane's own configuration check can report this.
         exact, baseline = sibling_revisions(names), sibling_revisions(self.pin_names)
-        if not (exact or baseline): return self.environment
+        if not (exact or baseline): return {**self.environment, **self.round_variable()}
         made = pins.held(self.environment) or {}
         if names != self.pin_names:
             key = pins.encoded(names)
@@ -5131,7 +5131,13 @@ class Worker:
                 self.evaluated_pins[key] = pins.make(self.queue.main_checkout, names, fetch=True, reuse=made,
                                                      say=lambda said: self.say(f"the evaluated tree loads {said}"))
             made = self.evaluated_pins[key]
-        return {**self.environment, **pins.exported(made), pins.VARIABLE: pins.encoded(made)}
+        return {**self.environment, **pins.exported(made), pins.VARIABLE: pins.encoded(made), **self.round_variable()}
+
+    def round_variable(self):
+        """The variable that names the round and its entries, for the admissions of the lanes to say they are the
+        queue's (resources.QUEUE_ROUND, vocaro/queuekeeper#459); none outside a round."""
+        round_ = getattr(self, "round_label", None)
+        return {resources.QUEUE_ROUND: round_} if round_ else {}
 
     def pins_started(self):
         """The last pin set this queue's worker started Queuekeeper with: {"queuekeeper", "siblings"}, or None."""
@@ -8197,6 +8203,8 @@ class Worker:
         """Start the round's account (ROUND_FILE): its batch, and, while bisecting, how many entries the bisect
         suspects and the size of each half, the newer 0 while it waits for the older. The gates still running, a
         stacked one among them, keep their records."""
+        ids = ", ".join(str(entry["id"]) for entry in applied)
+        self.round_label = f"round {round_name} (entr{'y' if len(applied) == 1 else 'ies'} {ids})"[:resources.ORIGIN_LIMIT]
         bisect = None
         if self.limit:
             bisect = {"suspects": self.suspects, "older": len(applied), "newer": len(beside.newer) if beside else 0}
