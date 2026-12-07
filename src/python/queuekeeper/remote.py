@@ -3547,7 +3547,43 @@ def local_environment(environment=None):
     return None
 
 
-def first_command(root, config, command, kind, *, labels=()):
+# How a command's output says an executable was not found, each form with the name in group 1: Python's
+# FileNotFoundError, zsh's `command not found: X`, bash's `X: command not found` and env's `env: X: No such file or
+# directory`. Only a bare name counts: a path, or a message about a file, says nothing of a missing tool.
+NAME = r"([A-Za-z0-9_][A-Za-z0-9_.+-]*)"
+NOT_FOUND = tuple(re.compile(form, re.MULTILINE) for form in (
+    rf"^FileNotFoundError: \[Errno 2\] No such file or directory: '{NAME}'\s*$",
+    rf"^(?:[^:\n]+: )*command not found: {NAME}\s*$",
+    rf"^(?:[^:\n]+: )*{NAME}: command not found\s*$",
+    rf"^env: {NAME}: No such file or directory\s*$"))
+# How much of the end of a command's output is read for them.
+NOT_FOUND_BYTES = 1 << 20
+
+
+def missing_tool(output):
+    """The executable a failed command's output says was not found, when it says so of one name alone in one of
+    the forms of NOT_FOUND and this Mac has that name on its PATH, so that the Mac that ran it is the one that
+    lacks it; else None. Output that names no executable, names several, or names one this Mac lacks too says
+    nothing of the Mac that ran it, and its verdict stands."""
+    names = {match.group(1) for form in NOT_FOUND for match in form.finditer(output)}
+    if len(names) != 1: return None
+    name = next(iter(names))
+    return name if shutil.which(name, path=environment().get("PATH")) else None
+
+
+def lacked_there(sent):
+    """The executable a command that ran on another Mac (sent["ran"]) did not find there and this Mac has, or None
+    (missing_tool). Read from the output that came back with its results."""
+    try:
+        with (Path(sent["ran"]["results"]) / "output.log").open("rb") as output:
+            output.seek(0, os.SEEK_END)
+            output.seek(max(output.tell() - NOT_FOUND_BYTES, 0))
+            return missing_tool(output.read().decode(errors="replace"))
+    except (KeyError, TypeError, OSError):
+        return None
+
+
+def first_command(root, config, command, kind, *, labels=(), shown=None):
     """Offer `qk admit`'s command to another Mac to start now, once, as first() offers a lane,
     to run in the directory of its checkout that matches the current one here; return the Offer. Another
     Mac cannot run it as it runs here when its directory is outside the checkout or one Git
@@ -3557,7 +3593,12 @@ def first_command(root, config, command, kind, *, labels=()):
     alone (local_paths) or a file Git ignores (ignored_inputs), or when this Mac's environment sets TEST_RUNNER_ variables or DEVELOPER_DIR
     (local_environment); a device goes
     to another Mac only under a reservation `qk remote admit --device` carries. kind is
-    --exclusive or --model, if either, and --time-limit when the command has a limit of its own."""
+    --exclusive or --model, if either, and --time-limit when the command has a limit of its own. shown is the
+    command as the caller wrote it, which a failed run's line gives to run again here (command, by default).
+
+    A command that failed there says where it ran and how to run it here, once. When its output says an
+    executable was not found that this Mac has (missing_tool), the Offer's lacks names it, for a caller that
+    reports no verdict and runs the command again on this Mac (vocaro/queuekeeper#464)."""
     top, directory, words = Path(root).resolve(), Path.cwd().resolve(), " ".join(command)
     try:
         relative = directory.relative_to(top).as_posix()
@@ -3586,7 +3627,13 @@ def first_command(root, config, command, kind, *, labels=()):
         # What the command changed in the checkout there comes back and is applied here (brought_back).
         status = execute(root, config, host, work, decline=True, provision=False,
                          subdirectory=None if relative in (None, ".") else relative, sent=sent, changes=True)
-        return brought_back(root, sent, status)
+        applied = brought_back(root, sent, status)
+        if status != 0 and sent.get("ran"):
+            print(f"queuekeeper: this ran on {sent['ran'].get('mac') or 'another Mac'}; `qk admit --here -- "
+                  f"{shlex.join(shown if shown is not None else command)}` runs it on this Mac",
+                  file=sys.stderr, flush=True)
+            offered.lacks = lacked_there(sent)
+        return applied
     offered = Offer("the command", "`qk admit --here`", send, refused, exclusive="--exclusive" in kind,
                     model="--model" in kind, labels=labels)
     offered.make()
@@ -3614,6 +3661,8 @@ class Offer:
         # and why each Mac that declines it does: such a Mac is passed over, and holds no place for the work.
         self.model, self.labels, self.foreground, self.unfit = model, tuple(labels), foreground, {}
         self.status, self.busy, self.away = None, None, None
+        # The executable the last run there did not find and this Mac has (missing_tool), once one failed so.
+        self.lacks = None
         # Why another Mac did not take the work, as an offer already logged it, so that overflow does not log it again:
         # a first offer that could not reach another Mac said so, and overflow repeated it (vocaro/queuekeeper#25).
         self.told = None
