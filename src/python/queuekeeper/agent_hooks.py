@@ -10,8 +10,10 @@ nothing and exits 0.
 - pre-tool-use refuses a Bash command that would land on main by hand, `git push` to main, `git merge` or `git pull`
   on main other than a fast-forward to the remote's main, moving main with `git update-ref` or `git branch -f`, and
   `gh pr merge`; in a pull-request-queue project, adding the queue's label too (labeling, vocaro/queuekeeper#391).
-  It gives next steps from the target checkout's integration mode (vocaro/queuekeeper#374, #437). It reads the
-  command's words, follows `cd`, `git -C` and `sh -c`, and lets through anything it cannot parse."""
+  It gives next steps from the target checkout's integration mode (vocaro/queuekeeper#374, #437). It also refuses a
+  `while` or `until` loop that sleeps while it polls for a Queuekeeper run or a background command's output file
+  (polling): such a loop outlives its run when its test matches something else, such as another session's run. It
+  reads the command's words, follows `cd`, `git -C` and `sh -c`, and lets through anything it cannot parse."""
 from dataclasses import dataclass
 import json
 import os
@@ -447,6 +449,46 @@ def refusal(command, directory, depth=0, switched=None, *, target_known=True):
     return None
 
 
+# The commands a polling loop's test runs to see whether a run has ended, the shell words that may come before a
+# command in a loop, a word that names a Queuekeeper run, and a Claude Code background command's output file.
+PROBES = {"pgrep", "pidof", "ps", "grep", "egrep", "fgrep", "rg", "test", "[", "[[", "tail", "cat", "lsof", "kill"}
+LOOP_WORDS = {"until", "while", "do", "then", "else", "elif", "if", "!", "{", "}"}
+QUEUEKEEPER_RUN = re.compile(r"(?:^|[\s/])qk(?:\s|$)|queuekeeper", re.IGNORECASE)
+TASK_OUTPUT = re.compile(r"/tasks/[^/\s]+\.output$")
+
+
+def polling(command, depth=0):
+    """What a `while` or `until` loop in command polls for while it sleeps, when its test or body probes a Queuekeeper
+    run (pgrep, ps or grep naming qk or queuekeeper) or reads a background command's output file, or None. Such a loop
+    never ends when its test matches another session's run, and a background command reports its own end."""
+    found = segments(command)
+    if found is None or depth > 3: return None
+    loops, sleeps, watched = 0, False, None
+    for segment in found:
+        words = list(segment)
+        while words and words[0] in LOOP_WORDS:
+            if words[0] in ("until", "while"): loops += 1
+            words.pop(0)
+        if words and words[0] == "done":
+            if loops and sleeps and watched: return watched
+            loops = max(loops - 1, 0)
+            if not loops: sleeps, watched = False, None
+            continue
+        words = plain(words)
+        if not words: continue
+        name = Path(words[0]).name
+        if name in SHELLS and "-c" in words[1:-1]:
+            inner = polling(words[words.index("-c", 1) + 1], depth + 1)
+            if inner: return inner
+            continue
+        if not loops: continue
+        if name == "sleep": sleeps = True
+        elif name in PROBES:
+            if any(TASK_OUTPUT.search(word) for word in words[1:]): watched = "a background command's output file"
+            elif any(QUEUEKEEPER_RUN.search(word) for word in words[1:]): watched = "a Queuekeeper run"
+    return None
+
+
 # gh's commands that put labels on a pull request or issue as they make or edit it, and the options that name them.
 LABELING = {("pr", "edit"): ("--add-label",), ("issue", "edit"): ("--add-label",),
             ("pr", "create"): ("--label", "-l"), ("issue", "create"): ("--label", "-l")}
@@ -543,6 +585,12 @@ def pre_tool_use(payload):
                 return (f"Queuekeeper refused this: {labeled}. In this project the {label} label approves a pull "
                         "request for the merge queue, which then merges it, so only a person adds it: open the pull "
                         f"request and leave the label to a person. {switch}")
+    if not denied and (polled := polling(command)):
+        return (f"Queuekeeper refused this: the loop sleeps while it polls for {polled}. Such a loop never ends when its "
+                "test matches something else, such as another session's run, and keeps running after its own work is "
+                "done. Follow a landing with `qk queue wait ID` or the same `qk land --wait`, see how far a run has got "
+                "with `qk progress`, and leave a command you started in the background alone: you are told when it "
+                f"ends. {switch}")
     if not denied: return None
     why = denied.reason
     mode, uncertain = refusal_integration(denied)
