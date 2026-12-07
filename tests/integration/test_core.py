@@ -3527,6 +3527,30 @@ class MacSettingsTests(unittest.TestCase):
         from queuekeeper import offload_host
         self.assertEqual(config.LABEL.pattern, offload_host.LABEL.pattern)
 
+    def test_the_projects_labels_are_the_default_of_each_admitted_lane_and_lanes_add_their_own(self):
+        base = {"schemaVersion": 1, "name": "Project"}
+        parse = lambda labels, lanes: config.parse(json.dumps({**base, **({} if labels is None else {"labels": labels}),
+                                                               "lanes": lanes}))
+        lanes = {"suite": {"command": ["true"], "resource": "heavy", "labels": ["gpu", "quarto"]},
+                 "docs": {"command": ["true"]},
+                 "script": {"command": ["true"], "resource": "self"},
+                 "gate": {"parallel": ["suite", "docs"], "resource": "heavy"}}
+        found = parse(["quarto", "tex"], lanes)
+        self.assertEqual(found["labels"], ["quarto", "tex"])
+        self.assertEqual(config.needed_labels(found["lanes"], "suite"), ("quarto", "tex", "gpu"))
+        self.assertEqual(config.needed_labels(found["lanes"], "docs"), ("quarto", "tex"))
+        self.assertEqual(config.needed_labels(found["lanes"], "gate"), ("quarto", "tex", "gpu"))
+        # A self lane is not placed, so it takes none.
+        self.assertEqual(config.needed_labels(found["lanes"], "script"), ())
+        # A project without the key places as before.
+        plain = parse(None, lanes)
+        self.assertEqual(config.needed_labels(plain["lanes"], "docs"), ())
+        self.assertEqual(config.needed_labels(plain["lanes"], "suite"), ("gpu", "quarto"))
+        for wrong, said in (("gpu", "non-empty list of labels"), ([], "non-empty list of labels"),
+                            (["Quarto"], "each lowercase words joined by hyphens"), (["tex", "tex"], "named once")):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, f"^labels must be.*{said}"):
+                parse(wrong, lanes)
+
     def test_admissions_limits_prints_what_the_mac_takes_beside_how_much(self):
         self.file.write_text(json.dumps({"takes": {"wholeHost": False}, "labels": ["gpu"], "later": 1}))
         said = []

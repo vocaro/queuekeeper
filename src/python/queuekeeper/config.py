@@ -259,7 +259,7 @@ def parse(source):
     if not isinstance(value, dict) or value.get("schemaVersion") != 1:
         raise ValueError("queuekeeper.json requires schemaVersion 1")
     allowed = {"schemaVersion", "name", "plugins", "lanes", "integration", "pullRequests", "repository",
-               "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper"}
+               "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels"}
     if "spelling" in value: raise ValueError(f"spelling {SPELLING_GONE}")
     if "extensions" in value: raise ValueError(EXTENSIONS_RENAMED)
     if set(value) - allowed - set(PLUGIN_CONFIG_KEYS):
@@ -284,6 +284,7 @@ def parse(source):
     if value.get("integration", DIRECT_MAIN) not in INTEGRATIONS:
         raise ValueError("Unknown integration policy")
     pull_request_settings(value.get("pullRequests", {}))
+    if "labels" in value: label_list("labels", value["labels"])
     if not isinstance(value.get("lanes", {}), dict):
         raise ValueError("lanes must be an object")
     lanes = value.get("lanes", {})
@@ -331,6 +332,7 @@ def parse(source):
                 raise ValueError(f"{name}.{key} must be a positive integer")
         if lane.get("exactTests") and "minimumTests" not in lane:
             raise ValueError(f"{name}.exactTests needs the lane's minimumTests, the count it makes exact")
+    project_labels_given(value.get("labels", []), lanes)
     merge_queue(value.get("queue", {}), lanes)
     lane_inputs_checked(value.get("queue", {}), lanes)
     release(value.get("release", {}), lanes, value.get("queue", {}))
@@ -1208,14 +1210,26 @@ def labels(name, lane):
     only on a Mac whose own settings list every one (offload_host.mac_settings; the owner's decision, 2026-11-17,
     vocaro/queuekeeper#211). A Mac's settings name no lane, and a lane names no Mac. A self lane is not placed."""
     if "labels" not in lane: return
-    wanted = lane["labels"]
-    if not isinstance(wanted, list) or not wanted or any(not isinstance(label, str) or not LABEL.fullmatch(label)
-                                                         for label in wanted) or len(set(wanted)) != len(wanted):
-        raise ValueError(f"{name}.labels must be a non-empty list of labels a Mac's settings give it, each lowercase "
-                         "words joined by hyphens and named once, such as [\"unity-license\"]")
+    label_list(f"{name}.labels", lane["labels"])
     if unadmitted(lane):
         raise ValueError(f"{name}.labels needs an admitted lane: queuekeeper places only an admitted lane on a Mac, "
                          "and a self lane runs where it starts")
+
+
+def label_list(name, wanted):
+    """Check that wanted, what the setting name holds, is a non-empty list of distinct labels."""
+    if not isinstance(wanted, list) or not wanted or any(not isinstance(label, str) or not LABEL.fullmatch(label)
+                                                         for label in wanted) or len(set(wanted)) != len(wanted):
+        raise ValueError(f"{name} must be a non-empty list of labels a Mac's settings give it, each lowercase "
+                         "words joined by hyphens and named once, such as [\"unity-license\"]")
+
+
+def project_labels_given(project, lanes):
+    """The project's top-level "labels" are the default of each admitted lane and group, so each takes them before its
+    own, once, and placement reads one list (vocaro/queuekeeper#464). A self lane is not placed and takes none."""
+    for lane in lanes.values():
+        if project and isinstance(lane, dict) and not unadmitted(lane):
+            lane["labels"] = list(dict.fromkeys([*project, *lane.get("labels", [])]))
 
 
 def needed_labels(lanes, name):

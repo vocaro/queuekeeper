@@ -5274,6 +5274,27 @@ class RemoteTests(unittest.TestCase):
         receipt = json.loads((self.project / ".build/queuekeeper/admit/source.json").read_text())
         self.assertEqual((receipt["ranOn"], receipt["hereBecause"]), ("this Mac", "qk admit --here"))
 
+    def test_a_one_off_command_requires_the_projects_labels_and_adds_its_own(self):
+        settings = json.loads((self.project / "queuekeeper.json").read_text())
+        settings["labels"] = ["unity-license"]
+        (self.project / "queuekeeper.json").write_text(json.dumps(settings, indent=2))
+        self.mac_settings("FAKE_SLOTS", labels=["gpu"])
+        self.mac_settings("HEAVY_SLOT_DIR", labels=["gpu"])
+        command = (sys.executable, "-c", "print('started synthetic editor', flush=True)")
+        # No --label on the command: the project's label is required of the Mac that runs it, and --label adds to it.
+        for options in ((), ("--label", "gpu")):
+            with self.subTest(options=options):
+                status, stdout, error = self.admit_in(self.project, "--here", *options, "--", *command)
+                self.assertEqual(status, lane_results.UNMEASURED, stdout + error)
+                self.assertNotIn("started synthetic editor", stdout)
+                self.assertIn("lacks the label unity-license", error)
+        self.mac_settings("HEAVY_SLOT_DIR", labels=["unity-license"])
+        status, stdout, error = self.admit_in(self.project, "--here", "--", *command)
+        self.assertEqual(status, 0, stdout + error)
+        status, stdout, error = self.admit_in(self.project, "--here", "--label", "gpu", "--", *command)
+        self.assertEqual(status, lane_results.UNMEASURED, stdout + error)
+        self.assertIn("lacks the label gpu", error)
+
     def test_a_lane_runs_only_on_a_mac_that_has_the_labels_it_needs(self):
         settings = json.loads((self.project / "queuekeeper.json").read_text())
         settings["lanes"]["gate"]["labels"] = ["unity-license"]

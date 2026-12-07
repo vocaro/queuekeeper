@@ -1140,7 +1140,8 @@ def admit(root, args, config=None, *, device_window=None, json_result=None):
     config = config if config is not None else load(root)
     refused = exclusive_refusal(config, command) if args.exclusive else None
     if refused: raise ValueError(f"qk admit --exclusive refused: {refused}")
-    labels = remote.command_labels(args)
+    # The project's own "labels" are every admitted command's default, which --label adds to (vocaro/queuekeeper#464).
+    labels = tuple(dict.fromkeys([*config.get("labels", []), *remote.command_labels(args)]))
     kind = ["--exclusive"] if args.exclusive else ["--model"] if args.model else []
     # Only a limit of its own goes to another Mac, whose toolkit may not take the option.
     if args.time_limit != processes.DEFAULT_LIMIT: kind += ["--time-limit", f"{args.time_limit:g}"]
@@ -1352,26 +1353,35 @@ def admitted_runner(root, argv, first):
 
 
 def runner_placement(root, words):
-    """(the `qk admit` options, the line that says why) a runner started by hand takes from the lanes that select its
-    tests: --here when one has `here`, and each of their labels (lane_coverage.placement, vocaro/queuekeeper#464).
-    No options and no line where no lane that selects them asks for anything, or where that cannot be told."""
+    """(the `qk admit` options, the line that says why) a runner started by hand takes from the project's `labels`
+    and from the lanes that select its tests: --here when one has `here`, and each of their labels
+    (lane_coverage.placement, vocaro/queuekeeper#464). No options and no line where neither asks for anything, or
+    where that cannot be told."""
     try:
         config = load(root)
         found = lane_coverage.placement(root, config, words)
     except (OSError, ValueError, subprocess.SubprocessError): return [], None
-    if found is None: return [], None
-    options = (["--here"] if found.here else []) + remote.command_label_arguments(found.labels)
-    parts = [f"the `{name}` lane, which {found.lanes[name]}, runs here ({reason})" for name, reason in found.here.items()]
-    if not parts:
-        parts = [f"the `{name}` lane, which {what}, needs a Mac labeled {', '.join(f'`{label}`' for label in lane_labels)}"
-                 for name, what in found.lanes.items()
-                 for lane_labels in [config["lanes"][name].get("labels", [])] if lane_labels]
-    line = ("stays here: " if found.here else "placed for its lanes: ") + "; ".join(parts)
-    if found.here and found.labels: line += f"; it needs a Mac labeled {', '.join(f'`{label}`' for label in found.labels)}"
-    if found.disagree:
-        line += (f". The lanes {', '.join(f'`{name}`' for name in found.disagree)} ask for less: the strictest "
-                 "placement is taken")
-    return options, line
+    project = tuple(config.get("labels", []))
+    named = lambda labels: ", ".join(f"`{label}`" for label in labels)
+    lines = [f"placed for the project's labels: {', '.join(project)}"] if project else []
+    options = remote.command_label_arguments(project)
+    if found is not None:
+        options = (["--here"] if found.here else []) + remote.command_label_arguments(dict.fromkeys([*project, *found.labels]))
+        extra = tuple(label for label in found.labels if label not in project)
+        parts = [f"the `{name}` lane, which {found.lanes[name]}, runs here ({reason})" for name, reason in found.here.items()]
+        if not parts:
+            parts = [f"the `{name}` lane, which {what}, needs a Mac labeled {named(lane_labels)}"
+                     for name, what in found.lanes.items()
+                     for lane_labels in [[label for label in config["lanes"][name].get("labels", []) if label not in project]]
+                     if lane_labels]
+        if parts:
+            line = ("stays here: " if found.here else "placed for its lanes: ") + "; ".join(parts)
+            if found.here and extra: line += f"; it needs a Mac labeled {named(extra)}"
+            if found.disagree:
+                line += (f". The lanes {', '.join(f'`{name}`' for name in found.disagree)} ask for less: the strictest "
+                         "placement is taken")
+            lines.append(line)
+    return options, "; ".join(lines) or None
 
 
 def admitted_run(root, argv, first):

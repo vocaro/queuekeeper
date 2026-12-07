@@ -2361,6 +2361,7 @@ qk admit -- xcodebuild test -scheme SCHEME -destination "platform=iOS Simulator,
 receipt in `.build/queuekeeper/admit/`, and may run it on another Mac unless you add `--here`.
 Use `--label NAME` for a command requiring a host capability recorded in its Mac settings. Repeat
 the option to require several labels. The Mac checks those labels before it starts the command.
+The project's top-level `"labels"` apply to every `qk admit` as well, and `--label` adds to them.
 `--timeout SECONDS` bounds the wait for admission (5,400 s by default). With `qk admit --here`,
 the command gets its full `--time-limit SECONDS` (2 hours by default) once it starts. If local
 admission times out, `qk admit` exits 75 without running the command. It reports the wait and its
@@ -2737,7 +2738,10 @@ The owner prepares each added Mac once:
     [label](#what-a-mac-takes) naming the toolchain. After setting up the tools, run each of those
     lanes on the new Mac with `qk remote run LANE --host NAME`. Once each lane has passed there,
     the owner decides whether to add the label to that Mac's `mac-settings.json`. Keep the merge
-    queue open during setup. The label keeps the lanes off the Mac until it is ready.
+    queue open during setup. The label keeps the lanes off the Mac until it is ready. A toolchain
+    that every command of the project needs, including those no lane selects, such as a render run
+    by hand, goes in the top-level `"labels"` of `queuekeeper.json` instead
+    ([What a Mac takes](#what-a-mac-takes)).
 
 Then run `qk doctor` and a short lane there, such as `qk remote run LANE --host NAME`.
 
@@ -2890,6 +2894,14 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
   rendered images byte for byte, needs a label naming it, such as `apple-m5-max`.
   An automatically dispatched lane checks its labels again on the receiving Mac. A nested
   `qk run` checks its own lane's labels even when it inherits admission.
+
+  A top-level `"labels"` in `queuekeeper.json` is the default of the whole project: every admitted
+  lane and group, every `qk admit` and every bare runner such as `qk unittest` started in the
+  project needs those labels, which covers a command no lane selects, such as a render or a script
+  run by hand. A lane's own `"labels"` and a `--label` on the command add to the project's, and
+  never remove them. A self lane is not placed and takes none. A project without it places as
+  before. Where the admission line explains placement it says the labels come from the project:
+  ``placed for the project's labels: `quarto` ``.
 
   For a project toolchain, put the label on every lane that needs the tools. Explicit
   `qk remote run LANE --host NAME` runs let you qualify the Mac before it carries the label.
