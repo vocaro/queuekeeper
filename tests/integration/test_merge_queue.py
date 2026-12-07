@@ -2891,7 +2891,10 @@ class NoVerdict(Fixture):
                 self.commands() as ran, contextlib.redirect_stdout(io.StringIO()) as said:
             self.assertEqual(self.work(), 0)
         # The worker's log says which run went otherwise.
-        self.assertEqual(self.gates(), mq.NO_VERDICT_RUNS + 2, said.getvalue())
+        # A gate that exits before its lane counts leaves only its log to say why (vocaro/queuekeeper#472).
+        logs = "".join(f"\n## {log.name}\n{log.read_text(errors='replace')}"
+                       for log in sorted(mq.Queue(self.repo).logs.glob("*-gate.log")))
+        self.assertEqual(self.gates(), mq.NO_VERDICT_RUNS + 2, said.getvalue() + logs)
         self.assertEqual(self.state(identifier)["state"], "landed")
         self.assertIsNone(mq.Queue(self.repo).held())
         self.assertIn(f"gate ran behind a locked screen, the last reading {self.FAR_READING}, which "
