@@ -550,6 +550,16 @@
         }
       }
     },
+    "labels": {
+      "description": "Host labels every admitted command of the project needs of the Mac that runs it: the default of each admitted lane and lane group, of each `qk admit` and of each bare runner such as `qk unittest` started in the project, so that a command no lane selects, such as a render or a script run by hand, is placed too. A lane's own labels and a --label on the command add to these, and never remove them. A Mac's own settings, mac-settings.json beside its admission limits, must list every one",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+      }
+    },
     "disk": {
       "description": "The project's free disk space settings",
       "type": "object",

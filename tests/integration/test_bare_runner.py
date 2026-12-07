@@ -176,12 +176,13 @@ class CommandSent(Folder):
 
 class PlacedByLanes(Folder):
     """A runner started by hand takes the placement of the lanes that select its tests (vocaro/queuekeeper#464)."""
-    def placed(self, lanes, *words, selects=None):
+    def placed(self, lanes, *words, selects=None, labels=None):
         """(the argv admit got, what was said) for the runner's words in a project with lanes and one test file."""
         (self.root / "tools/tests").mkdir(parents=True)
         (self.root / "tools/tests/test_book.py").write_text(INSIDE)
         config = {"schemaVersion": 1, "name": "Example", "lanes": lanes}
         if selects is not None: config["testLanes"] = {"selects": selects}
+        if labels is not None: config["labels"] = labels
         (self.root / "queuekeeper.json").write_text(json.dumps(config))
         said, got = io.StringIO(), []
         with patch.object(cli.lane_coverage, "tracked_files", return_value=["tools/tests/test_book.py"]), \
@@ -212,6 +213,27 @@ class PlacedByLanes(Folder):
         self.assertEqual(argv[:5], ["admit", "--here", "--label", "tex", "--"])
         self.assertIn("ask for less: the strictest placement is taken", said)
         self.assertIn("`other`", said)
+
+    def test_the_projects_labels_go_to_the_admission_with_those_of_the_lanes_and_the_line_says_so(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"], "labels": ["tex"]}}
+        argv, said = self.placed(lanes, "unittest", "-s", "tools/tests", labels=["quarto"])
+        self.assertEqual(argv[:6], ["admit", "--label", "quarto", "--label", "tex", "--"])
+        self.assertIn("placed for the project's labels: quarto", said)
+        self.assertIn("the `code` lane, which runs a command that selects them, needs a Mac labeled `tex`", said)
+        self.assertNotIn("`quarto`", said)
+
+    def test_the_projects_labels_place_a_runner_that_no_lane_selects(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "elsewhere"]}}
+        argv, said = self.placed(lanes, "unittest", "-s", "tools/tests", labels=["quarto"])
+        self.assertEqual(argv[:4], ["admit", "--label", "quarto", "--"])
+        self.assertIn("qk unittest placed for the project's labels: quarto", said)
+        self.assertNotIn("its lanes", said)
+
+    def test_a_project_without_labels_places_a_runner_as_it_did(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"]}}
+        argv, said = self.placed(lanes, "unittest", "-s", "tools/tests")
+        self.assertEqual(argv[:2], ["admit", "--"])
+        self.assertNotIn("placed for", said)
 
     def test_no_selecting_lane_leaves_the_placement_as_it_was(self):
         lanes = {"code": {"command": ["qk", "unittest", "-s", "elsewhere"], "here": "Quarto"},

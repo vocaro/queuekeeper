@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A top-level `labels` in `queuekeeper.json` lists host labels that every admitted lane, `qk admit` and bare runner such as `qk unittest` in the project needs of its Mac, so commands no lane selects, such as a render run by hand, are placed too. A lane's own `labels` and a `--label` add to them. The admission line says the labels come from the project. A project without it places as before.
 - A full run of `main` that fails a lane runs that lane again on the same commit before searching the owed landings. A pass is recorded as an intermittent failure in `qk queue status` and the queue's events, with no search and no hold; a search that finds every landing passing says in its hold that the failure looks intermittent.
 - `qk doctor`, `qk remote setup` and a lane that exits 70 on an unpinned sibling now name a `~/Development/FOLDER` that has no `.git`, as moved evidence can leave, and say how to make it a checkout while keeping its contents.
 - `qk land` refuses a branch whose own commits conflict with `origin/main`, though its merges only refreshed it from main, with exit 1 and a rebase command naming the files and lines in conflict, not exit 2. The agent rule `qk agents setup` writes now says to settle a conflict by rebasing onto `origin/main` and to keep `qk`'s own exit status when wrapping `qk land` for a log; run `qk agents setup` again to update it.
