@@ -36,6 +36,9 @@ which follows the entry already queued. Run tests and builds with `qk run LANE` 
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+When a landing comes back with a conflict, settle it by rebasing your own commits onto
+`origin/main`, not by merging main into the branch. When you wrap `qk land` to write a log, keep
+its own exit status: `qk land --wait > log 2>&1; code=$?; echo "exit $code" >> log; exit $code`.
 """
 PULL_REQUEST_RULE = """\
 Never push to main or merge a pull request. Commit on your own branch, push it and open a

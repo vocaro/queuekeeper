@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk land` refuses a branch whose own commits conflict with `origin/main`, though its merges only refreshed it from main, with exit 1 and a rebase command naming the files and lines in conflict, not exit 2. The agent rule `qk agents setup` writes now says to settle a conflict by rebasing onto `origin/main` and to keep `qk`'s own exit status when wrapping `qk land` for a log; run `qk agents setup` again to update it.
 - The user guide shows how to recover a replaced commit by its kept ref from a fresh clone.
 - Android `qk emulator-pool reap --dry-run` shows last-use evidence for recently released members inside the retention window.
 - Install the Claude pane from Queuekeeper's current-copy link when following `main`.
