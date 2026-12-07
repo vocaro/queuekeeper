@@ -591,9 +591,17 @@ class Landing(Fixture):
         self.synced("b", "same", "branch")
         self.commit("same", "main-again", "main", start="origin/main")
         run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
-        said = self.refused("b")
-        self.assertRegex(said, self.REFUSED)
+        with self.assertRaises(mq.Refused) as caught, patch("builtins.print"):
+            mq.add(self.repo, "b")
+        self.assertEqual(mq.Queue(self.repo).all(), [])
+        said = str(caught.exception)
+        self.assertNotIn("is a merge", said)
         self.assertNotIn("cherry-pick", said)
+        self.assertRegex(said, r"[0-9a-f]{12} is not queued: its own commit [0-9a-f]{12} Add same conflicts with "
+                               r"origin/main in same \(its lines in conflict: same:1\)")
+        self.assertIn("`git rebase origin/main b`", said)
+        self.assertEqual(caught.exception.recovery["suggestedCommands"], [["git", "rebase", "origin/main", "b"]])
+        self.assertEqual(caught.exception.recovery["action"], "rebase")
         self.assertEqual(run(self.repo, "git", "worktree", "list", "--porcelain").count("worktree "), 1)
 
     def test_a_sync_that_settled_a_conflict_is_refused(self):
@@ -607,7 +615,10 @@ class Landing(Fixture):
         (self.repo / "same").write_text("both")
         run(self.repo, "git", "commit", "-qam", "Merge origin/main")
         tip = run(self.repo, "git", "rev-parse", "HEAD")
-        said = self.refused("b")
+        with self.assertRaises(mq.Refused) as caught, patch("builtins.print"):
+            mq.add(self.repo, "b")
+        said = str(caught.exception)
+        self.assertEqual(caught.exception.recovery["suggestedCommands"], [["git", "rebase", "origin/main", "b"]])
         self.assertRegex(said, self.REFUSED)
         self.assertNotIn("cherry-pick", said)
         self.assertIsNone(mq.landing_proofs.contained(lambda *words: mq.git(self.repo, *words), "origin/main", tip))

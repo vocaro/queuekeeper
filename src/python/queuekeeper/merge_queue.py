@@ -2955,9 +2955,17 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     if merges or landed:
         # A branch refreshed by merging main, as the app's sync does, lands as its own commits replayed (#217), less
         # those origin/main holds as equal patches, which a rebase leaves out too (#352).
-        replayed = linear(queue, root, tip)
+        conflicts = []
+        replayed = linear(queue, root, tip, conflicts)
         if replayed is None:
-            if merges: raise ValueError(merge_refusal(root, merges, tip))
+            if merges and conflicts and landing_proofs.own_merges(lambda *words: git(root, *words), MAIN, tip) == []:
+                raise conflict_refusal(tip, conflicts[0], reference)
+            if merges:
+                words = merge_refusal(root, merges, tip)
+                # Only a merge that brings in nothing of its own has a rebase for its fix; the others name theirs.
+                rebase = [] if "origin/main lacks:" in words else \
+                    [["git", "rebase", "origin/main"] + ([] if reference == "HEAD" else [reference])]
+                raise Refused(words, recovery=recovery.advice("merge", "session", True, "rebase", words, rebase))
             raise landed_refusal(tip, landed, commits, reference)
         if replayed == text(root, "rev-parse", MAIN):
             print(f"origin/main already holds the commits of {tip[:12]}"
@@ -10158,19 +10166,25 @@ def reclaim(root, dry_run=False, as_json=False, out=print):
     return 1 if needs or older else 0
 
 
-def linear(queue, root, tip):
+def linear(queue, root, tip, conflicts=None):
     """The commit that tip's own commits, replayed in order onto origin/main, make, or None when they cannot be:
     a merge in origin/main..tip brings in work of its own (landing_proofs.own_merges), as a merge of another branch does, or a
     commit conflicts. The merges are refreshes of the branch from main, as the desktop app's sync makes, which a
     queue must not put on main; the branch and its worktree are left as they are. A commit origin/main holds as an
     equal patch is left out before the replay, as `git rebase` leaves it out (already_landed, vocaro/queuekeeper#352),
-    and one whose replay comes out empty is passed over, as a round's pick does (vocaro-engineering#217)."""
+    and one whose replay comes out empty is passed over, as a round's pick does (vocaro-engineering#217). When
+    conflicts is a list and a commit conflicts, it is given (commit, subject, files, hunks) for that commit, so that
+    a refusal can name what conflicts (vocaro/queuekeeper#466)."""
     if landing_proofs.own_merges(lambda *words: git(root, *words), MAIN, tip) != []: return None
     own = text(root, "rev-list", "--reverse", "--no-merges", "--cherry-pick", "--right-only", f"{MAIN}...{tip}").split()
     with scratch(queue, text(root, "rev-parse", MAIN), "linear") as path:
         for commit in own:
             if git(path, "cherry-pick", commit, hooks=False).returncode == 0: continue
-            if text(path, "diff", "--name-only", "--diff-filter=U") or git(path, "status", "--porcelain").stdout.strip():
+            files = text(path, "diff", "--name-only", "--diff-filter=U").split()
+            if files or git(path, "status", "--porcelain").stdout.strip():
+                if conflicts is not None:
+                    conflicts.append((commit, text(root, "log", "-1", "--format=%s", commit), files,
+                                      conflict_hunks(path, files)))
                 git(path, "cherry-pick", "--abort", hooks=False)
                 return None
             git(path, "cherry-pick", "--skip", hooks=False, check=True)
@@ -10209,6 +10223,20 @@ def landed_refusal(tip, landed, commits, reference):
 
 # How many commits a refused merge's message lists; the rest it only counts.
 MERGED_IN_LISTED = 10
+
+
+def conflict_refusal(tip, conflict, reference):
+    """Why qk land queues nothing for a branch whose own commits, replayed onto origin/main, conflict with it, though
+    its merges bring in no work of their own (a refresh from main): the commit, the files and lines in conflict, and
+    the rebase that settles it, as for a branch with no merge (vocaro/queuekeeper#466)."""
+    commit, subject, files, hunks = conflict
+    command = ["git", "rebase", "origin/main"] + ([] if reference == "HEAD" else [reference])
+    where = f" in {', '.join(files)}" if files else ""
+    lines = f" (its lines in conflict: {', '.join(hunks)})" if hunks else ""
+    words = (f"{tip[:12]} is not queued: its own commit {commit[:12]} {subject} conflicts with origin/main{where}"
+             f"{lines}, as replayed onto it without the branch's merges of main. Settle it with "
+             f"`{shlex.join(command)}`, which puts the branch's own commits on origin/main, and land it again")
+    return Refused(words, recovery=recovery.advice("conflict", "session", True, "rebase", words, [command]))
 
 
 def merge_refusal(root, merges, tip):
