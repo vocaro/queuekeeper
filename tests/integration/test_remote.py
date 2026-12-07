@@ -7251,6 +7251,70 @@ exec {shlex.quote(real)} "$@"
         self.assertEqual(git(kit, "rev-parse", "HEAD"), receipt["toolkit"])
         self.assertEqual((suite.parent / "runner-toolkit").read_text(), str(kit))
 
+    def says(self, text, status=1):
+        """A command that appends the directory it runs in to the probe's file, as probe does, says text on
+        standard error and exits with status."""
+        self.probe()
+        code = ("import os, sys; open(os.environ['PROBE_FILE'], 'a').write(os.getcwd() + '\\n'); "
+                f"sys.stderr.write({text!r} + '\\n'); sys.exit({status})")
+        return [sys.executable, "-c", code]
+
+    def with_tool(self, name):
+        """The environment, both Macs' here, with an executable called name on its PATH."""
+        tools = Path(self.temp.name) / "tools"
+        tools.mkdir(exist_ok=True)
+        (tools / name).write_text("#!/bin/sh\n")
+        (tools / name).chmod(0o755)
+        return patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
+
+    HINT = "`qk admit --here -- "
+
+    def test_a_tool_another_mac_lacks_and_this_mac_has_is_no_verdict_and_runs_again_here(self):
+        # #464: a command that failed on another Mac for a missing `quarto`, which this Mac has, says so, and runs here.
+        for text in ("Traceback (most recent call last):\nFileNotFoundError: [Errno 2] No such file or directory: 'quarto'",
+                     "zsh: command not found: quarto", "bash: line 1: quarto: command not found",
+                     "env: quarto: No such file or directory"):
+            with self.subTest(text=text), self.with_tool("quarto"):
+                command = self.says(text)
+                status, output, error = self.admit_in(self.project, "--", *command)
+                self.assertEqual(status, 1, output + error)
+                lines = self.ran.read_text().splitlines()
+                self.assertEqual(Path(lines[0]), self.checkout(0).resolve())
+                self.assertEqual(Path(lines[-1]), self.project.resolve())
+                self.assertIn(f"this ran on fake; {self.HINT}", error)
+                self.assertIn("no verdict: fake lacks `quarto`", error)
+                self.assertIn("running the command again on this Mac", error)
+
+    def test_a_tool_no_mac_has_leaves_the_failure_with_the_hint(self):
+        text = "FileNotFoundError: [Errno 2] No such file or directory: 'quarto-nobody-has'"
+        status, output, error = self.admit_in(self.project, "--", *self.says(text))
+        self.assertEqual(status, 1, output + error)
+        self.assertEqual(len(self.ran.read_text().splitlines()), 1)
+        self.assertIn(f"this ran on fake; {self.HINT}", error)
+        self.assertNotIn("no verdict", error)
+
+    def test_an_ordinary_failure_leaves_the_failure_with_the_hint(self):
+        with self.with_tool("quarto"):
+            status, output, error = self.admit_in(self.project, "--", *self.says("FAIL: test_it (tests.Example)"))
+        self.assertEqual(status, 1, output + error)
+        self.assertEqual(len(self.ran.read_text().splitlines()), 1)
+        self.assertIn(f"this ran on fake; {self.HINT}", error)
+        self.assertNotIn("no verdict", error)
+
+    def test_a_run_that_passed_has_no_hint_even_when_it_says_a_tool_was_not_found(self):
+        with self.with_tool("quarto"):
+            status, output, error = self.admit_in(self.project, "--", *self.says("zsh: command not found: quarto", 0))
+        self.assertEqual(status, 0, output + error)
+        self.assertNotIn("this ran on", error)
+        self.assertNotIn("no verdict", error)
+
+    def test_a_queue_gates_command_that_lacks_a_tool_is_misconfigured_and_does_not_run_here(self):
+        with self.with_tool("quarto"), patch.dict(os.environ, {remote.QUEUE_GATE: "1"}):
+            status, output, error = self.admit_in(self.project, "--", *self.says("zsh: command not found: quarto"))
+        self.assertEqual(status, remote.MISCONFIGURED, output + error)
+        self.assertEqual(len(self.ran.read_text().splitlines()), 1)
+        self.assertIn("no verdict: fake lacks `quarto`", error)
+
     def test_plain_admit_goes_to_the_farm_mac_first_and_here_keeps_it_on_this_mac(self):
         # The owner's decision, 2026-11-07: qk admit without --verify is offered as a lane is, another Mac first.
         probe = self.probe()

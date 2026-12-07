@@ -3072,6 +3072,14 @@ A value set explicitly by the lane's command remains part of that command. Use
   a patch applied to your working tree while it is still the tree that was sent. Otherwise the
   patch is kept in `.build/queuekeeper/remote/unapplied/` and the command exits 73. Build
   products stay on the other Mac; use `qk admit --here` when you need them.
+- After a failed `qk admit` run on another Mac (including a bare `qk unittest` placed there), one
+  line says where it ran and gives `qk admit --here -- COMMAND` to run it on this Mac. When its
+  output says an executable was not found (`FileNotFoundError: [Errno 2] No such file or directory: 'quarto'`,
+  `command not found: quarto`, `quarto: command not found` or `env: quarto: No such file or directory`,
+  naming one executable) and this Mac has that executable on its PATH, the other Mac is the one that
+  lacks it: the run gives no verdict (`no verdict: MAC lacks `quarto``) and a command you started
+  runs again on this Mac. A queue worker's gate instead exits 78, as for a misconfigured Mac. Any
+  other failure, and a missing executable this Mac lacks too, stands as the command's own failure.
 - Simulator lanes run headless from that Mac's own simulator pool; only logs and receipts come
   back. Run the lane with `--here` to get a result bundle or device log here.
 

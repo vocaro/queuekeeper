@@ -1129,6 +1129,22 @@ def admit_report(root, args, config, device_window):
 
 
 def admit(root, args, config=None, *, device_window=None, json_result=None):
+    """`qk admit`'s status. A command that failed on another Mac for an executable that Mac lacks and this Mac has
+    gives no verdict there, as a misconfigured Mac gives none (remote.MISCONFIGURED), and a command started by hand
+    runs again on this Mac (vocaro/queuekeeper#464). A queue worker's gate does not: its no verdict is for the queue."""
+    placed = {}
+    status = admit_placed(root, args, config, device_window=device_window, json_result=json_result, placed=placed)
+    tool = getattr(placed.get("offered"), "lacks", None)
+    if not tool: return status
+    mac = placed["offered"].sent["ran"].get("mac") or "another Mac"
+    print(f"queuekeeper: no verdict: {mac} lacks `{tool}`, which this Mac has", file=sys.stderr, flush=True)
+    if os.environ.get(remote.QUEUE_GATE): return remote.MISCONFIGURED
+    print(f"queuekeeper: running the command again on {this_mac()}", file=sys.stderr, flush=True)
+    return admit(root, argparse.Namespace(**{**vars(args), "here": True}), config, device_window=device_window,
+                 json_result=json_result)
+
+
+def admit_placed(root, args, config=None, *, device_window=None, json_result=None, placed=None):
     # A command goes to the Mac with spare capacity for it and the most headroom, as a lane does, and runs there
     # in the checkout's directory that matches the current one; what it changed in the checkout's files that Git does
     # not ignore comes back (remote.brought_back). --here, its paths and devices, nested and foreground work, and a
@@ -1185,7 +1201,8 @@ def admit(root, args, config=None, *, device_window=None, json_result=None):
             # The receiver sets QUEUEKEEPER_ROOT to the toolkit dispatched with the project.
             # Only the generated launcher changes. Runner arguments still go through the path checks.
             offered_command = ["/bin/sh", "-c", 'exec python3 "$QUEUEKEEPER_ROOT/bin/qk" "$@"', "qk", *command[2:]]
-        offered = remote.first_command(root, config, offered_command, kind, labels=labels)
+        offered = remote.first_command(root, config, offered_command, kind, labels=labels, shown=command)
+        placed["offered"] = offered
         if not isinstance(offered.status, str):
             if missing is not None and offered.status == remote.MISCONFIGURED and offered.hosts \
                     and all(host in offered.unfit for host in offered.hosts):
