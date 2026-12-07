@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A local `qk run` whose tracked files changed during it names only the files that changed during the run, including one whose change was undone, not every file with uncommitted changes; the receipt's `checkoutChanged.files` lists the same.
 - A bare `qk unittest` takes the `labels` and `here` of the lanes that select its tests, and says why, so a project's tests that need a toolchain on one Mac no longer run on a Mac without it.
 - `qk admissions` lists the lanes a merge queue worker runs as the queue's, not as the agent session whose `qk land` started the worker, so that session's closeout no longer waits on them.
 - The user guide shows how to recover a replaced commit by its kept ref from a fresh clone.

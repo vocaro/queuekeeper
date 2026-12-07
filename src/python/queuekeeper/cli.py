@@ -178,11 +178,22 @@ def checkout_state(root):
     try:
         head = subprocess.run([*command, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
         if head.returncode: return None
-        diff = subprocess.run([*command, "diff", "--binary", "HEAD"], capture_output=True, timeout=60)
+        diff = subprocess.run([*command, "diff", "--binary", "--no-renames", "HEAD"], capture_output=True, timeout=60)
+        names = subprocess.run([*command, "diff", "--name-only", "-z", "--no-renames", "HEAD"], capture_output=True,
+                               timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     if diff.returncode: return None
-    return {"head": head.stdout.strip(), "changes": hashlib.sha256(diff.stdout).hexdigest()}
+    state = {"head": head.stdout.strip(), "changes": hashlib.sha256(diff.stdout).hexdigest()}
+    # A digest of each file's own diff, so that a later reading names only the files that differ from this one
+    # (vocaro/queuekeeper#463). Both commands list files in the same order; if they disagree, no per-file reading.
+    paths = [path for path in names.stdout.decode("utf-8", "surrogateescape").split("\0") if path] \
+        if not names.returncode else []
+    pieces = re.split(rb"(?m)^(?=diff --git )", diff.stdout)
+    pieces = [piece for piece in pieces if piece]
+    if len(pieces) == len(paths):
+        state["files"] = {path: hashlib.sha256(piece).hexdigest() for path, piece in zip(paths, pieces)}
+    return state
 
 
 def quiet_git(root, *arguments):
@@ -215,7 +226,9 @@ def checkout_moved(root, lane, began):
     A checkout now at another commit, as after `git switch`, ran part of one commit and part of another: the run is
     unmeasured, its result neither commit's. One at the same commit whose tracked files changed, as after
     `git checkout other -- FILE` or a build that rewrites a tracked file, keeps its verdict, which is what the lane
-    read, but is no commit's pass, as a run started with uncommitted changes is not (remote.uncounted)."""
+    read, but is no commit's pass, as a run started with uncommitted changes is not (remote.uncounted). Only the files
+    whose own changes differ from those at the start are named, those undone included, not every file with changes
+    (vocaro/queuekeeper#463)."""
     now = checkout_state(root) if began is not None else None
     if now is None or now == began: return None
     if now["head"] != began["head"]:
@@ -225,7 +238,11 @@ def checkout_moved(root, lane, began):
                  f"the run read some of each and its result is neither commit's; run it again once the checkout "
                  "stays at one commit, or start other work in another worktree while it runs")
         return words, {"checkoutMoved": {"from": began["head"], "to": now["head"]}}, True
-    changed = quiet_git(root, "diff", "--name-only", "HEAD").splitlines()
+    before, after = began.get("files"), now.get("files")
+    if before is not None and after is not None:
+        changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+    else:
+        changed = quiet_git(root, "diff", "--name-only", "HEAD").splitlines()
     shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
     words = (f"the checkout's tracked files changed while {lane} ran "
              f"({shown or 'the changes it started with, undone'}), so its result is what it read but no pass of "

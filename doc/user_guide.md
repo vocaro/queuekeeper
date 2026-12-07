@@ -2988,7 +2988,8 @@ when the run, or each lane of a group, ends:
   soon as one of its lanes ends.
 - **Tracked files changed at the same commit**, as after `git checkout other -- FILE` or a build
   that rewrites a tracked file: the run keeps its verdict, which is what it read, but is no
-  commit's pass. The message and the receipt's `checkoutChanged` name the files.
+  commit's pass. The message and the receipt's `checkoutChanged` name the files that changed during the run, not
+  uncommitted changes the run started with; a change made and then undone is named.
 - **The checkout moved while the run waited for a slot**: the run reads the new commit, says so,
   and its receipt names the commit it read.
 
