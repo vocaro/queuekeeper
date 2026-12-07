@@ -1492,15 +1492,20 @@ def preflight_lane_before_queued(root, queue, tip, replayed, base, name):
         print(f"queue: could not check its {name}, so the round runs the {name} lane: {error}", file=sys.stderr)
         return
     ran = shlex.join(command) if command else f"the {name} lane"
+    if status_ is None and preflight_removed(root, base, tip, name):
+        raise Refused(f"{tip[:12]} is not queued: it removes the {name} lane, which origin/main's queue.preflight lists, "
+                      f"and the round would run {name} as main's list has it and fail with no such lane.\n"
+                      + preflight_staged(root, base, tip, name))
     if status_ is None:
-        print(f"queue: could not check its {name}, so the round runs the {name} lane: {printed[0]}",
-              file=sys.stderr)
+        print(f"queue: could not check its {name}, so the round runs the {name} lane: {printed[0]}"
+              + preflight_note(root, base, tip, name), file=sys.stderr)
     elif status_ == 0:
         print(f"queue: {name} checked in {now() - began:.1f}s: {ran} passes on it replayed onto origin/main at "
               f"{base[:12]}", file=sys.stderr)
     elif status_ != 1:
         print(f"queue: {ran} exited {status_} on it, which is no finding, so the round runs the {name} lane: "
-              + (printed[-1] if printed else "it printed nothing"), file=sys.stderr)
+              + (printed[-1] if printed else "it printed nothing") + preflight_note(root, base, tip, name),
+              file=sys.stderr)
     elif main_status == 1:
         print(f"queue: {ran} fails on origin/main at {base[:12]} too, so its findings are not this entry's alone; the "
               f"round runs the {name} lane", file=sys.stderr)
@@ -1508,6 +1513,22 @@ def preflight_lane_before_queued(root, queue, tip, replayed, base, name):
         raise Refused(f"{tip[:12]} is not queued: {ran} fails on it replayed onto origin/main at {base[:12]}:\n  "
                       + "\n  ".join(printed[-PREFLIGHT_SHOWN:]) + "\n"
                       + (preflight_staged(root, base, tip, name) or "Fix that and land it again"))
+
+
+def preflight_removed(root, base, tip, name):
+    """Whether tip's queuekeeper.json defines no lane name although origin/main's, base, does and lists it in its
+    queue.preflight: only main's list counts (MAIN_ONLY), so the round runs name on the entry and finds no such lane
+    (vocaro/queuekeeper#473). False when either cannot be read."""
+    try: main, own = config_at(root, base), config_at(root, tip)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError): return False
+    return name in main.get("lanes", {}) and name not in own.get("lanes", {})
+
+
+def preflight_note(root, base, tip, name):
+    """". " and preflight_staged's advice when the round runs a preflight lane the entry drops or changes that qk land
+    could not judge, else "": the round still runs it as main has it (vocaro/queuekeeper#475)."""
+    advice = preflight_staged(root, base, tip, name)
+    return f". {advice}" if advice else ""
 
 
 def preflight_staged(root, base, tip, name):

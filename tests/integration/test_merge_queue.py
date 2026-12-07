@@ -7974,6 +7974,36 @@ class PreflightBeforeQueued(Fixture):
                       "landing once that is on main", error)
         self.assertNotIn("Fix that and land it again", error)
 
+    def test_an_entry_that_removes_a_lane_main_lists_is_refused_before_queueing(self):
+        """vocaro/queuekeeper#473, #474, #475: the round would run main's list against the entry's lanes and fail with
+        No configured lane. qk land refuses at once and names the two landings."""
+        config = self.preflight_check()
+        self.commit("fix", "fix")
+        del config["lanes"]["check"]
+        config["queue"]["preflight"] = []
+        (self.repo / "queuekeeper.json").write_text(json.dumps(config))
+        run(self.repo, "git", "commit", "-qam", "Remove the check")
+        identifier, _, error = self.land("fix")
+        self.assertIsNone(identifier)
+        self.assertEqual(mq.Queue(self.repo).all(), [])
+        self.assertIn("is not queued: it removes the check lane, which origin/main's queue.preflight lists", error)
+        self.assertIn("leaves check out of its queue.preflight. Land the change to queue.preflight and the check lane "
+                      "on its own first, and what check reads in a second landing once that is on main", error)
+
+    def test_a_lane_kept_whose_listing_is_dropped_says_the_round_still_runs_it(self):
+        config = self.preflight_check()
+        self.commit("fix", "fix")
+        config["queue"]["preflight"] = []
+        config["lanes"]["check"]["command"] = ["python3", "gone.py"]
+        config["lanes"]["check"]["labels"] = ["elsewhere"]
+        (self.repo / "queuekeeper.json").write_text(json.dumps(config))
+        run(self.repo, "git", "commit", "-qam", "Change the check")
+        identifier, said, error = self.land("fix")
+        self.assertIsNone(error)
+        self.assertEqual(self.state(identifier)["state"], "queued")
+        self.assertIn("so the round runs the check lane", said)
+        self.assertIn("origin/main's queue.preflight lists check", said)
+
     def test_an_entry_that_changes_the_lane_is_told_the_same(self):
         config = self.preflight_check()
         self.commit("fix", "fix", content=FLAGGED)
