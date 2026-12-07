@@ -245,8 +245,11 @@ therefore names that Mac's checkout. `config.queuekeeper_at` reads Queuekeeper's
   a full run nor a later landing gated whole on a base holding them has covered, it gates
   `origin/main` with `lanes_of(config)`, no paths, and so every lane. `Queue.note_landed` records
   `fullRun` or `fullRunFailed`, the main it ran on, on those landed entries; a main that failed is
-  not run again until it moves. On a failure it runs the failed lane before the oldest of them and
-  at each `landedTip` in turn, and raises a session's `Hold` naming the first that fails. The push recomputes this to
+  not run again until it moves. On a failure it first reruns the failed lane, and the lanes after it, on the
+  same commit (`rerun_failed_lane`): a pass records `fullRun` and `fullRunIntermittent` (the lane, its
+  failing check, both logs) on the entries, emits `fullrun.intermittent` and returns without a search or a hold
+  (vocaro/queuekeeper#462). Otherwise it runs the failed lane before the oldest of them and
+  at each `landedTip` in turn, says in the hold when every one passes that the failure looks intermittent, and raises a session's `Hold` naming the first that fails. The push recomputes this to
   decide whether `queue.hookCoveredBy`'s lanes ran, and records it as the lanes a carry-over by path
   must avoid.
 - **Changelog conflicts.** A conflict made only of whole lines both sides added directly below one
