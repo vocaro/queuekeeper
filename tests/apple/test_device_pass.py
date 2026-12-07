@@ -78,7 +78,8 @@ class DevicePass(Fixture):
 
                 def devicectl(command, **_options):
                     self.assertEqual(command[command.index("--device") + 1], udid)
-                    operation = "install" if "install" in command else "launch"
+                    operation = "install" if "install" in command else \
+                        "launch" if "--terminate-existing" in command else "front"
                     events.append(operation)
                     return subprocess.CompletedProcess(command, launch_status if operation == "launch" else 0, "", "")
 
@@ -92,10 +93,44 @@ class DevicePass(Fixture):
                 self.assertEqual(code, launch_status)
                 self.assertEqual(events, [device_notifications.url(device_notifications.SILENCE),
                                           device_notifications.url(device_notifications.RESTORE),
-                                          "install", "launch", *(["launch"] if launch_status else [])])
+                                          "install", "launch", *(["launch"] if launch_status else ["front"])])
                 entry = self.record.entry(key)
                 self.assertEqual(devices.condition(entry), "released")
                 self.assertEqual(entry["notifications"]["restore"], "done")
+
+    def test_app_run_without_notification_setup_launches_and_fronts_the_app_without_shortcuts(self):
+        app = {"app": "/a/Demo.app", "bundle": "com.example.demo", "commit": "a" * 40}
+        events = []
+
+        def devicectl(command, **_options):
+            events.append("install" if "install" in command else
+                          "launch" if "--terminate-existing" in command else "front")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        def run(_bounded, _key, _command, _extra, _said, **_options):
+            return app_builds.install_and_launch(TABLET, app["app"], app["bundle"], run=devicectl,
+                                                 sleep=lambda _: None)
+
+        shortcuts = Devicectl()
+        with patch.object(device_notifications, "run", shortcuts), patch.object(devices, "watched_run", run), \
+                patch.object(app_builds, "say"):
+            self.assertEqual(app_builds.run_on_device(app, "iPad", owner="session-a", wait=0, record=self.record), 0)
+        self.assertEqual(shortcuts.commands, [])
+        self.assertEqual(events, ["install", "launch", "front"])
+
+    def test_the_app_is_brought_to_the_front_last_and_a_failure_to_do_so_does_not_fail_the_launch(self):
+        commands = []
+
+        def devicectl(command, **_options):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 1 if "--activate" in command else 0, "", "no foreground")
+
+        with patch.object(app_builds, "say"):
+            self.assertEqual(app_builds.install_and_launch(PHONE, "/a/Demo.app", "com.example.demo", run=devicectl,
+                                                           sleep=lambda _: None), 0)
+        self.assertIn("--activate", commands[-1])
+        self.assertNotIn("--terminate-existing", commands[-1])
+        self.assertEqual(commands[-1][commands[-1].index("--device") + 1], PHONE)
 
     def test_app_run_uses_an_existing_reservations_notifications_and_leaves_it_held(self):
         app = {"app": "/a/Demo.app", "bundle": "com.example.demo", "commit": "a" * 40}

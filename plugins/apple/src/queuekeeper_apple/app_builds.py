@@ -619,6 +619,29 @@ def device_command(kept):
             "device", "--udid", "{udid}", "--bundle", kept["bundle"], kept["app"]]
 
 
+# Seconds after the launch before the app is brought to the front again: the restore shortcut that ran just before
+# the install ends on the Home Screen, and Queuekeeper can see Shortcuts open but not that the shortcut has finished.
+FRONT_SETTLE = 8
+
+
+def bring_to_front(udid, bundle, run=subprocess.run, sleep=time.sleep):
+    """Launch the running bundle again, activating it, so a late Go to Home Screen does not leave it behind.
+
+    It is a courtesy after a launch that worked, so a failure of it is said and does not fail the command."""
+    sleep(FRONT_SETTLE)
+    try:
+        done = run(["xcrun", "devicectl", "device", "process", "launch", "--device", udid, "--activate", "--", bundle],
+                   capture_output=True, text=True, timeout=LAUNCH_LIMIT)
+    except subprocess.TimeoutExpired:
+        say(f"{bundle} was launched, but bringing it to the front again did not end within {LAUNCH_LIMIT}s")
+        return False
+    if done.returncode:
+        say(f"{bundle} was launched, but bringing it to the front again failed: {(done.stderr or done.stdout).strip()}")
+        return False
+    say(f"brought {bundle} to the front")
+    return True
+
+
 def install_and_launch(udid, app, bundle, run=subprocess.run, sleep=time.sleep):
     """Install app on the device udid and launch it, ending one already running; the exit status."""
     try:
@@ -639,6 +662,7 @@ def install_and_launch(udid, app, bundle, run=subprocess.run, sleep=time.sleep):
             done = subprocess.CompletedProcess([], 124, "", f"no answer within {LAUNCH_LIMIT}s")
         if done.returncode == 0:
             say(f"launched {bundle}")
+            bring_to_front(udid, bundle, run=run, sleep=sleep)
             return 0
         said = (done.stderr or done.stdout).strip()
         if attempt == 1:

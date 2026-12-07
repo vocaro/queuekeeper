@@ -24,7 +24,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
   shows the member and template runtimes and the build the template was warmed on.
 - Use `qk simulator-pool release UDID --reclaim` to discard simulator data at release while keeping its UDID.
 - Use `qk admit --json` to read a structured admission timeout with the wait limit and blocker.
-- `qk app run --iphone` and `--ipad` request notification restoration before launching the app.
+- `qk app run --iphone` and `--ipad` request notification restoration before installing the app, and bring it to the front again about 8 seconds after it launches, so the restore shortcut's Go to Home Screen no longer leaves the Home Screen in front. A failed launch still leaves notifications restored.
 - Release summaries now start in this changelog and ship with the tagged source.
 - The user guide shows how to diagnose a gate waiting for a screen and when it keeps its admission place.
 - Admission's deadline warning shows how long the blocker has held the host and its usual lane time when measured.
