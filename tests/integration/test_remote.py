@@ -7263,8 +7263,7 @@ exec {shlex.quote(real)} "$@"
         """The environment, both Macs' here, with an executable called name on its PATH."""
         tools = Path(self.temp.name) / "tools"
         tools.mkdir(exist_ok=True)
-        (tools / name).write_text("#!/bin/sh\n")
-        (tools / name).chmod(0o755)
+        host_isolation.executable(tools / name, "#!/bin/sh\n")
         return patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
 
     HINT = "`qk admit --here -- "
