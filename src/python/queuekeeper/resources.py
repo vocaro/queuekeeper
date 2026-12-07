@@ -172,7 +172,7 @@ def guard_path(environment):
 FIELDS, LATER = {"pid": int, "start": str, "label": str, "exclusive": bool}, {"model": bool, "admitted": str, "uncertain": bool,
                                                                                 "wholeHost": bool, "origin": dict,
                                                                                 "directory": str, "progressRun": str,
-                                                                                "limitEndsAt": str, "unmovedSeconds": int}
+                                                                                "limitEndsAt": str, "unmovedSeconds": int, "asleep": float}
 # Where work that asks for admission comes from, as JSON: another Mac's runs of a dispatch read it from the Mac that
 # sent them (remote.dispatch), since their own checkout is a copy that names no session (work_origin).
 ORIGIN = "QUEUEKEEPER_ADMISSION_ORIGIN"
@@ -271,6 +271,26 @@ def work_place(environment=None):
 # How long, in whole seconds, the lane that `qk run` runs says the files its admitted work writes may go unchanged
 # (config.unmoved_minutes), for the admission it or what it starts takes to record (unmoved_bound).
 UNMOVED_VARIABLE = "QUEUEKEEPER_LANE_UNMOVED_SECONDS"
+
+
+def asleep_reading():
+    """{"asleep": seconds} of remote.asleep()'s reading as an admission begins, for its guard entry, from which `qk
+    admissions now` says how long this Mac slept while it held (vocaro/queuekeeper#460); {} where it cannot be read.
+    It never raises."""
+    try:
+        from . import offload_host
+        reading = offload_host.asleep()
+    except Exception: return {}  # noqa: BLE001
+    return {"asleep": float(reading)} if isinstance(reading, (int, float)) else {}
+
+
+def slept_while(reading):
+    """Whole seconds this Mac slept since reading, an entry's asleep field, or 0 where it slept too little to name or a
+    reading is missing (offload_host.slept_while). It never raises."""
+    try:
+        from . import offload_host
+        return offload_host.slept_while(reading)
+    except Exception: return 0  # noqa: BLE001
 
 
 def unmoved_bound(environment=None):
@@ -1064,7 +1084,7 @@ class Admission:
         self.origin = work_origin()
         # When the request began to wait, and when it was admitted, by the monotonic clock.
         self.started, self.admitted = time.monotonic(), None
-        self.held_seconds = None
+        self.held_seconds, self.asleep_began = None, None
         self.directory = slot_directory()
         # Each from its environment variable, the host's limits file or the default (#49).
         found = limits()
@@ -1713,10 +1733,12 @@ class Admission:
                 # Publish a complete opening record before the guard. A write failure must leave no admission,
                 # just as a kill before this publication must leave no reservation to recover (#315, #336).
                 self._open_record(born)
+                self.asleep_began = asleep_reading().get("asleep")
                 state["owners"][self.identity] = {"pid": os.getpid(), "start": born, "label": self.label,
                                                    "exclusive": self.exclusive, "model": self.model,
                                                    "admitted": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                                    **({"limitEndsAt": self._limit_ends()} if self.limit else {}),
+                                                   **({"asleep": self.asleep_began} if self.asleep_began is not None else {}),
                                                    **({"timingLane": self.timing_lane} if self.timing_lane else {}),
                                                    **({"wholeHost": True} if self.whole_host else {}),
                                                    **({"origin": self.origin} if self.origin else {}),
@@ -1980,6 +2002,7 @@ class Admission:
             self._settle(release=outcome != "uncertain")
             self.held_seconds = round(time.monotonic() - self.admitted, 3)
             self._log("ended", outcome=outcome, slots=slots, held=self.held_seconds,
+                      **({"sleptSeconds": slept} if (slept := slept_while(self.asleep_began)) else {}),
                       **({"settled": self.settled} if self.settled is not None else {}))
         return False
 
@@ -2685,6 +2708,9 @@ def now_lines(reading, at=None):
                     where = ", ".join([f"slot {slot}" for slot in holder["guaranteed"]]
                                       + [f"slot {slot} (beyond the guaranteed)" for slot in holder["extra"]]) or "no slot"
                 held = f"held {duration(holder['heldSeconds'])}" if holder.get("heldSeconds") is not None else "held for an unknown time"
+                if holder.get("sleptSeconds") and holder.get("heldSeconds") is not None:
+                    held += f" ({duration(holder['heldSeconds'] - holder['sleptSeconds'])} awake: this Mac slept " \
+                            f"{duration(holder['sleptSeconds'])} of it)"
                 # A holder whose process has ended or cannot be checked is freed at admission's next attempt
                 # (vocaro/queuekeeper#23); an uncertain one whose owner still runs is counted until it is recovered.
                 status = ("; its process has ended: admission frees its slots at its next attempt, stopping what is "

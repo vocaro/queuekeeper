@@ -2080,7 +2080,7 @@ class GateWatch:
         self.thread = threading.Thread(target=self.every, name="gate watch", daemon=True)
         self.queue.note(lambda state: state.setdefault("gates", {}).__setitem__(self.role, {
             "lane": lane, "began": began, "entries": list(worker.gating), "head": worker.head(), "log": str(log),
-            "mac": None, "waiting": None}))
+            "mac": None, "waiting": None, "asleep": remote.asleep()}))
 
     def look(self):
         from . import run_progress
@@ -3360,6 +3360,16 @@ def ago(began, at=None):
     return f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
 
 
+def ran_for(began, record, at=None):
+    """How long ago began was, as ago says, and, when this Mac slept through it, how long it was awake and slept: the
+    words `qk progress` uses (run_progress.asleep). record is the gate's or the round's account, whose asleep reading
+    was taken as it began; a sleptSeconds already in it, as `qk queue status --json` gives, is used as it stands."""
+    from . import run_progress
+    sleep = record.get("sleptSeconds") if type(record.get("sleptSeconds")) in (int, float) \
+        else run_progress.slept_since(record.get("asleep"))
+    return ago(began, at) + run_progress.asleep(sleep, max(0, int((at or time.time()) - began)))
+
+
 def entries_word(count):
     return f"{count} entr{'y' if count == 1 else 'ies'}"
 
@@ -3381,7 +3391,7 @@ def round_lines(state, at=None):
     for role, gate in sorted(state.get("gates", {}).items(), key=lambda item: (order.get(item[0], 9), item[0])):
         what = "stacked gate" if role == "stacked" else role
         line = (f"  {what} ({', '.join(gate.get('entries', [])) or 'no entry'}): {gate.get('lane')} lane"
-                f" on {gate.get('mac') or 'no Mac yet'}, running {ago(gate.get('began', 0), at)}")
+                f" on {gate.get('mac') or 'no Mac yet'}, running {ran_for(gate.get('began', 0), gate, at)}")
         if gate.get("waiting"):
             line += f"\n    waiting: {gate['waiting']}"
             if gate.get("waitingSince"): line += f", for {ago(gate['waitingSince'], at)}"
@@ -3561,10 +3571,13 @@ def reading(root, recent=5):
                and not covered(root, entry, entries)]
     # A worker that stopped leaves no round: what it wrote is not the queue's state.
     current = rerun_waits(queue.round_state()) if working else None
+    from . import run_progress
+    if current and (sleep := run_progress.slept_since(current.get("asleep"))): current["sleptSeconds"] = round(sleep)
     for gate in (current or {}).get("gates", {}).values():
         if "progress" in gate:
             gate["progress"] = [record for record in gate["progress"] if lane_progress.valid(record, gate.get("began"))]
         if isinstance(gate.get("began"), (int, float)): gate["runningSeconds"] = round(time.time() - gate["began"])
+        if sleep := run_progress.slept_since(gate.get("asleep")): gate["sleptSeconds"] = round(sleep)
         if remaining := remaining_work(gate): gate["remainingWorkSeconds"] = remaining
         if stuck(gate): gate["stuck"] = stuck(gate)
     # Idle is no live worker and nothing queued, testing or passed (vocaro/queuekeeper#21). A worker between rounds
@@ -3681,7 +3694,7 @@ def ahead_of_round(state, at=None):
     running = [gate for gate in gates if not gate.get("waiting")]
     if running:
         return "; ".join(f"waits for the running gate of {', '.join(gate.get('entries', [])) or 'no entry'}, which "
-                         f"has run {ago(gate.get('began', 0), at)}" for gate in running)
+                         f"has run {ran_for(gate.get('began', 0), gate, at)}" for gate in running)
     if gates:
         return (f"lands ahead of the round of {', '.join(state.get('entries', [])) or 'no entry'}, whose gate waits to "
                 f"start: the worker stops it within about {REMOVAL_POLL:g}s")
@@ -3734,7 +3747,7 @@ def situation(queue, entry, state, at=None):
     ahead = [other for other in state.get("entries", []) if (queue.read(other) or {}).get("state") in WAITING]
     if name and ahead:
         return (("behind", name, tuple(ahead)),
-                f"waits behind round {name} ({', '.join(ahead)}), which has run {ago(state.get('started', 0), at)}")
+                f"waits behind round {name} ({', '.join(ahead)}), which has run {ran_for(state.get('started', 0), state, at)}")
     return ("between", entry["state"]), f"is {entry['state']}, and the worker is between rounds"
 
 
@@ -7867,7 +7880,7 @@ class Worker:
         load = landing_estimate.workload(config, ran, {} if ungated or docs else chosen) \
             if not beside and not self.limit and not parallel and ran is not None else None
         self.round_timing = {"entries": [entry["id"] for entry in applied], "started": time.time(),
-                             "workload": load} if load else None
+                             "asleep": remote.asleep(), "workload": load} if load else None
         self.begun(round_name, head, base, applied, beside, workload=load)
         # Docs entries can land beside these gates (docs_beside, #394). A bisect can test later entries against
         # main in a separate checkout if the Macs running its checks leave another eligible.
@@ -8209,7 +8222,7 @@ class Worker:
         if self.limit:
             bisect = {"suspects": self.suspects, "older": len(applied), "newer": len(beside.newer) if beside else 0}
         def change(state):
-            state.update(round=round_name, started=time.time(), head=head, base=base, pid=os.getpid(),
+            state.update(round=round_name, started=time.time(), asleep=remote.asleep(), head=head, base=base, pid=os.getpid(),
                          entries=[entry["id"] for entry in applied], bisect=bisect, adopted=adopted, waiting=None,
                          waitingSince=None, workload=workload)
             state.pop("failure", None)
@@ -9267,7 +9280,10 @@ class Worker:
         mac = landing_estimate.destination(getattr(self, "ran_where", ""))
         if not timing or timing["entries"] != [entry["id"] for entry in batch] or flakes or self.reused_gates or not mac:
             return {}
-        return {"roundSeconds": round(time.time() - timing["started"], 1), "workload": timing["workload"], "mac": mac}
+        from . import run_progress
+        sleep = run_progress.slept_since(timing.get("asleep"))
+        return {"roundSeconds": round(time.time() - timing["started"], 1), "workload": timing["workload"], "mac": mac,
+                **({"sleptSeconds": round(sleep)} if sleep else {})}
 
     def push_passed(self, passed):
         """Push the batch whose pass keep recorded, when it is still the batch that passed: the same entries, none

@@ -513,6 +513,12 @@ the full checklist, including Xcode, simulator runtimes, private sources and sig
 
 ### Keep the queue running
 
+Keep the Mac that runs the queue's worker and its lanes on power and awake, as the second Mac's
+[Power step](#setting-up-a-mac) asks. A sleeping Mac stops the gate it runs, whose lanes measure the sleep as
+run time. Idle sleep is the only sleep a session or a "keep awake" preference can prevent: a closed
+lid still sleeps the Mac, whatever holds it awake. When a run did span a sleep, `qk queue status`,
+`qk land --wait`, `qk queue wait` and `qk admissions now` say so ([below](#how-long-the-mac-slept)).
+
 A queue worker starts by itself when you run `qk land` and exits when nothing is waiting. To also
 check for waiting work at login and every two minutes, set up the signed queue launcher below. It
 also avoids a macOS restriction that can cut a background worker off from the local network
@@ -976,6 +982,15 @@ that test's issue before you land again, so the flake becomes somebody's to fix.
   lane once more before blaming any entry. A pass is recorded on the entries as `stoppedLane` and in the log. A
   failure that returns says a lane was stopped there and what was set aside. Queuekeeper's own results and
   logs, and what the lane's provision step wrote, are never moved.
+- <a id="how-long-the-mac-slept"></a>**When the Mac sleeps during a run.** The worker reads how long the Mac has slept
+  as each round, gate and admission begins. If the Mac slept a minute or more since, the time a gate or round
+  has run and the time an admission has held gets what `qk progress` says: `running 2h46m (29m awake: this
+  Mac slept 2h17m of it)`. This covers `qk queue status` and `qk land --wait` and `qk queue wait`
+  (`has run ...`), and `qk admissions now` (`held ...`), while the run goes on. In `--json`, a gate and the
+  round carry `sleptSeconds` beside `asleep`, the reading taken as they began, and a holder carries
+  `sleptSeconds` beside `heldSeconds`. A passed batch's `batch.passed` event and an admission's
+  `ended` log line carry `sleptSeconds` once the run is over. A run with no sleep, or one under a minute,
+  says nothing new. A restart of the Mac, which resets the clock, reads as no sleep.
 - **After a failure**, `qk queue status` and `qk land --wait` follow it: the worker reading the
   failure, the failed tests waiting to rerun alone, then each rerun with its log and what its
   admission waits for.

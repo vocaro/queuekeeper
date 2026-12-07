@@ -140,6 +140,17 @@ def slept(wall, woke, now, awake_now):
     return gap if gap >= SLEPT_NOTED else 0
 
 
+def slept_since(reading, now_reading=None):
+    """Seconds this Mac slept since reading, which remote.asleep() gave when a run began, or 0 where either reading is
+    missing, the clock went back (a restart), or the sleep was too short to name (SLEPT_NOTED). now_reading is the
+    later reading, remote.asleep()'s now when omitted."""
+    from . import remote
+    later = remote.asleep() if now_reading is None else now_reading
+    if not all(type(value) in (int, float) for value in (reading, later)) or later < reading: return 0
+    gap = later - reading
+    return gap if gap >= SLEPT_NOTED else 0
+
+
 def asleep(sleep, seconds):
     """What a stretch of seconds said with span() adds when this Mac slept for sleep of them: nothing when it did not."""
     return f" ({span(seconds - sleep)} awake: this Mac slept {span(sleep)} of it)" if sleep else ""

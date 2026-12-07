@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk queue status`, the `qk land --wait` and `qk queue wait` heartbeats and `qk admissions now` say when this Mac slept during a gate, round or hold, as `qk progress` does (`running 2h46m (29m awake: this Mac slept 2h17m of it)`); their `--json` adds `sleptSeconds` beside `began` and `heldSeconds`, and `batch.passed` events and admission `ended` log lines carry it once the run is over. The user guide now asks that the Mac running the worker stay on power and awake, noting that a closed lid still sleeps.
 - A top-level `labels` in `queuekeeper.json` lists host labels that every admitted lane, `qk admit` and bare runner such as `qk unittest` in the project needs of its Mac, so commands no lane selects, such as a render run by hand, are placed too. A lane's own `labels` and a `--label` add to them. The admission line says the labels come from the project. A project without it places as before.
 - `qk admissions now` lists a lane the merge queue's worker started as from the merge queue, naming its round and entries, in text and in the `queue` field of the JSON `origin`, on the Mac that runs it and on another that a dispatch sent it to.
 - A full run of `main` that fails a lane runs that lane again on the same commit before searching the owed landings. A pass is recorded as an intermittent failure in `qk queue status` and the queue's events, with no search and no hold; a search that finds every landing passing says in its hold that the failure looks intermittent.

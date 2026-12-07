@@ -1765,11 +1765,7 @@ def asleep():
     through sleep less one that stops for it. On macOS those are CLOCK_MONOTONIC_RAW and CLOCK_UPTIME_RAW,
     which clock_gettime(3) describes as the same clock but for sleep; on Linux, CLOCK_BOOTTIME and
     CLOCK_MONOTONIC. Only a difference of two readings means anything."""
-    for running, stopping in [("CLOCK_MONOTONIC_RAW", "CLOCK_UPTIME_RAW"), ("CLOCK_BOOTTIME", "CLOCK_MONOTONIC")]:
-        if hasattr(time, running) and hasattr(time, stopping):
-            try: return time.clock_gettime(getattr(time, running)) - time.clock_gettime(getattr(time, stopping))
-            except OSError: return None
-    return None
+    return offload_host.asleep()
 
 
 def heartbeat(channel, seconds):
