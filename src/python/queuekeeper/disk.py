@@ -503,7 +503,7 @@ def kept_results(host, usage, sizes):
         if not found: continue
         counted = ", ".join(f"{lane} at {len(folders)} commit{'s' if len(folders) != 1 else ''}"
                             for lane, folders in sorted(found.items()))
-        gone = remote.results_past_rule(base, host.now)
+        gone = remote.results_past_rule(base)
         idle = host.now - max(remote.kept_results_at(folder) for folders in found.values() for folder in folders)
         use = usage.of(base)
         if use:
@@ -511,7 +511,7 @@ def kept_results(host, usage, sizes):
                               None, idle))
         elif gone:
             items.append(Item("kept-results", str(base), CANDIDATE, f"{counted}; {len(gone)} past the rule, which "
-                              f"{remote.KEPT_RESULTS_RULE}", sum(sizes.of(part) for folder in gone for part in remote.kept_folders(folder)),
+                              f"{remote.KEPT_RESULTS_RULE}", sum(sizes.of(folder) for folder in gone),
                               ["python3", str(TOOLKIT_ROOT / "bin/qk"), "remote", "prune-results", str(main)], idle))
         else:
             items.append(Item("kept-results", str(base), KEPT, f"{counted}; none past the rule, which "

@@ -1227,6 +1227,11 @@ def superseded(run):
     if not process.isdigit() or lane_wait.alive(int(process)): return False
     try: receipt = json.loads((run / "source.json").read_text())
     except (OSError, ValueError): return False
+    return run_passed(receipt)
+
+
+def run_passed(receipt):
+    """Whether a run's receipt, a dispatch's or one kept by commit, says its work passed."""
     result = receipt.get("result") if isinstance(receipt, dict) else None
     if not isinstance(result, dict) or result.get("exitStatus") != 0 or result.get("stopped"): return False
     if result.get("stage", "work") != "work" or result.get("outcome", "passed") != "passed": return False
@@ -1337,19 +1342,18 @@ def kept_lane(folder):
 
 
 def kept_folders(folder):
-    """A folder all_kept_results lists and, for LANE.results, its sibling LANE.attempts when there is one: what
-    pruning it removes."""
+    """A folder all_kept_results lists and, for LANE.results, its sibling LANE.attempts when there is one: all that
+    is kept of the lane's results at that commit."""
     beside = kept_attempts(folder.parent, kept_lane(folder))
     return [folder] + ([beside] if beside != folder and beside.is_dir() and not beside.is_symlink() else [])
 
 
-# The rule by which qk disk reclaims kept results (vocaro-engineering#218): a lane's results stay at its newest
-# KEPT_RESULTS_PER_LANE commits, and at every commit whose run is under KEPT_RESULTS_DAYS old. Receipts are never
-# pruned: they are small, and eng release, checkpoints and `qk remote passed` read them.
-KEPT_RESULTS_PER_LANE = 10
-KEPT_RESULTS_DAYS = 14
-KEPT_RESULTS_RULE = (f"keeps each lane's results at its newest {KEPT_RESULTS_PER_LANE} commits and at every commit "
-                     f"kept in the last {KEPT_RESULTS_DAYS} days, and never removes a receipt")
+# The rule by which qk disk reclaims kept results (vocaro-engineering#218), by state alone, never by age or count
+# (vocaro-engineering#571; results_past_rule). Receipts are never pruned: they are small, and eng release,
+# checkpoints and `qk remote passed` read them.
+KEPT_RESULTS_RULE = ("removes a run's results once it passed, a later commit's results for its lane are kept and the "
+                     "process that kept them has ended, keeps those of a failed or unmeasured run, and never removes "
+                     "a receipt")
 
 
 def kept_results_at(folder):
@@ -1361,7 +1365,7 @@ def kept_results_at(folder):
 
 def all_kept_results(base):
     """Every LANE.results/ in a store, as {LANE: [folder, newest first]}, and every LANE.attempts/ at a commit whose
-    latest run kept no results, so that earlier attempts there are read and pruned too (kept_runs, kept_folders)."""
+    latest run's results are not there, so that earlier attempts there are read and pruned too (kept_runs, kept_folders)."""
     found = {}
     if not Path(base).is_dir(): return found
     for commit in Path(base).iterdir():
@@ -1372,33 +1376,54 @@ def all_kept_results(base):
         for folder in commit.glob("*.attempts"):
             lane = kept_lane(folder)
             if folder.is_dir() and not folder.is_symlink() and not kept_results(commit, lane).is_dir() \
-                    and attempts(folder):
+                    and any((own / "results").is_dir() for _, own in attempts(folder)):
                 found.setdefault(lane, []).append(folder)
     for lane, folders in found.items():
         folders.sort(key=lambda folder: (kept_results_at(folder), folder.parent.name), reverse=True)
     return found
 
 
-def results_past_rule(base, now=None):
-    """The kept results of a store (store(root)) that KEPT_RESULTS_RULE removes."""
-    now = time.time() if now is None else now
-    return [folder for folders in all_kept_results(base).values() for index, folder in enumerate(folders)
-            if index >= KEPT_RESULTS_PER_LANE and now - kept_results_at(folder) >= KEPT_RESULTS_DAYS * 86400]
+def run_place(results):
+    """For a run's results folder that kept_runs names: its commit's directory in the store, its lane, and the
+    receipt of that run."""
+    if results.name == "results":  # COMMIT/LANE.attempts/N/results; a latest run's is COMMIT/LANE.results
+        return results.parents[2], kept_lane(results.parents[1]), results.parent / "receipt.json"
+    lane = kept_lane(results)
+    return results.parent, lane, results.parent / f"{lane}.json"
 
 
-def prune_results(base, now=None):
-    """Remove the kept results past KEPT_RESULTS_RULE, with their commit's earlier attempts, leaving every receipt, and
-    return their paths. Each is first renamed aside, so a run keeping that lane's results at that commit meanwhile keeps its own."""
+def done_with(results):
+    """Whether a run's kept results may go once a later commit's results for its lane are kept (results_past_rule),
+    by its receipt: the run passed, and the process that kept it, keptByProcess, has ended, so that nothing still
+    reads them as its own. A failed, stopped or unmeasured run, one whose receipt cannot be read and one that names
+    no process stay."""
+    try: receipt = json.loads(run_place(results)[2].read_text())
+    except (OSError, ValueError): return False
+    process = receipt.get("keptByProcess") if isinstance(receipt, dict) else None
+    return type(process) is int and process > 0 and not lane_wait.alive(process) and run_passed(receipt)
+
+
+def results_past_rule(base):
+    """The runs' results folders in a store (store(root)) that KEPT_RESULTS_RULE removes. A commit is later than
+    another for a lane when the lane's receipt there was kept after it, whatever their history."""
+    past = []
+    for folders in all_kept_results(base).values():
+        later = False
+        for folder in folders:  # newest first
+            if later: past += [results for _, results in kept_runs(folder) if done_with(results)]
+            later = later or folder.name.endswith(".results")
+    return past
+
+
+def prune_results(base):
+    """Remove the runs' results that KEPT_RESULTS_RULE removes, leaving every receipt, and return their paths. Each
+    is judged again under the lock keep holds, so that a run kept there meanwhile keeps its own."""
     pruned = []
-    for found in results_past_rule(base, now):
-        gone = False
-        for folder in kept_folders(found):
-            aside = folder.parent / f".{folder.name}.pruned.{os.getpid()}"
-            try: folder.rename(aside)
-            except OSError: continue
-            shutil.rmtree(aside, ignore_errors=True)
-            gone = gone or folder == found
-        if gone: pruned.append(found)
+    for results in results_past_rule(base):
+        with results_lock(Path(base), run_place(results)[1]):
+            if not done_with(results): continue
+            shutil.rmtree(results, ignore_errors=True)
+        if not results.exists(): pruned.append(results)
     return pruned
 
 
@@ -1423,7 +1448,8 @@ def keep(kept, lane, receipt, results=None):
     checkout slot or the next run here would overwrite (vocaro-engineering#218). An earlier run's kept
     results, with its receipt, become an attempt of their own (keep_attempt), so that a rerun at one
     commit adds to the per-test history rather than replacing it (vocaro/queuekeeper#2). A run that wrote
-    nothing there, or more than KEPT_RESULTS_LIMIT, keeps none of its own."""
+    nothing there, or more than KEPT_RESULTS_LIMIT, keeps none of its own. With results kept, keptByProcess
+    is this process, whose end pruning waits for (done_with)."""
     kept.mkdir(parents=True, exist_ok=True)
     folder, pid = kept_results(kept, lane), os.getpid()
     fresh = kept / f".{lane}.results.{pid}"
@@ -1436,7 +1462,7 @@ def keep(kept, lane, receipt, results=None):
             for path in files:
                 (fresh / path.relative_to(results)).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, fresh / path.relative_to(results))
-            receipt = {**receipt, "keptResults": folder.name}
+            receipt = {**receipt, "keptResults": folder.name, "keptByProcess": pid}
         except OSError as error:
             shutil.rmtree(fresh, ignore_errors=True)
             print(f"remote: {lane}'s results were not kept by commit in {folder}: {error}", file=sys.stderr, flush=True)
@@ -1445,9 +1471,12 @@ def keep(kept, lane, receipt, results=None):
               f"they stay only in {results}", file=sys.stderr, flush=True)
     partial = kept / f".{lane}.json.{pid}"
     partial.write_text(json.dumps(receipt, indent=2) + "\n")
-    keep_attempt(kept, lane)
-    if fresh.is_dir(): fresh.rename(folder)
-    partial.replace(kept / f"{lane}.json")
+    # The receipt goes in before its results, so that no results stand beside an earlier run's receipt, by which
+    # pruning would judge them.
+    with results_lock(kept.parent, lane):
+        keep_attempt(kept, lane)
+        partial.replace(kept / f"{lane}.json")
+        if fresh.is_dir(): fresh.rename(folder)
 
 
 def keep_here(root, lane, receipt, status, whole=True, results=None):

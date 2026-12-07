@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk disk` and `qk remote prune-results` no longer keep lane results by a lane's newest 10 commits and 14 days. A passing run's results go once a later commit's results for the same lane are kept and the process that kept them has ended; a failed or unmeasured run's stay, and receipts are never removed. Results kept by earlier versions name no process, so they stay until you remove them. After pruning, `qk results history` sees fewer passing runs and overstates failure rates.
 - `qk admissions now` lists a lane the merge queue's worker started as from the merge queue, naming its round and entries, in text and in the `queue` field of the JSON `origin`, on the Mac that runs it and on another that a dispatch sent it to.
 - A full run of `main` that fails a lane runs that lane again on the same commit before searching the owed landings. A pass is recorded as an intermittent failure in `qk queue status` and the queue's events, with no search and no hold; a search that finds every landing passing says in its hold that the failure looks intermittent.
 - `qk doctor`, `qk remote setup` and a lane that exits 70 on an unpinned sibling now name a `~/Development/FOLDER` that has no `.git`, as moved evidence can leave, and say how to make it a checkout while keeping its contents.
