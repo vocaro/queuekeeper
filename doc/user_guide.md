@@ -2510,7 +2510,8 @@ qk admissions waits [--since WHEN] [--kind screen]   # how often and how long la
 
 `qk admissions now` asks every Mac at once and changes nothing. For each holder it shows the
 slots, kind, hold time, CPU, and where the work comes from: repository, branch, worktree, agent
-session and Mac; for each waiter, its wait and reason. A Mac it can't read within 10 seconds is
+session and Mac; a lane the merge queue's worker started says `from the merge queue, round R (entries A, B)`
+before these, with no session, and the JSON origin's `queue` field says the same; for each waiter, its wait and reason. A Mac it can't read within 10 seconds is
 shown as unknown, never idle. A holder whose process has ended is shown as ended; admission frees
 it at its next attempt. A live whole-host queue place held while its lane waits elsewhere names
 the sending Mac in the waiting list and as `heldFor` in JSON.

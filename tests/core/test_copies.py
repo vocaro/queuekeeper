@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -252,6 +253,26 @@ class Elsewhere(Fixture):
             kept = merge_queue.environment()
         self.assertFalse(set(kept) & resources.AGENT_SESSION_VARIABLES)
         self.assertEqual(resources.coding_agent(kept), {})
+
+    def test_a_worker_lanes_origin_names_the_merge_queue_and_a_plain_run_does_not(self):
+        worker = types.SimpleNamespace(round_label="round R1 (entries 4, 5)")
+        lane = {resources.QUEUE_ROUND: merge_queue.Worker.round_variable(worker)[resources.QUEUE_ROUND]}
+        with patch.dict(os.environ, lane):
+            origin = resources.work_origin()
+        self.assertEqual(origin["queue"], "round R1 (entries 4, 5)")
+        self.assertTrue(resources.whence(origin).startswith("the merge queue, round R1 (entries 4, 5), "))
+        self.assertEqual(resources.clean_origin({"queue": "x" * 999})["queue"], "x" * resources.ORIGIN_LIMIT)
+        self.assertEqual(merge_queue.Worker.round_variable(types.SimpleNamespace()), {})
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(resources.QUEUE_ROUND, None)
+            plain = resources.work_origin()
+        self.assertNotIn("queue", plain or {})
+        self.assertNotIn("merge queue", resources.whence(plain) or "")
+        self.assertEqual(resources.whence({"queue": "round R (entries 1)", "mac": "m"}),
+                         "the merge queue, round R (entries 1), mac m")
+        with patch.dict(os.environ, lane):
+            self.assertNotIn(resources.QUEUE_ROUND, merge_queue.environment())
+        self.assertEqual(offload_host.origin_of({"queue": "round R (entries 1)"}), {"queue": "round R (entries 1)"})
 
     def test_a_process_of_a_copy_restarts_when_the_newest_copy_changes(self):
         copy = copies.newest(self.checkout)
