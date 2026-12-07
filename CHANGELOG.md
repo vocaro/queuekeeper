@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk admissions` lists the lanes a merge queue worker runs as the queue's, not as the agent session whose `qk land` started the worker, so that session's closeout no longer waits on them.
 - The user guide shows how to recover a replaced commit by its kept ref from a fresh clone.
 - Android `qk emulator-pool reap --dry-run` shows last-use evidence for recently released members inside the retention window.
 - Install the Claude pane from Queuekeeper's current-copy link when following `main`.
