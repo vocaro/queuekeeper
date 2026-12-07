@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+## 2.0.0 - 2026-12-07
+
 ### Breaking changes
 
 - JSON fields that held a median expected time are renamed, with no aliases; a script reading the old names gets nothing. In `qk dashboard now --json` and the Queue panel's data, a round's `medianGateSeconds` is `usualGateSeconds`, `{low, high}`. A gate tile's `bar.usual` is `bar.low` and `bar.high`, and `bar.text` is a list of strings and times, not a string. A lane's live timing record, its receipt's `timing` summary and a dispatch's timing state name `medianSeconds` and `p90Seconds` as `usualLowSeconds` and `usualHighSeconds`.
