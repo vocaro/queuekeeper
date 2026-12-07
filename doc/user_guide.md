@@ -2017,8 +2017,10 @@ These observations come from every whole run kept at each commit and reflect the
 disk. A rerun at the same commit keeps the earlier run's results, with its receipt, as a numbered
 attempt beside the latest run's, `COMMIT/LANE.attempts/N/`, so a gate that failed and then passed
 at one commit shows both, and each line names its attempt when a commit has more than one. Each
-lane keeps its newest 20 earlier attempts at a commit, and pruning a commit's results removes its
-attempts too. Results kept before attempts were kept show only the latest run at their commit.
+lane keeps its newest 20 earlier attempts at a commit. Results kept before attempts were kept show
+only the latest run at their commit. [Pruning](#what-may-be-deleted) removes passing runs'
+results and keeps failed ones, so after it the totals and failure shares below overstate how often
+a test fails.
 
 The flake history follows the totals. For each identity it gives the share of measured runs (passed
 or failed) that failed, and the share of commits at which one result file, the same device or shard,
@@ -4951,7 +4953,7 @@ open file or an argument inside it. The rules for each category:
 | SwiftPM's cache | Its clones and artifacts, which SwiftPM fetches again |
 | The system Python's bytecode (`~/Library/Caches/com.apple.python`) | Idle and unused, for the folder of each project in `--development` that has a `queuekeeper.json` and of Queuekeeper's own checkout. The rest of that cache, and every other cache in `~/Library/Caches` (such as Homebrew's or VS Code's), is not Queuekeeper's and is not listed |
 | Unity projects' `Library`, `Temp` and `Logs` | Idle, no editor has the project open, and Git ignores the folder and tracks nothing in it. Otherwise kept |
-| Kept lane results | Beyond each lane's newest 10 commits and older than 14 days; removed, with that commit's earlier attempts, by `qk remote prune-results CHECKOUT`. Receipts are never removed |
+| Kept lane results | A passing run's, once a later commit's results for the same lane are kept and the process that kept it has ended; removed by `qk remote prune-results CHECKOUT`. A failed or unmeasured run's stay, as do results whose receipt names no process, which earlier versions kept. No age or count decides it. Receipts are never removed |
 | Pinned checkouts | Unused by any run for a week and by any process, or a `COMMIT.ready` file with no checkout left beside it; removed by `qk disk --prune-pins` |
 
 **No runtime is removed while any simulator on this Mac runs or is reserved**, on any runtime: they

@@ -208,19 +208,23 @@ class KeptResultsTests(Fixture):
         from queuekeeper import remote
         self.remote, self.store, self.now = remote, self.main / ".git/queuekeeper/remote", time.time()
 
-    def kept(self, commit, days, lane="gate"):
+    def kept(self, commit, age, lane="gate"):
+        """A passing run's results, kept by a process that has ended, age runs ago."""
         folder = self.store / commit / f"{lane}.results"
         (folder / "suites").mkdir(parents=True)
         (folder / "suites/shard.log").write_text("passed after 0.7 seconds\n")
         receipt = self.store / commit / f"{lane}.json"
-        receipt.write_text(json.dumps({"lane": lane, "commit": commit, "keptResults": folder.name}))
-        os.utime(receipt, (self.now - days * 86400,) * 2)
+        ended = subprocess.Popen([sys.executable, "-c", ""])
+        ended.wait()
+        receipt.write_text(json.dumps({"lane": lane, "commit": commit, "keptResults": folder.name,
+                                       "keptByProcess": ended.pid, "result": {"exitStatus": 0}}))
+        os.utime(receipt, (self.now - age,) * 2)
         return folder
 
     def fill(self):
-        newest = self.remote.KEPT_RESULTS_PER_LANE
-        folders = [self.kept(f"c{index:02}", index * 3) for index in range(newest + 2)]
-        return folders[:newest], folders[newest:]
+        """The latest commit's results, which stay, and two earlier ones' that the rule removes."""
+        folders = [self.kept(f"c{index:02}", index) for index in range(3)]
+        return folders[:1], folders[1:]
 
     def test_results_past_the_rule_are_a_candidate_and_within_it_are_kept(self):
         young, old = self.fill()

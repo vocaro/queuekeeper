@@ -8179,70 +8179,103 @@ class KeptSlotsTests(unittest.TestCase):
 
 
 class KeptResultsPruneTests(unittest.TestCase):
-    """The rule by which qk disk reclaims the lane results kept by commit beside the receipts (#218)."""
+    """The rule by which qk disk reclaims the lane results kept by commit beside the receipts (#218), by state alone
+    (vocaro-engineering#571)."""
+    PASSED = {"exitStatus": 0, "outcome": "passed", "stopped": False}
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base, self.now = Path(self.temp.name) / "store", time.time()
+        self.base, self.order = Path(self.temp.name) / "store", itertools.count(1)
         results = Path(self.temp.name) / "results"
         (results / "suites").mkdir(parents=True)
         (results / "suites/shard.log").write_text("passed after 0.7 seconds\n")
         self.results = results
+        ended = subprocess.Popen([sys.executable, "-c", ""])
+        ended.wait()
+        self.ended = ended.pid
 
-    def kept(self, commit, lane, days):
-        remote.keep(self.base / commit, lane, {"lane": lane, "commit": commit}, self.results)
-        stamp = self.now - days * 86400
+    def kept(self, commit, lane="gate", result=PASSED, writer=None, results=True):
+        """Keep a run as the process writer, an ended one by default, later than every run kept before it."""
+        with patch.object(remote.os, "getpid", return_value=writer or self.ended):
+            remote.keep(self.base / commit, lane, {"lane": lane, "commit": commit, "result": result},
+                        self.results if results else None)
+        stamp = 1_000_000 + next(self.order)
         os.utime(self.base / commit / f"{lane}.json", (stamp, stamp))
         return self.base / commit / f"{lane}.results"
 
-    def test_a_lane_keeps_its_newest_commits_and_its_recent_ones_and_every_receipt(self):
-        days = remote.KEPT_RESULTS_DAYS
-        gate = [self.kept(f"c{index:02}", "gate", index * 2) for index in range(remote.KEPT_RESULTS_PER_LANE + 3)]
-        # Another lane is counted apart: one old commit is within its own newest.
-        check = self.kept("c99", "check", days * 3)
-        # Recent runs beyond the newest are kept: c10 is past the count but under the age.
-        expected = [folder for index, folder in enumerate(gate)
-                    if index >= remote.KEPT_RESULTS_PER_LANE and index * 2 >= days]
-        self.assertTrue(expected)
-        self.assertNotIn(gate[remote.KEPT_RESULTS_PER_LANE - 1], expected)
-        self.assertEqual(sorted(remote.results_past_rule(self.base, self.now)), sorted(expected))
+    def test_a_passing_runs_results_go_once_a_later_commit_keeps_the_lanes_and_its_writer_ended(self):
+        old = self.kept("c1")
+        check = self.kept("c2", "check")
+        # Another lane's later results do not count, so the gate's only results stay.
+        self.assertEqual(remote.results_past_rule(self.base), [])
+        newest = self.kept("c3")
+        self.assertEqual(remote.results_past_rule(self.base), [old])
         # Listing them removes nothing.
-        self.assertTrue(all(folder.exists() for folder in gate + [check]))
-        self.assertEqual(sorted(remote.prune_results(self.base, self.now)), sorted(expected))
-        for folder in gate + [check]:
-            with self.subTest(folder=folder.parent.name):
-                self.assertEqual(folder.exists(), folder not in expected)
-                # Every receipt stays, still naming its results.
-                receipt = json.loads((folder.parent / f"{folder.name[:-len('.results')]}.json").read_text())
-                self.assertEqual(receipt["keptResults"], folder.name)
-        self.assertEqual([path.name for path in self.base.glob("*/.*")], [])
-        # Within the rule, a second prune removes nothing more.
-        self.assertEqual(remote.prune_results(self.base, self.now), [])
+        self.assertTrue(old.exists())
+        self.assertEqual(remote.prune_results(self.base), [old])
+        self.assertEqual([old.exists(), check.exists(), newest.exists()], [False, True, True])
+        # Every receipt stays, still naming its results.
+        self.assertEqual(json.loads((old.parent / "gate.json").read_text())["keptResults"], "gate.results")
+        self.assertEqual(remote.prune_results(self.base), [])
 
-    def test_pruning_a_commits_results_removes_its_earlier_attempts_too(self):
-        days = remote.KEPT_RESULTS_DAYS
-        gate = [self.kept(f"c{index:02}", "gate", days + index) for index in range(remote.KEPT_RESULTS_PER_LANE + 1)]
-        # The oldest commit ran twice, and the newest ran three times, its latest keeping no results.
-        oldest = gate[-1]
-        self.kept(oldest.parent.name, "gate", days * 3)
-        remote.keep(self.base / "c00", "gate", {"lane": "gate"}, self.results)
-        remote.keep(self.base / "c00", "gate", {"lane": "gate"})
-        newest = self.base / "c00/gate.attempts"
-        self.assertEqual(remote.all_kept_results(self.base)["gate"][0], newest)
-        self.assertTrue((oldest.parent / "gate.attempts/1/results").is_dir())
-        self.assertEqual(remote.results_past_rule(self.base, self.now), [oldest])
-        self.assertEqual(remote.prune_results(self.base, self.now), [oldest])
-        self.assertFalse(oldest.exists())
-        self.assertFalse((oldest.parent / "gate.attempts").exists())
-        self.assertTrue((oldest.parent / "gate.json").exists())
+    def test_results_stay_while_the_process_that_kept_them_lives(self):
+        old = self.kept("c1", writer=os.getpid())
+        self.kept("c2")
+        self.assertEqual(json.loads((old.parent / "gate.json").read_text())["keptByProcess"], os.getpid())
+        self.assertEqual(remote.prune_results(self.base), [])
+        self.assertTrue(old.exists())
+        with patch.object(remote.lane_wait, "alive", return_value=False):
+            self.assertEqual(remote.prune_results(self.base), [old])
+
+    def test_a_failed_unmeasured_or_unreadable_runs_results_stay(self):
+        stay = {"failed": {"exitStatus": 1, "outcome": "failed"},
+                "unmeasured": {"exitStatus": 3, "outcome": "unmeasured"},
+                "stopped": {**self.PASSED, "stopped": True},
+                "judged": {**self.PASSED, "receipt": {"outcome": "failed"}}}
+        folders = [self.kept(commit, result=result) for commit, result in stay.items()]
+        # One kept with no process named, and one whose receipt cannot be read.
+        for commit, text in [("unnamed", json.dumps({"result": self.PASSED})), ("unreadable", "{")]:
+            folders.append(self.kept(commit))
+            receipt = self.base / commit / "gate.json"
+            stamp = receipt.stat().st_mtime
+            receipt.write_text(text)
+            os.utime(receipt, (stamp, stamp))
+        self.kept("newest")
+        self.assertEqual(remote.prune_results(self.base), [])
+        self.assertTrue(all(folder.exists() for folder in folders))
+
+    def test_each_run_at_an_older_commit_is_judged_by_itself(self):
+        self.kept("c1", result={"exitStatus": 1, "outcome": "failed"})
+        self.kept("c1")
+        latest = self.kept("c1")
+        only = self.kept("c2")
+        self.kept("c2")
+        newest = self.kept("c3")
+        self.kept("c3")
+        attempts = self.base / "c1/gate.attempts"
+        self.assertEqual(sorted(remote.prune_results(self.base)),
+                         sorted([attempts / "2/results", latest, self.base / "c2/gate.attempts/1/results", only]))
+        # The failed attempt keeps its number, and every attempt its receipt.
+        self.assertEqual([number for number, _ in remote.kept_runs(attempts)], [1])
+        self.assertTrue((attempts / "2/receipt.json").is_file())
+        # A commit with no results left is no longer listed; the latest commit keeps every attempt.
+        self.assertEqual(remote.all_kept_results(self.base)["gate"], [newest, attempts])
         self.assertEqual([number for number, _ in remote.kept_runs(newest)], [1, 2])
+
+    def test_a_later_commit_that_kept_no_results_removes_none(self):
+        old = self.kept("c1")
+        self.kept("c2", results=False)
+        self.assertEqual(remote.all_kept_results(self.base)["gate"], [old])
+        self.assertEqual(remote.prune_results(self.base), [])
+        self.assertTrue(old.exists())
 
     def test_a_store_with_no_kept_results_prunes_nothing(self):
         self.assertEqual(remote.results_past_rule(self.base), [])
-        remote.keep(self.base / "c00", "gate", {"lane": "gate"})
+        self.kept("c1", results=False)
         self.assertEqual(remote.all_kept_results(self.base), {})
-        self.assertEqual(remote.prune_results(self.base, self.now + 365 * 86400), [])
-        self.assertTrue((self.base / "c00/gate.json").exists())
+        self.assertEqual(remote.prune_results(self.base), [])
+        self.assertTrue((self.base / "c1/gate.json").exists())
 
 
 class AdmissionRecoveryThereTests(unittest.TestCase):
