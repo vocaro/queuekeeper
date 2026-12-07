@@ -4507,10 +4507,58 @@ class Inputs(PathLanes, Fixture):
         self.assertIn("the full run on main at", held, said.getvalue())
         self.assertIn(f"it first fails where {bad} landed", held)
         self.assertIn("no gate lane ran", held)
-        # The whole gate, the lane before the oldest of them, at the first and at the second.
-        self.assertEqual(self.gates(), 4, said.getvalue())
+        # The whole gate, its rerun, the lane before the oldest of them, at the first and at the second.
+        self.assertEqual(self.gates(), 5, said.getvalue())
         head = run(self.repo, "git", "rev-parse", "origin/main")
         self.assertEqual(self.state(bad)["fullRunFailed"], head)
+
+    def failing_full_run(self, failures):
+        """Land two partial gates, then work with the app lane failing in a run on main (a round named for main, or
+        its rerun when failures is 2) as an intermittent failure does, though its lane passes."""
+        self.full_run_after(2)
+        self.commit("src/a.py", "a")
+        [first] = self.add("a")
+        self.work()
+        self.commit("app/b.py", "b")
+        [second] = self.add("b")
+        original, rounds = mq.Worker.gate, []
+        def gate(worker, lanes, name, **options):
+            result = original(worker, lanes, name, **options)
+            if name.endswith(("-main", "-main-rerun")):
+                rounds.append(name)
+                if len(rounds) <= failures:
+                    worker.failed_lane = "app"
+                    return 1, result[1]
+            return result
+        with contextlib.redirect_stdout(io.StringIO()) as said, patch.object(mq.Worker, "gate", gate):
+            self.work()
+        return first, second, rounds, said.getvalue()
+
+    def test_a_lane_that_fails_a_full_run_and_passes_a_rerun_is_recorded_as_intermittent_without_a_search(self):
+        first, second, rounds, said = self.failing_full_run(1)
+        self.assertEqual([name.rsplit("-", 1)[-1] for name in rounds], ["main", "rerun"], said)
+        self.assertIsNone(mq.Queue(self.repo).held(), said)
+        head = run(self.repo, "git", "rev-parse", "origin/main")
+        for identifier in (first, second):
+            entry = self.state(identifier)
+            self.assertEqual(entry["fullRun"], head)
+            self.assertEqual(entry["fullRunIntermittent"]["lane"], "app")
+            self.assertEqual(len(entry["fullRunIntermittent"]["logs"]), 2)
+        self.assertIn("recorded as intermittent", said)
+        self.assertIn("rerun of the same commit", said)
+        self.assertEqual(mq.owed_full_run(self.repo, mq.Queue(self.repo).all()), [])
+        [event] = mq.events.read(mq.Queue(self.repo).directory, kinds=["fullrun.intermittent"])
+        self.assertEqual((event["lane"], len(event["logs"])), ("app", 2))
+        self.assertIn("an intermittent failure", mq.describe(self.state(second)))
+
+    def test_a_lane_that_fails_a_full_run_and_its_rerun_searches_the_landings_and_says_when_each_passes(self):
+        first, second, rounds, said = self.failing_full_run(2)
+        self.assertEqual([name.rsplit("-", 1)[-1] for name in rounds], ["main", "rerun"], said)
+        held = mq.Queue(self.repo).held()
+        self.assertIn("the failure looks intermittent: app", held, said)
+        self.assertNotIn("fullRunIntermittent", self.state(second))
+        head = run(self.repo, "git", "rev-parse", "origin/main")
+        self.assertEqual(self.state(second)["fullRunFailed"], head)
 
     def test_a_lane_without_inputs_runs_for_every_change(self):
         config = self.config()

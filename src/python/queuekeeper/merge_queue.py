@@ -3317,7 +3317,12 @@ def describe(entry):
         if entry.get("docsNamed"): line += f"; queue.unread.paths named {named_said(entry['docsNamed'])}"
     if entry.get("partialGate"):
         line += f"\n         partial gate: {partial_said(entry['partialGate'])}"
-        if entry.get("fullRun"): line += f"\n         covered since by the full run on main at {entry['fullRun'][:12]}"
+        if entry.get("fullRun"):
+            line += f"\n         covered since by the full run on main at {entry['fullRun'][:12]}"
+            if entry.get("fullRunIntermittent"):
+                said = entry["fullRunIntermittent"]
+                line += (f"\n         that run's {said['lane']} failed once, an intermittent failure, and passed on a rerun"
+                         + (f" ({said['check']})" if said.get("check") else "") + f"; logs {', '.join(said['logs'])}")
         elif entry.get("fullRunFailed"):
             line += f"\n         the full run on main at {entry['fullRunFailed'][:12]} failed with it on main"
     if entry.get("ungated"):
@@ -9336,8 +9341,11 @@ class Worker:
                      f"see {log}")
             return
         lane = self.failed_lane
+        check = ((self.failed_dispatch or (None, {}))[1].get("excerpt") or [""])[0]
         queue.note_landed(owed, fullRunFailed=base)
-        first, before = None, None
+        if lane and self.rerun_failed_lane(config, base, lane, check, log, stamp, owed, named): return
+        lane = self.failed_lane or lane
+        first, before, every_pass = None, None, False
         if lane:
             # Whether it failed already before the oldest of them, and then at each in turn.
             start = git(queue.root, "rev-parse", "--verify", "-q",
@@ -9353,15 +9361,42 @@ class Worker:
                 if found:
                     first, before = entry, entry is None
                     break
+            else: every_pass = True
             self.reset(base)
         blamed = (f"{lane} already failed before the oldest of them, so none of them broke it" if before else
                   f"it first fails where {first['id']} landed ({first['landedAs'][:12]}, {first.get('subject', '')!r}), "
                   f"whose gate left out {partial_said(first['partialGate']).split(':')[0]}: a lane's inputs leave "
                   "out a path it reads" if first else
+                  f"the failed lane passed at the commit before the oldest of them and at each of them alone, so "
+                  f"the failure looks intermittent: {lane}{f', {check}' if check else ''}" if every_pass else
                   "the failed lane did not fail at any of those landings alone, or gave no verdict there")
         raise Hold(SESSION, f"the full run on main at {base[:12]} failed {lane or 'a lane'} with no entry on it, after "
                             f"landings whose gates their paths narrowed ({named}); {blamed}. Land a fix, or a "
                             f"correction to the lanes' inputs in queuekeeper.json, and resume the queue; see {log}")
+
+    def rerun_failed_lane(self, config, base, lane, check, log, stamp, owed, named):
+        """Run the lane a full run on main failed once more on the same commit, before the search of the owed
+        landings (vocaro/queuekeeper#462), with the lanes after it that the failed gate never reached. True when
+        all pass: the failure was intermittent, which the landings' records, the events and the log say, naming the
+        lane, its failing check and both logs, and the search and the hold are skipped. Otherwise False, with
+        failed_lane the lane that failed this time, and the search runs as it does for a failure that repeats."""
+        names = list(lanes_of(config))
+        again = names[names.index(lane):] if lane in names else [lane]
+        self.say(f"full run on main at {base[:12]}: {lane} failed; running {', '.join(again)} again on the same "
+                 "commit before searching the landings")
+        self.reset(base)
+        status_, second = self.gate(again, f"{stamp}-{base[:8]}-main-rerun", quick=[])
+        if status_:
+            self.say(f"full run on main at {base[:12]}: the rerun did not pass either (exit {status_}); see {second}")
+            return False
+        said = {"lane": lane, "check": check or None, "logs": [str(log), str(second)], "at": time.time()}
+        self.queue.note_landed(owed, fullRun=base, fullRunIntermittent=said)
+        self.queue.emit("fullrun.intermittent", main=base, lane=lane, check=check or None, logs=said["logs"],
+                        entries=[entry["id"] for entry in owed])
+        self.say(f"full run on main at {base[:12]}: {lane} failed{f' ({check})' if check else ''} and passed on a "
+                 f"rerun of the same commit, so the failure is recorded as intermittent and the owed landings are "
+                 f"not searched: it covers {named}; first log {log}, rerun log {second}")
+        return True
 
     def connected(self):
         """Raise NoLocalNetwork, before a round, when another Mac is configured and macOS denies this process the

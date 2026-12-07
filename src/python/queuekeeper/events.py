@@ -47,6 +47,7 @@ KINDS = {
     "batch.passed": "passed at {head}: {entries}",
     "batch.pushed": "pushed {head}: {entries}",
     "test.flaky": "flaky: {test} at {commit}",
+    "fullrun.intermittent": "full run on main at {main}: {lane} failed once and passed on a rerun ({check}); logs {logs}",
     "round.together": "searched for the entries that fail together in {probes} probes, {atOnce} pairs at once, "
                       "{seconds}s",
     "queue.held": "held {why}",

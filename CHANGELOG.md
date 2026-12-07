@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A full run of `main` that fails a lane runs that lane again on the same commit before searching the owed landings. A pass is recorded as an intermittent failure in `qk queue status` and the queue's events, with no search and no hold; a search that finds every landing passing says in its hold that the failure looks intermittent.
 - `qk admissions` lists the lanes a merge queue worker runs as the queue's, not as the agent session whose `qk land` started the worker, so that session's closeout no longer waits on them.
 - The user guide shows how to recover a replaced commit by its kept ref from a fresh clone.
 - Android `qk emulator-pool reap --dry-run` shows last-use evidence for recently released members inside the retention window.
