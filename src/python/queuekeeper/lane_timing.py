@@ -472,8 +472,9 @@ def baseline_words(record):
     return "; ".join(lines) or None
 
 
-def holder_baseline_words(identity):
-    """Past own work of the configured lane an admission holds, on the Mac that holds it."""
+def holder_baseline(identity):
+    """Past own work of the configured lane an admission holds, on the Mac that holds it: {"lane", "median", "p90",
+    "samples"}, or None without enough passing runs."""
     if not isinstance(identity, dict): return None
     project, lane, since = (identity.get(key) for key in ("project", "lane", "staleSince"))
     if not all(isinstance(name, str) and name for name in (project, lane)): return None
@@ -481,8 +482,14 @@ def holder_baseline_words(identity):
     marks = {lane: since} if number(since) else {}
     try: history = baseline(project, lane, carried_marks=marks)
     except Exception: return None  # noqa: BLE001 - an unreadable history gives no baseline
+    return None if history is None else {**history, "lane": lane}
+
+
+def holder_baseline_words(identity):
+    """holder_baseline in words, or None."""
+    history = holder_baseline(identity)
     if history is None: return None
-    return baseline_words({"lane": lane, "medianSeconds": history["median"], "p90Seconds": history["p90"],
+    return baseline_words({"lane": history["lane"], "medianSeconds": history["median"], "p90Seconds": history["p90"],
                            "samples": history["samples"]})
 
 

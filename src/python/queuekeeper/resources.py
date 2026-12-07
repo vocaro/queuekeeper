@@ -1565,34 +1565,56 @@ class Admission:
         return held, unverified
 
     def _late(self, holder, ends, started):
-        """Say at once when the exclusive or whole-host work this request waits behind states a time limit that ends
-        after this wait's deadline, ends: the work may hold the host until then, so this request may not be admitted
-        in time (vocaro/queuekeeper#255, judged as the foreground wait judges a holder's expected release, #95). The
-        wait goes on to its deadline all the same, since the work may end well before its limit; nothing shortens it.
-        Returns the words the wait's TimeoutError adds, or "" for a holder whose limit ends in time or that states
-        none."""
+        """Say at once when the exclusive or whole-host work this request waits behind is expected to hold the host past
+        this wait's deadline, ends, so this request may not be admitted in time (vocaro/queuekeeper#255, judged as the
+        foreground wait judges a holder's expected release, #95). The expectation is the p90 of the holder lane's
+        recent passing runs on this Mac, counted from its admission, when it has enough of them and the work has not
+        outrun that yet: a stated time limit that ends after the deadline is no warning then, since the lane usually
+        ends long before it (#469). Without that history, or once the work has outrun it, only the stated limit bounds
+        the work, and the warning judges by it. The wait goes on to its deadline all the same, since the work may end
+        well before; nothing shortens it. Returns the words the wait's TimeoutError adds, or "" when no warning is due."""
+        from . import lane_timing
         label, due = str(holder.get("label") or "an unnamed owner")[:LABEL_LIMIT], holder.get("limitEndsAt")
         limit_ends = lane_wait.after_deadline(due, ends)
         if limit_ends is None: return ""
-        # A wait that outlasts the limit: from when this one began to the limit's end, and a minute more.
         now = datetime.now(timezone.utc)
-        outlast = math.ceil(time.monotonic() - started + (limit_ends - now).total_seconds()) + 60
+        admitted = elapsed = None
+        with contextlib.suppress(KeyError, ValueError, TypeError):
+            admitted = datetime.fromisoformat(holder["admitted"])
+            elapsed = (now - admitted).total_seconds()
+            if elapsed < 0 or admitted.tzinfo is None: admitted = elapsed = None
+        history = lane_timing.holder_baseline(holder.get("timingLane"))
+        baseline = lane_timing.holder_baseline_words(holder.get("timingLane")) if history else None
+        expected = None
+        if history and elapsed is not None and elapsed <= history["p90"]:
+            expected = admitted + timedelta(seconds=history["p90"])
+            if expected <= ends: return ""
+        held = f" It has held the host for {lane_timing.words(elapsed)}." if elapsed is not None else ""
+        reached = limit_ends if expected is None else expected
+        # A wait that outlasts it: from when this one began to the time reached, and a minute more.
+        outlast = math.ceil(time.monotonic() - started + (reached - now).total_seconds()) + 60
         key = (holder["pid"], holder["start"], label, due)
         if key not in self.said_late:
-            from . import lane_timing
             self.said_late.add(key)
-            baseline = lane_timing.holder_baseline_words(holder.get("timingLane"))
-            elapsed = ""
-            with contextlib.suppress(KeyError, ValueError, TypeError):
-                seconds = (now - datetime.fromisoformat(holder["admitted"])).total_seconds()
-                if seconds >= 0: elapsed = f" It has held the host for {lane_timing.words(seconds)}."
-            timing = f" Recent run timing for {baseline}." if baseline else " No comparable passing timing is available."
-            print(f"heavy: {label} holds the host with a time limit that ends at {due}, after this wait's deadline, "
-                  f"{ends.isoformat(timespec='seconds')}: it may hold the host until then, so this request may not be "
-                  f"admitted in time. It waits to its deadline all the same, in case that work ends early. To outlast "
-                  f"the limit, wait at least {outlast}s (`--timeout {outlast}`), or run the work on another Mac."
-                  f"{elapsed}{timing}",
-                  file=sys.stderr, flush=True)
+            if expected is not None:
+                said = (f"heavy: {label} usually holds the host until about {expected.isoformat(timespec='seconds')}, "
+                        f"after this wait's deadline, {ends.isoformat(timespec='seconds')}: this request may not be "
+                        f"admitted before its deadline. Its time limit, which ends at {due}, is only the worst case. "
+                        f"It waits to its deadline all the same, in case that work ends early. To outlast its usual "
+                        f"time, wait at least {outlast}s (`--timeout {outlast}`), or run the work on another Mac."
+                        f"{held} Recent run timing for {baseline}.")
+            else:
+                timing = (f" Recent run timing for {baseline}, which it has already outrun, so only its time limit "
+                          f"bounds it." if baseline else " No comparable passing timing is available.")
+                said = (f"heavy: {label} holds the host with a time limit that ends at {due}, after this wait's "
+                        f"deadline, {ends.isoformat(timespec='seconds')}: it may hold the host until then, so this "
+                        f"request may not be admitted in time. It waits to its deadline all the same, in case that "
+                        f"work ends early. To outlast the limit, wait at least {outlast}s (`--timeout {outlast}`), "
+                        f"or run the work on another Mac.{held}{timing}")
+            print(said, file=sys.stderr, flush=True)
+        if expected is not None:
+            return (f"; {label} usually holds the host until about {expected.isoformat(timespec='seconds')}, after "
+                    f"this wait's deadline; a wait of {outlast}s outlasts it")
         return f"; {label}'s time limit ends at {due}, after this wait's deadline; a wait of {outlast}s outlasts it"
 
     def _gave_up(self, waited):
