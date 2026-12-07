@@ -1338,7 +1338,10 @@ does not help, since the second is still judged by `main` as it was.
 
 - **Preflight lanes.** `qk land` runs the lanes `main`'s `queue.preflight` lists, as `main` has
   them, on the entry. To remove or replace a preflight lane, or what it reads, land the change to
-  `queue.preflight` and the lane first. A refusal by a lane the entry drops or changes says so.
+  `queue.preflight` and the lane first. A refusal by a lane the entry drops or changes says so, and
+  `qk land` refuses at once, queuing nothing, an entry that deletes a lane `main` lists, which the
+  round would otherwise fail with `No configured lane`. Land the `queue.preflight` change with the
+  lane kept, then delete the lane, its script and what it reads in a second landing.
 - **Plugins loaded from inside the project**, such as `{"module": "NAME", "path": "src/python"}`.
   A lane in a linked worktree, the queue's checkout included, loads them from the main checkout.
   A rejected entry that changes such a folder is told that main's copy judged it.
