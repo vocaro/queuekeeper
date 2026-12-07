@@ -381,7 +381,7 @@ class Pace:
         target = {**({"targetSeconds": round(self.target, 1)} if self.target else {}),
                   **({"pastTarget": self.overdue} if self.overdue else {})}
         if self.base is None: return target or None
-        return {"p90Seconds": round(self.base["p90"], 1), "medianSeconds": round(self.base["median"], 1),
+        return {"usualHighSeconds": round(self.base["p90"], 1), "usualLowSeconds": round(self.base["median"], 1),
                 "samples": self.base["samples"], **({"failSeconds": round(self.limit, 1)} if self.limit else {}),
                 **({"warned": self.warned} if self.warned else {}), **({"failed": self.failed} if self.failed else {}),
                 **target}
@@ -412,8 +412,8 @@ class Pace:
         elapsed = self.clock() - self.began
         said = None
         if self.warns and self.warned is None and elapsed > self.base["p90"]:
-            self.warned = (f"{self.name} has run {words(elapsed)}, past its p90 of {words(self.base['p90'])} over its "
-                           f"last {self.base['samples']} passing runs on this Mac (median {words(self.base['median'])})"
+            self.warned = (f"{self.name} is taking longer than usual (usually {words(self.base['median'])}"
+                           f"–{words(self.base['p90'])}, {words(elapsed - self.base['p90'])} over)"
                            + (f"; it fails past {words(self.limit)} ({self.setting})" if self.limit else ""))
             said = PREFIX + "warning: " + self.warned
             self.publish("slow", self.warned)
@@ -431,7 +431,7 @@ class Pace:
     def publish(self, state, said=None):
         if self.live is None: return
         # A lane with a target and no baseline yet publishes its target's warning alone.
-        base = {"medianSeconds": round(self.base["median"], 1), "p90Seconds": round(self.base["p90"], 1),
+        base = {"usualLowSeconds": round(self.base["median"], 1), "usualHighSeconds": round(self.base["p90"], 1),
                 "samples": self.base["samples"]} if self.base is not None else {}
         live = {"lane": self.name, "state": state, "startedAt": self.started, "written": time.time(), **base,
                 **({"failSeconds": round(self.limit, 1)} if self.limit else {}),
@@ -465,10 +465,10 @@ def baseline_words(record):
     lines = []
     for member in members:
         if not isinstance(member, dict): continue
-        name, median, p90, samples = (member.get(key) for key in ("lane", "medianSeconds", "p90Seconds", "samples"))
-        if isinstance(name, str) and number(median) and number(p90) and 0 <= median <= p90 \
+        name, low, high, samples = (member.get(key) for key in ("lane", "usualLowSeconds", "usualHighSeconds", "samples"))
+        if isinstance(name, str) and number(low) and number(high) and 0 <= low <= high \
                 and type(samples) is int and samples >= FEWEST:
-            lines.append(f"{name}: median {words(median)}, p90 {words(p90)} over {samples} passing runs on that Mac")
+            lines.append(f"{name}: usually {words(low)}–{words(high)} over {samples} passing runs on that Mac")
     return "; ".join(lines) or None
 
 
@@ -489,20 +489,20 @@ def holder_baseline_words(identity):
     """holder_baseline in words, or None."""
     history = holder_baseline(identity)
     if history is None: return None
-    return baseline_words({"lane": history["lane"], "medianSeconds": history["median"], "p90Seconds": history["p90"],
+    return baseline_words({"lane": history["lane"], "usualLowSeconds": history["median"], "usualHighSeconds": history["p90"],
                            "samples": history["samples"]})
 
 
 def remaining_work(record):
-    """Seconds left to the historical median and p90, using the same Mac's monotonic clock."""
+    """Seconds left to the lane's usual range, its median to its p90, using the same Mac's monotonic clock."""
     if record.get("state") != "baseline" or "lanes" in record: return None
     samples = record.get("samples")
     if type(samples) is not int or samples < FEWEST: return None
-    began, median, p90 = (record.get(key) for key in ("startedMonotonic", "medianSeconds", "p90Seconds"))
-    if not all(map(number, (began, median, p90))) or not 0 <= median <= p90: return None
+    began, usual_low, usual_high = (record.get(key) for key in ("startedMonotonic", "usualLowSeconds", "usualHighSeconds"))
+    if not all(map(number, (began, usual_low, usual_high))) or not 0 <= usual_low <= usual_high: return None
     elapsed = time.monotonic() - began
-    if not 0 <= elapsed < p90: return None
-    low, high = round(max(0, median - elapsed)), round(p90 - elapsed)
+    if not 0 <= elapsed < usual_high: return None
+    low, high = round(max(0, usual_low - elapsed)), round(usual_high - elapsed)
     return {"low": low, "high": high} if high else None
 
 
@@ -586,7 +586,7 @@ def show(project, config, as_json=False):
     for row in rows:
         found = row["baseline"]
         since = " since it was marked stale" if row["staleSince"] else ""
-        said = (f"p90 {words(found['p90'])}, median {words(found['median'])} over {found['samples']} passing runs"
+        said = (f"usually {words(found['median'])}–{words(found['p90'])} over {found['samples']} passing runs"
                 if found else f"no baseline yet (fewer than {FEWEST} passing runs{since})")
         if row["fail"]: said += f"; fails past {words(row['failSeconds'])} ({row['fail']})" if row["failSeconds"] \
             else f"; fail threshold {row['fail']} waits for more runs"

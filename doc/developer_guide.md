@@ -2437,7 +2437,7 @@ say is left out unless the tables say otherwise, and a reader ignores what it do
 | Link | `{"to": KIND}` with `panel` (`panel`, `repository`, null for all), `entry` (`repository`, `entry`), `gate` (`repository`, `gate`, `round`), `log` (`repository`, `log`) or `url` (`url`). Each renderer resolves it, as `QK.target` does |
 | Tag | `{text, repository, link}`: the repository a row belongs to, where several are shown |
 | Pill | `{text, tone}`: an entry's state, its tone `plain`, `active`, `good` or `danger` |
-| Bar | A gate's is `{from, usual, lateAt, text}`: it began at `from`, usually takes `usual` seconds and is late past `lateAt`. A forecast's is `{from, to, late}`, with no `from` when there is no share to fill |
+| Bar | A gate's is `{from, low, high, lateAt, text}`: it began at `from`, usually takes `low` to `high` seconds (its repository's median to its nearest-rank p90, the trend's `medianGateSeconds` and `p90GateSeconds`) and is late past `lateAt`, `from` plus `high`. Its `text` is `Usually 5m 0s–10m 0s (` and the clock time `lateAt` as a `time`, then `)`; a renderer adds ` · 1m 0s over` from its own clock once it is late A forecast's is `{from, to, late}`, with no `from` when there is no share to fill |
 | Level | A verdict's and a sign's are `ok`, `warning`, `danger`, `unknown` or `idle`; a verdict with no `label` has the overview's, `active`, `idle`, `warning` or `danger`. A Needs attention row's are `danger`, `warning` or `notice` |
 
 | Section's `kind` | Its keys besides `id` |

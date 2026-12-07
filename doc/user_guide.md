@@ -2159,20 +2159,21 @@ applies no default of its own: a limit left out is the toolkit's to choose.
 
 **Running past its usual time.** Each passing whole run of a lane adds its own time, from its
 command's start to its end without the wait for admission, to the Mac's timing history. A lane's
-baseline is the 90th percentile (p90) of its last 20 passing runs on that Mac, once there are at
-least 5. While a lane runs, it warns once when it passes its baseline:
+baseline is the range it usually takes: from the median to the 90th percentile (p90) of its last 20
+passing runs on that Mac, once there are at least 5. While a lane runs, it warns once when it
+passes the high end of that range, saying how far over it is:
 
 ```text
-queuekeeper timing: warning: gate has run 14m10s, past its p90 of 12m05s over its last 20 passing runs on this Mac (median 11m30s)
+queuekeeper timing: warning: gate is taking longer than usual (usually 11m30s–12m05s, 2m05s over)
 ```
 
-When the lane starts work with a baseline, the queue shows its median, p90 and sample count on
+When the lane starts work with a baseline, the queue shows what it usually takes (`usually 11m30s–12m05s over 20 passing runs on that Mac`) on
 the Mac running it. These times describe past lane work and exclude waits for admission. A group
 shows the timings of its members with history, since the group has no baseline of its own.
 
-For a single lane running on this Mac, the queue subtracts its elapsed work from the historical
-median and p90 to show a rough range of work left. After the median it shows the time left to
-the p90, and at the p90 the estimate ends. `qk queue status --json` includes the range as
+For a single lane running on this Mac, the queue subtracts its elapsed work from the ends of its
+usual range to show a rough range of work left. After the low end it shows the time left to
+the high end, and at the high end the estimate ends. `qk queue status --json` includes the range as
 `remainingWorkSeconds` with `low` and `high` bounds. The range uses recent passing runs and is
 independent of current load. Remaining work for groups and remote lanes is unknown.
 
@@ -2521,7 +2522,7 @@ that usually takes 15 minutes with a 3-hour `timeout` says nothing to a request 
 minutes, and says it only to one whose deadline falls before the p90. When it does, the line says
 the holder usually holds the host until about that time, after the request's deadline, calls the
 limit the worst case, and gives a `--timeout` long enough to outlast the usual time. It also shows
-how long the holder has been admitted and the median and p90 it is judged by. A holder with no such
+how long the holder has been admitted and the usual range it is judged by. A holder with no such
 history, or one that has already run past its p90, is judged by its stated limit: the line names
 when the limit ends, the request's deadline and a `--timeout` that outlasts the limit. Pass that
 `--timeout`, or run the work on another Mac. Either way the request still waits until its own
@@ -4773,7 +4774,7 @@ qk serve ../other-project # show another repository too
 
 | Tab | What it shows |
 |---|---|
-| Now | One health verdict across every queue, what needs attention, the day's numbers, a Flow map of entries moving from agents through the queues and Macs to `main`, and every round being tested and entry waiting, with when each may land; an entry's own page adds the session that queued it and what its estimate is from, or why there is none |
+| Now | One health verdict across every queue, what needs attention, the day's numbers, a Flow map of entries moving from agents through the queues and Macs to `main`, and every round being tested and entry waiting, with when each may land (a gate tile says what its gate usually takes, as in `Usually 4m 10s–6m 40s (10:47 AM)`, with the time its high end is reached, and how far over it is once it passes that, as in `· 1m 0s over`); an entry's own page adds the session that queued it and what its estimate is from, or why there is none |
 | Farm | Each Mac's slots, load, memory pressure and screen lock, with what runs and waits there; device reservations and connections |
 | Trends | The last 7 or 30 days: landings per day, how often entries came back, gate times and flaky tests; each lane's [timing baseline](#time-limits-and-the-gates-budget) on this Mac, its p90 and any fail threshold drawn over its recent passing runs, with where its history was marked stale, or how many more passing runs it needs |
 | Activity | Each round, newest first, with how each entry ended and links to every lane's log |

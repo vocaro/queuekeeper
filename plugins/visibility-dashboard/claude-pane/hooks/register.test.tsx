@@ -13,7 +13,9 @@ const row = { id: 'qk1', title: 'Fix it', pill: { text: 'waiting', tone: 'plain'
   time: { at: AT - 90, as: 'since' }, landing: ['about ', { at: AT + 60, as: 'minute' }] }
 const gate = { id: 'batch', title: 'Current batch', link: { to: 'gate', repository: 'queuekeeper', gate: 'batch', round: 'r' },
   facts: ['gate', 'this Mac'], time: { at: AT - 60, as: 'since' },
-  bar: { from: AT - 60, usual: 120, lateAt: AT + 60, text: 'Median 2m 0s' } }
+  bar: { from: AT - 60, low: 60, high: 120, lateAt: AT + 60, text: ['Usually 1m 0s–2m 0s (', { at: AT + 60, as: 'time' }, ')'] } }
+const slow = { ...gate, id: 'late', title: 'Running late',
+  bar: { from: AT - 200, low: 60, high: 120, lateAt: AT - 80, text: ['Usually 1m 0s–2m 0s (', { at: AT - 80, as: 'time' }, ')'] } }
 const of = (rows: unknown[], gates: unknown[]) => [
   { id: 'future', kind: 'unknown-kind' },
   { id: 'queue', kind: 'lists', groups: [
@@ -50,11 +52,24 @@ test('the server is asked first, and its sections are drawn on every surface', a
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text).toMatch(/number 2 in line · lands about .* · 1m 30s/)
     expect(await ui.find({ type: 'Text', text: /gate · this Mac · 1m 0s/ })).toBeDefined()
+    expect(JSON.stringify(await ui.find({ text: /Usually/ }))).toMatch(/Usually 1m 0s–2m 0s \(.+\)"/)
     await ui.unmount()
   }
   const small = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
   expect((await small.find({ type: 'Text' }))?.text).toMatch(/^Queue: 1 up next · about /)
   await small.unmount()
+})
+
+test('a gate past the high end of its usual range says how far over it is', async ($, on) => {
+  const clock = engine(on)
+  on('process.run', () => ran('/src/queuekeeper/.git\n'))
+  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ sections: of([], [slow]) }) } }))
+  await $.session.start(START)
+  await $.command.run({ ...RUN, command: 'queue' })
+  await clock.advance(10)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(JSON.stringify(await ui.find({ text: /Usually/ }))).toMatch(/Usually 1m 0s–2m 0s \(.+\) · 1m 20s over"/)
+  await ui.unmount()
 })
 
 test('with no server the command answers, and a section folds', async ($, on) => {
