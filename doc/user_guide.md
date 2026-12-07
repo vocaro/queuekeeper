@@ -2026,7 +2026,9 @@ attempt beside the latest run's, `COMMIT/LANE.attempts/N/`, so a gate that faile
 at one commit shows both, and each line names its attempt when a commit has more than one.
 Results kept before attempts were kept show only the latest run at their commit.
 [Pruning](#what-may-be-deleted) removes passing runs' results and keeps failed ones, so after it
-the totals and failure shares below overstate how often a test fails.
+the totals and failure shares below overstate how often a test fails. The history says how many
+of the lane's runs it can no longer count because their kept results are gone (a receipt, which
+pruning keeps, names results that are not there); it does not estimate their outcomes.
 
 The flake history follows the totals. For each identity it gives the share of measured runs (passed
 or failed) that failed, and the share of commits at which one result file, the same device or shard,

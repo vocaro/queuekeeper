@@ -187,6 +187,40 @@ class KeepTests(unittest.TestCase):
             self.assertEqual(run_results.history(self.root, "ios-tests", "Smoke/testOpens()", again.append), 0)
         self.assertIn("ios-tests: 1 passed, 1 failed, 0 skipped, 0 expected failure, 0 unmeasured", again)
 
+    def test_history_says_how_many_runs_pruning_left_it_unable_to_count(self):
+        store, results = self.root / "store", self.root / "run-results"
+        ended = subprocess.Popen([sys.executable, "-c", ""])
+        ended.wait()
+
+        def run(commit, outcome, status):
+            shutil.rmtree(results, ignore_errors=True)
+            (results / matrix.KEPT).mkdir(parents=True)
+            (results / matrix.KEPT / "iPhone.json").write_text(json.dumps({
+                "run": "iPhone", "keptBy": run_results.KEPT_BY, "bundleUnread": None,
+                "tests": [{"test": "Smoke/testOpens()", "outcome": outcome, "seconds": 1}]}))
+            receipt = {"lane": "ios-tests", "result": {"exitStatus": status, "outcome": "passed" if status == 0 else "failed"}}
+            with patch.object(remote.os, "getpid", return_value=ended.pid):
+                remote.keep(store / commit, "ios-tests", receipt, results)
+            stamp = 1_000_000 + len(list(store.iterdir()))
+            os.utime(store / commit / "ios-tests.json", (stamp, stamp))
+
+        def read():
+            lines = []
+            with patch.object(run_results.remote, "store", return_value=store):
+                self.assertEqual(run_results.history(self.root, "ios-tests", "Smoke/testOpens()", lines.append), 0)
+            return lines
+
+        run("a" * 40, "passed", 0)
+        run("b" * 40, "failed", 1)
+        run("c" * 40, "passed", 0)
+        # Nothing is pruned yet, so nothing is uncounted.
+        self.assertFalse([line for line in read() if "cannot be counted" in line])
+        self.assertEqual(len(remote.prune_results(store)), 1)
+        lines = read()
+        self.assertIn("ios-tests: 1 passed, 1 failed, 0 skipped, 0 expected failure, 0 unmeasured", lines)
+        self.assertTrue(any(line.startswith("ios-tests: 1 run whose kept results were removed") and "cannot be counted" in line
+                            for line in lines), lines)
+
     def test_history_distinguishes_no_retained_observations(self):
         lines = []
         with patch.object(run_results.remote, "store", return_value=self.root):
