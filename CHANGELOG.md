@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A bare `qk unittest` takes the `labels` and `here` of the lanes that select its tests, and says why, so a project's tests that need a toolchain on one Mac no longer run on a Mac without it.
 - The user guide shows how to recover a replaced commit by its kept ref from a fresh clone.
 - Android `qk emulator-pool reap --dry-run` shows last-use evidence for recently released members inside the retention window.
 - Install the Claude pane from Queuekeeper's current-copy link when following `main`.

@@ -330,6 +330,43 @@ def report(root, config, tracked=None):
             "unreadLanes": unread, "problems": problems}
 
 
+Placement = namedtuple("Placement", "labels here lanes disagree")
+
+
+def placement(root, config, words, tracked=None):
+    """What the lanes that select the tests the runner `qk WORDS` reaches ask of the Mac that runs them (#464): a
+    Placement of their labels, each once; the reasons of those with `here`, {lane: reason}; the lanes, {lane:
+    what it selects}; and the lanes that select some of them and ask for less. None where no lane selecting them
+    asks anything, or nothing can be told: a runner whose selection is not read, a lane whose is not, and any
+    failure to list the files, since a run that starts by hand must not stop for a question of placement.
+    Where lanes differ the most restrictive placement is taken: here if any lane says so, and every label."""
+    lanes = {name: lane for name, lane in config.get("lanes", {}).items() if "command" in lane}
+    if not any("here" in lane or "labels" in lane for lane in lanes.values()): return None
+    root = Path(root).resolve()
+    try:
+        runner = read_command(root, ["qk", *words])
+        if tracked is None: tracked = tracked_files(root)
+    except (Unread, OSError, subprocess.SubprocessError, SystemExit): return None
+    settings = config.get("testLanes", {})
+    tests = [test for test in discover(root, tracked, settings.get("skip", {}))[0] if runner.selects(test)]
+    if not tests: return None
+    statements, asking, others = settings.get("selects", {}), {}, []
+    for name, lane in sorted(lanes.items()):
+        try: selection = declared(statements[name]) if name in statements else read_command(root, lane["command"])
+        except Unread: continue
+        if not any(selection.selects(test) for test in tests): continue
+        if "here" in lane or "labels" in lane:
+            asking[name] = (lane, "selects " + ", ".join(f"`{path}`" for path in statements[name]) if name in statements
+                            and statements[name] else "runs a command that selects them")
+        else: others.append(name)
+    if not asking: return None
+    labels = tuple(dict.fromkeys(label for lane, _ in asking.values() for label in lane.get("labels", [])))
+    here = {name: lane["here"] for name, (lane, _) in asking.items() if "here" in lane}
+    return Placement(labels, here, {name: what for name, (_, what) in asking.items()},
+                     sorted(others) + sorted(name for name, (lane, _) in asking.items()
+                                             if ("here" in lane) != bool(here) or set(lane.get("labels", [])) != set(labels)))
+
+
 def named(items):
     items = list(items)
     return ", ".join(items[:SHOWN]) + (f" and {len(items) - SHOWN} more" if len(items) > SHOWN else "")

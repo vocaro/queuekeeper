@@ -174,6 +174,58 @@ class CommandSent(Folder):
         self.assertEqual(cli.here_command(again), again)
 
 
+class PlacedByLanes(Folder):
+    """A runner started by hand takes the placement of the lanes that select its tests (vocaro/queuekeeper#464)."""
+    def placed(self, lanes, *words, selects=None):
+        """(the argv admit got, what was said) for the runner's words in a project with lanes and one test file."""
+        (self.root / "tools/tests").mkdir(parents=True)
+        (self.root / "tools/tests/test_book.py").write_text(INSIDE)
+        config = {"schemaVersion": 1, "name": "Example", "lanes": lanes}
+        if selects is not None: config["testLanes"] = {"selects": selects}
+        (self.root / "queuekeeper.json").write_text(json.dumps(config))
+        said, got = io.StringIO(), []
+        with patch.object(cli.lane_coverage, "tracked_files", return_value=["tools/tests/test_book.py"]), \
+                patch.object(cli, "main", side_effect=lambda argv: got.append(argv) or 0), \
+                contextlib.redirect_stderr(said):
+            cli.admitted_run(self.root, list(words), 0)
+        return got[0], said.getvalue()
+
+    def test_a_lane_with_here_that_selects_the_tests_keeps_the_runner_here_and_says_why(self):
+        lanes = {"code": {"command": ["python3", "scripts/test.sh"], "here": "Quarto is installed here only"}}
+        argv, said = self.placed(lanes, "unittest", "-s", "tools/tests", selects={"code": ["tools/tests/"]})
+        self.assertEqual(argv[:3], ["admit", "--here", "--"])
+        self.assertIn("qk unittest stays here: the `code` lane, which selects `tools/tests/`, runs here "
+                      "(Quarto is installed here only)", said)
+
+    def test_a_lane_with_labels_that_selects_the_tests_gives_them_to_the_admission(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"], "labels": ["quarto", "tex"]}}
+        argv, said = self.placed(lanes, "unittest", "-s", "tools/tests")
+        self.assertEqual(argv[:6], ["admit", "--label", "quarto", "--label", "tex", "--"])
+        self.assertIn("the `code` lane", said)
+        self.assertIn("`quarto`, `tex`", said)
+
+    def test_lanes_that_disagree_give_the_strictest_placement_and_the_line_names_the_others(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"], "here": "Quarto"},
+                 "full": {"command": ["qk", "unittest", "-s", "tools/tests"], "labels": ["tex"]},
+                 "other": {"command": ["qk", "unittest", "-s", "tools/tests"]}}
+        argv, said = self.placed(lanes, "unittest", "-s", "tools/tests")
+        self.assertEqual(argv[:5], ["admit", "--here", "--label", "tex", "--"])
+        self.assertIn("ask for less: the strictest placement is taken", said)
+        self.assertIn("`other`", said)
+
+    def test_no_selecting_lane_leaves_the_placement_as_it_was(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "elsewhere"], "here": "Quarto"},
+                 "plain": {"command": ["qk", "unittest", "-s", "tools/tests"]}}
+        argv, said = self.placed(lanes, "unittest", "-s", "tools/tests")
+        self.assertEqual(argv[:2], ["admit", "--"])
+        self.assertNotIn("stays here", said)
+
+    def test_a_runner_whose_selection_is_not_read_leaves_the_placement_as_it_was(self):
+        lanes = {"code": {"command": ["qk", "unittest", "-s", "tools/tests"], "here": "Quarto"}}
+        argv, _ = self.placed(lanes, "unittest", "-k", "book")
+        self.assertEqual(argv[:2], ["admit", "--"])
+
+
 class Runs(Folder):
     def test_bad_unittest_arguments_are_refused_before_admission(self):
         self.project()
