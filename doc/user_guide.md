@@ -2016,11 +2016,10 @@ shards or simulators can be distinguished.
 These observations come from every whole run kept at each commit and reflect the results still on
 disk. A rerun at the same commit keeps the earlier run's results, with its receipt, as a numbered
 attempt beside the latest run's, `COMMIT/LANE.attempts/N/`, so a gate that failed and then passed
-at one commit shows both, and each line names its attempt when a commit has more than one. Each
-lane keeps its newest 20 earlier attempts at a commit. Results kept before attempts were kept show
-only the latest run at their commit. [Pruning](#what-may-be-deleted) removes passing runs'
-results and keeps failed ones, so after it the totals and failure shares below overstate how often
-a test fails.
+at one commit shows both, and each line names its attempt when a commit has more than one.
+Results kept before attempts were kept show only the latest run at their commit.
+[Pruning](#what-may-be-deleted) removes passing runs' results and keeps failed ones, so after it
+the totals and failure shares below overstate how often a test fails.
 
 The flake history follows the totals. For each identity it gives the share of measured runs (passed
 or failed) that failed, and the share of commits at which one result file, the same device or shard,

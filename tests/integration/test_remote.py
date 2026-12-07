@@ -4329,19 +4329,16 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(remote.all_kept_results(kept.parent), {"gate": [kept / "gate.attempts"]})
         self.assertEqual([number for number, _ in remote.kept_runs(kept / "gate.attempts")], [1, 2, 3, 4, 5])
 
-    def test_keep_keeps_a_lanes_newest_attempts_at_a_commit(self):
+    def test_keep_keeps_every_attempt_at_a_commit(self):
         base = Path(self.temp.name) / "attempts"
         kept, results = base / "store/COMMIT", base / "results"
         results.mkdir(parents=True)
         (results / "note.txt").write_text("run")
-        with patch.object(remote, "KEPT_ATTEMPTS", 2), contextlib.redirect_stderr(StringIO()) as said:
-            for run in range(5): remote.keep(kept, "gate", {"lane": "gate", "run": run}, results)
-        # Numbers keep counting, so a removed attempt's number is never reused.
-        self.assertEqual([number for number, _ in remote.attempts(kept / "gate.attempts")], [3, 4])
+        for run in range(25): remote.keep(kept, "gate", {"lane": "gate", "run": run}, results)
+        # No count of reruns removes an earlier one: whether its results may go is results_past_rule's to say.
         self.assertEqual([json.loads((own / "receipt.json").read_text())["run"]
-                          for _, own in remote.attempts(kept / "gate.attempts")], [2, 3])
-        self.assertEqual([number for number, _ in remote.kept_runs(kept / "gate.results")], [3, 4, 5])
-        self.assertIn("each lane keeping its newest 2 earlier attempts at a commit", said.getvalue())
+                          for _, own in remote.attempts(kept / "gate.attempts")], list(range(24)))
+        self.assertEqual([number for number, _ in remote.kept_runs(kept / "gate.results")], list(range(1, 26)))
 
     def test_a_group_on_the_farm_mac_brings_each_lanes_log_and_receipt_back(self):
         results = self.project / ".build/queuekeeper/remote/pair"

@@ -1279,11 +1279,6 @@ def kept_attempts(kept, lane):
     return kept / f"{lane}.attempts"
 
 
-# The most earlier attempts kept for one lane at one commit; the oldest past it go, and the store says so. Gates rerun
-# at one commit far fewer times than this, and each attempt holds at most KEPT_RESULTS_LIMIT.
-KEPT_ATTEMPTS = 20
-
-
 def attempts(folder):
     """The numbered attempts in a lane's attempts folder (kept_attempts), as [(number, folder)], oldest first."""
     try: found = [(int(path.name), path) for path in Path(folder).iterdir()
@@ -1313,10 +1308,6 @@ def keep_attempt(kept, lane):
     except OSError:
         shutil.rmtree(own, ignore_errors=True)
         return None
-    for _, old in attempts(base)[:-KEPT_ATTEMPTS]:
-        shutil.rmtree(old, ignore_errors=True)
-        print(f"remote: removed {old}, each lane keeping its newest {KEPT_ATTEMPTS} earlier attempts at a commit",
-              file=sys.stderr, flush=True)
     return own
 
 
