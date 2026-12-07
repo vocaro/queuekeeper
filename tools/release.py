@@ -21,7 +21,7 @@ with --yes it refuses notes that still hold the placeholder summary (vocaro/queu
 The references are the `version` fields of the core's pyproject.toml and of each plugins/*/pyproject.toml, which is
 all the version fields a release rewrites (vocaro/queuekeeper#350). `queuekeeper.__version__` and the MCP server read the core's field
 rather than storing a copy, and the packages here depend on each other by a compatible range such as
-`queuekeeper>=1.1,<2`, which a release within the major number leaves as it is. tests/core/test_release.py fails when
+`queuekeeper>=1.1,<3`, which a release within the major number leaves as it is. tests/core/test_release.py fails when
 the fields disagree, when a plugin appears that this script would not rewrite, when a package here pins another
 exactly or by a range that does not admit the version, or when Python source stores a version constant
 (`__version__ = "..."` or `VERSION = "..."`).

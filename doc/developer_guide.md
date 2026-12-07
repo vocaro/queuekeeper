@@ -2882,7 +2882,7 @@ the number: `queuekeeper.__version__`, which `qk --version` and the dashboard's 
 reads the core's `pyproject.toml` beside its package, as a checkout installed by
 `tools/install-checkout.py` has it without package metadata, and falls back to the installed
 distribution's metadata. The MCP server reads the same field without importing the core. The
-packages here depend on each other by a compatible range, such as `queuekeeper>=1.1,<2`, which a
+packages here depend on each other by a compatible range, such as `queuekeeper>=1.1,<3`, which a
 release within the major number leaves as it is. `tests/core/test_release.py` fails when the fields
 disagree, when a plugin appears that `tools/release.py` would not rewrite, when a package here pins
 another exactly (`==`) or by a range that does not admit the version, or when Python source stores a
