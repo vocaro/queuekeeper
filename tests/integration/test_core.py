@@ -2550,9 +2550,39 @@ class ResourceTests(unittest.TestCase):
             _, error, printed, took = self.wait_behind("Pagepour gate", 0.2, limit=8100,
                                                       whole_host=True, timing_lane=holder)
         self.assertIn("gate: median 14m00s, p90 16m00s over 5 passing runs on that Mac", printed)
-        self.assertIn("may hold the host until then", printed)
+        # Judged by the lane's usual time, not by the 8,100 s limit (#469).
+        self.assertIn("Pagepour gate usually holds the host until about ", printed)
+        self.assertIn("Its time limit, which ends at ", printed)
+        self.assertIn("is only the worst case", printed)
+        self.assertNotIn("may hold the host until then", printed)
+        outlast = int(re.search(r"--timeout (\d+)", printed).group(1))
+        self.assertAlmostEqual(outlast, 960 + 60, delta=30)
         self.assertGreaterEqual(took, 0.2)
+        self.assertIn("Pagepour gate usually holds the host until about ", str(error))
         self.assertIn("nothing ran", str(error))
+
+    def record_gate_runs(self, seconds):
+        for time_ in range(30, 35): lane_timing.record("Pagepour", "gate", seconds, at=time_)
+
+    def test_a_holder_whose_usual_time_ends_before_the_deadline_is_not_warned_of_for_its_longer_limit(self):
+        """vocaro/queuekeeper#469: a gate that usually takes a quarter of an hour, with a three-hour limit, said it might
+        hold the host for hours. With enough passing runs the usual time judges, and one that ends in time says nothing."""
+        self.record_gate_runs(3)
+        holder = {"project": "Pagepour", "lane": "gate"}
+        _, error, printed, took = self.wait_behind("Pagepour gate", 4, limit=10800, whole_host=True, timing_lane=holder)
+        self.assertNotIn("time limit", printed)
+        self.assertNotIn("usually holds", printed)
+        self.assertNotIn("time limit", str(error))
+        self.assertIn("nothing ran", str(error))
+        self.assertGreaterEqual(took, 4)
+
+    def test_a_holder_that_has_outrun_its_usual_time_is_judged_by_its_limit_and_says_so(self):
+        self.record_gate_runs(0.0001)
+        holder = {"project": "Pagepour", "lane": "gate"}
+        _, error, printed, _ = self.wait_behind("Pagepour gate", 0.3, limit=10800, whole_host=True, timing_lane=holder)
+        self.assertIn("holds the host with a time limit that ends at", printed)
+        self.assertIn("which it has already outrun, so only its time limit bounds it", printed)
+        self.assertIn("time limit ends at", str(error))
 
     def test_a_holder_whose_limit_ends_in_time_or_that_states_none_waits_as_before(self):
         """vocaro/queuekeeper#255: a holder whose stated limit ends before the waiter's deadline, or that states no limit

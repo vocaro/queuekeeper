@@ -2514,14 +2514,21 @@ reason and this Mac's.
 
 Exclusive work admitted with a time limit of its own, `qk admit --exclusive --time-limit SECONDS`,
 records when that limit ends. So does a lane that sets its `timeout`, such as a whole-host gate run
-by `qk run`. A request waiting behind either is told at once when the limit ends after its own
-deadline. The line names the holder, when its limit ends, the request's deadline, and a `--timeout`
-long enough to outlast the limit. It also shows how long the holder has been admitted and the
-median and p90 of its recent passing work on that Mac when a whole single lane has enough
-samples. Pass that `--timeout`, or run the work on another Mac. The request still waits until
-its own deadline, since the holder may finish well before its limit. The timeout's
-failure repeats it. A holder whose limit ends before the deadline gets no such line. So does a holder
-with no limit of its own: the 2-hour default, for a command or a lane, is not a stated limit.
+by `qk run`. A request waiting behind either is told at once when the holder is expected to keep
+the host past its own deadline. For a whole single lane with enough recent passing runs on that Mac,
+the expectation is the p90 of those runs counted from the lane's admission, not its limit: a gate
+that usually takes 15 minutes with a 3-hour `timeout` says nothing to a request that waits 30
+minutes, and says it only to one whose deadline falls before the p90. When it does, the line says
+the holder usually holds the host until about that time, after the request's deadline, calls the
+limit the worst case, and gives a `--timeout` long enough to outlast the usual time. It also shows
+how long the holder has been admitted and the median and p90 it is judged by. A holder with no such
+history, or one that has already run past its p90, is judged by its stated limit: the line names
+when the limit ends, the request's deadline and a `--timeout` that outlasts the limit. Pass that
+`--timeout`, or run the work on another Mac. Either way the request still waits until its own
+deadline, since the holder may finish well before, and the line only says what it will do: keep
+waiting. The timeout's failure repeats it. A holder whose limit ends before the deadline gets no
+such line. So does a holder with no limit of its own: the 2-hour default, for a command or a lane,
+is not a stated limit.
 
 #### Who holds and who waits
 
