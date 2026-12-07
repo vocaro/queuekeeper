@@ -503,14 +503,17 @@ class Devices(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_install_then_launch_ending_the_running_copy(self):
-        run = Devicectl(0, 0)
-        self.assertEqual(app_builds.install_and_launch("U", "/k/Demo.app", BUNDLE, run=run), 0)
+        run, slept = Devicectl(0, 0, 0), []
+        self.assertEqual(app_builds.install_and_launch("U", "/k/Demo.app", BUNDLE, run=run, sleep=slept.append), 0)
+        self.assertEqual(slept, [app_builds.FRONT_SETTLE])
         self.assertEqual(run.calls, [["xcrun", "devicectl", "device", "install", "app", "--device", "U", "/k/Demo.app"],
                                      ["xcrun", "devicectl", "device", "process", "launch", "--device", "U",
-                                      "--terminate-existing", "--", BUNDLE]])
+                                      "--terminate-existing", "--", BUNDLE],
+                                     ["xcrun", "devicectl", "device", "process", "launch", "--device", "U",
+                                      "--activate", "--", BUNDLE]])
 
     def test_a_first_launch_that_fails_is_tried_once_more(self):
-        self.assertEqual(app_builds.install_and_launch("U", "/a", BUNDLE, run=Devicectl(0, 1, 0), sleep=lambda _: None), 0)
+        self.assertEqual(app_builds.install_and_launch("U", "/a", BUNDLE, run=Devicectl(0, 1, 0, 0), sleep=lambda _: None), 0)
         self.assertEqual(app_builds.install_and_launch("U", "/a", BUNDLE, run=Devicectl(0, 1, 1), sleep=lambda _: None), 1)
 
     def test_a_failed_or_unfinished_install_launches_nothing(self):
@@ -732,16 +735,16 @@ class Probe(Fixture):
         def pass_run(keys, command, **options):
             # The device step, as the pass runs it on the reserved device, with a stand-in devicectl.
             seen.update(keys=keys, command=command, **options)
-            seen["devicectl"] = Devicectl(0, 0)
+            seen["devicectl"] = Devicectl(0, 0, 0)
             code = app_builds.install_and_launch("U", command[-1], command[command.index("--bundle") + 1],
-                                                 run=seen["devicectl"])
+                                                 run=seen["devicectl"], sleep=lambda _: None)
             return [device_pass.Part(keys[0], device_pass.PASSED if code == 0 else device_pass.FAILED, "", code)], code
 
         kept = app_builds.given_app(str(copy), "ios", self.store)
         self.assertEqual(app_builds.run_on_device(kept, "iPad", owner="s", pass_run=pass_run), 0, self.said)
         self.assertEqual((seen["keys"], seen["launched"], seen["command"][-1]), (["iPad"], [BUNDLE], str(copy)))
         self.assertIn("probe", seen["purpose"])
-        self.assertEqual([call[3] for call in seen["devicectl"].calls], ["install", "process"])
+        self.assertEqual([call[3] for call in seen["devicectl"].calls], ["install", "process", "process"])
         self.assertIn(f"iPad runs Demo.app from {copy}", self.said)
 
     def test_only_a_device_build_of_the_projects_own_app_is_run(self):
