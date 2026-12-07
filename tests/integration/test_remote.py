@@ -8734,7 +8734,7 @@ class RemoteSetupTests(unittest.TestCase):
         kit.mkdir()
         git(kit, "init", "--quiet")
         git(kit, "remote", "add", "origin", url)
-        (self.home / "Development/tools").mkdir(parents=True)
+        (self.home / "Development/tools/.git").mkdir(parents=True)
         # The plugins themselves are not loaded here: only where they load from is read.
         self.patches.append(patch.object(cli, "load_plugins"))
         self.patches[-1].start()
@@ -8745,8 +8745,18 @@ class RemoteSetupTests(unittest.TestCase):
                       f"queuekeeper does not create: make it there with git clone {url} ~/Development/kit", output)
         self.assertIn("fake is not ready", output)
         self.assertFalse((self.home / "Development/kit").exists())
-        # Once the owner has made it, another Mac is ready.
+        # A folder that holds only moved evidence is no checkout either, and it says how to make one (#461).
         (self.home / "Development/kit").mkdir()
+        (self.home / "Development/kit/evidence.txt").write_text("keep")
+        status, output, error = self.qk("--check")
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("MISSING ~/Development/kit has no .git, so it is no checkout", output)
+        self.assertIn(f"git init -b main; git remote add origin {url}; git fetch origin; git checkout main", output)
+        self.assertIn("git remote set-head origin -a", output)
+        self.assertIn("`git clone` refuses a folder that is not empty and `git clean -x` would delete", output)
+        self.assertEqual((self.home / "Development/kit/evidence.txt").read_text(), "keep")
+        # Once the owner has made it, another Mac is ready.
+        (self.home / "Development/kit/.git").mkdir()
         status, output, error = self.qk("--check")
         self.assertEqual(status, 0, output + error)
         self.assertIn("ok      ~/Development/kit", output)
@@ -8905,6 +8915,7 @@ class FarmMacDoctorTests(unittest.TestCase):
         (self.home / "Development/kit").mkdir(parents=True)
         found, missing = remote.update_there("fake", ["kit", "absent"])
         self.assertEqual((found["state"], missing), ("current", ["absent"]), found)
+        self.assertEqual(found["bareSiblings"], ["kit"])  # a folder with no .git is no checkout (#461)
         self.assertFalse((self.home / "Development/absent").exists())
         # Another Mac that cannot be reached is unchecked, and nothing is searched for or changed.
         with patch.dict(os.environ, {"FAKE_UNREACHABLE": "1"}), patch.object(remote, "rediscover", return_value=None):
@@ -10960,6 +10971,15 @@ class ToolkitUpdateTests(unittest.TestCase):
         self.assertEqual((found["state"], found["reason"]),
                          ("missing", f"there is no git checkout at ~/{offload_host.TOOLKIT_CHECKOUT}"), found)
         self.assertTrue(remote.toolkit_line("fake", found)[1])
+        # A folder left with no .git, as moved evidence leaves one, says how to make it a checkout (#461).
+        self.checkout.mkdir()
+        (self.checkout / "evidence.txt").write_text("keep")
+        found = self.update()
+        self.assertEqual(found["state"], "missing", found)
+        self.assertIn("exists but holds no .git", found["reason"])
+        self.assertIn("git init -b main", found["reason"])
+        self.assertEqual([path.name for path in self.checkout.iterdir()], ["evidence.txt"])
+        shutil.rmtree(self.checkout)
         self.origin, self.seed, self.checkout = toolkit_clone(self.base / "again", self.home)
         land(self.seed)
         lock = self.home / remote.ROOT / offload_host.UPDATE_LOCK

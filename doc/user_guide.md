@@ -3350,7 +3350,13 @@ checkout. `qk run` names the commit as it starts and the receipt records its com
 - **Preparing the Macs.** Update Queuekeeper on both Macs before landing the configuration.
   Clone the same sibling origin into `~/Development/FOLDER` on each Mac. `qk doctor` and
   `qk remote setup` check for the clone. Publish the pinned commit so either Mac can fetch it.
-  An unavailable exact revision prevents the lane from starting with exit 70. If a set of
+  An unavailable exact revision prevents the lane from starting with exit 70. A folder that
+  exists with no `.git`, as moving evidence to a Mac can leave, is no checkout: `qk doctor`,
+  `qk remote setup` and the lane's exit 70 name it. `git clone` refuses a folder that is not
+  empty, and `git clean -x` would delete the evidence in it. To keep its contents, run in the
+  folder `git init -b main`, `git remote add origin URL`, `git fetch origin`, `git checkout main`
+  (with `-f` only if Git names files it would overwrite and the folder's copies are not wanted),
+  and `git remote set-head origin -a`. Queuekeeper reports such a folder and never converts it. If a set of
   floating siblings prevents Queuekeeper from starting on main, the worker can retry with the
   last working floating revisions.
 

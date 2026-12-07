@@ -83,7 +83,10 @@ def clone(root, name):
 
 def git(directory, *arguments):
     try: return offload_host.pin_git(directory, *arguments)
-    except (RuntimeError, OSError) as error: raise Unpinned(str(error))
+    except (RuntimeError, OSError) as error:
+        if Path(directory).is_dir() and not (Path(directory) / ".git").exists():
+            raise Unpinned(f"{error}; {offload_host.bare_folder_advice(directory)}")
+        raise Unpinned(str(error))
 
 
 def fetch_main(checkout):
@@ -167,6 +170,8 @@ def make(root, names, choices=None, fetch=False, say=None, reuse=None):
         declaration = wanted[name]
         revision = declaration["revision"] if isinstance(declaration, dict) else None
         own, commit, where = (choices or {}).get(name) or (clone(root, name), revision, None)
+        if revision and where is None and own.is_dir() and not (own / ".git").exists():
+            raise Unpinned(f"{name} declared at {revision}: " + offload_host.bare_folder_advice(own))
         if revision and where is None and not (own / ".git").exists():
             raise Unpinned(f"{name} declared at {revision}: this Mac has no Git checkout at {own}; clone it there")
         if not own.is_dir() and declaration:

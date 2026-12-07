@@ -3898,7 +3898,8 @@ def answer(request):
         return found
     if "toolkitCheckout" in request:
         return {"toolkitCheckout": guarded_update(request["toolkitCheckout"]),
-                **({"missingSiblings": missing_siblings(request["siblingFolders"])} if "siblingFolders" in request else {})}
+                **({"missingSiblings": missing_siblings(request["siblingFolders"]),
+                    "bareSiblings": bare_siblings(request["siblingFolders"])} if "siblingFolders" in request else {})}
     return moved_request(request)
 
 
@@ -4322,6 +4323,27 @@ def missing_siblings(names, home=None):
     return [name for name in names if not (home / "Development" / name).is_dir()]
 
 
+def bare_siblings(names, home=None):
+    """Those of names that this Mac has a ~/Development/NAME folder for that holds no `.git`, so no checkout: what
+    remains when evidence moved to a Mac made the folder before any clone did (vocaro/queuekeeper#461). Pinning
+    such a folder fails as git's "not a git repository". It only looks."""
+    home = Path.home() if home is None else Path(home)
+    return [name for name in names if (home / "Development" / name).is_dir()
+            and not (home / "Development" / name / ".git").exists()]
+
+
+def bare_folder_advice(folder, origin=None):
+    """How to make folder, which exists but holds no `.git`, a checkout of origin and keep what it holds. queuekeeper
+    runs none of it: a `git clone` refuses a folder that is not empty and `git clean -x` would delete the moved
+    evidence the folder holds (vocaro/queuekeeper#461)."""
+    url = origin or "ORIGIN_URL"
+    return (f"{folder} exists but holds no .git, so it is no checkout, though it may hold moved evidence to keep. "
+            "`git clone` refuses a folder that is not empty and `git clean -x` would delete that evidence. "
+            f"To make it a checkout and keep its contents, run in it: git init -b main; git remote add origin {url}; "
+            "git fetch origin; git checkout main (add -f only if git names files it would overwrite and the "
+            "folder's copies are not wanted); git remote set-head origin -a")
+
+
 def place(repository, checkout, commit, ref, origin=None):
     """Check commit out, detached, in a persistent worktree whose ignored inputs and builds stay.
 
@@ -4434,6 +4456,9 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
         return found
 
     if not (checkout / ".git").exists():
+        if checkout.is_dir():
+            return ended("missing", f"there is no git checkout at ~/{found['path']}: "
+                         + bare_folder_advice(f"~/{found['path']}"))
         return ended("missing", f"there is no git checkout at ~/{found['path']}")
     try:
         root.mkdir(parents=True, exist_ok=True)

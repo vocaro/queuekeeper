@@ -58,6 +58,10 @@ def fix_hosts(root, hosts):
             hosts.setdefault("errors", []).append(
                 f"{hosts['host']} has no ~/Development/{name}, which the project's plugin loads from there, so "
                 f"every lane sent there fails to load it; make it there with {remote.sibling_clone(root, name)}")
+        for name in found.pop("bareSiblings", []):
+            hosts.setdefault("errors", []).append(
+                f"{hosts['host']}: "
+                + offload_host.bare_folder_advice(f"~/Development/{name}", remote.sibling_origin(root, name)))
         if found.get("state") == "unchecked":
             hosts.setdefault("unchecked", []).append(f"{hosts['host']}'s own toolkit checkout, which it did not "
                                                      f"report: {found.get('reason')}")
