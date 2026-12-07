@@ -348,6 +348,25 @@ class Guard(Repository):
         self.assertIsNone(decided("gh pr edit 5 --add-label queue", {"integration": "pull-request"}))
         self.assertIsNone(decided("gh pr edit 5 --add-label queue", {}))
 
+    def test_a_sleeping_loop_that_polls_for_a_run_is_refused(self):
+        output = "/private/tmp/claude-501/project/session/tasks/b1x2y3.output"
+        for command in ('until ! pgrep -f "qk land --wait" >/dev/null; do sleep 15; done; echo ended',
+                        f"until grep -q '^exit ' {output}; do sleep 30; done",
+                        f"until [ -s {output} ] && grep -q '^exit ' {output}; do sleep 5; done",
+                        'until grep -q "queuekeeper unittest: [0-9]* tests" out.txt; do sleep 10; done',
+                        "while pgrep -f scripts/qk >/dev/null\ndo\n  sleep 10\ndone",
+                        "bash -c 'while true; do ps ax | grep qk; sleep 5; done'"):
+            with self.subTest(command=command):
+                why = self.decision(command, queue_advice=False)
+                self.assertIsNotNone(why)
+                self.assertIn("qk queue wait ID", why)
+        for command in ('while read p; do kill "$p"; done < pids.txt; sleep 2',
+                        "until curl -s localhost:8000; do sleep 1; done", "ps -Ao pid,command | grep scripts/qk",
+                        "for i in 1 2; do pgrep qk; sleep 1; done", "while pgrep -f qk; do echo x; done; sleep 3",
+                        f"grep -q '^exit ' {output}"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+
     def test_other_tools_and_the_owners_switch_pass(self):
         found = self.hook("pre-tool-use", {"tool_name": "Write", "tool_input": {"command": "git push origin main"}})
         self.assertIsNone(found)

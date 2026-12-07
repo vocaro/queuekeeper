@@ -102,7 +102,7 @@ are evidence, not caches.
 
 See [the merge queue](doc/developer_guide.md#the-merge-queue) for queue operation and [spelling](doc/developer_guide.md#spelling) for spelling.
 
-<!-- queuekeeper:agents begin sha256=de1abcb260bd0b55 -- written by `qk agents setup`; `qk agents remove` takes it out -->
+<!-- queuekeeper:agents begin sha256=449c46e2f78bd388 -- written by `qk agents setup`; `qk agents remove` takes it out -->
 Never push to main. Commit on your own branch, then run `qk land --wait` as a
 background command and follow it to its result. Exit 0 means landed, 1 means it came back
 with a reason, and 75 means the queue is held or still waiting. If the wait is interrupted, the
@@ -111,6 +111,7 @@ which follows the entry already queued. Run tests and builds with `qk run LANE` 
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+Never poll for a run in a `sleep` loop: a background command reports when it ends.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
 `origin/main`, not by merging main into the branch. When you wrap `qk land` to write a log, keep
 its own exit status: `qk land --wait > log 2>&1; code=$?; echo "exit $code" >> log; exit $code`.

@@ -4,7 +4,8 @@ Setup writes a rule the user guide gives under "Tell your agents" into the proje
 two marker lines: the merge queue's, or, in a project whose queuekeeper.json says `"integration": "pull-request"`,
 the pull request's (vocaro/queuekeeper#374). It merges Claude Code hooks into .claude/settings.json: one at
 SessionStart that reports this worktree's entries that came back or wait (agent_hooks.session_start), and optionally
-a PreToolUse guard that refuses landing on main by hand (agent_hooks.pre_tool_use).
+a PreToolUse guard that refuses landing on main by hand and sleeping loops that poll for a run
+(agent_hooks.pre_tool_use).
 
 The begin marker records a hash of what was written. Setup run again rewrites a block that still matches it, so the
 rule follows Queuekeeper's and the project's integration; removal deletes only such a block, never one a person
@@ -36,6 +37,7 @@ which follows the entry already queued. Run tests and builds with `qk run LANE` 
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+Never poll for a run in a `sleep` loop: a background command reports when it ends.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
 `origin/main`, not by merging main into the branch. When you wrap `qk land` to write a log, keep
 its own exit status: `qk land --wait > log 2>&1; code=$?; echo "exit $code" >> log; exit $code`.
@@ -49,6 +51,7 @@ needs another check. Check again after each push. Run tests and builds with `qk 
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+Never poll for a run in a `sleep` loop: a background command reports when it ends.
 """
 PULL_REQUEST_QUEUE_RULE = """\
 Never push to main or merge a pull request. Commit on your own branch, push it and open a
@@ -57,6 +60,7 @@ pull requests ahead of it and merges it. Run tests and builds with `qk run LANE`
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+Never poll for a run in a `sleep` loop: a background command reports when it ends.
 """
 RULES = {DIRECT_MAIN: RULE, PULL_REQUEST: PULL_REQUEST_RULE, PULL_REQUEST_QUEUE: PULL_REQUEST_QUEUE_RULE}
 # What each integration is called where setup and check name it.

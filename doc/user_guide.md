@@ -68,9 +68,10 @@ merging, to make `"direct-main"` work, unless the owner says to.
 **What setup changes in the session doing it.**
 
 - `qk agents setup --guard` writes `.claude/settings.json`, and Claude Code reads it at once, so
-  the guard applies to the session running setup from then on. It refuses pushing to `main` in
-  every mode, `gh pr merge` in the pull-request modes, and adding the queue's label in
-  `"pull-request-queue"`. A pull request that carries the setup itself is then merged by a person.
+  the guard applies to the session running setup from then on. It refuses pushing to `main` and
+  a `sleep` loop that polls for a run in every mode, `gh pr merge` in the pull-request modes, and
+  adding the queue's label in `"pull-request-queue"`. A pull request that carries the setup
+  itself is then merged by a person.
 - The rule setup writes into `AGENTS.md`, or `CLAUDE.md`, sits between two marker lines, so it
   stays apart from the project's own text; `qk agents remove` takes it out. Where those files come
   from a template, a template update may need the block kept by hand.
@@ -444,6 +445,7 @@ which follows the entry already queued. Run tests and builds with `qk run LANE` 
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+Never poll for a run in a `sleep` loop: a background command reports when it ends.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
 `origin/main`, not by merging main into the branch. When you wrap `qk land` to write a log, keep
 its own exit status: `qk land --wait > log 2>&1; code=$?; echo "exit $code" >> log; exit $code`.
@@ -460,6 +462,7 @@ needs another check. Check again after each push. Run tests and builds with `qk 
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+Never poll for a run in a `sleep` loop: a background command reports when it ends.
 ```
 
 A project with `"integration": "pull-request-queue"` gets:
@@ -471,6 +474,7 @@ pull requests ahead of it and merges it. Run tests and builds with `qk run LANE`
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+Never poll for a run in a `sleep` loop: a background command reports when it ends.
 ```
 
 [For agents](#for-agents) has the exit codes and output they can rely on.
@@ -4517,6 +4521,12 @@ The hook checks these changes.
   request, the person's approval: `gh pr edit` or `gh issue edit` with `--add-label`,
   `gh pr create` or `gh issue create` with `--label`, and a `gh api` write to an issue's or
   pull request's labels or GraphQL's `addLabelsToLabelable`. Taking the label off passes.
+
+It also refuses a `while` or `until` loop that runs `sleep` while it polls for a Queuekeeper run,
+with `pgrep`, `ps`, `grep` or another check naming `qk` or `queuekeeper`, or for a Claude Code
+background command's output file. Such a loop never ends when its check matches another
+session's run. The refusal points the agent to `qk queue wait ID`, `qk progress`, and the
+notice a background command gives when it ends.
 
 It reads each command of a line, follows `cd`, `git -C` and `sh -c`, and judges a push or merge
 after a `git switch` or `git checkout` in the same line by the branch switched to. Where it
