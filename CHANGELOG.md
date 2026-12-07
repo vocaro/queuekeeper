@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A local `qk run` whose tracked files changed during it names only the files that changed during the run, including one whose change was undone, not every file with uncommitted changes; the receipt's `checkoutChanged.files` lists the same.
 - The user guide shows how to recover a replaced commit by its kept ref from a fresh clone.
 - Android `qk emulator-pool reap --dry-run` shows last-use evidence for recently released members inside the retention window.
 - Install the Claude pane from Queuekeeper's current-copy link when following `main`.

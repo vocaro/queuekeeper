@@ -921,6 +921,41 @@ class ConfigurationTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as elsewhere:
                 self.assertIsNone(cli.checkout_state(Path(elsewhere)))
 
+    def test_a_run_names_only_the_tracked_files_that_changed_during_it(self):
+        """Uncommitted changes a run started with are not named when it ends: only the files it edited, and those it
+        undid, are (vocaro/queuekeeper#463)."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*arguments):
+                return subprocess.run(["git", "-C", directory, "-c", "user.name=Test", "-c", "user.email=t@example.com",
+                                       *arguments], check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            for name in ("a.txt", "b.txt", "c.txt", "d e.txt"):
+                (root / name).write_text("one\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "start")
+            # Three files differ as the run starts; the fourth is untouched.
+            (root / "a.txt").write_text("changed\n")
+            (root / "b.txt").write_text("changed\n")
+            (root / "d e.txt").write_text("changed\n")
+            began = cli.checkout_state(root)
+            self.assertIsNone(cli.checkout_moved(root, "gate", began))
+            # One of them is edited again, and an untouched one is changed: only those two are named.
+            (root / "b.txt").write_text("changed again\n")
+            (root / "c.txt").write_text("new\n")
+            with contextlib.redirect_stderr(StringIO()):
+                words, fields, unmeasured = cli.checkout_moved(root, "gate", began)
+            self.assertEqual(fields["checkoutChanged"]["files"], ["b.txt", "c.txt"])
+            self.assertFalse(unmeasured)
+            self.assertIn("(b.txt, c.txt)", words)
+            self.assertNotIn("a.txt", words)
+            # Changes the run started with and undid are named too, as is one with a space in its name.
+            git("checkout", "-q", "HEAD", "--", "b.txt", "c.txt")
+            (root / "a.txt").write_text("one\n")
+            (root / "d e.txt").write_text("changed twice\n")
+            moved = cli.checkout_moved(root, "gate", began)
+            self.assertEqual(moved[1]["checkoutChanged"]["files"], ["a.txt", "b.txt", "d e.txt"])
+
     def test_a_lane_that_takes_no_arguments_refuses_them_before_anything_runs_or_is_sent(self):
         """BreezEPUB's ways-in on 2026-11-13 refused two -only-testing arguments in its own script, after the run had
         been staged and sent to another Mac (vocaro/queuekeeper#137)."""
