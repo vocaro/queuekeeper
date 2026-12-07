@@ -449,6 +449,24 @@ class HeldTests(Fixture):
                       f"{self.home / 'gone'}, which QUEUEKEEPER_SIBLINGS names\n", ran.stderr)
 
 
+class BareFolderTests(Fixture):
+    def test_a_folder_with_no_dot_git_is_named_with_how_to_make_it_a_checkout_and_is_not_changed(self):
+        # Evidence moved to a Mac can leave the sibling's folder with no .git (#461).
+        bare = self.project.parent / "bare"
+        bare.mkdir()
+        (bare / "evidence.txt").write_text("keep")
+        with self.assertRaises(pins.Unpinned) as caught:
+            pins.make(self.project, {"bare": {"revision": self.one}})
+        said = str(caught.exception)
+        for text in (f"bare declared at {self.one}", "exists but holds no .git", "git init -b main", "git remote add origin", "git fetch origin",
+                     "git remote set-head origin -a", "`git clone` refuses", "`git clean -x` would delete"):
+            self.assertIn(text, said)
+        with self.assertRaises(pins.Unpinned) as caught:
+            pins.git(bare, "rev-parse", "HEAD")
+        self.assertIn("holds no .git", str(caught.exception))
+        self.assertEqual([path.name for path in bare.iterdir()], ["evidence.txt"])
+
+
 class RunTests(Fixture):
     def test_a_landing_in_the_folder_mid_run_reaches_no_later_command_of_the_lane(self):
         two = self.publish("two")

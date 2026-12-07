@@ -3247,11 +3247,14 @@ def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
     for module in modules:
         lines.append(f'if python3 -c "import {module}" >/dev/null 2>&1; then echo "ok      import {module}"; '
                      f'else echo "MISSING import {module} in python3"; fail=1; fi')
-    for name, clone in siblings:
+    for name, clone, *origin in siblings:
         missing = (f"MISSING ~/Development/{name}, the checkout the project's plugin loads from there, which "
                    f"queuekeeper does not create: make it there with {clone}")
-        lines.append(f'if [ -d "$HOME/Development/"{shlex.quote(name)} ]; then '
+        bare = (f"MISSING ~/Development/{name} has no .git, so it is no checkout: "
+                + offload_host.bare_folder_advice(f"~/Development/{name}", origin[0] if origin else None))
+        lines.append(f'if [ -e "$HOME/Development/"{shlex.quote(name)}/.git ]; then '
                      f'echo {shlex.quote(f"ok      ~/Development/{name}")}; '
+                     f'elif [ -d "$HOME/Development/"{shlex.quote(name)} ]; then echo {shlex.quote(bare)}; fail=1; '
                      f'else echo {shlex.quote(missing)}; fail=1; fi')
     lines.extend(checks)
     lines.append("exit $fail")
@@ -3291,7 +3294,8 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
             return 1
     # A new login shell, so a PATH line just written to ~/.zprofile is read as qk remote reads it.
     checks = [check() for check in plugins.REMOTE_SETUP_CHECKS]
-    siblings = [(name, sibling_clone(root, name)) for name in sibling_folders(root)] if root else []
+    siblings = [(name, sibling_clone(root, name), sibling_origin(root, name))
+                for name in sibling_folders(root)] if root else []
     versioned = tuple(dict.fromkeys(formulae)) if check else ()
     script = verify_script(wanted, modules, siblings=siblings, checks=[probe for _, probe, _ in checks],
                            versioned=versioned)
@@ -4956,8 +4960,18 @@ def update_there(host, siblings=()):
         return {"state": "unchecked", "reason": str(error)}, None
     found = answered.get("toolkitCheckout") if isinstance(answered, dict) else None
     missing = answered.get("missingSiblings") if isinstance(answered, dict) and siblings else None
-    return (found if isinstance(found, dict) else {"state": "unchecked", "reason": f"it answered {answered!r}"},
-            missing if isinstance(missing, list) else None)
+    found = found if isinstance(found, dict) else {"state": "unchecked", "reason": f"it answered {answered!r}"}
+    bare = answered.get("bareSiblings") if isinstance(answered, dict) and siblings else None
+    if isinstance(bare, list) and bare: found = {**found, "bareSiblings": bare}
+    return found, missing if isinstance(missing, list) else None
+
+
+def sibling_origin(root, name):
+    """The origin this Mac's checkout of name names, shell-quoted, or None when it names none another Mac can reach."""
+    here = (git_state.main_checkout(root) or Path(root)).resolve().parent / name
+    try: origin = git(here, "remote", "get-url", "origin")
+    except (RuntimeError, OSError, subprocess.SubprocessError): return None
+    return shlex.quote(origin) if origin and not offload_host.local_url(origin) else None
 
 
 def sibling_clone(root, name):

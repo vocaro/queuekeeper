@@ -111,6 +111,21 @@ class MissingSiblingTests(unittest.TestCase):
             self.assertEqual(offload_host.missing_siblings(["kit", "absent"], home=home), ["absent"])
             self.assertFalse((home / "Development/absent").exists())
 
+    def test_a_folder_with_no_git_is_reported_bare_and_advised_without_being_changed(self):
+        # Evidence moved to a Mac can leave ~/Development/FOLDER with no .git (#461).
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            (home / "Development/bare").mkdir(parents=True)
+            (home / "Development/bare/evidence.txt").write_text("keep")
+            (home / "Development/kit/.git").mkdir(parents=True)
+            self.assertEqual(offload_host.bare_siblings(["bare", "kit", "absent"], home=home), ["bare"])
+            advice = offload_host.bare_folder_advice("~/Development/bare", "https://example.com/bare.git")
+            for text in ("git init -b main", "git remote add origin https://example.com/bare.git", "git fetch origin",
+                         "git checkout main", "git remote set-head origin -a", "`git clone` refuses",
+                         "`git clean -x` would delete"):
+                self.assertIn(text, advice)
+            self.assertEqual(sorted(path.name for path in (home / "Development/bare").iterdir()), ["evidence.txt"])
+
 
 class BehindTests(Fixture):
     def test_behind_counts_what_origin_main_has_that_head_lacks(self):
