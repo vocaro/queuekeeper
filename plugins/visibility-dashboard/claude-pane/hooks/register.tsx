@@ -246,9 +246,9 @@ export const register: Register = on => {
                   <Text dimColor tabular>{[...(gate.facts ?? []), gate.time].map(one => said(one, now)).filter(Boolean).join(' · ')}</Text>
                   {gate.bar ? (
                     <Progress
-                      label={gate.bar.text}
+                      label={`${said(gate.bar.text, now)}${now > gate.bar.lateAt ? ` · ${span(now - gate.bar.lateAt)} over` : ''}`}
                       value={now - gate.bar.from}
-                      max={gate.bar.usual}
+                      max={gate.bar.high}
                       color={now > gate.bar.lateAt ? 'warning' : undefined}
                     />
                   ) : null}

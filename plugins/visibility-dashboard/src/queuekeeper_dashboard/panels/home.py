@@ -1,5 +1,6 @@
 """The Home tab: what the queue is doing in one line, three numbers for the day with the trend behind each, and a
 line from each other panel that has one to give."""
+import math
 import statistics
 import time
 
@@ -47,7 +48,7 @@ JOINED, SETTLED = ("entry.queued",), ("entry.landed", "entry.failed", "entry.con
 def trend(journal, waiting, now):
     """Each of the last HOURS hours, oldest first, by the journal: how many entries waited at its end, counted back
     from the `waiting` now, and how many landed and came back in it; and the seconds of the last GATES passing runs
-    of the gate lane, oldest first, with their median, or None when there are none."""
+    of the gate lane, oldest first, with their median and nearest-rank p90, or None when there are none."""
     start = now - HOURS * 3600
     hour = lambda event: min(HOURS - 1, int((event["time"] - start) // 3600))
     landed, came_back, change = [0] * HOURS, [0] * HOURS, [0] * HOURS
@@ -65,7 +66,8 @@ def trend(journal, waiting, now):
     gates = [event["seconds"] for event in journal if event["kind"] == "gate.ended" and event.get("lane") == "gate"
              and event.get("status") == 0 and isinstance(event.get("seconds"), (int, float))][-GATES:]
     return {"waiting": depth, "landed": landed, "cameBack": came_back, "gateSeconds": [round(seconds) for seconds in gates],
-            "medianGateSeconds": round(statistics.median(gates)) if gates else None}
+            "medianGateSeconds": round(statistics.median(gates)) if gates else None,
+            "p90GateSeconds": round(sorted(gates)[max(math.ceil(0.9 * len(gates)) - 1, 0)]) if gates else None}
 
 
 def data(repository, query):

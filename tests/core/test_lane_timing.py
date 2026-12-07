@@ -125,12 +125,12 @@ class PaceTests(unittest.TestCase):
             clock.now = 99
             self.assertEqual(pace.observe(), (None, None))
             found = lane_timing.live(Path(tmp) / "gate.json")
-            self.assertEqual((found["state"], found["medianSeconds"], found["p90Seconds"], found["samples"]),
+            self.assertEqual((found["state"], found["usualLowSeconds"], found["usualHighSeconds"], found["samples"]),
                              ("baseline", 100, 100, 10))
             self.assertNotIn("words", found, "the baseline is not a warning, including to an older reader")
             clock.now = 101
             said, failed = pace.observe()
-            self.assertTrue(said.startswith(lane_timing.PREFIX + "warning: gate has run 1m41s, past its p90 of 1m40s"))
+            self.assertTrue(said.startswith(lane_timing.PREFIX + "warning: gate is taking longer than usual (usually 1m40s–1m40s, 1s over)"))
             self.assertIsNone(failed)
             self.assertEqual(lane_timing.live(Path(tmp) / "gate.json")["state"], "slow")
             clock.now = 120
@@ -168,7 +168,7 @@ class PaceTests(unittest.TestCase):
             with contextlib.redirect_stderr(StringIO()) as error, self.assertRaises(processes.TooSlow):
                 processes.run([sys.executable, "-c", "import time; time.sleep(60)"], cwd=tmp, log_path=log,
                               timeout=stretched(30), pace=pace)
-            self.assertIn(lane_timing.PREFIX + "warning: slow has run", log.read_text())
+            self.assertIn(lane_timing.PREFIX + "warning: slow is taking longer than usual", log.read_text())
             self.assertIn(lane_timing.PREFIX + "failed: slow ran past", log.read_text())
             self.assertIn(lane_timing.PREFIX + "warning:", error.getvalue())
 
@@ -215,7 +215,7 @@ class LaneRunTests(unittest.TestCase):
             for index in range(lane_timing.FEWEST): lane_timing.record("timed", "slow", 0.1, at=index)
             status, said = self.run_lane(directory, "slow")
             self.assertEqual(status, 1, said)
-            self.assertIn(lane_timing.PREFIX + "warning: slow has run", said)
+            self.assertIn(lane_timing.PREFIX + "warning: slow is taking longer than usual", said)
             self.assertIn(lane_timing.NOTICE_PREFIX + "slow reached its timing fail threshold: split the lane instead",
                           said)
             receipt = json.loads((Path(directory) / ".build/queuekeeper/slow/source.json").read_text())
@@ -252,7 +252,7 @@ class LaneRunTests(unittest.TestCase):
                 status = cli.main(["--project", directory, "run", "--here", "both"])
             said = out.getvalue() + error.getvalue()
             self.assertEqual(status, 1, said)
-            self.assertIn(lane_timing.PREFIX + "warning: slow has run", said)
+            self.assertIn(lane_timing.PREFIX + "warning: slow is taking longer than usual", said)
             notice = lane_timing.NOTICE_PREFIX + "slow reached its timing fail threshold: split the lane instead"
             self.assertIn(notice, said, "a member's limit shows the member's own notice")
             lanes = Path(directory) / ".build/queuekeeper/both/lanes"
@@ -277,7 +277,7 @@ class LaneRunTests(unittest.TestCase):
                                             group="group") for name in ("a", "b")}
             found = lane_timing.live(Path(tmp) / "group.json")
             self.assertEqual((found["state"], set(found["lanes"])), ("baseline", {"a", "b"}))
-            self.assertNotIn("medianSeconds", found, "the group has no baseline of its own")
+            self.assertNotIn("usualLowSeconds", found, "the group has no baseline of its own")
             self.assertNotIn("words", found)
             clocks["a"].now = 101
             paces["a"].observe()
@@ -287,7 +287,7 @@ class LaneRunTests(unittest.TestCase):
             self.assertEqual((found["lane"], found["state"]), ("group", "failed"))
             self.assertEqual(set(found["lanes"]), {"a", "b"})
             self.assertTrue(found["words"].startswith("b ran past"), "a failure's words come first")
-            self.assertIn("a has run 1m41s", found["words"])
+            self.assertIn("a is taking longer than usual", found["words"])
 
 
 class TimeoutWarningTests(unittest.TestCase):
@@ -651,11 +651,11 @@ class ShownTests(unittest.TestCase):
             found = lane_timing.live(here, lane="gate")
             self.assertNotIn("startedMonotonic", found, "another Mac's monotonic clock has no meaning here")
             self.assertIsNone(lane_timing.live(here, lane="another-lane"), "provisioning can share the wait path")
-            self.assertEqual((found["state"], found["medianSeconds"], found["p90Seconds"], found["samples"]),
+            self.assertEqual((found["state"], found["usualLowSeconds"], found["usualHighSeconds"], found["samples"]),
                              ("baseline", 65, 90, 5))
             gate = {"lane": "gate", "began": 1, "entries": ["e1"], "mac": "build-host", "timing": found}
             state = {"round": "r1", "entries": ["e1"], "gates": {"batch": gate}}
-            expected = "timing: gate: median 1m05s, p90 1m30s over 5 passing runs on that Mac"
+            expected = "timing: gate: usually 1m05s–1m30s over 5 passing runs on that Mac"
             self.assertIn(expected, "\n".join(merge_queue.round_lines(state, at=2)))
             self.assertIn(expected, merge_queue.situation(None, {"id": "e1", "state": "testing"}, state, at=2)[1])
             self.assertIsNone(merge_queue.remaining_work(gate))
@@ -691,11 +691,11 @@ class ShownTests(unittest.TestCase):
 
     def test_status_and_wait_show_a_running_gates_timing(self):
         gate = {"lane": "gate", "began": 0, "entries": ["e1"], "mac": "this Mac",
-                "timing": {"state": "slow", "words": "gate has run 12m00s, past its p90 of 10m00s"}}
+                "timing": {"state": "slow", "words": "gate is taking longer than usual (usually 8m00s–10m00s, 2m00s over)"}}
         state = {"round": "r1", "entries": ["e1"], "gates": {"batch": gate}}
-        self.assertIn("timing: warning: gate has run 12m00s", "\n".join(merge_queue.round_lines(state, at=1)))
+        self.assertIn("timing: warning: gate is taking longer than usual (usually 8m00s–10m00s, 2m00s over)", "\n".join(merge_queue.round_lines(state, at=1)))
         key, words = merge_queue.situation(None, {"id": "e1", "state": "testing"}, state, at=1)
-        self.assertIn("timing: warning: gate has run 12m00s", words)
+        self.assertIn("timing: warning: gate is taking longer than usual (usually 8m00s–10m00s, 2m00s over)", words)
         quiet = {**state, "gates": {"batch": {**gate, "timing": None}}}
         self.assertNotEqual(key, merge_queue.situation(None, {"id": "e1", "state": "testing"}, quiet, at=1)[0],
                             "a new warning is a new situation, which queue wait prints")

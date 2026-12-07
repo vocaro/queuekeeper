@@ -11,7 +11,7 @@ export type Row = {
 export type Need = { id: string; level: string; title: string; text: string; reason?: string; time?: Said }
 export type Gate = {
   id: string; title: string; link?: Target; facts?: Said[]; time?: Said; state?: string
-  bar?: { from: number; usual: number; lateAt: number; text: string }
+  bar?: { from: number; low: number; high: number; lateAt: number; text: Said }
 }
 export type Group = {
   id: string; heading: string; summary?: string; notes?: Said[]; gates?: Gate[]; rows?: Row[]; empty?: string

@@ -230,9 +230,9 @@ class Panels(Fixture):
         self.assertEqual(found["waiting"][:18], [1] * 18)
         self.assertEqual((sum(found["landed"]), found["landed"][20]), (1, 1))
         self.assertEqual((found["cameBack"][20], found["cameBack"][22]), (1, 1))
-        self.assertEqual((found["gateSeconds"], found["medianGateSeconds"]), ([600, 900, 1200], 900))
+        self.assertEqual((found["gateSeconds"], found["medianGateSeconds"], found["p90GateSeconds"]), ([600, 900, 1200], 900, 1200))
         idle = home.trend([], 0, now)
-        self.assertEqual((idle["waiting"], idle["gateSeconds"], idle["medianGateSeconds"]), ([0] * home.HOURS, [], None))
+        self.assertEqual((idle["waiting"], idle["gateSeconds"], idle["medianGateSeconds"], idle["p90GateSeconds"]), ([0] * home.HOURS, [], None, None))
         self.assertIn("trend", home.data(self.one, {}))
 
     def test_home_shows_a_panel_whose_line_fails_as_a_fault_and_keeps_the_others(self):
@@ -824,7 +824,7 @@ def queue_part(name, waiting=(), gates=None, recent=(), health_=None, counts=Non
               "bisect": None, "gates": gates} if gates else None
     return {"overview": {"level": "idle", "headline": "Idle", "detail": "Nothing is waiting.", "lines": [],
                          "counts": counts or {"waiting": len(waiting), "landed": 0, "cameBack": 0},
-                         "trend": {"waiting": [len(waiting)] * 24, "landed": [0] * 24, "cameBack": [0] * 24, "medianGateSeconds": 300}},
+                         "trend": {"waiting": [len(waiting)] * 24, "landed": [0] * 24, "cameBack": [0] * 24, "medianGateSeconds": 300, "p90GateSeconds": 500}},
             "health": health_ or {"verdict": "quiet", "level": "idle", "label": "All quiet", "sentence": "Nothing is waiting.",
                                   "signs": [], "forecast": None, "findings": []},
             "worker": True, "held": None, "round": round_, "waiting": list(waiting), "recent": list(recent),
@@ -858,7 +858,7 @@ class EveryRepository(Fixture):
         # Up next is every repository's, oldest first.
         self.assertEqual([(one["id"], one["repository"]) for one in found["pending"]], [("b1", "beta"), ("a2", "alpha")])
         round_, = found["rounds"]
-        self.assertEqual((round_["repository"], round_["gates"][0]["repository"], round_["medianGateSeconds"]), ("alpha", "alpha", 300))
+        self.assertEqual((round_["repository"], round_["gates"][0]["repository"], round_["usualGateSeconds"]), ("alpha", "alpha", {"low": 300, "high": 500}))
         self.assertEqual(found["flow"]["queues"], [
             {"name": "alpha", "waiting": 1, "testing": 1, "held": False, "worker": True},
             {"name": "beta", "waiting": 1, "testing": 0, "held": False, "worker": True}])

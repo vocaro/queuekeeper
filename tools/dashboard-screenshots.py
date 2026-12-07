@@ -149,7 +149,7 @@ PANELS = {
         "trend": {"waiting": [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 2, 1, 1, 2, 4, 3, 2, 1, 0, 1, 2, 3, 2],
                   "landed": [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 1, 2, 1, 1, 0, 1, 1, 0, 1, 0, 0],
                   "cameBack": [0] * 23 + [1], "gateSeconds": [262, 248, 301, 255, 240, 236, 270, 252, 244, 238, 251, 249],
-                  "medianGateSeconds": 250},
+                  "medianGateSeconds": 250, "p90GateSeconds": 290},
         "lines": [],
     },
     "queue": {
@@ -430,7 +430,7 @@ def others():
                    "entries": [LEVEL["id"]], "log": ORBIT + "-gate.log"}]})
     orbit["queue"]["flow"]["agents"] = [{"name": "codex", "waiting": 0, "testing": 1}]
     orbit["queue"]["flow"]["macs"][0]["gates"] = ["batch"]
-    orbit["queue"]["overview"]["trend"]["medianGateSeconds"] = 445
+    orbit["queue"]["overview"]["trend"].update(medianGateSeconds=445, p90GateSeconds=520)
     orbit["queue"]["health"].update(sentence="Testing 1 entry, the gate about as long as its usual 7m.",
                                     forecast={"waiting": 1, "clearsAt": ago(-60)})
     orbit["queue"]["health"]["signs"][0] = health.sign("progress", health.OK, "testing 1 entry, 1 waiting", "Testing 1, 1 waiting")

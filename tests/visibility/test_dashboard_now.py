@@ -33,7 +33,7 @@ def answer(waiting=(), gates=(), bisect=None, attention=(), lines=(), **changes)
     round_ = {"name": "r1", "entries": [one["id"] for one in waiting if one["state"] == "testing"], "bisect": bisect,
               "gates": list(gates)} if gates else None
     return {"overview": {"level": "active", "headline": "Testing 2 entries", "detail": "2 more waiting.", "lines": list(lines),
-                         "counts": {"waiting": len(waiting), "landed": 0, "cameBack": 0}, "trend": {"medianGateSeconds": 250}},
+                         "counts": {"waiting": len(waiting), "landed": 0, "cameBack": 0}, "trend": {"medianGateSeconds": 250, "p90GateSeconds": 400}},
             "health": {"verdict": "good", "level": health.OK, "label": "All good", "sentence": "All is well.",
                        "signs": [health.sign("progress", health.OK, "testing 2 entries", "Testing 2")],
                        "forecast": {"waiting": 2, "clearsAt": 900.0}, "findings": []},
@@ -98,8 +98,9 @@ class Sections(unittest.TestCase):
         self.assertEqual((testing["heading"], following["heading"], following["summary"]), ("Testing", "Up next", "in the order it is taken"))
         batch, stacked = testing["gates"]
         self.assertEqual((batch["title"], batch["facts"], batch["time"]), ("Current batch", ["gate", "testing", "this Mac"], {"at": 50.0, "as": "since"}))
-        self.assertEqual(batch["bar"], {"from": 50.0, "usual": 250, "lateAt": 300.0, "text": "Median 4m 10s"})
-        # Only the gate lane has a usual time here, and a gate that waits says so rather than its phase.
+        self.assertEqual(batch["bar"], {"from": 50.0, "low": 250, "high": 400, "lateAt": 450.0,
+                                    "text": ["Usually 4m 10s–6m 40s (", {"at": 450.0, "as": "time"}, ")"]})
+        # Only the gate lane has a usual range here, and a gate that waits says so rather than its phase.
         self.assertEqual((stacked["title"], stacked["facts"], "bar" in stacked), ("Testing ahead", ["lint", "Waiting"], False))
         one = testing["rows"][0]
         self.assertEqual((one["pill"], one["title"], one["link"]), ({"text": "testing", "tone": "active"}, "Add <b>bold</b>",

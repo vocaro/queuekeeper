@@ -61,13 +61,14 @@
   };
   // A gate as a tile, with a ring of how far it has gone when it has a bar.
   function tile(gate, context, hues) {
-    const h = QK.h, ring = gate.bar ? QK.ring(Date.now() / 1000 - gate.bar.from, gate.bar.usual) : null;
+    const h = QK.h, bar = gate.bar, now = Date.now() / 1000, said = bar ? QK.said(bar.text) : "";
+    const ring = bar ? QK.ring(now - bar.from, bar.low, bar.high, said) : null;
     return h("a", { class: "gate gate-link" + (ring ? " ringed" : ""), href: QK.target(gate.link, context) },
       ring, h("div", { class: "gate-text" },
         h("div", { class: "top" }, h("span", { class: "ellipsis" }, gate.mark ? [h("i", { class: "dot " + (hues[gate.mark] || "other") }), " "] : null, gate.title),
           h("span", { class: "muted nowrap" }, QK.said(gate.time), " ›")),
         h("div", { class: "sub ellipsis" }, gate.facts.map(QK.said).join(" · ")),
-        ring ? h("div", { class: "sub" }, gate.bar.text) : null));
+        ring ? h("div", { class: "sub" }, said + (now > bar.lateAt ? " · " + QK.span(now - bar.lateAt) + " over" : "")) : null));
   }
   const SECTIONS = {
     // Whether the queues are healthy, then what they are doing, the forecast and the signs: the head of a hero card.
@@ -182,19 +183,20 @@
       svg("text", { class: "middle", x: 60, y: 62, "text-anchor": "middle" }, middle),
       svg("text", { class: "caption", x: 60, y: 79, "text-anchor": "middle" }, caption));
   };
-  // A ring of how far a run has gone against its median, with a tick at the median: it fills to the tick, then on
-  // in amber, and is full and amber at half again past it. The middle says the share of the median, as a percentage.
-  QK.ring = function (seconds, median) {
-    const svg = QK.svg, TOP = -Math.PI / 2, scale = median * 1.5, at = value => TOP + Math.min(1, value / scale) * 2 * Math.PI * 0.9999;
-    const tick = at(median), over = seconds > median;
+  // A ring of how far a run has gone against the range it usually takes (low to high seconds), with a tick at the high
+  // end: it fills to the tick, then on in amber, and is full and amber at half again past it. The middle says the
+  // share of the high end, as a percentage. said is the range as text, the same words as the tile's.
+  QK.ring = function (seconds, low, high, said) {
+    const svg = QK.svg, TOP = -Math.PI / 2, scale = high * 1.5, at = value => TOP + Math.min(1, value / scale) * 2 * Math.PI * 0.9999;
+    const tick = at(high), over = seconds > high, more = over ? " · " + QK.span(seconds - high) + " over" : "";
     return svg("svg", { class: "ring" + (over ? " over" : ""), viewBox: "0 0 64 64", role: "img",
-      "aria-label": QK.span(seconds) + " of a " + QK.span(median) + " median" },
-      svg("title", null, QK.span(seconds) + " so far; the last passing runs' median is " + QK.span(median)),
+      "aria-label": QK.span(seconds) + " so far. " + said + more },
+      svg("title", null, QK.span(seconds) + " so far. " + said + more),
       svg("circle", { class: "track", cx: 32, cy: 32, r: 26 }),
-      seconds > 0 ? svg("path", { class: "fill", d: QK.arc(32, 32, 26, TOP, at(Math.min(seconds, median))) }) : null,
+      seconds > 0 ? svg("path", { class: "fill", d: QK.arc(32, 32, 26, TOP, at(Math.min(seconds, high))) }) : null,
       over ? svg("path", { class: "fill late", d: QK.arc(32, 32, 26, tick, at(seconds)) }) : null,
       svg("line", { class: "tick", x1: 32 + 20 * Math.cos(tick), y1: 32 + 20 * Math.sin(tick), x2: 32 + 31 * Math.cos(tick), y2: 32 + 31 * Math.sin(tick) }),
-      svg("text", { x: 32, y: 36, "text-anchor": "middle" }, Math.round(100 * seconds / median) + "%"));
+      svg("text", { x: 32, y: 36, "text-anchor": "middle" }, Math.round(100 * seconds / high) + "%"));
   };
   // A half-circle gauge of a share from 0 to 100, with the part past its limit shaded and a tick at the limit: amber
   // at or past the limit. caption is the line under the share.

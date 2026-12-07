@@ -393,7 +393,7 @@ def combine(parts, now=None, session=None):
         pending += tag(waiting)
         median = (overview.get("trend") or {}).get("medianGateSeconds")
         if current:
-            rounds.append({**current, "repository": name, "medianGateSeconds": median,
+            rounds.append({**current, "repository": name, "usualGateSeconds": sections.usual_gate(overview.get("trend")),
                            "gates": [{**one, "repository": name} for one in current.get("gates") or []]})
         rows.append({"name": name, "level": overview["level"], "headline": overview["headline"], "detail": overview["detail"],
                      "health": {key: (found.get("health") or {}).get(key) for key in ("level", "label", "verdict")},

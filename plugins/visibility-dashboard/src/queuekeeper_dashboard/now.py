@@ -28,6 +28,13 @@ def span(seconds):
     return f"{seconds}s"
 
 
+def usual_gate(trend):
+    """The range a gate usually takes in a repository, {"low", "high"} seconds from the median to the nearest-rank p90 of
+    its recent passing gate runs (the trend's), or None without them."""
+    low, high = ((trend or {}).get(key) for key in ("medianGateSeconds", "p90GateSeconds"))
+    return {"low": low, "high": high} if number(low) and number(high) and 0 < low <= high else None
+
+
 def role_name(role):
     return ROLES.get(role, role)
 
@@ -92,8 +99,9 @@ def entry_row(found, repository, several=False):
 
 
 def gate_tile(found, usual, round_, repository, several=False):
-    """A gate as a tile. A gate of the gate lane has a bar of how far it has gone against usual, that lane's median in
-    its repository, past which it is late."""
+    """A gate as a tile. A gate of the gate lane has a bar of how far it has gone against usual, the range that lane
+    usually takes in its repository (usual_gate), past whose high end it is late. The text gives the range and the
+    clock time the high end is reached; a renderer adds how far over it is, from its own clock."""
     name, began = role_name(found.get("role")), found.get("began")
     repository = found.get("repository") or repository
     doing = "Waiting" if found.get("waiting") else found.get("phase") or "Running"
@@ -104,7 +112,9 @@ def gate_tile(found, usual, round_, repository, several=False):
             "time": at(began, "since")}
     if several: tile["mark"] = repository
     if found.get("lane") == "gate" and usual and number(began):
-        tile["bar"] = {"from": began, "usual": usual, "lateAt": began + usual, "text": f"Median {span(usual)}"}
+        low, high = usual["low"], usual["high"]
+        tile["bar"] = {"from": began, "low": low, "high": high, "lateAt": began + high,
+                       "text": [f"Usually {span(low)}–{span(high)} (", at(began + high, "time"), ")"]}
     return tile
 
 
@@ -159,7 +169,7 @@ def attention(items, lines, repository, several=False):
 def queue(rounds, active, pending, repository, several=False, session=None):
     """The queue front to back: the rounds being tested, each gate a tile, and the entries in them; then what waits, in
     the order it is taken, or oldest first where every repository's is shown."""
-    tiles = [gate_tile(gate, round_.get("medianGateSeconds"), round_.get("name"), repository, several)
+    tiles = [gate_tile(gate, round_.get("usualGateSeconds"), round_.get("name"), repository, several)
              for round_ in rounds for gate in round_.get("gates") or []]
     rows = lambda found: [entry_row(one, repository, several) for one in found]
     testing = {"id": "testing", "heading": "Testing", "gates": tiles, "rows": rows(active),
@@ -195,7 +205,7 @@ def earliest(rounds):
 def one(repository, found, active, pending, session=None):
     """The sections of one repository's Queue answer (found, queue.data)."""
     overview = found["overview"]
-    rounds = [{**found["round"], "medianGateSeconds": (overview.get("trend") or {}).get("medianGateSeconds")}] if found.get("round") else []
+    rounds = [{**found["round"], "usualGateSeconds": usual_gate(overview.get("trend"))}] if found.get("round") else []
     first = (verdict(found["health"], f"{overview['headline']}. {overview['detail']}", earliest(rounds), repository)
              if found.get("health") else {"id": "verdict", "kind": "verdict", "level": overview["level"],
                                           "heading": overview["headline"], "text": overview["detail"]})
