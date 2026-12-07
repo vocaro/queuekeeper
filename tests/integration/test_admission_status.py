@@ -103,6 +103,28 @@ class HoldersTests(Namespace):
         self.assertTrue(any(line.startswith("    Gamma model: heavy with the model, slot 2 (beyond the guaranteed)")
                             for line in lines))
 
+    def test_a_holder_that_this_mac_slept_through_says_how_long_in_text_and_json(self):
+        """vocaro/queuekeeper#460: the guard entry's asleep reading, taken as admission began, and the clock now give the
+        sleep of the hold; a hold with no sleep, or an entry without the reading, says nothing new."""
+        self.holders({"a": self.owner("Slept gate", asleep=500.0), "b": self.owner("Brief nap", asleep=500.0),
+                      "c": self.owner("Old entry")}, slots=[(0, "a"), (1, "b")])
+        self.assertIsNotNone(resources.entries({"vocaroEngineering": 1, "owners": {"a": self.owner("x", asleep=1.5)}}))
+        self.assertIsNone(resources.entries({"vocaroEngineering": 1, "owners": {"a": self.owner("x", asleep="no")}}))
+        # The clock is faked: the Mac slept 8220 s since both holds began, and 30 s in the second reading.
+        with patch.object(offload_host, "asleep", return_value=8720.0):
+            found = {holder["label"]: holder for holder in self.read()["holders"]}
+        self.assertEqual({label: holder["sleptSeconds"] for label, holder in found.items()},
+                         {"Slept gate": 8220, "Brief nap": 8220, "Old entry": 0})
+        with patch.object(offload_host, "asleep", return_value=530.0):
+            nap = {holder["label"]: holder["sleptSeconds"] for holder in self.read()["holders"]}
+        self.assertEqual(nap, {"Slept gate": 0, "Brief nap": 0, "Old entry": 0})
+        found["Slept gate"]["heldSeconds"] = 9000.0
+        found["Brief nap"]["heldSeconds"] = 40.0
+        reading = {**self.read(), "holders": [found["Slept gate"], {**found["Brief nap"], "sleptSeconds": 0}]}
+        said = "\n".join(resources.now_lines({"hosts": [{"name": "this Mac", **reading}]}))
+        self.assertIn("held 2h30m (13m00s awake: this Mac slept 2h17m of it)", said)
+        self.assertNotIn("held 40s (", said)
+
     def test_held_slots_show_a_live_checkpoint_by_its_dedicated_worktree(self):
         tree = str(self.directory.parent / "eng-checkpoint-fixture" / "Alpha")
         origin = {"repository": "Alpha", "worktree": tree}

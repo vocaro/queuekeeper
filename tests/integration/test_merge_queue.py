@@ -16360,6 +16360,37 @@ class RoundAccount(Fixture):
         with patch.object(mq.remote, "dispatched", return_value=None): watch.look()
         return queue.round_state()["gates"]["batch"]
 
+    def test_a_gate_that_ran_through_its_macs_sleep_says_so_in_status_and_json_and_the_waits(self):
+        """vocaro/queuekeeper#460: the two clocks read as the gate began (asleep), and again as status looks, say how long
+        this Mac slept of the gate's run, in the words `qk progress` uses; a run with no sleep says nothing new."""
+        now = time.time()
+        for slept, said in ((0, None), (30, None), (2 * 3600 + 17 * 60, "awake: this Mac slept 2h17m of it)")):
+            with self.subTest(slept=slept):
+                queue = mq.Queue(self.repo)
+                with patch.object(mq.remote, "asleep", return_value=1000.0):
+                    queue.note(lambda state: state.update(round="r1", started=now - 10000, asleep=1000.0, entries=["e1"],
+                                                          gates={"batch": {"lane": "gate", "began": now - 10000,
+                                                                           "entries": ["e1"], "mac": "m", "waiting": None,
+                                                                           "asleep": 1000.0}}))
+                with patch.object(mq.remote, "asleep", return_value=1000.0 + slept):
+                    text = self.shown()
+                    state = self.shown(as_json=True)
+                    gate = state["round"]["gates"]["batch"]
+                    ahead = mq.ahead_of_round(queue.round_state(), at=now)
+                if said:
+                    self.assertIn(said, text)
+                    self.assertEqual((gate["sleptSeconds"], state["round"]["sleptSeconds"]), (slept, slept))
+                    self.assertRegex(ahead, r"which has run 166m40s \(29m40s awake: this Mac slept 2h17m of it\)")
+                    # The wait heartbeat's "waits behind round ..., which has run" reads the round's own account.
+                    with patch.object(mq.remote, "asleep", return_value=1000.0 + slept):
+                        self.assertRegex(mq.ran_for(now - 10000, queue.round_state(), now),
+                                         r"^166m40s \(29m40s awake: this Mac slept 2h17m of it\)$")
+                else:
+                    self.assertNotIn("awake", text)
+                    self.assertNotIn("sleptSeconds", gate)
+                    self.assertNotIn("awake", ahead)
+                self.assertEqual(gate["asleep"], 1000.0)
+
     def test_a_gate_record_says_when_the_lanes_run_in_its_checkout_last_moved(self):
         # `qk unittest` keeps its progress in its own folder, and qk queue health reads the gate's moved from here.
         queue, watch = self.watch()

@@ -2063,6 +2063,28 @@ def kernel_start(pid):
     return " ".join(time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(started)).split())
 
 
+def asleep():
+    """Seconds this Mac has slept since it started (remote.asleep, which reads it from here: this program reaches
+    another Mac with only the standard library), or None where that cannot be read."""
+    for running, stopping in [("CLOCK_MONOTONIC_RAW", "CLOCK_UPTIME_RAW"), ("CLOCK_BOOTTIME", "CLOCK_MONOTONIC")]:
+        if hasattr(time, running) and hasattr(time, stopping):
+            try: return time.clock_gettime(getattr(time, running)) - time.clock_gettime(getattr(time, stopping))
+            except OSError: return None
+    return None
+
+
+# Seconds of sleep below which a hold is not said to have slept (run_progress.SLEPT_NOTED).
+SLEPT_NOTED = 60
+
+
+def slept_while(reading):
+    """Whole seconds this Mac slept since reading, a guard entry's asleep field, taken as its admission began, or 0
+    where it slept too little to name, the clock went back or a reading is missing (vocaro/queuekeeper#460)."""
+    now = asleep()
+    if type(reading) not in (int, float) or now is None or now - reading < SLEPT_NOTED: return 0
+    return round(now - reading)
+
+
 def process_state(record, listed):
     """running, ended (its PID runs no more, or runs another process) or unknown (neither ps nor the kernel could say:
     the census failed, or its PID runs and its start could not be read)."""
@@ -2428,6 +2450,7 @@ def admissions_now(at=None):
             holders.append({"identity": identity, "label": str(owner.get("label") or "an unnamed owner")[:160],
                             "pid": owner["pid"], "start": owner["start"], "admittedAt": since,
                             "heldSeconds": None if since is None else round(max(0.0, at - since), 1),
+                            "sleptSeconds": slept_while(owner.get("asleep")),
                             "exclusive": exclusive, "wholeHost": owner.get("wholeHost") is True,
                             "origin": origin_of(owner.get("origin")),
                             "model": owner.get("model") is True or exclusive,

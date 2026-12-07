@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk queue status`, the `qk land --wait` and `qk queue wait` heartbeats and `qk admissions now` say when this Mac slept during a gate, round or hold, as `qk progress` does (`running 2h46m (29m awake: this Mac slept 2h17m of it)`); their `--json` adds `sleptSeconds` beside `began` and `heldSeconds`, and `batch.passed` events and admission `ended` log lines carry it once the run is over. The user guide now asks that the Mac running the worker stay on power and awake, noting that a closed lid still sleeps.
 - `qk doctor`, `qk remote setup` and a lane that exits 70 on an unpinned sibling now name a `~/Development/FOLDER` that has no `.git`, as moved evidence can leave, and say how to make it a checkout while keeping its contents.
 - `qk land` refuses a branch whose own commits conflict with `origin/main`, though its merges only refreshed it from main, with exit 1 and a rebase command naming the files and lines in conflict, not exit 2. The agent rule `qk agents setup` writes now says to settle a conflict by rebasing onto `origin/main` and to keep `qk`'s own exit status when wrapping `qk land` for a log; run `qk agents setup` again to update it.
 - A local `qk run` whose tracked files changed during it names only the files that changed during the run, including one whose change was undone, not every file with uncommitted changes; the receipt's `checkoutChanged.files` lists the same.
