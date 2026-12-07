@@ -1288,7 +1288,11 @@ by main's copy, as `qk land` judges an entry by main's `queue.preflight` and the
 pre-push hook an absolute `core.hooksPath` names. None of them loads from the candidate. Instead the
 refusal says so and names the two landings (vocaro/queuekeeper#186): `preflight_staged` for a lane
 the entry drops or changes, `main_copies` in a rejection's facts, and `hooks_elsewhere` in the
-hook's send-back reason.
+hook's send-back reason. An entry that deletes a lane main's `queue.preflight` lists can never
+pass a round, since the round runs that lane by main's list and finds it missing, so `qk land`
+refuses it before queueing with the same advice (`preflight_removed`, vocaro/queuekeeper#473). A
+lane the entry keeps but drops from the list, or changes so that `qk land` cannot judge it, is
+still queued, and its note carries the advice (`preflight_note`).
 
 ### Local Network detection
 
