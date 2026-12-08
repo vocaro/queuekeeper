@@ -11,7 +11,7 @@ import sys
 from queuekeeper import disk, offload_host, plugins, remote
 from queuekeeper.config import qk_said
 from . import disk as apple_disk
-from .simulators import pool as simulator_pool, runtimes as simulator_runtimes
+from .simulators import pool as simulator_pool, runtime_host, runtimes as simulator_runtimes
 
 
 def remote_setup_xcode():
@@ -29,6 +29,16 @@ def remote_setup_xcode():
         return f"ok      {there or 'no Xcode'}" + (f" at {developer}" if developer else ""), True
 
     return prefix, probe, report
+
+
+def read_inventory(report, developer):
+    """Add the default Xcode and the selected Xcode's simulator runtimes to a doctor report's local and, when
+    another Mac answered, remote inventories (plugins.HOST_INVENTORY_READS). Another Mac reads them with this
+    plugin's own host program, sent whole, so its toolkit need not match."""
+    here = report["local"]
+    here.update(runtime_host.inventory(developer, here.get("xcode")))
+    if "remote" in report:
+        report["remote"].update(remote.ask(report["host"], {"inventory": developer}, program=simulator_runtimes.PROGRAM))
 
 
 def compare_toolchains(report, developer):
@@ -291,6 +301,10 @@ def register():
         plugins.REMOTE_SETUP_CHECKS.append(remote_setup_xcode)
     if required_commands not in plugins.REQUIRED_COMMANDS: plugins.REQUIRED_COMMANDS.append(required_commands)
     inventory_checks = getattr(plugins, "HOST_INVENTORY_CHECKS", None)
+    inventory_reads = getattr(plugins, "HOST_INVENTORY_READS", None)
+    # An older core reports the Apple inventory itself (offload_host.toolchain).
+    if inventory_reads is not None and read_inventory not in inventory_reads:
+        inventory_reads.append(read_inventory)
     # An older core compares the Apple inventory directly.
     if inventory_checks is not None and compare_toolchains not in inventory_checks:
         inventory_checks.append(compare_toolchains)

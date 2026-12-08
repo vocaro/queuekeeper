@@ -18,7 +18,7 @@ journal from its start and follows it; with `"stop"`, it stops that one run inst
 the dispatcher's death or a dropped connection sent it (vocaro-engineering#321), and so does the plan's `silence`
 seconds with no heartbeat, which is all that a Mac that crashed sends (vocaro-engineering#287). A journaled run the
 dispatcher has heard start is never stopped by silence: a sleeping Mac is silent too. Given `{"toolchain": DEVELOPER_DIR}`
-instead of a plan, it prints the Mac's Xcodes, simulator runtimes and device record for
+instead of a plan, it prints the Mac's identity (with the Xcode there), device record and local diagnostics for
 `qk doctor`; given `{"images": ...}`, `{"receive": ...}` or `{"deleteRuntime": ...}`, which the Apple plugin's
 own host program now answers, it refuses them (MOVED_REQUESTS); given `{"leftovers": ROOT}`,
 it lists the processes left over from runs there, which `qk remote` prints before it sends work,
@@ -1389,24 +1389,10 @@ def host_health():
     return reading
 
 
-def apple_toolchain_inventory(developer_dir, selected_xcode):
-    """The default Xcode and the runtime inventory for the selected Xcode."""
-    default = output(["xcode-select", "-p"])
-    runtimes = None
-    if selected_xcode:
-        listed = output(["xcrun", "simctl", "list", "runtimes", "-j"], {**os.environ, "DEVELOPER_DIR": developer_dir})
-        try:
-            runtimes = sorted(f"{runtime['name']} ({runtime['buildversion']})"
-                              for runtime in json.loads(listed)["runtimes"] if runtime.get("isAvailable"))
-        except (TypeError, ValueError, KeyError):
-            pass
-    return {"defaultDeveloperDir": default, "defaultXcode": xcode(default), "runtimes": runtimes}
-
-
 def toolchain(developer_dir):
-    """The Mac's identity, Apple toolchain inventory and local diagnostics that `qk doctor` compares."""
-    found = identity(developer_dir)
-    return {**found, **apple_toolchain_inventory(developer_dir, found["xcode"]),
+    """The Mac's identity and local diagnostics that `qk doctor` compares. A platform's own inventory, such as the
+    Apple plugin's default Xcode and simulator runtimes, comes from its plugin's host program."""
+    return {**identity(developer_dir),
             "deviceRecord": device_record(), "pythonCrashes": python_crash_reports(), "hostHealth": host_health(),
             "qkOnPath": shutil.which("qk")}
 

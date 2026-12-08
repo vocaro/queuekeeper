@@ -86,9 +86,12 @@ class Packages(unittest.TestCase):
     def test_core_runs_without_any_plugin_on_its_import_path(self):
         probe = '''import importlib.util, json
 from unittest.mock import patch
-from queuekeeper import cli, config, plugins, remote
+from queuekeeper import cli, config, offload_host, plugins, remote
 assert config.PLUGINS == ()
 assert plugins.HOST_INVENTORY_CHECKS == []
+# The default Xcode and the simulator runtimes are the Apple plugin's to read (HOST_INVENTORY_READS), not the core's.
+assert plugins.HOST_INVENTORY_READS == []
+assert not hasattr(offload_host, "apple_toolchain_inventory")
 # Without the Apple plugin, a simulator's identifier keeps no admitted command on this Mac.
 assert plugins.COMMAND_KEPT_HERE == []
 assert not hasattr(remote, "simulators")

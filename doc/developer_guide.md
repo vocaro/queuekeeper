@@ -1144,7 +1144,8 @@ Use core and plugin packages from the same Queuekeeper revision when building an
 wheels. The checkout installation already loads both from one revision. The Apple plugin
 registers its comparison when the core provides the inventory hook. An older core performs
 the comparison itself. A core with the hook needs a matching Apple plugin for doctor to
-report the Xcode and runtime differences.
+report the Xcode and runtime differences. An older core, without `HOST_INVENTORY_READS`, still reports the
+default Xcode and the runtimes itself.
 
 `qk admit` asks `plugins.COMMAND_KEPT_HERE` whether a command's words name something of this Mac's
 alone before it offers the command to another Mac. The Apple plugin answers for a simulator's
@@ -1159,6 +1160,12 @@ build. `qk doctor` runs the same plan when the runtimes differ. The Apple plugin
 planned Xcode download on the target Mac. Core `remote.py` provides `runtime_lock` and the
 SSH transport it uses for the download, the plugin's host program and image files.
 Without the plugin, the core refuses `--runtimes`.
+
+`qk doctor` asks each function in `plugins.HOST_INVENTORY_READS` to add its platform's inventory to the
+report's `local` and `remote` records before `HOST_INVENTORY_CHECKS` compare them. The Apple plugin adds the default
+Xcode (`defaultDeveloperDir`, `defaultXcode`) and the selected Xcode's `runtimes`, reading another Mac with its
+host program's `{"inventory": DEVELOPER_DIR}` request (`queuekeeper_apple/doctor.py`'s `read_inventory`).
+`offload_host.toolchain` reports only the Mac's identity, with the selected Xcode, and its local diagnostics.
 
 The plugin reads the selected Xcode and available runtimes when it plans a repair and after it runs.
 `queuekeeper_apple/simulators/runtime_host.py` also lists the images and what an earlier copy left

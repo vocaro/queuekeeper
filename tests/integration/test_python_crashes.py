@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from queuekeeper import cli, offload_host, remote
+from queuekeeper import cli, offload_host, plugins, remote
 
 
 class CrashNotes(unittest.TestCase):
@@ -79,6 +79,7 @@ class CrashNotes(unittest.TestCase):
                 patch.object(remote, "survey", return_value={"pythonCrashes": census}), \
                 patch.object(remote, "leftover_census", return_value=({"leftovers": []}, None)), \
                 patch.object(remote, "compare_device_records"), \
+                patch.object(plugins, "HOST_INVENTORY_READS", []), \
                 patch.object(offload_host, "toolchain", return_value={}), \
                 patch.object(offload_host, "python_crash_reports", return_value={"reports": [], "notes": []}):
             hosts = remote.compare_hosts()

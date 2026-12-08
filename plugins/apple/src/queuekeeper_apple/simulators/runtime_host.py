@@ -4,7 +4,8 @@ for `qk remote setup --runtimes` and `qk doctor` (simulators.runtimes) and `qk d
 Like core queuekeeper/offload_host.py, it imports nothing but the standard library, because it runs before the
 toolkit or this plugin is checked out there, and Python 3.9, a Mac's system Python, runs it. Core remote.ask sends
 it whole, with a request as its one argument (remote.ask's program): `{"toolchain": DEVELOPER_DIR}` reads that
-Xcode's version and available runtimes. `{"images": DEVELOPER_DIR, ...}` lists the Mac's runtime images and
+Xcode's version and available runtimes. `{"inventory": DEVELOPER_DIR}` reads this Mac's default Xcode, with
+the selected Xcode's runtimes, for `qk doctor` (inventory). `{"images": DEVELOPER_DIR, ...}` lists the Mac's runtime images and
 what an earlier copy left staged (images, stage), `{"deleteRuntime": ...}` deletes one that
 no simulator but Xcode's defaults uses (delete_runtime), and `{"receive": ...}` adds one read from standard input,
 which core remote.send_file streams to it (receive). It prints its answer as one line of JSON.
@@ -62,6 +63,26 @@ def selected_toolchain(developer_dir):
         except (TypeError, ValueError, KeyError, AttributeError):
             pass
     return {"xcode": version, "runtimes": runtimes}
+
+
+def xcode_version(developer_dir):
+    """`xcodebuild -version` of the Xcode at developer_dir, or None."""
+    return output(["xcrun", "xcodebuild", "-version"], {**os.environ, "DEVELOPER_DIR": developer_dir})
+
+
+def inventory(developer_dir, selected_xcode):
+    """The default Xcode and the available runtimes of the selected Xcode, which `qk doctor` compares between Macs."""
+    default = output(["xcode-select", "-p"])
+    runtimes = None
+    if selected_xcode:
+        listed = output(["xcrun", "simctl", "list", "runtimes", "-j"], {**os.environ, "DEVELOPER_DIR": developer_dir})
+        try:
+            runtimes = sorted(f"{runtime['name']} ({runtime['buildversion']})"
+                              for runtime in json.loads(listed)["runtimes"] if runtime.get("isAvailable"))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass
+    return {"defaultDeveloperDir": default, "defaultXcode": xcode_version(default) if default else None,
+            "runtimes": runtimes}
 
 
 def record_path():
@@ -305,6 +326,9 @@ def answer(request):
     """The answer to one of the requests this file's docstring names."""
     if "toolchain" in request:
         return selected_toolchain(request["toolchain"])
+    if "inventory" in request:
+        developer = request["inventory"]
+        return inventory(developer, developer and xcode_version(developer))
     if "deleteRuntime" in request:
         deleted = request["deleteRuntime"]
         return {"problem": delete_runtime(deleted["developer"], deleted["build"], deleted.get("pinned") or ())}
