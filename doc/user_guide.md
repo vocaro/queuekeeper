@@ -4312,11 +4312,9 @@ qk app status           # the kept builds, and how far each is behind origin/mai
 - `qk app run` refuses while another copy of the app runs from somewhere else, such as a gate's test
   host, and names it; `--replace` quits it, which fails that gate's run. `--no-build` runs the kept build
   as it is. It uses the owner's screen, so run it only when asked.
-- `--ipad` and `--iphone` run as a device pass. When the command takes the device, it puts back
-  notifications before installing and launching the app, so a launch that fails still finds them restored. The
-  restore shortcut ends on the Home Screen and Queuekeeper cannot see it finish, so the command launches the app
-  again about 8 seconds after the first launch to bring it to the front. When it uses your reservation, it
-  leaves your reservation held. The app is left running in front for the owner. Use `--iphone` only when the owner has
+- `--ipad` and `--iphone` run as a device pass. When the command takes the device, it does not silence its
+  notifications, so no notification shortcut runs around the install and launch, and the launch leaves the app in
+  front. When it uses your reservation, it leaves your reservation held, with whatever notification state it has. The app is left running in front for the owner. Use `--iphone` only when the owner has
   asked or agreed.
 
 **Probe builds.** A diagnostic may need a build that never lands, such as the app with one added

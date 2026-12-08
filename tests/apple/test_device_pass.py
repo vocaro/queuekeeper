@@ -91,13 +91,13 @@ class DevicePass(Fixture):
                         patch.object(devices, "watched_run", run), patch.object(app_builds, "say"):
                     code = app_builds.run_on_device(app, key, owner="session-a", wait=0, record=self.record)
                 self.assertEqual(code, launch_status)
-                self.assertEqual(events, ["install", "launch", *(["launch"] if launch_status else ["front"])])
+                self.assertEqual(events, ["install", "launch", *(["launch"] if launch_status else [])])
                 entry = self.record.entry(key)
                 self.assertEqual(devices.condition(entry), "released")
                 self.assertNotEqual((entry.get("notifications") or {}).get("restore"), "pending")
                 self.assertNotIn("silence", entry.get("notifications") or {})
 
-    def test_app_run_without_notification_setup_launches_and_fronts_the_app_without_shortcuts(self):
+    def test_app_run_without_notification_setup_launches_the_app_without_shortcuts(self):
         app = {"app": "/a/Demo.app", "bundle": "com.example.demo", "commit": "a" * 40}
         events = []
 
@@ -115,21 +115,22 @@ class DevicePass(Fixture):
                 patch.object(app_builds, "say"):
             self.assertEqual(app_builds.run_on_device(app, "iPad", owner="session-a", wait=0, record=self.record), 0)
         self.assertEqual(shortcuts.commands, [])
-        self.assertEqual(events, ["install", "launch", "front"])
+        self.assertEqual(events, ["install", "launch"])
 
-    def test_the_app_is_brought_to_the_front_last_and_a_failure_to_do_so_does_not_fail_the_launch(self):
+    def test_a_launch_that_worked_launches_nothing_again(self):
+        # The launch leaves the app in front: no shortcut runs around it since #486, so nothing brings it forward again.
         commands = []
 
         def devicectl(command, **_options):
             commands.append(command)
-            return subprocess.CompletedProcess(command, 1 if "--activate" in command else 0, "", "no foreground")
+            return subprocess.CompletedProcess(command, 0, "", "")
 
         with patch.object(app_builds, "say"):
             self.assertEqual(app_builds.install_and_launch(PHONE, "/a/Demo.app", "com.example.demo", run=devicectl,
                                                            sleep=lambda _: None), 0)
-        self.assertIn("--activate", commands[-1])
-        self.assertNotIn("--terminate-existing", commands[-1])
-        self.assertEqual(commands[-1][commands[-1].index("--device") + 1], PHONE)
+        self.assertEqual(len(commands), 2)
+        self.assertIn("--terminate-existing", commands[-1])
+        self.assertFalse(any("--activate" in command for command in commands))
 
     def test_app_run_uses_an_existing_reservations_notifications_and_leaves_it_held(self):
         app = {"app": "/a/Demo.app", "bundle": "com.example.demo", "commit": "a" * 40}
