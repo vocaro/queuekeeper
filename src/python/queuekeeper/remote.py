@@ -5457,5 +5457,14 @@ def compare_hosts(host=None, *, timing_project=None):
             report["leftovers"] = census["leftovers"]
             report["unchecked"] += [f"on {host}, {item}" for item in census.get("unchecked", [])]
         compare_device_records(report, host, here, there)
+    for read in plugins.HOST_INVENTORY_READS:
+        try:
+            read(report, developer)
+        except Unreachable as away:
+            if UNANSWERED is not None and not getattr(away, "answered", False):
+                UNANSWERED.setdefault(host, time.monotonic())
+            report["unchecked"].append(f"{host}'s inventory a plugin reads, which cannot be reached: {away.problem}")
+        except Misconfigured as problem:
+            report["errors"].append(str(problem))
     for compare in plugins.HOST_INVENTORY_CHECKS: compare(report, developer)
     return report

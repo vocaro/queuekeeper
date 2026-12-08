@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk doctor` now reads each Mac's default Xcode and simulator runtimes through the Apple plugin's own host program, not the core's, through a new `plugins.HOST_INVENTORY_READS` hook; the report's `local` and `remote` records carry the same fields. A core with the hook needs the matching Apple plugin to report them, and an older core still reports them itself (vocaro/queuekeeper#156).
 - `qk emulator-pool extend --avd NAME` (or `--serial SERIAL`, `--hold MINUTES`) moves a held member's expected release, as `qk simulator-pool extend` does, and `qk emulator-pool take` and `release` write the same hold log lines (`simulator-holds.jsonl`) that the simulator pool writes.
 - The dashboard's Claude pane says "landing time unknown: REASON" for an entry whose landing estimate is unknown, where it said "lands unknown: REASON". A known estimate still reads "lands about TIME" (vocaro/queuekeeper#471).
 - A landing estimate's low end is now the 25th percentile, not the median, of the last 20 passing rounds of the same workload on the same Mac, so that "earliest" is a time about three rounds in four do not beat. On the queue's own journal, 43% of rounds had beaten the median low end and 25% beat the new one; the range is wider, about four times its low end, and its high end (the p90) is unchanged. `qk queue status`, `qk land --wait` and `qk queue wait` say it as before, and `landingEstimate.low` in the JSON is the new low end.

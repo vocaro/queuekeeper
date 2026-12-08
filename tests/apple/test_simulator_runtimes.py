@@ -149,6 +149,27 @@ class HostProgramTests(unittest.TestCase):
                         self.assertEqual(output.call_args.args,
                                          (["xcrun", "simctl", "list", "runtimes", "-j"], environment))
 
+    def test_the_default_xcode_and_selected_runtimes_inventory(self):
+        listing = json.dumps({"runtimes": [{"name": "iOS 27", "buildversion": "B", "isAvailable": True},
+                                           {"name": "iOS 26", "buildversion": "P", "isAvailable": False}]})
+        with patch.object(runtime_host, "output", side_effect=["/Default.app", listing, "Xcode 26"]) as output:
+            self.assertEqual(runtime_host.inventory("/X.app", "Xcode 27"),
+                             {"defaultDeveloperDir": "/Default.app", "defaultXcode": "Xcode 26",
+                              "runtimes": ["iOS 27 (B)"]})
+        self.assertEqual(output.call_args_list[0].args, (["xcode-select", "-p"],))
+        # With no Xcode selected there are no runtimes to list, and with no default, no default Xcode.
+        with patch.object(runtime_host, "output", side_effect=[None]) as output:
+            self.assertEqual(runtime_host.inventory(None, None),
+                             {"defaultDeveloperDir": None, "defaultXcode": None, "runtimes": None})
+        self.assertEqual(output.call_count, 1)
+
+    def test_the_inventory_request_reads_the_selected_xcode_first(self):
+        with patch.object(runtime_host, "xcode_version", return_value="Xcode 27") as version, \
+                patch.object(runtime_host, "inventory", return_value={"runtimes": []}) as inventory:
+            self.assertEqual(runtime_host.answer({"inventory": "/X.app"}), {"runtimes": []})
+        version.assert_called_once_with("/X.app")
+        inventory.assert_called_once_with("/X.app", "Xcode 27")
+
     def test_the_runtime_plan_uses_the_plugins_toolchain_program(self):
         here = {"xcode": "Xcode 27", "runtimes": ["iOS 27 (A)"]}
         there = {"xcode": "Xcode 27", "runtimes": []}

@@ -72,6 +72,11 @@ REQUIRED_COMMANDS = []
 # Each (report, selected_location): compare the host inventories in a doctor report, before repairs.
 # Called with a local inventory and either a remote inventory or a refused comparison. Pure reporting only.
 HOST_INVENTORY_CHECKS = []
+# Each (report, selected_location): add a platform's own inventory to a doctor report's "local" and, when another Mac
+# answered, its "remote" (what the core's host program does not report), before HOST_INVENTORY_CHECKS compare them.
+# It reads another Mac as a plugin does, with remote.ask's program, so that Mac's own toolkit need not match, and
+# raises remote.Unreachable or remote.Misconfigured as ask does.
+HOST_INVENTORY_READS = []
 # Each (root, hosts) -> hosts: what `doctor` fixes of the hosts' comparison itself.
 HOST_FIXES = []
 # Each (root, config, reports): what a plugin reads and compares across `doctor`'s Macs after the fixes.

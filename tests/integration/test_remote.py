@@ -388,35 +388,21 @@ def ignored_exceptions():
 class HostCommandTests(unittest.TestCase):
     """The self-contained host program, including the login shell's second quoting layer."""
 
-    def test_toolchain_answer_keeps_selected_runtime_inventory_separate_from_default_xcode(self):
-        selected, default = "/Applications/Selected/Contents/Developer", "/Applications/Default/Contents/Developer"
-        available = json.dumps({"runtimes": [
-            {"name": "iOS 27", "buildversion": "24A1", "isAvailable": True},
-            {"name": "iOS 26", "buildversion": "23A1", "isAvailable": False},
-        ]})
-        for selected_xcode, listing, runtimes in (
-                ("Xcode selected", available, ["iOS 27 (24A1)"]),
-                ("Xcode selected", '{"runtimes": [{"isAvailable": true}]}', None),
-                (None, None, None)):
-            with self.subTest(xcode=selected_xcode, runtimes=runtimes), \
+    def test_toolchain_answer_reports_identity_without_the_platforms_inventory(self):
+        # The default Xcode and the selected Xcode's runtimes are the Apple plugin's (runtime_host.inventory).
+        for selected_xcode in ("Xcode selected", None):
+            with self.subTest(xcode=selected_xcode), \
                     patch.object(offload_host, "identity", return_value={"name": "Example", "xcode": selected_xcode}), \
-                    patch.object(offload_host, "output", side_effect=[default, listing]) as output, \
-                    patch.object(offload_host, "xcode", return_value="Xcode default") as xcode, \
+                    patch.object(offload_host, "output") as output, \
                     patch.object(offload_host, "device_record", return_value={"deferTo": None}), \
                     patch.object(offload_host, "python_crash_reports", return_value=[]), \
                     patch.object(offload_host, "host_health", return_value=None), \
                     patch.object(offload_host.shutil, "which", return_value=None):
-                result = offload_host.answer({"toolchain": selected})
-                self.assertEqual(result, {"name": "Example", "xcode": selected_xcode, "defaultDeveloperDir": default,
-                                          "defaultXcode": "Xcode default", "runtimes": runtimes,
-                                          "deviceRecord": {"deferTo": None}, "pythonCrashes": [], "hostHealth": None, "qkOnPath": None})
-                xcode.assert_called_once_with(default)
-                self.assertEqual(output.call_args_list[0].args, (["xcode-select", "-p"],))
-                self.assertEqual(output.call_count, 2 if selected_xcode else 1)
-                if selected_xcode:
-                    command, environment = output.call_args.args
-                    self.assertEqual(command, ["xcrun", "simctl", "list", "runtimes", "-j"])
-                    self.assertEqual(environment["DEVELOPER_DIR"], selected)
+                result = offload_host.answer({"toolchain": "/Applications/Selected/Contents/Developer"})
+                self.assertEqual(result, {"name": "Example", "xcode": selected_xcode,
+                                          "deviceRecord": {"deferTo": None}, "pythonCrashes": [], "hostHealth": None,
+                                          "qkOnPath": None})
+                output.assert_not_called()
 
     def test_the_maintained_program_and_large_request_fit_the_ssh_packet(self):
         source = Path(offload_host.__file__).read_text()
@@ -8816,7 +8802,8 @@ class RemoteSetupTests(unittest.TestCase):
             for name in callbacks:
                 isolated.enter_context(patch.object(plugins, name, getattr(plugins, name).copy()))
             isolated.enter_context(patch.object(plugins, "HOST_INVENTORY_CHECKS", []))
-            del plugins.HOST_INVENTORY_CHECKS
+            isolated.enter_context(patch.object(plugins, "HOST_INVENTORY_READS", []))
+            del plugins.HOST_INVENTORY_CHECKS, plugins.HOST_INVENTORY_READS
             apple_doctor.register()
             self.assertIn(apple_doctor.remote_setup_xcode, plugins.REMOTE_SETUP_CHECKS)
 
@@ -8824,6 +8811,13 @@ class RemoteSetupTests(unittest.TestCase):
             apple_doctor.register()
             apple_doctor.register()
             self.assertEqual(plugins.HOST_INVENTORY_CHECKS, [apple_doctor.compare_toolchains])
+            self.assertFalse(hasattr(plugins, "HOST_INVENTORY_READS"))
+
+            # A core that has the read hook has the plugin read the inventory, which that core no longer reports.
+            plugins.HOST_INVENTORY_READS = []
+            apple_doctor.register()
+            apple_doctor.register()
+            self.assertEqual(plugins.HOST_INVENTORY_READS, [apple_doctor.read_inventory])
 
     def test_the_apple_plugin_checks_the_farm_macs_xcode_at_the_selected_developer_directory(self):
         self.install_homebrew()
@@ -9104,7 +9098,11 @@ class FarmMacDoctorTests(unittest.TestCase):
         legacy = {"xcode": RELEASE, "defaultDeveloperDir": str(self.release), "defaultXcode": RELEASE,
                   "deviceRecord": {"deferredTo": offload_host.mac_name(), "physical": []},
                   "hostHealth": {}}
-        with patch.object(remote, "survey", return_value=legacy):
+        # The Apple host program, which another Mac is sent whole, lists the default Xcode but no runtimes there.
+        inventory = {"defaultDeveloperDir": str(self.release), "defaultXcode": RELEASE, "runtimes": None}
+        legacy = {key: value for key, value in legacy.items() if key not in inventory}
+        with patch.object(remote, "survey", return_value=legacy), \
+                patch.object(remote, "ask", return_value=inventory):
             status, found = self.doctor()
         self.assertEqual((status, found["errors"]), (0, []), found)
         self.assertIn("the simulator runtimes, which simctl did not list on fake", found["unchecked"])
