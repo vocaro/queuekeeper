@@ -388,6 +388,24 @@ class TimeoutWarningTests(unittest.TestCase):
             lane_timing.mark_stale("P", ["lint"], "new workload", at=6)
             self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 1000}, []), [])
 
+    def test_doctor_never_calls_a_timeout_too_long_that_the_sizing_rule_gives(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), patch.object(offload_host, "mac_name", return_value="desk"):
+            for at in range(5): lane_timing.record("P", "quick", 2.3, at=at + 1)
+            self.assertEqual(lane_timing.timeout_warnings("P", {"quick": 60}, []), [])
+            self.assertEqual(lane_timing.timeout_warnings("P", {"quick": 61}, []),
+                             ["quick timeout is 61s, more than three times its longest recent passing run of "
+                              "2.3s on desk (5 passing runs); the guide's sizing rule gives 60s"])
+            for at in range(5): lane_timing.record("P", "round", 70, at=at + 1)
+            # Twice 70 s rounds up to 180 s, which is under three times (210 s): the three-times bound decides.
+            self.assertEqual(lane_timing.timeout_warnings("P", {"round": 180}, []), [])
+            self.assertEqual(lane_timing.timeout_warnings("P", {"round": 210}, []), [])
+            self.assertEqual(len(lane_timing.timeout_warnings("P", {"round": 211}, [])), 1)
+        for seconds in (1, 19, 19.9, 20, 20.1, 61, 91, 299, 301, 1575):
+            ceiling = max(3 * seconds, lane_timing.sized_timeout(seconds))
+            self.assertFalse(lane_timing.too_far(seconds, lane_timing.sized_timeout(seconds)), seconds)
+            self.assertFalse(lane_timing.too_far(seconds, ceiling), seconds)
+            self.assertTrue(lane_timing.too_far(seconds, ceiling + 1), seconds)
+
     def test_the_sizing_rule_rounds_up_to_the_minute_then_to_five_minutes(self):
         self.assertEqual([lane_timing.sized_timeout(seconds) for seconds in (10, 100, 299, 300, 301, 1575)],
                          [60, 240, 600, 600, 900, 3300])
