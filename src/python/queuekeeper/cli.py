@@ -1281,7 +1281,7 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
                     variables = {**os.environ, "QUEUEKEEPER_ROOT": str(toolkit)}
                 # A foreground command restores what it changed on the Mac before SIGKILL, VoiceOver first.
                 with plugins.around_run([command], directory):
-                    status = processes.supervise(here_command(command), cwd=directory, env=variables,
+                    status = processes.supervise(here_command(command, root), cwd=directory, env=variables,
                                                  stdout=sys.stderr if json_result is not None else None,
                                                  on_stop=admission.interrupted, timeout=args.time_limit,
                                                  kill_after=processes.FOREGROUND_KILL_AFTER if args.foreground
@@ -1334,13 +1334,17 @@ def runner_command(root, words):
 RUN_AGAIN = None
 
 
-def here_command(command):
-    """command as this Mac runs it. A runner's command to run it again (runner_command) names python3 for the second
+def here_command(command, root=None):
+    """command as this Mac runs it. Work another Mac sent here (remote.DISPATCHER), whose command starts with the bare
+    word qk, runs that word as the toolkit sent with it, as a lane's bare qk does (config.launched), in the project at
+    root: a farm Mac need not have `qk` on its PATH, and on 2026-12-07 `qk remote admit --host build-host -- qk timing
+    ...` did not start there for want of it (vocaro/queuekeeper#480). A runner's command to run it again (runner_command) names python3 for the second
     Mac, whose PATH finds a supported one. On this Mac that name can find an older one: on 2026-11-14 Python 3.14,
     started by its path, ran `scripts/qk unittest`, whose admitted child was Xcode's Python 3.9 and exited before it
     collected a test, so the run was unmeasured (vocaro/queuekeeper#152). Here that command runs under the
     interpreter that runs this process, which has started Queuekeeper. Every other command, such as one the caller
     wrote after `qk admit --`, runs as written, and so does what goes to another Mac."""
+    if root is not None and os.environ.get(remote.DISPATCHER) and command[:1] == ["qk"]: return launched(command, root)
     if RUN_AGAIN is not None and command == RUN_AGAIN and sys.executable: return [sys.executable, *command[1:]]
     return command
 
@@ -2140,6 +2144,7 @@ def perform(argv, report):
                 "source": source_identity(TOOLKIT_ROOT), "plugins": list(plugins.LOADED),
                 "missingCommands": missing, "errors": errors, "warnings": warnings,
                 "notes": list(dict.fromkeys([*(note for hosts in compared for note in remote.python_crash_notes(hosts)),
+                                             *(note for hosts in compared for note in remote.qk_path_notes(hosts)),
                                              *lane_coverage.skipping_notes(affected),
                                              *([launcher_note] if launcher_note else []),
                                              *([newer] if newer else [])])),

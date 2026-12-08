@@ -3036,6 +3036,10 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
 - **A named checkout.** `qk remote run LANE --checkout-slot N` (0 to 3) runs in that checkout and
   no other, for a check that depends on its path or warm products. It waits for that checkout,
   up to `--checkout-wait SECONDS` (default 5400), and exits 75 having run nothing if it runs out.
+- **A leading `qk`.** In `qk remote admit -- qk timing runs LANE`, the other Mac runs the bare word `qk` as the
+  Queuekeeper toolkit sent with the command, in the project's checkout there, as a lane's bare `qk` runs. The Mac needs
+  no `qk` on its PATH; `qk doctor` notes one that has none, and `python3 tools/install-checkout.py` run in its
+  Queuekeeper checkout puts one there for commands typed on it.
 - **`qk remote admit --timeout SECONDS`** bounds the wait for admission on the receiving Mac
   (default 5400). It starts after the checkout and provisioning steps. If admission times out,
   the command exits 75 without running. Use `--time-limit SECONDS` to bound the command once it

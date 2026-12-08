@@ -5381,6 +5381,16 @@ def python_crash_notes(hosts):
     return notes
 
 
+def qk_path_notes(hosts):
+    """A note for a farm Mac whose login PATH has no `qk` (vocaro/queuekeeper#480). Not an error: work sent there runs a
+    bare `qk` as the toolkit sent with it. Only a Mac whose toolkit reports its PATH is noted."""
+    there = hosts.get("remote") or {}
+    if "qkOnPath" not in there or there["qkOnPath"]: return []
+    return [f"{hosts['host']} has no `qk` on its login PATH; `qk remote admit -- qk ...` still runs it there, as the "
+            "toolkit sent, but a command typed on that Mac needs `python3 tools/install-checkout.py` run there in its "
+            "Queuekeeper checkout"]
+
+
 def compare_hosts(host=None, *, timing_project=None):
     """Compare this Mac with one farm Mac for `qk doctor`, with optional plugin inventory checks.
 
