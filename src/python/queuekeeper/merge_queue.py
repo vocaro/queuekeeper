@@ -407,6 +407,9 @@ GH_ENV = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
 # worker.log to learn why entries wait: the bisect's halves, each gate's lane, Mac and start, and what each waits for
 # (Queue.note, GateWatch). Each running gate's wait record (lane_wait) is read for that this often.
 ROUND_FILE = "round.json"
+# A lane that a locked screen voided this many times in this many days, with no "unlockedScreen" in its settings, is one
+# `qk queue doctor` suggests declaring (screen_hints, vocaro/queuekeeper#383). Twice is no coincidence of one lock.
+SCREEN_HINT_RUNS, SCREEN_HINT_DAYS = 2, 14
 WATCH_POLL = 10
 # The most of a lane's results folders that the line naming them lists (result_files): a gate's suites write a few.
 RESULT_FOLDERS_NAMED = 8
@@ -1098,6 +1101,28 @@ def docs_first(entries, config, changed_by, blocked=(), gating=()):
             taken.append(entry)
         else: held |= paths
     return taken
+
+
+def screenless_first(entries, config, changed_by, blocked=(), gating=()):
+    """The entry, among entries, a gate waiting for an unlocked screen lets go ahead of it (vocaro/queuekeeper#383), or
+    None: the oldest one queued, put first by no option of qk land, whose own commits change no path of blocked, the
+    batch gating now, nor of an older entry that stays in line, and whose lanes (lanes_of) are not docs-only and none
+    needs an unlocked screen, so that a Mac that can run it now does. None of the entries it waits for (waitsFor) can
+    still be in entries or gating. The same rule that keeps two entries that change a path in common in order."""
+    held = set(blocked)
+    present = {entry["id"] for entry in entries} | set(gating)
+    for entry in entries:
+        paths = changed_by(entry)
+        if entry["state"] == QUEUED and not any(entry.get(option) for option in OPTIONS) and paths \
+                and not present & set(entry.get("waitsFor", ())) and not paths & held \
+                and not docs_lanes(config, sorted(paths)):
+            try: lanes = lanes_of(config, sorted(paths))
+            except ValueError: lanes = ()
+            if lanes and not any(unlocked_screen(config.get("lanes", {}), lane) for lane in lanes
+                                 if lane in config.get("lanes", {})):
+                return entry
+        held |= paths
+    return None
 
 
 def without_docs(batch, config, changed_by):
@@ -3934,7 +3959,7 @@ def doctor(root, as_json=False):
     hints = admission_hints(root) + holding if working else []
     left, left_notes = left_findings(root, named=bool(holding))
     findings, hints = findings + left, hints + left_notes
-    hints += launcher_hints(root)
+    hints += launcher_hints(root) + screen_hints(root)
     held_back, wait_notes = idle_waits(root) if working else ([], [])
     quiet, quiet_notes = quiet_findings({lane_wait.host_of(finding["mac"]) for finding in held_back})
     short, memory_notes = memory_findings()
@@ -3953,6 +3978,28 @@ def doctor(root, as_json=False):
         print(f"{finding['signal']}: {finding['diagnosis']}\n  next: {finding['remedy']}")
     for hint in hints: print(f"note: {hint}")
     return 1
+
+
+def screen_hints(root, config=None, at=None):
+    """Notes for `qk queue doctor`: one for each lane that a locked screen voided SCREEN_HINT_RUNS times or more in the
+    last SCREEN_HINT_DAYS days (the journal's gate.screen-locked events), which main's configuration still leaves
+    without an "unlockedScreen" of either kind: the lane is not placed on a Mac whose screen reads unlocked, so it
+    runs behind locks and the queue retries it, where "unlockedScreen": true would have it wait for a Mac that is
+    unlocked, and "false" says its tests measure behind a lock (vocaro/queuekeeper#383). A suggestion only: the
+    owner knows whether the lane's tests need the screen."""
+    at = time.time() if at is None else at
+    try:
+        found = events.read(Queue(root).directory, at - SCREEN_HINT_DAYS * 86400, ("gate.screen-locked",))
+        lanes = (config if config is not None else configuration.load(root)).get("lanes", {})
+    except Exception: return []  # noqa: BLE001 - a note never fails the doctor
+    counts = collections.Counter(event["lane"] for event in found if isinstance(event.get("lane"), str))
+    return [f"{lane} ended unmeasured behind a locked screen {count} times in the last {SCREEN_HINT_DAYS} days and does "
+            "not say \"unlockedScreen\": if its tests need an unlocked screen, declare \"unlockedScreen\": true on it "
+            "(and on each group that runs it) so that it waits for a Mac whose screen reads unlocked, as a lane that "
+            "says so does, instead of being run behind a lock and retried; if they measure behind a lock, declare "
+            "\"unlockedScreen\": false"
+            for lane, count in sorted(counts.items())
+            if count >= SCREEN_HINT_RUNS and isinstance(lanes.get(lane), dict) and "unlockedScreen" not in lanes[lane]]
 
 
 def health_of(host):
@@ -4881,6 +4928,9 @@ class Worker:
         # (toolkit), or None: the round stacks nothing on its batch, and the next round moves.
         self.lagging = None
         self.jumped = {}  # by docs entry of a round of docs entries, the older entries it went ahead of (docs_ahead)
+        # The batch's settings while its gate may let an entry that needs no screen go ahead of a wait for an unlocked
+        # screen (first_ungated, vocaro/queuekeeper#383); None at any other time and for any other gate.
+        self.overtake_config = None
         self.stack_retry_after = 0  # monotonic time before which this round does not retry a declined stack
         self.parallel_prefix = set()  # a split whose older entries still need to settle before splitting again
         self.reused_gates = {}
@@ -7831,6 +7881,7 @@ class Worker:
         if any(entry["state"] == PASSED for entry in batch): return batch
         first = next((entry for entry in waiting if entry.get("front") and entry.get("noGate")), None) \
             or next((entry for entry in waiting if entry.get("front")), None)
+        if first is None: first = next((entry for entry in waiting if entry.get("screenAhead")), None)
         if first is None and batch and (batch[0].get("noGate") or batch[0].get("alone")): first = batch[0]
         if first is not None:
             self.alone = True
@@ -7868,6 +7919,11 @@ class Worker:
         base = text(queue.main_checkout, "rev-parse", MAIN)
         self.jumped = {}
         parallel = ()
+        if self.alone and batch[0].get("screenAhead"):
+            # It went ahead of a batch that waited for an unlocked screen; as a docs entry does, it waits for them
+            # if it fails, since it may need one (back_in_line).
+            self.jumped[batch[0]["id"]] = list(batch[0]["screenAhead"])
+            queue.record(batch[0], screenAhead=None)  # its turn is this round's, whatever comes of it
         if not self.alone:
             try: main_settings = config_at(queue.main_checkout, base)
             except ValueError: main_settings = None
@@ -7884,6 +7940,8 @@ class Worker:
         queue.mark(applied, TESTING)
         self.say(f"testing {len(applied)} entr{'y' if len(applied) == 1 else 'ies'} at {head[:12]} on {base[:12]}"
                  + (" at the front of the queue, as qk land --front asked" if applied[0].get("front") else
+                    " ahead of the batch that waits for an unlocked screen, as its lanes need none"
+                    if applied[0].get("screenAhead") else
                     " as a batch of its own, as qk land --alone asked" if applied[0].get("alone") else ""))
         ungated = self.ungated(applied, config)
         self.ungating = bool(ungated)
@@ -7953,8 +8011,11 @@ class Worker:
             self.lane_now = None
             split = {"parallel": parallel} if parallel else {}
             reuse = {"reuse": (config, applied)} if any(entry.get("gateCandidates") for entry in applied) else {}
-            result, log = self.watched(self, config, lanes, base, head, applied,
-                                       lambda: self.gate(lanes, round_name, **reuse, **only), **split)
+            self.overtake_config = config if not self.limit and not parallel else None
+            try:
+                result, log = self.watched(self, config, lanes, base, head, applied,
+                                           lambda: self.gate(lanes, round_name, **reuse, **only), **split)
+            finally: self.overtake_config = None
         self.prune()
         if not beside:
             if self.back_in_line(applied, result):
@@ -8185,7 +8246,8 @@ class Worker:
         return batch, ()
 
     def back_in_line(self, applied, result):
-        """Whether a round of docs entries that went ahead of older entries (jumped), and failed its docs lanes, was
+        """Whether a round of docs entries, or of an entry that went ahead of a gate waiting for an unlocked screen
+        (first_ungated), that went ahead of older entries (jumped), and failed its lanes, was
         queued again behind them: each such entry waits for those entries (waitsFor), since it may need one of them,
         as a link needs the file an older entry adds. One that failed with no older entry behind it fails as any does."""
         if not result or result in NO_VERDICT or result == WITHDRAWN: return False
@@ -8194,7 +8256,7 @@ class Worker:
         for entry in applied:
             if entry["id"] in behind: self.queue.record(entry, waitsFor=behind[entry["id"]])
         self.queue.mark(applied, QUEUED)
-        self.say(f"the docs lanes failed ahead of older entries: {', '.join(behind)} queued again behind them, on "
+        self.say(f"the lanes failed ahead of older entries: {', '.join(behind)} queued again behind them, on "
                  "top of which they fail or land")
         return True
 
@@ -8209,7 +8271,8 @@ class Worker:
         ids = {entry["id"] for entry in applied}
         if not ids <= {entry["id"] for entry in waiting}: return
         rest = [entry for entry in waiting if entry["id"] not in ids]
-        if any(entry.get("front") or entry.get("noGate") or entry["state"] == PASSED for entry in rest): return
+        if any(entry.get("front") or entry.get("noGate") or entry.get("screenAhead") or entry["state"] == PASSED
+               for entry in rest): return
         gating = set().union(*(self.own_paths(entry) for entry in applied))
         docs = docs_first(rest, config, self.own_paths, blocked=gating, gating=ids)
         if not docs: return
@@ -8351,6 +8414,9 @@ class Worker:
             # (vocaro-engineering#293).
             lane, reading = locked
             self.unlocked.add(lane)
+            # What `qk queue doctor` reads (screen_hints) to suggest that a lane declare what it needs.
+            queue.emit("gate.screen-locked", lane=lane, reading=reading,
+                       declared="unlockedScreen" in (config.get("lanes", {}).get(lane) or {}))
             self.say(f"no verdict (exit {result}){runner.ran_where}: {lane} ran behind a locked screen, the last "
                      f"reading {reading}, which queue.noVerdictRuns does not count; its next run goes only to a "
                      "Mac whose screen reads unlocked" + self.count_locked(runner, config, lane, log))
@@ -8733,7 +8799,8 @@ class Worker:
         if not ids <= {entry["id"] for entry in waiting}: return
         if isolating: ids.update(entry["id"] for entry in waiting[:self.suspects])
         fresh = [entry for entry in waiting if entry["id"] not in ids]
-        if not fresh or any(any(entry.get(option) for option in OPTIONS) or entry["state"] != QUEUED for entry in fresh):
+        if not fresh or any(any(entry.get(option) for option in OPTIONS) or entry.get("screenAhead")
+                            or entry["state"] != QUEUED for entry in fresh):
             return
         if parallel:
             fresh = fresh[:len(parallel)]
@@ -9098,16 +9165,39 @@ class Worker:
         gating = set(self.gating)
         first = next((entry for entry in self.queue.waiting() if entry.get("front") and entry.get("noGate")
                       and (entry["id"] in gating or entry["state"] == QUEUED)), None)
-        if first is None: return None
+        if first is None and self.overtake_config is None: return None
         lane, began = self.lane_now[0], self.lane_now[1]
         record = lane_wait.current(lane_wait.path_of(self.checkout, lane), began)
         if not record or not record.get("kind"): return None
+        if first is None:
+            if record.get("kind") != lane_wait.SCREEN: return None
+            first = self.screenless_ahead(gating)
+            if first is None: return None
         self.ahead_wait = (lane, lane_wait.words(record))
         return first["id"]
+
+    def screenless_ahead(self, gating):
+        """The entry behind this gate, whose lane waits for an unlocked screen, that goes ahead of it now (screenless_first,
+        vocaro/queuekeeper#383), already marked to go first, or None. A batch whose lane waits for a screen no Mac
+        reads unlocked holds back nothing that needs no screen: the gate stops, queues its entries again, and the
+        round after takes that entry alone, the batch gating again once it has landed."""
+        waiting = self.queue.waiting()
+        if not gating <= {entry["id"] for entry in waiting}: return None
+        try:
+            held = set().union(*(self.own_paths(entry) for entry in waiting if entry["id"] in gating))
+            entry = screenless_first([entry for entry in waiting if entry["id"] not in gating],
+                                     self.overtake_config, self.own_paths, blocked=held, gating=gating)
+        except Exception: return None  # noqa: BLE001  # a saving, never the round's verdict
+        if entry is not None: self.queue.record(entry, screenAhead=sorted(gating))
+        return entry
 
     def stopped_for(self):
         """Why first_ungated stopped this gate, in words."""
         lane, waited = getattr(self, "ahead_wait", None) or ("its lane", None)
+        entry = self.queue.read(self.ahead) or {}
+        if entry.get("screenAhead"):
+            return (f"{self.ahead} goes first, as its lanes need no unlocked screen, while {lane} waited for "
+                    f"{waited or 'its start'}")
         return (f"{self.ahead} lands first without the gate, as qk land --front --no-gate asked, while {lane} waited "
                 f"for {waited or 'its start'}")
 
@@ -10065,7 +10155,8 @@ class Stack:
                 entry["id"] for entry in self.entries]:
             return "an entry ahead of the disjoint stack still waits"
         first = next((entry for entry in waiting if entry["id"] not in {e["id"] for e in self.entries}
-                      and (entry.get("front") or entry.get("noGate") or entry["state"] == PASSED)), None)
+                      and (entry.get("front") or entry.get("noGate") or entry.get("screenAhead")
+                           or entry["state"] == PASSED)), None)
         if first: return f"{first['id']} goes first"
         return None
 
@@ -10148,7 +10239,8 @@ def round_order(entries):
     """Waiting entries in the order rounds put them on main (Worker.choose): a batch that passed, then a batch in
     its gate, then those qk land --front put first, then the rest, each oldest first."""
     rank = {PASSED: 0, TESTING: 1, QUEUED: 2}
-    return sorted(entries, key=lambda entry: (rank.get(entry["state"], 2), not entry.get("front"),
+    return sorted(entries, key=lambda entry: (rank.get(entry["state"], 2),
+                                              not (entry.get("front") or entry.get("screenAhead")),
                                               entry["submitted"], entry["id"]))
 
 

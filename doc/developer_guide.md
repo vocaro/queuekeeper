@@ -557,6 +557,21 @@ stops that gate's lanes on whichever Mac, freeing admission, and gates the rest 
 counted. The same poll lets `--front --no-gate` overtake a gate still waiting for admission, an
 unlocked screen or a Mac.
 
+**A gate waiting for an unlocked screen** holds back no entry that needs none
+(vocaro/queuekeeper#383). While the ordinary batch's lane waits with a `screen` wait record,
+`Worker.first_ungated` also asks `screenless_first` for the oldest queued entry behind it with no
+option of `qk land`, no unsettled `waitsFor`, no path in common with the batch or an older entry that
+stays in line, and lanes (`lanes_of`) that are not docs-only and none of which says
+`unlockedScreen`. It marks that entry `screenAhead` with the batch's IDs and stops the gate as a
+withdrawal, so the batch goes back to `queued` with no verdict counted. `choose` then takes the
+marked entry alone, ahead of everything but a batch that passed, a `--front` entry and a
+`--front --no-gate` one (`round_order` ranks it with `--front`); the round clears the mark at once and
+records the batch as what the entry `jumped`, so one that fails waits for it (`back_in_line`, as a
+docs entry does). The batch gates again after it lands, and waits again if the screen still reads
+locked. It stops for an entry only while it waits for a screen: a wait for admission or a Mac is not
+overtaken, a bisect's halves and a stacked gate never are, and the stack, `docs_beside` and a stack's
+`stale` all treat a marked entry as put first.
+
 **A lane that changes its tree.** After each lane that passes, `Worker.unaltered` compares the
 checkout with the commit the gate tests (`altered`: `git diff --name-only` against it, and `HEAD`).
 For a lane run on another Mac, `offload_host.altered` makes the same comparison there, and the
@@ -1840,8 +1855,11 @@ each uses.
     only where the screen reads unlocked. *Otherwise gates queue for one Mac while another sits
     idle* (D6).
 20. A lane that needs an unlocked screen goes only to a Mac whose screen reads unlocked, holding no
-    slot while it waits; a locked screen holds back only that work on its own Mac. *A run on a locked
-    screen can't be measured.*
+    slot while it waits; a locked screen holds back only that work, and an entry behind a batch
+    waiting for one goes first when its lanes need none. A gate that gives back its admission
+    unstarted keeps its arrival within the attempt, not its place in each Mac's line, so that no
+    place holds slots away from work the Mac can run (the owner may decide otherwise,
+    vocaro/queuekeeper#383). *A run on a locked screen can't be measured.*
 21. One foreground holder per Mac, only on Macs whose settings take foreground work. *The screen is
     the owner's until the owner says otherwise.*
 22. Devices and pool simulators have one holder each, under a reservation; the owner's phone needs
@@ -2524,6 +2542,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 | `gate.began` | A lane of a gate started | `lane`, `round`, `role`, `head`, `entries` |
 | `gate.ended` | A lane of a gate ended | `lane`, `round`, `role`, `status` (an exit status, `withdrawn` or `canceled`), `log`, `mac`, `seconds` |
 | `gate.stuck` | A gate's wait for admission is held up by dead entries | `lane`, `role`, `why`, `waitingSince` |
+| `gate.screen-locked` | A lane ended unmeasured behind a screen that locked (`Worker.no_verdict`), which `qk queue doctor` counts (`screen_hints`) | `lane`, `reading`, `declared` (whether the lane says `unlockedScreen`) |
 | `gate.system-crash` | A gate lane failed only because a simulator's system process crashed | `lane`, `commit`, `process`, `simulator`, `report`, `mac`, `entries`, `again` (a second at that commit, which holds) |
 | `batch.passed` | A batch's lanes passed, before its push | `head`, `base`, `entries`, and for an ordinary round `roundSeconds`, `workload` and `mac` |
 | `batch.pushed` | A batch was pushed to `main`, or a push without an answer was found there (`reconciled`) | `head`, `base`, `entries`, `ungated`, `reconciled` |

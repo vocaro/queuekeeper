@@ -2721,6 +2721,20 @@ class NoVerdict(Fixture):
         self.assertEqual(runs[0], ["python3", "scripts/qk", "run", "gate"])
         self.assertEqual(runs[1:], [["python3", "scripts/qk", "run", "--unlocked-screen", "gate"]] * (len(runs) - 1))
         self.assertIn("gate: only on a Mac whose screen reads unlocked", said.getvalue())
+        # Each such run is journaled, and `qk queue doctor` suggests that the lane declare what it needs, once, by lane
+        # (vocaro/queuekeeper#383); a lane that says either value is left alone.
+        locked = events.read(mq.Queue(self.repo).directory, kinds=("gate.screen-locked",))
+        self.assertEqual([(event["lane"], event["declared"]) for event in locked],
+                         [("gate", False)] * (mq.NO_VERDICT_RUNS + 1))
+        [hint] = mq.screen_hints(self.repo)
+        self.assertRegex(hint, r"^gate ended unmeasured behind a locked screen \d+ times in the last 14 days and does "
+                               r"not say \"unlockedScreen\": .*\"unlockedScreen\": true.*\"unlockedScreen\": false$")
+        for declared in (True, False):
+            config = self.config()
+            config["lanes"]["gate"]["unlockedScreen"] = declared
+            self.assertEqual(mq.screen_hints(self.repo, config), [])
+        self.assertEqual(mq.screen_hints(self.repo, at=time.time() + 15 * 86400), [])
+        with patch.object(mq, "SCREEN_HINT_RUNS", 1000): self.assertEqual(mq.screen_hints(self.repo), [])
 
     def test_a_run_whose_last_reading_is_unlocked_or_that_ran_nothing_still_counts(self):
         """The negative controls: an unmeasured run whose last reading is unlocked, and a run that exits 75 or 78
@@ -5697,6 +5711,121 @@ class DocsFirst(unittest.TestCase):
         self.assertEqual(kept("code", "guide", "readme"), ["code"])
         self.assertEqual(kept("guide", "code", "both"), ["code"])
         self.assertEqual(kept("code", "pdf"), ["code", "pdf"])
+
+
+class ScreenlessFirst(unittest.TestCase):
+    """Which waiting entry goes ahead of a gate that waits for an unlocked screen (mq.screenless_first): one whose
+    lanes need none and whose paths no older entry holds (vocaro/queuekeeper#383)."""
+    PATHS = {"ui": {"app/view.py"}, "ui2": {"app/other.py"}, "core": {"src/a.py"}, "core2": {"src/b.py"},
+             "both": {"src/c.py", "app/view.py"}, "guide": {"doc/guide.md"}}
+    CONFIG = {"lanes": {"gate": {"inputs": ["src/**"]}, "app": {"inputs": ["app/**"], "unlockedScreen": True}},
+              "queue": {"lanes": ["gate", "app"]}}
+
+    def first(self, *names, fields=None, **options):
+        entries = [{"id": name, "state": "queued", **(fields or {}).get(name, {})} for name in names]
+        found = mq.screenless_first(entries, options.pop("config", self.CONFIG), lambda entry: self.PATHS[entry["id"]],
+                                    **options)
+        return found and found["id"]
+
+    def test_the_oldest_entry_whose_lanes_need_no_screen_goes_ahead(self):
+        self.assertEqual(self.first("ui2", "core", "core2"), "core")
+
+    def test_an_entry_that_selects_a_lane_needing_the_screen_stays_in_line(self):
+        self.assertIsNone(self.first("ui", "ui2", "both"))
+
+    def test_an_entry_sharing_a_path_with_the_batch_or_an_older_entry_stays_in_line(self):
+        self.assertIsNone(self.first("core", blocked={"src/a.py"}))
+        self.PATHS = {**self.PATHS, "older": {"src/a.py", "app/x.py"}}
+        self.assertIsNone(self.first("older", "core"))
+        self.assertEqual(self.first("older", "core2"), "core2")
+
+    def test_an_entry_put_first_testing_or_waiting_for_the_batch_stays_in_line(self):
+        for fields in ({"front": True}, {"noGate": True}, {"alone": True}, {"state": "testing"},
+                       {"waitsFor": ["batch"]}):
+            with self.subTest(fields=fields):
+                self.assertIsNone(self.first("core", fields={"core": fields}, gating={"batch"}))
+
+    def test_a_docs_only_entry_is_left_to_the_docs_lanes(self):
+        self.assertIsNone(self.first("guide", config={**self.CONFIG, "queue": {**self.CONFIG["queue"], "unread": {
+            "paths": {"doc/": "prose"}}}}))
+
+    def test_no_entry_is_found_among_none(self):
+        self.assertIsNone(self.first())
+
+
+class ScreenWaitOvertaken(Fixture):
+    """A batch whose lane waits for an unlocked screen holds back no entry whose lanes need none (vocaro/queuekeeper#383).
+    The screen is faked by the lane's wait record, and no lane that needs one runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.app = self.base / "app-gates"
+        config = self.config()
+        config["lanes"]["gate"]["inputs"] = ["src/**"]
+        config["lanes"]["app"] = {"command": ["python3", "lane.py", str(self.app), str(self.base / "app-status")],
+                                  "inputs": ["app/**"], "unlockedScreen": True}
+        config["queue"]["lanes"] = ["gate", "app"]
+        self.publish(config, "A lane that needs an unlocked screen")
+        self.counter.unlink(missing_ok=True)
+
+    def waiting_round(self, record, later=(("src", "src/new.py"),), arrive=True):
+        """One round of the entry on app/view.py whose app lane waits as record says while the entries on the later
+        branches arrive; what the gate's look for an entry that goes ahead found, and the round's words."""
+        self.commit("app/view.py", "app")
+        self.add("app")
+        looked, said = [], []
+        def gate(worker, lanes, round_name, **options):
+            if arrive:
+                for branch, path in later:
+                    self.commit(path, branch)
+                    self.add(branch)
+            worker.lane_now = ("app", time.time() - 60, None)
+            removal = mq.Removal(worker.queue, worker.gating, first=worker.first_ungated)
+            with patch.object(mq.lane_wait, "current", return_value=record):
+                looked.append(removal.look())
+            worker.ahead = removal.ahead
+            return (mq.WITHDRAWN if removal.ahead else 0), self.base / "gate.log"
+        worker = mq.Worker(mq.Queue(self.repo))
+        with patch.object(mq.Worker, "gate", gate), patch.object(mq.Worker, "say", lambda _, words: said.append(words)):
+            worker.round()
+        return looked, said, worker
+
+    WAIT = {"kind": "screen", "reason": "this Mac's screen is locked", "mac": "this Mac"}
+
+    def test_an_entry_that_needs_no_screen_goes_ahead_of_the_batch_waiting_for_one(self):
+        looked, said, worker = self.waiting_round(self.WAIT)
+        waiting = mq.Queue(self.repo).waiting()
+        batch, later = (next(entry for entry in waiting if entry["branch"] == name) for name in ("app", "src"))
+        self.assertEqual((looked, worker.ahead), ([True], later["id"]))
+        self.assertEqual((batch["state"], later["state"]), ("queued", "queued"))
+        self.assertEqual(later["screenAhead"], [batch["id"]])
+        self.assertTrue(any("goes first, as its lanes need no unlocked screen" in words for words in said), said)
+        # It is the next round's batch, alone, and the batch waits behind it.
+        self.assertEqual([entry["id"] for entry in mq.round_order(waiting)], [later["id"], batch["id"]])
+        said.clear()
+        with patch.object(mq.Worker, "say", lambda _, words: said.append(words)):
+            mq.Worker(mq.Queue(self.repo)).round()
+        self.assertEqual((self.state(later["id"])["state"], self.state(batch["id"])["state"]), ("landed", "queued"))
+        self.assertTrue(any("ahead of the batch that waits for an unlocked screen" in words for words in said), said)
+        self.assertEqual((self.gates(), self.app.exists()), (1, False))
+        self.assertNotIn("screenAhead", {key for key, value in self.state(later["id"]).items() if value})
+
+    def test_a_wait_for_anything_but_a_screen_lets_nothing_go_ahead(self):
+        looked, _, worker = self.waiting_round({**self.WAIT, "kind": "admission"})
+        self.assertEqual((looked, worker.ahead), ([False], None))
+        self.assertFalse(any(entry.get("screenAhead") for entry in mq.Queue(self.repo).waiting()))
+
+    def test_an_entry_that_needs_the_screen_too_waits_in_line(self):
+        looked, _, worker = self.waiting_round(self.WAIT, later=(("more", "app/more.py"),))
+        self.assertEqual((looked, worker.ahead), ([False], None))
+
+    def test_an_entry_failing_ahead_of_the_batch_waits_for_it(self):
+        _, _, worker = self.waiting_round(self.WAIT)
+        later = next(entry for entry in mq.Queue(self.repo).waiting() if entry["branch"] == "src")
+        batch = next(entry for entry in mq.Queue(self.repo).waiting() if entry["branch"] == "app")
+        worker.jumped = {later["id"]: [batch["id"]]}
+        self.assertTrue(worker.back_in_line([later], 1))
+        self.assertEqual(self.state(later["id"])["waitsFor"], [batch["id"]])
 
 
 class Riding(unittest.TestCase):
