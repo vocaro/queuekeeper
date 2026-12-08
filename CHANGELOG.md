@@ -6,6 +6,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ## Unreleased
 
 - The rule `qk agents setup` writes for a project that lands through the merge queue now says to run `qk land --wait` with no redirect or wrapper, in place of the `qk land --wait > log 2>&1; …` wrapper, which a permission rule such as Claude Code's `Bash(qk land *)` does not match, so that an approved land could be refused. Run `qk agents setup` again to update a project's block.
+- `tools/release.py publish` drafts a release's notes with the changelog section's subheadings one level below `Summary`, and names the commit list `Commits since vPREVIOUS`, so no heading repeats a changelog section's name.
 
 ## 2.0.0 - 2026-12-07
 

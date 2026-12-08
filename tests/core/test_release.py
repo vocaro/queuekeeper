@@ -343,7 +343,7 @@ class Publish(Repository):
                       out)
         self.assertEqual(self.notes.read_text(), f"""### Summary
 
-{SUMMARY}
+#{SUMMARY}
 
 ### Install
 
@@ -353,7 +353,7 @@ git clone --branch v1.1.0 https://github.com/vocaro/queuekeeper.git
 
 Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#getting-started).
 
-### Changes since v1.0.0
+### Commits since v1.0.0
 
 - Fix a wait
 - Add a lane
@@ -361,6 +361,20 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
         self.assertEqual(self.gh(), [["release", "view", "v1.0.0", "--json", "body", "--jq", ".body"]])
         self.assertEqual(self.git(self.repo, "tag", "--list", "v1.1.0"), "")
         self.assertEqual(self.git(self.repo, "ls-remote", "--tags", "origin", "v1.1.0"), "")
+
+    def test_a_changelog_sections_subheadings_nest_one_level_deeper_under_summary_but_fenced_code_is_untouched(self):
+        fenced = "```sh\n### not a heading\n```"
+        self.land_changelog(CHANGELOG.replace(
+            SUMMARY, f"### Breaking changes\n\n- A rename.\n\n### Changes\n\n- An addition.\n\n{fenced}"))
+        self.land()
+        status, _, err = self.step("publish", "1.1.0", "--notes", str(self.notes))
+        self.assertEqual(status, 0, err)
+        text = self.notes.read_text()
+        self.assertTrue(text.startswith("### Summary\n\n#### Breaking changes\n\n- A rename.\n\n#### Changes\n\n"))
+        self.assertIn(fenced, text)
+        self.assertEqual(text.count("\n### "), 3)  # the fenced line, Install and Commits since
+        self.assertIn("\n### Install\n", text)
+        self.assertIn("\n### Commits since v1.0.0\n", text)
 
     def test_with_yes_it_tags_the_landed_commit_pushes_the_tag_and_creates_the_release(self):
         self.land()
