@@ -362,6 +362,31 @@ def release_confirmed(record, key, *, owner, outcome, restoration, unchanged, st
     return True
 
 
+def prune_reserved(name, reserve, *, changed, delete, release, finish, said):
+    """Delete one pool member or template under a reservation of its own; whether it was deleted.
+
+    reserve() takes the reservation at the revision the pruning decision read, so a use since then refuses it:
+    a Refused is said as "not pruned" and nothing else happens. changed(lease) then says whether the member is
+    no longer as that decision found it, read again under the reservation, which releases it with "Not pruned: it
+    changed before deletion". delete(lease) returns None once the platform shows the member gone, or (what to say,
+    the outcome to release with) when it could not delete it. finish(lease) records the deletion and releases the
+    reservation. release(lease, outcome) releases without a stop, the member being shut down already."""
+    try:
+        lease = reserve()
+    except Refused as error:
+        said(f"{name}: not pruned: {error}")
+        return False
+    if changed(lease):
+        release(lease, "Not pruned: it changed before deletion")
+        return False
+    if (failure := delete(lease)) is not None:
+        said(failure[0])
+        release(lease, failure[1])
+        return False
+    finish(lease)
+    return True
+
+
 class Record(reservations.Record):
     """The record with what the mobile plugins keep in it: physical devices, which one Mac's record holds for
     both, the line a session waits in for a paired one, and the owner's notifications on it."""
