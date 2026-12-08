@@ -79,7 +79,7 @@ class Estimates(unittest.TestCase):
     def test_the_running_round_gives_its_remaining_range_on_its_own_mac(self):
         events = history(CODE, "this Mac", [300, 320, 340, 360, 600]) + history(CODE, "studio", [900] * 5)
         found = estimates(running(["a"]), [entry("a", "testing")], events)["a"]
-        self.assertEqual((found["low"], found["high"], found["rounds"]), (240, 500, 1))
+        self.assertEqual((found["low"], found["high"], found["rounds"]), (220, 500, 1))
         self.assertIn("5 passing rounds on this Mac", estimate.words(found, at=NOW))
 
     def test_a_round_not_yet_on_its_last_lanes_mac_takes_the_widest_range_of_every_mac(self):
@@ -135,6 +135,73 @@ class Estimates(unittest.TestCase):
         self.assertEqual(estimates(None, [entry("a")], events)["a"], {"unknown": "no worker runs"})
         no_load = running(["a"], load=None)
         self.assertIn("no workload", estimates(no_load, [entry("a", "testing")], events)["a"]["unknown"])
+
+
+class Low(unittest.TestCase):
+    def test_the_low_end_is_a_percentile_most_rounds_do_not_beat_not_the_median(self):
+        values = list(range(100, 300, 10))
+        known = estimate.history(estimate.samples(history(CODE, "this Mac", values)), CODE["id"])["this Mac"]
+        low, high, _ = estimate.round_range({"this Mac": known}, CODE["id"], "this Mac")
+        self.assertEqual((low, known["median"]), (estimate.lane_timing.percentile(values, 25), 195))
+        self.assertLess(low, known["median"])
+        self.assertEqual(sum(value < low for value in values), 4)
+
+
+def shown(entry_id, at, **fields):
+    return {"kind": estimate.ESTIMATE, "entry": entry_id, "time": at, **fields}
+
+
+class Journaled(unittest.TestCase):
+    RANGE = {"low": 600, "high": 1800, "rounds": 1, "basis": ["x"]}
+
+    def test_the_first_estimate_is_journaled_and_a_steady_one_is_not(self):
+        last = shown("a", NOW, **estimate.record(self.RANGE))
+        self.assertTrue(estimate.moved(None, self.RANGE, NOW))
+        # A minute later the range counts down with the clock: the times it names have not moved.
+        self.assertFalse(estimate.moved(last, {**self.RANGE, "low": 540, "high": 1740}, NOW + 60))
+        self.assertFalse(estimate.moved(last, {**self.RANGE, "low": 600 + 200, "high": 1800 + 200}, NOW))
+
+    def test_a_range_that_moved_past_the_margin_or_changed_its_rounds_or_knowability_is_journaled(self):
+        last = shown("a", NOW, **estimate.record(self.RANGE))
+        self.assertTrue(estimate.moved(last, {**self.RANGE, "high": 1800 + 400}, NOW))
+        self.assertTrue(estimate.moved(last, {**self.RANGE, "rounds": 2}, NOW))
+        self.assertTrue(estimate.moved(last, estimate.unknown("a bisect"), NOW))
+        gone = shown("a", NOW, **estimate.record(estimate.unknown("a bisect")))
+        self.assertFalse(estimate.moved(gone, estimate.unknown("a bisect"), NOW + 900))
+        self.assertTrue(estimate.moved(gone, estimate.unknown("no worker runs"), NOW))
+        self.assertTrue(estimate.moved(gone, self.RANGE, NOW))
+
+    def test_malformed_records_are_ignored(self):
+        self.assertFalse(estimate.shown(shown("a", NOW)))
+        self.assertFalse(estimate.shown(shown("a", NOW, low="1", high=2)))
+        self.assertFalse(estimate.shown({"kind": "entry.landed", "entry": "a", "time": NOW}))
+        self.assertTrue(estimate.shown(shown("a", NOW, unknown="why")))
+
+
+class Comparison(unittest.TestCase):
+    def landed(self, entry_id, at):
+        return {"kind": "entry.landed", "entry": entry_id, "time": at}
+
+    def test_each_landing_is_judged_by_the_first_estimate_its_entry_was_shown(self):
+        found = [shown("early", 0, low=600, high=1200, rounds=1, basis=[]), self.landed("early", 300),
+                 shown("in", 0, low=600, high=1200, rounds=1, basis=[]),
+                 shown("in", 100, low=100, high=100, rounds=1, basis=[]), self.landed("in", 700),
+                 shown("late", 0, low=600, high=1200, rounds=1, basis=[]), self.landed("late", 1300),
+                 shown("none", 0, unknown="a bisect"), self.landed("none", 50),
+                 shown("waiting", 0, low=1, high=2, rounds=1, basis=[]),
+                 self.landed("untold", 5)]
+        result = estimate.compare(found)
+        self.assertEqual((result["entries"], result["landed"], result["known"], result["revised"]), (5, 4, 3, 1))
+        self.assertEqual((result["early"], result["inside"], result["late"], result["unknown"]),
+                         (1, 1, 1, {"a bisect": 1}))
+        self.assertEqual({row["entry"]: row["verdict"] for row in result["rows"]},
+                         {"early": "early", "in": "inside", "late": "late", "none": "unknown"})
+        said = "\n".join(estimate.compare_words(result))
+        self.assertIn("landed before its low end 1 (33%), inside it 1 (33%), after its high end 1 (33%)", said)
+        self.assertIn("a bisect", said)
+
+    def test_an_empty_journal_says_so(self):
+        self.assertIn("no estimate in the journal", estimate.compare_words(estimate.compare([]))[0])
 
 
 if __name__ == "__main__":

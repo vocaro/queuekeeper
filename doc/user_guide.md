@@ -2207,8 +2207,9 @@ from now, `rounds`, and `basis`, which names each round counted. The range adds 
 time left to the rounds ahead of the entry, its own included, batched as the worker batches them: a
 passed batch is pushed first, a `--front` entry and a `--no-gate` or `--alone` entry each go alone,
 docs-only entries go ahead of code on the docs lanes, and the rest ride one batch. Each round counts
-from the median to the p90 of the last 20 passing rounds of the same workload on the same Mac, given
-at least 5. A workload is the lanes a round runs, the group members its paths select and those
+from the p25 to the p90 of the last 20 passing rounds of the same workload on the same Mac, given
+at least 5. The low end is therefore a time about three rounds in four do not beat, so it can be called the earliest
+landing; it was once the median, which half of the rounds beat. A workload is the lanes a round runs, the group members its paths select and those
 lanes' definitions in `queuekeeper.json`, so a changed gate command starts its history again, as
 `qk timing stale` does for the lanes it marks. A round not yet on its last lane's Mac takes the
 widest range of the Macs with history. Past waits for admission are in those times; current load
@@ -2220,6 +2221,21 @@ bisect, a failed gate being weighed, a stacked gate, a hold or no worker:
 queued   20261124-101500-1a2b3c4d  Add the parser
          lands in roughly 14m to 21m (about 10:30 to 10:37), after 2 rounds: the running round has run 6m02s, against 12 passing rounds on this Mac; a code round of 1 entry, by whichever Mac takes it: 12 passing rounds on this Mac
 ```
+
+Each estimate the queue shows is also written to the journal, as an `entry.estimated` event, when an entry's
+estimate is first shown and again when it becomes known or unknown, its reason or round count changes, or the time
+its low or high end names moves by more than 5 minutes or a fifth of its span, whichever is larger; a steady
+estimate that only counts down writes nothing. `qk queue estimates` compares those estimates with the landings the
+journal holds, judging each entry that landed by the first range it was shown: the share that landed before the low
+end, inside the range and after the high end, and the entries whose first estimate was unknown, by reason.
+`--since WHEN` leaves out entries first estimated before WHEN, and `--json` gives each entry's row.
+
+```sh
+qk queue estimates
+qk queue estimates --since 2026-12-09 --json
+```
+
+Writing the journal never changes or stops the queue or the command that shows the estimate.
 
 The warning goes to the lane's log and to `qk run`'s output, which the queue's gate log keeps.
 `qk queue status` and `qk land --wait` (or `qk queue wait`) show it beside the running gate as
@@ -4403,7 +4419,7 @@ to their result.
 - **Refusals** say what did not run and the command to run next.
 - **JSON** is available from `land`, `queue add`, `queue wait`, `queue result`, `queue status`,
   `queue inbox`, `queue confirm`, `queue logs`, `queue doctor`, `queue health`, `queue placement`, `queue events`,
-  `admissions now` and `doctor`.
+  `queue estimates`, `admissions now` and `doctor`.
 - **`qk queue status --idle`** answers by exit status: 0 only when nothing is queued, testing or
   passed and no worker runs, or the one that runs only waits to move the shared checkout, and 75
   otherwise.

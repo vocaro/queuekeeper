@@ -3621,6 +3621,8 @@ def reading(root, recent=5):
         found = landing_estimates(queue, root, current if working and not why else None, waiting)
         for entry in waiting: entry["landingEstimate"] = found.get(entry["id"]) or landing_estimate.unknown(
             "the queue is held" if why else "no worker runs" if not working else "the entry is in no round ahead")
+        # What landing_estimates did not make, for the journal: the estimate it shows is its reason (#467).
+        journal_estimates(queue, {entry["id"]: entry["landingEstimate"] for entry in waiting if entry["id"] not in found})
     # The one command the session at root runs next (agent_results.queue_next_action).
     from . import agent_results
     state["nextAction"] = agent_results.queue_next_action(queue, root, state)
@@ -3634,7 +3636,8 @@ def landing_estimates(queue, root, state, waiting, at=None):
     make says why."""
     if state is None: return {}
     try:
-        found = landing_estimate.samples(events.read(queue.directory, kinds=(landing_estimate.KIND,)))
+        journaled = events.read(queue.directory, kinds=(landing_estimate.KIND, landing_estimate.ESTIMATE))
+        found = landing_estimate.samples(journaled)
         try: config = config_at(queue.main_checkout, MAIN)
         except Exception: config = None  # noqa: BLE001 - no configuration gives no round ahead a workload
         paths = {}
@@ -3664,9 +3667,30 @@ def landing_estimates(queue, root, state, waiting, at=None):
             return landing_estimate.workload(config, lanes, group_members(config, lanes, changed(batch)))["id"]
         try: marks = lane_timing.stale_marks(cli_project(root, config or {}))
         except Exception: marks = {}  # noqa: BLE001 - unreadable marks leave every round in
-        return landing_estimate.estimates(state, waiting, found, workload_of, kind_of, at, marks)
+        made = landing_estimate.estimates(state, waiting, found, workload_of, kind_of, at, marks)
     except Exception as error:  # noqa: BLE001 - an estimate never fails the status that shows it
-        return {entry["id"]: landing_estimate.unknown(f"the estimate could not be made: {error}") for entry in waiting}
+        made = {entry["id"]: landing_estimate.unknown(f"the estimate could not be made: {error}") for entry in waiting}
+        journaled = None
+    journal_estimates(queue, made, at, journaled)
+    return made
+
+
+def journal_estimates(queue, made, at=None, journaled=None):
+    """Write an `entry.estimated` event (landing_estimate.record) for each of made, {entry ID: estimate} just shown,
+    that is the first of its entry or has moved since the entry's last (landing_estimate.moved), so that the journal
+    holds each estimate shown without a line for every heartbeat; `qk queue estimates` compares them with the landings.
+    journaled is the journal's events when the caller has read them, else they are read here. Nothing here may change or
+    stop the queue or the status that shows the estimate: a journal that cannot be read or written says nothing."""
+    try:
+        if not made: return
+        at = time.time() if at is None else at
+        if journaled is None: journaled = events.read(queue.directory, kinds=(landing_estimate.ESTIMATE,))
+        last = {event["entry"]: event for event in journaled if landing_estimate.shown(event)}
+        for identifier, estimate in made.items():
+            if landing_estimate.moved(last.get(identifier), estimate, at):
+                events.emit(queue.directory, landing_estimate.ESTIMATE, entry=identifier,
+                            **landing_estimate.record(estimate))
+    except Exception: pass  # noqa: BLE001 - the journal explains the queue and never stops it
 
 
 def cli_project(root, config):
@@ -10567,6 +10591,21 @@ def journal(root, as_json=False, since=None, kinds=(), following=False, out=prin
     return 0
 
 
+def estimates_report(root, as_json=False, since=None):
+    """`qk queue estimates`: how the landing estimates the journal holds (journal_estimates) fared against the landings
+    it holds (landing_estimate.compare), in words or as JSON (vocaro/queuekeeper#467)."""
+    queue = Queue(root)
+    found = events.read(queue.directory, kinds=(landing_estimate.ESTIMATE, "entry.landed"))
+    if since is not None:
+        early = {event["entry"] for event in found if landing_estimate.shown(event) and event["time"] < since.timestamp()}
+        found = [event for event in found if event.get("entry") not in early]
+    result = landing_estimate.compare(found)
+    if as_json: print(json.dumps({"schemaVersion": 1, **result}, indent=2))
+    else:
+        for line in landing_estimate.compare_words(result): print(line)
+    return 0
+
+
 def passed_push(queue):
     """What a hold keeps of a batch that passed, for its reason: the push it waits for, and a push whose answer
     never came (publication-unverified)."""
@@ -10759,6 +10798,13 @@ def add_arguments(parser):
     told.add_argument("--kind", action="append", default=[], metavar="KIND", help="only events of KIND, such as "
                       "entry.landed, or of every kind that begins with it when it ends in a dot, such as entry.; "
                       "repeatable")
+    estimated = operations.add_parser("estimates", help="compare the landing estimates the journal holds with the "
+                                      "landings it holds: the share of entries that landed before an estimate's low "
+                                      "end, inside its range and after its high end, and the share unknown, by reason")
+    estimated.add_argument("--json", action="store_true", help="the comparison, with a row for each entry, as one JSON "
+                           "object")
+    estimated.add_argument("--since", type=resources.local_time, metavar="WHEN", help="only entries first estimated "
+                           "from WHEN, an ISO 8601 date or time, local unless it names a zone")
     removing = operations.add_parser("remove", help="take an entry out; a gate testing it stops within "
                                    "seconds on whichever Mac runs it, and the rest of its batch gates again")
     removing.add_argument("id")
@@ -10840,6 +10886,7 @@ def main(root, args):
     if args.operation == "placement": return placement(root, args.lane, args.json, args.worktree, args.ref)
     if args.operation == "wait":
         return wait(root, args.id[0], args.limit) if len(args.id) == 1 else wait_for(root, args.id, args.limit)
+    if args.operation == "estimates": return estimates_report(root, args.json, args.since)
     if args.operation == "events": return journal(root, args.json, args.since, args.kind, args.follow)
     if args.operation == "remove": return remove(Queue(root), args.id, why=args.why)
     if args.operation in ("inbox", "confirm"):

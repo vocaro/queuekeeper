@@ -1665,6 +1665,24 @@ rounds ahead on main's configuration with the paths each entry's commits change,
 estimate from `landing_estimate.estimates`. A failure there makes every estimate unknown with its
 error and never fails the status.
 
+A round's range runs from `landing_estimate.LOW_PERCENTILE` (25) to the p90 of its newest 20 passing
+rounds, so that the low end is an earliest time most rounds do not beat (vocaro/queuekeeper#467).
+`merge_queue.journal_estimates` writes each shown estimate as an `entry.estimated` event when
+`landing_estimate.moved` says it is the entry's first, it became known or unknown, its unknown reason
+or rounds changed, or a time it names moved by more than the larger of `MARGIN` (5 minutes) and
+`SHARE` (20%) of its span, comparing the time each end names, not the seconds left. This keeps a
+heartbeat from writing a line each. The write is wrapped so that a journal that cannot be read or
+written changes nothing. `qk queue estimates` (`landing_estimate.compare`) judges each landed entry by
+its first range.
+
+To rerun the backtest that chose the low end, run
+`python3 -I tools/landing-backtest.py [JOURNAL] --low 50 --low 25 --low 10`. For each timed passing
+round it takes the range the earlier rounds would have given and reports how often the round came
+in faster than the low end, inside the range and slower than the high end, with the Mac known and not
+yet known. On the journal of 2026-12-08 (98 timed rounds, 44 with their Mac known), the share of rounds faster than
+the low end was 43% for the median, 25% for the p25 and 11% for the p10, with the range widening from 2.9 to 4.0 and 4.3 times
+its low end; the high end was exceeded by 7%.
+
 ### How agents' tools stop commands
 
 Measured with the probes below. The rule that follows for every agent is in the [user
@@ -2498,6 +2516,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 | `entry.failed` | An entry came back from its gate | `entry`, `subject`, `tip`, `patchId`, `failureKind`, `why`, `log` |
 | `entry.conflict` | An entry came back with a conflict | `entry`, `subject`, `tip`, `patchId`, `why` |
 | `entry.removed` | An entry was taken out | `entry`, `subject`, `tip`, `patchId` |
+| `entry.estimated` | A waiting entry's landing estimate was first shown, or moved (`merge_queue.journal_estimates`) | `entry`, and `low`, `high` (seconds from the event's `time`), `rounds` and `basis`, or `unknown` (the reason) |
 | `branch.deleted` | A landed entry's local branch was deleted (`landed_cleanup`) | `branch`, `tip`, `entry`, `how`, and `detached` (the worktree) and `detachedAt` (the commit) for `--detach-landed` |
 | `entries.testing` | Entries went under test | `entries` |
 | `entries.requeued` | Entries went back to waiting | `entries` |

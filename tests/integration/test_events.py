@@ -205,8 +205,35 @@ class QueueEvents(test_merge_queue.Fixture):
         found = mq.landing_estimates(queue, self.repo, {"round": None, "gates": {}}, waiting)
         # The two go in one batch: one round of the same workload on this Mac.
         self.assertEqual(found[first], found[second])
-        self.assertEqual((found[first]["low"], found[first]["high"], found[first]["rounds"]), (120, 140, 1))
+        self.assertEqual((found[first]["low"], found[first]["high"], found[first]["rounds"]), (110, 140, 1))
         self.assertEqual(mq.landing_estimates(queue, self.repo, None, waiting), {})
+
+    def test_each_estimate_shown_is_journaled_once_and_again_when_it_moves(self):
+        queue = mq.Queue(self.repo)
+        self.commit("a.txt", "one")
+        first, = self.add("one")
+        waiting = queue.waiting()
+        state = {"round": None, "gates": {}}
+        mq.landing_estimates(queue, self.repo, state, waiting, at=1000.0)
+        mq.landing_estimates(queue, self.repo, state, waiting, at=1010.0)
+        told = self.events(kinds=["entry.estimated"])
+        self.assertEqual([(event["entry"], "fewer than 5" in event["unknown"]) for event in told], [(first, True)])
+        self.assertIn("estimated to land at an unknown time", events.words(told[0]))
+        report = io.StringIO()
+        with patch("sys.stdout", report): mq.estimates_report(self.repo, as_json=True)
+        self.assertEqual(json.loads(report.getvalue())["entries"], 1)
+
+    def test_a_journal_that_cannot_be_written_leaves_the_estimates_as_they_were(self):
+        queue = mq.Queue(self.repo)
+        self.commit("a.txt", "one")
+        first, = self.add("one")
+        waiting = queue.waiting()
+        state = {"round": None, "gates": {}}
+        expected = mq.landing_estimates(queue, self.repo, state, waiting, at=1000.0)
+        with patch.object(mq.events, "emit", side_effect=OSError("disk full")), \
+                patch.object(mq.events, "read", side_effect=[[], OSError("unreadable")]):
+            self.assertEqual(mq.landing_estimates(queue, self.repo, state, waiting, at=1000.0), expected)
+            mq.journal_estimates(queue, expected)
 
     def test_an_entry_that_fails_the_gate_is_journaled_with_why_and_its_log(self):
         self.status.write_text("1")
