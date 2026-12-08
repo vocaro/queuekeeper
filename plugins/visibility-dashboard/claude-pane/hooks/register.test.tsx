@@ -60,6 +60,20 @@ test('the server is asked first, and its sections are drawn on every surface', a
   await small.unmount()
 })
 
+test('a landing with no estimate says its time is unknown, not that it lands unknown', async ($, on) => {
+  const clock = engine(on)
+  const unknown = { ...row, landing: 'unknown: a bisect is under way' }
+  on('process.run', () => ran('/src/queuekeeper/.git\n'))
+  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ sections: of([unknown], []) }) } }))
+  await $.session.start(START)
+  await $.command.run({ ...RUN, command: 'queue' })
+  await clock.advance(10)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text)
+    .toMatch(/number 2 in line · landing time unknown: a bisect is under way · 1m 30s/)
+  await ui.unmount()
+})
+
 test('a gate past the high end of its usual range says how far over it is', async ($, on) => {
   const clock = engine(on)
   on('process.run', () => ran('/src/queuekeeper/.git\n'))
