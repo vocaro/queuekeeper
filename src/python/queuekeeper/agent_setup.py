@@ -95,6 +95,46 @@ def find_block(text):
     return found, digest(found.group(2)) == found.group(1)
 
 
+# What the rule forbids, as a command an instruction can still give (vocaro/queuekeeper#481): the form, and what the
+# rule says instead. A line that goes through `qk run` or `qk admit` is not a bare test or build.
+CONFLICTS = (
+    (re.compile(r"(?<![\w-])python[\d.]*\s+-m\s+unittest\b"), "runs unittest bare; the rule says `qk unittest`"),
+    (re.compile(r"(?<![\w-])(?:swift\s+test|xcodebuild)\b"), "runs a test or build bare; the rule says `qk run LANE` "
+                                                          "or `qk admit -- COMMAND`"),
+    (re.compile(r"\bgit\s+push\b[^\n]*(?:\bHEAD:|\s|/)(?:main|master)(?![\w/.-])"), "pushes to main; the rule says never to"),
+    (re.compile(r"\b(?:while|until)\b[^\n]*\bsleep\b"), "polls with a `sleep` loop; the rule says a background "
+                                                      "command reports when it ends"),
+    (re.compile(r"\b(?:qk\s+(?:run|admit|unittest)|xcodebuild|swift\s+test)\b[^\n|]*\|\s*(?:tail|head)\b"),
+     "pipes a run's output through `tail` or `head`; the rule says to send it to a file"),
+)
+PULL_REQUEST_CONFLICT = (re.compile(r"\bgh\s+pr\s+merge\b"), "merges a pull request; the rule says a person does")
+# A line that says what not to do is not one that tells an agent to do it.
+PROHIBITION = re.compile(r"\b(?:never|not|don't|do not|avoid|instead of|rather than|refuses?|refused|forbids?|forbidden|"
+                         r"must not|no longer)\b|n't\b", re.IGNORECASE)
+ADMITTED = re.compile(r"\bqk\s+(?:run|admit)\b")
+
+
+def conflicts(path, text, mode):
+    """(path, line number, line, why) for each line of text outside the Queuekeeper block that tells an agent to do
+    what the rule for mode forbids. A line that states a prohibition, or runs a build through `qk run` or `qk admit`,
+    is left out, so that a warning is nearly always a real contradiction."""
+    found, _ = find_block(text)
+    skipped = range(text[:found.start()].count("\n"), text[:found.end()].count("\n")) if found else ()
+    forms = CONFLICTS + ((PULL_REQUEST_CONFLICT,) if mode != DIRECT_MAIN else ())
+    warned = []
+    for number, line in enumerate(text.splitlines()):
+        if number in skipped or PROHIBITION.search(line): continue
+        for form, why in forms:
+            if form.search(line) and not (form is CONFLICTS[1][0] and ADMITTED.search(line)):
+                warned.append((path, number + 1, line.strip(), why))
+                break
+    return warned
+
+
+def conflict_line(path, number, line, why):
+    return f'warning: {path}:{number}: "{line}" {why}; the agent is told both, so settle it by hand'
+
+
 def toplevel(directory):
     try:
         found = subprocess.run(["git", "-C", str(directory), "rev-parse", "--show-toplevel"], capture_output=True,
@@ -269,10 +309,14 @@ def remove_hooks(settings):
 def setup(root, args):
     mode = integration(root)
     status, lines = 0, [f"the project is {MODES[mode]} (\"integration\" in queuekeeper.json), so agents get that rule"]
+    warnings = []
     for path in instruction_files(root, args.file):
         found, said = write_rule(path, args.force, RULES[mode])
         status = max(status, found)
         lines.append(said)
+        if found != 2:
+            try: warnings.extend(conflicts(path, path.read_text(), mode))
+            except OSError: pass
     path = root / SETTINGS
     launcher = anchored(args.launcher, root)
     if launcher != args.launcher:
@@ -294,6 +338,7 @@ def setup(root, args):
         status = 2
         lines.append(f"{path}: left as it is: {error}")
     for line in lines: print(line)
+    for warning in warnings: print(conflict_line(*warning))
     if status == 0 and mode == PULL_REQUEST_QUEUE and main_integration(root) != PULL_REQUEST_QUEUE:
         # origin/main does not take labeled pull requests yet, so the change that makes it do so is merged by hand.
         print("commit these files on a branch and open a pull request, which a person merges by hand: origin/main "
@@ -340,6 +385,7 @@ def check(root, args):
         found, intact = find_block(text)
         if found is None: continue
         rule = True
+        for warning in conflicts(path, text, mode): print(conflict_line(*warning))
         current = found.group(0) == block(RULES[mode])
         if other := other_mode(found.group(2), RULES[mode]) if intact else None:
             wrong = True
