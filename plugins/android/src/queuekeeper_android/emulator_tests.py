@@ -33,6 +33,7 @@ import time
 from queuekeeper import lane_results, processes
 from queuekeeper.parallel import RESULTS_VARIABLE, combined, outcome
 from queuekeeper_mobile import devices as device_record, shards
+from queuekeeper_mobile.runner import RunBase
 from . import adb, android_platform, instrumentation, sdk, settings  # noqa: F401 -- switches the platform on
 from .emulators import pool as emulator_pool
 
@@ -45,15 +46,14 @@ LISTING_TIMEOUT = 600
 INSTRUMENTATION = re.compile(r"instrumentation:(?P<package>[\w.]+)/(?P<runner>[\w.$]+) \(target=(?P<target>[\w.]+)\)")
 
 
-class Run:
+class Run(RunBase):
     def __init__(self, args, root):
-        self.args, self.root, self.lock = args, root, threading.Lock()
-        self.logs = args.logs.resolve()
-        self.statuses, self.seconds, self.listing = {}, {}, None
-        self.listing_lock = threading.Lock()
+        super().__init__(args.logs.resolve())
+        self.args, self.root = args, root
 
-    def say(self, *lines):
-        with self.lock: print(*lines, sep="\n", flush=True)
+    @property
+    def statuses(self):
+        return self.results
 
     # The build.
     def build(self):
@@ -186,7 +186,7 @@ class Run:
             selection = list(args.tests)
             if shard is not None:
                 classes = self.listed(lease.serial, package, runner)
-                timings = shards.read_timings(self.logs / TIMINGS)
+                timings = self.read_timings(TIMINGS)
                 selection = shards.packed(classes, timings, args.shards)[shard]
                 if not selection: return self.finish(kind, 0, "its share of the classes is empty")
             log = self.logs / f"{kind}.log"
@@ -231,11 +231,6 @@ class Run:
                 "crashed": run.crashed, "tests": run.tests}, indent=1) + "\n")
         except OSError as error:
             self.say(f"queuekeeper emulator-tests: {kind}'s results were not kept in {folder}: {error}")
-
-    def finish(self, kind, status, detail, log=None, seconds=None):
-        self.statuses[kind] = status
-        timing = f" in {seconds}s" if seconds is not None else ""
-        self.say(f"{outcome(status)} {kind}: {detail}{timing}" + (f"; log: {log}" if log else ""))
 
 
 def case_line(kind, case):
@@ -321,7 +316,7 @@ def main(argv, project=None):
             args.kinds = {label: profile for profile, label, _ in parts}
             with ThreadPoolExecutor(max_workers=len(parts)) as workers:
                 for done in [workers.submit(run.part, label, built, shard) for _, label, shard in parts]: done.result()
-            shards.keep_timings(args.logs / TIMINGS, run.seconds)
+            run.keep_timings(TIMINGS)
             statuses.extend(run.statuses.get(label, 1) for _, label, _ in parts)
     status = combined(statuses)
     print(f"queuekeeper emulator-tests: {outcome(status)}", flush=True)

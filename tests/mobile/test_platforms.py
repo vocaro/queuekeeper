@@ -1,6 +1,8 @@
 """The shared mobile device code asks each platform switched on about its own devices (queuekeeper_mobile.platforms),
 and packs shards the same way for every platform (queuekeeper_mobile.shards)."""
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 import os
 from pathlib import Path
 import sys
@@ -9,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401
-from queuekeeper_mobile import devices, platforms, reach, shards
+from queuekeeper_mobile import devices, platforms, reach, runner, shards
 
 
 class Fake(platforms.Platform):
@@ -346,3 +348,22 @@ class Shards(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedRun(unittest.TestCase):
+    def test_a_run_records_each_part_says_it_and_keeps_the_shard_timings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "part.log"
+            log.write_text("one\ntwo\nthree\n")
+            run = runner.RunBase(Path(folder))
+            run.tail = 2
+            output = StringIO()
+            with redirect_stdout(output):
+                run.finish("a", 0, "Executed 3 tests", seconds=4)
+                run.finish("b", 1, "1 failed", log)
+            self.assertEqual(output.getvalue().splitlines(),
+                             ["PASS a: Executed 3 tests in 4s", f"FAIL b: 1 failed; log: {log}", "    two", "    three"])
+            self.assertEqual((run.results, run.details["b"], run.durations["a"]), ({"a": 0, "b": 1}, "1 failed", 4))
+            run.seconds["X/Y"] = 2.5
+            run.keep_timings("timings.json")
+            self.assertEqual(run.read_timings("timings.json"), {"X/Y": 2.5})
