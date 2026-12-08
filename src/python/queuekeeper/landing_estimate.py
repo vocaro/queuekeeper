@@ -137,8 +137,7 @@ def plan(waiting, kind_of):
 
 
 def span_words(low, high):
-    low, high = map(lane_timing.words, (low, high))
-    return high if low == high else f"{low} to {high}"
+    return lane_timing.range_words(low, high, " to ")
 
 
 def words(estimate, at=None):

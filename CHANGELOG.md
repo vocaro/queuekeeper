@@ -6,6 +6,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ## Unreleased
 
 - The rule `qk agents setup` writes for a project that lands through the merge queue now says to run `qk land --wait` with no redirect or wrapper, in place of the `qk land --wait > log 2>&1; …` wrapper, which a permission rule such as Claude Code's `Bash(qk land *)` does not match, so that an approved land could be refused. Run `qk agents setup` again to update a project's block.
+- Every time estimate is now said to the nearest whole minute, a tie rounding down, and a range whose ends round to the same minute is said once. This covers the dashboard's gate tiles, progress ring and tooltip, the Claude pane's progress label, the "taking longer than usual" warning and the baseline lines (`usually A–B over N passing runs on that Mac`), `qk timing show`, landing estimates in `qk queue status`, `qk land --wait` and `qk queue wait` with their heartbeats, and admission's deadline warning. `(usually 11m30s–12m05s, 2m05s over)` reads `(usually 12m, 2m over)`, and `Usually 4m 10s–6m 40s (7:37 AM) · 1m 0s over` reads `Usually 4m–7m (7:37 AM) · 1m over`. An estimate under 30 seconds is `<1m`, an hour or more reads `1h 5m`, and "over" is said, and the ring turns amber, only once the run is a whole minute past the range. Measured times, such as a run's elapsed time, `qk progress` and receipts, keep their seconds, and so do `--json` fields.
 
 ## 2.0.0 - 2026-12-07
 

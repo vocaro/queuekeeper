@@ -27,6 +27,14 @@ function span(seconds: number): string {
   return `${left}s`
 }
 
+// How far past an estimate's high end a run is, to the nearest minute (a tie down): "2m over", or '' until that is a minute.
+function over(seconds: number): string {
+  const whole = Math.ceil(seconds / 60 - 0.5)
+  if (whole < 1) return ''
+  const hours = Math.floor(whole / 60)
+  return `${hours ? `${hours}h${whole % 60 ? ` ${whole % 60}m` : ''}` : `${whole}m`} over`
+}
+
 function said(text: Said | undefined, now: number): string {
   if (text === undefined || text === null) return ''
   if (typeof text === 'string') return text
@@ -246,10 +254,10 @@ export const register: Register = on => {
                   <Text dimColor tabular>{[...(gate.facts ?? []), gate.time].map(one => said(one, now)).filter(Boolean).join(' · ')}</Text>
                   {gate.bar ? (
                     <Progress
-                      label={`${said(gate.bar.text, now)}${now > gate.bar.lateAt ? ` · ${span(now - gate.bar.lateAt)} over` : ''}`}
+                      label={`${said(gate.bar.text, now)}${over(now - gate.bar.lateAt) ? ` · ${over(now - gate.bar.lateAt)}` : ''}`}
                       value={now - gate.bar.from}
                       max={gate.bar.high}
-                      color={now > gate.bar.lateAt ? 'warning' : undefined}
+                      color={over(now - gate.bar.lateAt) ? 'warning' : undefined}
                     />
                   ) : null}
                 </Box>

@@ -346,6 +346,33 @@ def words(seconds):
     return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
+def minutes(seconds):
+    """seconds as whole minutes, rounded to the nearest, a tie down (10m30s is 10m)."""
+    return max(0, math.ceil(seconds / 60 - 0.5))
+
+
+def estimate_words(seconds):
+    """An estimated time to the nearest minute: <1m, 12m, 1h 5m. Only an estimate (a usual time, a time left) is said
+    this way; a measurement keeps its seconds (words). Every renderer of an estimate rounds as this does
+    (vocaro/queuekeeper#483)."""
+    whole = minutes(seconds)
+    if whole < 1: return "<1m"
+    if whole < 60: return f"{whole}m"
+    hours, rest = divmod(whole, 60)
+    return f"{hours}h {rest}m" if rest else f"{hours}h"
+
+
+def range_words(low, high, joiner="–"):
+    """An estimated range as one value when its ends round to the same minute, else both joined by joiner."""
+    first, last = estimate_words(low), estimate_words(high)
+    return last if first == last else f"{first}{joiner}{last}"
+
+
+def over_words(seconds):
+    """"2m over", how far past an estimate's high end a run is, or "" while that rounds to less than 1m."""
+    return f"{estimate_words(seconds)} over" if minutes(seconds) >= 1 else ""
+
+
 class Pace:
     """A running lane's place against its baseline, which supervise asks every second or so (observe)."""
 
@@ -412,8 +439,9 @@ class Pace:
         elapsed = self.clock() - self.began
         said = None
         if self.warns and self.warned is None and elapsed > self.base["p90"]:
-            self.warned = (f"{self.name} is taking longer than usual (usually {words(self.base['median'])}"
-                           f"–{words(self.base['p90'])}, {words(elapsed - self.base['p90'])} over)"
+            over = over_words(elapsed - self.base["p90"])
+            self.warned = (f"{self.name} is taking longer than usual (usually "
+                           f"{range_words(self.base['median'], self.base['p90'])}{', ' + over if over else ''})"
                            + (f"; it fails past {words(self.limit)} ({self.setting})" if self.limit else ""))
             said = PREFIX + "warning: " + self.warned
             self.publish("slow", self.warned)
@@ -468,7 +496,7 @@ def baseline_words(record):
         name, low, high, samples = (member.get(key) for key in ("lane", "usualLowSeconds", "usualHighSeconds", "samples"))
         if isinstance(name, str) and number(low) and number(high) and 0 <= low <= high \
                 and type(samples) is int and samples >= FEWEST:
-            lines.append(f"{name}: usually {words(low)}–{words(high)} over {samples} passing runs on that Mac")
+            lines.append(f"{name}: usually {range_words(low, high)} over {samples} passing runs on that Mac")
     return "; ".join(lines) or None
 
 
@@ -586,7 +614,7 @@ def show(project, config, as_json=False):
     for row in rows:
         found = row["baseline"]
         since = " since it was marked stale" if row["staleSince"] else ""
-        said = (f"usually {words(found['median'])}–{words(found['p90'])} over {found['samples']} passing runs"
+        said = (f"usually {range_words(found['median'], found['p90'])} over {found['samples']} passing runs"
                 if found else f"no baseline yet (fewer than {FEWEST} passing runs{since})")
         if row["fail"]: said += f"; fails past {words(row['failSeconds'])} ({row['fail']})" if row["failSeconds"] \
             else f"; fail threshold {row['fail']} waits for more runs"

@@ -2549,7 +2549,7 @@ class ResourceTests(unittest.TestCase):
         with patch.dict(os.environ, {lane_timing.STALE_VARIABLE: '{"*": 50}'}):
             _, error, printed, took = self.wait_behind("Pagepour gate", 0.2, limit=8100,
                                                       whole_host=True, timing_lane=holder)
-        self.assertIn("gate: usually 14m00s–16m00s over 5 passing runs on that Mac", printed)
+        self.assertIn("gate: usually 14m–16m over 5 passing runs on that Mac", printed)
         # Judged by the lane's usual time, not by the 8,100 s limit (#469).
         self.assertIn("Pagepour gate usually holds the host until about ", printed)
         self.assertIn("Its time limit, which ends at ", printed)

@@ -7,6 +7,8 @@ and how pressing it is are decided here. A renderer fills in only what ticks or 
 times the sections give it (at)."""
 import re
 
+from queuekeeper import lane_timing
+
 ROLES = {"batch": "Current batch", "stacked": "Testing ahead"}
 # Each entry state's tone; another state's is plain.
 TONES = {"testing": "active", "passed": "active", "landed": "good", "failed": "danger", "conflict": "danger"}
@@ -101,7 +103,8 @@ def entry_row(found, repository, several=False):
 def gate_tile(found, usual, round_, repository, several=False):
     """A gate as a tile. A gate of the gate lane has a bar of how far it has gone against usual, the range that lane
     usually takes in its repository (usual_gate), past whose high end it is late. The text gives the range and the
-    clock time the high end is reached; a renderer adds how far over it is, from its own clock."""
+    clock time the high end is reached, both to the nearest minute; a renderer adds how far over it is, from its own
+    clock, in whole minutes and only once that is a minute or more."""
     name, began = role_name(found.get("role")), found.get("began")
     repository = found.get("repository") or repository
     doing = "Waiting" if found.get("waiting") else found.get("phase") or "Running"
@@ -114,7 +117,7 @@ def gate_tile(found, usual, round_, repository, several=False):
     if found.get("lane") == "gate" and usual and number(began):
         low, high = usual["low"], usual["high"]
         tile["bar"] = {"from": began, "low": low, "high": high, "lateAt": began + high,
-                       "text": [f"Usually {span(low)}–{span(high)} (", at(began + high, "time"), ")"]}
+                       "text": [f"Usually {lane_timing.range_words(low, high)} (", at(began + high, "time"), ")"]}
     return tile
 
 

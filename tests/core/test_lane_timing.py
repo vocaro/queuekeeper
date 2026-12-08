@@ -87,6 +87,32 @@ class BaselineTests(unittest.TestCase):
         self.assertIsNone(lane_timing.fail_seconds({"fail": "+2m"}, None))
 
 
+class EstimateWordsTests(unittest.TestCase):
+    """An estimate is said to the nearest minute, a tie down; a measurement keeps its seconds (#483)."""
+
+    def test_an_estimate_rounds_to_the_nearest_minute_and_a_tie_rounds_down(self):
+        said = [lane_timing.estimate_words(seconds) for seconds in (0, 29, 30, 31, 89, 90, 91, 630, 631, 3599, 3900, 3600, 7200)]
+        self.assertEqual(said, ["<1m", "<1m", "<1m", "1m", "1m", "1m", "2m", "10m", "11m", "1h", "1h 5m", "1h", "2h"])
+
+    def test_a_range_whose_ends_round_alike_is_one_value(self):
+        self.assertEqual(lane_timing.range_words(700, 725), "12m")
+        self.assertEqual(lane_timing.range_words(630, 725), "10m–12m")
+        self.assertEqual(lane_timing.range_words(5, 20), "<1m")
+        self.assertEqual(lane_timing.range_words(45, 4000, " to "), "1m to 1h 7m")
+
+    def test_over_is_said_only_once_it_rounds_to_a_minute(self):
+        self.assertEqual([lane_timing.over_words(seconds) for seconds in (1, 30, 31, 125)], ["", "", "1m over", "2m over"])
+
+    def test_the_warning_says_the_usual_range_and_how_far_over_to_the_minute(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp):
+            for index, seconds in enumerate((700, 700, 700, 700, 725)): lane_timing.record("P", "gate", seconds, at=index)
+            clock = Clock()
+            pace = lane_timing.Pace("gate", {}, "P", live=Path(tmp) / "gate.json.timing", clock=clock)
+            clock.now = 725 + 125
+            said, _ = pace.observe()
+            self.assertIn("(usually 12m, 2m over)", said)
+
+
 class SettingTests(unittest.TestCase):
     def parsed(self, **lane):
         return config.parse(json.dumps({"schemaVersion": 1, "name": "test", "lanes": {
@@ -130,7 +156,7 @@ class PaceTests(unittest.TestCase):
             self.assertNotIn("words", found, "the baseline is not a warning, including to an older reader")
             clock.now = 101
             said, failed = pace.observe()
-            self.assertTrue(said.startswith(lane_timing.PREFIX + "warning: gate is taking longer than usual (usually 1m40s–1m40s, 1s over)"))
+            self.assertTrue(said.startswith(lane_timing.PREFIX + "warning: gate is taking longer than usual (usually 2m)"))
             self.assertIsNone(failed)
             self.assertEqual(lane_timing.live(Path(tmp) / "gate.json")["state"], "slow")
             clock.now = 120
@@ -655,7 +681,7 @@ class ShownTests(unittest.TestCase):
                              ("baseline", 65, 90, 5))
             gate = {"lane": "gate", "began": 1, "entries": ["e1"], "mac": "build-host", "timing": found}
             state = {"round": "r1", "entries": ["e1"], "gates": {"batch": gate}}
-            expected = "timing: gate: usually 1m05s–1m30s over 5 passing runs on that Mac"
+            expected = "timing: gate: usually 1m over 5 passing runs on that Mac"
             self.assertIn(expected, "\n".join(merge_queue.round_lines(state, at=2)))
             self.assertIn(expected, merge_queue.situation(None, {"id": "e1", "state": "testing"}, state, at=2)[1])
             self.assertIsNone(merge_queue.remaining_work(gate))
@@ -675,27 +701,27 @@ class ShownTests(unittest.TestCase):
             with patch.object(lane_timing.time, "monotonic", clock):
                 clock.now = 120
                 self.assertEqual(merge_queue.remaining_work(gate), {"low": 45, "high": 70})
-                self.assertIn("roughly 45s to 1m10s of lane work left", "\n".join(merge_queue.round_lines(state, at=1000)))
+                self.assertIn("roughly 1m of lane work left", "\n".join(merge_queue.round_lines(state, at=1000)))
                 key, said = merge_queue.situation(None, entry, state, at=1000)
-                self.assertIn("roughly 45s to 1m10s of lane work left", said)
+                self.assertIn("roughly 1m of lane work left", said)
                 for unavailable in ({"mac": None}, {"mac": "build-host"}, {"waiting": "admission"}, {"lane": "other"},
                                     {"timing": None}, {"timing": {**gate["timing"], "lanes": {}}}):
                     self.assertIsNone(merge_queue.remaining_work({**gate, **unavailable}))
                 clock.now = 170
                 after_median, said = merge_queue.situation(None, entry, state, at=1000)
                 self.assertEqual(after_median, key, "countdown changes do not print new wait lines")
-                self.assertIn("roughly up to 20s of lane work left", said)
+                self.assertIn("roughly <1m of lane work left", said)
                 clock.now = 190
                 self.assertIsNone(merge_queue.remaining_work(gate))
                 self.assertNotIn("lane work left", merge_queue.situation(None, entry, state, at=1000)[1])
 
     def test_status_and_wait_show_a_running_gates_timing(self):
         gate = {"lane": "gate", "began": 0, "entries": ["e1"], "mac": "this Mac",
-                "timing": {"state": "slow", "words": "gate is taking longer than usual (usually 8m00s–10m00s, 2m00s over)"}}
+                "timing": {"state": "slow", "words": "gate is taking longer than usual (usually 8m–10m, 2m over)"}}
         state = {"round": "r1", "entries": ["e1"], "gates": {"batch": gate}}
-        self.assertIn("timing: warning: gate is taking longer than usual (usually 8m00s–10m00s, 2m00s over)", "\n".join(merge_queue.round_lines(state, at=1)))
+        self.assertIn("timing: warning: gate is taking longer than usual (usually 8m–10m, 2m over)", "\n".join(merge_queue.round_lines(state, at=1)))
         key, words = merge_queue.situation(None, {"id": "e1", "state": "testing"}, state, at=1)
-        self.assertIn("timing: warning: gate is taking longer than usual (usually 8m00s–10m00s, 2m00s over)", words)
+        self.assertIn("timing: warning: gate is taking longer than usual (usually 8m–10m, 2m over)", words)
         quiet = {**state, "gates": {"batch": {**gate, "timing": None}}}
         self.assertNotEqual(key, merge_queue.situation(None, {"id": "e1", "state": "testing"}, quiet, at=1)[0],
                             "a new warning is a new situation, which queue wait prints")
