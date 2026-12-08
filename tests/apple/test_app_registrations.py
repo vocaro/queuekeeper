@@ -93,9 +93,10 @@ exit "${STUB_STATUS:-0}"' "$@"
         # The real ps, over this test's own processes: every process these tests start descends from it. Reading
         # every command line on the Mac took tens of seconds at a gate's start, and once over the 60 s a cleanup
         # gives ps, which left the cleanup to the next run and failed two of these tests (#361, #362). A run that
-        # cannot list the processes has a test of its own. Other ps commands run as given.
+        # cannot list the processes has a test of its own. -ax, which a nested run's check for its outer run asks in a
+        # child the listing patch below does not reach, takes the same short way (#487). Other ps commands run as given.
         executable(self.tools / "ps", """#!/bin/sh
-if [ "$1" = "-axww" ] && [ -n "$PS_ROOT" ]; then
+if { [ "$1" = "-axww" ] || [ "$1" = "-ax" ]; } && [ -n "$PS_ROOT" ]; then
   shift
   pids=$(/bin/ps -axo pid=,ppid= | awk -v root="$PS_ROOT" '
     { children[$2] = children[$2] " " $1 }
@@ -200,8 +201,10 @@ exec /bin/ps "$@"
         self.assert_settled()
 
     def test_a_run_past_its_limit_unregisters_what_it_built(self):
-        with patch.dict(os.environ, STUB_HOLD="30"):
-            # Fixed: the 1 s limit is the behavior under test, and the 30 s hold outlasts it.
+        # Fixed: the 1 s limit is the behavior under test. The hold is a hang's stand-in, so it takes the stretch and
+        # outlasts any stall of the run's samples: at load, one stalled past the old 30 s hold, and the run was seen
+        # to end with the stub's status instead of timing out (#488).
+        with patch.dict(os.environ, STUB_HOLD=str(stretched(60))):
             self.assertIsInstance(self.run_command(self.build_command(), timeout=1), processes.TimedOut)
         self.assert_settled()
 
