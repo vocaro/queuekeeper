@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk doctor` also warns when a lane's declared `timeout` is more than three times the longest of its last 20 passing runs on a Mac, on the same terms as the warning for under twice (at least five passing runs there since the lane's history was last marked stale), names the Mac and gives the timeout the sizing rule would set. The user guide's "Time limits and the gate's budget" now gives that rule: double the slowest recent run, round up to the minute or to 5 minutes, and keep a timeout from 2 to 3 times that run.
+
 ## 2.0.0 - 2026-12-07
 
 ### Breaking changes

@@ -2084,10 +2084,17 @@ Every run has two limits, so a hang ends instead of holding a slot:
   `qk unittest` or `qk xctest` process after 30 minutes. At its limit the command and its whole
   process group are stopped, and the run is unmeasured, never passed.
 
-`qk doctor` lists the lanes that rely on the default. Give each a `timeout` of about twice its
-longest measured run. Doctor warns when a declared timeout is less than twice the longest of the
-last 20 passing whole runs on a Mac. Each Mac needs at least five passing runs since the lane's
-history was last marked stale. The warning names the slowest Mac with enough history. Complete
+`qk doctor` lists the lanes that rely on the default. Size each lane's `timeout` by this rule:
+
+1. Double the slowest of the last 20 passing whole runs on any Mac, runs under load included.
+2. Round up to a whole minute under 10 minutes, otherwise to the next 5 minutes; use at least 60 s.
+3. Keep a timeout while it is from 2 to 3 times the slowest current run, and set it again by the rule
+   outside that. The rounding keeps a new timeout under 3 times for any run over a minute.
+
+Doctor warns when a declared timeout is less than twice, or more than three times, the longest of the
+last 20 passing whole runs on a Mac, and the second warning gives the rule's value. A timeout that is
+too long lets a hung run hold its Mac for hours. Each Mac needs at least five passing runs since the
+lane's history was last marked stale. The warning names the slowest Mac with enough history. Complete
 passes under load count toward the timeout. A passing single-lane run also warns in its summary
 when the command used more than half its declared limit. These warnings leave the verdict as it is.
 

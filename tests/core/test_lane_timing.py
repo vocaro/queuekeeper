@@ -350,6 +350,22 @@ class TimeoutWarningTests(unittest.TestCase):
                               "79s on desk (5 passing runs)"])
             self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 158}, []), [])
 
+    def test_doctor_warns_when_a_timeout_is_over_three_times_the_slowest_run(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), patch.object(offload_host, "mac_name", return_value="desk"):
+            for at in range(4): lane_timing.record("P", "lint", 100, at=at + 1)
+            self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 1000}, []), [])
+            lane_timing.record("P", "lint", 100, at=5)
+            self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 300}, []), [])
+            self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 301}, []),
+                             ["lint timeout is 301s, more than three times its longest recent passing run of "
+                              "100s on desk (5 passing runs); the guide's sizing rule gives 240s"])
+            lane_timing.mark_stale("P", ["lint"], "new workload", at=6)
+            self.assertEqual(lane_timing.timeout_warnings("P", {"lint": 1000}, []), [])
+
+    def test_the_sizing_rule_rounds_up_to_the_minute_then_to_five_minutes(self):
+        self.assertEqual([lane_timing.sized_timeout(seconds) for seconds in (10, 100, 299, 300, 301, 1575)],
+                         [60, 240, 600, 600, 900, 3300])
+
     def test_a_diagnostic_pass_keeps_its_reason_and_gives_no_timeout_warning(self):
         reason = "deliberately paused the worker"
         with patch.dict(os.environ, {lane_timing.TIMEOUT_EXCLUDE_VARIABLE: f"  {reason}  "}):
@@ -402,7 +418,8 @@ class TimeoutWarningTests(unittest.TestCase):
             self.assertEqual(remote_rows[:len(old)], old)
             self.assertEqual(lane_timing.baseline(project, "script-tests")["samples"], 6)
             with tempfile.TemporaryDirectory() as local, history(local):
-                self.assertEqual(lane_timing.timeout_warnings(project, timeouts, [("build-mac", remote_rows)]), [])
+                self.assertEqual([warning for warning in lane_timing.timeout_warnings(
+                    project, timeouts, [("build-mac", remote_rows)]) if "less than twice" in warning], [])
                 # A same-time pass on another Mac is still eligible.
                 self.assertEqual(len(lane_timing.timeout_warnings(project, timeouts,
                                                                  [("build-mac", remote_rows), ("other", old)])), 2)
