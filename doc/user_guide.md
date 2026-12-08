@@ -2103,7 +2103,8 @@ Every run has two limits, so a hang ends instead of holding a slot:
    outside that. The rounding keeps a new timeout under 3 times for any run over a minute.
 
 Doctor warns when a declared timeout is less than twice, or more than three times, the longest of the
-last 20 passing whole runs on a Mac, and the second warning gives the rule's value. A timeout that is
+last 20 passing whole runs on a Mac, and the second warning gives the rule's value. A timeout at or
+below the rule's own value, such as the 60 s minimum for a run of a few seconds, is never too long. A timeout that is
 too long lets a hung run hold its Mac for hours. Each Mac needs at least five passing runs since the
 lane's history was last marked stale. The warning names the slowest Mac with enough history. Complete
 passes under load count toward the timeout. A passing single-lane run also warns in its summary

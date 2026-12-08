@@ -324,8 +324,9 @@ def too_close(seconds, timeout):
 
 
 def too_far(seconds, timeout):
-    """The guide's three-times upper bound; a lane with no eligible run (seconds 0) is never too far."""
-    return timeout is not None and seconds > 0 and timeout > 3 * seconds
+    """The guide's three-times upper bound, never below what the sizing rule itself gives, so a timeout at the rule's
+    60 s floor or rounded value is not too long; a lane with no eligible run (seconds 0) is never too far."""
+    return timeout is not None and seconds > 0 and timeout > max(3 * seconds, sized_timeout(seconds))
 
 
 def sized_timeout(seconds):
