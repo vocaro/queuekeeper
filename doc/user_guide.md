@@ -4645,6 +4645,12 @@ suite's own setup. Only a test of a runner itself uses `--unadmitted`
 count: if executed plus skipped make N, the run is unmeasured (exit 3), and any other count fails
 (exit 2). The message says which N would count what ran.
 
+### Stubbing Queuekeeper functions in tests
+
+When you stub a Queuekeeper function in your tests, build its result with the type it exports (for example
+`MuteHold(seconds=..., unmuted=..., published=...)`), never a bare tuple, so a renamed or removed field fails
+your own tests.
+
 ### Long runs
 
 Keep a long run's progress readable while it runs:

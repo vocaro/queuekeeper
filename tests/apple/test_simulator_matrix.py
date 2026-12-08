@@ -1544,6 +1544,12 @@ class SimulatorMatrixTests(unittest.TestCase):
             "device: -[allCanceled(n:)] : Test skipped - Unmeasured: all cases",
         ]))
 
+        found = matrix.bundle_results(None, "device", record)
+        self.assertIsInstance(found, matrix.BundleResults)
+        self.assertEqual(matrix.BundleResults._fields, ("executed", "skipped", "unmeasured"))
+        executed, skipped, unmeasured = found
+        self.assertEqual((found.executed, found.skipped, found.unmeasured), (executed, skipped, unmeasured))
+
         results = self.root / "lane-results"
         status, output = self.run_series("--workers", "2", FAKE_BUNDLE_RECORD=json.dumps((
             {"totalTestCount": 3, "skippedTests": 1, "failedTests": 0},

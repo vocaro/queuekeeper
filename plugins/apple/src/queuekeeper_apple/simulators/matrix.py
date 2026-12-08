@@ -76,6 +76,7 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace
+from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 import uuid
 
@@ -977,7 +978,7 @@ class Run:
                 return lane_results.UNMEASURED, 0, 0, [], f"{kind}: {detail}"
             return self.finish(kind, lane_results.UNMEASURED, f"{detail}, Executed 0 tests", log, seconds)
         recorded = bundle_results(bundle, kind, record)
-        if recorded is not None: executed, skipped, from_bundle = recorded
+        if recorded is not None: executed, skipped, from_bundle = recorded.executed, recorded.skipped, recorded.unmeasured
         else: executed, skipped, from_bundle = lane_results.executed_tests(text), lane_results.skipped_tests(text), []
         failed = failed_tests(record, text)
         unknown = cleanup is not None and executed is None and not failed
@@ -1179,8 +1180,16 @@ def bundle_record(bundle):
     return (summary, tests) if tests is not None else None
 
 
+class BundleResults(NamedTuple):
+    """What bundle_results returns. A field added later goes at the end and breaks a caller that unpacks every
+    field, so read them by name."""
+    executed: int       # tests that ran, skips not counted
+    skipped: int        # tests skipped, including a passing Swift Testing test with canceled cases
+    unmeasured: list    # the lines that name each unmeasured skip
+
+
 def bundle_results(bundle, kind, record=None):
-    """(executed, skipped, unmeasured lines) as a result bundle records them, or None when xcresulttool
+    """A BundleResults (executed, skipped, unmeasured lines) as a result bundle records them, or None when xcresulttool
     cannot read it. Once parallel testing is on, xcodebuild's console prints each test's outcome but
     no totals and no skip reason (Xcode 27.2, 2026-10-31), so the bundle is what counts, either way.
     A passing Swift Testing test with canceled cases is counted as one skip even though the bundle
@@ -1203,7 +1212,7 @@ def bundle_results(bundle, kind, record=None):
             unmeasured.append(f"{kind}: -[{test}] : {node['name'][node['name'].index('Test skipped'):]}")
         for child in node.get("children", []): walk(child, test)
     for node in tests.get("testNodes", []): walk(node)
-    return total - skipped, skipped, list(dict.fromkeys(unmeasured))
+    return BundleResults(total - skipped, skipped, list(dict.fromkeys(unmeasured)))
 
 
 # The file in a derived data or logs folder whose flock a run holds from before its build until its last
