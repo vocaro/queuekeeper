@@ -301,7 +301,9 @@ exec /bin/ps "$@"
 
     def live_process(self, *arguments):
         # It must outlive the test that holds it, however slowly the host runs it (#111).
-        process = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({stretched(60)})", *arguments])
+        # Read the stretch once: it follows the host's load, so a later read can differ from what the child got.
+        self.live_sleep = stretched(60)
+        process = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({self.live_sleep})", *arguments])
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         self.wait_for(lambda: registrations.process_start(process.pid))
@@ -313,7 +315,7 @@ exec /bin/ps "$@"
         self.assertEqual(table[os.getpid()]["start"], " ".join(registrations.process_start(os.getpid()).split()))
         self.assertEqual({key: table[pid][key] for key in ("parent", "uid", "start")},
                          {"parent": os.getpid(), "uid": os.getuid(), "start": " ".join(start.split())})
-        self.assertTrue(table[pid]["args"].endswith(f"time.sleep({stretched(60)}) -derivedDataPath {self.derived} "
+        self.assertTrue(table[pid]["args"].endswith(f"time.sleep({self.live_sleep}) -derivedDataPath {self.derived} "
                                                     r"one\012line"), table[pid]["args"])
 
     def test_a_folder_another_live_run_shares_keeps_its_registrations_until_that_run_has_gone(self):
