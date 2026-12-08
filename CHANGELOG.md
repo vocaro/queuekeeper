@@ -61,6 +61,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - `qk app run --iphone` and `--ipad` request notification restoration before installing the app, and bring it to the front again about 8 seconds after it launches, so the restore shortcut's Go to Home Screen no longer leaves the Home Screen in front. A failed launch still leaves notifications restored.
 - Release summaries now start in this changelog and ship with the tagged source.
 - The user guide shows how to diagnose a gate waiting for a screen and when it keeps its admission place.
+- A batch whose lane waits for an unlocked screen no longer holds back an entry behind it whose lanes need no screen and whose paths the batch does not change: that entry is gated and lands first.
+- `qk queue doctor` suggests declaring `"unlockedScreen"` on a lane that a locked screen left unmeasured twice in 14 days and that says neither value.
 - Admission's deadline warning shows how long the blocker has held the host and its usual lane time when measured.
 - Automatically dispatched and nested `qk run` lanes check required host labels before starting their commands.
 - Remote dispatch startup checks only the recorded processes when pruning a checkout's old launch records.

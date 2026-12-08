@@ -1025,8 +1025,12 @@ A gate that gives back its admission because the screen locked before it started
 within the same attempt. If that wait expires, exit 75 means the lane ran nothing and counts
 toward `queue.noVerdictRuns`. When a screen lock leaves a run unmeasured, the queue retries the
 lane only on a Mac whose screen reads unlocked. Five runs in a row that start unlocked and end
-locked send back the batch under a separate limit. Entries behind the batch in the same project
-can still wait for that retry. See [Screen lock](#screen-lock) for how to tell these waits apart.
+locked send back the batch under a separate limit. While a batch's lane waits for an unlocked
+screen, an entry behind it whose lanes need none, and whose commits change no path of the batch or
+of an older entry, goes first instead of waiting: the gate stops, and the entry takes the next round
+alone, the batch gating again once it has landed. An entry whose own lanes need the screen, or that
+shares a path with the batch, still waits for the batch. See [Screen lock](#screen-lock) for how to
+tell these waits apart.
 
 If a gate repeatedly ends unmeasured, read its lane log for the command's reason. When a
 measurement reports that other work interfered, check whether the lane uses shared admission.
@@ -3359,7 +3363,9 @@ saying the gate `gave back its admission, unstarted, and waits` means it reached
 slot line and found the screen locked. A lock during the run appears in the lane's `screenAfter`
 reading when cleanup is confirmed. Use `qk host screen` to check the screen now and
 `qk admissions waits --kind screen` to see how often and how long each lane waited for a screen
-over the reporting period.
+over the reporting period. When a lane that does not say `unlockedScreen` ends unmeasured behind a
+locked screen twice within 14 days, `qk queue doctor` notes that it may need `"unlockedScreen": true`
+(or `false`, if its tests measure behind a lock).
 
 ### macOS Local Network privacy
 
