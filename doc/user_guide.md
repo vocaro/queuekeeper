@@ -447,8 +447,9 @@ suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
-`origin/main`, not by merging main into the branch. When you wrap `qk land` to write a log, keep
-its own exit status: `qk land --wait > log 2>&1; code=$?; echo "exit $code" >> log; exit $code`.
+`origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait`
+with no redirect or wrapper: the background command's output file and exit status already hold the
+result, and a permission rule that allows `qk land` may not match a wrapped one.
 ```
 
 A project with `"integration": "pull-request"` gets:
@@ -4625,9 +4626,12 @@ Keep a long run's progress readable while it runs:
 
 - **Write its output to a file**, `COMMAND > FILE 2>&1`, as a background command, and trim when
   reading. Never pipe a long run through `tail` or `head`, which print nothing until the end.
+- **Run `qk land --wait` with no redirect or wrapper**, as a background command, whose output file
+  and exit status already hold the result. A permission rule such as Claude Code's
+  `Bash(qk land *)` may not match a redirected or wrapped land.
 - **Give each run a file of its own.** Sessions or subagents that share a scratch folder must not
-  share a file name in it: a `qk land --wait` that writes `land.log` beside another's can find that
-  one's record and `exit 0` there first. A `--json` record names its entry in `id`; check it is yours.
+  share a file name in it: one that reads `gate.log` beside another's can take that run's result for
+  its own. A landing's `--json` record names its entry in `id`; check it is yours.
 - **`qk unittest` keeps its own progress.** Its first line names the folder, under
   `.build/queuekeeper/runs/`, where `progress.log` gains a line as each test process ends.
 - **`qk progress`** reports on a run from another shell: what it runs, how long, the tests

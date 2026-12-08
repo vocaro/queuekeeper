@@ -39,8 +39,9 @@ suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
-`origin/main`, not by merging main into the branch. When you wrap `qk land` to write a log, keep
-its own exit status: `qk land --wait > log 2>&1; code=$?; echo "exit $code" >> log; exit $code`.
+`origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait`
+with no redirect or wrapper: the background command's output file and exit status already hold the
+result, and a permission rule that allows `qk land` may not match a wrapped one.
 """
 PULL_REQUEST_RULE = """\
 Never push to main or merge a pull request. Commit on your own branch, push it and open a
