@@ -1094,7 +1094,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         watch = SimpleNamespace(Event=lambda: event, Thread=thread)
         with mock.patch.object(matrix, "threading", watch), \
              mock.patch.object(matrix.speech, "silence_cues", return_value=True), \
-             mock.patch.object(matrix.speech, "hold_mute", return_value=(20, [], 0)), \
+             mock.patch.object(matrix.speech, "hold_mute", return_value=matrix.speech.MuteHold(20, [], 0)), \
              mock.patch.object(matrix.speech, "state", side_effect=[RuntimeError("no volume reading"),
                               {"volume": 0}, {"enabled": False}, {"volume": 0}]), \
              mock.patch.object(matrix.speech, "now", side_effect=[held, first, unread]) as clock, \

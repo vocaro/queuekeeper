@@ -6,6 +6,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ## Unreleased
 
 - The rule `qk agents setup` writes for a project that lands through the merge queue now says to run `qk land --wait` with no redirect or wrapper, in place of the `qk land --wait > log 2>&1; …` wrapper, which a permission rule such as Claude Code's `Bash(qk land *)` does not match, so that an approved land could be refused. Run `qk agents setup` again to update a project's block.
+- `queuekeeper_apple.simulators.speech.hold_mute` returns a `MuteHold` named tuple, `seconds`, `unmuted` and `published`, in the order it returned them, so code that unpacks three values keeps working and new code can read the fields by name. It returned two values before 76baa0c9b added the third, which broke a caller that unpacked two and whose tests stubbed the old shape (vocaro/queuekeeper#479).
 
 ## 2.0.0 - 2026-12-07
 
