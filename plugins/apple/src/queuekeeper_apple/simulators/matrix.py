@@ -83,6 +83,7 @@ import uuid
 from queuekeeper import lane_report, lane_results, plugins, processes, resources
 from queuekeeper.parallel import RESULTS_VARIABLE, TAIL, combined, outcome
 from queuekeeper_mobile import shards
+from queuekeeper_mobile.runner import RunBase
 from .. import stale_modules
 from . import pool as simulator_pool, speech, voiceover_log
 from .pool import DEVICE_TYPE, RUNTIME, qualified
@@ -714,29 +715,19 @@ def isolated_outcome(record, selector, status):
     return {"identifierURL": identity, "outcome": expected[1]}
 
 
-class Run:
+class Run(RunBase):
+    tail = TAIL
+
     def __init__(self, args):
-        self.args, self.lock, self.results = args, threading.Lock(), {}
-        self.logs = args.logs.resolve()
-        # The listing has a lock of its own: say() takes self.lock, and the listing says what it found.
-        self.shards, self.listing, self.seconds, self.listing_lock = {}, None, {}, threading.Lock()
-        # Each test run's own, for a series: what finished it, its seconds, its test counts and its loads.
-        self.details, self.durations, self.tallies, self.loads = {}, {}, {}, {}
+        super().__init__(args.logs.resolve())
+        self.args = args
+        self.shards = {}
+        # Each test run's own, for a series: what finished it, its seconds (RunBase.details, durations), its test
+        # counts and its loads.
+        self.tallies, self.loads = {}, {}
         self.daemon_crashes = set()
         self.isolated = {}
         self.isolated_selector = None
-
-    def say(self, *lines):
-        with self.lock: print(*lines, sep="\n", flush=True)
-
-    def finish(self, kind, status, detail, log=None, seconds=None):
-        self.results[kind] = status
-        self.details[kind], self.durations[kind] = detail, seconds
-        timing = f" in {seconds}s" if seconds is not None else ""
-        lines = [f"{outcome(status)} {kind}: {detail}{timing}" + (f"; log: {log}" if log else "")]
-        if outcome(status) == "FAIL" and log is not None and log.exists():
-            lines += ["    " + line for line in log.read_text(errors="replace").splitlines()[-TAIL:]]
-        self.say(*lines)
 
     def boot(self, kind, device, vot=None):
         """None once the device has booted; otherwise its outcome is already reported. vot, a
@@ -1113,7 +1104,7 @@ class Run:
         if xctestrun is None: return record((1, 0, 0, [], "not tested: the build failed"))
         tests, partial = self.listed(device, xctestrun)
         if not tests: return record((1, 0, 0, [], "no tests were listed"))
-        seconds = shards.read_timings(self.logs / SHARD_TIMINGS)
+        seconds = self.read_timings(SHARD_TIMINGS)
         shares = packed(tests, partial, seconds, self.args.shards)
         if not shares[number]: return record((0, 0, 0, [], None))
         record(self.test(label, device, xctestrun, shares[number]))
@@ -1131,9 +1122,6 @@ class Run:
         if status == 0 and unmeasured: status = lane_results.UNMEASURED
         self.finish(kind, status, counted + (f"; {'; '.join(problems)}" if problems else ""))
         if unmeasured: self.say(*unmeasured)
-
-    def keep_timings(self):
-        shards.keep_timings(self.logs / SHARD_TIMINGS, self.seconds)
 
     def device(self, kind, device, built):
         # A file of that name is this run's alone: one an earlier run left would pass for this run's.
@@ -1498,7 +1486,7 @@ def main(argv, project=None):
             if args.shards:
                 run.listing_done()
                 for kind in kinds: run.shards_finished(kind)
-                run.keep_timings()
+                run.keep_timings(SHARD_TIMINGS)
             errors = [future.exception() for future in [built, *futures] if future.exception() is not None]
             if errors:
                 uncertain = [error for error in errors if not isinstance(error, processes.Interrupted)]
