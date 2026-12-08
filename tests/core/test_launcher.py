@@ -203,8 +203,10 @@ class EarlierLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as project:
             (Path(project) / "queuekeeper.json").write_text(json.dumps(
                 {"schemaVersion": 1, "name": "earlier", "plugins": ["queuekeeper_apple"], "lanes": {}}))
-            # Neither the composition this test process runs under nor a checkout's own launcher reaches it.
+            # Neither the composition this test process runs under, a checkout's own launcher, nor a Queuekeeper that
+            # tools/install-checkout.py put in this Mac's user site-packages reaches it.
             environment = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+            environment["PYTHONNOUSERSITE"] = "1"
             return subprocess.run([sys.executable, "-c", self.SHAPE, str(source), project], env=environment,
                                   cwd=project, capture_output=True, text=True, timeout=stretched(60))
 
