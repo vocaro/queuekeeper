@@ -302,6 +302,23 @@ def install_section(body, tag):
     return body[match.start():end.start() if end else len(body)].strip().replace(TEMPLATE, tag)
 
 
+def demote_headings(text):
+    """Text with each heading one level deeper (at most six), leaving fenced code untouched."""
+    lines, fence = [], None
+    for line in text.split("\n"):
+        opening = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            if opening and opening.group(1)[0] == fence[0] and len(opening.group(1)) >= len(fence) \
+                    and not line.strip().strip(fence[0]):
+                fence = None
+        elif opening:
+            fence = opening.group(1)
+        elif re.match(r"#{1,5} ", line):
+            line = "#" + line
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def notes(root, version, previous, main, summary):
     """The drafted notes: the changelog summary, the install section, and the subject of each commit since previous
     other than the release's own bump."""
@@ -315,7 +332,7 @@ def notes(root, version, previous, main, summary):
     subjects = [s for s in git(root, "log", "--no-merges", "--format=%s", span).splitlines() if s != bump]
     since = f"since {previous}" if previous else "in this release"
     changes = "\n".join(f"- {subject}" for subject in subjects) or "- (none)"
-    return f"### Summary\n\n{summary}\n\n{install_section(done.stdout, tag)}\n\n### Changes {since}\n\n{changes}\n"
+    return f"### Summary\n\n{demote_headings(summary)}\n\n{install_section(done.stdout, tag)}\n\n### Commits {since}\n\n{changes}\n"
 
 
 def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
