@@ -83,8 +83,11 @@ def words(command, key, udid):
     return [word.replace("{udid}", udid).replace("{serial}", udid).replace("{key}", key) for word in command]
 
 
-def acquire(record, key, owner, *, purpose, minutes, wait, said):
-    """key's entry for the run and whether the pass took it, or a Part saying why it is not run."""
+def acquire(record, key, owner, *, purpose, minutes, wait, said, silence=True):
+    """key's entry for the run and whether the pass took it, or a Part saying why it is not run.
+
+    silence=False leaves the owner's notifications alone on a device the pass takes, for a run that would put
+    them straight back."""
     value = record.load()
     if value.get(devices.DEFERRED):
         raise Misplaced(f"this Mac's device record defers physical devices to {value[devices.DEFERRED]}, so the pass "
@@ -101,7 +104,7 @@ def acquire(record, key, owner, *, purpose, minutes, wait, said):
         stuck = platforms.of(entry["device"]).health(entry["device"], key)
         if stuck: return Part(key, UNMEASURED_PART, f"not run: {stuck}"), False
         # Notifications Queuekeeper put back while the session held it are silenced again for this run.
-        if (entry.get("notifications") or {}).get("silence") == upkeep.PUT_BACK:
+        if silence and (entry.get("notifications") or {}).get("silence") == upkeep.PUT_BACK:
             entry = devices.silence_notifications(record, key, owner=owner, revision=entry["revision"], said=said)
         return entry, False
     release_by = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
@@ -113,7 +116,7 @@ def acquire(record, key, owner, *, purpose, minutes, wait, said):
     stuck = platforms.of(entry["device"]).health(entry["device"], key)
     if stuck:
         return Part(key, UNMEASURED_PART, f"not run: {stuck}"), True
-    entry = devices.silence_notifications(record, key, owner=owner, revision=entry["revision"], said=said)
+    if silence: entry = devices.silence_notifications(record, key, owner=owner, revision=entry["revision"], said=said)
     return entry, True
 
 
@@ -178,14 +181,17 @@ def status(parts):
 
 
 def run(keys, command, *, owner=None, purpose="release device pass", minutes=MINUTES, wait=WAIT, limit=None,
-        apps_quit=None, launched=(), cwd=None, results=None, record=None, said=None, restore_before_run=False):
+        apps_quit=None, launched=(), cwd=None, results=None, record=None, said=None, leave_notifications=False):
     """Run command on each device keys names, in turn; each device's Part and the pass's status.
 
     command is a list of words, or a function of (key, udid) that returns them, for a project script that
     gives each device its own steps. launched names the apps the command launches on each device, by bundle
     identifier, which its entry records before the run (`devices update --launched`); apps_quit then says how
-    the command quits them, which a device's release records. restore_before_run puts notifications back before
-    the command on devices this pass took, for a command that leaves an app in front for the owner."""
+    the command quits them, which a device's release records. leave_notifications leaves the owner's notifications alone on a device the pass
+    takes, for a command that leaves an app in front for the owner: silencing it, then restoring before the launch,
+    would end on the Home Screen: the restore shortcut ends on the Home Screen, and Queuekeeper cannot see it finish, so a
+    silence just undone races the command's launch (vocaro/queuekeeper#486). A reservation the session already
+    held keeps whatever notification state it has."""
     if launched and not apps_quit:
         raise ValueError("a pass whose command launches apps says how it quits them: apps_quit")
     said = said or (lambda text: print(text, file=sys.stderr, flush=True))
@@ -197,7 +203,8 @@ def run(keys, command, *, owner=None, purpose="release device pass", minutes=MIN
     results = results if results is not None else os.environ.get(RESULTS_VARIABLE)
     parts = []
     for key in keys:
-        acquired, took = acquire(record, key, owner, purpose=purpose, minutes=minutes, wait=wait, said=said)
+        acquired, took = acquire(record, key, owner, purpose=purpose, minutes=minutes, wait=wait, said=said,
+                                 silence=not leave_notifications)
         if isinstance(acquired, Part):
             part = acquired
             part.took = took
@@ -205,10 +212,6 @@ def run(keys, command, *, owner=None, purpose="release device pass", minutes=MIN
         else:
             given = command(key, acquired["device"].upper()) if callable(command) else command
             try:
-                if took and restore_before_run:
-                    # The restore shortcut goes to the Home Screen. Run it before a command that leaves an app in front.
-                    acquired = devices.restore_notifications(record, key, owner=owner, revision=acquired["revision"],
-                                                            said=said)
                 part = execute(record, key, owner, acquired, given, limit=limit, cwd=cwd, results=results, said=said,
                                launched=launched)
             except BaseException:

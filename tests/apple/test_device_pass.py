@@ -65,7 +65,7 @@ class Fixture(unittest.TestCase):
 
 
 class DevicePass(Fixture):
-    def test_app_run_restores_notifications_before_launch_even_if_launch_fails(self):
+    def test_app_run_does_not_silence_a_device_it_takes_so_no_shortcut_races_the_launch(self):
         app = {"app": "/a/Demo.app", "bundle": "com.example.demo", "commit": "a" * 40}
         for key, udid, launch_status in (("iPad", TABLET, 0), ("iPhone", PHONE, 1)):
             with self.subTest(key=key):
@@ -91,12 +91,11 @@ class DevicePass(Fixture):
                         patch.object(devices, "watched_run", run), patch.object(app_builds, "say"):
                     code = app_builds.run_on_device(app, key, owner="session-a", wait=0, record=self.record)
                 self.assertEqual(code, launch_status)
-                self.assertEqual(events, [device_notifications.url(device_notifications.SILENCE),
-                                          device_notifications.url(device_notifications.RESTORE),
-                                          "install", "launch", *(["launch"] if launch_status else ["front"])])
+                self.assertEqual(events, ["install", "launch", *(["launch"] if launch_status else ["front"])])
                 entry = self.record.entry(key)
                 self.assertEqual(devices.condition(entry), "released")
-                self.assertEqual(entry["notifications"]["restore"], "done")
+                self.assertNotEqual((entry.get("notifications") or {}).get("restore"), "pending")
+                self.assertNotIn("silence", entry.get("notifications") or {})
 
     def test_app_run_without_notification_setup_launches_and_fronts_the_app_without_shortcuts(self):
         app = {"app": "/a/Demo.app", "bundle": "com.example.demo", "commit": "a" * 40}

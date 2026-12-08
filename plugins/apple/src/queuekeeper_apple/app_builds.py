@@ -619,8 +619,9 @@ def device_command(kept):
             "device", "--udid", "{udid}", "--bundle", kept["bundle"], kept["app"]]
 
 
-# Seconds after the launch before the app is brought to the front again: the restore shortcut that ran just before
-# the install ends on the Home Screen, and Queuekeeper can see Shortcuts open but not that the shortcut has finished.
+# Seconds after the launch before the app is brought to the front again. A run no longer silences the device it takes
+# (vocaro/queuekeeper#486), so no restore shortcut runs just before the install; this covers a Go to Home Screen from a
+# restore or silence that still lands late, which Queuekeeper can see Shortcuts open for but not see finish.
 FRONT_SETTLE = 8
 
 
@@ -679,7 +680,7 @@ def run_on_device(kept, key, *, owner, wait=device_pass.WAIT, record=None, pass_
                            purpose=f"qk app run of {Path(kept['app']).name}{probe}",
                            minutes=DEVICE_MINUTES, wait=wait, launched=[kept["bundle"]],
                            apps_quit="left running on the device for the owner to use", record=record,
-                           said=say, results=None, restore_before_run=True)
+                           said=say, results=None, leave_notifications=True)
     for part in parts:
         if part.outcome != device_pass.PASSED: say(f"{key}: {part.outcome}: {part.detail}")
     if code == 0: say(f"{key} runs {Path(kept['app']).name} {origin(kept)}")
