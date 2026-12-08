@@ -52,6 +52,11 @@ function said(text: Said | undefined, now: number): string {
     : `${when.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${clock}`
 }
 
+// An estimate that is not known says why ("unknown: ..."); one that is known says when.
+function landing(text: string): string {
+  return /^unknown\b/.test(text) ? `landing time ${text}` : `lands ${text}`
+}
+
 function address(link: Target, base: string): string {
   if (link.to === 'url') return link.url ?? base
   const query = (pairs: Record<string, string | undefined>) =>
@@ -231,7 +236,7 @@ export const register: Register = on => {
                         {[
                           row.place ? `number ${row.place} in line` : '',
                           // Its own facts where no estimate is given: they hold the estimate already when one is.
-                          ...(row.landing ? [`lands ${said(row.landing, now)}`] : (row.facts ?? []).map(one => said(one, now))),
+                          ...(row.landing ? [landing(said(row.landing, now))] : (row.facts ?? []).map(one => said(one, now))),
                           said(row.time, now),
                         ].filter(Boolean).join(' · ')}
                       </Text>
