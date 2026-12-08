@@ -404,11 +404,12 @@ class HostCommandTests(unittest.TestCase):
                     patch.object(offload_host, "xcode", return_value="Xcode default") as xcode, \
                     patch.object(offload_host, "device_record", return_value={"deferTo": None}), \
                     patch.object(offload_host, "python_crash_reports", return_value=[]), \
-                    patch.object(offload_host, "host_health", return_value=None):
+                    patch.object(offload_host, "host_health", return_value=None), \
+                    patch.object(offload_host.shutil, "which", return_value=None):
                 result = offload_host.answer({"toolchain": selected})
                 self.assertEqual(result, {"name": "Example", "xcode": selected_xcode, "defaultDeveloperDir": default,
                                           "defaultXcode": "Xcode default", "runtimes": runtimes,
-                                          "deviceRecord": {"deferTo": None}, "pythonCrashes": [], "hostHealth": None})
+                                          "deviceRecord": {"deferTo": None}, "pythonCrashes": [], "hostHealth": None, "qkOnPath": None})
                 xcode.assert_called_once_with(default)
                 self.assertEqual(output.call_args_list[0].args, (["xcode-select", "-p"],))
                 self.assertEqual(output.call_count, 2 if selected_xcode else 1)
