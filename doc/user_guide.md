@@ -426,7 +426,9 @@ hook. Commit both files and land them, so that every worktree has them.
   adds. A file left empty is deleted.
 - **`qk agents check`** says what is in place, and exits 0 when the project's rule and the
   session-start hook both are, and no hook runs its launcher by a relative path. A block that is
-  the other mode's rule makes it exit 1.
+  the other mode's rule makes it exit 1. A block written by another version of Queuekeeper is
+  reported but still exits 0, as the session-start hook (below) already tells the project's
+  sessions about it.
 - **Instructions that contradict the rule** are warned of by both `setup` and `check`, with the
   file and line, and never change an exit status or the file. They look in the instruction files
   the rule is in (`AGENTS.md`, `CLAUDE.md`, or those `--file` names) outside the block, for a
@@ -4565,7 +4567,12 @@ still waiting, with the hold when the queue is held, or came back in the last fo
 is still in the queue's records. Each line gives the reason and the entry's
 `recovery.suggestedCommands`. An entry queued from the same folder on another branch belongs to an
 earlier session that used the folder, so it is left out unless the checkout is on no branch, as in
-a rebase. It says nothing otherwise, and never creates a queue.
+a rebase. It also adds one line when the `AGENTS.md` or `CLAUDE.md` block is intact but is not the rule this
+version of Queuekeeper writes for the project's `integration`, naming `qk agents setup`. The line
+tells a session not to run `setup` itself, as every session would at once, but to mention it to
+the owner, and to refresh the block only if its task is agent setup. A block someone edited gets no
+line, as `setup` leaves it alone. The comparison reads the two files and runs no extra command. It
+says nothing otherwise, and never creates a queue.
 `qk queue remove ID` silences an entry that came back and is no longer wanted. The hook is:
 
 ```json
