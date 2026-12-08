@@ -2759,6 +2759,10 @@ def perform(argv, report):
             pace = timed["pace"]
             if pace is not None and pace.summary() is not None:
                 receipt["timing"] = {**pace.summary(), "seconds": round(time.monotonic() - pace.began, 1)}
+            # The command's own time, without the wait for admission, as a dispatched run's phases.work gives it
+            # (remote.keep_here carries it there too), so that a lane run here leaves a time to size its timeout from
+            # even when it had no baseline to pace it by (vocaro/queuekeeper#478).
+            if command_seconds > 0: receipt["workSeconds"] = round(command_seconds, 1)
             # A passing whole run is one more in the lane's timing history on this Mac (lane_timing).
             if pace is not None and status == 0:
                 lane_timing.record(project_name(root, config), args.lane, time.monotonic() - pace.began,

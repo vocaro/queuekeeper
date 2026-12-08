@@ -661,6 +661,109 @@ def show_runs(project, lane, entries, as_json):
     return 0
 
 
+def farm_macs(project, only=None):
+    """This Mac's and each farm Mac's timing history, for `qk timing --all-macs` and `--host`: a list of
+    {"mac", "local", "entries", "marks", "problem"} with this Mac first. A farm Mac is read as doctor reads it (its
+    survey's timingHistory), judged under its own stale marks and this Mac's, as doctor does; one that cannot be
+    reached, or reports none, has entries None and its problem. only names one Mac, this one or the farm's, or is
+    None for all of them; ValueError says when the farm has no such Mac."""
+    from . import farm, remote
+    here, mine = offload_host.mac_name(), read()
+    marks = stale_marks(project, mine)
+    macs = [{"mac": here, "local": True, "entries": mine, "marks": marks, "problem": None}]
+    if only is not None and only.lower() in (here.lower(), "local", "this"): return macs
+    farmed = [found for found in farm.active() if found["name"].lower() != here.lower()]
+    if only is not None: farmed = [farm.find(only)]
+    remote.remember_unanswered()
+    for host, entries, problem in remote.timing_histories(project, [found["ssh"] for found in farmed]):
+        there = stale_marks(project, entries or [], carried_marks={})
+        for lane, when in marks.items(): there[lane] = max(there.get(lane, when), when)
+        macs.append({"mac": farm.named(host), "local": False, "entries": entries, "marks": there, "problem": problem})
+    return macs if only is None else macs[1:]
+
+
+def judged_runs(project, lane, entries, marks):
+    """What doctor reads of lane's runs in entries: {"runs": each retained passing run, marked "stale" when before the
+    lane's stale mark, "timeoutCalibrationExcluded" when left out of timeout advice and "countedForTimeout" when among
+    the newest RECENT eligible ones, "samples" (those eligible), "judged" (FEWEST of them), and "longestSeconds"
+    once judged}."""
+    since, excluded = stale_since(marks, lane), timeout_exclusions(project, lane, entries)
+    runs = []
+    for entry in recorded_runs(project, lane, entries):
+        reason = timeout_exclusion(entry, excluded)
+        runs.append({**entry, **({"stale": True} if since is not None and entry["time"] <= since else {}),
+                     **({"timeoutCalibrationExcluded": reason} if reason else {})})
+    eligible = [run for run in runs if "stale" not in run and "timeoutCalibrationExcluded" not in run][-RECENT:]
+    for run in eligible: run["countedForTimeout"] = True
+    found = {"runs": runs, "samples": len(eligible), "judged": len(eligible) >= FEWEST}
+    if found["judged"]: found["longestSeconds"] = max(run["seconds"] for run in eligible)
+    return found
+
+
+def show_runs_everywhere(project, lane, macs, as_json):
+    """`qk timing runs LANE --all-macs` (or --host): each Mac's retained passing runs as doctor reads them."""
+    report = []
+    for mac in macs:
+        found = judged_runs(project, lane, mac["entries"], mac["marks"]) if mac["entries"] is not None else {}
+        report.append({"mac": mac["mac"], "local": mac["local"], **({"problem": mac["problem"]} if mac["problem"] else {}),
+                       **found})
+    if as_json:
+        print(json.dumps({"schemaVersion": 1, "project": project, "lane": lane, "macs": report}, indent=2))
+        return 0
+    for mac in report:
+        print(f"{project} {lane} on {mac['mac']}{' (this Mac)' if mac['local'] else ''}:")
+        if "problem" in mac:
+            print(f"  not read: {mac['problem']}")
+            continue
+        for run in mac["runs"]:
+            when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run["time"]))
+            notes = [("before its stale mark" if "stale" in run else None),
+                     (f"excluded from timeout advice: {run['timeoutCalibrationExcluded']}"
+                      if "timeoutCalibrationExcluded" in run else None),
+                     (None if "countedForTimeout" in run or "stale" in run or "timeoutCalibrationExcluded" in run
+                      else f"older than doctor's newest {RECENT}")]
+            notes = [note for note in notes if note]
+            commit = f" at {run['commit']}" if run.get("commit") else ""
+            print(f"  {run['time']} ({when}): {run['seconds']:g}s{commit}" + (f" ({'; '.join(notes)})" if notes else ""))
+        if not mac["runs"]: print("  no retained passing runs")
+        print("  doctor judges " + (f"its longest, {mac['longestSeconds']:g}s ({words(mac['longestSeconds'])}), over "
+                                    f"{mac['samples']} passing runs" if mac["judged"] else
+                                    f"nothing here yet: {mac['samples']} eligible passing runs, fewer than {FEWEST}"))
+    return 0
+
+
+def show_everywhere(project, config, macs, as_json):
+    """`qk timing show --all-macs` (or --host): each lane's baseline on each Mac, with the longest run doctor judges."""
+    rows = []
+    for name in lanes_of(config):
+        per_mac = []
+        for mac in macs:
+            if mac["entries"] is None:
+                per_mac.append({"mac": mac["mac"], "problem": mac["problem"]})
+                continue
+            judged = judged_runs(project, name, mac["entries"], mac["marks"])
+            per_mac.append({"mac": mac["mac"], "baseline": baseline(project, name, mac["entries"],
+                                                                    carried_marks=mac["marks"]),
+                            "samples": judged["samples"], "longestSeconds": judged.get("longestSeconds"),
+                            "staleSince": stale_since(mac["marks"], name)})
+        rows.append({"lane": name, "macs": per_mac})
+    if as_json:
+        print(json.dumps({"schemaVersion": 1, "project": project, "lanes": rows}, indent=2))
+        return 0
+    for row in rows:
+        print(f"{row['lane']}:")
+        for mac in row["macs"]:
+            if "problem" in mac:
+                print(f"  {mac['mac']}: not read: {mac['problem']}")
+                continue
+            found = mac["baseline"]
+            said = (f"usually {range_words(found['median'], found['p90'])} over {found['samples']} passing runs"
+                    if found else f"no baseline yet (fewer than {FEWEST} passing runs)")
+            if mac["longestSeconds"] is not None: said += f"; longest eligible run {words(mac['longestSeconds'])}"
+            print(f"  {mac['mac']}: {said}")
+    return 0
+
+
 def main(root, argv):
     """`qk timing show|runs|exclude|stale`."""
     from . import cli, config as configuration
@@ -672,6 +775,11 @@ def main(root, argv):
     runs = actions.add_parser("runs", help="list a lane's retained passing runs on this Mac")
     runs.add_argument("lane")
     runs.add_argument("--json", action="store_true")
+    for each in (shown, runs):
+        where = each.add_mutually_exclusive_group()
+        where.add_argument("--all-macs", action="store_true", help="this Mac and every Mac of the farm, each as "
+                           "doctor reads it; a Mac that cannot be reached is named, with why")
+        where.add_argument("--host", metavar="NAME", help="one Mac, this one or a farm Mac, by name")
     exclude = actions.add_parser("exclude", help="leave one passing run out of timeout advice")
     exclude.add_argument("lane")
     exclude.add_argument("--at", required=True, type=float, metavar="EPOCH_SECONDS",
@@ -684,10 +792,16 @@ def main(root, argv):
     args = parser.parse_args(argv)
     config = configuration.load(root)
     project = cli.project_name(root, config)
-    if args.action == "show": return show(project, config, args.json)
+    macs = None
+    if args.action in ("show", "runs") and (args.all_macs or args.host):
+        try: macs = farm_macs(project, args.host)
+        except ValueError as error: parser.error(str(error))
+    if args.action == "show":
+        return show(project, config, args.json) if macs is None else show_everywhere(project, config, macs, args.json)
     if args.action in ("runs", "exclude"):
         if args.lane not in lanes_of(config): parser.error(f"no such single lane: {args.lane}")
         entries = read()
+        if args.action == "runs" and macs is not None: return show_runs_everywhere(project, args.lane, macs, args.json)
         if args.action == "runs": return show_runs(project, args.lane, entries, args.json)
         if not number(args.at) or args.at <= 0: parser.error("--at must be a positive epoch time in seconds")
         reason = args.reason.strip()

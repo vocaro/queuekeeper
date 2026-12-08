@@ -2300,6 +2300,22 @@ Mac where you ran the command, which is also where the queue's worker runs. `qk 
 `--json`) lists each lane's baseline, fail threshold and latest stale mark. The [dashboard](#the-dashboard)'s Trends tab
 draws them over each lane's recent passing runs.
 
+**Sizing a timeout from every Mac.** Doctor judges a lane's `timeout` against the slowest of the farm's
+Macs, so `qk timing show --all-macs` lists each lane's baseline and longest eligible run on this Mac and on
+each Mac of the farm that takes work, and `qk timing runs LANE --all-macs` lists each Mac's retained passing
+runs as doctor reads them: those before the lane's stale mark (this Mac's mark applies to every Mac), those
+excluded from timeout advice, and those older than the newest 20 are marked, and a line says what doctor
+judges from each Mac, or that it has fewer than 5 eligible runs. `--host NAME` reads one Mac, this one or a
+farm Mac. The other Macs' histories are asked for as `qk doctor` asks for them, over its connection to each
+Mac; one that cannot be reached, or whose Queuekeeper does not report its history, is named with the reason
+and the others are still shown. With `--json` each Mac is an entry in `macs`.
+
+A lane run on this Mac with `qk run` records its command's own time, without its wait for admission, as
+`workSeconds` in its receipt, and as `result.phases.work` in the copy kept by commit under
+`.git/queuekeeper/remote/COMMIT/LANE.json`, where a run dispatched to another Mac has it. A passing whole
+run adds to the timing history whatever its lane, so a lane that has had no baseline can still be sized
+with `qk timing runs LANE`.
+
 ### Waits in script tests
 
 Use `queuekeeper.waiting.wait_until` with a progress probe for work whose duration varies, such

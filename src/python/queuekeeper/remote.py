@@ -1512,7 +1512,9 @@ def keep_here(root, lane, receipt, status, whole=True, results=None):
             "toolkitHead": toolkit.get("revision"), "toolkitCheckoutHead": toolkit.get("revision"),
             "toolkitSnapshot": False, "lane": lane, "arguments": [],
             "result": {"exitStatus": status, "outcome": receipt.get("outcome"), "stopped": False,
-                       "receipt": receipt}}
+                       "receipt": receipt,
+                       # As a dispatched run's result has it, the command's own time (cli.py's workSeconds).
+                       **({"phases": {"work": receipt["workSeconds"]}} if isinstance(receipt.get("workSeconds"), (int, float)) else {})}}
     try:
         directory = store(root) / commit
         keep(directory, lane, kept, results)
@@ -4433,6 +4435,25 @@ def survey(host, developer, *, timing_project=None):
     request = {"toolchain": developer}
     if timing_project is not None: request["timingProject"] = timing_project
     return ask(host, request)
+
+
+def timing_histories(project, hosts):
+    """Each of hosts' timing history of project, as `qk doctor` reads it (survey's timingHistory), for `qk timing
+    --all-macs`: [(host, entries, problem)], where entries is None and problem says why for a Mac that cannot be
+    reached or did not report one. It asks as compare_hosts does, and sends nothing else."""
+    found, developer = [], developer_directory()
+    for host in hosts:
+        try:
+            reachable(host, connection(host))
+            entries = survey(host, developer, timing_project=project).get("timingHistory")
+        except (Unreachable, Misconfigured) as away:
+            if UNANSWERED is not None and isinstance(away, Unreachable) and not getattr(away, "answered", False):
+                UNANSWERED.setdefault(host, time.monotonic())
+            found.append((host, None, away.problem if hasattr(away, "problem") else str(away)))
+            continue
+        found.append((host, entries, None) if isinstance(entries, list) else
+                     (host, None, "it did not report its timing history (its Queuekeeper may be older)"))
+    return found
 
 
 def screen_there(host):

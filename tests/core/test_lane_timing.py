@@ -759,5 +759,112 @@ class ShownTests(unittest.TestCase):
             self.assertIsNone(lane_timing.live(wait, since=lane_timing.time.time() + 60))
 
 
+class EveryMacTests(unittest.TestCase):
+    """`qk timing show|runs --all-macs|--host` (vocaro/queuekeeper#478), with fake Macs: the second's history is read
+    through remote.ask's timingHistory, as doctor reads it."""
+    lane = "gate"
+
+    def macs(self, directory, other):
+        (Path(directory) / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "timed", "lanes": {
+            self.lane: {"command": ["true"], "timeout": 4000}, "lint": {"command": ["true"]}}}))
+        def ask(host, request):
+            self.assertEqual((host, request.get("timingProject")), ("second", "timed"))
+            with patch.object(offload_host, "admission_directory", return_value=other):
+                return offload_host.answer(request)
+        return farm_fixture.only(farm_fixture.mac("second", "Second-Mac")), \
+            patch.object(remote, "connection", return_value={}), patch.object(remote, "reachable"), \
+            patch.object(remote, "ask", side_effect=ask), \
+            patch.object(offload_host, "toolchain", side_effect=lambda _: {})
+
+    def run_cli(self, directory, *arguments):
+        with contextlib.redirect_stdout(StringIO()) as out:
+            status = cli.main(["--project", directory, "timing", *arguments])
+        return status, out.getvalue()
+
+    def test_each_mac_lists_its_runs_as_doctor_reads_them(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), tempfile.TemporaryDirectory() as directory:
+            other = Path(directory) / "second"
+            other.mkdir()
+            for at in range(6): lane_timing.record("timed", self.lane, 1350 - at, at=at + 1)
+            with history(str(other)):
+                for at in range(5): lane_timing.record("timed", self.lane, 1500 + at * 15, at=at + 2)
+                lane_timing.record("timed", self.lane, 1500, at=1)
+                lane_timing.record("other", self.lane, 9999, at=9)
+            with contextlib.ExitStack() as stack:
+                for each in self.macs(directory, other): stack.enter_context(each)
+                status, out = self.run_cli(directory, "runs", self.lane, "--all-macs", "--json")
+                self.assertEqual(status, 0)
+                macs = {mac["mac"]: mac for mac in json.loads(out)["macs"]}
+                self.assertEqual(set(macs) - {offload_host.mac_name()}, {"Second-Mac"})
+                self.assertEqual(macs["Second-Mac"]["longestSeconds"], 1560)
+                self.assertEqual(macs[offload_host.mac_name()]["longestSeconds"], 1350)
+                self.assertEqual(len(macs["Second-Mac"]["runs"]), 6, "another project's run is not listed")
+                # Marked stale on this Mac, the mark applies to the second Mac's runs too, as doctor applies it.
+                lane_timing.mark_stale("timed", [self.lane], "moved the tests", at=3.5)
+                status, out = self.run_cli(directory, "runs", self.lane, "--all-macs", "--json")
+                macs = {mac["mac"]: mac for mac in json.loads(out)["macs"]}
+                self.assertFalse(macs["Second-Mac"]["judged"])
+                self.assertEqual(macs["Second-Mac"]["samples"], 3)
+                self.assertEqual(sum("stale" in run for run in macs["Second-Mac"]["runs"]), 3)
+                status, out = self.run_cli(directory, "runs", self.lane, "--host", "Second-Mac")
+                self.assertIn("on Second-Mac:", out)
+                self.assertIn("before its stale mark", out)
+                self.assertIn("nothing here yet: 3 eligible passing runs", out)
+                self.assertNotIn("(this Mac)", out)
+
+    def test_it_agrees_with_what_doctor_judges(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp):
+            for at in range(25): lane_timing.record("timed", self.lane, 100 + at, at=at + 1)
+            lane_timing.record("timed", self.lane, 999, at=30)
+            lane_timing.append({"event": "timeout-exclusion", "time": 31, "project": "timed", "lane": self.lane,
+                                "runTime": 30, "seconds": 999, "reason": "paused"})
+            entries = lane_timing.read()
+            found = lane_timing.judged_runs("timed", self.lane, entries, {})
+            eligible = lane_timing.recent_runs("timed", self.lane, entries, None, for_timeout=True)
+            self.assertEqual([run["seconds"] for run in found["runs"] if "countedForTimeout" in run], eligible)
+            self.assertEqual(found["longestSeconds"], max(eligible))
+            self.assertEqual(found["runs"][-1]["timeoutCalibrationExcluded"], "paused")
+
+    def test_a_mac_that_cannot_be_reached_is_named_and_the_rest_are_still_shown(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), tempfile.TemporaryDirectory() as directory:
+            for at in range(5): lane_timing.record("timed", self.lane, 60, at=at + 1)
+            (Path(directory) / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "timed",
+                "lanes": {self.lane: {"command": ["true"]}}}))
+            with farm_fixture.only(farm_fixture.mac("second", "Second-Mac")), \
+                    patch.object(remote, "connection", return_value={}), \
+                    patch.object(remote, "reachable", side_effect=remote.Unreachable("it did not answer", "wake it")):
+                status, out = self.run_cli(directory, "show", "--all-macs")
+            self.assertEqual(status, 0)
+            self.assertIn("Second-Mac: not read: it did not answer", out)
+            self.assertIn("usually", out)
+
+    def test_an_unknown_host_is_refused_and_this_mac_by_name_reads_no_other(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "timed",
+                "lanes": {self.lane: {"command": ["true"]}}}))
+            with farm_fixture.only(farm_fixture.mac("second", "Second-Mac")), \
+                    patch.object(remote, "timing_histories") as asked:
+                with contextlib.redirect_stderr(StringIO()) as said, self.assertRaises(SystemExit):
+                    self.run_cli(directory, "runs", self.lane, "--host", "nope")
+                self.assertIn("no Mac named nope", said.getvalue())
+                status, out = self.run_cli(directory, "runs", self.lane, "--host", offload_host.mac_name())
+                self.assertEqual(status, 0)
+                asked.assert_not_called()
+
+    def test_a_local_run_records_its_work_time_in_its_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp), tempfile.TemporaryDirectory() as directory:
+            LaneRunTests.project(self, directory, {"slowish": {"command": [sys.executable, "-c", "import time; time.sleep(0.3)"]}})
+            status, said = LaneRunTests.run_lane(self, directory, "slowish")
+            self.assertEqual(status, 0, said)
+            receipt = json.loads((Path(directory) / ".build/queuekeeper/slowish/source.json").read_text())
+            self.assertGreaterEqual(receipt["workSeconds"], 0.3)
+            self.assertLess(receipt["workSeconds"], 30)
+            with patch.object(remote, "store", return_value=Path(tmp) / "kept"), patch.object(remote, "keep") as kept:
+                remote.keep_here(directory, "slowish", {**receipt, "ranOn": remote.HERE,
+                                                        "project": {"revision": "abc", "workingChangesSHA256": remote.CLEAN},
+                                                        "toolkit": {"workingChangesSHA256": remote.CLEAN}}, 0)
+            self.assertEqual(kept.call_args.args[2]["result"]["phases"], {"work": receipt["workSeconds"]})
+
+
 if __name__ == "__main__":
     unittest.main()
