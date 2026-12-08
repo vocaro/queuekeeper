@@ -311,12 +311,28 @@ def timeout_warnings(project, timeouts, remote_histories):
         if too_close(longest, timeout):
             warnings.append(f"{name} timeout is {timeout:g}s, less than twice its longest recent passing run of "
                             f"{longest:g}s on {mac} ({samples} passing runs)")
+        elif too_far(longest, timeout):
+            warnings.append(f"{name} timeout is {timeout:g}s, more than three times its longest recent passing run of "
+                            f"{longest:g}s on {mac} ({samples} passing runs); the guide's sizing rule gives "
+                            f"{sized_timeout(longest):g}s")
     return warnings
 
 
 def too_close(seconds, timeout):
     """The guide's two-times rule, shared by doctor and the run summary."""
     return timeout is not None and timeout < 2 * seconds
+
+
+def too_far(seconds, timeout):
+    """The guide's three-times upper bound; a lane with no eligible run (seconds 0) is never too far."""
+    return timeout is not None and seconds > 0 and timeout > 3 * seconds
+
+
+def sized_timeout(seconds):
+    """The guide's sizing rule: twice the slowest run, rounded up to a whole minute under 10 minutes, otherwise to the
+    next 5 minutes, and at least 60 s."""
+    step = 60 if 2 * seconds < 600 else 300
+    return max(60, math.ceil(2 * seconds / step) * step)
 
 
 def passing_timeout_warning(name, seconds, timeout):

@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk doctor` also warns when a lane's declared `timeout` is more than three times the longest of its last 20 passing runs on a Mac, on the same terms as the warning for under twice (at least five passing runs there since the lane's history was last marked stale), names the Mac and gives the timeout the sizing rule would set. The user guide's "Time limits and the gate's budget" now gives that rule: double the slowest recent run, round up to the minute or to 5 minutes, and keep a timeout from 2 to 3 times that run.
 - The rule `qk agents setup` writes for a project that lands through the merge queue now says to run `qk land --wait` with no redirect or wrapper, in place of the `qk land --wait > log 2>&1; …` wrapper, which a permission rule such as Claude Code's `Bash(qk land *)` does not match, so that an approved land could be refused. Run `qk agents setup` again to update a project's block.
 - `queuekeeper_apple.simulators.speech.hold_mute` returns a `MuteHold` named tuple, `seconds`, `unmuted` and `published`, in the order it returned them, so code that unpacks three values keeps working and new code can read the fields by name. It returned two values before 76baa0c9b added the third, which broke a caller that unpacked two and whose tests stubbed the old shape (vocaro/queuekeeper#479).
 
