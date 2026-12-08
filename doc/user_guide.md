@@ -433,8 +433,10 @@ hook. Commit both files and land them, so that every worktree has them.
   line that tells agents to run `python3 -m unittest`, `swift test` or `xcodebuild` bare, to push
   to main, a `while` or `until` loop with `sleep`, a run piped through `tail` or `head`, and in a
   pull-request project `gh pr merge`. A line that says `never`, `not`, `avoid` and the like, or
-  goes through `qk run` or `qk admit`, is not warned of. A README is not read unless you name it
-  with `--file`, which also writes the rule into it.
+  goes through `qk run` or `qk admit`, is not warned of. Both also read the project's `README.md`
+  (any case) at the root, if there is one, with the same checks and the same warnings, but only
+  its fenced code blocks and inline code spans, since a README's prose names commands to explain
+  them. The rule is never written into it, unless you name it with `--file`, which reads it whole.
 - **`--launcher`** names the command the hooks run, `qk` unless you say otherwise, for example
   `--launcher "python3 scripts/qk"`. Claude Code runs a hook wherever the session has `cd`'d to,
   so setup anchors a path relative to the project on `$CLAUDE_PROJECT_DIR`: that example is
