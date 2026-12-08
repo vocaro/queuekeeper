@@ -36,6 +36,7 @@ KINDS = {
     "entry.failed": "{entry} came back: {why}",
     "entry.conflict": "{entry} came back with a conflict: {why}",
     "entry.removed": "{entry} removed",
+    "entry.estimated": "{entry} estimated to land {estimate}",
     "branch.deleted": "deleted branch {branch}, which {entry} landed",
     "entries.testing": "testing {entries}",
     "entries.requeued": "back in the queue: {entries}",
@@ -161,6 +162,9 @@ def words(event):
         elif isinstance(value, list): value = ", ".join(map(str, value)) or "nothing"
         shown[key] = value
     if event["kind"] == "gate.ended": shown["where"] = f" on {event['mac']}" if event.get("mac") else ""
+    if event["kind"] == "entry.estimated":
+        shown["estimate"] = f"in {event.get('low')}s to {event.get('high')}s, after {event.get('rounds')} rounds" \
+            if "unknown" not in event else f"at an unknown time: {event['unknown']}"
     said = KINDS.get(event["kind"], event["kind"]).format_map(Missing(shown))
     moment = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(event.get("time") or 0))
     return f"{moment} {said}"

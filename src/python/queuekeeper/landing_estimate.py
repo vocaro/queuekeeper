@@ -8,12 +8,12 @@ the members of a lane group its paths selected, and a digest of those lanes' def
 by, so that a round is only ever compared with rounds that ran the same lanes defined the same way. The journal is the
 repository's own, so the history is the repository's too.
 
-A round's history on a Mac is the median and nearest-rank p90 of its newest RECENT such rounds after the latest
+A round's history on a Mac is the nearest-rank p25 (LOW_PERCENTILE), median and p90 of its newest RECENT such rounds after the latest
 `qk timing stale` mark of any of its lanes on this Mac, given FEWEST of them (spread). A round that has not reached
-its last lane's Mac yet is given the widest range of the Macs that have such a history, from the lowest median to the
-highest p90, rather than one Mac's guessed.
+its last lane's Mac yet is given the widest range of the Macs that have such a history, from the lowest p25 to the
+highest p90, rather than one Mac's guessed. The range runs from the p25 to the p90.
 
-Each waiting entry's estimate (estimates) is the running round's remaining range, the round's median and p90 less
+Each waiting entry's estimate (estimates) is the running round's remaining range, the round's p25 and p90 less
 what it has run, followed by each round ahead of the entry, its own included, by the batching rules Worker.choose and
 Worker.docs_ahead use: a passed batch is pushed first, an entry `qk land --front` put first gates alone, and entries
 go in one batch up to the first that `--alone` or `--no-gate` puts on its own; docs-only entries go ahead of code in a
@@ -32,6 +32,13 @@ from . import lane_timing
 # The newest passing rounds a range is taken over, and the fewest that make one.
 RECENT, FEWEST = lane_timing.RECENT, lane_timing.FEWEST
 KIND = "batch.passed"
+# What the range's low end is: this nearest-rank percentile of a Mac's rounds, so that "earliest" is a time most rounds do
+# not beat (vocaro/queuekeeper#467). The median made it a time about half of them beat.
+LOW_PERCENTILE = 25
+# The journal's record of each estimate shown (record), and how far a shown time moves before another is written: the
+# larger of MARGIN seconds and SHARE of the estimate's own span.
+ESTIMATE = "entry.estimated"
+MARGIN, SHARE = 300, 0.2
 HERE = "this Mac"
 
 
@@ -67,10 +74,11 @@ def samples(events):
 
 
 def spread(values):
-    """{"median", "p90", "samples"} of the newest RECENT values, or None with fewer than FEWEST."""
+    """{"low", "median", "p90", "samples"} of the newest RECENT values, or None with fewer than FEWEST."""
     values = values[-RECENT:]
     if len(values) < FEWEST: return None
-    return {"median": statistics.median(values), "p90": lane_timing.percentile(values), "samples": len(values)}
+    return {"low": lane_timing.percentile(values, LOW_PERCENTILE), "median": statistics.median(values),
+            "p90": lane_timing.percentile(values), "samples": len(values)}
 
 
 def history(found, load, marks=None):
@@ -93,10 +101,10 @@ def round_range(found, load, mac=None):
         known = found.get(mac)
         if known is None:
             return None, None, f"fewer than {FEWEST} comparable passing rounds on {mac}"
-        return known["median"], known["p90"], f"{known['samples']} passing rounds on {mac}"
+        return known["low"], known["p90"], f"{known['samples']} passing rounds on {mac}"
     if not found: return None, None, f"fewer than {FEWEST} comparable passing rounds on any Mac"
     macs = sorted(found)
-    return (min(found[mac]["median"] for mac in macs), max(found[mac]["p90"] for mac in macs),
+    return (min(found[mac]["low"] for mac in macs), max(found[mac]["p90"] for mac in macs),
             "whichever Mac takes it: " + " and ".join(f"{found[mac]['samples']} passing rounds on {mac}" for mac in macs))
 
 
@@ -218,3 +226,85 @@ def estimates(state, waiting, found, workload_of, kind_of=None, at=None, marks=N
             found_estimates[entry["id"]] = unknown(why) if why else \
                 {"low": round(low), "high": round(high), "rounds": rounds, "basis": list(basis)}
     return found_estimates
+
+
+def record(estimate):
+    """The fields of the journal's `entry.estimated` event for an estimate (estimates): its low and high in seconds
+    from the event's time, its rounds and basis, or its unknown reason."""
+    if "unknown" in estimate: return {"unknown": estimate["unknown"]}
+    return {"low": estimate["low"], "high": estimate["high"], "rounds": estimate["rounds"], "basis": estimate["basis"]}
+
+
+def shown(event):
+    """Whether an event of the journal is a well formed `entry.estimated`: a range with numbers, or a reason."""
+    if event.get("kind") != ESTIMATE or not isinstance(event.get("entry"), str): return False
+    if not lane_timing.number(event.get("time")): return False
+    return isinstance(event.get("unknown"), str) or (lane_timing.number(event.get("low"))
+                                                     and lane_timing.number(event.get("high")))
+
+
+def moved(last, estimate, at):
+    """Whether estimate, shown at at (epoch seconds), is worth a new journal line beside last, the entry's newest
+    `entry.estimated` event, or None: the entry has none yet, the estimate became known or unknown, its reason or its
+    rounds changed, or the time its low or high end names moved by more than the larger of MARGIN seconds and SHARE of
+    its span."""
+    if last is None: return True
+    if ("unknown" in estimate) != ("unknown" in last): return True
+    if "unknown" in estimate: return estimate["unknown"] != last["unknown"]
+    if estimate["rounds"] != last.get("rounds"): return True
+    margin = max(MARGIN, SHARE * (estimate["high"] - estimate["low"]))
+    return any(abs((at + estimate[end]) - (last["time"] + last[end])) > margin for end in ("low", "high"))
+
+
+def compare(found):
+    """How the estimates the journal holds fared against the landings it holds, by its events (oldest first). Each
+    entry that landed is judged by the first estimate it was shown, the promise made while it waited:
+    {"entries": entries with an estimate, "landed": of them, how many landed, "known": landed with a range, "early",
+    "inside", "late": how many of those landed before the range's low end, in it and after its high end, "unknown":
+    {reason: count} of those landed whose first estimate was unknown, "revised": how many of the landed had their
+    estimate journaled again, "rows": [{"entry", "landed", "after", "verdict", ...}]}, "after" being the seconds
+    from the estimate to the landing."""
+    first, count, landed = {}, {}, {}
+    for event in found:
+        entry = event.get("entry")
+        if shown(event):
+            count[entry] = count.get(entry, 0) + 1
+            first.setdefault(entry, event)
+        elif event.get("kind") == "entry.landed" and isinstance(entry, str) and lane_timing.number(event.get("time")):
+            landed.setdefault(entry, event["time"])
+    result = {"entries": len(first), "landed": 0, "known": 0, "early": 0, "inside": 0, "late": 0, "unknown": {},
+              "revised": 0, "rows": []}
+    for entry, event in first.items():
+        when = landed.get(entry)
+        if when is None or when < event["time"]: continue
+        after = when - event["time"]
+        row = {"entry": entry, "landed": when, "after": round(after, 1)}
+        result["landed"] += 1
+        result["revised"] += count[entry] > 1
+        if "unknown" in event:
+            result["unknown"][event["unknown"]] = result["unknown"].get(event["unknown"], 0) + 1
+            row.update(verdict="unknown", why=event["unknown"])
+        else:
+            verdict = "early" if after < event["low"] else "late" if after > event["high"] else "inside"
+            result["known"] += 1
+            result[verdict] += 1
+            row.update(low=event["low"], high=event["high"], verdict=verdict)
+        result["rows"].append(row)
+    return result
+
+
+def compare_words(result):
+    """`qk queue estimates`'s account of compare's result, a line each."""
+    if not result["entries"]:
+        return ["no estimate in the journal yet: the queue journals one when an entry's estimate is first shown"]
+    known, landed = result["known"], result["landed"]
+    share = lambda count: f"{count} ({count / known:.0%})"  # noqa: E731
+    lines = [f"{result['entries']} entries with an estimate in the journal; {landed} landed, "
+             f"{result['revised']} of them with the estimate journaled again after it changed"]
+    if known:
+        lines.append(f"of {known} landed with a range, judged by the first estimate shown: landed before its low end "
+                     f"{share(result['early'])}, inside it {share(result['inside'])}, after its high end "
+                     f"{share(result['late'])}")
+    for why, count in sorted(result["unknown"].items(), key=lambda item: -item[1]):
+        lines.append(f"landed with a first estimate unknown, {count}: {why}")
+    return lines
