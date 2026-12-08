@@ -16793,8 +16793,8 @@ class WaitFollows(Fixture):
         self.assertEqual(said.getvalue().splitlines()[:2], [
             f"{a} is in round R1, 1 entry, whose gate runs: gate lane on {self.MAC}; {expected[a]}",
             f"{b} waits behind round R1 ({a}), which has run 2m05s; {expected[b]}"])
-        self.assertIn("lands in roughly 1m35s to 1m55s", expected[a])
-        self.assertIn("lands in roughly 5m15s to 5m55s", expected[b])
+        self.assertIn("lands in roughly 2m (about", expected[a])
+        self.assertIn("lands in roughly 5m to 6m (about", expected[b])
         estimates.assert_called_once()
 
     def test_a_heartbeat_while_nothing_changes_says_what_status_shows(self):

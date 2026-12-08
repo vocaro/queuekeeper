@@ -3788,10 +3788,9 @@ def timing_words(gate):
     if timing.get("state") == "baseline":
         baseline = lane_timing.baseline_words(timing)
         if baseline and (remaining := remaining_work(gate)):
-            low, high = map(lane_timing.words, (remaining["low"], remaining["high"]))
-            if low == high: span = high
-            elif remaining["low"]: span = f"{low} to {high}"
-            else: span = f"up to {high}"
+            span = lane_timing.range_words(remaining["low"], remaining["high"], " to ")
+            if lane_timing.minutes(remaining["low"]) < 1 <= lane_timing.minutes(remaining["high"]):
+                span = f"up to {lane_timing.estimate_words(remaining['high'])}"
             return f"{baseline}; roughly {span} of lane work left"
         return baseline
     if not isinstance(timing.get("words"), str): return None

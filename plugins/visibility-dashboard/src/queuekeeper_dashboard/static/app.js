@@ -68,7 +68,7 @@
         h("div", { class: "top" }, h("span", { class: "ellipsis" }, gate.mark ? [h("i", { class: "dot " + (hues[gate.mark] || "other") }), " "] : null, gate.title),
           h("span", { class: "muted nowrap" }, QK.said(gate.time), " ›")),
         h("div", { class: "sub ellipsis" }, gate.facts.map(QK.said).join(" · ")),
-        ring ? h("div", { class: "sub" }, said + (now > bar.lateAt ? " · " + QK.span(now - bar.lateAt) + " over" : "")) : null));
+        ring ? h("div", { class: "sub" }, said + (QK.over(now - bar.lateAt) ? " · " + QK.over(now - bar.lateAt) : "")) : null));
   }
   const SECTIONS = {
     // Whether the queues are healthy, then what they are doing, the forecast and the signs: the head of a hero card.
@@ -188,7 +188,7 @@
   // share of the high end, as a percentage. said is the range as text, the same words as the tile's.
   QK.ring = function (seconds, low, high, said) {
     const svg = QK.svg, TOP = -Math.PI / 2, scale = high * 1.5, at = value => TOP + Math.min(1, value / scale) * 2 * Math.PI * 0.9999;
-    const tick = at(high), over = seconds > high, more = over ? " · " + QK.span(seconds - high) + " over" : "";
+    const tick = at(high), said_over = QK.over(seconds - high), over = said_over !== "", more = over ? " · " + said_over : "";
     return svg("svg", { class: "ring" + (over ? " over" : ""), viewBox: "0 0 64 64", role: "img",
       "aria-label": QK.span(seconds) + " so far. " + said + more },
       svg("title", null, QK.span(seconds) + " so far. " + said + more),
@@ -270,6 +270,17 @@
       if (seconds >= size) return Math.floor(seconds / size) + unit + " " + Math.floor(seconds % size / part) + below;
     }
     return seconds + "s";
+  };
+  // An estimate to the nearest minute, a tie down, as the server says one (lane_timing.estimate_words): <1m, 12m, 1h 5m.
+  QK.estimate = function (seconds) {
+    const whole = Math.max(0, Math.ceil(seconds / 60 - 0.5));
+    if (whole < 1) return "<1m";
+    if (whole < 60) return whole + "m";
+    return Math.floor(whole / 60) + "h" + (whole % 60 ? " " + (whole % 60) + "m" : "");
+  };
+  // How far past an estimate's high end a run is, "2m over", or "" until that rounds to a minute.
+  QK.over = function (seconds) {
+    return Math.max(0, Math.ceil(seconds / 60 - 0.5)) >= 1 ? QK.estimate(seconds) + " over" : "";
   };
   QK.since = function (at) { return typeof at === "number" ? QK.span(Date.now() / 1000 - at) : ""; };
   QK.ago = function (at) { return typeof at === "number" ? QK.since(at) + " ago" : ""; };

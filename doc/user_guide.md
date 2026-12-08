@@ -2174,10 +2174,16 @@ passing runs on that Mac, once there are at least 5. While a lane runs, it warns
 passes the high end of that range, saying how far over it is:
 
 ```text
-queuekeeper timing: warning: gate is taking longer than usual (usually 11m30s–12m05s, 2m05s over)
+queuekeeper timing: warning: gate is taking longer than usual (usually 10m–12m, 2m over)
 ```
 
-When the lane starts work with a baseline, the queue shows what it usually takes (`usually 11m30s–12m05s over 20 passing runs on that Mac`) on
+Every estimate is said to the nearest whole minute, a tie rounding down (`10m30s` is `10m`), and a
+range whose ends round to the same minute is said once: `11m40s–12m05s` is `12m`, and the warning
+reads `(usually 12m, 2m over)`. An estimate under 30 seconds is `<1m`, and an hour or more reads
+`1h 5m`. "Over" is said only once the lane is a whole minute past the range. Times that are measured,
+such as a run's elapsed time, keep their seconds, as do the `--json` fields.
+
+When the lane starts work with a baseline, the queue shows what it usually takes (`usually 12m over 20 passing runs on that Mac`) on
 the Mac running it. These times describe past lane work and exclude waits for admission. A group
 shows the timings of its members with history, since the group has no baseline of its own.
 
@@ -2204,7 +2210,7 @@ bisect, a failed gate being weighed, a stacked gate, a hold or no worker:
 
 ```text
 queued   20261124-101500-1a2b3c4d  Add the parser
-         lands in roughly 14m10s to 21m05s (about 10:30 to 10:37), after 2 rounds: the running round has run 6m02s, against 12 passing rounds on this Mac; a code round of 1 entry, by whichever Mac takes it: 12 passing rounds on this Mac
+         lands in roughly 14m to 21m (about 10:30 to 10:37), after 2 rounds: the running round has run 6m02s, against 12 passing rounds on this Mac; a code round of 1 entry, by whichever Mac takes it: 12 passing rounds on this Mac
 ```
 
 The warning goes to the lane's log and to `qk run`'s output, which the queue's gate log keeps.
