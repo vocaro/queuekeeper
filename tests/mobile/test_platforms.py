@@ -230,6 +230,25 @@ class PoolReservations(unittest.TestCase):
         self.assertEqual([(key, revision, str(error)) for key, revision, error in abandoned],
                          [("Pool 3", 8, "the clone failed")])
 
+    def test_a_prune_deletes_under_a_reservation_and_stops_at_a_refusal_a_change_or_a_failed_delete(self):
+        said, released, finished = [], [], []
+
+        def prune(name, *, refuse=False, changed=False, failure=None):
+            def reserve():
+                if refuse: raise devices.Refused("a run reserved it")
+                return name
+            return devices.prune_reserved(
+                name, reserve, changed=lambda lease: changed, delete=lambda lease: failure,
+                release=lambda lease, outcome: released.append((lease, outcome)), finish=finished.append,
+                said=said.append)
+
+        self.assertTrue(prune("a"))
+        self.assertFalse(prune("b", refuse=True))
+        self.assertFalse(prune("c", changed=True))
+        self.assertFalse(prune("d", failure=("d: delete failed", "Pruning failed")))
+        self.assertEqual((finished, said), (["a"], ["b: not pruned: a run reserved it", "d: delete failed"]))
+        self.assertEqual(released, [("c", "Not pruned: it changed before deletion"), ("d", "Pruning failed")])
+
 
 class PoolTemplates(unittest.TestCase):
     def test_a_waiter_tries_again_each_poll_while_another_owner_holds_the_template(self):

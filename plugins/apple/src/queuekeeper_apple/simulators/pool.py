@@ -1281,6 +1281,15 @@ class Pool(Holds):
                                    kind_after=kind_after))
                 for member in found if device_type is None or member.kind == (device_type, runtime)]
 
+    def _delete_device(self, name, udid):
+        """Delete a device with simctl: None once simctl no longer lists it, else (what to say, the outcome to
+        release its reservation with) (device_record.prune_reserved)."""
+        deleted = self.run("delete", udid, timeout=300)
+        if deleted.returncode != 0 or self.state(udid) is not None:
+            return (f"{name}: simctl delete failed: {deleted.stderr.strip()}",
+                    f"Pruning failed: simctl delete exited {deleted.returncode}")
+        return None
+
     def prune(self, device_type=None, runtime=None, udids=None, kind_after=KIND_PRUNE_AFTER):
         """Delete eligible members, the highest-numbered first, and return their names. With no kind named,
         the templates the rule lets go follow, among them that of a kind whose last member this deleted.
@@ -1289,36 +1298,38 @@ class Pool(Holds):
         candidates = [member for member, allowed, _ in self.eligible(device_type, runtime, kind_after=kind_after)
                       if allowed and (udids is None or member.udid in udids)]
         for member in sorted(candidates, key=lambda member: -member.number):
-            # Reserve at the revision that was eligible, so a use since then refuses the reservation.
             entries = entries_for(member, self.record.load())
             found = self.members()
             if member not in found or not prunable(member, found, entries, self.clock(), idle_kinds, kind_after)[0]:
                 continue
-            try:
-                revision = self._reserve(member.name, "Prune an unused pool member", member.udid,
-                                         revision=entries.get(member.name, {}).get("revision", 0))
-            except device_record.Refused as error:
-                self.log(f"{member.name}: not pruned: {error}")
+
+            def changed(_lease, member=member):
+                # Check again under the reservation that simctl shows it shut down and unchanged.
+                others = {key: entry for key, entry in entries_for(member, self.record.load()).items()
+                          if key != member.name}
+                found[:] = self.members()
+                return member not in found or not prunable(member, found, others, self.clock(), idle_kinds,
+                                                           kind_after)[0]
+
+            def finish(lease, member=member):
+                revision = self.record.update(member.name, owner=self.owner, revision=lease.revision, pruned={
+                    "udid": member.udid, "at": self.clock().isoformat(), "deviceType": member.device_type,
+                    "runtime": member.runtime, "lastUsedAt": member.last_used.isoformat()})["revision"]
+                self.record.release(member.name, owner=self.owner, revision=revision,
+                                    outcome=f"Pruned: deleted {member.udid}, unused since {member.last_used:%Y-%m-%d}",
+                                    restoration="simctl no longer lists the device")
+                self.log(f"PRUNED {member.name} ({member.udid}), unused since {member.last_used:%Y-%m-%d}")
+
+            # Reserve at the revision that was eligible, so a use since then refuses the reservation.
+            if not device_record.prune_reserved(
+                    member.name,
+                    lambda member=member, entries=entries: Lease(member.name, member.udid, self._reserve(
+                        member.name, "Prune an unused pool member", member.udid,
+                        revision=entries.get(member.name, {}).get("revision", 0))),
+                    changed=changed, delete=lambda lease, member=member: self._delete_device(member.name, member.udid),
+                    release=lambda lease, outcome: self.release(lease, outcome=outcome, shutdown=False),
+                    finish=finish, said=self.log):
                 continue
-            lease = Lease(member.name, member.udid, revision)
-            # Check again under the reservation that simctl shows it shut down and unchanged.
-            others = {key: entry for key, entry in entries_for(member, self.record.load()).items() if key != member.name}
-            found = self.members()
-            if member not in found or not prunable(member, found, others, self.clock(), idle_kinds, kind_after)[0]:
-                self.release(lease, outcome="Not pruned: it changed before deletion", shutdown=False)
-                continue
-            deleted = self.run("delete", member.udid, timeout=300)
-            if deleted.returncode != 0 or self.state(member.udid) is not None:
-                self.log(f"{member.name}: simctl delete failed: {deleted.stderr.strip()}")
-                self.release(lease, outcome=f"Pruning failed: simctl delete exited {deleted.returncode}", shutdown=False)
-                continue
-            revision = self.record.update(member.name, owner=self.owner, revision=revision, pruned={
-                "udid": member.udid, "at": self.clock().isoformat(), "deviceType": member.device_type,
-                "runtime": member.runtime, "lastUsedAt": member.last_used.isoformat()})["revision"]
-            self.record.release(member.name, owner=self.owner, revision=revision,
-                                outcome=f"Pruned: deleted {member.udid}, unused since {member.last_used:%Y-%m-%d}",
-                                restoration="simctl no longer lists the device")
-            self.log(f"PRUNED {member.name} ({member.udid}), unused since {member.last_used:%Y-%m-%d}")
             pruned.append(member.name)
             if not any(other.kind == member.kind for other in found if other.udid != member.udid):
                 emptied.add(member.kind)
@@ -1340,29 +1351,26 @@ class Pool(Holds):
                 self.log(f"{template.name}: not pruned: it is {template.state}")
                 continue
             entry = self.record.entry(template.name)
-            try:
-                revision = self._reserve(template.name, "Prune a template whose runtime is gone", template.udid,
-                                         revision=(entry or {}).get("revision", 0))
-            except device_record.Refused as error:
-                self.log(f"{template.name}: not pruned: {error}")
-                continue
-            lease = Lease(template.name, template.udid, revision)
-            if self.state(template.udid) != "Shutdown":
-                self.release(lease, outcome="Not pruned: it changed before deletion", shutdown=False)
-                continue
-            deleted = self.run("delete", template.udid, timeout=300)
-            if deleted.returncode != 0 or self.state(template.udid) is not None:
-                self.log(f"{template.name}: simctl delete failed: {deleted.stderr.strip()}")
-                self.release(lease, outcome=f"Pruning failed: simctl delete exited {deleted.returncode}", shutdown=False)
-                continue
-            revision = self.record.update(template.name, owner=self.owner, revision=revision, pruned={
-                "udid": template.udid, "at": self.clock().isoformat(), "deviceType": template.device_type,
-                "runtime": template.runtime, "why": why})["revision"]
-            self.record.release(template.name, owner=self.owner, revision=revision,
-                                outcome=f"Pruned: deleted the template {template.udid}; {why}",
-                                restoration="simctl no longer lists the device")
-            self.log(f"PRUNED the template {template.name} ({template.udid}): {why}")
-            pruned.append(template.name)
+
+            def finish(lease, template=template, why=why):
+                revision = self.record.update(template.name, owner=self.owner, revision=lease.revision, pruned={
+                    "udid": template.udid, "at": self.clock().isoformat(), "deviceType": template.device_type,
+                    "runtime": template.runtime, "why": why})["revision"]
+                self.record.release(template.name, owner=self.owner, revision=revision,
+                                    outcome=f"Pruned: deleted the template {template.udid}; {why}",
+                                    restoration="simctl no longer lists the device")
+                self.log(f"PRUNED the template {template.name} ({template.udid}): {why}")
+
+            if device_record.prune_reserved(
+                    template.name,
+                    lambda template=template, entry=entry: Lease(template.name, template.udid, self._reserve(
+                        template.name, "Prune a template whose runtime is gone", template.udid,
+                        revision=(entry or {}).get("revision", 0))),
+                    changed=lambda lease, template=template: self.state(template.udid) != "Shutdown",
+                    delete=lambda lease, template=template: self._delete_device(template.name, template.udid),
+                    release=lambda lease, outcome: self.release(lease, outcome=outcome, shutdown=False),
+                    finish=finish, said=self.log):
+                pruned.append(template.name)
         return pruned
 
 
