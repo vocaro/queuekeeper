@@ -236,6 +236,28 @@ class Agents(unittest.TestCase):
         self.assertEqual(said.count("warning:"), 5, said)
         self.assertEqual((self.root / "AGENTS.md").read_text(), text)
 
+    def test_a_readme_is_scanned_for_code_that_contradicts_the_rule_and_never_edited(self):
+        original = ("# Project\n"
+                    "Tests are run with python3 -m unittest, which we explain here.\n"
+                    "Run `python3 -m unittest discover` or `qk unittest` to test.\n"
+                    "Never run `swift test` here.\n"
+                    "```sh\npython3 -m unittest discover -s tests\nqk admit -- swift test\n```\n"
+                    "Then git push origin main.\n")
+        (self.root / "Readme.md").write_text(original)
+        status, said = self.qk("setup")
+        self.assertEqual(status, 0, said)
+        for number in (3, 6):
+            self.assertRegex(said, rf"warning: .*Readme\.md:{number}: ")
+        self.assertEqual(said.count("warning:"), 2, said)
+        status, said = self.qk("check")
+        self.assertEqual(said.count("warning:"), 2, said)
+        self.assertEqual((self.root / "Readme.md").read_text(), original)  # the rule is never written in
+
+    def test_a_readme_named_with_file_is_not_warned_of_twice(self):
+        (self.root / "README.md").write_text("```\npython3 -m unittest\n```\n")
+        said = self.qk("setup", "--file", "README.md")[1]
+        self.assertEqual(said.count("warning:"), 1, said)
+
     def test_the_rule_block_and_prohibitions_are_not_warned_of(self):
         (self.root / "AGENTS.md").write_text("Do not use `swift test` or xcodebuild; use qk run.\n")
         status, said = self.qk("setup")

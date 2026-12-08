@@ -114,18 +114,36 @@ PROHIBITION = re.compile(r"\b(?:never|not|don't|do not|avoid|instead of|rather t
 ADMITTED = re.compile(r"\bqk\s+(?:run|admit)\b")
 
 
-def conflicts(path, text, mode):
+FENCE = re.compile(r"^\s*(?:```|~~~)")
+SPAN = re.compile(r"(`+)(.+?)\1")
+
+
+def code_of(text):
+    """text's lines with all but code blanked: a line in a fenced block whole, else only its inline code spans."""
+    fenced, kept = False, []
+    for line in text.splitlines():
+        if FENCE.match(line):
+            fenced = not fenced
+            kept.append("")
+        else: kept.append(line if fenced else " ".join(span.group(2) for span in SPAN.finditer(line)))
+    return kept
+
+
+def conflicts(path, text, mode, code_only=False):
     """(path, line number, line, why) for each line of text outside the Queuekeeper block that tells an agent to do
     what the rule for mode forbids. A line that states a prohibition, or runs a build through `qk run` or `qk admit`,
-    is left out, so that a warning is nearly always a real contradiction."""
+    is left out, so that a warning is nearly always a real contradiction. With code_only, as for a README that
+    prose names commands in to explain them, only a fenced block or an inline code span can be a contradiction."""
     found, _ = find_block(text)
     skipped = range(text[:found.start()].count("\n"), text[:found.end()].count("\n")) if found else ()
     forms = CONFLICTS + ((PULL_REQUEST_CONFLICT,) if mode != DIRECT_MAIN else ())
     warned = []
+    code = code_of(text) if code_only else None
     for number, line in enumerate(text.splitlines()):
         if number in skipped or PROHIBITION.search(line): continue
+        seen = code[number] if code_only else line
         for form, why in forms:
-            if form.search(line) and not (form is CONFLICTS[1][0] and ADMITTED.search(line)):
+            if form.search(seen) and not (form is CONFLICTS[1][0] and ADMITTED.search(seen)):
                 warned.append((path, number + 1, line.strip(), why))
                 break
     return warned
@@ -147,6 +165,15 @@ def instruction_files(root, named):
     """The files named, else the first of AGENTS.md and CLAUDE.md that exists, else a new AGENTS.md."""
     if named: return [Path(path) if Path(path).is_absolute() else root / path for path in named]
     return [next((root / name for name in INSTRUCTIONS if (root / name).exists()), root / INSTRUCTIONS[0])]
+
+
+def readme_conflicts(root, scanned, mode):
+    """Warnings for the project's README.md (any case) at the root, unless it is among the files already scanned."""
+    try: found = next((path for path in sorted(root.iterdir()) if path.name.lower() == "readme.md" and path.is_file()), None)
+    except OSError: return []
+    if found is None or any(found.resolve() == path.resolve() for path in scanned): return []
+    try: return conflicts(found, found.read_text(), mode, code_only=True)
+    except (OSError, ValueError): return []
 
 
 def write_rule(path, force, body=RULE):
@@ -309,14 +336,15 @@ def remove_hooks(settings):
 def setup(root, args):
     mode = integration(root)
     status, lines = 0, [f"the project is {MODES[mode]} (\"integration\" in queuekeeper.json), so agents get that rule"]
-    warnings = []
-    for path in instruction_files(root, args.file):
+    warnings, files = [], instruction_files(root, args.file)
+    for path in files:
         found, said = write_rule(path, args.force, RULES[mode])
         status = max(status, found)
         lines.append(said)
         if found != 2:
             try: warnings.extend(conflicts(path, path.read_text(), mode))
             except OSError: pass
+    warnings.extend(readme_conflicts(root, files, mode))
     path = root / SETTINGS
     launcher = anchored(args.launcher, root)
     if launcher != args.launcher:
@@ -379,7 +407,9 @@ def remove(root, args):
 def check(root, args):
     """Exit 0 when the project's integration's rule and the SessionStart hook are both in place."""
     mode, rule, wrong = integration(root), False, False
-    for path in instruction_files(root, args.file) if args.file else [root / name for name in INSTRUCTIONS]:
+    files = instruction_files(root, args.file) if args.file else [root / name for name in INSTRUCTIONS]
+    for warning in readme_conflicts(root, files, mode): print(conflict_line(*warning))
+    for path in files:
         try: text = path.read_text()
         except OSError: continue
         found, intact = find_block(text)
