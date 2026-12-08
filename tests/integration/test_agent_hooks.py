@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import agent_hooks, cli
+from queuekeeper import agent_hooks, agent_setup, cli
 
 
 class Repository(unittest.TestCase):
@@ -132,6 +132,44 @@ class SessionStart(Repository):
                 contextlib.chdir(self.root):
             self.assertEqual(cli.main(["hook", "session-start"]), 0)
         self.assertEqual(output.getvalue(), "")
+
+
+class OutdatedRule(SessionStart):
+    def write(self, text, name="AGENTS.md"):
+        (self.linked / name).write_text(text)
+
+    def test_an_intact_block_from_another_version_is_named_once_with_setup(self):
+        self.write("Mine.\n\n" + agent_setup.block("Never push to main. An older rule.\n"))
+        said = self.context()
+        self.assertIn("AGENTS.md", said)
+        self.assertIn("qk agents setup", said)
+        self.assertIn("Do not run it yourself", said)
+        self.assertEqual(len(said.splitlines()), 1)
+
+    def test_the_current_rule_edited_blocks_and_no_block_say_nothing(self):
+        self.write(agent_setup.block(agent_setup.RULE))
+        self.assertIsNone(self.context())
+        edited = agent_setup.block("An older rule.\n").replace("An older", "An edited")
+        self.write(edited)
+        self.assertIsNone(self.context())
+        self.write("Nothing about queues here.\n")
+        self.assertIsNone(self.context())
+
+    def test_the_rule_is_judged_against_the_projects_integration(self):
+        (self.linked / "queuekeeper.json").write_text(json.dumps({"integration": "pull-request"}))
+        self.write(agent_setup.block(agent_setup.RULE))
+        self.assertIn("qk agents setup", self.context())
+        self.write(agent_setup.block(agent_setup.PULL_REQUEST_RULE))
+        self.assertIsNone(self.context())
+
+    def test_it_follows_a_queue_notice_and_needs_no_queue(self):
+        self.write(agent_setup.block("An older rule.\n"), "CLAUDE.md")
+        self.assertIn("CLAUDE.md", self.context())
+        self.assertFalse(self.store.exists())
+        self.entry("work-1", "failed", why="The gate failed")
+        said = self.context()
+        self.assertIn("work-1", said)
+        self.assertIn("qk agents setup", said)
 
 
 class Guard(Repository):

@@ -6,7 +6,8 @@ nothing and exits 0.
 
 - session-start tells a starting or resumed session what became of this worktree's and branch's entries since an
   earlier session queued them: sent back, still waiting, or waiting behind a held queue, each with its recovery's
-  suggested commands. An agent otherwise learns of a send-back only while it follows `qk land --wait`.
+  suggested commands. An agent otherwise learns of a send-back only while it follows `qk land --wait`. It adds one
+  line when the project's `qk agents` rule block is intact but is not the rule this Queuekeeper writes.
 - pre-tool-use refuses a Bash command that would land on main by hand, `git push` to main, `git merge` or `git pull`
   on main other than a fast-forward to the remote's main, moving main with `git update-ref` or `git branch -f`, and
   `gh pr merge`; in a pull-request-queue project, adding the queue's label too (labeling, vocaro/queuekeeper#391).
@@ -152,18 +153,38 @@ def notice(chosen, checkout, held, held_recovery):
     return "\n".join(lines)
 
 
+def outdated_rule(checkout):
+    """One line naming the instruction files whose Queuekeeper block is intact but is not the rule this Queuekeeper
+    writes, or None. An edited block is left alone, as `qk agents setup` leaves it. It reads two small files and
+    compares text, so a session start pays no subprocess for it (vocaro/queuekeeper#485)."""
+    from . import agent_setup
+    rule = agent_setup.RULES[integration(checkout)]
+    stale = []
+    for name in agent_setup.INSTRUCTIONS:
+        try: found, intact = agent_setup.find_block((checkout / name).read_text())
+        except (OSError, UnicodeError): continue
+        if found is not None and intact and found.group(0) != agent_setup.block(rule): stale.append(name)
+    if not stale: return None
+    return (f"Queuekeeper: the agent rule in {' and '.join(stale)} was written by another version of Queuekeeper, which "
+            "`qk agents setup` brings up to date. Do not run it yourself, as every session would; mention it to the "
+            "owner, and refresh it only if your task is agent setup.")
+
+
 def session_start(payload):
     checkout = Path(payload.get("cwd") or os.getcwd())
     top = git(checkout, "rev-parse", "--show-toplevel")
     if not top: return None
     checkout = Path(top).resolve()
+    lines = []
     directory = queue_directory(checkout)
-    if directory is None: return None
-    branch = git(checkout, "symbolic-ref", "--short", "-q", "HEAD")
-    chosen = relevant(entries(directory), checkout, branch, queued_refs(checkout), time.time())
-    if not chosen: return None
-    held, held_recovery = hold(directory)
-    return notice(chosen, checkout, held, held_recovery)
+    if directory is not None:
+        branch = git(checkout, "symbolic-ref", "--short", "-q", "HEAD")
+        chosen = relevant(entries(directory), checkout, branch, queued_refs(checkout), time.time())
+        if chosen:
+            held, held_recovery = hold(directory)
+            lines.append(notice(chosen, checkout, held, held_recovery))
+    if line := outdated_rule(checkout): lines.append(line)
+    return "\n".join(lines) or None
 
 
 # PreToolUse
