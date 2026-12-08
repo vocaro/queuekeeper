@@ -39,6 +39,14 @@ class GuardTests(unittest.TestCase):
             pass
         self.assertEqual({number: signal.getsignal(number) for number in guard.STOP_SIGNALS}, before)
 
+    def test_the_result_unpacks_as_three_values_and_reads_by_name(self):
+        found = guard.run_again(lambda attempt: (guard.BANNER_STOP if attempt == 1 else 0, f"t{attempt}"))
+        self.assertIsInstance(found, guard.Ran)
+        self.assertEqual(guard.Ran._fields, ("status", "transcript", "stopped"))
+        status, transcript, stopped = found
+        self.assertEqual((found.status, found.transcript, found.stopped), (status, transcript, stopped))
+        self.assertEqual((status, transcript, stopped), (0, "t2", ["t1"]))
+
     def test_a_session_the_banner_stopped_runs_again_within_its_bounds(self):
         def runs(statuses, may=lambda: True, attempts=guard.BANNER_ATTEMPTS):
             ran = []
