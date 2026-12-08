@@ -31,6 +31,7 @@ import time
 from queuekeeper import offload_host
 from queuekeeper.resources import process_start
 from queuekeeper_mobile import devices as device_record
+from queuekeeper_mobile.holds import TAKE_HOLD, Holds
 from .. import adb, android_platform, sdk, settings  # noqa: F401 -- android_platform switches the Android platform on
 from . import avd
 
@@ -121,13 +122,15 @@ class Lease:
     created: bool = False
 
 
-class Pool:
+class Pool(Holds):
     """The pool name, whose reservations owner holds in record."""
 
     def __init__(self, name, owner, *, record=None, folder=None, logs=None, said=None, hold=HOLD,
-                 retention=Retention(), deletions=None):
+                 retention=Retention(), deletions=None, clock=None, hold_log=None):
         if not name: raise ValueError("name the pool: --pool, or emulatorPool in queuekeeper.json")
         self.name, self.owner, self.hold, self.retention = word(name), owner, hold, retention
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.hold_log = hold_log
         self.record = record or device_record.Record()
         self.folder = Path(folder) if folder else avd.home()
         self.logs = Path(logs) if logs else self.folder.parent / "queuekeeper-emulator-logs"
@@ -146,9 +149,6 @@ class Pool:
                 if name.startswith(prefix) and (found := NUMBER.fullmatch(name[len(prefix):]))}
 
     # Reservations.
-    def _release_by(self, hold=None):
-        return (datetime.now(timezone.utc) + (self.hold if hold is None else hold)).isoformat()
-
     def _reserve(self, key, purpose, **details):
         if not self.owner: raise ValueError(f"name the owner whose reservation takes {key}")
         current = self.record.entry(key)
@@ -338,6 +338,12 @@ class Pool:
             if name == key or (serial and entry.get("serial") == serial):
                 return Lease(name, entry["revision"], entry.get("serial"), entry.get("port"))
         raise device_record.Refused(f"{self.owner} holds no member {key or serial}")
+
+    def extend(self, key=None, serial=None, hold=TAKE_HOLD):
+        """Move the expected release of this owner's live reservation of a member, named by its AVD or its serial, to
+        hold from now; the new expected release (queuekeeper_mobile.holds)."""
+        lease = self.held(key, serial)
+        return self.extend_hold(lease.key, lease.revision, hold, udid=f"avd:{lease.key}")
 
     def release_mine(self, outcome):
         """Release every member of the pool this owner holds: [(key, whether released)]."""
@@ -729,6 +735,12 @@ def main(argv, project=None):
     template = actions.add_parser("template", help="make and warm the kind's template, if it has none")
     template.add_argument("--image", default=IMAGE)
     template.add_argument("--device", default=DEVICE)
+    extend = actions.add_parser("extend", help="move a held member's expected release to a time from now")
+    extend_target = extend.add_mutually_exclusive_group(required=True)
+    extend_target.add_argument("--avd", help="the member's AVD name")
+    extend_target.add_argument("--serial", help="its emulator's adb serial")
+    extend.add_argument("--hold", type=float, default=TAKE_HOLD.total_seconds() / 60, metavar="MINUTES",
+                        help="how long from now to expect the release (default %(default)g)")
     release = actions.add_parser("release", help="stop a member's emulator and release it")
     target = release.add_mutually_exclusive_group(required=True)
     target.add_argument("--avd", help="the member's AVD name")
@@ -757,12 +769,26 @@ def main(argv, project=None):
         elif args.action == "take":
             lease = pool.take(args.image, args.device, purpose=args.purpose, keep_state=args.keep_state,
                               boot_timeout=args.boot_timeout, window=args.window)
+            entry = pool.record.entry(lease.key) or {}
+            pool.log_hold("take", lease.key, entry, after=entry.get("expectedReleaseBy"), expectedReleaseBefore=None,
+                          udid=f"avd:{lease.key}")
             print(json.dumps({"avd": lease.key, "serial": lease.serial, "port": lease.port}))
+        elif args.action == "extend":
+            print(pool.extend(args.avd, args.serial, timedelta(minutes=args.hold)))
         elif args.action == "release":
             lease = pool.held(key=args.avd, serial=args.serial)
-            return 0 if pool.release(lease, outcome=args.outcome) else 1
+            entry = pool.record.entry(lease.key) or {}
+            if not pool.release(lease, outcome=args.outcome): return 1
+            pool.log_hold("release", lease.key, entry, after=None, ended=args.outcome, form="avd",
+                          udid=f"avd:{lease.key}")
+            return 0
         elif args.action == "release-mine":
+            before = {name: entry for name, entry in pool.record.load()["devices"].items()}
             results = pool.release_mine(args.outcome)
+            for key, released in results:
+                if released:
+                    pool.log_hold("release", key, before.get(key) or {}, after=None, ended=args.outcome, form="mine",
+                                  udid=f"avd:{key}")
             for key, released in results: print(f"{key}: {'released' if released else 'kept for recovery'}")
             return 0 if all(released for _key, released in results) else 1
         elif args.action == "reap":

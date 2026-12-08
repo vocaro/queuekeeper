@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk emulator-pool extend --avd NAME` (or `--serial SERIAL`, `--hold MINUTES`) moves a held member's expected release, as `qk simulator-pool extend` does, and `qk emulator-pool take` and `release` write the same hold log lines (`simulator-holds.jsonl`) that the simulator pool writes.
 - The dashboard's Claude pane says "landing time unknown: REASON" for an entry whose landing estimate is unknown, where it said "lands unknown: REASON". A known estimate still reads "lands about TIME" (vocaro/queuekeeper#471).
 - A landing estimate's low end is now the 25th percentile, not the median, of the last 20 passing rounds of the same workload on the same Mac, so that "earliest" is a time about three rounds in four do not beat. On the queue's own journal, 43% of rounds had beaten the median low end and 25% beat the new one; the range is wider, about four times its low end, and its high end (the p90) is unchanged. `qk queue status`, `qk land --wait` and `qk queue wait` say it as before, and `landingEstimate.low` in the JSON is the new low end.
 - The queue journals each landing estimate it shows as an `entry.estimated` event, when an entry's estimate is first shown and when it changes, and `qk queue estimates [--since WHEN] [--json]` compares them with the landings: the share that landed before the low end, inside the range and after the high end, and the first estimates that were unknown, by reason. `tools/landing-backtest.py` reruns the backtest that chose the low end.

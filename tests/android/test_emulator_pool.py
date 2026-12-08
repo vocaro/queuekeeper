@@ -281,6 +281,27 @@ class Taking(unittest.TestCase):
                          ("avd:Demo_Pixel_8_API_36_1", first.serial, "session-a"))
         self.assertEqual(devices.condition(self.record.entry("Demo_Pixel_8_API_36_template")), "released")
 
+    def test_extend_moves_a_held_members_expected_release_and_logs_it_like_the_simulator_pool(self):
+        logs = Path(self.temp.name) / "holds"
+        pool = emulator_pool.Pool("Demo", "session-a", record=self.record, folder=self.folder, logs=Path(self.temp.name) / "logs",
+                                  said=lambda text: None, hold_log=logs)
+        lease = pool.take(IMAGE, "pixel_8", purpose="test")
+        before = self.record.entry(lease.key)["expectedReleaseBy"]
+        until = pool.extend(serial=lease.serial, hold=timedelta(hours=5))
+        self.assertGreater(until, before)
+        self.assertEqual(self.record.entry(lease.key)["expectedReleaseBy"], until)
+        (line,) = [json.loads(text) for text in (logs / emulator_pool.offload_host.HOLD_LOG).read_text().splitlines()]
+        self.assertEqual((line["event"], line["pool"], line["key"], line["owner"], line["udid"], line["expectedReleaseBefore"],
+                          line["expectedReleaseAfter"]), ("extend", "Demo", lease.key, "session-a", f"avd:{lease.key}",
+                                                          before, until))
+        # Another owner, or a released member, is refused and nothing more is logged.
+        other = emulator_pool.Pool("Demo", "session-b", record=self.record, folder=self.folder, said=lambda text: None,
+                                   hold_log=logs)
+        with self.assertRaises(devices.Refused): other.extend(lease.key)
+        self.assertTrue(pool.release(lease, outcome="done"))
+        with self.assertRaises(devices.Refused): pool.extend(lease.key)
+        self.assertEqual(len((logs / emulator_pool.offload_host.HOLD_LOG).read_text().splitlines()), 1)
+
     def test_a_take_waits_for_a_template_another_session_warms_and_clones_it_without_warming_again(self):
         name = "Demo_Pixel_8_API_36_template"
         deadline = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()

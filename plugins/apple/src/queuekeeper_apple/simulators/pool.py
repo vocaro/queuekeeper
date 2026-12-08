@@ -49,6 +49,7 @@ import uuid
 from xml.parsers.expat import ExpatError
 
 from queuekeeper_mobile import devices as device_record
+from queuekeeper_mobile.holds import TAKE_HOLD, Holds
 from .. import apple_platform  # noqa: F401 -- switches the Apple platform on
 from queuekeeper import lane_results, offload_host
 from queuekeeper.resources import process_start
@@ -94,7 +95,7 @@ HOLD = timedelta(hours=8)
 # How long a member `qk simulator-pool take` hands to a session is held: the take/release leases the record kept
 # lasted 2 to 6 min and the longest pool lease of any kind 42 min, so a session that needs longer extends it, and a
 # member a crashed session leaves is released by reap an hour after its take, not eight (vocaro-engineering#179).
-TAKE_HOLD = timedelta(hours=1)
+# TAKE_HOLD is queuekeeper_mobile.holds.TAKE_HOLD.
 # What `release` records of a member it releases by UDID, and `release --mine` of each, unless --outcome says.
 RELEASED, CLOSEOUT = "Released", "Released at the session's closeout"
 TEMPLATE_FOR_TAKE = "templateForPoolTake"
@@ -532,7 +533,7 @@ class Lease:
     reset: str = None
 
 
-class Pool:
+class Pool(Holds):
     def __init__(self, name, *, owner, record=None, run=None, log=None, clock=None, warm=True, sleep=time.sleep,
                  alone=False, hold=HOLD, hold_log=None):
         """hold is how long each reservation is expected to last, TAKE_HOLD for `take`. warm warms a new template, by default template.warm; None keeps no templates: it creates new members
@@ -554,13 +555,6 @@ class Pool:
         self.hold_log = hold_log
         # The templates a take has warmed, while one runs: it warms each at most once (template's bounded).
         self._warmed = None
-
-    def log_hold(self, event, key, entry, *, after, ended=None, **more):
-        """Log one event of a member's take hold, entry its record entry before the event (offload_host.hold_line);
-        a log that cannot be written is warned about and changes nothing else."""
-        return offload_host.log_hold({**offload_host.hold_line(event, key, entry, self.clock(), after=after,
-                                                               ended=ended, **more), "pool": self.name},
-                                     self.hold_log)
 
     def listing(self):
         result = self.run("list", "devices", "-j", timeout=120)
@@ -910,19 +904,12 @@ class Pool:
                  f"{details.get('runtimeBuild')}, in {seconds} s")
         return True, None
 
-    def _release_by(self, hold=None):
-        return (datetime.now(timezone.utc) + (self.hold if hold is None else hold)).isoformat()
-
     def extend(self, udid, hold=TAKE_HOLD):
         """Move the expected release of this owner's live reservation of a member to hold from now; the new
         expected release. Anything check_held refuses is refused."""
         member = self.check_held(udid)
         lease = self.held(member.udid)
-        until = self._release_by(hold)
-        before = self.record.entry(lease.key) or {}
-        self.record.update(lease.key, owner=self.owner, revision=lease.revision, expectedReleaseBy=until)
-        self.log_hold("extend", lease.key, before, after=until)
-        return until
+        return self.extend_hold(lease.key, lease.revision, hold)
 
     def _reserve(self, key, purpose, device=None, revision=None, taken=False, **details):
         """Reserve a key at the revision read, by default its current one; the new revision. The
