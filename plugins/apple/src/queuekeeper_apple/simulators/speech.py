@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import time
+from typing import NamedTuple
 from xml.parsers.expat import ExpatError
 from . import __name__ as _package_name
 
@@ -126,12 +127,20 @@ def published(udid, run_command=None):
         return None
 
 
+class MuteHold(NamedTuple):
+    """What hold_mute returns. A field added later goes at the end and breaks a caller that unpacks every
+    field, so read them by name."""
+    seconds: float      # how long the hold took
+    unmuted: list       # the other volumes read, each muted again
+    published: float    # seconds until SpringBoard was seen to have published its audio state
+
+
 def hold_mute(udid, *, state_reader=None, publisher=None, readings=MUTE_HELD, limit=MUTE_LIMIT,
               publish_limit=PUBLISH_LIMIT, sleep=time.sleep, clock=time.monotonic):
     """Mute the booted simulator udid and read its volume each second until it has read 0 `readings` times
     in a row after SpringBoard published its audio state (publisher, by default published), muting it again on
-    any other reading; a reading with no answer neither counts nor breaks the run. Returns (seconds it took, the
-    other volumes read, seconds until SpringBoard was seen to have published); RuntimeError when SpringBoard did
+    any other reading; a reading with no answer neither counts nor breaks the run. Returns a MuteHold (seconds it
+    took, the other volumes read, seconds until SpringBoard was seen to have published); RuntimeError when SpringBoard did
     not publish within publish_limit seconds, the volume did not hold within limit seconds of that, or the first
     mute failed."""
     state = state_reader or globals()["state"]
@@ -157,7 +166,7 @@ def hold_mute(udid, *, state_reader=None, publisher=None, readings=MUTE_HELD, li
             unmuted.append(volume)
             state(udid, "audio", "--volume", "0")
         if held < readings: sleep(1)
-    return clock() - began, unmuted, ready - began
+    return MuteHold(clock() - began, unmuted, ready - began)
 
 
 def keep_muted(session, state_reader=None):

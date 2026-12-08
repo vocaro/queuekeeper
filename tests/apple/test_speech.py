@@ -132,6 +132,14 @@ class HoldMuteTests(unittest.TestCase):
         self.assertEqual(calls[1:], [(self.UDID, "published")] + [(self.UDID, "audio")] * 3)
         self.assertEqual((seconds, unmuted, published), (2, [], 0))
 
+    def test_the_result_unpacks_as_three_values_and_reads_by_name(self):
+        result, _ = self.hold([60], publishes=(False, True))
+        self.assertIsInstance(result, speech.MuteHold)
+        self.assertEqual(speech.MuteHold._fields, ("seconds", "unmuted", "published"))
+        seconds, unmuted, published = result
+        self.assertEqual((result.seconds, result.unmuted, result.published), (seconds, unmuted, published))
+        self.assertEqual(result.unmuted, [60])
+
     def test_a_volume_that_comes_back_is_muted_again_and_the_count_starts_over(self):
         (_, unmuted, _), calls = self.hold([0, 60, 0])
         self.assertEqual(unmuted, [60])

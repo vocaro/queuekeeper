@@ -302,14 +302,15 @@ def start_voiceover(udid, record, *, simctl, devicectl, stream, voiceover_limit,
     # Until SpringBoard publishes the volume it reads 0 and a mute does not last (vocaro/queuekeeper#54), so the
     # hold is the one a --voiceover run makes, through this warm-up's simctl and devicectl.
     try:
-        _, unmuted, published = speech.hold_mute(
+        hold = speech.hold_mute(
             udid, state_reader=devicectl_state(devicectl), sleep=sleep, clock=clock,
             publisher=lambda udid: speech.published(udid, run_command=simctl_run(simctl)))
     except RuntimeError as error:
         record["voiceOver"] = f"not started: {error}"
         record["voiceOverOff"] = confirmed_off(devicectl, udid)
         return
-    record["volumePublished"] = round(published, 1)
+    unmuted = hold.unmuted
+    record["volumePublished"] = round(hold.published, 1)
     with tempfile.TemporaryDirectory(prefix="pool-template-") as directory:
         path = Path(directory) / "vot.log"
         process = stream(udid, path)

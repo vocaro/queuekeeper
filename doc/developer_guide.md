@@ -134,6 +134,13 @@ consumer's helper, takes `checkout.python_roots(*modules)` instead (`qk python-p
 Python): the core, each module's plugin and everything that plugin requires, transitively. Keep
 `requires` complete when a plugin starts importing another, or the children of such callers lose it.
 
+A project's own tooling imports some plugin functions, such as `queuekeeper_apple.simulators.speech.hold_mute`,
+and it often stubs them in its tests, which keep passing when the real function changes shape. So a change to
+a public function's return shape (a value added, removed or reordered, or a different type) goes in
+`CHANGELOG.md` under `Unreleased`, under `### Breaking changes` when a caller that worked before can fail,
+and its subject says so. Return a `NamedTuple` or a dataclass, not a bare tuple, from a function that
+consumers call, so a caller can read the fields it needs by name.
+
 Each plugin has a README of its own: [Apple](../plugins/apple/src/queuekeeper_apple/README.md),
 [Android](../plugins/android/src/queuekeeper_android/README.md),
 [Mobile](../plugins/mobile/src/queuekeeper_mobile/README.md), which the Apple and Android plugins
