@@ -6,6 +6,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ## Unreleased
 
 - The rule `qk agents setup` writes for a project that lands through the merge queue now says to run `qk land --wait` with no redirect or wrapper, in place of the `qk land --wait > log 2>&1; …` wrapper, which a permission rule such as Claude Code's `Bash(qk land *)` does not match, so that an approved land could be refused. Run `qk agents setup` again to update a project's block.
+- `qk agents setup` and `qk agents check` warn, with file and line, of an instruction outside the Queuekeeper block that tells agents what the rule forbids: `python3 -m unittest`, bare `swift test` or `xcodebuild`, pushing to main, a `sleep` polling loop, or a run piped through `tail` or `head`. They never edit the file or change the exit status.
 
 ## 2.0.0 - 2026-12-07
 

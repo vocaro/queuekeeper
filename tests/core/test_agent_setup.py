@@ -216,6 +216,39 @@ class Agents(unittest.TestCase):
         self.assertEqual(self.qk("setup")[0], 0)
         self.assertIn(agent_setup.RULE, (self.root / "AGENTS.md").read_text())
 
+    def test_instructions_that_contradict_the_rule_are_warned_of_and_never_edited(self):
+        original = ("# Project\n"
+                    "Run `python3 -m unittest discover -s tests -v` for the suite.\n"
+                    "Never run python3 -m unittest here.\n"
+                    "```sh\nswift test\nqk admit -- swift test\ngit push origin main\n"
+                    "while pgrep qk; do sleep 5; done\nqk run gate | tail -5\n```\n")
+        (self.root / "AGENTS.md").write_text(original)
+        status, said = self.qk("setup")
+        self.assertEqual(status, 0, said)
+        text = (self.root / "AGENTS.md").read_text()
+        self.assertTrue(text.startswith(original))
+        for number, form in ((2, "python3 -m unittest discover"), (5, "swift test"), (7, "git push origin main"),
+                             (8, "sleep"), (9, "| tail")):
+            self.assertRegex(said, rf"warning: .*AGENTS\.md:{number}: \"[^\"\n]*{re.escape(form)}")
+        self.assertEqual(said.count("warning:"), 5, said)
+        status, said = self.qk("check")
+        self.assertEqual(status, 0, said)  # the warnings do not change the exit status
+        self.assertEqual(said.count("warning:"), 5, said)
+        self.assertEqual((self.root / "AGENTS.md").read_text(), text)
+
+    def test_the_rule_block_and_prohibitions_are_not_warned_of(self):
+        (self.root / "AGENTS.md").write_text("Do not use `swift test` or xcodebuild; use qk run.\n")
+        status, said = self.qk("setup")
+        self.assertEqual(status, 0, said)
+        self.assertNotIn("warning:", said)
+        self.assertNotIn("warning:", self.qk("check")[1])
+
+    def test_pull_request_merging_is_warned_of_only_in_a_pull_request_project(self):
+        (self.root / "AGENTS.md").write_text("Then run gh pr merge 5.\n")
+        self.assertNotIn("warning:", self.qk("setup")[1])
+        self.integrate("pull-request")
+        self.assertIn("AGENTS.md:1:", self.qk("check")[1])
+
     def test_the_rules_are_the_user_guides(self):
         guide = (ROOT / "doc/user_guide.md").read_text()
         section = guide[guide.index("### Tell your agents"):]

@@ -427,6 +427,14 @@ hook. Commit both files and land them, so that every worktree has them.
 - **`qk agents check`** says what is in place, and exits 0 when the project's rule and the
   session-start hook both are, and no hook runs its launcher by a relative path. A block that is
   the other mode's rule makes it exit 1.
+- **Instructions that contradict the rule** are warned of by both `setup` and `check`, with the
+  file and line, and never change an exit status or the file. They look in the instruction files
+  the rule is in (`AGENTS.md`, `CLAUDE.md`, or those `--file` names) outside the block, for a
+  line that tells agents to run `python3 -m unittest`, `swift test` or `xcodebuild` bare, to push
+  to main, a `while` or `until` loop with `sleep`, a run piped through `tail` or `head`, and in a
+  pull-request project `gh pr merge`. A line that says `never`, `not`, `avoid` and the like, or
+  goes through `qk run` or `qk admit`, is not warned of. A README is not read unless you name it
+  with `--file`, which also writes the rule into it.
 - **`--launcher`** names the command the hooks run, `qk` unless you say otherwise, for example
   `--launcher "python3 scripts/qk"`. Claude Code runs a hook wherever the session has `cd`'d to,
   so setup anchors a path relative to the project on `$CLAUDE_PROJECT_DIR`: that example is
