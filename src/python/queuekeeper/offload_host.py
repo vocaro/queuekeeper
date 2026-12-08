@@ -1407,7 +1407,8 @@ def toolchain(developer_dir):
     """The Mac's identity, Apple toolchain inventory and local diagnostics that `qk doctor` compares."""
     found = identity(developer_dir)
     return {**found, **apple_toolchain_inventory(developer_dir, found["xcode"]),
-            "deviceRecord": device_record(), "pythonCrashes": python_crash_reports(), "hostHealth": host_health()}
+            "deviceRecord": device_record(), "pythonCrashes": python_crash_reports(), "hostHealth": host_health(),
+            "qkOnPath": shutil.which("qk")}
 
 
 class Usage(ctypes.Structure):

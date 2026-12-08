@@ -174,6 +174,32 @@ class CommandSent(Folder):
         self.assertEqual(cli.here_command(again), again)
 
 
+class SentQk(Folder):
+    """A bare `qk` in a command another Mac sent here runs as the toolkit sent with it, not as the PATH's
+    (vocaro/queuekeeper#480)."""
+    def test_a_dispatched_bare_qk_runs_the_toolkit_in_the_project(self):
+        self.project()
+        os.environ["QUEUEKEEPER_DISPATCHED_FROM"] = "Another-Mac"
+        self.assertEqual(cli.here_command(["qk", "timing", "runs", "x", "--json"], self.root),
+                         [sys.executable, str(cli.TOOLKIT_ROOT / "bin/qk"), "--project", str(self.root),
+                          "timing", "runs", "x", "--json"])
+        self.assertEqual(cli.here_command(["python3", "qk"], self.root), ["python3", "qk"])
+
+    def test_doctor_notes_a_farm_mac_with_no_qk_on_its_path(self):
+        from queuekeeper import remote
+        report = lambda there: {"host": "build-host", "remote": there}
+        self.assertEqual(len(remote.qk_path_notes(report({"qkOnPath": None}))), 1)
+        self.assertEqual(remote.qk_path_notes(report({"qkOnPath": "/opt/homebrew/bin/qk"})), [])
+        # A toolkit too old to say, and a Mac not reached, are not noted.
+        self.assertEqual(remote.qk_path_notes(report({})), [])
+        self.assertEqual(remote.qk_path_notes({"host": "build-host"}), [])
+
+    def test_a_command_started_here_keeps_its_qk(self):
+        self.project()
+        os.environ.pop("QUEUEKEEPER_DISPATCHED_FROM", None)
+        self.assertEqual(cli.here_command(["qk", "doctor"], self.root), ["qk", "doctor"])
+
+
 class PlacedByLanes(Folder):
     """A runner started by hand takes the placement of the lanes that select its tests (vocaro/queuekeeper#464)."""
     def placed(self, lanes, *words, selects=None, labels=None):
