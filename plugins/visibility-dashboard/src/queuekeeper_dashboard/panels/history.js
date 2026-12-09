@@ -166,15 +166,14 @@ QK.panel("history", {
       }
       return h("div", { class: "chart-scroll" }, h("table", { class: "repo-table" },
         h("thead", null, h("tr", null, ["Repository", "Landed", "Came back", "Flaky", "Rounds", "Median gate"].map(name => h("th", null, name)),
-          h("th", { class: "strip-head" }, "Passing gates", minutes.length ? axis() : null))),
+)),
         h("tbody", null, rows.map(one => one.error ? h("tr", null, h("td", null, tag(one.name)), h("td", { class: "warning wrap", colspan: 6 }, "Cannot be read: " + one.error))
           : h("tr", null, h("td", null, h("a", { href: QK.href(one.name, "history") }, tag(one.name))),
             h("td", null, h("b", null, one.today.landed), " ", (found => found ? h("span", { class: "change " + found.tone, title: found.title }, found.text) : null)(
               change(one.today.landed, one.yesterday.landed, "more"))),
             h("td", { class: one.today.cameBack ? "danger" : null }, one.today.cameBack),
             h("td", null, one.today.flaky), h("td", null, one.today.rounds),
-            h("td", null, typeof one.today.medianGateSeconds === "number" ? QK.span(one.today.medianGateSeconds) : "–"),
-            h("td", { class: "strip-cell" }, strip(one)))))));
+            h("td", null, typeof one.today.medianGateSeconds === "number" ? QK.span(one.today.medianGateSeconds) : "–"))))));
     }
     // The last 7 or 30 days, day by day, each measure against the same number of days before: what landed each day,
     // the share of what settled that came back, gate time as a share of its usual, and flaky tests found. A gate's
@@ -219,6 +218,8 @@ QK.panel("history", {
       period(),
       all ? h("div", { class: "card" }, h("h2", null, "By repository", h("span", { class: "muted" }, "Today, against yesterday at this time")),
         repositories()) : null,
+      // Lane runs and timing are for digging into the queue's behavior: folded until opened, which the browser remembers.
+      QK.fold("details", "Details", "Lane runs and timing on each Mac",
       h("div", { class: "card" }, h("h2", null, "Lane runs", all ? h("span", { class: "chips", role: "group", "aria-label": "Color the runs by" },
           [["repository", "By repository"], ["status", "By result"]].map(([value, label]) => h("button", { type: "button",
             "aria-pressed": String((value === "repository") === byRepository),
@@ -231,10 +232,7 @@ QK.panel("history", {
           : [h("span", null, h("i", { class: "dot good" }), "passed"),
           h("span", null, h("i", { class: "dot danger" }), "failed"), h("span", null, h("i", { class: "dot unknown" }), "unmeasured")],
           h("span", null, "Today, by Mac. Thin bars are lanes other than the gate." + (all ? " Every repository's runs share their Macs." : "") + " A bar opens its log.")) : null),
-      all ? h("div", { class: "card" }, h("h2", null, "When work lands", h("span", { class: "muted" }, "Every repository, by day and hour")), heatmap())
-        : h("div", { class: "columns" },
-          h("div", { class: "card" }, h("h2", null, "When work lands", h("span", { class: "muted" }, "By day and hour")), heatmap()),
-          h("div", { class: "card" }, h("h2", null, "Gate duration", h("span", { class: "muted" }, runs.length ? "Last " + QK.count(runs.length, "passing run") : "")), durations())),
-      h("div", { class: "card" }, h("h2", null, "Lane timing", h("span", { class: "muted" }, "Each lane's baseline on this Mac against its recent passing runs")), baselines()));
+      all ? null : h("div", { class: "card" }, h("h2", null, "Gate duration", h("span", { class: "muted" }, runs.length ? "Last " + QK.count(runs.length, "passing run") : "")), durations()),
+      h("div", { class: "card" }, h("h2", null, "Lane timing", h("span", { class: "muted" }, "Each lane's baseline on this Mac against its recent passing runs")), baselines())));
   },
 });

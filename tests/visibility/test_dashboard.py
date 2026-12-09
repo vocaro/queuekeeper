@@ -379,13 +379,16 @@ class Panels(Fixture):
         self.assertEqual(here["waiters"], [{"id": "request-1", "label": "other unit", "waitedSeconds": 12.5, "project": None,
                                            "reason": "every slot is busy"}])
         self.assertEqual((second["state"], second["reasons"]), ("unknown", ["ssh could not reach build"]))
+        # The tab's flow map is the repository's queue, and an admission's own page has none.
+        self.assertEqual([one["name"] for one in found["flow"]["queues"]], [self.one.name])
+        self.assertIsNone(farm.data(self.one, {"admission": "request-1"})["flow"])
         self.assertEqual((here["load"], second["load"]), (LOADS["here"], None))
         self.assertEqual(farm.summary(self.one), {
             "title": "Farm", "level": "warning",
             "text": "1 Mac read, 2 of 7 slots in use, 1 waiting; the screen of this Mac (desk) is locked; "
                     "build could not be read"})
 
-    def test_each_slot_names_the_project_holding_it_and_the_last_hour_is_kept_as_samples(self):
+    def test_each_slot_names_the_project_holding_it(self):
         reading = {"hosts": [
             {"name": "this Mac", "role": "here", "state": "observed", "limits": {"slots": 2, "slotsMax": 3},
              "slots": [{"slot": 0, "guaranteed": True, "holder": "a"}, {"slot": 1, "guaranteed": True, "holder": "b"},
@@ -399,20 +402,6 @@ class Panels(Fixture):
                                          {"held": True, "project": None, "guaranteed": True},
                                          {"held": False, "project": None, "guaranteed": False}])
         self.assertEqual(([one["project"] for one in here["holders"]], here["waiters"][0]["project"]), (["EPUBLib", None], "queuekeeper"))
-        # A Mac not read counts neither its slots nor its load; work naming no project is "other".
-        self.assertEqual(farm.sample(reading, {"here": {"cpuBusy": 40.0, "load": 3.5}}, 100.04),
-                         {"at": 100.0, "macs": {"here": {"cpuBusy": 40.0, "load": 3.5}}, "projects": {"EPUBLib": 1, "other": 1}, "most": 3})
-        # A reading adds a sample, and one older than the hour kept goes.
-        with farm.LOCK: farm.STATE["samples"] = [{"at": time.time() - farm.KEPT - 1}, {"at": time.time() - 60}]
-        self.read_farm()
-        samples = farm.data(self.one, {})["samples"]
-        self.assertEqual(len(samples), 2)
-        self.assertEqual((samples[-1]["macs"], samples[-1]["most"]), ({"here": {"cpuBusy": 68.0, "load": 3.2}}, 3))
-        # A reading that fails adds none.
-        farm.STATE["at"] = 0.0
-        with patch.object(farm, "read", side_effect=RuntimeError("no slot directory")):
-            self.read_farm()
-        self.assertEqual(len(farm.data(self.one, {})["samples"]), 2)
 
     def test_history_compares_with_yesterday_and_charts_lane_runs_landings_and_gate_times(self):
         now = time.mktime((2026, 11, 16, 15, 0, 0, 0, 0, -1))

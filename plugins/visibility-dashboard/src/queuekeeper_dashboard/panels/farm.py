@@ -3,9 +3,7 @@ judges the Mac by: its CPU's busy share, its load, its memory pressure and wheth
 
 Reading another Mac takes a second or more over SSH for each question, so the readings are made in a thread of
 their own and kept: a request is answered at once with the last ones, and ones older than FRESH seconds start
-others. The last hour's readings are kept too, as samples (see sample), so the tab can draw each Mac's load and
-the farm's slots by project over that hour; readings are made only while the tab is asked, so the hour may have
-gaps."""
+others. Readings are made only while the tab is asked."""
 import json
 import os
 import subprocess
@@ -17,8 +15,7 @@ from .. import admission_ids
 
 TITLE, ORDER = "Farm", 20
 FRESH = 10.0
-STATE = {"reading": None, "detail": {}, "at": 0.0, "busy": False, "error": None, "samples": []}
-KEPT = 3600.0  # the seconds of samples kept
+STATE = {"reading": None, "detail": {}, "at": 0.0, "busy": False, "error": None}
 LOCK = threading.Lock()
 MEMORY = {1: "normal", 2: "warning", 4: "critical"}
 
@@ -82,22 +79,6 @@ def project_of(found):
     return origin.get("repository") if isinstance(origin.get("repository"), str) and origin.get("repository") else None
 
 
-def sample(reading, detail, at):
-    """What one reading says for the last hour's charts: each read Mac's CPU busy share and load by its role, and
-    the slots held across the farm by project, work that names none counted as "other", and how many slots the
-    read Macs have."""
-    macs, projects = {}, {}
-    for found in (reading or {}).get("hosts", []):
-        if found.get("state") != "observed": continue
-        load = (detail or {}).get(found.get("role")) or {}
-        macs[found.get("role")] = {"cpuBusy": load.get("cpuBusy"), "load": load.get("load")}
-        for holder in found.get("holders") or []:
-            name = project_of(holder) or "other"
-            projects[name] = projects.get(name, 0) + len(holder.get("slots") or [])
-    most = sum(len(found.get("slots") or []) for found in (reading or {}).get("hosts", []) if found.get("state") == "observed")
-    return {"at": round(at, 1), "macs": macs, "projects": projects, "most": most}
-
-
 def refresh():
     try: reading, error = read(), None
     except Exception as failure:  # noqa: BLE001
@@ -111,8 +92,6 @@ def refresh():
         if reading is not None: STATE["reading"] = reading
         if detail is not None: STATE["detail"] = detail
         now = time.time()
-        if reading is not None:
-            STATE["samples"] = [kept for kept in STATE["samples"] if kept["at"] > now - KEPT] + [sample(reading, STATE["detail"], now)]
         STATE.update(at=now, busy=False, error=error)
 
 
@@ -166,18 +145,28 @@ def admission(reading, role, identifier, names=None):
     return {"id": identifier, "state": "missing"}
 
 
-def data(repository, query):
+def data(repository, query, flow=None):
+    """The Farm tab's answer: each Mac's slots and who holds and waits for them, the devices, and the flow map
+    (queue.flow_map) of repository, or flow when given, unless the request asks for one admission's details."""
+    from . import load
     reading, at, error = current()
+    if query.get("admission"): flow = None
+    elif flow is None and repository is not None:
+        queue = load("queue")
+        flow = queue.flow_map(queue.data(repository, {}), repository.name)
     names = admission_ids.names_for(reading)
-    with LOCK: devices, samples = STATE.get("devices"), list(STATE["samples"])
-    return {"deviceRecord": devices, "samples": samples, "readAt": at if reading else None, "error": error,
+    with LOCK: devices = STATE.get("devices")
+    return {"deviceRecord": devices, "flow": flow, "readAt": at if reading else None, "error": error,
             **({"admission": admission(reading, query.get("host"), query["admission"], names)} if query.get("admission") else {}),
             "hosts": [host(found, names) for found in (reading or {}).get("hosts", [])] if reading else None}
 
 
 def everywhere(repositories, query):
-    """The farm is every project's already: admission is a Mac's, not a repository's."""
-    return data(None, query)
+    """The farm is every project's already: admission is a Mac's, not a repository's. Its flow map is every
+    repository's."""
+    from . import load
+    queue = load("queue")
+    return data(None, query, None if query.get("admission") else queue.flow_map(queue.everywhere(repositories, {})))
 
 
 def summary(repository):

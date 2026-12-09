@@ -164,7 +164,7 @@ class CheckMotion(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        (self.folder / "dashboard-home.svg").write_text("<svg/>")
+        (self.folder / "dashboard-farm.svg").write_text("<svg/>")
         self.chrome = self.folder / "chrome"
         self.chrome.write_text("")
 
@@ -179,7 +179,7 @@ class CheckMotion(unittest.TestCase):
     def test_dots_somewhere_else_at_each_time_pass(self):
         code, dots, said = self.check([(0, Path("a.png"), [[1, 2], [3, 4]]), (0.5, Path("b.png"), [[1, 2], [5, 6]])])
         self.assertEqual(code, 0, said)
-        dots.assert_called_once_with(str(self.chrome), self.folder / "dashboard-home.svg", self.folder / "stills")
+        dots.assert_called_once_with(str(self.chrome), self.folder / "dashboard-farm.svg", self.folder / "stills")
         self.assertIn("the dots move", said)
 
     def test_dots_in_the_same_place_or_none_fail(self):
@@ -191,7 +191,7 @@ class CheckMotion(unittest.TestCase):
         self.assertIn("no moving dots", said)
 
     def test_no_image_is_refused_before_chrome_starts(self):
-        (self.folder / "dashboard-home.svg").unlink()
+        (self.folder / "dashboard-farm.svg").unlink()
         code, dots, said = self.check([])
         self.assertEqual(code, 2)
         dots.assert_not_called()

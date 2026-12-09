@@ -2502,8 +2502,8 @@ The Now tab's verdict, Needs attention and Queue sections are data, so that a se
 the same ones. `queuekeeper_dashboard/now.py` decides what they show, in which words and order, and
 how pressing each piece is. A renderer draws them and decides nothing: the dashboard's is
 `QK.section` in `static/app.js`, and the [Claude pane](../plugins/visibility-dashboard/claude-pane/README.md)
-draws some of them too. The flow map, the number tiles and their sparklines are not
-sections; the page draws them.
+draws some of them too. The Queues picture and the Farm tab's Flow map are not
+sections; the page draws them, the Flow map from the Farm answer's `flow` (`queue.flow_map`).
 
 The panel's answer holds them as `sections`, a list in the order the tab shows them, at
 `/api/r/REPOSITORY/panel/queue` for one repository and `/api/all/panel/queue` for all. With
@@ -2532,15 +2532,18 @@ say is left out unless the tables say otherwise, and a reader ignores what it do
 
 | Section's `kind` | Its keys besides `id` |
 |---|---|
-| `verdict` | `level`, `label`, `summary` (what the queues are doing), `text` (the sentence), `signs` (each `id`, `level`, `title`, `text`, the fuller `detail` and `link`) and, when there is one, `forecast` (`heading`, `text`, `bar`). With no judgment of health it has `heading` and perhaps `level` and `text` instead of `label` |
-| `needs` | `heading`, `summary` and `rows`. A row has `id`, `level`, `title`, `text`, `links` (each `text`, `link`) and, when it has them, `repository`, `tag`, `time`, `reason`, `detail` (`heading`, `text`: the whole reason, to show when asked), `entry` and `session`. The section is left out when nothing needs attention |
-| `lists` | `heading`, `summary` and `groups`. A group has `id` (`testing` or `next`), `heading`, `summary`, `ordered`, `notes` (texts), `gates`, `rows`, and `empty`, what to say when it has nothing to show |
+| `verdict` | `level`, `label`, `summary` (what the queues are doing), `text` (the sentence), `signs` (each `id`, `level`, `title`, `text`, the fuller `detail`, `link` and, for a sign that is `ok` or `idle`, `quiet`: true, which the verdict already says, so a renderer may leave it out) and, when there is one, `forecast` (`heading`, `text`, `bar`). With no judgment of health it has `heading` and perhaps `level` and `text` instead of `label` |
+| `needs` | `heading`, `summary` and `rows`, a `notice` such as a flaky test after the rest. A row has `id`, `level`, `title`, `text`, `links` (each `text`, `link`) and, when it has them, `repository`, `tag`, `time`, `reason`, `detail` (`heading`, `text`: the whole reason, to show when asked), `entry` and `session`. The section is left out when nothing needs attention |
+| `lists` | `heading`, `summary` and `groups`. A group has `id` (`testing`, headed Testing now, or `next`, headed Waiting), `heading`, `summary`, `ordered`, `notes` (texts), `gates`, `rows`, and `empty`, what to say when it has nothing to show |
 
 A gate has `id` (its role), `repository`, `title`, `facts`, `time`, `state` (`waiting` or `running`),
-`link`, `entries` (the IDs it tests), `bar` and, where several repositories are shown, `mark` (the
-repository whose color it bears). An entry's row has `id`, `repository`, `state`, `pill`, `title`,
+`link`, `entries` (the IDs it tests), `shows` (those of them no gate before it shows, so that an entry
+tested in a batch and ahead of it is drawn once), `bar` and, where several repositories are shown,
+`mark` (the repository whose color it bears). An entry's row has `id`, `repository`, `state`, `pill`, `title`,
 `link`, `facts`, `time` and, when it has them, `session`, `place` (from 1, in its own repository's
-queue, for one that waits), `landing` (a text: when it may land, or why that is not known) and `tag`.
+queue, for one that waits), `landing` (a text: when it may land, or why that is not known),
+`landingBrief` (when it is not known, a few words for why, `landing_estimate.brief`, for a list with no
+room for the whole) and `tag`.
 
 An entry's and a gate's own pages carry `detail.facts` (each `label`, `text` and perhaps `link`), and
 a gate's also `detail.rows`, the entries it tests, and `detail.notes` (each `heading`, `text`).
@@ -2884,9 +2887,12 @@ lives in the script. Retake them after any change to how the dashboard looks:
 python3 tools/dashboard-screenshots.py
 ```
 
-It needs Google Chrome and writes, in the dark theme, `assets/dashboard-home.svg` (the Queue home
-view, with its Flow map animated by SVG and still where the viewer asks for reduced motion),
-`dashboard-farm.png`, `dashboard-history.png` and `dashboard-activity.png`. The Trends tab's
+It needs Google Chrome and writes, in the dark theme, `assets/dashboard-queue.png` (the Now tab),
+`dashboard-farm.svg` (the Farm tab, with its Flow map animated by SVG and still where the viewer asks
+for reduced motion), `dashboard-farm.png` (the same, still, for the reel), `dashboard-history.png` and
+`dashboard-activity.png`, and each again in the light theme with `-light` before its extension. The
+README shows each reader the theme their own setting asks for, with `<picture>`; `--theme dark` or
+`--theme light` takes one. The Trends tab's
 samples are drawn at random from a fixed seed, so that they look as uneven as real work and every
 retake draws the same.
 
@@ -2919,7 +2925,7 @@ to change the script.
 
 The [dashboard reel](../assets/queuekeeper-sizzle.mp4) is a 23-second square video with captions
 and no audio. It starts close on the animated dots in Flow, pulls back to show the whole map,
-then shows Farm, Trends and Activity. It uses the README's dashboard assets and their sample data.
+then shows Farm, Trends and Activity. It uses the README's dark dashboard assets and their sample data.
 
 To regenerate it from the checkout root, use Node.js 22 or newer, Google Chrome, and FFmpeg with
 the `libx264` encoder on your Mac:

@@ -59,17 +59,29 @@
     return h("dl", { class: "facts" }, facts.flatMap(one => [h("dt", { class: "muted" }, one.label),
       h("dd", { class: "wrap" }, one.link ? QK.linkTo(one, context) : QK.said(one.text))]));
   };
-  // A gate as a tile, with a ring of how far it has gone when it has a bar.
-  function tile(gate, context, hues) {
-    const h = QK.h, bar = gate.bar, now = Date.now() / 1000, said = bar ? QK.said(bar.text) : "";
-    const ring = bar ? QK.ring(now - bar.from, bar.low, bar.high, said) : null;
-    return h("a", { class: "gate gate-link" + (ring ? " ringed" : ""), href: QK.target(gate.link, context) },
-      ring, h("div", { class: "gate-text" },
-        h("div", { class: "top" }, h("span", { class: "ellipsis" }, gate.mark ? [h("i", { class: "dot " + (hues[gate.mark] || "other") }), " "] : null, gate.title),
+  // A run being tested as a card: a ring of how far it has gone (or a dashed one while it waits for a Mac), what and
+  // where it is, the time it usually takes, and the entries it tests inside it.
+  function tile(gate, context, hues, inside) {
+    const h = QK.h, bar = gate.bar, now = Date.now() / 1000, said = bar ? QK.said(bar.text) : "", waiting = gate.state === "waiting";
+    const ring = bar && !waiting ? QK.ring(now - bar.from, bar.low, bar.high, said) : h("span", { class: "ring-wait", title: "Waiting for a Mac" }, "…");
+    const over = bar && !waiting ? QK.over(now - bar.lateAt) : "";
+    return h("div", { class: "run" + (waiting ? " waiting" : "") },
+      ring, h("div", { class: "run-text" },
+        h("a", { class: "top", href: QK.target(gate.link, context) },
+          h("span", { class: "ellipsis" }, gate.mark ? [h("i", { class: "dot " + (hues[gate.mark] || "other") }), " "] : null, h("b", null, gate.title),
+            h("span", { class: "muted" }, "  " + gate.facts.filter(fact => fact !== "gate").map(QK.said).join(" · "))),
           h("span", { class: "muted nowrap" }, QK.said(gate.time), " ›")),
-        h("div", { class: "sub ellipsis" }, gate.facts.map(QK.said).join(" · ")),
-        ring ? h("div", { class: "sub" }, said + (QK.over(now - bar.lateAt) ? " · " + QK.over(now - bar.lateAt) : "")) : null));
+        bar && !waiting ? h("div", { class: "sub" + (over ? " warning" : "") }, said + (over ? " · " + over : "")) : null,
+        inside));
   }
+  // When an entry may land, or that it cannot be told with its brief reason (landingBrief), the whole on hover.
+  QK.lands = function (row) {
+    const h = QK.h, landing = row.landing;
+    if (!landing) return h("span", { class: "lands muted" }, "–");
+    if (typeof landing === "string" && landing.startsWith("unknown: "))
+      return h("span", { class: "lands muted", title: landing.slice(9) }, "time unknown: " + (row.landingBrief || "can't tell yet"));
+    return h("span", { class: "lands" }, "lands " + QK.said(landing).replace(/^about /, "").replace(" to ", "–"));
+  };
   const SECTIONS = {
     // Whether the queues are healthy, then what they are doing, the forecast and the signs: the head of a hero card.
     verdict(found, context) {
@@ -87,10 +99,11 @@
           h("span", { class: "sub" }, cast.heading),
           h("div", { class: "bar" }, share === null ? null : h("i", { class: bar.late ? "over" : null, width: Math.round(share) + "%" })),
           h("span", { class: "sub" }, QK.said(cast.text))) : null,
-        h("div", { class: "signs" }, found.signs.map(one =>
+        // A quiet sign is left out: the verdict already says it.
+        found.signs.some(one => !one.quiet) ? h("div", { class: "signs" }, found.signs.filter(one => !one.quiet).map(one =>
           h("a", { class: "sign " + one.level, href: QK.target(one.link, context), title: one.detail },
             h("span", { class: "glyph", "aria-label": one.level }, glyph[one.level]),
-            h("b", null, one.title), h("span", { class: "sub" }, one.text)))),
+            h("b", null, one.title), h("span", { class: "sub" }, one.text)))) : null,
       ];
     },
     // What is open and needs someone: each row says what, where and when, and links to what acts on it. Its full
@@ -105,7 +118,12 @@
       }
       return h("section", { class: "card attention", "aria-label": found.heading },
         h("h2", null, found.heading, h("span", { class: "muted" }, found.summary)),
-        h("ul", { class: "rows needs" }, found.rows.map(row => h("li", { class: row.level },
+        h("ul", { class: "rows needs" }, found.rows.map(row => row.level === "notice"
+          ? h("li", { class: "notice quiet" }, h("span", { class: "glyph", "aria-hidden": "true" }, "≈"),
+            h("div", { class: "what head" }, h("b", null, row.title), row.tag ? QK.tag(row.tag.repository, hues && hues[row.tag.repository]) : null,
+              h("span", { class: "mono ellipsis", title: row.text }, row.text), row.time ? h("span", { class: "sub" }, QK.said(row.time)) : null),
+            h("span", { class: "acts" }, row.links.map(one => QK.linkTo(one, context))))
+          : h("li", { class: row.level },
           h("span", { class: "glyph", "aria-hidden": "true" }, GLYPH[row.level] || "!"),
           h("div", { class: "what" },
             h("div", { class: "head" }, h("b", null, row.title), row.tag ? QK.tag(row.tag.repository, hues && hues[row.tag.repository]) : null,
@@ -114,17 +132,30 @@
             row.reason ? h("div", { class: "reason sub" }, row.reason, row.detail ? why(row) : null) : null),
           h("span", { class: "acts" }, row.links.map(one => QK.linkTo(one, context)))))));
     },
-    // Groups of gates and entries in one card, front to back.
+    // Testing and Waiting, each a card: each run being tested with its ring and the entries it shows, each with when
+    // it may land; then what waits, in order, with when it may land.
     lists(found, context, hues) {
       const h = QK.h;
-      return h("div", { class: "card queue" },
-        h("h2", null, found.heading, h("span", { class: "muted" }, found.summary)),
-        found.groups.map(group => [
-          h("h3", { class: "label" }, group.heading, group.summary ? h("span", { class: "muted" }, " · " + group.summary) : null),
-          group.notes.map(note => h("p", { class: "sub" }, note)),
-          group.gates.length ? h("div", { class: "gates" }, group.gates.map(gate => tile(gate, context, hues || {}))) : null,
-          group.rows.length ? h(group.ordered ? "ol" : "ul", { class: "rows entries" + (group.ordered ? " next" : "") }, QK.entryRows(group.rows, context, hues))
-            : group.empty ? h("p", { class: "sub" }, group.empty) : null]));
+      hues = hues || {};
+      const testing = found.groups.find(group => group.id === "testing"), next = found.groups.find(group => group.id === "next");
+      const entry = (row, place) => h("li", null,
+        place ? h("span", { class: "place" }, place) : null,
+        h("span", { class: "what" },
+          h("a", { class: "entry-title ellipsis", href: QK.target(row.link, context), title: row.id }, row.title),
+          place && row.tag ? h("span", { class: "sub" }, QK.tag(row.tag.repository, hues[row.tag.repository]), " waiting " + QK.said(row.time)) : null),
+        QK.lands(row));
+      const shows = gate => testing.rows.filter(row => row.repository === gate.repository && gate.shows.includes(row.id));
+      const loose = testing.rows.filter(row => !testing.gates.some(gate => gate.repository === row.repository && gate.shows.includes(row.id)));
+      const card = (group, ...inside) => h("div", { class: "card queue" },
+        h("h2", null, group.heading, group.summary ? h("span", { class: "muted" }, group.summary) : null), inside);
+      return [
+        card(testing, testing.notes.map(note => h("p", { class: "sub warning" }, QK.said(note))),
+          testing.gates.length ? h("div", { class: "runs" }, testing.gates.map(gate =>
+            tile(gate, context, hues, h("ul", { class: "rows run-entries" }, shows(gate).map(row => entry(row)))))) : null,
+          loose.length ? h("ul", { class: "rows run-entries" }, loose.map(row => entry(row))) : null,
+          !testing.gates.length && !loose.length && testing.empty ? h("p", { class: "sub" }, testing.empty) : null),
+        card(next, next.rows.length ? h("ol", { class: "rows waiting-entries" }, next.rows.map((row, index) => entry(row, index + 1)))
+          : h("p", { class: "sub" }, next.empty))];
     },
   };
   // The section of sections named id, drawn; nothing when there is none.
@@ -220,29 +251,6 @@
     [...new Set(names.filter(Boolean))].sort((a, b) => a.localeCompare(b)).forEach((name, index) => { hues[name] = index < QK.HUES ? "p" + (index + 1) : "other"; });
     return hues;
   };
-  // A stacked area of layers over time: times is each column's time in seconds, layers [{name, values, hue}] bottom
-  // first, and ceiling the most the stack may reach, drawn as a dashed line. span is the seconds the x axis covers,
-  // ending at the last time; a gap longer than gap seconds between two columns is left empty.
-  QK.stack = function (times, layers, ceiling, span, gap) {
-    const svg = QK.svg, width = 1000, height = 150, pad = 18, end = times[times.length - 1], top = Math.max(ceiling || 0, 1);
-    const x = at => (1 - (end - at) / span) * width, y = value => height - pad - Math.min(top, value) / top * (height - pad - 6);
-    const runs = [];  // spans of columns with no gap longer than gap between them
-    times.forEach((at, index) => { if (!index || at - times[index - 1] > gap) runs.push([]); runs[runs.length - 1].push(index); });
-    const base = times.map(() => 0);
-    const shapes = layers.flatMap(layer => {
-      const low = base.slice(), high = base.map((value, index) => value + (layer.values[index] || 0));
-      high.forEach((value, index) => { base[index] = value; });
-      return runs.filter(run => run.length > 1).map(run => svg("polygon", { class: "layer " + layer.hue,
-        points: run.map(index => `${x(times[index]).toFixed(1)},${y(high[index]).toFixed(1)}`).concat(
-          run.slice().reverse().map(index => `${x(times[index]).toFixed(1)},${y(low[index]).toFixed(1)}`)).join(" ") },
-        svg("title", null, layer.name)));
-    });
-    return svg("svg", { class: "stack", viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", role: "img",
-      "aria-label": "Slots in use by project" },
-      shapes,
-      ceiling ? svg("line", { class: "ceiling", x1: 0, x2: width, y1: y(ceiling), y2: y(ceiling) }) : null,
-      svg("line", { class: "base", x1: 0, x2: width, y1: height - pad, y2: height - pad }));
-  };
   // A number tile: its label, its value, and the sparkline and caption beneath it when there is a trend to draw.
   // change, when given, is a chip beside the value: {text, tone} with tone good, bad or flat.
   QK.number = function (label, value, chart, caption, change) {
@@ -262,6 +270,15 @@
         title: "Entries that came back each hour, last 24 hours" }), hourly),
       QK.number("Median gate", typeof trend.medianGateSeconds === "number" ? QK.span(trend.medianGateSeconds) : "–",
         QK.spark(gates, { title: "Seconds of each passing gate run, oldest first" }), "last " + QK.count(gates.length, "passing run")));
+  };
+  // A section folded under its heading until opened; the browser remembers the choice by name.
+  QK.fold = function (name, heading, note, ...children) {
+    let open = false;
+    try { open = localStorage.getItem("qk-fold-" + name) === "open"; } catch (error) { /* no storage */ }
+    if (new URLSearchParams(location.search).get(name) === "open") open = true;
+    const element = QK.h("details", { class: "fold", open }, QK.h("summary", null, heading, QK.h("span", { class: "muted" }, note)), ...children);
+    element.addEventListener("toggle", () => { try { localStorage.setItem("qk-fold-" + name, element.open ? "open" : "closed"); } catch (error) { /* no storage */ } });
+    return element;
   };
   QK.fill = function (element, ...children) { element.replaceChildren(...children.flat(Infinity).filter(Boolean)); };
   QK.span = function (seconds) {
