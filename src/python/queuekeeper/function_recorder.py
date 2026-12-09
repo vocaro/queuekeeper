@@ -148,7 +148,7 @@ def modules_loaded(state):
 def finish():
     state = STATE
     if state is None or os.getpid() != state.pid: return
-    record = {"owner": state.owner, "pid": state.pid, "opaque": state.opaque, "modules": modules_loaded(state),
+    record = {"owner": state.owner, "parent": os.getppid(), "pid": state.pid, "opaque": state.opaque, "modules": modules_loaded(state),
               "buckets": {name: {"functions": sorted(found["functions"]), "files": sorted(found["files"]),
                                  "dirs": sorted(found["dirs"]), "opaque": found["opaque"]}
                           for name, found in state.buckets.items()}}
