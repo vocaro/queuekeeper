@@ -28,7 +28,7 @@ Name any setting, command, exit code or plugin behavior they need to act on.
 Run focused tests with:
 
 ```sh
-python3 scripts/qk unittest -s tests integration.test_merge_queue.Landing
+python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landing
 ```
 
 Replace the example with the relevant module, class or test. Run the configured full gate with

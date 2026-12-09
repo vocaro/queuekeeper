@@ -10,7 +10,7 @@ Read [AGENTS.md](AGENTS.md) and the [developer guide](doc/developer_guide.md#wor
 You need macOS and Python 3.14 or newer. Run tests through Queuekeeper's own admission:
 
 ```sh
-python3 scripts/qk unittest -s tests integration.test_merge_queue.Landing
+python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landing
 python3 scripts/qk run gate
 ```
 

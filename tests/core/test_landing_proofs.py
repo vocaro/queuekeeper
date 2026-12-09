@@ -1,6 +1,6 @@
 """The proofs that a commit's work is in a base branch, against throwaway repositories.
 
-The cases for a negated closing claim, and for the merges a branch brings in, are in test_merge_queue.py."""
+The cases for a negated closing claim, and for the merges a branch brings in, are in the test_merge_queue_*.py modules."""
 import os
 from pathlib import Path
 import shutil

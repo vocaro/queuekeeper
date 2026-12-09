@@ -1,5 +1,5 @@
 """What a lane waits for, as qk run records it: each kind of wait, its clearing, and its coming back from the second
-Mac (lane_wait, offload_host.relay_wait). tests/test_merge_queue.py's RoundAccount reads it as `qk queue status` does."""
+Mac (lane_wait, offload_host.relay_wait). tests/integration/test_merge_queue_status.py's RoundAccount reads it as `qk queue status` does."""
 import contextlib
 from datetime import datetime, timedelta, timezone
 from io import StringIO

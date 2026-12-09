@@ -1906,7 +1906,7 @@ it reports skipped XCTest tests as passed and prints no total to count.
 `qk unittest` discovers a suite as unittest does and runs each module in its own process.
 
 - **Selecting.** Name modules, classes or tests after the options
-  (`qk unittest -s tests integration.test_merge_queue.Landing`), or filter with `-k PATTERN`, an
+  (`qk unittest -s tests integration.test_merge_queue_landing.Landing`), or filter with `-k PATTERN`, an
   fnmatch pattern or substring on the test ID. `-p PATTERN` limits discovery by file name, and
   repeats. A name or pattern that selects nothing exits 5 and runs nothing.
 - **Splitting.** `--split class` or `--split test` runs each class or test in a process of its own;
