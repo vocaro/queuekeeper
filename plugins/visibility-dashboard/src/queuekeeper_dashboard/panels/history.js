@@ -218,8 +218,6 @@ QK.panel("history", {
       period(),
       all ? h("div", { class: "card" }, h("h2", null, "By repository", h("span", { class: "muted" }, "Today, against yesterday at this time")),
         repositories()) : null,
-      // Lane runs and timing are for digging into the queue's behavior: folded until opened, which the browser remembers.
-      QK.fold("details", "Details", "Lane runs and timing on each Mac",
       h("div", { class: "card" }, h("h2", null, "Lane runs", all ? h("span", { class: "chips", role: "group", "aria-label": "Color the runs by" },
           [["repository", "By repository"], ["status", "By result"]].map(([value, label]) => h("button", { type: "button",
             "aria-pressed": String((value === "repository") === byRepository),
@@ -233,6 +231,8 @@ QK.panel("history", {
           h("span", null, h("i", { class: "dot danger" }), "failed"), h("span", null, h("i", { class: "dot unknown" }), "unmeasured")],
           h("span", null, "Today, by Mac. Thin bars are lanes other than the gate." + (all ? " Every repository's runs share their Macs." : "") + " A bar opens its log.")) : null),
       all ? null : h("div", { class: "card" }, h("h2", null, "Gate duration", h("span", { class: "muted" }, runs.length ? "Last " + QK.count(runs.length, "passing run") : "")), durations()),
+      // Lane timing is for digging into a lane's baseline: folded until opened, which the browser remembers.
+      QK.fold("lane-timing", "Lane timing", "Each lane's baseline on each Mac",
       h("div", { class: "card" }, h("h2", null, "Lane timing", h("span", { class: "muted" }, "Each lane's baseline on this Mac against its recent passing runs")), baselines())));
   },
 });

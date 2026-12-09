@@ -11,11 +11,23 @@
   // column is never wider than WIDEST, so one queue stays a column.
   function tower(data, context, hues) {
     const h = QK.h, svg = QK.svg, now = Date.now() / 1000;
-    const MIN = 44, PX = 11, GAP = 14, W = 900, PER_ROW = 5, WIDEST = 260, SHOWN = 6, TALLEST = 420, STEP = 3, LANDED = 5;
+    const MIN = 44, PX = 11, GAP = 14, W = 900, PER_ROW = 5, WIDEST = 420, SHOWN = 6, TALLEST = 420, STEP = 3, LANDED = 5;
     const repos = (data.repositories || []).filter(one => !one.error);
     if (!repos.length) return h("p", { class: "sub" }, "No repository has a queue yet. One appears here once qk land or qk queue add is run in it.");
     const fit = (value, most) => (value = String(value || "")).length > most ? value.slice(0, Math.max(1, most - 1)) + "…" : value;
     const clock = at => QK.clock(at).replace(/:\d\d$/, "");  // as the lists say a landing, to the minute
+    const ago = at => { const minutes = Math.max(1, Math.round((now - at) / 60)); return minutes < 60 ? minutes + "m ago" : minutes < 1440 ? Math.round(minutes / 60) + "h ago" : Math.round(minutes / 1440) + "d ago"; };
+    // A subject in as many lines of chars as fit, broken between words, the last cut with an ellipsis.
+    const wrap = (value, chars, most) => {
+      const words = String(value || "").split(/\s+/).filter(Boolean), lines = [];
+      while (words.length && lines.length < most) {
+        let line = words.shift();
+        while (words.length && (line + " " + words[0]).length <= chars) line += " " + words.shift();
+        lines.push(line);
+      }
+      if (words.length) lines[lines.length - 1] = fit(lines[lines.length - 1] + " " + words.join(" "), chars);
+      return lines.map(line => fit(line, chars));
+    };
     const lands = one => one.landing && typeof one.landing.to === "number" ? one.landing.to : null;
     let columns = repos.map(repo => {
       const round = (data.rounds || []).find(one => one.repository === repo.name);
@@ -59,7 +71,7 @@
         last.length ? h("ul", { class: "rows tower-landed" }, last.map(one => h("li", { class: one.state === "landed" ? null : "back" },
           QK.tag(one.repository, hues[one.repository]),
           h("a", { class: "ellipsis", href: QK.href(one.repository, "queue", { entry: one.id }) }, one.subject || one.id),
-          h("span", { class: "sub nowrap" }, (one.state === "landed" ? "landed " : "came back ") + Math.max(1, Math.round((now - one.settled) / 60)) + "m ago")))) : null,
+          h("span", { class: "sub nowrap" }, (one.state === "landed" ? "landed " : "came back ") + ago(one.settled))))) : null,
         idle.length > 1 ? h("p", { class: "sub" }, "Queues: ", named, idle.length > 8 ? " and " + (idle.length - 8) + " more" : "") : null];
     }
     // Below main, a column's last LANDED, then how many more settled today, which the day's count (settledToday) says.
@@ -94,14 +106,14 @@
           column.held ? "held, nothing waiting" : "nothing waiting"));
         for (const block of column.blocks) {
           const height = tall(block), top = y - height, first = block.entries[0];
-          const label = block.more ? "+" + block.more + " more" : fit(first.subject || first.id, chars);
+          const label = block.more ? ["+" + block.more + " more"] : wrap(first.subject || first.id, chars, Math.max(1, Math.floor((height - 26) / 17)));
           const item = [svg("title", null, block.entries.map(one => one.subject).join("\n")),
             svg("rect", { class: "block " + block.kind, x: x + 4, y: top, width: width - 8, height, rx: 6 })];
           if (block.kind.startsWith("testing") && !block.kind.includes("waiting") && block.began) {
             const share = block.kind.includes("late") ? 1 : Math.max(0, Math.min(1, (now - block.began) / Math.max(60, block.top - block.began)));
             item.push(svg("rect", { class: "progress" + (block.kind.includes("late") ? " late" : ""), x: x + 4, y: top + height * (1 - share), width: width - 8, height: height * share, rx: 6 }));
           }
-          item.push(svg("text", { class: "jobname", x: x + 12, y: top + 18 }, label),
+          item.push(...label.map((line, at) => svg("text", { class: "jobname", x: x + 12, y: top + 18 + at * 17 }, line)),
             svg("text", { class: "when" + (block.kind.includes("late") ? " warning" : ""), x: x + width - 12, y: top + height - 8, "text-anchor": "end" }, block.when));
           if (block.entries.length > 1 && !block.more) item.push(svg("text", { class: "when", x: x + 12, y: top + height - 8 }, "+" + (block.entries.length - 1)));
           parts.push(svg("a", { href: block.more ? QK.href(column.name, "queue") : QK.href(column.name, "queue", { entry: first.id }) }, item));
@@ -109,7 +121,7 @@
         }
         column.landed.forEach((one, at) => {
           const ry = mainY + 24 + at * 33, back = one.state !== "landed";
-          const said = (back ? "came back " : "") + Math.max(1, Math.round((now - one.settled) / 60)) + "m ago";
+          const said = (back ? "came back " : "") + ago(one.settled);
           parts.push(svg("a", { href: QK.href(one.repository || column.name, "queue", { entry: one.id }) }, svg("title", null, one.subject),
             svg("rect", { class: "block " + (back ? "back" : "landed"), x: x + 4, y: ry, width: width - 8, height: 28, rx: 6 }),
             svg("text", { class: "jobname", x: x + 12, y: ry + 18 }, fit(one.subject, Math.max(3, chars - Math.ceil(said.length * 0.85) - 2))),
