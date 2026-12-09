@@ -168,21 +168,28 @@ package: `the first notification_enqueue from com.miui.cleaner`.
 ### What a real phone did
 
 Tried on 2026-12-09 on one phone: a Xiaomi 14T (model 2406APNFAG), HyperOS 1.0, Android 14 (API 34), adb 37.0.3 on
-macOS 27.2, over a cable and, for the address form, over Wi-Fi (vocaro/queuekeeper#243).
+macOS 27.2, over a cable and over Wi-Fi, by address and by wireless-debugging service name (vocaro/queuekeeper#243).
 
 - **Naming.** The cable serial, 16 letters and digits, is a physical device and is recorded as adb prints it. After
   `adb tcpip 5555` and `adb connect ADDRESS:5555` the same phone also listed as an address, which is a physical device
-  reached over the network (transport `tcp`). A wireless-debugging service name (`adb-SERIAL-xxxx._adb-tls-connect._tcp`)
-  has not been tried: it needs `adb pair`, which asks the owner for a code.
+  reached over the network (transport `tcp`). With Wireless debugging turned on, `adb mdns services` listed the phone
+  as `adb-SERIAL-xxxx._adb-tls-connect._tcp` at an address and port of its own, and `adb connect` to either that
+  address or the service name connected with no `adb pair`; this Mac's key had been accepted over the cable earlier. The
+  service name is a physical device whose serial number is the part after `adb-`, listed as `network` beside the
+  cable, and `devices reserve --device` and `devices run` took it. A record that holds the same phone under two keys
+  refuses a command that names the service name, since the cable serial appears in it.
 - **Reserving, taking and releasing.** Reserving or taking the phone set Do Not Disturb to priority and `zen_mode`
   read priority at once, after reading off. Releasing it put `zen_mode` back to off. A phone already in priority was
   left as the owner's, over the cable and over Wi-Fi. Reserving a serial that adb does not list succeeds and says that
   its notifications are not silenced.
 - **Health.** A device pass on a serial adb does not list is unmeasured with `adb does not list NAME (SERIAL)`, for a
-  cable serial and for an address after `adb disconnect`. The `unauthorized` and `offline` refusals have not been
-  tried on hardware.
+  cable serial and for an address after `adb disconnect`. After the owner tapped Revoke USB debugging authorizations
+  and the adb server restarted, adb listed the phone `unauthorized` and the refusal read `NAME has not authorized this
+  Mac for USB debugging: the owner accepts the prompt on it`; accepting the prompt with Always allow listed it as a
+  device again. The `offline` refusal has not been tried on hardware.
 - **Watching a run.** A notification posted by `adb shell cmd notification post` while a command ran made `devices
-  run` report it unmeasured and run the command once more, over the cable and over Wi-Fi. See Notifications above for
+  run` report it unmeasured and run the command once more, over the cable and over Wi-Fi, by address and by service
+  name. See Notifications above for
   the events the phone logged.
 - **Reach.** `qk devices status` named the phone before it was recorded (`Seen, not in the record and not declared:
   SERIAL (android, 2406APNFAG, named 'degas')`) and, once declared, which Mac reaches it and how (`by cable`, `by
