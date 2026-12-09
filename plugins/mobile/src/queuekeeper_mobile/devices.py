@@ -1345,6 +1345,11 @@ def main(argv=None):
                       f"nothing; check the selection, such as -only-testing:, or pass --no-tests to a run meant to "
                       f"select none", file=sys.stderr)
                 return UNMEASURED
+            # A build tool that could not put the tests on the device may still end in success.
+            unran = platforms.of(run.devices[args.key]).unran(kept[-1]) if code == 0 and kept else None
+            if unran:
+                print(f"devices: unmeasured: {unran}, so its status 0 measures nothing on {args.key}", file=sys.stderr)
+                return UNMEASURED
             # A command a signal ended has a negative status; a shell reports it as 128 plus the signal.
             return 128 - code if code < 0 else code
         else:

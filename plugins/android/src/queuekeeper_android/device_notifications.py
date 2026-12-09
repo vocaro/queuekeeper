@@ -7,10 +7,12 @@ is confirmed, which the Apple plugin's never is. The mode the device was in befo
 
 The watch reads the device's event log, `adb logcat -b events`, for notification_enqueue and notification_alert:
 an enqueue is any notification posted, an alert one that sounded, vibrated or blinked, which a heads-up banner goes
-with. Only an alert, or an enqueue from a package outside the run's own while Do Not Disturb was off, counts as a
-notification that reached the run. This was written without an Android phone to try it on (2026-11-18): the event
-tags are Android's own (frameworks/base services EventLogTags), but which of them a banner on a given vendor's build
-logs is unverified.
+with. An alert, or an enqueue from a package outside the run's own, counts as a notification that reached the
+run, whether or not Do Not Disturb is on. The event tags are Android's own (frameworks/base services EventLogTags). On a
+Xiaomi 14T (Android 14, HyperOS 1.0, 2026-12-09) `logcat -b events -v epoch -T 1` is accepted, a posted notification
+logs notification_enqueue from its package and, with Do Not Disturb off, notification_alert with its buzz flag, and
+Do Not Disturb priority leaves the enqueue and suppresses the alert. Xiaomi's own Security Center and Cleaner post
+notifications while an app is installed or uninstalled, which counts like any other app's.
 """
 import os
 import re

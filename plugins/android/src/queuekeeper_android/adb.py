@@ -60,9 +60,21 @@ def run(arguments, *, serial=None, timeout=TIMEOUT, check=True, text=True, envir
     except subprocess.TimeoutExpired:
         raise Failed(f"{' '.join(command[1:])} did not finish within {timeout:g}s") from None
     if check and done.returncode != 0:
-        detail = (done.stderr or done.stdout or "").strip()[-500:] if text else ""
+        detail = excerpt(done.stderr or done.stdout or "") if text else ""
         raise Failed(f"{' '.join(command[1:])} exited {done.returncode}: {detail}")
     return done
+
+
+def excerpt(text, limit=500):
+    """text, stripped, and when it is longer than limit its start and its end around an ellipsis. An Android shell
+    command that fails prints what went wrong on its first line and a stack trace after it: a Xiaomi phone's
+    `settings put secure` answered `java.lang.SecurityException: Permission denial, must have one of:
+    [android.permission.WRITE_SECURE_SETTINGS]` and then 20 lines of frames, of which the old last 500 characters
+    kept none of the cause (2026-12-09, Xiaomi 14T, Android 14)."""
+    text = text.strip()
+    if len(text) <= limit: return text
+    head = limit * 3 // 5
+    return f"{text[:head].rstrip()} … {text[-(limit - head):].lstrip()}"
 
 
 def start_server(environ=None):

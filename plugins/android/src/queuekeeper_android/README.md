@@ -7,8 +7,9 @@ for physical Android phones and tablets.
 It is optional, and the core runs without it. It builds on the [mobile plugin](../../../mobile/src/queuekeeper_mobile/README.md),
 which it shares with the [Apple plugin](../../../apple/src/queuekeeper_apple/README.md). A project may list both.
 It was developed against the Android SDK's command-line tools, emulator 36 and Android 16 (API 36) arm64 images on
-an Apple silicon Mac. Its physical-device paths were written without an Android phone to try them on and are not yet
-verified on hardware.
+an Apple silicon Mac. Its physical-device paths were tried on 2026-12-09 on one phone, a Xiaomi 14T (HyperOS 1.0,
+Android 14), over a cable and over Wi-Fi ([what they did](#what-a-real-phone-did)); no Pixel, Samsung or tablet has
+been tried.
 
 ## Setting it up
 
@@ -152,12 +153,65 @@ Android phone needs no setup by the owner:
 - `devices run` watches the device's event log (`adb logcat -b events`) during the run. A notification from another
   app, or one that sounded or vibrated, makes the run unmeasured, and the run is repeated once.
 
-Which event tags a given vendor's build logs for a heads-up banner is not yet verified on hardware.
+On the Xiaomi 14T a notification logs `notification_enqueue` from its package, and with Do Not Disturb off also
+`notification_alert`, and `logcat -b events -v epoch -T 1` is accepted. With Do Not Disturb on (priority only) the
+enqueue is still logged and the alert is not, so a notification from another app still makes the run unmeasured.
+Xiaomi's own apps, `com.miui.securitycenter` and `com.miui.cleaner`, post notifications while an app is installed or
+uninstalled, so a Gradle run that installs its app can be unmeasured by them twice over. The message names the first
+package: `the first notification_enqueue from com.miui.cleaner`.
 
 ### TalkBack
 
 `talkback.py` reads and restores TalkBack's two secure settings. A run that turns TalkBack on can use
 `talkback.preserved(serial)` to put it back afterward.
+
+### What a real phone did
+
+Tried on 2026-12-09 on one phone: a Xiaomi 14T (model 2406APNFAG), HyperOS 1.0, Android 14 (API 34), adb 37.0.3 on
+macOS 27.2, over a cable and, for the address form, over Wi-Fi (vocaro/queuekeeper#243).
+
+- **Naming.** The cable serial, 16 letters and digits, is a physical device and is recorded as adb prints it. After
+  `adb tcpip 5555` and `adb connect ADDRESS:5555` the same phone also listed as an address, which is a physical device
+  reached over the network (transport `tcp`). A wireless-debugging service name (`adb-SERIAL-xxxx._adb-tls-connect._tcp`)
+  has not been tried: it needs `adb pair`, which asks the owner for a code.
+- **Reserving, taking and releasing.** Reserving or taking the phone set Do Not Disturb to priority and `zen_mode`
+  read priority at once, after reading off. Releasing it put `zen_mode` back to off. A phone already in priority was
+  left as the owner's, over the cable and over Wi-Fi. Reserving a serial that adb does not list succeeds and says that
+  its notifications are not silenced.
+- **Health.** A device pass on a serial adb does not list is unmeasured with `adb does not list NAME (SERIAL)`, for a
+  cable serial and for an address after `adb disconnect`. The `unauthorized` and `offline` refusals have not been
+  tried on hardware.
+- **Watching a run.** A notification posted by `adb shell cmd notification post` while a command ran made `devices
+  run` report it unmeasured and run the command once more, over the cable and over Wi-Fi. See Notifications above for
+  the events the phone logged.
+- **Reach.** `qk devices status` named the phone before it was recorded (`Seen, not in the record and not declared:
+  SERIAL (android, 2406APNFAG, named 'degas')`) and, once declared, which Mac reaches it and how (`by cable`, `by
+  network`); an address with no adb connection read `Reached by no Mac`. `qk doctor` reported nothing wrong with a
+  declared phone that a Mac reached.
+- **TalkBack.** The phone's TalkBack is `com.google.android.marvin.talkback/.TalkBackService`, the name `talkback.py`
+  uses, and both settings read `null` and `0`. Writing them was refused: see below.
+
+#### What a Xiaomi phone needs
+
+Xiaomi's HyperOS stops adb from doing several things unless the owner allows them in Developer options, and an
+unattended run is stopped by each:
+
+- **`Install via USB`** must be on, and every `adb install` then still shows an Allow prompt on the phone
+  (`com.miui.securitycenter`, `AdbInstallActivity`) that the owner must tap within a few seconds. Without it, or
+  unanswered, the install fails with `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user`.
+- **`USB debugging (Security settings)`**, which Xiaomi words as allowing permissions to be granted and input to be
+  simulated through USB debugging, must be on for `adb install -g`, which Gradle's connected-test runner and
+  `adb.install` use (`INSTALL_GRANT_RUNTIME_PERMISSIONS`), for `settings put secure ...`, which TalkBack's
+  `write` uses, and for `input`. Without it each fails with `SecurityException: Permission denial, must have one of:
+  [android.permission.WRITE_SECURE_SETTINGS]` or its sibling. Xiaomi may ask for a Mi account to turn it on.
+- **Android Gradle Plugin 9.5's connected-test runner** printed `AndroidTestRunner failed on SERIAL` when it could
+  not install, and still ended the build in success with no test run. `devices run` now reports that as unmeasured.
+- **Xiaomi's own apps** (`com.miui.securitycenter`, `com.miui.cleaner`) post notifications while an app is installed
+  or uninstalled, so each Gradle run that reinstalls its app is unmeasured by them, twice.
+- **`adb reconnect`** made the phone vanish from adb until the adb server was restarted (`adb kill-server`). Use
+  `adb usb` to restart the phone's adbd instead; the phone listed again within two seconds.
+- **`adb shell svc power stayon true`** is killed on the phone. The owner turns on Stay awake in Developer options,
+  or raises the screen's sleep time, so that a prompt is not missed.
 
 ## Requirements
 
