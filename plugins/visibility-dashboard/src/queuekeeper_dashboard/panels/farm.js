@@ -284,7 +284,7 @@ QK.panel("farm", {
     QK.fill(element, flow, data.hosts ? h("div", { class: "columns" }, data.hosts.map(host))
         : h("div", { class: "card" }, h("h2", null, "Macs"),
           h("p", { class: data.error ? "danger wrap" : "muted" }, data.error || "Reading the Macs…")),
-      h("div", { class: "card" }, h("h2", null, "iOS devices",
+      h("div", { class: "card" }, h("h2", null, "Devices",
         record && record.checkedAt ? h("span", { class: "muted" }, "Checked " + QK.ago(record.checkedAt)) : null),
         !record ? h("p", { class: "sub" }, "Reading device reservations…") : [
           record.error ? h("p", { class: "danger wrap" }, record.error) : null,

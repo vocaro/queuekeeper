@@ -101,7 +101,7 @@ def progress(state, journal, usual, now, modified):
         # A lane named gate is the gate once: not "the gate gate".
         the = "the gate" if lane == "gate" else f"the {lane} gate"
         if gate.get("stuck"):
-            found.append((DANGER, f"{the} is {gate['stuck']}"))
+            found.append((DANGER, f"{the} is {gate['stuck']}", f"{upper(the)} is stuck"))
             continue
         since = gate.get("waitingSince")
         if gate.get("waiting") and isinstance(since, (int, float)):
@@ -163,22 +163,23 @@ def pace(state, journal, usual, now):
 def macs(readings, findings, now):
     """Whether each Mac can be read now and has the memory to work: readings is [{"name", "reading", "readAt"}], each
     reading offload_host.pressure's answer, or None when no Mac could be asked."""
-    if not readings: return sign("macs", UNKNOWN, "no Mac's reading was made")
+    if not readings: return sign("macs", UNKNOWN, "no Mac's reading was made", "Macs not read")
     found = []
     for mac in readings:
         name, reading, at = mac["name"], mac.get("reading"), mac.get("readAt")
         if not isinstance(reading, dict) or reading.get("error"):
             why = reading.get("error") if isinstance(reading, dict) else mac.get("error") or "it did not answer"
-            found.append((UNKNOWN, f"{name} could not be read: {why}"))
+            found.append((UNKNOWN, f"{name} could not be read: {why}", f"{name} not read"))
             continue
         if not isinstance(at, (int, float)) or now - at > STALE:
-            found.append((UNKNOWN, f"{name} was last read {span(now - at) + ' ago' if isinstance(at, (int, float)) else 'never'}"))
+            found.append((UNKNOWN, f"{name} was last read {span(now - at) + ' ago' if isinstance(at, (int, float)) else 'never'}",
+                          f"{name} not read lately"))
             continue
         memory = reading.get("memory")
         memory = MEMORY.get(memory, memory)
         short = [finding for finding in findings or [] if finding.get("mac") == name and finding.get("signal") == "short of memory"]
         if memory == "critical": found.append((DANGER, f"{name}'s memory pressure is critical"))
-        elif short: found.append((WARNING, short[0].get("diagnosis") or f"{name} is short of memory"))
+        elif short: found.append((WARNING, short[0].get("diagnosis") or f"{name} is short of memory", f"{name} is short of memory"))
         elif memory == "warning": found.append((WARNING, f"{name}'s memory pressure is at warning"))
         elif memory != "normal": found.append((UNKNOWN, f"{name}'s memory pressure could not be read"))
         else:
@@ -188,27 +189,37 @@ def macs(readings, findings, now):
         if finding.get("signal") == "held back on a Mac with spare CPU":
             found.append((WARNING, f"a gate is held back on {finding.get('mac')}, which has spare CPU"))
     level = worst(found)[0]
-    texts = [text for found_level, text in found if found_level == level]
+    chosen = [item for item in found if item[0] == level]
+    texts = [item[1] for item in chosen]
     if level == OK: texts = [f"{len(readings)} {'Mac' if len(readings) == 1 else 'Macs'} up, memory normal"]
-    short = None if level == OK or len(texts) == 1 else f"{len(texts)} Macs: see Farm"
+    short = None if level == OK else (chosen[0][2] if len(chosen[0]) > 2 else None) if len(chosen) == 1 \
+        else f"{len(texts)} Macs: see Farm"
     return sign("macs", level, "; ".join(texts), short)
+
+
+def named(devices, said=""):
+    """A few words naming devices, each by its name: one by name, two by both, more by how many; then said."""
+    names = [str(device.get("name") or "a device") for device in devices]
+    who = names[0] if len(names) == 1 else " and ".join(names) if len(names) == 2 else f"{len(names)} devices"
+    return f"{who} {said}".strip()
 
 
 def devices(record, state):
     """Whether the physical devices the round may need can be used: a device a running gate waits for that is not
     connected stops it; one that needs recovery is a warning. With no device recorded the sign is idle."""
-    if record is None: return sign("devices", UNKNOWN, "the devices were not read")
-    if record.get("error"): return sign("devices", UNKNOWN, f"the devices could not be read: {record['error']}")
+    if record is None: return sign("devices", UNKNOWN, "the devices were not read", "Devices not read")
+    if record.get("error"): return sign("devices", UNKNOWN, f"the devices could not be read: {record['error']}", "Devices not read")
     if record.get("deferredTo"): return sign("devices", IDLE, f"managed on {record['deferredTo']}")
     # A device the owner declared always reachable that no Mac has reached for the settle time is an error; one that
     # may be away is offline, which is said and alerts no one.
     declared = record.get("declared") or []
-    errors = [device["text"] for device in declared if device.get("state") == "unreachable" and device.get("absent") == "error"]
-    if errors: return sign("devices", DANGER, "; ".join(errors))
+    errors = [device for device in declared if device.get("state") == "unreachable" and device.get("absent") == "error"]
+    if errors: return sign("devices", DANGER, "; ".join(device["text"] for device in errors), named(errors, "can't be reached"))
     if record.get("declaredError"):
-        return sign("devices", UNKNOWN, f"the declared devices could not be judged: {record['declaredError']}")
-    unknown = [device["text"] for device in declared if device.get("state") == "unknown" and device.get("absent") == "error"]
-    if unknown: return sign("devices", UNKNOWN, "; ".join(unknown))
+        return sign("devices", UNKNOWN, f"the declared devices could not be judged: {record['declaredError']}",
+                    "Declared devices not judged")
+    unknown = [device for device in declared if device.get("state") == "unknown" and device.get("absent") == "error"]
+    if unknown: return sign("devices", UNKNOWN, "; ".join(device["text"] for device in unknown), named(unknown, "not yet reached"))
     offline = "".join(f"; {device['name']} offline since {device.get('since')}" for device in declared
                       if device.get("state") == "unreachable" and device.get("absent") == "offline")
     found = record.get("devices") or []
@@ -218,14 +229,17 @@ def devices(record, state):
     needed = [device for device in found if device.get("name") and device["name"] in waits]
     if record.get("connectionError"):
         level = UNKNOWN if needed else IDLE
-        return sign("devices", level, f"their connections could not be checked: {record['connectionError']}")
+        return sign("devices", level, f"their connections could not be checked: {record['connectionError']}",
+                    "Device connections not checked")
     missing = [device for device in needed if device.get("connection") != "connected"]
     if missing:
         return sign("devices", DANGER, "; ".join(f"a gate waits for {device['name']}, which is "
                                                  f"{'not detected' if device.get('connection') == 'notDetected' else device.get('connection') or 'not connected'}"
-                                                 for device in missing))
+                                                 for device in missing), "A gate waits for " + named(missing))
     recovering = [device["name"] for device in found if device.get("state") == "needs recovery"]
-    if recovering: return sign("devices", WARNING, f"{', '.join(recovering)} needs recovery: `qk devices recover`")
+    if recovering:
+        return sign("devices", WARNING, f"{', '.join(recovering)} needs recovery: `qk devices recover`",
+                    named([{"name": name} for name in recovering], "needs recovery" if len(recovering) == 1 else "need recovery"))
     connected = sum(1 for device in found if device.get("connection") == "connected")
     return sign("devices", OK, f"{connected} of {len(found)} connected{offline}")
 
@@ -273,7 +287,7 @@ def came_back(journal):
     tips = list(dict.fromkeys(tip[:12] for _, _, tip in reversed(settled) if tip))[:3]
     if tips: how += f", recent commits {', '.join(tips)}"
     cause = ": a test, main or a Mac may be at fault" if unknown else ""
-    return sign("cameBack", WARNING, f"{text} came back ({how}){cause}")
+    return sign("cameBack", WARNING, f"{text} came back ({how}){cause}", f"{upper(text)} came back")
 
 
 def forecast(state, usual, now, progressing):
@@ -290,6 +304,29 @@ def forecast(state, usual, now, progressing):
     left = max(usual - (now - min(began)), usual / 4) if began else (usual if inside else 0)
     clears = now + left + (usual if pending else 0)
     return {"waiting": len(waiting), "clearsAt": round(clears)}
+
+
+def summary(verdict, sentence, found, held, waiting, expected, findings):
+    """The verdict in a short plain sentence, from the signs' short forms, for a page's headline: the sentence's
+    detail, such as times, Macs and commands, is the signs' own (their text)."""
+    shorts = lambda level: [item["short"] for item in found if item["level"] == level]
+    joined = lambda said: "; ".join([said[0], *(lower(one) for one in said[1:])]) if len(said) <= 2 \
+        else f"{said[0]}; {lower(said[1])}; and {len(said) - 2} more"
+    if verdict == "held":
+        return "The queue is held for you." if str(held).startswith("for the owner") else "The queue is held."
+    if verdict == "stopped": return f"{entries(len(waiting)).capitalize()} wait, but no worker is running."
+    if verdict == "stuck": return joined(shorts(DANGER)) + "."
+    if verdict == "slow":
+        said = shorts(WARNING) + ([f"Doctor has {len(findings)} finding{'' if len(findings) == 1 else 's'}"] if findings else [])
+        return joined(said) + "."
+    if verdict == "unknown": return "Can't tell: " + lower(joined(shorts(UNKNOWN))) + "."
+    return sentence
+
+
+def lower(text):
+    """text with its first letter small, unless its first word is a name, such as Mac or iPad."""
+    word = text.split(" ", 1)[0]
+    return text if word.startswith("Mac") or not word[1:2].islower() else text[:1].lower() + text[1:]
 
 
 def assess(state, journal, now=None, readings=None, record=None, findings=None, modified=None):
@@ -342,6 +379,7 @@ def assess(state, journal, now=None, readings=None, record=None, findings=None, 
             + " The Macs are ready."
     status = HEALTHY if verdict in ("good", "quiet") else UNKNOWN_STATUS if verdict == "unknown" else ATTENTION
     return {"verdict": verdict, "level": level, "label": label, "sentence": sentence, "signs": found,
+            "summary": summary(verdict, sentence, found, held, waiting, expected, findings),
             "forecast": expected, "usualGateSeconds": round(usual) if usual else None, "findings": findings,
             "exitStatus": status}
 

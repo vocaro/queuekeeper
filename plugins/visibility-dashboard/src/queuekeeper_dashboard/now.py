@@ -135,7 +135,7 @@ def verdict(health, said, began, repository):
     forecast and the signs. began is when the earliest running gate began, for the forecast's bar."""
     level, cast = health["level"], health.get("forecast")
     found = {"id": "verdict", "kind": "verdict", "level": level, "label": health["label"], "summary": said,
-             "text": health["sentence"],
+             "text": health.get("summary") or health["sentence"],
              "signs": [{"id": one["name"], "level": one["level"], "title": one["title"], "text": one.get("short") or one["text"],
                         "detail": one["text"], "link": to_panel(one["panel"], repository),
                         **({"quiet": True} if one["level"] in QUIET else {})} for one in health["signs"]]}

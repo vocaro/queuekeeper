@@ -328,7 +328,8 @@ def verdict(parts):
                           key=lambda sign_: rank(sign_["level"]), default=None)
     def trouble_of(one):
         """(level, label, reason) of a repository's own trouble, or None."""
-        if one["verdict"] in ("held", "stopped"): return one["level"], one["label"], one["sentence"].split(". ")[0].rstrip(".")
+        if one["verdict"] in ("held", "stopped"):
+            return one["level"], one["label"], (one.get("summary") or one["sentence"].split(". ")[0]).rstrip(".")
         worst = own(one)
         if worst and rank(worst["level"]) > rank(health.UNKNOWN):
             return worst["level"], "Stuck" if worst["level"] == health.DANGER else "Slower than usual", worst["short"]
@@ -341,7 +342,7 @@ def verdict(parts):
         if sign_["name"] in SHARED and rank(sign_["level"]) > rank(shared.get(sign_["name"], {}).get("level", health.IDLE)):
             shared[sign_["name"]] = sign_
     shared_bad = [sign_ for sign_ in shared.values() if rank(sign_["level"]) > rank(health.UNKNOWN)]
-    unknown = list(dict.fromkeys(sign_["text"] for sign_ in signs_ if sign_["level"] == health.UNKNOWN))
+    unknown = list(dict.fromkeys(sign_["short"] for sign_ in signs_ if sign_["level"] == health.UNKNOWN))
     said, fine = [], len(read) - len(trouble)
     if trouble:
         said.append(f"{len(trouble)} of {len(parts)} {'needs' if len(trouble) == 1 else 'need'} a look: "
@@ -350,8 +351,8 @@ def verdict(parts):
         names = [name for name, _ in unread]
         said.append(f"{names[0]} cannot be read." if len(names) == 1
                     else f"{', '.join(names[:-1])} and {names[-1]} cannot be read.")
-    said += [health.upper(sign_["text"]) + "." for sign_ in shared_bad]
-    if unknown: said.append("What could not be checked: " + "; ".join(unknown) + ".")
+    said += [sign_["short"] + "." for sign_ in shared_bad]
+    if unknown: said.append("Can't tell: " + "; ".join([unknown[0], *(health.lower(one) for one in unknown[1:])]) + ".")
     if trouble or unread:
         if fine: said.append(f"The other {fine} are fine." if fine > 1 else "The other one is fine.")
     elif any(one["verdict"] != "quiet" for _, one in read):

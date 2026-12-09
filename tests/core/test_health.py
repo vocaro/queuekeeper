@@ -73,6 +73,7 @@ class Verdict(unittest.TestCase):
                 found = assess(moving, readings=readings)
                 self.assertEqual((found["verdict"], found["exitStatus"], found["label"]),
                                  ("unknown", health.UNKNOWN_STATUS, "Can't tell"), found["sentence"])
+                self.assertTrue(found["summary"].startswith("Can't tell: ") and "ssh" not in found["summary"], found["summary"])
                 self.assertEqual(levels(found)["macs"], "unknown")
                 self.assertIn("may be fine", found["sentence"])
         # The devices too, when the round may need them.
@@ -161,6 +162,8 @@ class Verdict(unittest.TestCase):
         found = assess(state({"began": NOW - 60}), record=record(gone))
         self.assertEqual(levels(found)["devices"], "danger")
         self.assertIn("Pad, declared always reachable, is reached by no Mac", found["sentence"])
+        # The summary, a page's headline, names the device in plain words; its times and Macs stay in the sign.
+        self.assertEqual(found["summary"], "iPad can't be reached.")
         # Away, it is offline, said with since when, and no problem.
         away = ("iPhone", "unreachable", "offline", "2026-11-18T08:00:00+00:00", "iPhone is offline")
         found = assess(state({"began": NOW - 60}), record=record(away))
@@ -182,6 +185,7 @@ class Verdict(unittest.TestCase):
         found = assess(state({"began": NOW - 60}), findings=[short])
         self.assertEqual((found["verdict"], levels(found)["macs"]), ("slow", "warning"))
         self.assertIn("fseventsd holds 34 GB", found["sentence"])
+        self.assertEqual(found["summary"], "build-host is short of memory.")
         self.assertNotIn("doctor has", found["sentence"])  # a finding a sign already names is not said twice
         found = assess(state({"began": NOW - 60}), readings=macs(memory=4))
         self.assertEqual((found["verdict"], levels(found)["macs"]), ("stuck", "danger"))
