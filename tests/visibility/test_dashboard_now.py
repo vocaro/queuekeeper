@@ -95,13 +95,16 @@ class Sections(unittest.TestCase):
         found = sections(full())["queue"]
         self.assertEqual((found["heading"], found["summary"]), ("Queue", "2 testing · 2 waiting"))
         testing, following = found["groups"]
-        self.assertEqual((testing["heading"], following["heading"], following["summary"]), ("Testing", "Up next", "in the order it is taken"))
+        self.assertEqual((testing["heading"], testing["summary"], following["heading"], following["summary"]),
+                         ("Testing now", "2 entries in 2 runs", "Waiting", "2 entries · in the order it is taken"))
         batch, stacked = testing["gates"]
         self.assertEqual((batch["title"], batch["facts"], batch["time"]), ("Current batch", ["gate", "testing", "this Mac"], {"at": 50.0, "as": "since"}))
         self.assertEqual(batch["bar"], {"from": 50.0, "low": 250, "high": 400, "lateAt": 450.0,
                                     "text": ["Usually 4m–7m (", {"at": 450.0, "as": "time"}, ")"]})
         # Only the gate lane has a usual range here, and a gate that waits says so rather than its phase.
         self.assertEqual((stacked["title"], stacked["facts"], "bar" in stacked), ("Testing ahead", ["lint", "Waiting"], False))
+        # An entry tested in the batch and ahead of it is shown once, by the first gate that tests it.
+        self.assertEqual((batch["entries"], batch["shows"], stacked["entries"], stacked["shows"]), (["a1"], ["a1"], ["a1", "a2"], ["a2"]))
         one = testing["rows"][0]
         self.assertEqual((one["pill"], one["title"], one["link"]), ({"text": "testing", "tone": "active"}, "Add <b>bold</b>",
                          {"to": "entry", "repository": "alpha", "entry": "a1"}))
@@ -112,7 +115,8 @@ class Sections(unittest.TestCase):
 
     def test_an_unknown_estimate_is_left_out_of_a_rows_facts_and_said_on_the_entrys_page(self):
         row = sections(full())["queue"]["groups"][1]["rows"][0]
-        self.assertEqual((row["facts"], row["landing"]), (["a3"], "unknown: the queue is held"))
+        self.assertEqual((row["facts"], row["landing"], row["landingBrief"]), (["a3"], "unknown: the queue is held", "can't tell yet"))
+        self.assertNotIn("landingBrief", sections(full())["queue"]["groups"][0]["rows"][0])
         facts = {one["label"]: one["text"] for one in now.entry_facts(waiting()[2], "alpha")}
         self.assertEqual((facts["Estimated landing"], facts["Session"]), ("unknown: the queue is held", "s2"))
         self.assertNotIn("Estimated from", facts)
@@ -140,8 +144,8 @@ class Sections(unittest.TestCase):
         found = sections(full())["attention"]
         self.assertEqual((found["heading"], found["summary"]), ("Needs attention", "4 items"))
         self.assertEqual([(row["level"], row["title"]) for row in found["rows"]],
-                         [("danger", "Held"), ("warning", "Came back"), ("notice", "Flaky"), ("warning", "Macs")])
-        held, back, flaky, macs = found["rows"]
+                         [("danger", "Held"), ("warning", "Came back"), ("warning", "Macs"), ("notice", "Flaky")])
+        held, back, macs, flaky = found["rows"]
         self.assertEqual((held["text"], "time" in held, held["links"]), ("The queue is held for the owner", False, []))
         self.assertEqual((back["time"], back["reason"], back["detail"]["text"]), ({"at": 40.0, "as": "ago"}, "Its gate failed.", "its gate failed: fix it"))
         self.assertEqual([one["text"] for one in back["links"]], ["Entry", "Log"])
@@ -149,7 +153,7 @@ class Sections(unittest.TestCase):
         self.assertEqual(macs["links"], [{"text": "Open", "link": {"to": "panel", "panel": "farm", "repository": "alpha"}}])
         # Where every repository is shown, an item names its own and a shared panel opens for all of them.
         rows = sections(full(), several=True)["attention"]["rows"]
-        self.assertEqual((rows[0]["tag"]["repository"], rows[-1]["links"][0]["link"]["repository"]), ("alpha", None))
+        self.assertEqual((rows[0]["tag"]["repository"], rows[2]["links"][0]["link"]["repository"]), ("alpha", None))
         # A reason that is the whole of it has nothing more to open.
         same = answer(attention=[{**ITEMS[1], "detail": ITEMS[1]["reason"]}])
         self.assertNotIn("detail", sections(same)["attention"]["rows"][0])
@@ -169,6 +173,11 @@ class Sections(unittest.TestCase):
         sign, = found["signs"]
         self.assertEqual((sign["title"], sign["text"], sign["detail"], sign["link"]),
                          ("Progress", "Testing 2", "testing 2 entries", {"to": "panel", "panel": "queue", "repository": "alpha"}))
+        # A sign that is fine is quiet, since the verdict says so already; one that is not is not.
+        self.assertTrue(sign["quiet"])
+        loud = full()
+        loud["health"] = {**loud["health"], "signs": [health.sign("progress", health.WARNING, "stalled", "Stalled")]}
+        self.assertNotIn("quiet", sections(loud)["verdict"]["signs"][0])
         slow = full()
         slow["health"] = {**slow["health"], "level": "warning", "forecast": {"waiting": 2, "clearsAt": 20.0}}
         # Slower than usual: around, and late; and with nothing left of the forecast there is no share to fill.
@@ -189,7 +198,35 @@ class Sections(unittest.TestCase):
         self.assertEqual({row["tag"]["text"] for row in testing["rows"]}, {"alpha", "beta"})
         # A place is an entry's in its own repository's queue.
         self.assertEqual([(row["repository"], row["place"]) for row in following["rows"]], [("alpha", 1), ("beta", 1), ("alpha", 2), ("beta", 2)])
-        self.assertEqual(following["summary"], "oldest first, each in its own repository's queue")
+        self.assertEqual(following["summary"], "4 entries · oldest first, each in its own repository's queue")
+
+    def test_every_repositorys_row_has_its_last_settled_entries_and_the_days_count(self):
+        settled = [{"id": f"r{index}", "state": state, "settled": 900.0 - index, "subject": str(index)}
+                   for index, state in enumerate(["landed", "removed", "failed", "landed", "conflict", "landed", "landed"])]
+        found = full()
+        found["recent"] = settled
+        found["overview"]["counts"].update(landed=9, cameBack=2)
+        row, = queue.combine([("alpha", queue.finish("alpha", found), None)], 1000.0)["repositories"]
+        # Newest first, only what landed or came back, queue.LANDED of them, each naming its repository.
+        self.assertEqual([(one["id"], one["repository"]) for one in row["recent"]],
+                         [("r0", "alpha"), ("r2", "alpha"), ("r3", "alpha"), ("r4", "alpha"), ("r5", "alpha")])
+        self.assertEqual(row["settledToday"], 11)
+
+    def test_the_flow_map_is_drawn_from_a_queue_answer(self):
+        found = full()
+        found["flow"] = {"agents": [{"name": "Claude", "waiting": 2, "testing": 2}], "back": {"id": "a0", "agent": "Claude"},
+                         "macs": [{"name": "this Mac", "gates": ["batch"]}]}
+        one = queue.flow_map(queue.finish("alpha", found), "alpha")
+        self.assertEqual(one["queues"], [{"name": "alpha", "waiting": 2, "testing": 2, "held": False, "worker": True}])
+        self.assertEqual((one["agents"][0]["queues"], one["back"]["repository"], one["landed"], one["moving"]), (["alpha"], "alpha", 0, True))
+        self.assertEqual(one["macs"], [{"name": "this Mac", "gates": [{"repository": "alpha", "role": "batch"}]}])
+        self.assertEqual([(gate["role"], gate["repository"], gate["round"]) for gate in one["gates"]],
+                         [("batch", "alpha", "r1"), ("stacked", "alpha", "r1")])
+        every = queue.flow_map(queue.combine([(name, queue.finish(name, found), None) for name in ("alpha", "beta")], 1000.0))
+        self.assertEqual([one["name"] for one in every["queues"]], ["alpha", "beta"])
+        self.assertEqual([(gate["repository"], gate["round"]) for gate in every["gates"]],
+                         [("alpha", "r1"), ("alpha", "r1"), ("beta", "r1"), ("beta", "r1")])
+        self.assertEqual((every["landed"], every["moving"]), (0, True))
 
     def test_a_session_has_its_own_entries_their_gates_and_what_concerns_every_session(self):
         for several in (False, True):

@@ -4907,18 +4907,32 @@ qk serve ../other-project # show another repository too
 
 | Tab | What it shows |
 |---|---|
-| Now | One health verdict across every queue, what needs attention, the day's numbers, a Flow map of entries moving from agents through the queues and Macs to `main`, and every round being tested and entry waiting, with when each may land (a gate tile says what its gate usually takes, as in `Usually 4m 10s–6m 40s (10:47 AM)`, with the time its high end is reached, and how far over it is once it passes that, as in `· 1m 0s over`); an entry's own page adds the session that queued it and what its estimate is from, or why there is none |
-| Farm | Each Mac's slots, load, memory pressure and screen lock, with what runs and waits there; device reservations and connections |
-| Trends | The last 7 or 30 days: landings per day, how often entries came back, gate times and flaky tests; each lane's [timing baseline](#time-limits-and-the-gates-budget) on this Mac, its p90 and any fail threshold drawn over its recent passing runs, with where its history was marked stale, or how many more passing runs it needs |
+| Now | One health verdict across every queue, with only the signs that are not fine; what needs attention, a flaky test last as one line; the Queues picture; every run being tested and every entry waiting, with when each may land (a run says what its gate usually takes, as in `Usually 4m–7m (10:47 AM)`, with the time its high end is reached, and how far over it is once it passes that, as in `· 1m over`); an entry's own page adds the session that queued it and what its estimate is from, or why there is none |
+| Farm | The Flow map of entries moving from agents through the queues and Macs to `main`; each Mac's slots and CPU, with its load, memory pressure and screen lock shown only when they hold work back, and what runs and waits there; device reservations and connections |
+| Trends | The last 7 or 30 days: landings per day, how often entries came back, gate times and flaky tests, and each repository's day so far; under Details, today's lane runs on each Mac and each lane's [timing baseline](#time-limits-and-the-gates-budget), its p90 and any fail threshold drawn over its recent passing runs, with where its history was marked stale, or how many more passing runs it needs |
 | Activity | Each round, newest first, with how each entry ended and links to every lane's log |
 | Logs | A log with its failures marked and its passing suites folded; reached from any lane, failure or entry |
 
 - It shows every repository whose queue has run while the feature was on. The picker in the
   header narrows any tab to one.
+- It is light or dark as the browser's setting is.
 - It only reads: it has no buttons that change the queue.
 - It listens on `127.0.0.1` only. `--bind ADDRESS` serves another address, with no sign-in, so
   anyone who can reach it can read the queue and its logs.
 - Serving again replaces a dashboard already on the port; `--no-replace` refuses instead.
+
+The Queues picture, on Now when every repository is shown, draws each repository's queue as a
+column over a line for `main`. What is being tested sits at the bottom, filling as its run goes, with
+a dashed amber outline while it waits for a Mac; what waits is stacked on top in the order it is taken,
+each block taller the longer it is expected to take and marked with when it may land, or "time
+unknown". Below `main` are the last five entries that landed, or came back in red, newest first, and
+how many more settled today, which opens Trends. A held queue has a red outline and says "held"; a
+queue with no worker says so. A column shows six blocks and folds the rest into one, such as "+20
+more". Past five repositories, the idle ones share one column, and the columns wrap into rows of five.
+Hover over a block for its whole subject; click it for its entry.
+
+Where a landing time cannot be told, the lists say why in a few words, such as "time unknown: bisect
+under way", with the whole reason on hover.
 
 `qk dashboard now --json` prints what the Now tab shows, its verdict, what needs attention and the
 queue, as JSON for another program to draw, with no server running. It shows this project's queue,

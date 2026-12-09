@@ -14,6 +14,8 @@ from .. import now as sections
 TITLE, ORDER = "Now", 10  # the Now tab, whose address is still `queue`
 ENTRY = ("id", "state", "subject", "note", "branch", "submitted", "settled", "landedAs", "why", "front", "noGate")
 GATE = ("lane", "mac", "began", "waiting", "waitingSince", "stuck", "entries")
+# The ends an entry can come to that the Queues picture shows below main, newest first, LANDED of them a repository.
+SETTLED, LANDED = ("landed", "failed", "conflict"), 5
 # An entry that came back is Home's to mention for this long.
 NEWS = 3600
 # How far back the Queue tab's Needs attention looks for an entry that came back and a flaky test.
@@ -399,7 +401,10 @@ def combine(parts, now=None, session=None):
                      "health": {key: (found.get("health") or {}).get(key) for key in ("level", "label", "verdict")},
                      "worker": found.get("worker"), "held": found.get("held"), "counts": overview["counts"],
                      "landedTrend": (overview.get("trend") or {}).get("landed") or [], "medianGateSeconds": median,
-                     "testing": len(mine), "gates": len((current or {}).get("gates") or [])})
+                     "testing": len(mine), "gates": len((current or {}).get("gates") or []),
+                     "recent": [{**one, "repository": name} for one in found.get("recent") or []
+                                if one.get("state") in SETTLED][:LANDED],
+                     "settledToday": (overview["counts"].get("landed") or 0) + (overview["counts"].get("cameBack") or 0)})
         for line in overview.get("lines") or []:
             if line.get("level") not in ("danger", "warning"): continue
             if line.get("panel") == "farm": farm_line = farm_line or line
@@ -444,6 +449,29 @@ def combine(parts, now=None, session=None):
               "active": sorted(active, key=submitted), "pending": sorted(pending, key=submitted),
               "flow": {"queues": queues, "agents": agents, "macs": macs_, "back": back}}
     return {**answer, "sections": sections.everywhere(answer, session)}
+
+
+def flow_map(found, name=None):
+    """What the Farm tab's flow map draws, from a Queue answer: one repository's (data), named name, or every
+    repository's (combine) when name is None. It is {queues, agents, gates, macs, back, landed, moving}: a queue
+    for each repository, each agent with the queues it has entries in, each gate of a round being tested and each
+    Mac's gates with their repository, the last entry to come back within NEWS, the day's landings, and whether a
+    worker moves the queue."""
+    flow = found.get("flow") or {}
+    if name is None:
+        return {"queues": flow.get("queues") or [], "agents": flow.get("agents") or [], "macs": flow.get("macs") or [],
+                "back": flow.get("back"), "landed": found["counts"]["landed"], "moving": bool(found.get("worker")),
+                "gates": [{**gate, "round": current.get("name")} for current in found.get("rounds") or []
+                          for gate in current.get("gates") or []]}
+    current = found.get("round") or {}
+    return {"queues": [{"name": name, "waiting": flow.get("waiting", 0), "testing": flow.get("testing", 0),
+                        "held": bool(found.get("held")), "worker": bool(found.get("worker"))}],
+            "agents": [{**one, "queues": [name]} for one in flow.get("agents") or []],
+            "gates": [{**gate, "repository": name, "round": current.get("name")} for gate in current.get("gates") or []],
+            "macs": [{**mac, "gates": [{"repository": name, "role": role} for role in mac.get("gates") or []]}
+                     for mac in flow.get("macs") or []],
+            "back": {**flow["back"], "repository": name} if flow.get("back") else None,
+            "landed": found["overview"]["counts"]["landed"], "moving": bool(found.get("worker")) and not found.get("held")}
 
 
 def everywhere(repositories, query):

@@ -7,9 +7,11 @@ and how pressing it is are decided here. A renderer fills in only what ticks or 
 times the sections give it (at)."""
 import re
 
-from queuekeeper import lane_timing
+from queuekeeper import landing_estimate, lane_timing
 
 ROLES = {"batch": "Current batch", "stacked": "Testing ahead"}
+# A sign at one of these levels is quiet: the verdict already says it, so a renderer may leave it out.
+QUIET = ("ok", "idle")
 # Each entry state's tone; another state's is plain.
 TONES = {"testing": "active", "passed": "active", "landed": "good", "failed": "danger", "conflict": "danger"}
 
@@ -96,6 +98,7 @@ def entry_row(found, repository, several=False):
     for key in ("session", "place"):
         if found.get(key): row[key] = found[key]
     if estimate: row["landing"] = landing(estimate)
+    if estimate and estimate.get("unknown"): row["landingBrief"] = landing_estimate.brief(estimate["unknown"])
     if several and found.get("repository"): row["tag"] = tag(repository)
     return row
 
@@ -134,7 +137,8 @@ def verdict(health, said, began, repository):
     found = {"id": "verdict", "kind": "verdict", "level": level, "label": health["label"], "summary": said,
              "text": health["sentence"],
              "signs": [{"id": one["name"], "level": one["level"], "title": one["title"], "text": one.get("short") or one["text"],
-                        "detail": one["text"], "link": to_panel(one["panel"], repository)} for one in health["signs"]]}
+                        "detail": one["text"], "link": to_panel(one["panel"], repository),
+                        **({"quiet": True} if one["level"] in QUIET else {})} for one in health["signs"]]}
     if cast:
         slow = level == "warning"
         found["forecast"] = {"heading": "Forecast", "text": ["Clears around " if slow else "Clears about ", at(cast["clearsAt"], "time")],
@@ -166,22 +170,30 @@ def attention(items, lines, repository, several=False):
         if one.get("session"): row["session"] = one["session"]
         rows.append(row)
     if not rows: return None
+    rows.sort(key=lambda row: row["level"] == "notice")  # a notice, such as a flaky test, after what needs acting on
     return {"id": "attention", "kind": "needs", "heading": "Needs attention", "summary": plural(len(rows), "item"), "rows": rows}
 
 
 def queue(rounds, active, pending, repository, several=False, session=None):
     """The queue front to back: the rounds being tested, each gate a tile, and the entries in them; then what waits, in
-    the order it is taken, or oldest first where every repository's is shown."""
+    the order it is taken, or oldest first where every repository's is shown. A gate shows the entries it tests that
+    no gate before it shows, so an entry tested twice, in a batch and ahead of it, is drawn once."""
     tiles = [gate_tile(gate, round_.get("usualGateSeconds"), round_.get("name"), repository, several)
              for round_ in rounds for gate in round_.get("gates") or []]
+    shown = set()
+    for tile in tiles:
+        tile["shows"] = [one for one in tile["entries"] if (tile["repository"], one) not in shown]
+        shown.update((tile["repository"], one) for one in tile["shows"])
     rows = lambda found: [entry_row(one, repository, several) for one in found]
-    testing = {"id": "testing", "heading": "Testing", "gates": tiles, "rows": rows(active),
+    testing = {"id": "testing", "heading": "Testing now", "gates": tiles, "rows": rows(active),
+               "summary": f"{plural(len(active), 'entry', 'entries')} in {plural(len(tiles), 'run')}",
                "notes": [bisecting(round_["bisect"], round_.get("repository") if several else None)
                          for round_ in rounds if round_.get("bisect")]}
     if not active and not tiles:
         testing["empty"] = "None of this session's entries is being tested." if session else "Nothing is being tested."
-    following = {"id": "next", "heading": "Up next", "ordered": True, "rows": rows(pending), "gates": [], "notes": [],
-                 "summary": "oldest first, each in its own repository's queue" if several else "in the order it is taken"}
+    order = "oldest first, each in its own repository's queue" if several else "in the order it is taken"
+    following = {"id": "next", "heading": "Waiting", "ordered": True, "rows": rows(pending), "gates": [], "notes": [],
+                 "summary": f"{plural(len(pending), 'entry', 'entries')} · {order}" if pending else ""}
     if not pending:
         following["empty"] = "None of this session's entries waits for a round." if session else "Nothing is waiting for a round."
     return {"id": "queue", "kind": "lists", "heading": "Queue",

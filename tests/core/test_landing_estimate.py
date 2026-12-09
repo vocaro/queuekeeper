@@ -135,6 +135,12 @@ class Estimates(unittest.TestCase):
         self.assertEqual(estimates(None, [entry("a")], events)["a"], {"unknown": "no worker runs"})
         no_load = running(["a"], load=None)
         self.assertIn("no workload", estimates(no_load, [entry("a", "testing")], events)["a"]["unknown"])
+        # Each reason has a few words for a list with no room for it; one it does not know is "can't tell yet".
+        self.assertEqual([estimate.brief(found["unknown"]) for found in (late, bisect, failed, found["s"])],
+                         ["past its usual time", "bisect under way", "a gate failed", "tested ahead"])
+        self.assertEqual(estimate.brief("no worker runs"), "no worker running")
+        self.assertEqual(estimate.brief("a docs round ahead has fewer than 5 comparable passing rounds on any Mac"), "too little history")
+        self.assertEqual(estimate.brief("the running round recorded no start"), "can't tell yet")
 
 
 class Low(unittest.TestCase):

@@ -120,6 +120,18 @@ def unknown(why):
     return {"unknown": why}
 
 
+# The few words a list with no room for an unknown estimate's whole reason gives instead, by a phrase each reason
+# above holds, the first that matches; any other reason is "can't tell yet".
+BRIEF = (("bisect", "bisect under way"), ("gate failed", "a gate failed"), ("no worker", "no worker running"),
+         ("stacked on", "tested ahead"), ("beside the running", "tested ahead"), ("past the p90", "past its usual time"),
+         ("fewer than", "too little history"))
+
+
+def brief(why):
+    """A few words for why an estimate is unknown (BRIEF), for a list with no room for the whole reason."""
+    return next((words for phrase, words in BRIEF if phrase in why), "can't tell yet")
+
+
 def plan(waiting, kind_of):
     """The rounds the worker makes of waiting, its entries outside the running round in order, by Worker.choose and
     Worker.docs_ahead: [(kind, [entry, ...])], kind "push" for a passed batch, else kind_of(batch, alone)'s, one of

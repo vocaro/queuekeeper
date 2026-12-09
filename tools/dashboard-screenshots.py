@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Retake the README's screenshots of the dashboard: assets/dashboard-TAB.png for each tab shown there, but for the
-Now tab (`queue`) assets/dashboard-home.svg, its picture with the Flow map's dots moving in it as they do on the page.
+"""Retake the README's screenshots of the dashboard: assets/dashboard-TAB.png for each tab shown there, in the dark
+theme, and assets/dashboard-TAB-light.png in the light one, for the README to show each reader the one their own
+setting asks for. The Farm tab is also assets/dashboard-farm.svg (and -light.svg), its picture with the Flow map's
+dots moving in it as they do on the page.
 
-    python3 tools/dashboard-screenshots.py                    Now (queue), Farm, Trends (history) and Activity, in the dark theme
+    python3 tools/dashboard-screenshots.py                    Now (queue), Farm, Trends (history) and Activity, in both themes
     python3 tools/dashboard-screenshots.py --tabs logs activity
     python3 tools/dashboard-screenshots.py --theme light --out /tmp/shots
     python3 tools/dashboard-screenshots.py --compare ../queuekeeper-before
@@ -22,7 +24,7 @@ this script fixes, and one more script on the page, which reports the page's hei
 tall as its tab.
 
 The Flow map is drawn by the page as an SVG whose dots move by SVG's own animation (animateMotion), with no script.
-So Home is saved as an SVG holding its picture, with the map as the page drew it laid over the picture's own, where the
+So Farm is saved as an SVG holding its picture, with the map as the page drew it laid over the picture's own, where the
 page says it is, and the stylesheet's Flow rules and the theme's colors written in. A README shows it as an image,
 moving.
 
@@ -37,8 +39,8 @@ to another Mac, which may have no Chrome and would keep the pictures in its own 
 
     python3 tools/dashboard-screenshots.py --check-motion FOLDER
 
-checks that Home's dots move. Headless Chrome's --virtual-time-budget does not advance SVG's animation, so two pictures
-taken that way show the dots in one place however fine the image is. This instead opens assets/dashboard-home.svg (the
+checks that Farm's dots move. Headless Chrome's --virtual-time-budget does not advance SVG's animation, so two pictures
+taken that way show the dots in one place however fine the image is. This instead opens assets/dashboard-farm.svg (the
 one in --out) in headless Chrome over its DevTools pipe, pauses the image's clock and sets it to each of MOTION_TIMES,
 saves the Flow map then as FOLDER/flow-at-Ts.png, and says where each dot was: exit 0 when a dot is somewhere else at
 each time, 1 when none moved (vocaro/queuekeeper#237)."""
@@ -128,9 +130,11 @@ WAITING = [
     {"id": E["0413"], "state": "testing", "subject": "Fix the share sheet on iPad",
      "branch": "claude/issue-42-share-sheet-ipad", "submitted": ago(365), "by": "Claude", "landing": ESTIMATE},
     {"id": E["0415"], "state": "queued", "subject": "Add VoiceOver labels to the editor toolbar",
-     "branch": "toolbar-labels", "submitted": ago(120), "by": "Person"},
+     "branch": "toolbar-labels", "submitted": ago(120), "by": "Person",
+     "landing": {"from": ago(-780), "to": ago(-1200), "rounds": 2, "basis": []}},
     {"id": E["0416"], "state": "queued", "subject": "Show progress while a notebook imports",
-     "branch": "claude/import-progress", "submitted": ago(45), "by": "Claude"},
+     "branch": "claude/import-progress", "submitted": ago(45), "by": "Claude",
+     "landing": {"from": ago(-780), "to": ago(-1200), "rounds": 2, "basis": []}},
 ]
 
 RECENT = [
@@ -267,14 +271,8 @@ PANELS["history"]["daily"] = [
     {"day": time.mktime(time.localtime(NOW - 86400 * back)[:3] + (0, 0, 0, 0, 0, -1)), "landed": 9 + (back * 5) % 7 + (0 if back > 6 else 3),
      "cameBack": (back * 3) % 4 // 2 + (1 if back > 6 else 0), "flaky": back % 3 // 2, "medianGateSeconds": 250 + (back * 13) % 40,
      "gateShares": [round(0.85 + ((back * 7 + step) % 9) / 20, 2) for step in range(4)]} for back in range(13, -1, -1)]
-# The farm's last hour, a reading every 10 seconds: each Mac's load drifting, and the slots by project.
-PANELS["farm"]["samples"] = [
-    {"at": ago(3600 - 10 * step), "most": 8,
-     "macs": {"here": {"cpuBusy": 38, "load": round(5 + 2 * ((step * 7) % 11) / 11, 1)},
-              "second": {"cpuBusy": 90, "load": round(11 + 4 * ((step * 5) % 13) / 13, 1)}},
-     "projects": {"orbit-game": 3 if step > 320 else 1 + (step // 90) % 2, "lumen-ios": 4 if step > 335 else 2 if step > 120 else (step // 40) % 3,
-                  "fieldnotes": 1 if 150 < step < 260 else 0}}
-    for step in range(361)]
+# The Farm tab's flow map is drawn from the queues' answers when the page asks (everywhere, App).
+PANELS["farm"]["flow"] = None
 # The Trends tab's samples are drawn at random, as real work is uneven, from a seed, so that every run draws the same.
 RNG = random.Random(2026)
 
@@ -386,13 +384,16 @@ LOGS = [{"name": "worker.log", "size": 48213, "modified": ago(3)},
 ORBIT = time.strftime("%Y%m%d-%H%M%S", time.localtime(ago(431))) + "-9e21b4c0"
 NOTES = time.strftime("%Y%m%d-%H%M%S", time.localtime(ago(95))) + "-51f0c3e8"
 LEVEL = {"id": "qk0420-level-select", "state": "testing", "subject": "Remember the last level played",
-         "branch": "codex/level-select", "submitted": ago(980), "by": "Codex"}
+         "branch": "codex/level-select", "submitted": ago(980), "by": "Codex",
+         "landing": {"from": ago(-60), "to": ago(-150), "rounds": 1, "basis": []}}
 HINTS = {"id": "qk0423-level-hints", "state": "queued", "subject": "Offer a hint after three failed tries",
-         "branch": "codex/level-hints", "submitted": ago(210), "by": "Codex"}
+         "branch": "codex/level-hints", "submitted": ago(210), "by": "Codex",
+         "landing": {"from": ago(-500), "to": ago(-720), "rounds": 2, "basis": []}}
 LEVELS = {"id": "qk0381-level-timer", "state": "landed", "subject": "Pause the level timer while the game is in the background",
           "branch": "codex/level-timer", "landedAs": "3b8e51c0d7a2f9", "submitted": ago(3900), "settled": ago(2900), "by": "Codex"}
 SYNC = {"id": "qk0402-sync-conflicts", "state": "testing", "subject": "Show both versions when a sync conflicts",
-        "branch": "worktree-agent-a5181cd05a8167cb", "submitted": ago(160), "by": "Claude"}
+        "branch": "worktree-agent-a5181cd05a8167cb", "submitted": ago(160), "by": "Claude",
+        "landing": {"from": ago(-200), "to": ago(-420), "rounds": 1, "basis": []}}
 JOURNAL = {"id": "qk0398-journal-export", "state": "landed", "subject": "Export a journal as Markdown",
            "branch": "claude/journal-export", "landedAs": "77c1e0d4a9b2f3", "submitted": ago(5200), "settled": ago(4100), "by": "Claude"}
 DOCK = {"id": "qk0217-dock-badge", "state": "landed", "subject": "Badge the Dock icon with the unread count",
@@ -468,7 +469,9 @@ OTHER_LOGS = {"orbit-game": [{"name": "worker.log", "size": 20117, "modified": a
 
 def everywhere(tab, query, data=MADE_UP):
     """What a tab is answered for every repository at once, from each one's made-up answer."""
-    if tab == "farm": return PANELS["farm"]
+    if tab == "farm":  # the Macs are every project's already; the flow map is every repository's queue
+        queue = panels.load("queue")
+        return {**PANELS["farm"], "flow": queue.flow_map(queue.combine([(name, found["queue"], None) for name, found in data.items()]))}
     if tab == "about": return panels.load("about").answer()
     if tab == "logs":
         listed = sorted(({**log, "repository": name} for name, found in ((REPOSITORY, LOGS), *OTHER_LOGS.items()) for log in found),
@@ -524,7 +527,8 @@ class App(server.App):
                             if entry["id"] == query["admission"]:
                                 detail = {**entry, "state": state, "host": host["name"], "kind": "ordinary", "pid": 4021,
                                           "process": "running", "origin": {"repository": "fieldnotes", "branch": "codex/sync-tests"}}
-                return {**PANELS["farm"], "admission": detail}
+                return {**PANELS["farm"], "admission": detail, "flow": None}
+            if parts[3] == "farm": return {**own["farm"], "flow": panels.load("queue").flow_map(own["queue"], REPOSITORY)}
             return logs(query) if parts[3] == "logs" else own[parts[3]]
         raise server.Refused(404, "no such address")
 
@@ -873,7 +877,8 @@ def main(argv):
                                      "of the dashboard, from made-up data.")
     parser.add_argument("--tabs", nargs="+", default=["queue", "farm", "history", "activity"], choices=TABS, metavar="TAB",
                         help="the tabs to take (default: queue farm history; also activity, logs and about)")
-    parser.add_argument("--theme", choices=("dark", "light"), default="dark", help="the page's theme (default dark)")
+    parser.add_argument("--theme", choices=("both", "dark", "light"), default="both",
+                        help="the page's theme: both (the default), each picture in dark and in light, or one")
     parser.add_argument("--out", type=Path, default=CHECKOUT / "assets", metavar="FOLDER",
                         help="where the pictures go (default: this checkout's assets)")
     parser.add_argument("--chrome", default=CHROME, metavar="PATH", help="the Chromium browser to take them with")
@@ -881,7 +886,7 @@ def main(argv):
     mode.add_argument("--compare", type=Path, metavar="CHECKOUT",
                       help="compare all dashboard pages with another checkout at a fixed time")
     mode.add_argument("--check-motion", type=Path, metavar="FOLDER", help="take no pictures; check that the Flow map's "
-                        "dots in --out's dashboard-home.svg move, saving a still of the map at each time to FOLDER")
+                        "dots in --out's dashboard-farm.svg move, saving a still of the map at each time to FOLDER")
     args = parser.parse_args(argv)
     if os.environ.get(DISPATCHER):
         print(f"dashboard-screenshots: sent to this Mac by {os.environ[DISPATCHER]}, whose checkout the pictures "
@@ -891,32 +896,41 @@ def main(argv):
     if not Path(args.chrome).is_file():
         print(f"dashboard-screenshots: no browser at {args.chrome}; name one with --chrome", file=sys.stderr)
         return 2
-    if args.check_motion: return check_motion(args.chrome, args.out / "dashboard-home.svg", args.check_motion)
+    if args.check_motion: return check_motion(args.chrome, args.out / "dashboard-farm.svg", args.check_motion)
     if args.compare is not None:
-        return compare(str(Path(args.chrome).resolve()), args.theme, args.compare)
+        return compare(str(Path(args.chrome).resolve()), "dark" if args.theme == "both" else args.theme, args.compare)
     args.out.mkdir(parents=True, exist_ok=True)
-    made, failed = serve(args.theme), 0
+    failed = 0
+    for theme in (("dark", "light") if args.theme == "both" else (args.theme,)):
+        failed += take(args, theme)
+    return 1 if failed else 0
+
+
+def take(args, theme):
+    """Take args.tabs in theme into args.out, saying where each went; how many could not be taken. A dark picture is
+    named dashboard-TAB, a light one dashboard-TAB-light; Farm is an SVG holding its picture, under a Flow map that
+    moves, and its still picture too, which the reel shows (tools/dashboard-reel.mjs)."""
+    made, failed, suffix = serve(theme), 0, "" if theme == "dark" else "-light"
     try:
         with tempfile.TemporaryDirectory() as profile:
             for tab in args.tabs:
-                # Home is an SVG that holds its picture, under a Flow map that moves; it is taken as a picture first.
-                target = Path(profile) / "home.png" if tab == "queue" else args.out / f"dashboard-{tab}.png"
+                target = args.out / f"dashboard-{tab}{suffix}.png"
                 address = f"http://{server.BIND}:{made.server_address[1]}/" + ("" if tab == "queue" else f"all/{tab}")
                 target.unlink(missing_ok=True)
                 why, drawn = capture(args.chrome, profile, address, target)
                 if why: failed += 1
-                if why or tab != "queue": print(f"dashboard-screenshots: {tab}: {why or target}", file=sys.stderr if why else sys.stdout)
-                if tab != "queue" or why: continue
-                drawing, home = moving(target.read_bytes(), drawn, args.theme), args.out / "dashboard-home.svg"
+                print(f"dashboard-screenshots: {tab}: {why or target}", file=sys.stderr if why else sys.stdout)
+                if tab != "farm" or why: continue
+                drawing, picture = moving(target.read_bytes(), drawn, theme), args.out / f"dashboard-farm{suffix}.svg"
                 if drawing is None:
                     failed += 1
-                    print("dashboard-screenshots: queue: the page drew no Flow map", file=sys.stderr)
+                    print("dashboard-screenshots: farm: the page drew no Flow map", file=sys.stderr)
                     continue
-                home.write_text(drawing)
-                print(f"dashboard-screenshots: queue: {home}")
+                picture.write_text(drawing)
+                print(f"dashboard-screenshots: farm: {picture}")
     finally:
         made.shutdown()
-    return 1 if failed else 0
+    return failed
 
 
 if __name__ == "__main__":

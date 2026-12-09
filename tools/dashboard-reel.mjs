@@ -61,11 +61,11 @@ function devTools(chrome) {
 
 async function preparePage(scratch) {
   const template = await readFile(join(here, 'dashboard-reel.html'), 'utf8');
-  const home = await readFile(join(assets, 'dashboard-home.svg'), 'utf8');
+  const home = await readFile(join(assets, 'dashboard-farm.svg'), 'utf8');
   const styles = home.match(/<style>([\s\S]*?)<\/style>/)?.[1];
   const map = home.match(/<svg\b[^>]*\bx="[^"]+"[^>]*>[\s\S]*?<\/svg>/)?.[0];
   if (!styles || !map?.includes('<animateMotion')) {
-    throw new Error('Could not find the animated Flow map in assets/dashboard-home.svg.');
+    throw new Error('Could not find the animated Flow map in assets/dashboard-farm.svg.');
   }
   // Keep the viewBox, but remove the map's placement within the dashboard screenshot.
   const flow = map.replace(/^<svg\b[^>]*\bviewBox="([^"]+)"[^>]*>/,
