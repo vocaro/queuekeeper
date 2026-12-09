@@ -88,7 +88,7 @@ alone before a bisect, as it does a `qk unittest` lane's (the user guide's
 
 ```json
 "gate": {
-  "command": ["python3", "scripts/qk", "unity", "test", "--platform", "PlayMode"],
+  "command": ["qk", "unity", "test", "--platform", "PlayMode"],
   "unity": true,
   "failedTests": {"paths": ["lab/Assets/", "lab/Packages/", "lab/ProjectSettings/"]}
 }
@@ -118,7 +118,7 @@ or the Play state is unknown, which is never taken for signed out or for playing
 ## Commands
 
 ```bash
-python3 scripts/qk unity test
+qk unity test
 ```
 
 Runs the project's tests in a batch editor (`--platform PlayMode` for Play mode tests). It reports
@@ -144,7 +144,7 @@ the `unity-license` label, run it as a named lane with that label or as a comman
 `--unadmitted` after `test` runs it with no admission, on this Mac.
 
 ```bash
-python3 scripts/qk unity closed -- ./tools/verification/check.sh --gates
+qk unity closed -- ./tools/verification/check.sh --gates
 ```
 
 Closes the project's editor with SIGTERM, runs the command, and opens the editor again if it closed
@@ -152,7 +152,7 @@ one. An editor that stays open, such as one asking about unsaved changes, is lef
 runs.
 
 ```bash
-python3 scripts/qk unity ready -- ./tools/verification/check.sh --gates
+qk unity ready -- ./tools/verification/check.sh --gates
 ```
 
 Runs the command once a batch run may start on the project, and exits 3 with nothing run when one
@@ -160,7 +160,7 @@ may not. This is what a `"unity": true` lane runs under. `--exclusive` before th
 while an editor on this Mac is in Play mode, as an exclusive lane does.
 
 ```bash
-python3 scripts/qk unity open
+qk unity open
 ```
 
 Opens a linked worktree's editor once, for a `post-checkout` hook. It does nothing in the main
@@ -168,15 +168,15 @@ checkout or after the first time. `--ensure` opens it now, and `--status` only s
 open. A session that needs no editor sets `QUEUEKEEPER_UNITY_OPEN=0`.
 
 ```bash
-UNITY_BIN="$(python3 scripts/qk unity editor)"
-python3 scripts/qk unity run --log gate.log -- "$UNITY_BIN" -batchmode -quit -projectPath "$PWD/lab" -executeMethod Gates.Run -logFile gate.log
+UNITY_BIN="$(qk unity editor)"
+qk unity run --log gate.log -- "$UNITY_BIN" -batchmode -quit -projectPath "$PWD/lab" -executeMethod Gates.Run -logFile gate.log
 ```
 
 For a script that starts Unity itself, as one that runs a project's own gates. `editor` prints the
 binary of the editor the project pins, alone on standard output. `run` runs a batch run and ends it,
 with its import workers, when its log has been silent for ten minutes. It exits with the run's own
 status, or 124 for a run it ended. Such a script checks first that a run may start, with
-`python3 scripts/qk unity ready -- true`.
+`qk unity ready -- true`.
 
 ## Exit statuses
 
