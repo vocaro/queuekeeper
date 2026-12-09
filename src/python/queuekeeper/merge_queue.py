@@ -614,6 +614,32 @@ def git(directory, *arguments, hooks=True, check=False, timeout=GIT_TIMEOUT, sta
     return done
 
 
+# Whether an entry's tip is in a base, by commit IDs and the queue: a bisect integrates the same entries on the same
+# base round after round, and each answer costs 5 to 8 Git calls (vocaro/queuekeeper#257). Commits never change, so an
+# answer Git gave in full, every call exiting 0 or 1, holds for as long as the process runs.
+CONTAINED = {}
+CONTAINED_LIMIT = 4096
+COMMIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def contained(queue, checkout, base, tip):
+    """landing_proofs.contained of tip in base, Git run in checkout, kept for base and tip given as commit IDs."""
+    key = (str(queue.root), base, tip) if COMMIT_ID.fullmatch(base or "") and COMMIT_ID.fullmatch(tip or "") \
+        else None
+    if key in CONTAINED: return CONTAINED[key]
+    whole = True
+    def read(*words):
+        nonlocal whole
+        done = git(checkout, *words)
+        whole = whole and done.returncode in (0, 1)
+        return done
+    how = landing_proofs.contained(read, base, tip)
+    if key and whole:
+        if len(CONTAINED) >= CONTAINED_LIMIT: CONTAINED.clear()
+        CONTAINED[key] = how
+    return how
+
+
 class Hold(ValueError):
     """Why the worker stops, and for whom: OWNER, SESSION or CLEARS (worded, run)."""
     def __init__(self, kind, why):
@@ -5754,7 +5780,7 @@ class Worker:
         applied = []
         add_only = self.add_only_objects()
         for entry in batch:
-            how = landing_proofs.contained(lambda *words: git(self.checkout, *words), base, entry["tip"])
+            how = contained(self.queue, self.checkout, base, entry["tip"])
             if how:
                 self.left_out(entry, LANDED, landedAs=base, why=f"origin/main already holds it ({how})")
                 continue
