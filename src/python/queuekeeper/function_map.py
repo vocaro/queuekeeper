@@ -88,9 +88,12 @@ def aggregate(directory):
         into["data"].update(path for path in bucket["files"] if not (importing and path.endswith(".py")))
         into["dirs"].update(bucket["dirs"])
 
+    pids = {record["pid"] for record in shards}
+    importing = {}   # what a shard's own children did before its first test: shared by that shard's classes alone
     for record in children:
-        into = owned.setdefault(record["owner"], {"functions": set(), "opaque": False, "modules": set(),
-                                                  "dirs": set(), "data": set()})
+        table = importing if record["owner"] == recorder.IMPORT and record.get("parent") in pids else owned
+        key = record["parent"] if table is importing else record["owner"]
+        into = table.setdefault(key, {"functions": set(), "opaque": False, "modules": set(), "dirs": set(), "data": set()})
         into["modules"].update(record["modules"])
         into["opaque"] = into["opaque"] or record["opaque"]
         for bucket in record["buckets"].values(): merge(into, bucket)
@@ -102,6 +105,10 @@ def aggregate(directory):
         base = {"functions": set(), "opaque": record["opaque"], "modules": set(record["modules"]), "files": set(),
                 "dirs": set(), "data": set()}
         if entered: merge(base, entered, importing=True)
+        shared = importing.get(record["pid"])
+        if shared:
+            for key in ("functions", "modules", "dirs", "data"): base[key].update(shared[key])
+            base["opaque"] = base["opaque"] or shared["opaque"]
         for name, bucket in record["buckets"].items():
             if name.startswith("<"): continue
             into = classes.setdefault(name, {"functions": set(), "opaque": False, "modules": set(), "files": set(),

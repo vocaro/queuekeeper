@@ -294,6 +294,22 @@ class Settings(unittest.TestCase):
 
 
 class Recorder(unittest.TestCase):
+    def test_a_child_that_could_not_record_before_any_test_marks_only_its_shards_classes(self):
+        def bucket(opaque=False):
+            return {"functions": [], "files": [], "dirs": [], "opaque": opaque}
+
+        with tempfile.TemporaryDirectory() as folder:
+            def record(name, **fields):
+                Path(folder, name + function_recorder.RECORD_SUFFIX).write_text(json.dumps(fields))
+
+            record("shard-1", owner=None, pid=10, opaque=False, modules=[], buckets={"m.A": bucket(), "<import>": bucket()})
+            record("shard-2", owner=None, pid=20, opaque=False, modules=[], buckets={"n.B": bucket(), "<import>": bucket()})
+            record("child-1", owner="<import>", parent=10, pid=11, opaque=True, modules=[],
+                   buckets={"<import>": bucket(True)})
+            found = function_map.aggregate(folder)
+        self.assertTrue(found["classes"]["m.A"]["opaque"])
+        self.assertFalse(found["classes"]["n.B"]["opaque"])
+
     def test_a_child_that_asks_for_isolation_does_not_reach_the_record(self):
         state = function_recorder.State("/map", "/root", None)
         recording = {function_recorder.VARIABLE: "/map", "PYTHONPATH": os.pathsep.join(["/x", "/map"])}
