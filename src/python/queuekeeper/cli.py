@@ -18,7 +18,7 @@ import time
 import traceback
 
 from . import pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
-    direct_status, launcher_patch, parallel, pre_push, preflight, processes, remote, resources, run_progress, sandbox, shims, test_map, trial, wait_history
+    direct_status, launcher_patch, parallel, pre_push, preflight, processes, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
 from .config import FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, plugins_of, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
@@ -2391,11 +2391,11 @@ def perform(argv, report):
                 counts = whole and not (tree != root and offered.sent["commit"] != offered.sent.get("head")) \
                     and not receipt.get("checkoutMoved") and not receipt.get("checkoutChanged")
                 remote.keep_here(root, args.lane, receipt, status, counts, results=directory / "results")
-                # A whole passing run of a lane that records a function map keeps it by commit (test_map).
+                # A whole passing run of a lane that records a function map keeps it by commit (function_map).
                 if status == 0 and counts and receipt["project"].get("workingChangesSHA256") == remote.CLEAN:
-                    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError, test_map.Whole):
-                        test_map.keep(root, args.lane, receipt["project"].get("revision"),
-                                      directory / "results" / test_map.MAP_FILE)
+                    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError, function_map.Whole):
+                        function_map.keep(root, args.lane, receipt["project"].get("revision"),
+                                      directory / "results" / function_map.MAP_FILE)
                 if status == 0 and os.environ.get(remote.DISPATCHER):
                     if group is not None and not extra:
                         remote.hand_up_lane(args.lane, receipt, group=True, serial=args.serial)
@@ -2441,14 +2441,14 @@ def perform(argv, report):
             if group is None:
                 command = lane_command(lane, extra)
                 receipt.update(command=command, arguments=extra, timeout=limit)
-                # A whole run of a lane with testMap records which functions each test class enters (test_map).
-                recording = ["--record-map", str(directory / "results" / test_map.MAP_FILE)] \
-                    if whole and test_map.records(lane) else []
+                # A whole run of a lane with testMap records which functions each test class enters (function_map).
+                recording = ["--record-map", str(directory / "results" / function_map.MAP_FILE)] \
+                    if whole and function_map.records(lane) else []
                 if recording: receipt["testMap"] = "recorded"
-                elif extra and os.environ.get(test_map.SELECTION_VARIABLE):
+                elif extra and os.environ.get(function_map.SELECTION_VARIABLE):
                     # The queue chose these test names by a function map, and says how (merge_queue.Worker.gate).
                     with contextlib.suppress(OSError, ValueError):
-                        receipt["testSelection"] = json.loads(Path(os.environ[test_map.SELECTION_VARIABLE]).read_text())
+                        receipt["testSelection"] = json.loads(Path(os.environ[function_map.SELECTION_VARIABLE]).read_text())
                 def execute(on_stop=None):
                     def work():
                         nonlocal command_seconds
