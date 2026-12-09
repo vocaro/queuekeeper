@@ -584,3 +584,5 @@ details.fold[open] { display: flex; flex-direction: column; gap: 16px; }
 .tower text.warning { fill: var(--warn); } .tower text.danger { fill: var(--bad); }
 .tower .block.queued.more { stroke-dasharray: 2 3; }
 .tower .other { fill: var(--muted); } .tower .p7 { fill: var(--p7); } .tower .p8 { fill: var(--p8); } .tower .p9 { fill: var(--p9); } .tower .p10 { fill: var(--p10); } .tower .p11 { fill: var(--p11); } .tower .p12 { fill: var(--p12); }
+.rows.tower-landed > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.rows.tower-landed > li.back a { color: var(--bad); }

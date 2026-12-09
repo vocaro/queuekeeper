@@ -4928,7 +4928,9 @@ each block taller the longer it is expected to take and marked with when it may 
 unknown". Below `main` are the last five entries that landed, or came back in red, newest first, and
 how many more settled today, which opens Trends. A held queue has a red outline and says "held"; a
 queue with no worker says so. A column shows six blocks and folds the rest into one, such as "+20
-more". Past five repositories, the idle ones share one column, and the columns wrap into rows of five.
+more". A queue with nothing testing or waiting has no column; a line below names the idle ones. When
+every queue is idle, the picture says so and lists the last five entries that landed or came back in
+any repository, each with its repository. Past five columns, they wrap into rows of five.
 Hover over a block for its whole subject; click it for its entry.
 
 Where a landing time cannot be told, the lists say why in a few words, such as "time unknown: bisect

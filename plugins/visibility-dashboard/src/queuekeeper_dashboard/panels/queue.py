@@ -302,6 +302,19 @@ plural = sections.plural
 SHARED = ("macs", "devices")  # the signs that are every repository's, since the Macs and devices are
 
 
+def unreadable(name, why):
+    """The Needs attention item of a repository whose queue cannot be read: a few words for why, such as that its
+    folder is no longer a Git checkout, with the whole error behind them."""
+    if "not a git repository" in why.lower(): brief = "Its folder is no longer a Git checkout."
+    elif "no such file or directory" in why.lower(): brief = "Its folder is gone."
+    else:
+        brief = re.sub(r"`[^`]*` exited \d+: ", "", why).split("\n")[0].strip()
+        brief = (brief if len(brief) <= 80 else brief[:79].rstrip() + "…")
+        brief = brief[:1].upper() + brief[1:]
+    return {"level": "warning", "title": "Cannot read", "text": "Its queue could not be read", "reason": brief,
+            "detail": why, "repository": name}
+
+
 def verdict(parts):
     """The health of every repository's queue at once: a sentence naming each repository that needs a look for a
     reason of its own, held, stopped or its own worst sign, then what the Macs and devices say and what could not
@@ -333,7 +346,10 @@ def verdict(parts):
     if trouble:
         said.append(f"{len(trouble)} of {len(parts)} {'needs' if len(trouble) == 1 else 'need'} a look: "
                     + "; ".join(f"{name}, {why[:1].lower() + why[1:]}" for name, (_, _, why) in trouble) + ".")
-    for name, why in unread: said.append(f"{name} cannot be read: {why}.")
+    if unread:  # each one's reason is its own row in Needs attention (unreadable)
+        names = [name for name, _ in unread]
+        said.append(f"{names[0]} cannot be read." if len(names) == 1
+                    else f"{', '.join(names[:-1])} and {names[-1]} cannot be read.")
     said += [health.upper(sign_["text"]) + "." for sign_ in shared_bad]
     if unknown: said.append("What could not be checked: " + "; ".join(unknown) + ".")
     if trouble or unread:
@@ -386,7 +402,6 @@ def combine(parts, now=None, session=None):
     for name, found, why in parts:
         if found is None:
             rows.append({"name": name, "level": "warning", "headline": "Cannot be read", "detail": why, "error": why})
-            lines.append({"title": "Cannot read", "text": why, "level": "warning", "panel": "queue", "repository": name})
             continue
         overview, current = found["overview"], found.get("round")
         mine, waiting = split(found)
@@ -444,7 +459,8 @@ def combine(parts, now=None, session=None):
               "trend": {key: summed(key) for key in ("waiting", "landed", "cameBack")},
               "worker": any(found.get("worker") for _, found in read),
               "repositories": rows, "lines": lines, "rounds": rounds,
-              "attention": sorted(([{**one, "repository": name} for name, found in read for one in found.get("attention") or []]),
+              "attention": sorted([*({**one, "repository": name} for name, found in read for one in found.get("attention") or []),
+                                   *(unreadable(name, why) for name, found, why in parts if found is None)],
                                   key=lambda one: ({"danger": 0, "warning": 1}.get(one["level"], 2), -(one.get("at") or now))),
               "active": sorted(active, key=submitted), "pending": sorted(pending, key=submitted),
               "flow": {"queues": queues, "agents": agents, "macs": macs_, "back": back}}

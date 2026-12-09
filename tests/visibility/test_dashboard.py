@@ -857,8 +857,9 @@ class EveryRepository(Fixture):
         self.assertEqual((found["flow"]["back"]["id"], found["flow"]["back"]["repository"]), ("a0", "alpha"))
         rows = {row["name"]: row for row in found["repositories"]}
         self.assertEqual((rows["alpha"]["testing"], rows["beta"]["counts"]["landed"], rows["gamma"]["error"]), (1, 4, "no queue"))
-        self.assertEqual(found["lines"], [{"title": "Cannot read", "text": "no queue", "level": "warning", "panel": "queue",
-                                           "repository": "gamma"}])
+        self.assertEqual(found["lines"], [])
+        self.assertIn({"level": "warning", "title": "Cannot read", "text": "Its queue could not be read", "reason": "No queue",
+                       "detail": "no queue", "repository": "gamma"}, found["attention"])
 
     def test_the_verdict_names_each_repository_in_trouble_and_says_the_macs_once(self):
         from queuekeeper import health
@@ -877,7 +878,7 @@ class EveryRepository(Fixture):
         quiet = queue.verdict([("alpha", gamma, None), ("beta", gamma, None)])
         self.assertEqual((quiet["label"], quiet["sentence"]), ("All quiet", "Nothing is waiting in any of the 2 repositories."))
         unread = queue.verdict([("alpha", gamma, None), ("beta", None, "no queue")])
-        self.assertEqual((unread["label"], unread["sentence"]), ("Can't tell", "beta cannot be read: no queue. The other one is fine."))
+        self.assertEqual((unread["label"], unread["sentence"]), ("Can't tell", "beta cannot be read. The other one is fine."))
 
     def test_every_history_is_summed_and_merged_newest_first(self):
         def day(landed): return {"landed": landed, "cameBack": 1, "failed": 1, "conflict": 0, "removed": 0, "flaky": 0,
