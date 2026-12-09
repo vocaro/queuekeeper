@@ -7,11 +7,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import landing_proofs
+from queuekeeper import landing_proofs, merge_queue
 
 
 class Fixture(unittest.TestCase):
@@ -247,6 +249,71 @@ class ResolvedTests(Fixture):
         self.land_as(tip, {"doc/testing.md": DOC.replace("## Devices", "## Simulators").replace(
             "in parallel.\n", "in parallel.\nEach gate runs 4 process.\n"), "CHANGELOG.md": changelog("- Mine A", "- Theirs")})
         self.assertEqual(self.proof("origin/main", tip), (None, ""))
+
+
+class KeptContainedTests(Fixture):
+    """The worker keeps each containment answer for a base and tip given as commit IDs, which a bisect asks again in
+    every round (vocaro/queuekeeper#257), but only an answer Git gave in full."""
+
+    def setUp(self):
+        super().setUp()
+        self.queue = SimpleNamespace(root=self.main)
+        self.calls = 0
+        patcher = patch.dict(merge_queue.CONTAINED, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def counted(self, base, tip, fail=None):
+        def git(directory, *words, **options):
+            self.calls += 1
+            done = self.run_git(*words)
+            return subprocess.CompletedProcess(done.args, 128, "", "fatal") if fail and words[0] == fail else done
+        with patch.object(merge_queue, "git", git):
+            return merge_queue.contained(self.queue, self.main, base, tip)
+
+    def branch(self):
+        """A work commit beside a later commit on main: (main's head, the work's tip), neither holding the other."""
+        self.git(self.main, "checkout", "-q", "-b", "work")
+        tip = self.commit(self.main, "work.txt", "work\n")
+        self.git(self.main, "checkout", "-q", "main")
+        base = self.commit(self.main, "other.txt", "other\n")
+        return base, tip
+
+    def test_an_answer_for_two_commit_ids_is_asked_of_git_once(self):
+        base, tip = self.branch()
+        self.assertIsNone(self.counted(base, tip))
+        asked = self.calls
+        self.assertGreater(asked, 1)
+        self.assertIsNone(self.counted(base, tip))
+        self.assertEqual(self.calls, asked)
+        first = self.git(self.main, "rev-parse", "HEAD~1")
+        self.assertEqual(self.counted(base, first), landing_proofs.ANCESTOR)
+        self.assertEqual(self.counted(base, first), landing_proofs.ANCESTOR)
+        self.assertEqual(self.calls, asked + 1)
+
+    def test_another_queue_asks_again(self):
+        base, tip = self.branch()
+        self.counted(base, tip)
+        asked = self.calls
+        self.queue = SimpleNamespace(root=self.root / "other")
+        self.counted(base, tip)
+        self.assertEqual(self.calls, 2 * asked)
+
+    def test_a_name_is_asked_each_time_as_what_it_names_moves(self):
+        base, tip = self.branch()
+        self.counted("main", tip)
+        asked = self.calls
+        self.counted("main", tip)
+        self.assertEqual(self.calls, 2 * asked)
+        self.assertEqual(merge_queue.CONTAINED, {})
+
+    def test_an_answer_git_failed_to_give_is_asked_again(self):
+        """A cherry that failed leaves the answer None, which a later round asks again rather than keeps."""
+        base, tip = self.branch()
+        self.assertIsNone(self.counted(base, tip, fail="cherry"))
+        self.assertEqual(merge_queue.CONTAINED, {})
+        self.counted(base, tip)
+        self.assertEqual(len(merge_queue.CONTAINED), 1)
 
 
 if __name__ == "__main__":
