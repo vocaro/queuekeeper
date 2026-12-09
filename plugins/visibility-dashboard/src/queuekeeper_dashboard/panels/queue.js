@@ -4,9 +4,11 @@
   // The queues as things: a column for each repository over a main line. Above it, what is being tested sits at the
   // bottom, filling as its run goes, and what waits is stacked on top in the order it is taken, each block as tall as
   // a floor plus the time it is expected to take, marked with when it may land. Below it, what landed or came back
-  // most recently, newest nearest the line. Rules for the edges: no repository says so; a column shows its first
-  // SHOWN blocks and folds the rest into one; past PER_ROW columns the idle ones share one, and the columns wrap into
-  // rows of PER_ROW, each over its own main line; a column is never wider than WIDEST, so one queue stays a column.
+  // most recently, newest nearest the line. Rules for the edges: no repository says so; a queue with nothing testing
+  // or waiting and no hold has no column, and a line names those idle queues; when every queue is idle, it says so
+  // and lists the last LANDED that landed or came back anywhere, each with its repository; a column shows its first
+  // SHOWN blocks and folds the rest into one; the columns wrap into rows of PER_ROW, each over its own main line; a
+  // column is never wider than WIDEST, so one queue stays a column.
   function tower(data, context, hues) {
     const h = QK.h, svg = QK.svg, now = Date.now() / 1000;
     const MIN = 44, PX = 11, GAP = 14, W = 900, PER_ROW = 5, WIDEST = 260, SHOWN = 6, TALLEST = 420, STEP = 3, LANDED = 5;
@@ -45,11 +47,20 @@
       return { name: repo.name, repo, blocks, jobs, held: repo.held, stopped: !repo.worker && jobs > 0,
         recent: repo.recent || [], today: repo.settledToday || 0 };
     });
-    if (columns.length > PER_ROW) {
-      const idle = columns.filter(one => !one.jobs && !one.held);
-      if (idle.length > 1) columns = [...columns.filter(one => one.jobs || one.held), { name: QK.count(idle.length, "idle queue"), idle: idle.map(one => one.name),
-        blocks: [], jobs: 0, recent: idle.flatMap(one => one.recent).sort((a, b) => b.settled - a.settled),
-        today: idle.reduce((sum, one) => sum + one.today, 0) }];
+    const idle = columns.filter(one => !one.jobs && !one.held);
+    columns = columns.filter(one => one.jobs || one.held);
+    const named = idle.slice(0, 8).flatMap((one, at) => [at ? ", " : "", h("a", { href: QK.href(one.name, "queue") }, one.name)]);
+    const idleLine = idle.length ? h("p", { class: "sub tower-idle" }, columns.length ? "Idle: " : "", named,
+      idle.length > 8 ? " and " + (idle.length - 8) + " more" : "") : null;
+    if (!columns.length) {
+      const last = idle.flatMap(one => one.recent.map(found => ({ ...found, repository: found.repository || one.name })))
+        .sort((a, b) => b.settled - a.settled).slice(0, LANDED);
+      return [h("p", null, idle.length === 1 ? "The queue is idle: nothing is testing or waiting." : "Every queue is idle: nothing is testing or waiting in any of the " + idle.length + "."),
+        last.length ? h("ul", { class: "rows tower-landed" }, last.map(one => h("li", { class: one.state === "landed" ? null : "back" },
+          QK.tag(one.repository, hues[one.repository]),
+          h("a", { class: "ellipsis", href: QK.href(one.repository, "queue", { entry: one.id }) }, one.subject || one.id),
+          h("span", { class: "sub nowrap" }, (one.state === "landed" ? "landed " : "came back ") + Math.max(1, Math.round((now - one.settled) / 60)) + "m ago")))) : null,
+        idle.length > 1 ? h("p", { class: "sub" }, "Queues: ", named, idle.length > 8 ? " and " + (idle.length - 8) + " more" : "") : null];
     }
     // Below main, a column's last LANDED, then how many more settled today, which the day's count (settledToday) says.
     const midnight = new Date().setHours(0, 0, 0, 0) / 1000;
@@ -71,16 +82,16 @@
       const extra = row.some(column => column.more);
       const H = mainY + 24 + landed * 33 + (extra ? 22 : 6), parts = [];
       row.forEach((column, index) => {
-        const x = index * (width + GAP), hue = column.idle ? "other" : hues[column.name] || "other", chars = Math.floor(width / 7.6);
-        const state = column.held ? "held" : column.stopped ? "no worker" : column.idle ? "" : column.jobs ? QK.count(column.jobs, "job") : "idle";
+        const x = index * (width + GAP), hue = hues[column.name] || "other", chars = Math.floor(width / 7.6);
+        const state = column.held ? "held" : column.stopped ? "no worker" : QK.count(column.jobs, "job");
         const head = [svg("circle", { class: "agent " + hue, cx: x + 7, cy: 12, r: 4.5 }),
           svg("text", { class: "name", x: x + 17, y: 16 }, fit(column.name, chars - (state.length > 6 ? 9 : 5))),
           svg("text", { class: "sub" + (column.held ? " danger" : column.stopped ? " warning" : ""), x: x + width, y: 16, "text-anchor": "end" }, state)];
-        parts.push(column.idle ? svg("g", null, svg("title", null, column.idle.join(", ")), head) : svg("a", { href: QK.href(column.name, "queue") }, head));
+        parts.push(svg("a", { href: QK.href(column.name, "queue") }, head));
         parts.push(svg("rect", { class: "tube" + (column.held ? " held" : ""), x, y: HEAD, width, height: stack + 6, rx: 8 }));
         let y = mainY - 4;
         if (!column.blocks.length) parts.push(svg("text", { class: "sub", x: x + width / 2, y: mainY - 16, "text-anchor": "middle" },
-          column.idle ? fit(column.idle.join(", "), chars) : column.held ? "held, nothing waiting" : "nothing waiting"));
+          column.held ? "held, nothing waiting" : "nothing waiting"));
         for (const block of column.blocks) {
           const height = tall(block), top = y - height, first = block.entries[0];
           const label = block.more ? "+" + block.more + " more" : fit(first.subject || first.id, chars);
@@ -107,14 +118,14 @@
       });
       row.forEach((column, index) => {
         const x = index * (width + GAP);
-        if (column.more) parts.push(svg("a", { href: QK.href(column.idle ? null : column.name, "history") },
+        if (column.more) parts.push(svg("a", { href: QK.href(column.name, "history") },
           svg("text", { class: "when", x: x + width / 2, y: mainY + 24 + landed * 33 + 12, "text-anchor": "middle" }, "+" + column.more + " more today")));
       });
       parts.push(svg("line", { class: "main", x1: 0, x2: wide, y1: mainY + 6, y2: mainY + 6 }),
         svg("text", { class: "mainlabel", x: wide / 2, y: mainY + 19, "text-anchor": "middle" }, "main" + (!rowAt && data.counts && typeof data.counts.landed === "number" ? " · " + data.counts.landed + " landed today" : "")));
       return svg("svg", { class: "tower", viewBox: `0 0 ${wide} ${H}`, width: wide, role: "img",
         "aria-label": "Each repository's queue: what is tested at the bottom, what waits stacked on top, and what landed below main" }, parts);
-    });
+    }).concat(idleLine ? [idleLine] : []);
   }
 
   // Every repository's queue at once: their health, what needs someone, the Queues picture, and the lists of every

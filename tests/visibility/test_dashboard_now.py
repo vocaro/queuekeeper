@@ -200,6 +200,18 @@ class Sections(unittest.TestCase):
         self.assertEqual([(row["repository"], row["place"]) for row in following["rows"]], [("alpha", 1), ("beta", 1), ("alpha", 2), ("beta", 2)])
         self.assertEqual(following["summary"], "4 entries · oldest first, each in its own repository's queue")
 
+    def test_a_repository_that_cannot_be_read_is_named_in_the_verdict_and_its_error_is_kept_for_needs_attention(self):
+        error = "`git rev-parse --path-format=absolute --git-common-dir` exited 128: fatal: not a git repository (or any of the parent directories): .git"
+        parts = [("alpha", queue.finish("alpha", full()), None), ("proj", None, error), ("probe", None, "it timed out")]
+        found = {one["id"]: one for one in queue.combine(parts, 1000.0)["sections"]}
+        text = found["verdict"]["text"]
+        # The verdict names them in one clause and never quotes a command or its error.
+        self.assertIn("proj and probe cannot be read.", text)
+        self.assertNotIn("git", text)
+        rows = {row.get("repository"): row for row in found["attention"]["rows"] if row["title"] == "Cannot read"}
+        self.assertEqual((rows["proj"]["reason"], rows["proj"]["detail"]["text"]), ("Its folder is no longer a Git checkout.", error))
+        self.assertEqual((rows["probe"]["reason"], rows["probe"]["tag"]["repository"]), ("It timed out", "probe"))
+
     def test_every_repositorys_row_has_its_last_settled_entries_and_the_days_count(self):
         settled = [{"id": f"r{index}", "state": state, "settled": 900.0 - index, "subject": str(index)}
                    for index, state in enumerate(["landed", "removed", "failed", "landed", "conflict", "landed", "landed"])]
