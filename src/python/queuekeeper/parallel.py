@@ -657,7 +657,7 @@ def unittest_parser(add_help=True):
                         "once one fails again")
     parser.add_argument("names", nargs="*", metavar="NAME",
                         help="run only this module, class or test and what it holds, such as "
-                        "test_merge_queue.Landing; each must name a discovered test")
+                        "test_merge_queue_landing.Landing; each must name a discovered test")
     return parser
 
 
@@ -1154,7 +1154,7 @@ def recent_failures_first(found, members, start, now=None):
     HISTORY_DAYS (record_failures), the class that failed last first, and the rest in discovery order. A failure
     tends to come back where one just was, as in a bisect's halves and in a batch that gates again: on the toolkit's
     failed gates of 2026-11-12 to 18 the first failure came a median 13% of the way into a run so ordered, against
-    29% in discovery order. A class, not a module: one failure in a module as large as test_merge_queue would put half
+    29% in discovery order. A class, not a module: one failure in a module as large as the merge queue's tests once were would put half
     the suite first. found as it was with no history."""
     path, key = history_place(start)
     if path is None: return found

@@ -28,7 +28,7 @@ this guide assumes you know what a lane, a gate, admission and the farm are.
 - **Every test and build goes through admission**, even a single test:
 
   ```sh
-  python3 scripts/qk unittest -s tests integration.test_merge_queue.Landing
+  python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landing
   python3 scripts/qk run gate
   python3 scripts/qk admit -- COMMAND
   ```
@@ -162,7 +162,8 @@ first.
 ### A round
 
 When changing how the worker handles an entry, add a test for each route in the
-[merge queue integration tests](../tests/integration/test_merge_queue.py). Cover a regular batch,
+[merge queue integration tests](../tests/integration), the `test_merge_queue_*.py` modules, whose shared helpers are in
+[`queue_parts.py`](../tests/test_support/queue_parts.py) and fixture in [`queue.py`](../tests/test_support/queue.py). Cover a regular batch,
 a stacked gate, each half of a bisect, an entry tested alone, and an entry put first with `--front`.
 
 The worker fetches, takes everything waiting, oldest first, cherry-picks each entry onto

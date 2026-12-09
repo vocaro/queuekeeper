@@ -1,6 +1,6 @@
 """The queue's event journal (queuekeeper.events), and what the merge queue writes to it.
 
-The queue's own behavior is in test_merge_queue.py, whose fixture this module's queue cases use."""
+The queue's own behavior is in the test_merge_queue_*.py modules, whose fixture this module's queue cases use."""
 import io
 import json
 import os
