@@ -7,7 +7,7 @@ import shlex
 import sys
 from pathlib import Path, PurePosixPath
 
-from . import plugins as hooks, lane_timing, pins, sandbox
+from . import plugins as hooks, lane_timing, pins, sandbox, test_map
 
 TOOLKIT_ROOT = Path(__file__).resolve().parents[3]
 # The plugins a project gets when its queuekeeper.json names none, and that a command with no project loads.
@@ -202,7 +202,7 @@ LANE_KEYS = frozenset({"command", "resource", "minimumTests", "timeout", "foregr
                        "deviceRunMinutes", "stall", "unity", "arguments", "idioms", "dimensions", "exactTests",
                        "failedTests", "labels", "sandbox", "timing", "targetMinutes", "notice", "disk", "inputs",
                        "environmentInputs",
-                       "testAllowance", "unmovedMinutes"})
+                       "testAllowance", "unmovedMinutes", "testMap"})
 # The lane keys above that a plugin shipped here adds (hooks.LANE_KEYS), by its module: a project that uses one
 # without the plugin is told which to switch on.
 PLUGIN_LANE_KEYS = {"display": "queuekeeper_mac_desktop", "unity": "queuekeeper_unity", "devices": "queuekeeper_mobile",
@@ -316,6 +316,7 @@ def parse(source):
         unmoved_minutes(name, lane)
         lane_timing.check(name, lane)
         failed_tests_setting(name, lane)
+        if "testMap" in lane: test_map.validate(f"{name}", lane["testMap"])
         sandbox.check(name, lane)
         plugin_keys(name, lane)
         command = lane.get("command")

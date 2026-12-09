@@ -60,6 +60,7 @@ from xml.etree import ElementTree
 
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
+from . import test_map
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_ownership
 from . import config as configuration
@@ -1185,7 +1186,13 @@ def partial_said(partial):
               if partial["lanes"] else "no gate lane ran")] if partial.get("skipped") else []
     parts += [f"of {name}'s lanes, {', '.join(found['ran'])} ran and {', '.join(found['skipped'])} did not"
               for name, found in partial.get("members", {}).items()]
-    return "; ".join(parts) + ": no path it changes is among the inputs of what did not run"
+    tests = [f"the {lane} lane ran {found['selected']} of {found['total']} test classes" for lane, found
+             in partial.get("tests", {}).items()]
+    if partial.get("skipped") or partial.get("members"):
+        return "; ".join(parts + tests) + ": no path it changes is among the inputs of what did not run" \
+            + ("" if not tests else ", and the other classes entered no function it changes")
+    return "; ".join(tests) + ": the other classes entered no function it changes, import no module it changes at its " \
+        "top level and read no file it changes, by the lane's function map"
 
 
 def carried_by_rules(path, config, batch_files, ran, members=None):
@@ -4934,6 +4941,7 @@ class Worker:
         self.stack_retry_after = 0  # monotonic time before which this round does not retry a declined stack
         self.parallel_prefix = set()  # a split whose older entries still need to settle before splitting again
         self.reused_gates = {}
+        self.narrowed = {}  # the gate lanes that ran only the test classes a function map chose, by lane (narrow)
         self.gating = ()  # the IDs of the entries integrate last put on top, which the gate tests (Removal)
         self.withdrawn = []  # those of them that left the queue, which stopped the last gate (gate)
         self.stopped_note = ""  # what the last gate said of a lane stopped in this checkout, for a rejection (gate)
@@ -5786,7 +5794,29 @@ class Worker:
                         mac=self.ran_where.removeprefix(" on ") or None,
                         seconds=None if seconds is None else round(seconds))
 
-    def gate(self, lanes, round_name, where=(), cancel=None, quick=None, members=None, reuse=None):
+    def narrow(self, base, head, lanes, changed):
+        """{lane: the test names its gate runs} for each of lanes, a batch's gate lanes, that main's settings let a function
+        map narrow (test_map, vocaro/queuekeeper#378): a lane that sets testMap and runs qk unittest, for which a map of a
+        recent commit says which test classes the batch's changes reach. A lane the map cannot say it for runs whole, and
+        the worker says why. Only main's settings count, so a batch cannot narrow its own gate."""
+        try: main = config_at(self.queue.main_checkout, base)
+        except ValueError: return {}
+        found = {}
+        for lane in lanes:
+            settings = main.get("lanes", {}).get(lane)
+            enabled, limit = test_map.settings(settings)
+            suite = suite_of(settings.get("command")) if enabled and isinstance(settings, dict) else None
+            if not enabled or suite is None or "parallel" in settings: continue
+            try:
+                choice = test_map.choose(self.checkout, lane, head, suite, lambda path: configuration.unread(main, path),
+                                         limit)
+            except (test_map.Whole, OSError, ValueError, subprocess.SubprocessError, KeyError, IndexError) as error:
+                self.say(f"{lane}: runs whole, not by a function map: {error}")
+                continue
+            found[lane] = choice
+        return found
+
+    def gate(self, lanes, round_name, where=(), cancel=None, quick=None, members=None, reuse=None, narrowed=None):
         """(status of the first of lanes that did not pass or 0, its log). ran_on is another Mac that ran
         that lane, by its dispatch's record (remote.dispatched), or None when it ran here or nowhere. A pass of
         the gate lane leaves its wall time, its own work and its wait for admission apart (budgets.timed), and the
@@ -5899,8 +5929,18 @@ class Worker:
             # Of a lane group, only the lanes the batch's paths select by their inputs, as the group's arguments
             # (group_members); members is given only by a caller that chose them for the paths these lanes test.
             only = (members or {}).get(lane)
+            chose = (narrowed or {}).get(lane)
             if only: self.say(f"{lane}: only {', '.join(only)} of its lanes, which main's lane inputs select for "
                               "the batch's paths")
+            elif chose:
+                only = chose["names"]
+                self.say(f"{lane}: only {test_map.said(chose)}")
+                self.narrowed[lane] = {key: chose[key] for key in ("selected", "total", "map", "behind", "left")}
+                note = self.queue.logs / f"{round_name}-{lane}-selection.json"
+                with contextlib.suppress(OSError):
+                    note.write_text(json.dumps({**self.narrowed[lane], "names": chose["names"][:50],
+                                                "why": chose["why"]}, indent=2) + "\n")
+                env = {**env, test_map.SELECTION_VARIABLE: str(note)}
             command = toolkit_command(self.checkout, ["run", *placed, *screen, lane, *(["--", *only] if only else [])],
                                       self.toolkit_root())
             if lane == DOCS and not self.has_lane(lane):
@@ -6042,6 +6082,10 @@ class Worker:
                 return status_, log
             if lane in rerun: self.reran_after_stop(lane, log, rerun[lane])
             if ran is None and not only: whole.add(str(lane))
+            if not only:
+                # A whole pass refreshes the lane's function map, brought back from another Mac if it ran there.
+                with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError, test_map.Whole):
+                    test_map.keep(self.checkout, str(lane), tested, printed.parent / "results" / test_map.MAP_FILE)
             if not only and (revision := gate_toolkit(printed.parent, tested, began, ran is not None, ("passed",))):
                 self.gate_executions[lane] = {"testedRevision": tested, "toolkitRevision": revision}
             if lane == budgets.GATE:
@@ -6540,6 +6584,9 @@ class Worker:
         # What the landing's record says of a gate its paths narrowed (partial_gate).
         partial = None if ungated else partial_gate(config, changed) if not docs else \
             {"lanes": [], "skipped": gate_lanes(config)} if any(skips_by_inputs(config, path) for path in changed) else None
+        if self.narrowed and not docs and not ungated:
+            # The lanes whose gate ran only the classes a function map chose: a partial gate, which the full run covers.
+            partial = {**(partial or {"lanes": lanes_of(config, changed), "skipped": []}), "tests": dict(self.narrowed)}
         configured = gate_lanes(config) if not docs and not ungated else ()
         executions = {lane: self.gate_executions[lane] for lane in configured if lane in self.gate_executions}
         unsure = False
@@ -7906,6 +7953,7 @@ class Worker:
         self.early = None
         self.gate_executions = {}
         self.reused_gates = {}
+        self.narrowed = {}
         passed = [entry for entry in batch if entry["state"] == PASSED] if not self.stacked else []
         if not fetch_main(queue.main_checkout, self.say): return self.first_landing(batch[0])
         # An environment's fault is no entry's: nothing is run, nor is an entry sent back, until it is mended.
@@ -7973,6 +8021,8 @@ class Worker:
         # Of a gate lane group, only the lanes the batch's paths select (group_members); a bisect's halves run them all.
         chosen = group_members(config, lanes, changed) if lanes and not beside else {}
         only = {"members": chosen} if chosen else {}
+        narrowed = self.narrow(base, head, lanes, changed) if lanes and not beside and not self.limit else {}
+        if narrowed: only["narrowed"] = narrowed
         self.role = "older half" if beside else "batch"
         # The preflight lanes and the docs check run unadmitted first, whatever the batch changes (#169).
         self.checks = quick_lanes(config, code=not docs)

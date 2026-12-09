@@ -1255,6 +1255,52 @@ paths with their own lanes. The batch is pushed without gating again, after the 
 `qk docs check` and any `queue.carryOverChecks` pass on the rebased tree. A project with a
 `provision` lane carries over only unread paths, since provisioning sets up every gate lane.
 
+### Test classes chosen by a function map
+
+A gate that is one `qk unittest` lane can run only the test classes a batch's changes reach, by a
+map of what each class was seen to do. A lane opts in with `testMap`, on `main`:
+
+```json
+"gate": {"command": ["python3", "scripts/qk", "unittest", "-s", "tests", "--split", "class"],
+         "testMap": true}
+```
+
+`"testMap": {"maxCommits": 80}` sets how far behind a map may be. It is off unless the lane gives it,
+and only `main`'s setting counts, so a batch cannot narrow its own gate.
+
+- **A whole passing run records the map.** `qk run LANE` adds `--record-map FILE` to the lane's
+  command, and `qk unittest --record-map FILE` writes, for each test class, the repository functions
+  it entered (by file and qualified name), the files it opened and the folders it listed under the
+  checkout, and the repository modules its process loaded. It records the Python processes a test
+  starts as well as the test's own, so a class that runs `scripts/qk` in a child is credited with the
+  functions the child entered. A run that selects tests, fails or is unmeasured writes none.
+- **The map is kept by lane and commit** in `queuekeeper/test-maps/LANE/COMMIT.json.gz` in the
+  repository's Git directory, beside the receipts, and the newest four stay. A gate that passes whole on
+  another Mac brings its map back with its results.
+- **A batch's gate runs the classes its changes reach.** The queue compares the batch with the commit of
+  the newest map and runs, with `qk run LANE -- NAME...`:
+  - a class that entered a function a changed line is in;
+  - every class that imported a module whose top-level code changed (a constant, an import, a class
+    body, a decorator, a default argument); a new method or decorated function counts as such a change,
+    a new plain function and a comment or blank line do not;
+  - a class that opened a changed file or listed the folder of an added or removed one;
+  - a whole test module that is new, changed at its top level or gained a class, and every class whose
+    record is incomplete (a child process that could not be traced).
+- **Any doubt runs the whole lane**, and the worker's log says why: no map yet, a map more than
+  `maxCommits` commits behind (40 by default), a changed path that no class was seen to read, a changed
+  `queuekeeper.json`, a file that does not parse, a class the map names that the module no longer
+  defines, and a change that reaches no class or all of them. A path `queue.unread` takes is no test's.
+- **It lands as a partial gate.** The entry's `partialGate` gains `tests`, with each narrowed lane's
+  `selected` and `total` classes, the `map` commit, how many commits it was `behind`, and why the others
+  were `left` out; `qk queue status`, `qk queue result --json` and the lane's receipt (`testSelection`)
+  say so. [The full run on `main`](#gate-lanes-chosen-by-changed-paths) gates it whole afterwards, as it
+  does a gate narrowed by `inputs`, and that run refreshes the map.
+- **A bisect gates whole.** A search for the entry that fails runs each probe's lane without the map.
+
+The map sees what runs: a test that reads a file through a program that is not Python (`git`, a shell
+command) is invisible to it, and so are copies of the checkout a test makes elsewhere. The full run on
+`main` is the backstop for both.
+
 ### Reusing a passing local gate
 
 A project can opt in on `main` with `queue.reuseGate`. It maps each eligible gate lane to an
@@ -1591,6 +1637,7 @@ The most useful settings:
 | `unmovedMinutes` | How long the files the lane's admitted work writes may go unchanged before `qk queue doctor` notes its holder as unmoved, in place of the measured or default bound; report only ([Who holds and who waits](#who-holds-and-who-waits)) |
 | `testAllowance` | Seconds the lane's own script allows one test, shown in a direct run's clock on another Mac ([Following a direct run](#following-a-direct-run-on-another-mac)) |
 | `notice` | What an agent is shown when the lane's timeout, stall bound or timing threshold stops it |
+| `testMap` | `true` or `{"maxCommits": N}` on a `qk unittest` lane: the merge queue's gate runs only the test classes a batch's changes reach by a recorded map of what each class used ([Test classes chosen by a function map](#test-classes-chosen-by-a-function-map)) |
 | `disk` | `{"startFreeGB": N}`, the lane's own free-space floor before admission ([Free disk space](#free-disk-space)) |
 
 [`schemas/queuekeeper.schema.json`](../schemas/queuekeeper.schema.json) lists every setting.
@@ -1926,6 +1973,9 @@ it reports skipped XCTest tests as passed and prints no total to count.
   failure that passes alone lets the run go on. Such a run starts with the test classes that failed
   in the repository's `--fail-fast` runs of the last 14 days, the latest first, since a failure
   tends to come back where one just was. Queuekeeper's own gate runs this way.
+- **Recording.** `--record-map FILE` makes a whole run record which repository functions and files each
+  class used, and writes them to FILE when it passes ([Test classes chosen by a function
+  map](#test-classes-chosen-by-a-function-map)).
 - **Admission.** A standalone `qk unittest` checks its options before taking admission, which
   works as it does for `qk admit`. `--unadmitted` is only for testing a runner itself.
 

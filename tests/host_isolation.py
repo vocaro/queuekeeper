@@ -27,6 +27,7 @@ is set to off, so no run a test makes does.
 QUEUEKEEPER_EVIDENCE_RETRY is set to off, so no queuekeeper a test runs offloads this Mac's evidence archives.
 """
 import atexit
+import contextlib
 import ipaddress
 import json
 import os
@@ -39,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 # The environment this process started with, before this module changed it: test_host_isolation reads what this module
 # leaves of it (vocaro/queuekeeper#46).
@@ -134,6 +136,8 @@ os.environ.pop(remote.lane_wait.LANE, None)
 os.environ.pop("QUEUEKEEPER_LANE_PROGRESS_RUN", None)
 # Nor does a suite run by the merge queue's worker say its tests' admissions are the queue's (vocaro/queuekeeper#459).
 os.environ.pop("QUEUEKEEPER_MERGE_QUEUE_ROUND", None)
+# Nor does a lane a test runs say it ran the tests a function map chose, as the queue's gate does (test_map.SELECTION_VARIABLE).
+os.environ.pop("QUEUEKEEPER_TEST_SELECTION", None)
 # Nor does a lane a test runs write into what the enclosing lane set up for its own command: its results/, whose fixture
 # files then read as the gate's own failures and per-test results (vocaro-engineering#289), the checkout whose module
 # cache a stale build may clear, its self lane, app registrations, device window and owner, the toolkit it dispatched,
@@ -422,6 +426,12 @@ INHERITED = {
                     OWNER_SWITCH),
     cli.parallel.SHARD_VARIABLE: "qk unittest's mark on the test processes it starts, which this module reads above to "
                                  "know the run is accounted for; a suite a test starts gets the mark from its own qk unittest",
+    **dict.fromkeys(("QUEUEKEEPER_FUNCTION_MAP", "QUEUEKEEPER_FUNCTION_MAP_ROOT", "QUEUEKEEPER_FUNCTION_MAP_CLASS",
+                     "QUEUEKEEPER_FUNCTION_RECORDER"),
+                    "a run of qk unittest --record-map sets them so that its test processes, and every Python process "
+                    "they start, record which functions and files each test class uses (function_recorder); clearing them "
+                    "here would leave a class's children unrecorded, and a suite a test starts inherits them only to "
+                    "record for the class that started it"),
     "QUEUEKEEPER_FOLLOWED_ROOT": "bin/qk sets it only to hand over to the checkout QUEUEKEEPER_ROOT names, which takes "
                                  "it out before it runs anything, so no command it starts inherits it",
     "QUEUEKEEPER_LAUNCHER_PYTHON": "scripts/qk and bin/qk set it only to run themselves again under another Python, and "
@@ -436,8 +446,35 @@ def reduced(variables=(), **more):
     A bare `env={...}` drops ISOLATION. On 2026-11-12 three tests started `qk unittest` with only PATH and a limit,
     and each stand-in suite asked this Mac's real admission for a slot and waited behind another project's gate
     (vocaro/queuekeeper#45). test_host_isolation fails a test module that starts qk with an environment that is
-    built neither from os.environ nor by this, unless the command passes --unadmitted."""
-    return {**ISOLATION, **dict(variables), **more}
+    built neither from os.environ nor by this, unless the command passes --unadmitted.
+
+    A run that records which functions each test class uses (qk unittest --record-map) has its variables carried
+    too, with the folder that starts the recording on PYTHONPATH, so that a Python process started with this is traced
+    for the class that started it and not left to run that class always (function_recorder)."""
+    recording = {name: os.environ[name] for name in ("QUEUEKEEPER_FUNCTION_MAP", "QUEUEKEEPER_FUNCTION_MAP_ROOT",
+                                                     "QUEUEKEEPER_FUNCTION_MAP_CLASS", "QUEUEKEEPER_FUNCTION_RECORDER")
+                 if name in os.environ}
+    if "QUEUEKEEPER_FUNCTION_MAP" in recording: recording["PYTHONPATH"] = recording["QUEUEKEEPER_FUNCTION_MAP"]
+    return {**ISOLATION, **recording, **dict(variables), **more}
+
+
+RECORDING = ("QUEUEKEEPER_FUNCTION_MAP", "QUEUEKEEPER_FUNCTION_MAP_ROOT", "QUEUEKEEPER_FUNCTION_MAP_CLASS",
+             "QUEUEKEEPER_FUNCTION_RECORDER")
+
+
+@contextlib.contextmanager
+def unrecorded():
+    """Without the variables that make a run of qk unittest --record-map trace the Python processes a test starts, for a
+    test that counts what such a process does or is refused (a sandbox's log): the files the tracing writes would
+    count as its own. The class that uses it is traced no further, and the recording marks it so (function_recorder)."""
+    with unittest.mock.patch.dict(os.environ):
+        folder = os.environ.get("QUEUEKEEPER_FUNCTION_MAP")
+        for name in RECORDING: os.environ.pop(name, None)
+        if folder and "PYTHONPATH" in os.environ:
+            kept = [path for path in os.environ["PYTHONPATH"].split(os.pathsep) if path != folder]
+            if kept: os.environ["PYTHONPATH"] = os.pathsep.join(kept)
+            else: del os.environ["PYTHONPATH"]
+        yield
 
 
 def pythonpath():

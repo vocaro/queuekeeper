@@ -28,7 +28,7 @@ import threading
 import time
 import unittest
 
-from . import plugins, lane_results, lane_timing, processes, resources, run_progress, shims
+from . import function_recorder, plugins, lane_results, lane_timing, processes, resources, run_progress, shims, test_map
 
 # Lines of a failed lane's log printed under its result.
 TAIL = 40
@@ -460,7 +460,10 @@ CHAINED = ("During handling of the above exception, another exception occurred:"
 # (the owner's decision, 2026-11-11, vocaro-engineering#385). It sets SHARD_VARIABLE before any test module loads.
 SHARD = f"import json, os, signal, sys, unittest; os.environ[{SHARD_VARIABLE!r}] = '1'; " \
     "signal.signal(signal.SIGINT, signal.default_int_handler); " \
-    "signal.signal(signal.SIGQUIT, signal.SIG_DFL); sys.path.insert(0, sys.argv.pop(1)); " \
+    "signal.signal(signal.SIGQUIT, signal.SIG_DFL); " \
+    f"_r = os.environ.get({function_recorder.RECORDER_VARIABLE!r}); " \
+    f"exec(compile(open(_r).read(), _r, 'exec'), {{'__name__': '__qk_function_recorder__'}}) " \
+    f"if _r and os.environ.get({function_recorder.VARIABLE!r}) else None; sys.path.insert(0, sys.argv.pop(1)); " \
     "unittest.defaultTestLoader.testNamePatterns = json.loads(sys.argv.pop(1)); " \
     "sys.argv[0] = 'python -m unittest'; unittest.main(module=None)"
 
@@ -615,7 +618,7 @@ def reason_lines(reasons, saved):
 # command, saying which option it was, and core.test_parallel.Options fails.
 UNITTEST_ROLES = {"start_directory": "suite", "pattern": "suite", "top_level_directory": "suite",
                   "split": "shape", "batch_size": "shape", "timeout": "shape",
-                  "jobs": "pace", "verbose": "pace", "fail_fast": "pace",
+                  "jobs": "pace", "verbose": "pace", "fail_fast": "pace", "record_map": "pace",
                   "selectors": "selection", "names": "selection"}
 
 
@@ -655,6 +658,10 @@ def unittest_parser(add_help=True):
                         help="run first the processes holding a class that failed in the repository's recent "
                         "--fail-fast runs, rerun alone the failed tests of a process that fails, and stop the run "
                         "once one fails again")
+    parser.add_argument("--record-map", metavar="FILE",
+                        help="record which repository functions and files each test class used, as the merge queue's "
+                        "test map of a lane that sets testMap (vocaro/queuekeeper#378), and write the map to FILE when "
+                        "the whole suite passed")
     parser.add_argument("names", nargs="*", metavar="NAME",
                         help="run only this module, class or test and what it holds, such as "
                         "test_merge_queue_landing.Landing; each must name a discovered test")
@@ -702,8 +709,44 @@ def discover_and_run(args, progress):
     if isinstance(discovered, int): return discovered
     # A stop signal, such as the SIGTERM supervise sends a lane's command at its timeout, stops the processes; the run
     # still ends with its summary and what it did not reach, and then by that signal (vocaro/queuekeeper#37).
-    with processes.forwarding_signals():
-        return run_shards(args, top, *discovered, progress)
+    with processes.forwarding_signals(), recording(args) as recorded:
+        status = run_shards(args, top, *discovered, progress)
+        recorded.append(status)
+        return status
+
+
+@contextlib.contextmanager
+def recording(args):
+    """With --record-map, make this run's test processes and the processes they start record the functions and files each
+    class uses (function_recorder), and, once the whole suite passed, write the map to the file. The caller adds the run's
+    status to the list this gives. A run that selects tests, or that did not pass, writes none."""
+    done = []
+    if not args.record_map:
+        yield done
+        return
+    chosen = bool(args.names or args.selectors)
+    if chosen: print("queuekeeper unittest: --record-map records a whole run, and this one selects tests: no map "
+                     "recorded", file=sys.stderr, flush=True)
+    directory = tempfile.mkdtemp(prefix="qk-function-map-")
+    names = (function_recorder.VARIABLE, function_recorder.ROOT_VARIABLE, function_recorder.RECORDER_VARIABLE,
+             "PYTHONPATH")
+    kept = {name: os.environ.get(name) for name in names}
+    shown = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=30)
+    function_recorder.prepare(directory, shown.stdout.strip() if shown.returncode == 0 else os.getcwd())
+    try:
+        yield done
+        if done and done[0] == 0 and not chosen:
+            found = test_map.aggregate(directory)
+            if found is not None:
+                test_map.write(args.record_map, found)
+                print(f"queuekeeper unittest: recorded the function map of {len(found['classes'])} test classes in "
+                      f"{args.record_map}", flush=True)
+    finally:
+        for name, value in kept.items():
+            if value is None: os.environ.pop(name, None)
+            else: os.environ[name] = value
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def discover(args, start, top):
