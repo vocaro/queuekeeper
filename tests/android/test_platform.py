@@ -1,9 +1,12 @@
 """How the Android platform names, lists, silences and watches a device (queuekeeper_android.android_platform, adb,
 device_notifications), read from recorded adb output with no device attached."""
+import contextlib
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,6 +23,25 @@ emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm6
 192.168.1.20:5555      device product:tangorpro model:Pixel_Tablet device:tangorpro transport_id:4
 adb-R58M12ABCDE-x7Yz1Q._adb-tls-connect._tcp device product:a54 model:SM_A546E device:a54x transport_id:5
 R3CT40ABCDE            unauthorized usb:1-2 transport_id:6
+"""
+
+
+# What a Xiaomi 14T (HyperOS 1.0, Android 14) on a cable printed on 2026-12-09, and the lines its event log gave
+# for a notification posted by `adb shell cmd notification post` with Do Not Disturb off and then on
+# (vocaro/queuekeeper#243). Neither is rewritten: the serial is 16 letters and digits, the model is a number, and an
+# alert's key is userid|package|id|tag|uid.
+XIAOMI = "497PMREUA6IJKFJ7"
+XIAOMI_LISTING = """List of devices attached
+497PMREUA6IJKFJ7       device usb:17825792X product:degas_eea model:2406APNFAG device:degas transport_id:1
+
+"""
+XIAOMI_EVENTS = """--------- beginning of events
+1796802430.980  2111  2111 I notification_enqueue: [2000,17112,com.android.shell,2020,qk243alertA,0,Notification(channel=shell_cmd shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x0 color=0x00000000 vis=PRIVATE),0]
+1796802431.214  2111  2111 I notification_autogrouped: 0|com.android.shell|2020|qk243alertA|2000
+1796802431.216  2111  2581 I notification_adjusted: [0|com.android.shell|2020|qk243alertA|2000,key_group_key,ranker_group]
+1796802431.327  2111  3405 I notification_alert: [0|com.android.shell|2020|qk243alertA|2000,1,0,0]
+1796802314.072  2111  2111 I notification_cancel_all: [1000,2111,com.miui.analytics,0,0,0,5,NULL]
+1796802310.565  2111  6586 I notification_panel_hidden: 
 """
 
 
@@ -46,6 +68,16 @@ class Names(unittest.TestCase):
             self.assertFalse(physical(word), word)
         self.assertTrue(android_platform.PLATFORM.virtual("avd:Pool_Pixel_8_API_36_1"))
         self.assertIs(platforms.of(PIXEL), android_platform.PLATFORM)
+
+    def test_a_xiaomi_phone_s_serial_listing_and_model_are_read_as_a_cable_device(self):
+        self.assertTrue(android_platform.physical(XIAOMI))
+        found = android_platform.reached(XIAOMI_LISTING)
+        self.assertEqual(found, {XIAOMI: {"way": "cable", "transport": "usb", "kind": "android",
+                                          "model": "2406APNFAG", "name": "degas", "state": "device"}})
+        self.assertEqual(adb.hardware_serial(XIAOMI), XIAOMI)
+        with patch.object(adb, "devices", return_value=adb.listed(XIAOMI_LISTING)):
+            self.assertIsNone(android_platform.PLATFORM.health(XIAOMI, "AndroidPhone"))
+            self.assertIn("does not list", android_platform.PLATFORM.health("ZZZ9ABSENT0017", "AndroidTablet"))
 
     def test_a_serial_keeps_its_case_in_the_record(self):
         self.assertEqual(devices.canonical("ce0317131a4c1c1f05"), "ce0317131a4c1c1f05")
@@ -105,6 +137,81 @@ class Names(unittest.TestCase):
     def test_the_owner_s_setup_is_refused_since_android_needs_none(self):
         with self.assertRaisesRegex(ValueError, "needs no setup"):
             android_platform.PLATFORM.setup("AndroidPhone", {})
+
+
+class Failures(unittest.TestCase):
+    # What a Xiaomi 14T answered to `settings put secure ...` before its owner allowed USB debugging (Security
+    # settings): the cause on the first line, then the frames (2026-12-09).
+    TRACE = ("Exception occurred while executing 'put':\n"
+             "java.lang.SecurityException: Permission denial, must have one of: [android.permission.WRITE_SECURE_SETTINGS]\n"
+             + "".join(f"\tat com.android.server.Frame{number}.method(Frame{number}.java:{number})\n" for number in range(40)))
+
+    def test_a_failed_command_says_its_cause_which_a_trace_prints_first_and_how_it_ended(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fake_adb = Path(folder) / "adb"
+            host_isolation.executable(fake_adb, "#!/bin/sh\ncat >&2 <<'TRACE'\n" + self.TRACE + "TRACE\nexit 255\n")
+            with patch.object(sdk, "tool", return_value=str(fake_adb)), self.assertRaises(adb.Failed) as raised:
+                adb.shell(XIAOMI, "settings", "put", "secure", "enabled_accessibility_services", "x")
+        message = str(raised.exception)
+        self.assertIn("exited 255", message)
+        self.assertIn("WRITE_SECURE_SETTINGS", message)
+        self.assertIn("Frame39", message)
+        self.assertLess(len(message), 700)
+
+    def test_a_short_answer_is_kept_whole(self):
+        self.assertEqual(adb.excerpt("  device offline \n"), "device offline")
+        text = "x" * 500
+        self.assertEqual(adb.excerpt(text), text)
+
+
+class UnranRuns(unittest.TestCase):
+    """`devices run` of a Gradle command whose connected tests could not be installed on the phone."""
+
+    # What Android Gradle Plugin 9.5.3 printed on a Xiaomi 14T that refused the app's install, before `BUILD
+    # SUCCESSFUL` and exit status 0 (2026-12-09).
+    REFUSED = """> Task :app:connectedDebugAndroidTest
+Running tests on devices: 2406APNFAG - 14
+
+Failed to uninstall package com.queuekeeper.sample243. Output: Failure [DELETE_FAILED_INTERNAL_ERROR]
+AndroidTestRunner failed on 497PMREUA6IJKFJ7
+java.lang.RuntimeException: Failed to install APK app-debug.apk: Performing Streamed Install
+ adb: failed to install app-debug.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]
+BUILD SUCCESSFUL in 27s
+"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=os.environ["QUEUEKEEPER_DEVICE_RECORD"].rsplit("/devices/", 1)[0])
+        self.addCleanup(self.temp.cleanup)
+        path = Path(self.temp.name) / "record.json"
+        self.record = devices.Record(path)
+        quiet = type("Quiet", (), {"stop": lambda self: {"watched": True, "presented": 0, "transport": "adb"}})
+        for patcher in (patch.dict(os.environ, {devices.OVERRIDE: str(path)}),
+                        patch.object(device_notifications, "watch", lambda serial, own=(): quiet())):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.record.reserve("AndroidPhone", owner="a", revision=0, purpose="p", release_by=later(), device=PIXEL)
+
+    def run_printing(self, text, status=0):
+        script = f"import sys; sys.stdout.write({text!r}); raise SystemExit({status})"
+        with contextlib.redirect_stdout(StringIO()) as output, contextlib.redirect_stderr(StringIO()) as error:
+            code = devices.main(["run", "AndroidPhone", "--owner", "a", "--", sys.executable, "-c", script])
+        return code, output.getvalue(), error.getvalue()
+
+    def test_a_runner_that_could_not_install_the_tests_is_unmeasured_though_gradle_ends_in_success(self):
+        code, output, error = self.run_printing(self.REFUSED)
+        self.assertEqual(code, devices.UNMEASURED)
+        self.assertIn("INSTALL_FAILED_USER_RESTRICTED", output)
+        self.assertIn("devices: unmeasured: Gradle's AndroidTestRunner failed on 497PMREUA6IJKFJ7 before it ran a test",
+                      error)
+
+    def test_a_run_whose_runner_did_not_fail_keeps_its_status(self):
+        self.assertEqual(self.run_printing("> Task :app:connectedDebugAndroidTest\nBUILD SUCCESSFUL in 41s\n")[0], 0)
+        # A failure stays a failure, whatever else it printed.
+        self.assertEqual(self.run_printing(self.REFUSED, status=1)[0], 1)
+
+    def test_another_platform_reads_no_such_failure(self):
+        self.assertIsNone(platforms.Platform().unran(self.REFUSED))
+        self.assertIsNone(android_platform.PLATFORM.unran("AndroidTestRunner is fine\n"))
 
 
 class DoNotDisturb(unittest.TestCase):
@@ -195,6 +302,13 @@ class Watch(unittest.TestCase):
         found = device_notifications.events(self.EVENTS, own=("com.example.reader",))
         self.assertEqual([(event["tag"], event["package"]) for event in found],
                          [("notification_enqueue", "com.chat.app"), ("notification_alert", "com.chat.app")])
+
+    def test_a_xiaomi_phone_s_enqueue_and_alert_lines_name_their_package_and_its_other_tags_count_nothing(self):
+        found = device_notifications.events(XIAOMI_EVENTS)
+        self.assertEqual([(event["tag"], event["package"]) for event in found],
+                         [("notification_enqueue", "com.android.shell"), ("notification_alert", "com.android.shell")])
+        # The run's own package is left out of an enqueue, as on any phone; a system app's is not.
+        self.assertEqual(len(device_notifications.events(XIAOMI_EVENTS, own=("com.android.shell",))), 1)
 
     def test_a_watch_switched_off_says_so_and_reads_nothing(self):
         seen = device_notifications.watch(PIXEL).stop()

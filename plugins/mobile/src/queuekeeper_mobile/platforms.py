@@ -47,6 +47,11 @@ class Platform:
         before a device pass runs on it."""
         return None
 
+    def unran(self, text):
+        """Why a command that exited 0 still ran nothing on the device, read from its output, or None: a build tool
+        that could not install the tests on the device and ended in success anyway."""
+        return None
+
     def silence(self, record, key, entry, value, *, owner, revision, said):
         """Silence the owner's notifications on key's physical device for the caller's run, recording each step in
         its entry (record.notifications), the restore as pending before the device is changed; the entry, as

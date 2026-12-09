@@ -6,8 +6,9 @@ cable, or the address or wireless-debugging service name of one on the network. 
 named in the record as avd:NAME, by its Android Virtual Device, since the serial adb gives an emulator, emulator-PORT,
 lasts only while it runs. A serial is case-sensitive, so the record keeps it as adb prints it.
 
-The physical-device paths were written without an Android phone to try them on (2026-11-18): they follow adb's and
-Android's documented behavior, and the emulator paths were tried on this Mac's emulators.
+The physical-device paths were written on 2026-11-18 without an Android phone, and tried on 2026-12-09 on a Xiaomi
+14T (Android 14, HyperOS 1.0) over a cable and over Wi-Fi (vocaro/queuekeeper#243); the emulator paths were tried on
+this Mac's emulators. The README's Physical devices section says what each path did on that phone.
 """
 import os
 from pathlib import Path
@@ -25,6 +26,10 @@ AVD = re.compile(r"avd:(?P<name>[A-Za-z0-9._ -]+)")
 # word such as a device's name is never taken for one; never forty hex digits alone, which are an older iPhone's UDID.
 SERIAL = re.compile(r"(?=(?:[^0-9]*[0-9]){2})[A-Za-z0-9]{8,32}")
 UDID_LIKE = re.compile(r"[0-9A-Fa-f]{40}")
+# What Android Gradle Plugin 9.5's connected-test runner prints when it could not install the app or its tests on the
+# device, and then ends the build in success with no test run: `AndroidTestRunner failed on SERIAL`, then the adb
+# failure (2026-12-09, Xiaomi 14T: INSTALL_FAILED_USER_RESTRICTED, then a missing INSTALL_GRANT_RUNTIME_PERMISSIONS).
+RUNNER_FAILED = re.compile(r"^AndroidTestRunner failed on (?P<serial>\S+)", re.M)
 # A file holding `adb devices -l` output that this Mac's reading takes in place of adb's, for tests only: the test
 # suite sets it to an empty file (tests/host_isolation.py), so no test reads this Mac's devices.
 LISTING = "QUEUEKEEPER_ADB_LISTING"
@@ -114,6 +119,10 @@ class Android(platforms.Platform):
             said(f"devices: could not put back Do Not Disturb on {key}: {outcome['restoreDetail']}. Tell the owner, "
                  f"who can turn it off himself")
         return outcome
+
+    def unran(self, text):
+        found = RUNNER_FAILED.search(text)
+        return f"Gradle's AndroidTestRunner failed on {found['serial']} before it ran a test" if found else None
 
     def silenced_words(self, notifications):
         return ("Do Not Disturb on, read back" if notifications.get("confirmed") else
