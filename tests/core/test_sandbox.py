@@ -257,7 +257,7 @@ class Runs(unittest.TestCase):
     def qk(self, *arguments):
         stream = StringIO()
         with patch.object(cli, "refresh_policy", return_value="policy"), patch.object(cli, "source_identity", return_value={}), \
-                contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
+                contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream), host_isolation.unrecorded():
             status = cli.main(["--project", str(self.root), "run", "--here", *arguments])
         return status, stream.getvalue()
 

@@ -187,7 +187,8 @@
                 "inputs",
                 "environmentInputs",
                 "testAllowance",
-                "unmovedMinutes"
+                "unmovedMinutes",
+                "testMap"
               ]
             }
           },
@@ -319,6 +320,25 @@
                       "type": "string",
                       "pattern": "^(\\*|localhost|(localhost|\\*):[1-9][0-9]{0,4}|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+:[1-9][0-9]{0,4}|/.+)$"
                     }
+                  }
+                }
+              }
+            ]
+          },
+          "testMap": {
+            "description": "For a lane whose command is qk unittest: record which repository functions and files each test class uses in every whole passing run of the lane, and let the merge queue's gate of a batch run only the classes that its changes reach by the newest such map, falling back to the whole lane when the map is missing, more than maxCommits commits behind, or cannot say. A narrowed gate lands as a partial gate, which the queue's full run on main covers. true takes the default of 40 commits. Read from main",
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "maxCommits": {
+                    "description": "How many commits a map may be behind the batch before the lane runs whole (default 40)",
+                    "type": "integer",
+                    "minimum": 1
                   }
                 }
               }

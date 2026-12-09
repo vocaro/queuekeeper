@@ -2657,5 +2657,53 @@ class AheadOfTheQueue(Fixture):
                              (True, True, "a reason", False, False, None))
 
 
+class FunctionMapGates(Fixture):
+    """A gate narrowed to the test classes a function map chose lands as a partial gate (vocaro/queuekeeper#378)."""
+    CHOICE = {"names": ["unit.test_a.A"], "selected": 1, "total": 4, "map": "abcdef123456", "behind": 3,
+              "left": "none of the other classes entered a function the batch changes", "why": {"unit.test_a.A": "x"}}
+
+    def narrowing(self, choice):
+        return patch.object(mq.Worker, "narrow", lambda worker, base, head, lanes, changed: choice and {"gate": choice})
+
+    def test_the_gate_runs_only_the_chosen_names_and_the_landing_records_the_selection(self):
+        # The fixture's lane reads its counter and status from its first two arguments when it has any, and ignores the rest.
+        config = self.config()
+        config["lanes"]["gate"]["command"] = ["python3", "lane.py", str(self.counter), str(self.base / "status")]
+        self.publish(config, "Give the gate lane its arguments")
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        seen = []
+        real = mq.Worker.gate
+        def gate(worker, lanes, round_name, **options):
+            seen.append(options.get("narrowed"))
+            return real(worker, lanes, round_name, **options)
+        with self.narrowing(self.CHOICE), patch.object(mq.Worker, "gate", gate): self.work()
+        entry = self.state(identifier)
+        self.assertEqual(entry["state"], "landed", entry.get("why"))
+        self.assertEqual(seen, [{"gate": self.CHOICE}])
+        tests = entry["partialGate"]["tests"]["gate"]
+        self.assertEqual((tests["selected"], tests["total"], tests["map"], tests["behind"]),
+                         (1, 4, "abcdef123456", 3))
+        self.assertIn("none of the other classes", tests["left"])
+        self.assertEqual(agent_results.entry_result(mq.Queue(self.repo), self.state(identifier))["testSelection"]["gate"]["selected"], 1)
+        self.assertIn("the gate lane ran 1 of 4 test classes", mq.partial_said(entry["partialGate"]))
+
+    def test_a_gate_the_map_cannot_narrow_lands_whole_with_no_partial_gate(self):
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        with self.narrowing(None): self.work()
+        entry = self.state(identifier)
+        self.assertEqual(entry["state"], "landed")
+        self.assertNotIn("partialGate", entry)
+
+    def test_a_lane_that_does_not_set_testMap_is_never_narrowed(self):
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        said = []
+        with patch.object(mq.Worker, "say", lambda worker, line, *rest, **more: said.append(line)): self.work()
+        self.assertNotIn("partialGate", self.state(identifier))
+        self.assertFalse([line for line in said if "function map" in line])
+
+
 if __name__ == "__main__":
     unittest.main()

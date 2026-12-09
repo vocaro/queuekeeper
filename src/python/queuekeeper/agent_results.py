@@ -158,6 +158,8 @@ def entry_result(queue, entry):
             **({"gateExecution": execution} if (execution := entry.get("gateExecution")) else {}),
             "docsOnly": entry.get("docsOnly"), "docsNamed": entry.get("docsNamed"), "ungated": entry.get("ungated"),
             "partialGate": entry.get("partialGate"),
+            # How many test classes a lane's function map chose, and why the others were left out (test_map).
+            "testSelection": (entry.get("partialGate") or {}).get("tests"),
             "reusedGates": entry.get("reusedGates"),
             "replaced": entry.get("replaced") or [], "replacedRefs": entry.get("replacedRefs"),
             "publication": publication(queue, entry) if pending else None,
