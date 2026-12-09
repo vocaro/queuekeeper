@@ -9,7 +9,8 @@
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "--split", "class", "--batch-size", "4", "--jobs", "8", "--fail-fast", "-v"],
       "resource": "heavy",
       "timeout": 2400,
-      "budgetMinutes": 20
+      "budgetMinutes": 20,
+      "testMap": true
     },
     "setup-examples": {
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "core.test_setup_examples"],
