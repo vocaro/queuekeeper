@@ -169,6 +169,11 @@ def start(owner=None):
     started it; a test process records by class (begin)."""
     global STATE
     if STATE is not None: return STATE
+    # This file runs once as a child's sitecustomize and again as a shard's runner: both share one recording.
+    shared = getattr(sys, "_queuekeeper_function_state", None)
+    if shared is not None:
+        STATE = shared
+        return STATE
     directory, root = os.environ.get(VARIABLE), os.environ.get(ROOT_VARIABLE)
     if not directory or not root: return None
     state = State(directory, root, owner)
@@ -184,6 +189,7 @@ def start(owner=None):
         state.opaque = True
         state.bucket(owner or IMPORT)["opaque"] = True
     STATE = state
+    sys._queuekeeper_function_state = state
     sys.addaudithook(on_audit)
     atexit.register(finish)
     environment()
