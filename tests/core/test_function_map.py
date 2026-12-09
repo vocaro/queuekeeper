@@ -10,7 +10,7 @@ import unittest
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
 sys.path.insert(0, str(SOURCE))
-from queuekeeper import config, function_recorder, test_map
+from queuekeeper import config, function_recorder, function_map
 import host_isolation
 
 GIT = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
@@ -121,7 +121,7 @@ class Repository(unittest.TestCase):
         environment = {key: value for key, value in os.environ.items() if not key.startswith("QUEUEKEEPER_FUNCTION")}
         cls.run_output = subprocess.run([sys.executable, "-c", script], cwd=cls.root, capture_output=True, text=True,
                                         env={**environment, "PYTHONPATH": ""})
-        cls.map = test_map.read(out)
+        cls.map = function_map.read(out)
         if cls.map is not None: cls.map["commit"] = cls.first
         cls.out = out
 
@@ -146,7 +146,7 @@ class Repository(unittest.TestCase):
         return git(self.root, "rev-parse", "HEAD")
 
     def choose(self, commit, unread=lambda path: False):
-        return test_map.choose(self.root, "gate", commit, ("tests", None), unread, found=self.map)
+        return function_map.choose(self.root, "gate", commit, ("tests", None), unread, found=self.map)
 
 
 class Recording(Repository):
@@ -193,7 +193,7 @@ class Choosing(Repository):
 
     def test_a_new_function_nothing_calls_chooses_nothing_of_its_own(self):
         commit = self.commit(**{"src/pkg/other.py": body("src/pkg/other.py") + "\n\ndef added():\n    return 1\n"})
-        with self.assertRaisesRegex(test_map.Whole, "no class entered or read anything"):
+        with self.assertRaisesRegex(function_map.Whole, "no class entered or read anything"):
             self.choose(commit)
 
     def test_a_new_method_or_decorated_function_counts_as_a_change_to_the_module(self):
@@ -203,7 +203,7 @@ class Choosing(Repository):
 
     def test_a_comment_or_blank_line_changes_no_class(self):
         commit = self.commit(**{"src/pkg/other.py": "# a note\n" + body("src/pkg/other.py")})
-        with self.assertRaisesRegex(test_map.Whole, "no class entered or read anything"):
+        with self.assertRaisesRegex(function_map.Whole, "no class entered or read anything"):
             self.choose(commit)
 
     def test_a_data_file_chooses_the_classes_that_read_it(self):
@@ -211,7 +211,7 @@ class Choosing(Repository):
         self.assertEqual(picked["names"], ["test_a.B", "test_c.Isolated"])
 
     def test_a_data_file_no_class_read_runs_the_whole_lane(self):
-        with self.assertRaisesRegex(test_map.Whole, "data/unread.txt changed, and no class was seen to read it"):
+        with self.assertRaisesRegex(function_map.Whole, "data/unread.txt changed, and no class was seen to read it"):
             self.choose(self.commit(**{"data/unread.txt": "y"}))
 
     def test_a_path_that_no_test_can_read_is_left_out(self):
@@ -220,7 +220,7 @@ class Choosing(Repository):
         self.assertEqual(picked["names"], ["test_a.B", "test_c.Isolated"])
 
     def test_the_lane_configuration_runs_the_whole_lane(self):
-        with self.assertRaisesRegex(test_map.Whole, "holds every lane's command"):
+        with self.assertRaisesRegex(function_map.Whole, "holds every lane's command"):
             self.choose(self.commit(**{"queuekeeper.json": "{}"}))
 
     def test_a_class_a_change_adds_to_a_test_module_runs_with_the_module(self):
@@ -241,7 +241,7 @@ class Choosing(Repository):
 
     def test_the_whole_lane_runs_when_the_changes_reach_every_class(self):
         commit = self.commit(**{"tests/host_isolation.py": body("tests/host_isolation.py") + "\nx = 1\n"})
-        with self.assertRaisesRegex(test_map.Whole, "every class"):
+        with self.assertRaisesRegex(function_map.Whole, "every class"):
             self.choose(commit)
 
 
@@ -254,35 +254,35 @@ class Keeping(unittest.TestCase):
             git(root, "add", "-A")
             git(root, "commit", "-q", "-m", "one")
             first = git(root, "rev-parse", "HEAD")
-            with self.assertRaisesRegex(test_map.Whole, "no map of gate has been recorded"):
-                test_map.newest(root, "gate", first, 5)
+            with self.assertRaisesRegex(function_map.Whole, "no map of gate has been recorded"):
+                function_map.newest(root, "gate", first, 5)
             source = root / "m.gz"
-            test_map.write(source, {"version": test_map.VERSION, "functions": [], "paths": [], "classes": {}})
-            test_map.keep(root, "gate", first, source)
+            function_map.write(source, {"version": function_map.VERSION, "functions": [], "paths": [], "classes": {}})
+            function_map.keep(root, "gate", first, source)
             (root / "a").write_text("2")
             git(root, "commit", "-q", "-am", "two")
             (root / "a").write_text("3")
             git(root, "commit", "-q", "-am", "three")
-            found, behind = test_map.newest(root, "gate", git(root, "rev-parse", "HEAD"), 5)
+            found, behind = function_map.newest(root, "gate", git(root, "rev-parse", "HEAD"), 5)
             self.assertEqual((found["commit"], behind), (first, 2))
-            with self.assertRaisesRegex(test_map.Whole, "2 commits behind, more than its limit of 1"):
-                test_map.newest(root, "gate", git(root, "rev-parse", "HEAD"), 1)
+            with self.assertRaisesRegex(function_map.Whole, "2 commits behind, more than its limit of 1"):
+                function_map.newest(root, "gate", git(root, "rev-parse", "HEAD"), 1)
 
 
 class Settings(unittest.TestCase):
     def test_testMap_is_true_false_or_a_limit(self):
-        self.assertEqual(test_map.settings({"testMap": True}), (True, test_map.MAX_COMMITS))
-        self.assertEqual(test_map.settings({"testMap": {"maxCommits": 7}}), (True, 7))
-        self.assertEqual(test_map.settings({"testMap": False})[0], False)
-        self.assertEqual(test_map.settings({})[0], False)
+        self.assertEqual(function_map.settings({"testMap": True}), (True, function_map.MAX_COMMITS))
+        self.assertEqual(function_map.settings({"testMap": {"maxCommits": 7}}), (True, 7))
+        self.assertEqual(function_map.settings({"testMap": False})[0], False)
+        self.assertEqual(function_map.settings({})[0], False)
         for bad in ("yes", {"maxCommits": 0}, {"other": 1}, {"maxCommits": "3"}):
-            with self.assertRaises(ValueError): test_map.validate("gate", bad)
+            with self.assertRaises(ValueError): function_map.validate("gate", bad)
 
     def test_only_a_qk_unittest_lane_records(self):
-        self.assertTrue(test_map.records({"testMap": True, "command": ["qk", "unittest", "-s", "tests"]}))
-        self.assertFalse(test_map.records({"testMap": True, "command": ["swift", "test"]}))
-        self.assertFalse(test_map.records({"command": ["qk", "unittest"]}))
-        self.assertFalse(test_map.records({"testMap": True, "command": ["qk", "unittest", "--record-map", "x"]}))
+        self.assertTrue(function_map.records({"testMap": True, "command": ["qk", "unittest", "-s", "tests"]}))
+        self.assertFalse(function_map.records({"testMap": True, "command": ["swift", "test"]}))
+        self.assertFalse(function_map.records({"command": ["qk", "unittest"]}))
+        self.assertFalse(function_map.records({"testMap": True, "command": ["qk", "unittest", "--record-map", "x"]}))
 
     def test_the_configuration_parser_takes_the_key(self):
         parsed = config.parse(json.dumps({"schemaVersion": 1, "name": "p", "lanes": {"gate": {
@@ -296,7 +296,8 @@ class Settings(unittest.TestCase):
 class Recorder(unittest.TestCase):
     def test_a_child_that_asks_for_isolation_does_not_reach_the_record(self):
         state = function_recorder.State("/map", "/root", None)
-        self.assertTrue(function_recorder.reaches(["python3", "-c", "1"], None, state))
+        recording = {function_recorder.VARIABLE: "/map", "PYTHONPATH": os.pathsep.join(["/x", "/map"])}
+        self.assertTrue(function_recorder.reaches(["python3", "-c", "1"], recording, state))
         self.assertFalse(function_recorder.reaches(["python3", "-I", "-c", "1"], None, state))
         self.assertFalse(function_recorder.reaches(["python3", "-sE", "-c", "1"], None, state))
         self.assertFalse(function_recorder.reaches(["python3", "-c", "1"], {"PATH": "/usr/bin"}, state))

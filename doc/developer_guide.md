@@ -486,15 +486,15 @@ map](user_guide.md#test-classes-chosen-by-a-function-map) is what a project sees
   first on `PYTHONPATH`, where a `sitecustomize.py` starts the same recorder in every Python process a
   test starts, which records for the class named by `QUEUEKEEPER_FUNCTION_MAP_CLASS`. The file loads by path, never as
   `queuekeeper.function_recorder`, since the tree under test may hold its own copy of the package.
-- **What it cannot see marks the class opaque**, and `test_map.choose` always runs such a class: an
+- **What it cannot see marks the class opaque**, and `function_map.choose` always runs such a class: an
   audit event that starts a Python child with `-I`, `-E` or `-S`, or an environment without the variables; a
   fork; a child that died before it wrote its record (its `live-` marker remains); and an interpreter with no
   `sys.monitoring`. A non-Python child (`git`, a shell script) cannot be seen at all.
-- **`test_map.aggregate` makes the map** from the records: functions and paths are tables, each class
+- **`function_map.aggregate` makes the map** from the records: functions and paths are tables, each class
   holds indexes. Work done before any test (importing modules) is every class of its process's, and
   what a class's children did is its own. `write` and `read` are gzip JSON; `keep` files it as
   `queuekeeper/test-maps/LANE/COMMIT.json.gz` under the repository's Git directory and keeps four.
-- **`test_map.choose` selects.** It diffs the map's commit against the batch's head, maps each changed line
+- **`function_map.choose` selects.** It diffs the map's commit against the batch's head, maps each changed line
   to its function by `ast` on the old side (a deleted or changed line) and the new side (an added line), by the
   qualified name `co_qualname` gives, and takes the classes that entered it. A line outside any function
   body is module-level: it takes the classes whose process loaded the file. Any path it cannot attribute

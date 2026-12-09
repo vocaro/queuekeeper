@@ -28,7 +28,7 @@ import threading
 import time
 import unittest
 
-from . import function_recorder, plugins, lane_results, lane_timing, processes, resources, run_progress, shims, test_map
+from . import function_recorder, plugins, lane_results, lane_timing, processes, resources, run_progress, shims, function_map
 
 # Lines of a failed lane's log printed under its result.
 TAIL = 40
@@ -737,9 +737,9 @@ def recording(args):
     try:
         yield done
         if done and done[0] == 0 and not chosen:
-            found = test_map.aggregate(directory)
+            found = function_map.aggregate(directory)
             if found is not None:
-                test_map.write(args.record_map, found)
+                function_map.write(args.record_map, found)
                 print(f"queuekeeper unittest: recorded the function map of {len(found['classes'])} test classes in "
                       f"{args.record_map}", flush=True)
     finally:

@@ -1,7 +1,7 @@
 """Record which repository functions and files each test class used (vocaro/queuekeeper#378).
 
 A `qk unittest` run given --record-map starts this file in each of its test processes and in every Python process those
-start, and test_map.py reads what they wrote. It is standard library only and written so that Python 3.8 and later can
+start, and function_map.py reads what they wrote. It is standard library only and written so that Python 3.8 and later can
 run its child half, since a test may start any interpreter: one that cannot record says so, and that class then always
 runs.
 
@@ -11,7 +11,7 @@ children's PYTHONPATH), never as part of the queuekeeper package, whose copy a t
 What it records, for each test class: the functions whose bodies it entered (file and qualified name, by
 sys.monitoring's PY_START, which is told to disable itself at each place until the next class begins), the files it
 opened and the folders it listed under the checkout (audit hooks), and the repository modules its process loaded. What
-it cannot see, it marks opaque, and test_map.py then always runs that class: a child process that may not record
+it cannot see, it marks opaque, and function_map.py then always runs that class: a child process that may not record
 (an isolating -I or -E flag, an environment that dropped the variables, a process the shell started), a fork, and a
 child that died before it wrote its record.
 """

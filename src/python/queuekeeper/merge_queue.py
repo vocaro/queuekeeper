@@ -60,7 +60,7 @@ from xml.etree import ElementTree
 
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
-from . import test_map
+from . import function_map
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_ownership
 from . import config as configuration
@@ -5796,7 +5796,7 @@ class Worker:
 
     def narrow(self, base, head, lanes, changed):
         """{lane: the test names its gate runs} for each of lanes, a batch's gate lanes, that main's settings let a function
-        map narrow (test_map, vocaro/queuekeeper#378): a lane that sets testMap and runs qk unittest, for which a map of a
+        map narrow (function_map, vocaro/queuekeeper#378): a lane that sets testMap and runs qk unittest, for which a map of a
         recent commit says which test classes the batch's changes reach. A lane the map cannot say it for runs whole, and
         the worker says why. Only main's settings count, so a batch cannot narrow its own gate."""
         try: main = config_at(self.queue.main_checkout, base)
@@ -5804,13 +5804,13 @@ class Worker:
         found = {}
         for lane in lanes:
             settings = main.get("lanes", {}).get(lane)
-            enabled, limit = test_map.settings(settings)
+            enabled, limit = function_map.settings(settings)
             suite = suite_of(settings.get("command")) if enabled and isinstance(settings, dict) else None
             if not enabled or suite is None or "parallel" in settings: continue
             try:
-                choice = test_map.choose(self.checkout, lane, head, suite, lambda path: configuration.unread(main, path),
+                choice = function_map.choose(self.checkout, lane, head, suite, lambda path: configuration.unread(main, path),
                                          limit)
-            except (test_map.Whole, OSError, ValueError, subprocess.SubprocessError, KeyError, IndexError) as error:
+            except (function_map.Whole, OSError, ValueError, subprocess.SubprocessError, KeyError, IndexError) as error:
                 self.say(f"{lane}: runs whole, not by a function map: {error}")
                 continue
             found[lane] = choice
@@ -5934,13 +5934,13 @@ class Worker:
                               "the batch's paths")
             elif chose:
                 only = chose["names"]
-                self.say(f"{lane}: only {test_map.said(chose)}")
+                self.say(f"{lane}: only {function_map.said(chose)}")
                 self.narrowed[lane] = {key: chose[key] for key in ("selected", "total", "map", "behind", "left")}
                 note = self.queue.logs / f"{round_name}-{lane}-selection.json"
                 with contextlib.suppress(OSError):
                     note.write_text(json.dumps({**self.narrowed[lane], "names": chose["names"][:50],
                                                 "why": chose["why"]}, indent=2) + "\n")
-                env = {**env, test_map.SELECTION_VARIABLE: str(note)}
+                env = {**env, function_map.SELECTION_VARIABLE: str(note)}
             command = toolkit_command(self.checkout, ["run", *placed, *screen, lane, *(["--", *only] if only else [])],
                                       self.toolkit_root())
             if lane == DOCS and not self.has_lane(lane):
@@ -6084,8 +6084,8 @@ class Worker:
             if ran is None and not only: whole.add(str(lane))
             if not only:
                 # A whole pass refreshes the lane's function map, brought back from another Mac if it ran there.
-                with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError, test_map.Whole):
-                    test_map.keep(self.checkout, str(lane), tested, printed.parent / "results" / test_map.MAP_FILE)
+                with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError, function_map.Whole):
+                    function_map.keep(self.checkout, str(lane), tested, printed.parent / "results" / function_map.MAP_FILE)
             if not only and (revision := gate_toolkit(printed.parent, tested, began, ran is not None, ("passed",))):
                 self.gate_executions[lane] = {"testedRevision": tested, "toolkitRevision": revision}
             if lane == budgets.GATE:
