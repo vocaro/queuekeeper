@@ -43,6 +43,20 @@ XIAOMI_EVENTS = """--------- beginning of events
 1796802314.072  2111  2111 I notification_cancel_all: [1000,2111,com.miui.analytics,0,0,0,5,NULL]
 1796802310.565  2111  6586 I notification_panel_hidden: 
 """
+# What a Redmi 14C (HyperOS 3.0, Android 16) on a cable logged on 2026-12-09 for one `adb shell cmd notification post`
+# with Do Not Disturb on (priority only) and the phone showing no banner: the notification's enqueue, the enqueue of
+# the summary the system posts over an automatic group, and an alert for each with every flag 0.
+REDMI = "4X49XSTCP75L7LSK"
+REDMI_LISTING = """List of devices attached
+4X49XSTCP75L7LSK       device usb:17825792X product:lake_eea model:2409BRN2CY device:lake transport_id:2
+
+"""
+REDMI_EVENTS = """--------- beginning of events
+1796877591.520  1669  1669 I notification_enqueue: [2000,14860,com.android.shell,2020,qk243e,0,Notification(channel=shell_cmd shortcut=null contentView=null vibrate=null sound=null defaults=0 flags=0 color=0x00000000 vis=PRIVATE focusType=null),0,1]
+1796877591.748  1669  1669 I notification_enqueue: [2000,14251,com.android.shell,0,0|com.android.shell|g:Aggregate_AlertingSection,0,Notification(channel=shell_cmd shortcut=null contentView=null vibrate=null sound=null defaults=0 flags=LOCAL_ONLY|GROUP_SUMMARY|AUTOGROUP_SUMMARY|SILENT color=0x00000000 groupKey=0|com.android.shell|g:Aggregate_AlertingSection vis=PRIVATE focusType=null),1,0]
+1796877592.110  1669  2355 I notification_alert: [0|com.android.shell|2020|qk243e|2000,0,0,0,0,512]
+1796877592.273  1669  3875 I notification_alert: [0|com.android.shell|0|0|com.android.shell|g:Aggregate_AlertingSection|2000|0|com.android.shell|g:Aggregate_AlertingSection,0,0,0,0,512]
+"""
 
 
 def later(minutes=30):
@@ -78,6 +92,15 @@ class Names(unittest.TestCase):
         with patch.object(adb, "devices", return_value=adb.listed(XIAOMI_LISTING)):
             self.assertIsNone(android_platform.PLATFORM.health(XIAOMI, "AndroidPhone"))
             self.assertIn("does not list", android_platform.PLATFORM.health("ZZZ9ABSENT0017", "AndroidTablet"))
+
+    def test_two_phones_on_cables_are_told_apart_by_their_serials(self):
+        listing = XIAOMI_LISTING.rstrip("\n") + "\n" + REDMI_LISTING.split("\n", 1)[1]
+        found = android_platform.reached(listing)
+        self.assertEqual({serial: device["model"] for serial, device in found.items()},
+                         {XIAOMI: "2406APNFAG", REDMI: "2409BRN2CY"})
+        self.assertEqual(adb.hardware_serial(REDMI), REDMI)
+        with patch.object(adb, "devices", return_value=adb.listed(listing)):
+            self.assertIsNone(android_platform.PLATFORM.health(REDMI, "AndroidPhone"))
 
     def test_a_serial_keeps_its_case_in_the_record(self):
         self.assertEqual(devices.canonical("ce0317131a4c1c1f05"), "ce0317131a4c1c1f05")
@@ -309,6 +332,28 @@ class Watch(unittest.TestCase):
                          [("notification_enqueue", "com.android.shell"), ("notification_alert", "com.android.shell")])
         # The run's own package is left out of an enqueue, as on any phone; a system app's is not.
         self.assertEqual(len(device_notifications.events(XIAOMI_EVENTS, own=("com.android.shell",))), 1)
+
+    def test_a_redmi_phone_s_silent_alerts_and_automatic_group_summary_count_nothing(self):
+        # Android 16 logs an alert with every flag 0 for a notification Do Not Disturb kept silent, and the summary of
+        # an automatic group is flagged AUTOGROUP_SUMMARY: of the four lines only the notification's own enqueue counts.
+        found = device_notifications.events(REDMI_EVENTS)
+        self.assertEqual([(event["tag"], event["package"]) for event in found],
+                         [("notification_enqueue", "com.android.shell")])
+        # The run's own app posting it leaves nothing, where its alert counted before.
+        self.assertEqual(device_notifications.events(REDMI_EVENTS, own=("com.android.shell",)), [])
+
+    def test_an_alert_with_a_flag_set_counts_even_from_the_run_s_own_package(self):
+        alert = "1796877592.110  1669  2355 I notification_alert: [0|com.chat.app|7|t|10200,0,1,0,0,512]"
+        self.assertEqual(len(device_notifications.events(alert, own=("com.chat.app",))), 1)
+        self.assertEqual(device_notifications.events(alert.replace(",0,1,0,0,512", ",0,0,0,0,512")), [])
+
+    def test_a_group_summary_is_told_from_the_notification_whether_its_flags_are_named_or_hex(self):
+        # Synthetic: the Xiaomi 14T printed flags as hex, which carries AUTOGROUP_SUMMARY as 0x400.
+        line = ("1796877591.748  1669  1669 I notification_enqueue: [2000,1,com.chat.app,0,g,0,Notification(channel=c "
+                "defaults=0x0 flags=%s color=0x0),0]")
+        self.assertEqual(len(device_notifications.events(line % "0x6c0")), 0)
+        self.assertEqual(len(device_notifications.events(line % "0x2c0")), 1)
+        self.assertEqual(len(device_notifications.events(line % "GROUP_SUMMARY")), 1)
 
     def test_a_watch_switched_off_says_so_and_reads_nothing(self):
         seen = device_notifications.watch(PIXEL).stop()
