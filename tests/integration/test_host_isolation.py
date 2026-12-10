@@ -451,8 +451,10 @@ class FarmReachTests(unittest.TestCase):
 
 VARIABLE = re.compile(rf"\b(?:{'|'.join(host_isolation.PREFIXES)})[A-Z0-9_]*[A-Z0-9]\b")
 # Prints the variables, with their values, that a process importing host_isolation is left with: the toolkit's, and
-# those named in the JSON list that is its second argument.
-LEFT = ("import json, os, sys; sys.path.insert(0, sys.argv[1]); named = set(json.loads(sys.argv[2])); "
+# those named in the JSON list that is its third argument. Its first two arguments are the package's folder and tests/,
+# where host_isolation is: it runs in a folder of its own, so that what it writes by a variable planted as a relative
+# path lands there and not in the checkout (vocaro/queuekeeper#510).
+LEFT = ("import json, os, sys; sys.path[:0] = sys.argv[1:3]; named = set(json.loads(sys.argv[3])); "
         "import host_isolation; print(json.dumps({name: value for name, value in os.environ.items() "
         "if name.startswith(host_isolation.PREFIXES) or name in named}))")
 
@@ -581,6 +583,13 @@ def child_variables(paths, root=TOOLKIT):
     return found
 
 
+def untracked():
+    """The paths under tests/ that git sees as untracked or changed, or none where tests/ is not in a checkout."""
+    result = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", "."], cwd=TESTS,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=stretched(60))
+    return set(result.stdout.splitlines()) if result.returncode == 0 else set()
+
+
 class InheritedVariableTests(unittest.TestCase):
     """What host_isolation leaves of the variables a run sets for the commands it starts, which a suite run as one of
     them inherits (vocaro/queuekeeper#46). Each is set by host_isolation, cleared, or listed in INHERITED with why it is
@@ -594,10 +603,19 @@ class InheritedVariableTests(unittest.TestCase):
     def left(self, planted):
         """The toolkit's variables and those planted that a process importing host_isolation is left with, given the
         environment this process started with and planted."""
-        result = subprocess.run([sys.executable, "-c", LEFT, str(TOOLKIT / "src/python"), json.dumps(sorted(planted))],
-                                cwd=TESTS, env={**host_isolation.RECEIVED, **planted}, capture_output=True, text=True,
-                                timeout=stretched(60))
+        # A planted value read as a path (the bytecode cache's prefix, QUEUEKEEPER_FUNCTION_MAP) is relative to where
+        # the child runs: in tests/ it left "planted by test_host_isolation/" in every checkout the suite ran in, and a
+        # farm checkout with changes a run left is refused (vocaro/queuekeeper#510). The child writes bytecode, as work
+        # dispatched to a farm Mac does (offload_host.bytecode_aside), so that the check below sees such a write on any Mac.
+        received = {name: value for name, value in host_isolation.RECEIVED.items() if name != "PYTHONDONTWRITEBYTECODE"}
+        before = untracked()
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, "-c", LEFT, str(TOOLKIT / "src/python"), str(TESTS),
+                                     json.dumps(sorted(planted))], cwd=directory, env={**received, **planted},
+                                    capture_output=True, text=True, timeout=stretched(60))
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((TESTS / self.PLANTED).exists())
+        self.assertEqual(untracked() - before, set())
         return json.loads(result.stdout.splitlines()[-1])
 
     def unexplained(self, left):
