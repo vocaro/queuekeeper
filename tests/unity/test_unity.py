@@ -202,13 +202,34 @@ class LicensingTests(unittest.TestCase):
         self.assertFalse(licensing.never_started("Licensing initialized"))
 
 
+class StepClock:
+    """A clock that moves only when the watcher polls, by STEP a poll, so a loaded Mac cannot change what the
+    watcher sees. With a writer that waits on gate files, it first waits for the writer's step to land in the log
+    and then lets the writer take its next one, so the writer and the watcher go in lockstep."""
+    STEP = 0.4
+
+    def __init__(self, log=None):
+        self.log, self.now, self.polls = log, 0.0, 0
+
+    def __call__(self):
+        if self.polls and self.log is not None:
+            deadline = time.monotonic() + 60
+            while (not self.log.exists() or self.log.stat().st_size < self.polls) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            Path(f"{self.log}.gate{self.polls}").touch()
+        if self.polls: self.now += self.STEP
+        self.polls += 1
+        return self.now
+
+
 class BatchTests(Folder):
-    def run_batch(self, script, quiet):
+    def run_batch(self, script, quiet, clock=None):
         said = []
         log = self.folder / "run.log"
+        extra = {} if clock is None else {"clock": clock}
         with patch.object(project, "editors", return_value=[]):
             status = batch.run([sys.executable, "-c", script, str(log)], log, self.folder, quiet=quiet, poll=0.1,
-                               grace=2, say=said.append)
+                               grace=2, say=said.append, **extra)
         return status, said
 
     def test_a_run_that_ends_gives_its_own_status(self):
@@ -216,11 +237,15 @@ class BatchTests(Folder):
         self.assertEqual(self.run_batch("pass", 30), (0, []))
 
     def test_a_run_whose_log_goes_silent_is_ended_and_one_that_keeps_writing_is_not(self):
-        status, said = self.run_batch("import time; time.sleep(60)", 0.3)
+        status, said = self.run_batch("import time; time.sleep(60)", 1.0, StepClock())
         self.assertEqual(status, batch.HUNG)
         self.assertIn("treating it as hung", said[0])
-        writing = ("import sys, time\nfor _ in range(8):\n    open(sys.argv[1], 'a').write('.')\n    time.sleep(0.15)\n")
-        self.assertEqual(self.run_batch(writing, 0.8), (0, []))
+        # Eight writes, each taken only once the watcher has polled, over 3.2 watched seconds against 1 allowed.
+        writing = ("import os, sys, time\n"
+                   "for step in range(1, 9):\n"
+                   "    open(sys.argv[1], 'a').write('.')\n"
+                   "    while not os.path.exists(f'{sys.argv[1]}.gate{step}'): time.sleep(0.01)\n")
+        self.assertEqual(self.run_batch(writing, 1.0, StepClock(self.folder / "run.log")), (0, []))
 
     def test_the_silence_allowed_is_ten_minutes_unless_the_variable_says(self):
         self.assertEqual(batch.quiet({}), 600)
