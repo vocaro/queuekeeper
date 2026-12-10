@@ -1701,8 +1701,9 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         listed = [call for call in self.calls() if "-enumerate-tests" in call][0]
         self.assertIn("-skip-testing:T/D", listed)
-        shares = [a for call in self.shard_runs() for a in call if selecting_argument(a)]
-        self.assertFalse([a for a in shares if a.startswith("-skip-testing")])
+        # Each shard keeps the run's -skip-testing arguments beside its -only-testing ones (vocaro/queuekeeper#504).
+        for call in self.shard_runs():
+            self.assertEqual([a for a in call if a.startswith("-skip-testing")], ["-skip-testing:T/A/testB()", "-skip-testing:T/D"])
         iphone = sorted(a for call in self.shard_runs() for a in call if a.startswith("-only-testing")
                         and self.devices_by_udid()[call[call.index("-destination") + 1].split("id=")[1]] == "iPhone-17-Pro")
         self.assertEqual(iphone, ["-only-testing:T/A/testA()", "-only-testing:T/B", "-only-testing:T/C"])
@@ -1745,6 +1746,37 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertTrue((self.root / ".build/simulator-tests/logs/iPad-Air-13-inch-M4-1.xcresult").is_dir())
         self.assertFalse(lane_report.records(results))
         self.assert_every_device_returned()
+
+    def test_a_runner_that_hung_before_establishing_connection_is_an_unmeasured_shard_too(self):
+        message = "The test runner hung before establishing connection."
+        record = json.loads(json.dumps(self.runner_timeout_record()).replace(
+            "The test runner timed out while preparing to run tests.", message))
+        status, output = self.run_ipad_bundle(record)
+        self.assertEqual(status, 3, output)
+        self.assertIn("UNMEASURED iPad-Air-13-inch-M4: Executed 0 tests in 1 shards", output)
+        self.assertIn(message, output)
+        self.assertTrue(matrix.runner_preparation_timed_out(record, ""))
+        self.assertFalse(matrix.runner_preparation_timed_out(record, "Test Case '-[A b]' started."))
+        record[0]["testFailures"][0]["failureText"] = "The test runner hung."
+        self.assertFalse(matrix.runner_preparation_timed_out(record, ""))
+
+    def test_a_listing_too_small_or_naming_a_bundle_is_unmeasured_not_packed(self):
+        for listing, why in ((["T", "U"], "names a bundle"), (["T/A/testA()"], "fewer than the 2 shards"),
+                             (["T/A/testA()", "T"], "names a bundle")):
+            with self.subTest(listing=listing):
+                status, output = self.run_matrix("--shards", "2", FAKE_TESTS=json.dumps(listing))
+                self.assertEqual(status, lane_results.UNMEASURED, output)
+                self.assertEqual(self.shard_runs(), [])
+                self.assertIn(why, output)
+                self.assertNotIn("PASS iPhone-17-Pro", output)
+                self.assertIn("UNMEASURED iPhone-17-Pro: Executed 0 tests in 2 shards", output)
+
+    def test_an_empty_shard_is_unmeasured_not_a_silent_pass(self):
+        # One class of two tests is two listed entries but one unit: the second shard has nothing to run.
+        status, output = self.run_matrix("--shards", "2", FAKE_TESTS=json.dumps(["T/A/testA()", "T/A/testB()"]))
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertIn("had no tests to run", output)
+        self.assertIn("UNMEASURED iPhone-17-Pro: Executed 2 tests in 2 shards", output)
 
     def test_a_runner_timeout_with_test_activity_or_a_different_failure_still_fails(self):
         named_case = {"nodeType": "Test Case", "name": "testRendering()", "result": "Failed"}
