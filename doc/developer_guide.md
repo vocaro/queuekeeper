@@ -2654,6 +2654,13 @@ Test the logic in the Python suites. Every panel follows this rule: `trends`, `h
 `health`, `resources`, `round_feed`, `log_index` and `landing_estimate` judge, and each panel's
 `present` step, or the Queue panel's `tower`, says it. A change adds no logic to a script.
 
+`qk queue activity` and `qk queue log` print two of these judgments with no dashboard, from
+`queue_views.py` in the core: the feed `round_feed.feed` builds (`{schemaVersion, total, feed}`), and a
+log's `log_index.outcome`, failures, summary and reruns (`{schemaVersion, name, outcome, failures, ...}`).
+The JSON holds the core's judgments alone: the dashboard's pills, chips and links stay in its panels. The
+text is plain words, built in `queue_views`, not the dashboard's. The period figures (`trends`) have no
+command yet.
+
 ### The Now tab's sections
 
 The Now tab's verdict, Needs attention and Queue sections are data, so that a second UI can draw

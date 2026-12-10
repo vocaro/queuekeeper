@@ -11028,6 +11028,15 @@ def add_arguments(parser):
                            "object")
     estimated.add_argument("--since", type=resources.local_time, metavar="WHEN", help="only entries first estimated "
                            "from WHEN, an ISO 8601 date or time, local unless it names a zone")
+    seen = operations.add_parser("activity", help="print what the queue did, newest first, from its journal: each round it "
+                                 "tested with its entries and how each ended, its lanes and flaky tests, and each hold, "
+                                 "resume and closure")
+    seen.add_argument("--json", action="store_true", help="the core's judgments as one versioned JSON object")
+    seen.add_argument("--rounds", type=int, default=60, metavar="N", help="the last N rounds (default: 60)")
+    reading_log = operations.add_parser("log", help="say how a queue log's run ended and which tests failed in it, or "
+                                        "with no NAME how each recent log's run ended")
+    reading_log.add_argument("name", nargs="?", help="a log's file name, as `qk queue activity` or `qk queue logs` gives it")
+    reading_log.add_argument("--json", action="store_true", help="the core's judgments as one versioned JSON object")
     removing = operations.add_parser("remove", help="take an entry out; a gate testing it stops within "
                                    "seconds on whichever Mac runs it, and the rest of its batch gates again")
     removing.add_argument("id")
@@ -11111,6 +11120,10 @@ def main(root, args):
         return wait(root, args.id[0], args.limit) if len(args.id) == 1 else wait_for(root, args.id, args.limit)
     if args.operation == "estimates": return estimates_report(root, args.json, args.since)
     if args.operation == "events": return journal(root, args.json, args.since, args.kind, args.follow)
+    if args.operation in ("activity", "log"):
+        from . import queue_views
+        if args.operation == "activity": return queue_views.activity(root, args.json, max(1, args.rounds))
+        return queue_views.log(root, args.name, args.json)
     if args.operation == "remove": return remove(Queue(root), args.id, why=args.why)
     if args.operation in ("inbox", "confirm"):
         from . import agent_results
