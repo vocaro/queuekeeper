@@ -215,6 +215,21 @@ attached beside it (vocaro/queuekeeper#243).
 - A notification posted during a run made the run unmeasured and ran it once more.
 - TalkBack's two settings read `null` and `0`. Writing them was refused, and so was installing an app: see below.
 
+#### A third phone: Redmi 13
+
+Tried on 2026-12-10 on a Redmi 13 (model 24040RN64Y), HyperOS 3.0, Android 16 (API 36), over a cable, with Install via
+USB and USB debugging (Security settings) on and no SIM card in it (vocaro/queuekeeper#243).
+
+- Its serial, fifteen lowercase letters and one digit, was refused as a name until this was fixed.
+- `talkback.py` turned TalkBack on, read it back with the service bound, and `preserved` put both settings back. The
+  first time TalkBack is switched on it opens its tutorial over the screen, which putting the settings back leaves
+  there.
+- Each install showed an Allow prompt until the owner chose to have the choice remembered, and an unanswered one
+  refused the install.
+- `./gradlew connectedDebugAndroidTest` under `devices run` ran its tests. A notification posted during the first
+  attempt made it unmeasured, and the rerun saw none and returned 0. Other attempts were unmeasured by notifications
+  from `com.xiaomi.finddevice` and `com.xiaomi.discover`.
+
 #### What a Xiaomi phone needs
 
 Xiaomi's HyperOS stops adb from doing several things unless the owner allows them in Developer options, and an
@@ -229,7 +244,7 @@ unattended run is stopped by each:
   `write` uses, and for `input`. Without it each fails with `SecurityException: Permission denial, must have one of:
   [android.permission.WRITE_SECURE_SETTINGS]` or its sibling. Xiaomi may ask for a Mi account to turn it on.
 - **A SIM card** is asked for before the Redmi 14C turns on either of those two settings. Without one neither turns
-  on, so that phone cannot take an unattended install or a TalkBack write.
+  on, so that phone cannot take an unattended install or a TalkBack write. The Redmi 13 had both on without one.
 - **Android Gradle Plugin 9.5's connected-test runner** printed `AndroidTestRunner failed on SERIAL` when it could
   not install, and still ended the build in success with no test run. `devices run` now reports that as unmeasured.
 - **Xiaomi's own apps** (`com.miui.securitycenter`, `com.miui.cleaner`) posted notifications around installs the 14T

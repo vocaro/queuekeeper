@@ -22,9 +22,10 @@ from . import adb, device_notifications, sdk
 PAIRED = ("AndroidPhone", "AndroidTablet")
 # An emulator pool member's identifier in the record.
 AVD = re.compile(r"avd:(?P<name>[A-Za-z0-9._ -]+)")
-# A serial on a cable: letters and digits, eight to thirty-two of them, two digits among them at least, so that a
-# word such as a device's name is never taken for one; never forty hex digits alone, which are an older iPhone's UDID.
-SERIAL = re.compile(r"(?=(?:[^0-9]*[0-9]){2})[A-Za-z0-9]{8,32}")
+# A serial on a cable: letters and digits, eight to thirty-two of them, with two digits among them at least, or one
+# when its letters are all one case, so that a word such as a device's name is never taken for one; never forty hex
+# digits alone, which are an older iPhone's UDID. A Redmi 13's serial is fifteen lowercase letters and one digit.
+SERIAL = re.compile(r"(?=(?:[^0-9]*[0-9]){2})[A-Za-z0-9]{8,32}|(?=[^0-9]*[0-9])(?:[a-z0-9]{8,32}|[A-Z0-9]{8,32})")
 UDID_LIKE = re.compile(r"[0-9A-Fa-f]{40}")
 # What Android Gradle Plugin 9.5's connected-test runner prints when it could not install the app or its tests on the
 # device, and then ends the build in success with no test run: `AndroidTestRunner failed on SERIAL`, then the adb
