@@ -2661,7 +2661,8 @@ def perform(argv, report):
                             def take_foreground(attempt, seconds):
                                 return plugins.FOREGROUND.foreground_held(
                                     attempt, args.lane, lane_label(root, config, args.lane), seconds,
-                                    expected=lane.get("timeout"), again=f"qk run {args.lane}")
+                                    expected=lane.get("timeout"), again=f"qk run {args.lane}",
+                                    why=lane.get("holdReason"))
                             offer_id = os.environ.get(offload_host.ADMISSION_OFFER)
                             offer_deadline = os.environ.get(offload_host.ADMISSION_OFFER_DEADLINE)
                             def available(seconds):

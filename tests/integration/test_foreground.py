@@ -1368,6 +1368,24 @@ class RoutingTests(unittest.TestCase):
                                        delta=60)
                 self.assertEqual("may hold the foreground for up to" in error, warned, error)
 
+    def test_a_foreground_lane_over_the_hour_warns_each_run_unless_it_gives_a_hold_reason(self):
+        """vocaro/queuekeeper#498: a lane has no --hold-reason, so its reason is the lane's holdReason."""
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+        cases = [("a short timeout", {"timeout": 1800}, False),
+                 ("a long timeout", {"timeout": 5400}, True),
+                 ("a long timeout with a reason", {"timeout": 5400, "holdReason": "the release UI suite"}, False)]
+        for name, keys, warned in cases:
+            with self.subTest(name):
+                lane = {**self.lanes["voiceover-mac"], **keys}
+                (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project",
+                                                                           "lanes": {"voiceover-mac": lane}}))
+                with patch.object(foreground, "problems", return_value=[]):
+                    status, error = self.qk("run", "--here", "voiceover-mac")
+                self.assertEqual(status, 0, error)
+                self.assertEqual("may hold the foreground for up to" in error, warned, error)
+                if warned: self.assertIn("a lane's holdReason in queuekeeper.json", error)
+
 
 class ResultsTests(unittest.TestCase):
     def test_every_run_of_a_lane_begins_with_its_results_empty(self):
@@ -1406,6 +1424,14 @@ class ConfigurationTests(unittest.TestCase):
                                      "device": {"command": ["true"], "resource": "heavy", "foreground": True,
                                                 "here": "the paired iPhone"}}})["lanes"]
         self.assertEqual([config.stays(lanes, name) for name in lanes], [None, "the lane says: the paired iPhone"])
+
+    def test_a_hold_reason_is_words_on_a_foreground_lane(self):
+        self.load({"lanes": {"ui": {"command": ["true"], "foreground": True, "timeout": 5400,
+                                    "holdReason": "the release UI suite"}}})
+        for lane in ({"foreground": True, "holdReason": ""}, {"foreground": True, "holdReason": "  "},
+                     {"foreground": True, "holdReason": 1}, {"holdReason": "no screen"}):
+            with self.subTest(lane), self.assertRaisesRegex(ValueError, "ui.holdReason is a foreground lane's reason"):
+                self.load({"lanes": {"ui": {"command": ["true"], **lane}}})
 
 
 if __name__ == "__main__":
