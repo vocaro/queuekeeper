@@ -93,6 +93,19 @@ class Names(unittest.TestCase):
             self.assertIsNone(android_platform.PLATFORM.health(XIAOMI, "AndroidPhone"))
             self.assertIn("does not list", android_platform.PLATFORM.health("ZZZ9ABSENT0017", "AndroidTablet"))
 
+    def test_a_phone_whose_serial_has_one_digit_is_physical_and_listed(self):
+        # What a Redmi 13 (24040RN64Y, Android 16) on a cable printed on 2026-12-10: sixteen letters and one digit.
+        # It was refused as a name, so it could not be reserved and no listing showed it.
+        listing = ("List of devices attached\n"
+                   "hawkbypjlvaev8oj       device usb:17825792X product:moon_eea model:24040RN64Y device:moon "
+                   "transport_id:4\n")
+        self.assertTrue(android_platform.physical("hawkbypjlvaev8oj"))
+        self.assertEqual(list(android_platform.reached(listing)), ["hawkbypjlvaev8oj"])
+        self.assertEqual(devices.canonical("hawkbypjlvaev8oj"), "hawkbypjlvaev8oj")
+        # A name with one digit is written in two cases, and one with none is still no serial.
+        for name in ("Pixel8Pro", "GalaxyS9Plus", "androidphone", "myoldphone"):
+            self.assertFalse(android_platform.physical(name), name)
+
     def test_two_phones_on_cables_are_told_apart_by_their_serials(self):
         listing = XIAOMI_LISTING.rstrip("\n") + "\n" + REDMI_LISTING.split("\n", 1)[1]
         found = android_platform.reached(listing)
