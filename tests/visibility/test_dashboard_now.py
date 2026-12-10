@@ -100,7 +100,8 @@ class Sections(unittest.TestCase):
         batch, stacked = testing["gates"]
         self.assertEqual((batch["title"], batch["facts"], batch["time"]), ("Current batch", ["gate", "testing", "this Mac"], {"at": 50.0, "as": "since"}))
         self.assertEqual(batch["bar"], {"from": 50.0, "low": 250, "high": 400, "lateAt": 450.0,
-                                    "text": ["Usually 4m–7m (", {"at": 450.0, "as": "time"}, ")"]})
+                                    "text": ["Usually 4m–7m (", {"at": 450.0, "as": "time"}, ")"],
+                                    "usual": "usually 4–7m", "due": ["done about ", {"at": 450.0, "as": "time"}]})
         # Only the gate lane has a usual range here, and a gate that waits says so rather than its phase.
         self.assertEqual((stacked["title"], stacked["facts"], "bar" in stacked), ("Testing ahead", ["lint", "Waiting"], False))
         # An entry tested in the batch and ahead of it is shown once, by the first gate that tests it.
@@ -249,6 +250,10 @@ class Sections(unittest.TestCase):
                 self.assertEqual({row["session"] for row in testing["rows"] + following["rows"]}, {"s2"})
                 self.assertEqual([gate["id"] for gate in testing["gates"]], ["stacked"])
                 self.assertEqual(found["queue"]["summary"], "1 testing · 1 waiting")
+                self.assertEqual(found["queue"]["brief"], "1 testing · 1 waiting")
+                # One entry with an estimate says when it may land; none says so.
+                self.assertEqual(sections(full(), "s1", several)["queue"]["brief"], "1 testing · 1 waiting")
+                self.assertEqual(sections(full(), "another", several)["queue"]["brief"], "no entries")
                 # The place is still the one in the whole queue, and the verdict is the whole queue's.
                 self.assertEqual(sections(full(), "s1", several)["queue"]["groups"][1]["rows"][0]["place"], 2)
                 self.assertEqual(found["verdict"], sections(full(), None, several)["verdict"])
@@ -259,6 +264,16 @@ class Sections(unittest.TestCase):
                 none = sections(full(), "another", several)["queue"]
                 self.assertEqual([group["empty"] for group in none["groups"]],
                                  ["None of this session's entries is being tested.", "None of this session's entries waits for a round."])
+
+    def test_a_sessions_one_entry_says_when_it_may_land_and_the_whole_queue_has_no_brief(self):
+        alone = [one for one in waiting() if one["id"] == "a1"]
+        self.assertEqual(sections(answer(alone), "s1")["queue"]["brief"],
+                         ["1 testing", " · lands ", "about ", {"at": 3600, "as": "minute"}, " to ", {"at": 7200, "as": "minute"}])
+        self.assertNotIn("brief", sections(full())["queue"])
+
+    def test_a_usual_range_is_said_as_briefly_as_it_reads(self):
+        self.assertEqual([now.short_range(low, high) for low, high in ((1080, 1200), (720, 740), (3600, 3900), (20, 50))],
+                         ["18–20m", "12m", "1h–1h 5m", "<1m–1m"])
 
     def test_a_gates_page_says_its_facts_and_what_testing_ahead_means(self):
         facts = {one["label"]: one for one in now.gate_facts(GATES[0], "alpha")}

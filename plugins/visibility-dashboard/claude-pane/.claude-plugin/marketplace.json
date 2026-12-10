@@ -2,6 +2,6 @@
   "name": "queuekeeper",
   "owner": { "name": "Queuekeeper" },
   "plugins": [
-    { "name": "queuekeeper", "source": "./", "description": "A pane of this session's merge-queue entries and the current round" }
+    { "name": "queuekeeper", "source": "./", "description": "A pane of a session's merge-queue entries, the round being tested and any repository's queue" }
   ]
 }

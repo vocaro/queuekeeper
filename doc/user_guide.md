@@ -5152,11 +5152,12 @@ or device, so the verdict cannot be better than "Can't tell". The
 
 ### The Claude pane
 
-In Claude Code and the Claude desktop app's Code tab, a pane beside the chat shows a session its own
-entries, with each one's place in line and when it may land, what needs attention, and the round
-being tested. It draws the dashboard's data and makes no model calls. If your installed `qk`
-follows Queuekeeper's `main`, run it once to prepare the current copy, then install the pane from
-the link that follows that copy:
+In Claude Code and the Claude desktop app's Code tab, a pane beside the chat shows the merge queue
+without leaving the session: the queue's verdict and when it should clear, what needs attention,
+this session's own entries with each one's place in line and when it may land, the round being
+tested, and the line of entries waiting. It draws the dashboard's data and makes no model calls. If
+your installed `qk` follows Queuekeeper's `main`, run it once to prepare the current copy, then
+install the pane from the link that follows that copy:
 
 ```sh
 claude plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/claude-pane
@@ -5169,12 +5170,23 @@ so new sessions use the files the link then points to. If your Queuekeeper check
 tag, use `~/Development/queuekeeper/plugins/visibility-dashboard/claude-pane` as the marketplace path
 to keep the pane on that release too.
 
-The pane opens when a session first runs `qk land` or `qk queue add`,
-or with `/queue`. Once you close it, only `/queue` opens it again.
+Run `/queue` to open it. It never opens by itself; a session that reopens keeps it open where it was
+open. In the desktop app it opens in the side panel, which you can dock above, below or beside the
+conversation.
 
-- It reads the dashboard's server on port 8750 every 5 seconds, and links to its pages, where the
-  server answers. Otherwise it runs `qk dashboard now --json` every 30 seconds, which needs the
-  dashboard feature on. It reads nothing while closed.
+- **Queue** at the top chooses what it shows: this session's repository (the default), all
+  repositories, or any other repository the dashboard shows. The choice is kept for later sessions.
+  Other repositories are listed only while the dashboard's server answers; without it the pane
+  offers this repository and all of them.
+- A gate being tested has a bar of how long it has run, with its usual range shaded and labeled under
+  it, such as "usually 18–20m". The line under the bar says how long it has run and when it should be
+  done, or how far over its usual range it is, in amber.
+- **Waiting** draws the line of waiting entries in order, with this session's filled in; hover over
+  one for its subject and when it may land.
+- In a terminal the pane draws the same sections as text, since a terminal draws no pictures.
+- It reads the dashboard's server on port 8750 every 5 seconds where the server answers. Otherwise it
+  runs `qk dashboard now --json` every 30 seconds, which needs the dashboard feature on. It reads
+  nothing while closed.
 - It finds a repository on the server by the name of its main checkout's folder, so it can show the
   wrong one where two repositories' folders have the same name.
 

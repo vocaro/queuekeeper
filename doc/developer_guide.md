@@ -2667,7 +2667,7 @@ The Now tab's verdict, Needs attention and Queue sections are data, so that a se
 the same ones. `queuekeeper_dashboard/now.py` decides what they show, in which words and order, and
 how pressing each piece is. A renderer draws them and decides nothing: the dashboard's is
 `QK.section` in `static/app.js`, and the [Claude pane](../plugins/visibility-dashboard/claude-pane/README.md)
-draws some of them too. The Queues picture and the Farm tab's Flow map are not
+draws them too, with a picture of the line of waiting entries. The Queues picture and the Farm tab's Flow map are not
 sections; the page draws them, the Queues picture from the answer's `tower` (`queue.tower`) and the Flow map from the Farm answer's `flow` (`queue.flow_map`).
 
 The panel's answer holds them as `sections`, a list in the order the tab shows them, at
@@ -2692,14 +2692,14 @@ say is left out unless the tables say otherwise, and a reader ignores what it do
 | Link | `{"to": KIND}` with `panel` (`panel`, `repository`, null for all), `entry` (`repository`, `entry`), `gate` (`repository`, `gate`, `round`), `log` (`repository`, `log`), `admission` (`repository`, `host`, `admission`: an admission's own page on the Farm tab) or `url` (`url`). Each renderer resolves it, as `QK.target` does |
 | Tag | `{text, repository, link}`: the repository a row belongs to, where several are shown |
 | Pill | `{text, tone}`: an entry's state, its tone `plain`, `active`, `good` or `danger` |
-| Bar | A gate's is `{from, low, high, lateAt, text}`: it began at `from`, usually takes `low` to `high` seconds (its repository's median to its nearest-rank p90, the trend's `medianGateSeconds` and `p90GateSeconds`) and is late past `lateAt`, `from` plus `high`. Its `text` is `Usually 5m–10m (` (each end rounded to the nearest minute, a tie down, and said once when both round alike, by `lane_timing.range_words`) and the clock time `lateAt` as a `time`, then `)`; a renderer adds ` · 1m over` from its own clock, rounded the same way, once it is a whole minute late A forecast's is `{from, to, late}`, with no `from` when there is no share to fill |
+| Bar | A gate's is `{from, low, high, lateAt, text}`: it began at `from`, usually takes `low` to `high` seconds (its repository's median to its nearest-rank p90, the trend's `medianGateSeconds` and `p90GateSeconds`) and is late past `lateAt`, `from` plus `high`. Its `text` is `Usually 5m–10m (` (each end rounded to the nearest minute, a tie down, and said once when both round alike, by `lane_timing.range_words`) and the clock time `lateAt` as a `time`, then `)`; a renderer adds ` · 1m over` from its own clock, rounded the same way, once it is a whole minute late. For a renderer short of room it also has `usual`, the range alone as briefly as it reads (`usually 18–20m`, by `now.short_range`), and `due`, a text of when it should be done (`done about ` and `lateAt` as a `time`); the Claude pane says how long the gate has run (`3m in`, from its own clock, rounded the same way), then `due` or, once late, how far over it is. A forecast's is `{from, to, late}`, with no `from` when there is no share to fill |
 | Level | A verdict's and a sign's are `ok`, `warning`, `danger`, `unknown` or `idle`; a verdict with no `label` has the overview's, `active`, `idle`, `warning` or `danger`. A Needs attention row's are `danger`, `warning` or `notice` |
 
 | Section's `kind` | Its keys besides `id` |
 |---|---|
 | `verdict` | `level`, `label`, `summary` (what the queues are doing), `text` (the sentence), `signs` (each `id`, `level`, `title`, `text`, the fuller `detail`, `link` and, for a sign that is `ok` or `idle`, `quiet`: true, which the verdict already says, so a renderer may leave it out) and, when there is one, `forecast` (`heading`, `text`, `bar`). With no judgment of health it has `heading` and perhaps `level` and `text` instead of `label` |
 | `needs` | `heading`, `summary` and `rows`, a `notice` such as a flaky test after the rest. A row has `id`, `level`, `title`, `text`, `links` (each `text`, `link`) and, when it has them, `repository`, `tag`, `time`, `reason`, `detail` (`heading`, `text`: the whole reason, to show when asked), `entry` and `session`. The section is left out when nothing needs attention |
-| `lists` | `heading`, `summary` and `groups`. A group has `id` (`testing`, headed Testing now, or `next`, headed Waiting), `heading`, `summary`, `ordered`, `notes` (texts), `gates`, `rows`, and `empty`, what to say when it has nothing to show |
+| `lists` | `heading`, `summary` and `groups`, and, when the sections are one session's, `brief`: a text of that session's entries in a line, `no entries` or how many are testing and waiting, with when the one entry there is may land if that is known. A group has `id` (`testing`, headed Testing now, or `next`, headed Waiting), `heading`, `summary`, `ordered`, `notes` (texts), `gates`, `rows`, and `empty`, what to say when it has nothing to show |
 
 A gate has `id` (its role), `repository`, `title`, `facts`, `time`, `state` (`waiting` or `running`),
 `link`, `entries` (the IDs it tests), `shows` (those of them no gate before it shows, so that an entry
@@ -3073,6 +3073,21 @@ entry and gate detail pages. Both clocks are fixed, motion is paused, and the Ab
 sample commit hash. The command names the pages whose rendered HTML or pictures differ. It exits
 0 if all pages match, 1 if any differ, or 2 if it cannot capture them. It uses temporary files
 and leaves the README assets alone. Use `--theme light` to compare the light theme.
+
+The README's picture of the Claude pane is retaken the same way, from the same made-up projects:
+
+```sh
+python3 tools/claude-pane-screenshot.py
+```
+
+It answers the pane as the dashboard's server would for all repositories, two of the four so that
+the picture is no taller than a side panel, from a Claude
+session two of lumen-ios's entries came from. The pane's own code draws the answer in
+`claude plugin test`, which hands back the tree drawn for the desktop app. No Claude app runs, so
+the script paints that tree in the app's manner: a round border is a rounded frame in its tone and
+an `Svg` is the pane's own picture, in a side panel headed with the pane's title. It writes
+`assets/claude-pane.png` and `assets/claude-pane-light.png`. It needs Google Chrome and the
+`claude` command, and it runs directly too. Retake it after any change to how the pane looks.
 
 **Check that the Flow map moves with `--check-motion FOLDER`**, not with two headless screenshots:
 headless Chrome's `--virtual-time-budget` does not advance SVG animation, so such pictures show the
