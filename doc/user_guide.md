@@ -1538,6 +1538,60 @@ qk queue close --why "moving the queue's state" --for 2h && {  # refuse new entr
   any session may run `qk queue reopen`. A session whose entry was refused waits for the queue to
   reopen, then lands again.
 
+### Postflight lanes
+
+A project can have the queue run some of its lanes after each landing, such as one that rebuilds a
+review copy of its product from the newest `main`. List these postflight lanes in `queue.postflight`
+on `main`. They are the counterpart of [preflight lanes](#preflight-lanes) with one difference:
+a preflight lane can refuse an entry, but a postflight lane runs after the entry has landed and can
+never affect the queue.
+
+```json queuekeeper.json
+{
+  "schemaVersion": 1,
+  "name": "my-book",
+  "plugins": [],
+  "queuekeeper": {"minimum": "2.1.0"},
+  "lanes": {
+    "gate": {"command": ["scripts/test.sh"], "timeout": 1800},
+    "latest": {"command": ["python3", "tools/build/build_latest.py"], "timeout": 3600}
+  },
+  "queue": {"postflight": ["latest"]}
+}
+```
+
+- **They run in the main checkout once it follows.** After a landing, once the queue has
+  fast-forwarded the project's main checkout to `origin/main`
+  ([Closing a queue for maintenance](#closing-a-queue-for-maintenance) describes the follow), it
+  starts each listed lane there in turn, as `qk run --here LANE` would: admitted like any lane, by
+  its `resource`. The lanes run in a process of their own, detached from the worker, so the queue
+  goes on to its next round at once. Their output is in the queue's logs folder
+  (`.git/queuekeeper-queue/logs/postflight-LANE-COMMIT.log`), and the runner's own lines in
+  `postflight.log` beside it.
+- **They never hold or fail the queue.** A lane that fails is recorded and shown by
+  `qk queue status`, and its landing stays landed:
+
+  ```text
+  postflight: latest at 4f2a91c03b7e failed (exit 1) 3m ago; its log is …/postflight-latest-4f2a91c03b7e.log
+  ```
+
+  `qk queue status --json` carries it as `postflight`: for each lane, `wanted` (the newest
+  commit it should run at), `running` while it runs, and `last` with `commit`, `exit`, `started`,
+  `ended` and `log`; and `skipped`, below. It is `null` when `main` names no such lane and none
+  ran.
+- **Landings faster than the lanes coalesce.** A lane already running finishes, and runs once more
+  afterwards at the newest landed commit, never once per landing. While a lane runs in the main
+  checkout it holds that checkout back from the next follow, as any run from it does, so its tree
+  never moves under it; the worker moves the checkout once the run ends, and that starts the next
+  run.
+- **A landing that leaves the main checkout where it was starts none.** When the checkout is on
+  another branch, has uncommitted changes, holds commits of its own, or the project sets
+  `"followLandings": false`, nothing runs there for that landing, and `qk queue status` says why:
+  `postflight: latest not started at COMMIT, since the main checkout was left as it is: …`.
+  While a run from the checkout holds it back, the lanes wait instead and start once it follows.
+- **The `provision` lane can't be listed**: a lane that needs it runs it first. Each listed lane
+  must be configured, and none may be listed twice.
+
 ### Entry names
 
 Entry IDs look like `qk7318-issue-123-fix-share-sheet`: `qk`, a random four-digit number, an

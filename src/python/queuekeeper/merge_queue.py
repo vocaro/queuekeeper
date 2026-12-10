@@ -61,6 +61,7 @@ from xml.etree import ElementTree
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
 from . import function_map
+from . import postflight
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_ownership
 from . import config as configuration
@@ -3674,7 +3675,9 @@ def reading(root, recent=5):
              # Apart from a hold: a closed queue works on what it has, and is idle once that is done (#32).
              "closed": queue.closed(),
              # The shared checkout follow left behind origin/main, and why, or None (vocaro/queuekeeper#357).
-             "sharedCheckout": queue.left_behind()}
+             "sharedCheckout": queue.left_behind(),
+             # The lanes main's queue.postflight starts after each landing, and how each last ran (#500).
+             "postflight": postflight_snapshot(queue)}
     if waiting:
         found = landing_estimates(queue, root, current if working and not why else None, waiting)
         for entry in waiting: entry["landingEstimate"] = found.get(entry["id"]) or landing_estimate.unknown(
@@ -3685,6 +3688,14 @@ def reading(root, recent=5):
     from . import agent_results
     state["nextAction"] = agent_results.queue_next_action(queue, root, state)
     return state, ungated
+
+
+def postflight_snapshot(queue):
+    """postflight.snapshot for queue, by main's queue.postflight; None when it names none and none ran."""
+    try: names = postflight.configured(config_at(queue.main_checkout, MAIN))
+    except Exception: names = []  # noqa: BLE001 - a reading never fails the status that asks
+    try: return postflight.snapshot(queue.directory, names)
+    except Exception: return None  # noqa: BLE001
 
 
 def landing_estimates(queue, root, state, waiting, at=None):
@@ -3774,6 +3785,7 @@ def status(root, as_json=False, recent=5, idle=False):
     if state["sharedCheckout"]:
         print(state["sharedCheckout"]["words"])
         print(f"  next: {state['sharedCheckout']['next']}")
+    for line in postflight.words(state["postflight"]): print(line)
     for line in round_lines(current or {}): print(line)
     for entry in ungated:
         print(f"ungated on main: {entry['id']} landed {entry['landedAs'][:12]} without the gate, which the next gate "
@@ -5400,6 +5412,7 @@ class Worker:
                              "that origin/main already holds by their changes" if landed else
                              f"fast-forwarded {shared} from {before[:12]} to {after}")
                     self.queue.note_left(None)
+                    self.start_postflight()
                     return
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             why = str(error)
@@ -5408,6 +5421,8 @@ class Worker:
         if why and not quiet:
             self.say(f"left {shared} as it is: {why}" + ("; tried again once nothing waits" if self.deferred else ""))
         self.record_left(shared, why, landing=not quiet)
+        if why == "": self.start_postflight()
+        elif why: self.skip_postflight(why, deferred=bool(self.deferred))
 
     def unfollowed(self):
         """After a landing in a queue that does not follow (follows), record its main checkout as left behind when it
@@ -5423,12 +5438,42 @@ class Worker:
         if not behind:
             self.queue.note_left(None)
             return
+        self.skip_postflight(UNFOLLOWED)
         before, now = self.queue.left_record() or {}, time.time()
         if before.get("cause") != "unfollowed": before = {}
         self.queue.note_left({
             "checkout": str(shared), "cause": "unfollowed", "reason": UNFOLLOWED, "behind": behind,
             "since": before["since"] if isinstance(before.get("since"), (int, float)) else now,
             "landings": int(before.get("landings") or 0) + 1, "updated": now})
+
+    def postflight_lanes(self):
+        """The lanes main's queue.postflight names (postflight), or [] when main's configuration is unreadable."""
+        try: return postflight.configured(config_at(self.queue.main_checkout, MAIN))
+        except ValueError: return []
+
+    def start_postflight(self):
+        """Once follow has the main checkout at origin/main, start main's queue.postflight lanes there, detached
+        from this worker, for its HEAD (postflight.request); a lane that runs already runs once more when it ends,
+        for the newest commit. Nothing of it holds, slows or fails the queue (vocaro/queuekeeper#500)."""
+        names = self.postflight_lanes()
+        if not names:
+            postflight.forget(self.queue.directory)
+            return
+        shared = self.queue.main_checkout
+        try: commit = text(shared, "rev-parse", "HEAD")
+        except (OSError, RuntimeError, subprocess.SubprocessError): return
+        if postflight.request(self.queue.directory, shared, commit, names, environment()):
+            self.say(f"starting the postflight lanes {', '.join(names)} in {shared} at {commit[:12]} after the landing, in the background; "
+                     f"see {self.queue.logs / 'postflight.log'}")
+
+    def skip_postflight(self, why, deferred=False):
+        """A landing whose follow left the main checkout where it was starts no queue.postflight lane: the record
+        says why, for `qk queue status`."""
+        names = self.postflight_lanes()
+        if not names: return
+        try: commit = text(self.queue.main_checkout, "rev-parse", MAIN)
+        except (OSError, RuntimeError, subprocess.SubprocessError): commit = None
+        postflight.skip(self.queue.directory, commit, names, why, deferred=deferred)
 
     def record_left(self, shared, why, landing):
         """Record why follow left the shared checkout behind origin/main, for `qk queue status` and `qk queue doctor`
