@@ -3831,6 +3831,7 @@ the command once on each device named, in turn:
 
 - **It runs here.** The lane is heavy and says `"here"`, since devices are reserved only in this Mac's
   record. `qk doctor` warns of a device-pass lane without `"here"`, and of a `gate` that runs one.
+- **Any device key.** `--device` takes any key in this Mac's device record, as `qk devices` does: `iPad`, `iPhone`, or a second phone's such as `"AndroidPhone 2"`. A key the record holds no device for is refused before any device is taken, with exit 2 and the keys the record holds.
 - **Devices in turn.** For each device, in order, the pass uses your own reservation if you hold one and
   leaves it held; otherwise it takes the device in turn, silencing notifications, and releases it
   afterward. A device whose turn does not come within `--wait` is not run. The pass checks no approval,

@@ -329,6 +329,22 @@ class DevicePass(Fixture):
             self.run_pass(["iPad"], self.command())
         self.assertEqual(self.ran(), [])
 
+    def test_a_key_the_device_record_holds_is_taken_though_no_platform_advertises_it(self):
+        other = self.record.reserve("AndroidPhone 2", owner="first", revision=0, purpose="p", release_by=later(),
+                                    device="00008110-001E2D3A0C8B801E")
+        self.record.release("AndroidPhone 2", owner="first", revision=other["revision"], outcome="o", restoration="r")
+        parts, code, said = self.run_pass(["AndroidPhone 2"], self.command())
+        self.assertEqual((code, parts["AndroidPhone 2"].outcome), (0, "passed"), said)
+        with contextlib.redirect_stderr(StringIO()):
+            self.assertEqual(cli.main(["device-pass", "--device", "AndroidPhone 2", "--owner", "session-a",
+                                       "--wait", "0", "--", *self.command()]), 0)
+
+    def test_a_mistyped_key_is_refused_before_any_device_is_taken_naming_the_keys_the_record_holds(self):
+        with self.assertRaisesRegex(ValueError, r"AndroidPhone 3 is not in .* it holds iPad, iPhone\. Nothing was taken"):
+            self.run_pass(["iPad", "AndroidPhone 3"], self.command())
+        self.assertEqual(self.ran(), [])
+        self.assertEqual(devices.condition(self.record.entry("iPad")), "released")
+
     def test_the_command_line(self):
         with contextlib.redirect_stderr(StringIO()) as error:
             code = cli.main(["device-pass", "--device", "iPad", "--owner", "session-a", "--wait", "0", "--",
@@ -344,8 +360,9 @@ class DevicePass(Fixture):
         # No command, no session, or a device that is no paired one: refused.
         with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             cli.main(["device-pass", "--device", "iPad"])
-        with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
-            cli.main(["device-pass", "--device", "Duo", "--", "true"])
+        with contextlib.redirect_stderr(StringIO()) as error:
+            self.assertEqual(cli.main(["device-pass", "--device", "Duo", "--owner", "session-a", "--", "true"]), 2)
+        self.assertIn("Duo is not in this Mac's device record; it holds iPad, iPhone. Nothing was taken", error.getvalue())
         with contextlib.redirect_stderr(StringIO()) as error:
             self.assertEqual(cli.main(["device-pass", "--device", "iPad", "--", "true"]), 2)
         self.assertIn("name the session", error.getvalue())
