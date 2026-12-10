@@ -2442,9 +2442,10 @@ def perform(argv, report):
                 command = lane_command(lane, extra)
                 receipt.update(command=command, arguments=extra, timeout=limit)
                 # A whole run of a lane with testMap records which functions each test class enters (function_map).
-                recording = ["--record-map", str(directory / "results" / function_map.MAP_FILE)] \
-                    if whole and function_map.records(lane) else []
-                if recording: receipt["testMap"] = "recorded"
+                # The lane's recorder says what to add to its command (function_map.recorder_of): a plugin's, or the core's.
+                recorded = function_map.recorder_of(lane) if whole else None
+                recording = recorded.arguments(lane, directory / "results") if recorded else []
+                if recorded: receipt["testMap"] = "recorded"
                 elif extra and os.environ.get(function_map.SELECTION_VARIABLE):
                     # The queue chose these test names by a function map, and says how (merge_queue.Worker.gate).
                     with contextlib.suppress(OSError, ValueError):
@@ -2453,6 +2454,7 @@ def perform(argv, report):
                     def work():
                         nonlocal command_seconds
                         env = shims.environment(parallel.results_environment(directory / "results"), tree)
+                        if recorded: env = {**env, **recorded.environment(lane, directory / "results")}
                         # The lane's place against its own recent passing runs, from the start of its own work
                         # (lane_timing): a series or a filtered run is no run its baseline measures.
                         timed["pace"] = lane_timing.Pace(args.lane, lane, project_name(root, config)) \
@@ -2484,6 +2486,8 @@ def perform(argv, report):
                                                                     if "stall" in lane else {}))
                             except processes.NotStarted as error:
                                 return not_started(directory, receipt, args.lane, str(error))
+                            # A plugin's recorder leaves what it saw for the core to turn into the map (function_map.collect).
+                            if recorded and ended == 0: function_map.collect(recorded, lane, directory / "results")
                             # A run that ended by itself past its target warns (lane_timing, vocaro/queuekeeper#367).
                             if timed["pace"] is not None: timed["pace"].said_ended(directory / "run.log")
                             return ended

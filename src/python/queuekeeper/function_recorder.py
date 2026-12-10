@@ -8,7 +8,7 @@ runs.
 A process loads it by path (SHARD in parallel.py, and the sitecustomize that RUNNER_DIRECTORY puts first on the
 children's PYTHONPATH), never as part of the queuekeeper package, whose copy a test may import from another folder.
 
-What it records, for each test class: the functions whose bodies it entered (file and qualified name, by
+What it records, for each test class: the functions whose bodies it entered (file, qualified name and the lines it spans, by
 sys.monitoring's PY_START, which is told to disable itself at each place until the next class begins), the files it
 opened and the folders it listed under the checkout (audit hooks), and the repository modules its process loaded. What
 it cannot see, it marks opaque, and function_map.py then always runs that class: a child process that may not record
@@ -45,6 +45,7 @@ class State:
         self.current = self.bucket(owner or IMPORT)
         self.opaque = False           # this process failed to record, or cannot say what it did
         self.names = {}
+        self.spans = {}               # code object -> (first line, last line), found once for each
         self.pid = os.getpid()
         self.stamp = f"{self.pid}-{time.time_ns()}"
         self.classes = owner is None
@@ -70,7 +71,13 @@ def on_start(code, offset):
     name = code.co_filename
     if code.co_flags & NEWLOCALS and name.startswith(state.prefix) and code.co_name[0] != "<" \
             and code.co_name != "__annotate__":
-        state.current["functions"].add((name[len(state.prefix):], code.co_qualname))
+        span = state.spans.get(code)
+        if span is None:
+            first = last = code.co_firstlineno
+            for _, _, line in code.co_lines():
+                if line is not None and line > last: last = line
+            span = state.spans[code] = (first, last)
+        state.current["functions"].add((name[len(state.prefix):], code.co_qualname, span[0], span[1]))
     return sys.monitoring.DISABLE
 
 

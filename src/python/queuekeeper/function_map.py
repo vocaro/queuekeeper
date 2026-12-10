@@ -5,6 +5,10 @@ entered, the files it opened and the folders it listed, and the repository modul
 (function_recorder.py). That map is kept by lane and commit in the repository's Git directory, beside the receipts. The
 merge queue's gate of a later batch asks `choose` which classes the batch's changes reach by it, and runs only those.
 
+A Python lane records by function_recorder.py. Any other lane records by a plugin's Recorder (plugins.TEST_RECORDERS,
+vocaro/queuekeeper#491), which gives the same records plus the lines each function spans, and selection places a changed
+line of a file that is not Python by those ranges, without a parser for the language.
+
 Anything it cannot trace runs the whole lane (Whole): no map, a map too many commits behind, a changed file that cannot be
 parsed, a changed path no class was seen to read, a class that cannot be named, and a change that selects no class. The
 batch then lands as it did, and a selection lands as a partialGate, which the queue's full run on main covers.
@@ -18,7 +22,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from . import function_recorder as recorder
+from . import function_recorder as recorder, plugins
 
 MAP_FILE = "test-map.json.gz"      # the run's own, in its results/
 SELECTION_VARIABLE = "QUEUEKEEPER_TEST_SELECTION"  # a file the queue's gate names how it chose a run's tests in
@@ -44,12 +48,46 @@ def settings(lane):
     return False, MAX_COMMITS
 
 
+class PythonRecorder(plugins.Recorder):
+    """The core's recorder, of a `qk unittest` lane: the command records and writes the map itself (parallel.recording)."""
+    def records(self, lane):
+        from . import config
+        command = lane.get("command") if isinstance(lane, dict) else None
+        return config.queuekeeper_at(command, "unittest") is not None \
+            and not any(word.partition("=")[0] == "--record-map" for word in command)
+
+    def arguments(self, lane, results):
+        return ["--record-map", str(Path(results) / MAP_FILE)]
+
+
+def recorder_of(lane):
+    """The Recorder that records a whole run of lane, or None: lane sets testMap, and either runs qk unittest, which the
+    core records, or a plugin's recorder says it records the lane's command."""
+    if not settings(lane)[0]: return None
+    for each in (PythonRecorder(), *plugins.TEST_RECORDERS):
+        if each.records(lane): return each
+    return None
+
+
 def records(lane):
-    """Whether a whole run of lane records a map: it sets testMap, its command is qk unittest, and gives no --record-map."""
-    from . import config
-    command = lane.get("command") if isinstance(lane, dict) else None
-    return settings(lane)[0] and config.queuekeeper_at(command, "unittest") is not None \
-        and not any(word.partition("=")[0] == "--record-map" for word in command)
+    """Whether a whole run of lane records a map."""
+    return recorder_of(lane) is not None
+
+
+def collect(recorded, lane, results):
+    """Write the map that a whole passing run of lane, recorded by a plugin's recorder, left in results, as the file
+    MAP_FILE there. The core's own recorder writes its own. Nothing is written when the recorder read nothing or
+    something that is no map: the lane then keeps no map of this run, and its gate stays whole. Returns the file or None."""
+    if isinstance(recorded, PythonRecorder): return None
+    try:
+        classes = normalize(recorded.read(lane, results))
+        found = assemble(classes) if classes else None
+    except Exception:  # noqa: BLE001 -- whatever a plugin's reader raises, the run records no map
+        return None
+    if found is None: return None
+    place = Path(results) / MAP_FILE
+    write(place, found)
+    return place
 
 
 def validate(name, value):
@@ -61,8 +99,9 @@ def validate(name, value):
         raise ValueError(f"{name}.testMap.maxCommits must be a whole number of commits, at least 1")
 
 
-# What a process records (function_recorder) becomes a map: {"version", "functions": [[path, qualname]],
-# "paths": [path], "classes": {class: {"functions": [index], "files": [index], "dirs": [index], "modules": [index],
+# What a process records (function_recorder) becomes a map: {"version", "functions": [[path, qualname]], "ranges":
+# [[first line, last line] or null, one for each function: the lines it spans at the commit the map was recorded at; a
+# map from before ranges has none], "paths": [path], "classes": {class: {"functions": [index], "files": [index], "dirs": [index], "modules": [index],
 # "opaque": bool}}}, indexes into the two tables, and, once kept, "commit" and "lane".
 
 def aggregate(directory):
@@ -123,6 +162,37 @@ def aggregate(directory):
         if name not in classes and name != recorder.IMPORT:
             # A child of a class no process of this run reports: nothing says which tests it belongs to.
             for target in classes.values(): target["opaque"] = True
+    return assemble(classes)
+
+
+def normalize(classes):
+    """What a plugin's Recorder.read returns, as the sets assemble takes, or ValueError if it is not that shape."""
+    if classes is None: return None
+    if not isinstance(classes, dict): raise ValueError("a recorder's classes must be an object")
+    found = {}
+    for name, entry in classes.items():
+        if not isinstance(name, str) or not name or not isinstance(entry, dict):
+            raise ValueError("a recorder's class must be named and an object")
+        got = {"functions": set(), "data": set(), "dirs": set(), "modules": set(), "opaque": entry.get("opaque", False)}
+        if type(got["opaque"]) is not bool: raise ValueError(f"{name}: opaque must be true or false")
+        for item in entry.get("functions", ()):
+            if not isinstance(item, (list, tuple)) or len(item) != 4 \
+                    or not all(isinstance(word, str) and word for word in item[:2]) \
+                    or not all(type(line) is int for line in item[2:]) or not 1 <= item[2] <= item[3]:
+                raise ValueError(f"{name}: a function is [path, name, first line, last line], from line 1")
+            got["functions"].add(tuple(item))
+        for key, into in (("files", "data"), ("dirs", "dirs"), ("modules", "modules")):
+            paths = entry.get(key, ())
+            if not isinstance(paths, (list, tuple)) or not all(isinstance(word, str) and word for word in paths):
+                raise ValueError(f"{name}: {key} must be a list of paths")
+            got[into].update(paths)
+        found[name] = got
+    return found
+
+
+def assemble(classes):
+    """The map of classes, {name: {"functions": {(path, name, first line, last line)}, "data", "dirs", "modules": sets of
+    paths, "opaque"}}, as tables the classes hold indexes into."""
     functions, paths = {}, {}
 
     def number(table, key, listing):
@@ -139,7 +209,11 @@ def aggregate(directory):
                      "dirs": sorted(number(paths, item, path_list) for item in found["dirs"]),
                      "modules": sorted(number(paths, item, path_list) for item in found["modules"]),
                      "opaque": found["opaque"]}
-    return {"version": VERSION, "functions": [list(item) for item in function_list], "paths": path_list, "classes": out}
+    found = {"version": VERSION, "functions": [list(item[:2]) for item in function_list], "paths": path_list,
+             "classes": out}
+    if any(len(item) == 4 for item in function_list):
+        found["ranges"] = [list(item[2:]) if len(item) == 4 else None for item in function_list]
+    return found
 
 
 def write(path, found):
@@ -265,6 +339,17 @@ def hunks(root, old, new, path):
     return found
 
 
+def old_spans(root, old, new, path):
+    """[(first line, how many)] of the old side of each change to path between the commits old and new. A count of 0 is a
+    pure insertion, after the line the first number names."""
+    done = git(root, "diff", "-U0", "--no-renames", "--no-color", old, new, "--", path, check=True)
+    found = []
+    for line in done.stdout.splitlines():
+        match = HUNK.match(line)
+        if match: found.append((int(match[1]), 1 if match[2] is None else int(match[2])))
+    return found
+
+
 def blob(root, commit, path):
     done = git(root, "show", f"{commit}:{path}")
     return done.stdout if done.returncode == 0 else None
@@ -281,8 +366,18 @@ class Reach:
         self.classes = found["classes"]
         self.chosen, self.whole = {}, {}
         self.index = {}
+        # What a plugin's recorder gave of the files that are not Python: the lines each function spans, by file, and the
+        # classes that entered anything in the file. A map from before ranges, or a function with none, gives no range.
+        ranges = found.get("ranges")
+        ranges = ranges if isinstance(ranges, list) and len(ranges) == len(self.functions) else []
+        self.spans, self.ran = {}, {}
         for name, entry in self.classes.items():
-            for number in entry["functions"]: self.index.setdefault(self.functions[number], set()).add(name)
+            for number in entry["functions"]:
+                self.index.setdefault(self.functions[number], set()).add(name)
+                self.ran.setdefault(self.functions[number][0], set()).add(name)
+                span = ranges[number] if number < len(ranges) else None
+                if isinstance(span, list) and len(span) == 2 and all(type(line) is int for line in span):
+                    self.spans.setdefault(self.functions[number][0], {}).setdefault(tuple(span), set()).add(name)
         self.importers, self.readers, self.listers = {}, {}, {}
         for name, entry in self.classes.items():
             for number in entry["modules"]: self.importers.setdefault(self.paths[number], set()).add(name)
@@ -298,6 +393,7 @@ class Reach:
             if path in EVERY_LANE: raise Whole(f"{path} changed, which holds every lane's command")
             if self.unread(path): continue
             if path.endswith(".py"): self.python(status, path)
+            elif path in self.ran: self.source(status, path)
             else: self.data(status, path)
 
     def python(self, status, path):
@@ -336,6 +432,39 @@ class Reach:
         if header is not None and header["quiet"] and not header["method"] and header["name"] not in others: return
         self.take(self.importers.get(path, ()), f"imported {path}")
         if path in self.test_files: self.whole.setdefault(self.test_files[path], f"{path} changed at its top level")
+
+    def source(self, status, path):
+        """A changed file that is not Python and that a plugin's recorder saw functions of. A change strictly inside the
+        lines of recorded functions reaches the classes that entered them, by the ranges the map holds, with no parser
+        for the language. Any other change, a line outside every range (a stored property, a type's layout, an import,
+        a function's first or last line), a deleted file, or a map that holds no ranges for the file, reaches every class
+        that entered anything in the file."""
+        parent = os.path.dirname(path) or "."
+        self.take(self.readers.get(path, ()), f"read {path}")
+        if status in ("A", "D"): self.take(self.listers.get(parent, ()), f"listed {parent}")
+        placed = self.place(path) if status == "M" else None
+        if placed is None:
+            self.take(self.ran.get(path, ()), f"entered a function in {path}, and the change is not inside one")
+            return
+        for (first, last), names in placed.items(): self.take(names, f"entered lines {first}-{last} of {path}")
+
+    def place(self, path):
+        """{(first, last): the classes that entered the function spanning them} of the recorded functions that hold every
+        change to path, each strictly inside one (an insertion between two lines of it), or None when any change is not."""
+        spans = self.spans.get(path)
+        if not spans: return None
+        found = {}
+        for start, count in old_spans(self.root, self.old, self.new, path):
+            # The lines a change touches: those it replaces, or, for an insertion, the two it falls between.
+            low, high = (start, start + 1) if count == 0 else (start, start + count - 1)
+            touched = {span: names for span, names in spans.items() if span[0] <= high and low <= span[1]}
+            # Every recorded function it touches must hold it strictly inside: a first or last line, or a change that
+            # spans a function's end, may add or end a function, which no range says.
+            inside = (lambda span: span[0] <= start < span[1]) if count == 0 else \
+                (lambda span: span[0] < low and high < span[1])
+            if not touched or not all(inside(span) for span in touched): return None
+            found.update(touched)
+        return found or None
 
     def data(self, status, path):
         parent = os.path.dirname(path) or "."

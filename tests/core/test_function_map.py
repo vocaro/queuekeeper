@@ -7,10 +7,11 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
 sys.path.insert(0, str(SOURCE))
-from queuekeeper import config, function_recorder, function_map
+from queuekeeper import config, function_recorder, function_map, plugins
 import host_isolation
 
 GIT = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
@@ -162,6 +163,11 @@ class Recording(Repository):
         self.assertIn(("src/pkg/mod.py", "g"), self.functions("test_a.B"))
         self.assertIn(("tests/test_a.py", "A.test_f"), self.functions("test_a.A"))
         self.assertNotIn(("src/pkg/mod.py", "unused"), self.functions("test_a.B"))
+
+    def test_each_function_the_map_names_has_the_lines_it_spans(self):
+        index = self.map["functions"].index(["src/pkg/mod.py", "f"])
+        self.assertEqual(self.map["ranges"][index], [4, 5])
+        self.assertEqual(len(self.map["ranges"]), len(self.map["functions"]))
 
     def test_a_class_has_the_modules_its_process_loaded_and_the_files_it_read(self):
         entry = self.map["classes"]["test_a.B"]
@@ -325,6 +331,145 @@ class Recorder(unittest.TestCase):
         self.assertTrue(function_recorder.python_like(["/x/scripts/qk", "run"]))
         self.assertTrue(function_recorder.python_like(["sh", "-c", "python3 x.py"]))
         self.assertFalse(function_recorder.python_like(["git", "status"]))
+
+
+SWIFT = "".join(f"line {number}\n" for number in range(1, 31))
+
+
+class Ranges(unittest.TestCase):
+    """A file that is not Python is placed by the lines a plugin's recorder gave for the functions it saw."""
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.directory.name).resolve() / "repo"
+        (cls.root / "Sources").mkdir(parents=True)
+        (cls.root / "Sources/A.swift").write_text(SWIFT)
+        (cls.root / "Sources/Other.swift").write_text(SWIFT)
+        git(cls.root, "init", "-q", "-b", "main")
+        git(cls.root, "add", "-A")
+        git(cls.root, "commit", "-q", "-m", "first")
+        cls.first = git(cls.root, "rev-parse", "HEAD")
+        # alpha spans lines 5-10 and beta 15-20, in A.swift; T1 entered alpha, T2 beta, T3 only a function of Other.swift,
+        # and T4 alpha and outer, which holds it.
+        cls.recorded = {
+            "T1": {"functions": [["Sources/A.swift", "alpha", 5, 10]]},
+            "T2": {"functions": [["Sources/A.swift", "beta", 15, 20]]},
+            "T3": {"functions": [["Sources/Other.swift", "gamma", 1, 3]]},
+            "T4": {"functions": [["Sources/A.swift", "alpha", 5, 10], ["Sources/A.swift", "outer", 4, 11]]},
+        }
+        cls.map = function_map.assemble(function_map.normalize(cls.recorded))
+        cls.map["commit"] = cls.first
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def commit(self, edit, path="Sources/A.swift"):
+        git(self.root, "checkout", "-q", "--detach", self.first)
+        lines = (self.root / path).read_text().splitlines(keepends=True)
+        (self.root / path).write_text("".join(edit(lines)))
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "change")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def reach(self, head, found=None):
+        reach = function_map.Reach(found or self.map, self.root, self.first, head, lambda path: False, {})
+        reach.run(function_map.changed_files(self.root, self.first, head))
+        return set(reach.chosen)
+
+    def change(self, edit, found=None):
+        return self.reach(self.commit(edit), found)
+
+    def test_a_change_inside_a_function_reaches_the_classes_that_entered_it(self):
+        self.assertEqual(self.change(lambda lines: [*lines[:6], "changed\n", *lines[7:]]), {"T1", "T4"})
+        self.assertEqual(self.change(lambda lines: [*lines[:16], "changed\n", *lines[17:]]), {"T2"})
+
+    def test_an_insertion_between_two_lines_of_a_function_is_inside_it(self):
+        self.assertEqual(self.change(lambda lines: [*lines[:7], "added\n", *lines[7:]]), {"T1", "T4"})
+
+    def test_a_change_outside_every_function_reaches_every_class_that_entered_anything_in_the_file(self):
+        self.assertEqual(self.change(lambda lines: [*lines[:24], "changed\n", *lines[25:]]), {"T1", "T2", "T4"})
+
+    def test_a_function_s_first_line_and_an_insertion_beside_it_are_not_inside_it(self):
+        # Line 5 is alpha's first, and inside outer (4-11): the classes of outer alone would leave out alpha's.
+        self.assertEqual(self.change(lambda lines: [*lines[:4], "changed\n", *lines[5:]]), {"T1", "T2", "T4"})
+        self.assertEqual(self.change(lambda lines: [*lines[:11], "added\n", *lines[11:]]), {"T1", "T2", "T4"})
+
+    def test_one_change_outside_a_function_among_changes_inside_one_widens_the_file(self):
+        edit = lambda lines: [*lines[:6], "changed\n", *lines[7:24], "changed\n", *lines[25:]]
+        self.assertEqual(self.change(edit), {"T1", "T2", "T4"})
+
+    def test_a_map_without_ranges_reaches_every_class_that_entered_anything_in_the_file(self):
+        old = {key: value for key, value in self.map.items() if key != "ranges"}
+        self.assertEqual(self.change(lambda lines: [*lines[:6], "changed\n", *lines[7:]], old), {"T1", "T2", "T4"})
+
+    def test_a_file_no_class_entered_anything_in_runs_the_whole_lane(self):
+        git(self.root, "checkout", "-q", "--detach", self.first)
+        (self.root / "Sources/New.swift").write_text("x\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "more")
+        with self.assertRaises(function_map.Whole):
+            self.reach(git(self.root, "rev-parse", "HEAD"))
+
+    def test_a_deleted_file_reaches_every_class_that_entered_anything_in_it(self):
+        git(self.root, "checkout", "-q", "--detach", self.first)
+        (self.root / "Sources/Other.swift").unlink()
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "delete")
+        self.assertEqual(self.reach(git(self.root, "rev-parse", "HEAD")), {"T3"})
+
+    def test_the_map_keeps_the_function_names_the_older_readers_know(self):
+        self.assertEqual(self.map["functions"][0], ["Sources/A.swift", "alpha"])
+        self.assertEqual(self.map["version"], function_map.VERSION)
+
+
+class Hook(unittest.TestCase):
+    """A plugin's recorder supplies a lane's recording and its map."""
+    class Fake(plugins.Recorder):
+        def __init__(self, output): self.output = output
+        def records(self, lane): return lane.get("command", [""])[0] == "xcodebuild"
+        def arguments(self, lane, results): return ["-enableCodeCoverage", "YES"]
+        def environment(self, lane, results): return {"RECORD": str(results)}
+        def read(self, lane, results):
+            if isinstance(self.output, Exception): raise self.output
+            return self.output
+
+    def lane(self, command="xcodebuild"):
+        return {"command": [command, "test"], "testMap": True}
+
+    def test_a_plugin_s_recorder_records_a_lane_that_sets_testMap(self):
+        fake = self.Fake({})
+        with patch.object(plugins, "TEST_RECORDERS", [fake]):
+            self.assertIs(function_map.recorder_of(self.lane()), fake)
+            self.assertIsNone(function_map.recorder_of({"command": ["xcodebuild", "test"]}))
+            self.assertIsNone(function_map.recorder_of(self.lane("make")))
+            self.assertIsInstance(function_map.recorder_of({"testMap": True, "command": ["qk", "unittest"]}),
+                                  function_map.PythonRecorder)
+
+    def test_the_core_s_recorder_adds_record_map_and_writes_no_map_of_its_own(self):
+        lane = {"testMap": True, "command": ["qk", "unittest"]}
+        found = function_map.recorder_of(lane)
+        self.assertEqual(found.arguments(lane, "/r"), ["--record-map", "/r/" + function_map.MAP_FILE])
+        with tempfile.TemporaryDirectory() as results:
+            self.assertIsNone(function_map.collect(found, lane, results))
+
+    def test_what_a_recorder_read_is_written_as_the_map(self):
+        output = {"T": {"functions": [["a.swift", "f", 2, 4]], "files": ["x.json"], "opaque": False}}
+        with tempfile.TemporaryDirectory() as results:
+            place = function_map.collect(self.Fake(output), self.lane(), results)
+            found = function_map.read(place)
+        self.assertEqual(found["functions"], [["a.swift", "f"]])
+        self.assertEqual(found["ranges"], [[2, 4]])
+        self.assertEqual(found["classes"]["T"]["opaque"], False)
+
+    def test_nothing_or_something_unreadable_writes_no_map(self):
+        bad = ({"T": {"functions": [["a.swift", "f", 4, 2]]}}, {"T": {"functions": [["a.swift", "f"]]}},
+               {"T": {"functions": [["a.swift", "f", 0, 2]]}}, {"T": {"opaque": "no"}}, [], {}, None,
+               RuntimeError("no profile"))
+        for output in bad:
+            with tempfile.TemporaryDirectory() as results:
+                self.assertIsNone(function_map.collect(self.Fake(output), self.lane(), results), output)
+                self.assertFalse((Path(results) / function_map.MAP_FILE).exists())
 
 
 if __name__ == "__main__":
