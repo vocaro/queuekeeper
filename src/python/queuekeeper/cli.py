@@ -1999,6 +1999,9 @@ def perform(argv, report):
                         "this worktree's entries that came back or wait; pre-tool-use refuses landing on main by hand")
     commands.add_parser("farm", help="the Macs beside this one that take work: list, add DESTINATION [--name NAME], "
                         "rename NAME NEW, pause NAME, resume NAME, remove NAME")
+    commands.add_parser("checkpoint-hold", help="one checkpoint of a project at a time across the farm: take PROJECT "
+                        "[--commit SHA] [--attempt ID] [--pid PID], release PROJECT --attempt ID, status [PROJECT], "
+                        "recover PROJECT --attempt ID [--unchecked REASON]")
     commands.add_parser("visibility", help="turn the features that show the queue to its owner on and off: "
                         "status, enable FEATURE, disable FEATURE")
     hosts = commands.add_parser("host", help="read a Mac's state as queuekeeper reads it")
@@ -2032,6 +2035,10 @@ def perform(argv, report):
         return plugins.COMMANDS[argv[first]][1](argv[first + 1:], project)
     # The farm's Macs are the owner's and this Mac's, and no project's.
     if argv[first:first + 1] == ["farm"]: return farm.main(argv[first + 1:])
+    # A checkpoint hold is the farm's, and reads no project's settings.
+    if argv[first:first + 1] == ["checkpoint-hold"]:
+        from . import checkpoint_hold
+        return checkpoint_hold.main(argv[first + 1:])
     # The switch is the owner's and this Mac's, and reads no project.
     if argv[first:first + 1] == ["visibility"]: return visibility.main(argv[first + 1:])
     # Recovery, like the admission log, covers the whole host and reads no project.

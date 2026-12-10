@@ -6,6 +6,7 @@
     "queuekeeper.agent_results",
     "queuekeeper.budgets",
     "queuekeeper.checkout",
+    "queuekeeper.checkpoint_hold",
     "queuekeeper.cli",
     "queuekeeper.config",
     "queuekeeper.copies",
