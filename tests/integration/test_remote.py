@@ -10055,7 +10055,9 @@ class RemoteRuntimeTests(unittest.TestCase):
             (tools / name).write_text(text)
             host_isolation.executable(tools / name)
         (tools / "python3").symlink_to(sys.executable)
-        fake_census(tools, home=self.local)
+        # No test here puts a process on either Mac, so neither lists this host's real ones, which a gate's loaded
+        # build Mac took seconds to list each of the 9 times a test asks (vocaro/queuekeeper#493).
+        fake_census(tools, home=base / "no-mac")
         self.runtimes = base / "runtimes"
         for mac in ("here", "there", "catalog"): (self.runtimes / mac).mkdir(parents=True)
         self.developer = base / "Xcode.app/Contents/Developer"
