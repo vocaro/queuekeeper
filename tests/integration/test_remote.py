@@ -130,6 +130,27 @@ def free_wait(toolkit, seconds, now=remote.FREE_WAIT):
     if fixed not in source: raise AssertionError(f"{path} no longer says {fixed!r}")
     path.write_text(source.replace(fixed, f"FREE_WAIT, BUSY = {seconds}, {remote.BUSY}"))
     return seconds
+def fake_census(tools, home=None):
+    """Give the Macs a test dispatches to a process census of their own, so that what they list does not depend on the
+    time to list every process on this Mac, which a loaded Mac took longest to answer, a few times in each dispatch
+    (vocaro/queuekeeper#493). `ps -axww` and `lsof -d cwd`, as offload_host's census and toolkit update ask them, answer
+    from tools/ps.txt and tools/lsof.txt on any home but this Mac's own, which a test rewrites to put a process there;
+    anything else, and anything on this Mac, runs the real tool. By default only launchd is listed, as on a Mac that
+    runs nothing of the account's. Returns the two listings' paths."""
+    home = str(Path.home() if home is None else home)
+    ps, lsof = tools / "ps.txt", tools / "lsof.txt"
+    ps.write_text("1 0 0 Sat Nov 7 00:00:00 2026 /System/fake-launchd\n")
+    lsof.write_text("p1\nn/\n")
+    for name, arguments, listing in [("ps", "-axww -o pid=,ppid=,uid=,lstart=,args=", ps),
+                                     ("lsof", f"-nPw -a -u {os.getuid()} -d cwd -Fpn", lsof)]:
+        real = shutil.which(name)
+        fallback = f'exec {shlex.quote(real)} "$@"' if real else "exit 127"
+        host_isolation.executable(tools / name,
+            f'#!/bin/sh\nif [ "$HOME" != {shlex.quote(home)} ] && [ "$*" = {shlex.quote(arguments)} ]; then\n'
+            f'    exec /bin/cat {shlex.quote(str(listing))}\nfi\n{fallback}\n')
+    return ps, lsof
+
+
 # Recorded `ioreg -n Root -d1 -a` of each Mac's unlocked screens (tests/test_screen.py).
 SCREENS = Path(__file__).resolve().parents[1] / "mac_desktop/fixtures/ScreenState"
 # Well-formed, invented identifiers: a hardware UDID, an adb serial and a simulator UUID.
@@ -914,6 +935,7 @@ class RemoteTests(unittest.TestCase):
             host_isolation.executable(tools / name)
         # Another Mac's Python is this one: Queuekeeper needs 3.14 or newer on every Mac.
         (tools / "python3").symlink_to(sys.executable)
+        fake_census(tools)
         self.toolkit = self.make_toolkit(base / "vocaro-engineering")
         self.project = base / "example"
         self.project.mkdir()
@@ -2260,8 +2282,10 @@ class RemoteTests(unittest.TestCase):
                               hostProcessIdentifier=dispatcher.pid, run={"host": "fake", "startedAt": devices.now()})
         dispatcher.kill()
         dispatcher.wait()
-        # The fake second Mac is this Mac: a process there that names the device keeps it.
-        user = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", f"platform=iOS,id={udid}"])
+        # The fake second Mac is this Mac: a process there that names the device keeps it, so it lists this Mac's
+        # real processes here, not the census setUp gave it.
+        for name in ("ps", "lsof"): (self.tools / name).unlink()
+        user =subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", f"platform=iOS,id={udid}"])
         self.addCleanup(user.wait)
         self.addCleanup(user.kill)
         with self.assertRaisesRegex(devices.Refused, f"(?s)went to fake, where these may still use its device.*PID {user.pid}, "):
@@ -2796,7 +2820,13 @@ class RemoteTests(unittest.TestCase):
     def stand_in_foreground(self, waiter=None):
         """Keep the real foreground reservation and replace only desktop and VoiceOver I/O."""
         waited = f"    Path({str(waiter)!r}).write_text(str(os.getpid()))\n" if waiter is not None else ""
-        with (self.toolkit / "plugins/mac-desktop/src/queuekeeper_mac_desktop/foreground.py").open("a") as fixture:
+        # A waiter looks at the holder's record every POLL seconds, 10, so a test that cancels it or releases the
+        # holder waited out up to that long each time (vocaro/queuekeeper#493). The Macs read the copy's text.
+        path = self.toolkit / "plugins/mac-desktop/src/queuekeeper_mac_desktop/foreground.py"
+        source = path.read_text()
+        if "\nPOLL = 10\n" not in source: raise AssertionError(f"{path} no longer says POLL = 10")
+        path.write_text(source.replace("\nPOLL = 10\n", f"\nPOLL = {round(stretched(0.3), 1)}\n", 1))
+        with path.open("a") as fixture:
             fixture.write("\ndef problems():\n    from pathlib import Path\n"
                           f"{waited}    return []\n"
                           "front = lambda: None\n")
@@ -2990,21 +3020,9 @@ class RemoteTests(unittest.TestCase):
             self.assertIn(f"exit {-signal.SIGTERM} ({reason}); results in", output)
 
     def test_dispatch_reports_an_orphan_run_but_omits_the_shared_adb_server(self):
-        # Keep this fake host's census independent of the time to list every process on this Mac.
-        ps = self.tools / "ps.txt"
-        lsof = self.tools / "lsof.txt"
-        launchd = "1 0 0 Sat Nov 7 00:00:00 2026 /System/fake-launchd\n"
-        ps.write_text(launchd)
-        lsof.write_text("p1\nn/\n")
-        for name, arguments, listing in [
-            ("ps", "-axww -o pid=,ppid=,uid=,lstart=,args=", ps),
-            ("lsof", f"-nPw -a -u {os.getuid()} -d cwd -Fpn", lsof),
-        ]:
-            real = shutil.which(name)
-            fallback = f'exec {shlex.quote(real)} "$@"' if real else "exit 127"
-            host_isolation.executable(self.tools / name,
-                f'#!/bin/sh\nif [ "$HOME" = "$FAKE_HOME" ] && [ "$*" = {shlex.quote(arguments)} ]; then\n'
-                f'    exec /bin/cat {shlex.quote(str(listing))}\nfi\n{fallback}\n')
+        # The fake host's census, which setUp gave it, is what these listings rewrite.
+        ps, lsof = self.tools / "ps.txt", self.tools / "lsof.txt"
+        launchd = ps.read_text()
 
         settings = self.project / "queuekeeper.json"
         project = json.loads(settings.read_text())
@@ -10004,6 +10022,7 @@ class RemoteRuntimeTests(unittest.TestCase):
             (tools / name).write_text(text)
             host_isolation.executable(tools / name)
         (tools / "python3").symlink_to(sys.executable)
+        fake_census(tools, home=self.local)
         self.runtimes = base / "runtimes"
         for mac in ("here", "there", "catalog"): (self.runtimes / mac).mkdir(parents=True)
         self.developer = base / "Xcode.app/Contents/Developer"

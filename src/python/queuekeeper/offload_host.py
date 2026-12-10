@@ -4656,7 +4656,7 @@ def follow(path, done):
                 *lines, pending = (pending + stream.read()).split(b"\n")
                 for line in lines: emit(b"L", line)
             if finished: break
-            time.sleep(0.2)
+            done.wait(0.2)
     finally:
         if stream is not None: stream.close()
     if pending: emit(b"L", pending)
@@ -4831,7 +4831,7 @@ def relay_wait(path, done, work, timing_owner=None):
                 emit(b"W", json.dumps(state).encode())
                 last = state
         if finished: break
-        time.sleep(WAIT_POLL)
+        done.wait(WAIT_POLL)
 
 
 def send_back(directory, paths):
@@ -4892,7 +4892,8 @@ def step(command, directory, environment, lock, log, wait=None, work=False, laun
             try: os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError: pass
             killed = True
-        time.sleep(0.1)
+        # Wakes when the command ends, rather than up to 0.1 s later.
+        with contextlib.suppress(subprocess.TimeoutExpired): child.wait(0.1)
     if launches is not None: launches.sample()
     done.set()
     for thread in threads: thread.join(DRAIN_SECONDS)
