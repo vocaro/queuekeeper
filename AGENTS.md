@@ -44,6 +44,21 @@ No hosted runner runs Queuekeeper's tests or builds: the merge queue's gate on t
 Add no GitHub Actions or other hosted-runner workflow that runs them, not even for outside pull requests,
 which a maintainer lands through the queue ([why](doc/developer_guide.md#no-hosted-ci)).
 
+## Use the devices and the second Mac
+
+Both Macs are for work, and Queuekeeper chooses the Mac, never the session. The second Mac
+(build-host) and the iPad are available around the clock. An issue that needs the iPad, the second
+Mac or another available device is worked like any other: take the device with `qk devices take`,
+place the work through admission, and run the device steps yourself. Never skip such an issue,
+defer it, or hand its device steps to the owner, unless a step needs his hands, his approval of a
+system prompt, or a system change on a Mac, such as installing a JDK or Xcode or changing settings
+or LaunchAgents. Then ask for that step and do the rest. A brief that sends subagents says the same.
+
+The iPad carries the owner's standing approval: take it whenever it is free. Ask the owner before
+taking the iPhone, his personal phone, or any other physical device, and reserve it only until the
+end of the time he gave. These rules repeat vocaro-engineering's `doc/agents/core.md` (owner's
+decision, 2026-12-09); change them there first.
+
 ## Land and recover
 
 When landing work, commit on your own branch and run `python3 scripts/qk land --wait --json` in the
