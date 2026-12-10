@@ -32,6 +32,15 @@ def span(seconds):
     return f"{seconds}s"
 
 
+def size(count):
+    """Bytes as the page says them: 512 B, 40 KB, 1.5 MB, 2.0 GB."""
+    count = count or 0
+    if count < 1024: return f"{count} B"
+    if count < 1024 ** 2: return f"{count / 1024:.0f} KB"
+    if count < 1024 ** 3: return f"{count / 1024 ** 2:.1f} MB"
+    return f"{count / 1024 ** 3:.1f} GB"
+
+
 def usual_gate(trend):
     """The range a gate usually takes in a repository, {"low", "high"} seconds from the median to the nearest-rank p90 of
     its recent passing gate runs (the trend's), or None without them."""
@@ -76,6 +85,10 @@ def to_gate(repository, role, round_):
 
 def to_log(repository, log):
     return {"to": "log", "repository": repository, "log": log}
+
+
+def to_admission(repository, host, admission):
+    return {"to": "admission", "repository": repository, "host": host, "admission": admission}
 
 
 def tag(repository):

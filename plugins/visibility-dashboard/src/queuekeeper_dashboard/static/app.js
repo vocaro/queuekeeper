@@ -36,6 +36,7 @@
   QK.target = function (link, context) {
     return link.to === "entry" ? QK.href(link.repository, "queue", { entry: link.entry })
       : link.to === "gate" ? QK.href(link.repository, "queue", { gate: link.gate, round: link.round })
+      : link.to === "admission" ? QK.href(link.repository, "farm", { host: link.host, admission: link.admission })
       : link.to === "log" ? QK.logHref(context, link.repository, link.log)
       : link.to === "url" ? link.url : QK.href(link.repository, link.panel);
   };

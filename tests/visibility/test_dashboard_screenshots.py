@@ -39,6 +39,14 @@ class MadeUpData(test_dashboard.Fixture):
         for name in self.script.TABS:
             self.assertIsInstance(app.answer(f"/r/{self.script.REPOSITORY}/panel/{name}", {}), dict)
 
+    def facts(self, name):
+        """What a panel answers for one repository before its words are added (its facts, where it has a present step),
+        which is what the made-up data stands for: the script adds the words as the server does."""
+        module = panels.load(name)
+        if name == "history": return module.facts(self.one)
+        if name == "farm": return module.facts(self.one, {})
+        return module.data(self.one, {})
+
     def test_every_repositorys_made_up_data_has_the_fields_the_panel_gives_for_every_repository(self):
         app = self.script.App()
         for name in self.script.TABS:
@@ -48,7 +56,7 @@ class MadeUpData(test_dashboard.Fixture):
         for name, found in self.script.MADE_UP.items():
             for tab in ("queue", "history"):
                 with self.subTest(repository=name, panel=tab):
-                    self.assertEqual(set(found[tab]), set(panels.load(tab).data(self.one, {})))
+                    self.assertEqual(set(found[tab]), set(self.facts(tab)))
         (self.one.logs / "one-gate.log").parent.mkdir(parents=True, exist_ok=True)
         (self.one.logs / "one-gate.log").write_text("a line\n")
         real = panels.load("logs").everywhere({"project": self.one}, {"name": "one-gate.log", "repository": "project"})
@@ -57,7 +65,7 @@ class MadeUpData(test_dashboard.Fixture):
     def test_each_panels_made_up_data_has_the_fields_the_panel_gives(self):
         for name, made_up in self.script.PANELS.items():
             with self.subTest(panel=name):
-                self.assertEqual(set(panels.load(name).data(self.one, {})), set(made_up))
+                self.assertEqual(set(self.facts(name)), set(made_up))
 
     def test_the_made_up_logs_have_the_fields_the_logs_panel_gives(self):
         (self.one.logs / "one-gate.log").parent.mkdir(parents=True, exist_ok=True)

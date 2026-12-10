@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
-from queuekeeper import cli, events, lane_timing, plugins, merge_queue as mq, visibility
+from queuekeeper import cli, events, host_health, lane_timing, plugins, merge_queue as mq, resources, trends, visibility
 from queuekeeper import __version__ as queuekeeper_version
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
@@ -327,9 +327,9 @@ class Panels(Fixture):
             with self.subTest(model=model, battery=found), patch.object(offload_host, "output", return_value=None):
                 self.assertEqual(offload_host.hardware(model, found)["kind"], kind)
         # What the Farm tab draws: laptop or desktop, and other for unknown or for a Mac that did not say.
-        self.assertEqual([farm.hardware_of(found)["kind"] for found in ({"kind": "laptop", "model": "Mac17,6"},
+        self.assertEqual([host_health.hardware(found)["kind"] for found in ({"kind": "laptop", "model": "Mac17,6"},
                           {"kind": "unknown"}, None)], ["laptop", "other", "other"])
-        self.assertEqual(farm.load_of({"hardware": {"kind": "desktop", "model": "Mac14,13"}}, {})["hardware"],
+        self.assertEqual(host_health.condition({"hardware": {"kind": "desktop", "model": "Mac14,13"}}, {})["hardware"],
                          {"kind": "desktop", "model": "Mac14,13"})
         # Each kind's icon is served, and carries its CC BY 4.0 credit.
         for kind in ("laptop", "desktop", "iphone", "ipad", "other"):
@@ -403,9 +403,121 @@ class Panels(Fixture):
                                          {"held": False, "project": None, "guaranteed": False}])
         self.assertEqual(([one["project"] for one in here["holders"]], here["waiters"][0]["project"]), (["EPUBLib", None], "queuekeeper"))
 
+    def test_the_farm_says_in_its_own_words_what_the_page_draws(self):
+        # The page's script decides nothing: how each Mac and device stands and every word it draws are in the answer.
+        self.assertEqual((resources.waiting_brief("no Mac has 4 slots free (limit 4); and the CPU is busy"), resources.waiting_brief(None)),
+                         ("no Mac has 4 slots free", ""))
+        self.assertEqual([resources.admission_kind(found) for found in ({"kind": "ordinary"}, {"exclusive": True}, {"wholeHost": True}, {})],
+                         ["ordinary", "exclusive", "wholeHost", None])
+        busy = host_health.condition({"cpuBusy": 90, "busyLimit": 85, "load": 12.08, "memory": 2,
+                                      "hardware": {"kind": "desktop", "model": "Mac14,13"}}, {"state": "locked"})
+        host = {"name": "studio", "role": "second", "state": "observed", "reasons": [], "load": busy,
+                "slots": {"used": 1, "guaranteed": 1, "most": 2},
+                "cells": [{"held": True, "project": "alpha", "guaranteed": True}, {"held": False, "project": None, "guaranteed": False}],
+                "holders": [{"id": "qk1-alpha", "label": "alpha gate", "heldSeconds": 90, "project": "alpha"}],
+                "waiters": [{"id": "qk2-beta", "label": None, "waitedSeconds": None, "project": None,
+                             "reason": "no Mac has 2 slots free (limit 2); and the CPU is busy"}]}
+        device = {"name": "iPhone", "kind": "iphone", "model": "iPhone 17 Pro", "state": "held", "owner": "release-tests",
+                  "waiting": 2, "connection": "connected", "transport": "usb"}
+        found = farm.present({"hosts": [host], "readAt": 100.0, "error": None, "flow": None,
+                              "deviceRecord": {"devices": [device], "checkedAt": 90.0}}, "alpha")
+        mac = found["macs"][0]
+        self.assertEqual((mac["standing"], mac["icon"], mac["slotsSaid"], mac["guaranteedSaid"]),
+                         ("warning", {"kind": "desktop", "badge": "warning", "label": "desktop, warning"}, "1 of 2 slots", "1 always open, underlined"))
+        self.assertEqual([cell["title"] for cell in mac["cells"]], ["alpha holds this slot, always open", "Free"])
+        condition = mac["condition"]
+        self.assertEqual(condition["gauge"], {"share": 90, "limit": 85, "caption": "CPU busy · limit 85%"})
+        self.assertEqual(condition["flags"], [{"text": "load 12.1"}, {"text": "memory warning"},
+                                              {"text": "screen locked", "title": "Lanes that need an unlocked screen wait"}])
+        holder, waiter = mac["holders"][0], mac["waiters"][0]
+        self.assertEqual((holder["elapsed"], holder["link"]), ("1m 30s", {"to": "admission", "repository": "alpha", "host": "second", "admission": "qk1-alpha"}))
+        self.assertEqual((waiter["title"], waiter["elapsed"], waiter["brief"], waiter["why"]),
+                         ("Unnamed work", "–", "Waiting: No Mac has 2 slots free", host["waiters"][0]["reason"]))
+        phone = found["devices"]["devices"][0]
+        self.assertEqual((phone["standing"], phone["connectionSaid"], phone["reservationSaid"], phone["sub"]),
+                         ("reserved", "Connected · USB", "Reserved", "iPhone 17 Pro · Owner: release-tests · 2 recorded waiters"))
+        self.assertEqual(found["devices"]["checked"], ["Checked ", {"at": 90.0, "as": "ago"}])
+        self.assertEqual(found["read"], ["Every project's work on each Mac. Read ", {"at": 100.0, "as": "ago"}, "."])
+        self.assertEqual(farm.present({"hosts": None, "error": "no ssh", "deviceRecord": None})["macsMissing"], "no ssh")
+        self.assertEqual(farm.present({"hosts": None, "deviceRecord": None})["devices"], {"reading": "Reading device reservations…"})
+        # One admission's page: its facts, with what is not known left out, and why it waits.
+        detail = farm.present({"hosts": [], "deviceRecord": None, "admission": {"id": "qk2-beta", "state": "waiting", "host": "studio",
+                               "waitedSeconds": 75, "wholeHost": True, "slots": [1, 2], "stale": True, "reason": "every slot is busy"}})["admission"]
+        self.assertEqual([(one["label"], one["text"]) for one in detail["facts"]],
+                         [("Host", "studio"), ("Status", "Waiting"), ("Elapsed", "1m 15s"), ("Admission", "Whole host"), ("Slots", "1, 2")])
+        self.assertEqual((detail["title"], detail["waitingWhy"]["text"], detail["waitingWhy"]["stale"]),
+                         ("Unnamed work", "every slot is busy", "This observation is stale."))
+        gone = farm.present({"hosts": [], "deviceRecord": None, "admission": {"id": "x", "state": "missing"}})["admission"]
+        self.assertIn("no longer in the latest farm reading", gone["missing"])
+
+    def test_the_flow_map_says_its_order_and_which_edges_move(self):
+        model = {"queues": [{"name": "quiet", "waiting": 0, "testing": 0, "held": False, "worker": True},
+                            {"name": "beta", "waiting": 2, "testing": 0, "held": False, "worker": False},
+                            {"name": "alpha", "waiting": 1, "testing": 1, "held": False, "worker": True}],
+                 "agents": [{"name": "Claude", "waiting": 1, "testing": 1, "queues": ["alpha", "beta"]}],
+                 "gates": [{"repository": "beta", "role": "batch", "name": "Current batch", "lane": "gate", "waiting": "a Mac", "round": "r2"},
+                           {"repository": "alpha", "role": "batch", "name": "Current batch", "lane": "gate", "phase": "unit tests", "round": "r1"}],
+                 "macs": [{"name": "studio (s.local)", "state": "observed", "used": 2, "most": 16,
+                           "gates": [{"repository": "alpha", "role": "batch"}]}],
+                 "back": {"agent": "Codex", "repository": "beta", "id": "qk3-b", "subject": "Fix b", "state": "conflict", "settled": 50.0},
+                 "landed": 4, "moving": True}
+        found = farm.flow_words(model, None)
+        # The gates in their Macs' order, one waiting for a Mac last; the queues in their gates' order; idle queues share a node.
+        self.assertEqual([gate["repository"] for gate in found["gates"]], ["alpha", "beta"])
+        self.assertEqual([one["name"] for one in found["queues"]], ["alpha", "beta", "1 idle queue"])
+        self.assertEqual([one["said"] for one in found["queues"]], ["1 waiting · 1 testing", "2 waiting, no worker", "nothing waiting"])
+        self.assertEqual([edge["live"] for edge in found["agents"][0]["edges"]], [True, False])
+        self.assertEqual((found["agents"][1]["name"], found["agents"][1]["said"]), ("Codex", ["conflicted ", {"at": 50.0, "as": "ago"}]))
+        self.assertEqual([(gate["title"], gate["sub"], gate["live"]) for gate in found["gates"]],
+                         [("alpha", "gate · unit tests", True), ("beta", "gate · waiting for a Mac", False)])
+        self.assertEqual((found["macs"][0]["short"], found["macs"][0]["cells"], found["macs"][0]["edges"]),
+                         ("studio", 12, [{"gate": "alpha\nbatch", "live": True}]))
+        self.assertEqual((found["heads"]["queue"], found["noRoundSub"]), ("QUEUES", "starts when one arrives"))
+
+    def test_trends_say_in_their_own_words_what_the_page_draws(self):
+        # The page's script decides nothing: every word and judgment it draws is in the answer (present).
+        def day(landed, came_back=0): return {"day": 0.0, "landed": landed, "cameBack": came_back, "flaky": 0,
+                                              "gateShares": [1.0], "medianGateSeconds": 250}
+        runs = [{"began": 100.0, "ended": 400.0, "lane": "gate", "status": 1, "mac": "studio", "log": "r-gate.log", "repository": "alpha"},
+                {"began": 50.0, "ended": 90.0, "lane": "docs", "status": 0, "mac": None, "log": None, "repository": "beta"}]
+        totals = lambda landed: {"landed": landed, "cameBack": 0, "flaky": 0, "rounds": landed, "medianGateSeconds": None}
+        answer = {"daily": [day(2, 1)] * 7 + [day(4)] * 7, "gates": runs, "gateSeconds": [240, 250, 260],
+                  "landings": [{"day": 0.0, "hours": [1] + [0] * 23}], "fewest": 5,
+                  "baselines": [{"lane": "gate", "runs": [[10, 60], [30, 62]], "baseline": None, "fail": "+2m", "failSeconds": None,
+                                 "minSamples": 5, "staleSince": 20, "countedFrom": 30}],
+                  "repositories": [{"name": "quiet", "today": totals(0), "yesterday": totals(0)}, {"name": "gone", "error": "no queue"},
+                                   {"name": "busy", "today": totals(3), "yesterday": totals(1)}]}
+        found = history.present(answer, {"span": "7"}, several=True)
+        period = found["period"]
+        self.assertEqual((period["heading"], period["spans"]), ("Over the last 7 days", [7, 30]))
+        landed = period["numbers"][0]
+        self.assertEqual((landed["label"], landed["value"], landed["caption"]), ("Landed per day", "4", "28 in all"))
+        self.assertEqual(landed["change"], {"text": "▲ 2", "tone": "good", "title": "Against the 7 days before"})
+        self.assertEqual((period["numbers"][1]["value"], period["numbers"][1]["change"]["tone"]), ("0%", "good"))
+        self.assertEqual(period["numbers"][2]["caption"], "of each repository's usual")
+        self.assertEqual(history.present(answer, {"span": "30"})["period"]["heading"], "Over the last 30 days")
+        self.assertEqual(history.present(answer, {"span": "x"})["period"]["span"], 7)
+        # Lane runs: the Macs in order, and each run's ending, tone and words.
+        self.assertEqual(found["runs"]["macs"], ["this Mac", "studio"])
+        failed, docs = found["runs"]["rows"]
+        self.assertEqual((failed["outcome"], failed["tone"], failed["main"], docs["mac"], docs["main"]), ("failed", "danger", True, "this Mac", False))
+        self.assertEqual(failed["title"], ["alpha · ", "gate exited 1 · 5m 0s · ended ", {"at": 400.0, "as": "clock"}])
+        self.assertEqual(found["runs"]["label"], "2 lane runs today on 2 Macs")
+        self.assertEqual((found["durations"]["said"], found["durations"]["note"]), ("median 4m 10s", "Last 3 passing runs"))
+        self.assertEqual(found["landings"][0]["titles"][:2], ["1 landed, 00:00", "0 landed, 01:00"])
+        # A lane's baseline: the runs it counts, and why it has none yet.
+        lane = found["lanes"][0]
+        self.assertEqual([point["counted"] for point in lane["points"]], [False, True])
+        self.assertEqual(lane["said"], {"none": "Too few passing runs for a baseline: 1 of 5 since it was marked stale"})
+        self.assertEqual(lane["failing"], {"pending": "+2m after 5 runs", "title": "Applies once the baseline has 5 runs"})
+        # Repositories: one that cannot be read first, then the busiest.
+        self.assertEqual([row["name"] for row in found["repositories"]], ["gone", "busy", "quiet"])
+        self.assertEqual(found["repositories"][0]["said"], "Cannot be read: no queue")
+        self.assertEqual((found["repositories"][1]["landedChange"]["text"], found["repositories"][2]["landedChange"]["text"]), ("▲ 2", "same"))
+
     def test_history_compares_with_yesterday_and_charts_lane_runs_landings_and_gate_times(self):
         now = time.mktime((2026, 11, 16, 15, 0, 0, 0, 0, -1))
-        today, yesterday = history.midnight(now), history.midnight(now) - 86400 + 3600
+        today, yesterday = trends.midnight(now), trends.midnight(now) - 86400 + 3600
         journal = [{"kind": "entry.queued", "time": today - 3 * 86400},
                    {"kind": "entry.landed", "time": yesterday + 3600},  # 02:00 yesterday
                    {"kind": "entry.landed", "time": yesterday + 20 * 3600},  # 21:00 yesterday, after this time of day
@@ -416,19 +528,19 @@ class Panels(Fixture):
                     "mac": "the second Mac (build-host)", "log": "/x/logs/r1-gate.log"},
                    {"kind": "gate.ended", "lane": "gate", "status": 3, "seconds": 300, "time": today + 7200, "mac": "this Mac (desk)"},
                    {"kind": "gate.ended", "lane": "spelling", "status": 0, "time": today + 7300}]
-        self.assertEqual((history.totals(journal, now)["landed"], history.totals(journal, now - 86400)["landed"],
-                          history.totals(journal, now - 86400)["flaky"]), (1, 1, 1))
-        with patch.object(history.farm, "read", return_value=[{"ssh": "build-host", "name": "studio"}]):
-            runs = history.gate_runs(journal, now)
+        self.assertEqual((trends.totals(journal, now)["landed"], trends.totals(journal, now - 86400)["landed"],
+                          trends.totals(journal, now - 86400)["flaky"]), (1, 1, 1))
+        with patch.object(trends.farm, "read", return_value=[{"ssh": "build-host", "name": "studio"}]):
+            runs = trends.gate_runs(journal, now)
         self.assertEqual(runs, [
             {"began": today + 2700, "ended": today + 3600, "lane": "gate", "status": 0, "mac": "studio", "round": "r1", "log": "r1-gate.log"},
             {"began": today + 6900, "ended": today + 7200, "lane": "gate", "status": 3, "mac": None, "round": None, "log": None}])
-        days = history.landings(journal, now)
+        days = trends.landings(journal, now)
         # The journal began three days ago, so the days before it are left out.
-        self.assertEqual([day["day"] for day in days], [history.midnight(today - back * 86400 + 3600) for back in (3, 2, 1, 0)])
+        self.assertEqual([day["day"] for day in days], [trends.midnight(today - back * 86400 + 3600) for back in (3, 2, 1, 0)])
         self.assertEqual((days[-2]["hours"][2], days[-2]["hours"][21], days[-1]["hours"][9], sum(days[0]["hours"])), (1, 1, 1, 0))
-        self.assertEqual(history.gate_seconds(journal), [600, 900])
-        self.assertEqual([history.mac_name(said, {"build-host": "studio"}) for said in
+        self.assertEqual(trends.gate_seconds(journal), [600, 900])
+        self.assertEqual([trends.mac_name(said, {"build-host": "studio"}) for said in
                           ("this Mac (desk)", "the second Mac (build-host)", "studio", "", None)], [None, "studio", "studio", None, None])
         self.assertEqual(set(history.data(self.one, {})) >= {"today", "yesterday", "gates", "landings", "gateSeconds"}, True)
 
@@ -468,14 +580,14 @@ class Panels(Fixture):
         self.assertIn("this Mac (desk) is short of memory", found["text"])
 
     def test_a_macs_load_is_what_its_pressure_and_screen_readings_say(self):
-        self.assertEqual(farm.load_of({"cpuBusy": 91.4, "busyLimit": 75, "load": 12.08, "memory": 4}, {"state": "unlocked"}),
+        self.assertEqual(host_health.condition({"cpuBusy": 91.4, "busyLimit": 75, "load": 12.08, "memory": 4}, {"state": "unlocked"}),
                          {"cpuBusy": 91.4, "busyLimit": 75, "load": 12.08, "memory": "critical", "screen": "unlocked",
                           "error": None, "health": None, "shortage": None, "hardware": {"model": None, "kind": "other"}})
-        self.assertEqual(farm.load_of({"cpuBusy": None, "memory": None, "busyLimit": True}, {"state": "asleep"}),
+        self.assertEqual(host_health.condition({"cpuBusy": None, "memory": None, "busyLimit": True}, {"state": "asleep"}),
                          {"cpuBusy": None, "busyLimit": None, "load": None, "memory": None, "screen": "unknown",
                           "error": None, "health": None, "shortage": None, "hardware": {"model": None, "kind": "other"}})
-        self.assertEqual(farm.load_of({"error": "no slot directory"}, None)["error"], "no slot directory")
-        self.assertEqual(farm.load_of("nonsense", [])["screen"], "unknown")
+        self.assertEqual(host_health.condition({"error": "no slot directory"}, None)["error"], "no slot directory")
+        self.assertEqual(host_health.condition("nonsense", [])["screen"], "unknown")
 
     def test_both_macs_are_asked_and_one_that_cannot_be_is_given_its_reason(self):
         pressure = {"cpuBusy": 10.0, "busyLimit": 75.0, "load": 1.0, "memory": 1}
@@ -649,7 +761,7 @@ class Panels(Fixture):
     def test_trends_give_the_days_totals_and_each_days_measures(self):
         # Every event, and the moment the panel reads them, at a time of the test's own: today's noon and the seconds
         # before it, so that neither the wall clock's steps nor midnight can move one out of its day (#222).
-        directory, now = mq.Queue(self.repo).directory, history.midnight(time.time()) + 12 * 3600
+        directory, now = mq.Queue(self.repo).directory, trends.midnight(time.time()) + 12 * 3600
         def at(before, kind, **fields):
             with patch.object(events.time, "time", return_value=now - before):
                 # One the journal did not take fails here, and not as a total that is short.
@@ -667,7 +779,7 @@ class Panels(Fixture):
         self.assertEqual(found["today"], {"landed": 1, "cameBack": 1, "failed": 1, "conflict": 0, "removed": 0, "flaky": 1,
                                           "rounds": 1, "medianGateSeconds": 900})
         now = time.time()
-        settled = history.totals([{"time": now, "kind": kind} for kind in
+        settled = trends.totals([{"time": now, "kind": kind} for kind in
                                   ("entry.landed", "entry.conflict", "entry.conflict", "entry.removed", "entry.failed")], now)
         self.assertEqual([settled[key] for key in ("landed", "failed", "conflict", "removed", "cameBack")], [1, 1, 2, 1, 3])
         # Each day from the journal's first, today last: what landed and came back, flaky tests, and each passing
@@ -685,7 +797,7 @@ class Panels(Fixture):
         config["lanes"]["docs"] = {"command": ["true"], "timing": {"fail": "+2m"}}
         (self.repo / "queuekeeper.json").write_text(json.dumps(config))
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HEAVY_SLOT_DIR": tmp, lane_timing.STALE_VARIABLE: ""}):
-            self.assertEqual([one["baseline"] for one in history.baselines(self.repo)], [None, None, None])
+            self.assertEqual([one["baseline"] for one in trends.baselines(self.repo)], [None, None, None])
             for index, seconds in enumerate((100, 110, 120, 130, 900)): lane_timing.record("fixture", "gate", seconds, at=10 + index)
             lane_timing.mark_stale("fixture", ["gate"], "split the suite", at=20)
             for index, seconds in enumerate((60, 62, 58, 61, 70)): lane_timing.record("fixture", "gate", seconds, at=30 + index)
@@ -711,7 +823,7 @@ class Panels(Fixture):
         self.assertEqual([(one["repository"], one["lane"]) for one in combined["baselines"]], [("alpha", "gate")])
         self.assertEqual(combined["fewest"], lane_timing.FEWEST)
         (self.repo / "queuekeeper.json").write_text("{")
-        self.assertEqual(history.baselines(self.repo), [], "a configuration that cannot be read leaves no baselines")
+        self.assertEqual(trends.baselines(self.repo), [], "a configuration that cannot be read leaves no baselines")
 
     def test_activity_lists_each_round_with_how_its_entries_ended_and_its_lanes(self):
         directory, start = mq.Queue(self.repo).directory, time.time() - 600

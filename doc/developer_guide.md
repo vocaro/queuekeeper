@@ -2579,13 +2579,38 @@ The three features are the examples:
   alert's whole unattended path can be proved without making the queue stuck.
 - **dashboard** has panels. A panel is `panels/NAME.py`, with `TITLE`, `ORDER`,
   `data(repository, query)` and optionally `everywhere(repositories, query)` and `summary`, and
-  `panels/NAME.js`, which draws what they return. The Now tab's is drawn from
+  `panels/NAME.js`, which draws what they return. A panel whose figures come from the core adds its words in a
+  `present` step of its own, as Farm's and Trends' do, which the screenshot tool calls on its made-up figures too.
+  The Now tab's is drawn from
   [sections another UI can draw too](#the-now-tabs-sections). A panel that fails shows its fault in its own
   tab while the others go on. The server answers only GET, binds `127.0.0.1`, and answers only a
   request that names this Mac, so another site cannot read the queue through a browser.
 
 Admission names in the dashboard use the same `qk7318-description` format as queue entries, kept
 in `dashboard-admission-ids.json` beside the dashboard's repository registry.
+
+### Python decides, the page draws
+
+The dashboard's logic lives in Python so that `qk`, the Claude pane, the MCP server and any later UI
+can reuse it. A panel's script holds none. Put each piece where the most consumers reach it:
+
+1. **A judgment about the queue, the farm or the lanes goes in the core**, in the module that owns
+   its data, such as `lane_timing`, `farm`, `host_health`, `landing_estimate` or `merge_queue`.
+   Examples are whether a run passed, failed or was flaky, whether a Mac is over its limit, when an
+   entry may land, and a period's figures and their change. A `qk … --json` command or the snapshot
+   carries it. The core imports no feature, so a judgment kept in the dashboard is lost to the CLI.
+2. **How the dashboard says it goes in the dashboard's Python**: headings, words, order, tones and
+   link targets, as data that another UI can draw, as `now.py` does for
+   [the Now tab's sections](#the-now-tabs-sections).
+3. **A panel's script only draws**: its elements, SVG geometry, times that tick on the reader's
+   clock, and the page's own state, such as open toggles, scroll, focus and what is typed. It does
+   not classify a status, choose the words for data, or filter, sort, group, count or total it.
+
+Test the logic in the Python suites. Farm and Trends follow this rule: `host_health`, `health`,
+`resources` and `trends` judge, and each panel's `present` says it. Some scripts still hold logic
+from before the rule: Activity's round outcomes, Logs' run marks and the Queues picture's stacking.
+A change that touches one of them moves that logic into Python as part of the change, and adds
+none to a script.
 
 ### The Now tab's sections
 
@@ -2615,7 +2640,7 @@ say is left out unless the tables say otherwise, and a reader ignores what it do
 |---|---|
 | Text | A string, or a list of strings and times said one after the other. A fact is a text; join a row's facts with " · " |
 | Time | `{"at": SECONDS, "as": HOW}`, seconds since the epoch. `since` is the time since then and `ago` the same with "ago", both ticking; `time` is an hour and minute in the reader's locale; `minute` is an hour and minute, and `clock` adds seconds, both with the date unless it is today. `""` when not known |
-| Link | `{"to": KIND}` with `panel` (`panel`, `repository`, null for all), `entry` (`repository`, `entry`), `gate` (`repository`, `gate`, `round`), `log` (`repository`, `log`) or `url` (`url`). Each renderer resolves it, as `QK.target` does |
+| Link | `{"to": KIND}` with `panel` (`panel`, `repository`, null for all), `entry` (`repository`, `entry`), `gate` (`repository`, `gate`, `round`), `log` (`repository`, `log`), `admission` (`repository`, `host`, `admission`: an admission's own page on the Farm tab) or `url` (`url`). Each renderer resolves it, as `QK.target` does |
 | Tag | `{text, repository, link}`: the repository a row belongs to, where several are shown |
 | Pill | `{text, tone}`: an entry's state, its tone `plain`, `active`, `good` or `danger` |
 | Bar | A gate's is `{from, low, high, lateAt, text}`: it began at `from`, usually takes `low` to `high` seconds (its repository's median to its nearest-rank p90, the trend's `medianGateSeconds` and `p90GateSeconds`) and is late past `lateAt`, `from` plus `high`. Its `text` is `Usually 5m–10m (` (each end rounded to the nearest minute, a tie down, and said once when both round alike, by `lane_timing.range_words`) and the clock time `lateAt` as a `time`, then `)`; a renderer adds ` · 1m over` from its own clock, rounded the same way, once it is a whole minute late A forecast's is `{from, to, late}`, with no `from` when there is no share to fill |

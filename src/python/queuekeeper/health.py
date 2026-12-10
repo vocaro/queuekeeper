@@ -244,6 +244,19 @@ def devices(record, state):
     return sign("devices", OK, f"{connected} of {len(found)} connected{offline}")
 
 
+UNREACHED = ("notDetected", "disconnected", "unavailable")
+
+
+def device_standing(device):
+    """How one recorded device stands (devices' record): warning when it needs recovery or is connecting, bad when
+    it is not reached, reserved while it is reserved, good when it is connected and free, and None when its
+    connection is not known."""
+    if device.get("state") == "needs recovery" or device.get("connection") == "connecting": return "warning"
+    if device.get("connection") in UNREACHED: return "bad"
+    if device.get("state") != "released": return "reserved"
+    return "good" if device.get("connection") == "connected" else None
+
+
 def came_back(journal):
     """How many of the last CAME_BACK changes settled came back, failed or with a conflict, and how. The patch ID
     counts one change once across retries and rebases (vocaro/queuekeeper#219). A change came back when any of its

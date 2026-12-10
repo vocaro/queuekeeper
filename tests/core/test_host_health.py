@@ -91,6 +91,22 @@ class Warnings(unittest.TestCase):
         self.assertTrue(host_health.warnings(reading(largest=[(1, "a", 16 * GB + 1, 1)]), "x"))
 
 
+class Standing(unittest.TestCase):
+    """How a Mac stands, as every UI says it: the Farm tab's badge and any other."""
+
+    def test_a_mac_stands_bad_unread_warning_when_held_back_and_good_otherwise(self):
+        calm = host_health.condition({"cpuBusy": 40, "busyLimit": 85, "memory": 1}, {"state": "unlocked"})
+        self.assertEqual((host_health.holding_back(calm), host_health.standing("observed", calm)), ([], "good"))
+        self.assertEqual(host_health.standing("unknown", calm), "bad")
+        self.assertEqual(host_health.standing("observed", {**calm, "error": "no slot directory"}), "bad")
+        self.assertEqual(host_health.standing("observed", None), "good", "a Mac whose condition is not read yet is not judged by it")
+        busy = host_health.condition({"cpuBusy": 85, "busyLimit": 85, "memory": 2}, {"state": "locked"})
+        self.assertEqual(host_health.holding_back(busy), ["cpu", "memory", "screen"])
+        self.assertEqual(host_health.standing("observed", busy), "warning")
+        self.assertEqual(host_health.holding_back({"health": "this Mac is short of memory"}), ["shortage"])
+        self.assertFalse(host_health.over_limit({"cpuBusy": 90, "busyLimit": None}))
+
+
 class Reading(unittest.TestCase):
     def test_swap_usage_reads_vm_swapusage(self):
         self.assertEqual(offload_host.swap_usage("total = 32768.00M  used = 31744.00M  free = 1024.00M  (encrypted)"),

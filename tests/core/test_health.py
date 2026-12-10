@@ -204,6 +204,14 @@ class Verdict(unittest.TestCase):
         self.assertIn("Doctor has 1 finding (refused).", found["sentence"])
 
 
+class DeviceStanding(unittest.TestCase):
+    def test_a_device_stands_by_its_connection_and_reservation(self):
+        def standing(**device): return health.device_standing({"state": "released", "connection": "connected", **device})
+        self.assertEqual([standing(), standing(state="held"), standing(state="needs recovery"), standing(connection="connecting"),
+                          standing(connection="notDetected"), standing(state="held", connection="disconnected"),
+                          standing(connection="unknown")], ["good", "reserved", "warning", "warning", "bad", "bad", None])
+
+
 class CameBack(unittest.TestCase):
     """The came-back sign counts commits, not tries (vocaro/queuekeeper#219)."""
 
