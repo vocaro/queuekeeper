@@ -353,6 +353,11 @@ def observe(root, pools, listed, *, discover_templates=False):
         reason, hold = None, None
         keys = [key for key, entry in entries.items() if key == name or str(entry.get("device") or "").upper() == udid]
         holds = [stale_hold(key, entries[key], table, udid, pid, seen) for key in keys]
+        # A run's reservation whose recorded processes are gone and whose owner nothing accounts for (stale_hold) is
+        # a stopped run's leftover however briefly it has run: on 2026-12-10 a gate stopped for disk space left 6
+        # members booted, its holder killed while it released them, and the next gate booted 6 more beside them,
+        # while REAP_AFTER kept all 12 for 2 hours and swap grew by tens of GiB.
+        dead = next((item[1] for item in holds if item[1]), None)
         naming = [other for other, process in table.items() if process["uid"] == uid and other not in own
                   and pid not in host.lineage(table, other) and udid in process["args"].upper()]
         pool, what = pool_of(name, pools, device.get("runtime") or "")
@@ -368,9 +373,10 @@ def observe(root, pools, listed, *, discover_templates=False):
         elif naming: hold = f"PID {naming[0]} names its UDID"
         elif any(item[0] for item in holds): hold = next(item[0] for item in holds if item[0])
         elif seconds is None: hold = "its launchd_sim's start cannot be read"
-        elif seconds < host.REAP_AFTER: hold = f"it has run {seconds / 3600:.1f} h, under {host.REAP_AFTER / 3600:g} h"
+        elif seconds < host.REAP_AFTER and dead is None:
+            hold = f"it has run {seconds / 3600:.1f} h, under {host.REAP_AFTER / 3600:g} h"
         if hold is None:
-            note = next((item[1] for item in holds if item[1]), None)
+            note = dead
             reason = (f"{'warmed template' if what == 'template' else 'member'} of pool {pool}, left over: no live "
                       f"run, admission or process accounts for it, no live reservation holds it, and it has run "
                       f"{seconds / 3600:.1f} h") + (f"; {note}" if note else "")
@@ -448,7 +454,8 @@ def stop_stale(root, pools, dry_run=False, scan=True, listed=None, begin=None, c
     """Shut down the simulators that are stale: `qk simulator-pool reap`, and before work is sent to another
     Mac. One goes only when it is a member of a pool or the pool's warmed template, among pools or,
     with scan, those the checkouts name; the census lists it left over; nothing naming its UDID runs outside its own processes;
-    the device record holds no live reservation of it; and its launchd_sim has run REAP_AFTER; all
+    the device record holds no live reservation of it; and its launchd_sim has run REAP_AFTER, unless it is a dead
+    run's (stale_hold), which goes at once; all
     checked again immediately before the stop, under the record's lock. It reads and logs, and never
     erases, deletes or kills. It never raises: whatever it cannot read or do, it says in problem and
     stops nothing further. It takes about REAP_SECONDS at most; listed and begin are for tests.

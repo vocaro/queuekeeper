@@ -332,10 +332,12 @@ class ReapTests(unittest.TestCase):
         def outside(): self.names[UDID] = "Elsewhere Duo 1"
         def unlisting(): self.listed_self = False
         def booted():
+            # A dead reservation's member goes however briefly it has run, so a process naming it keeps it booted.
             self.simulator(age=3600)
+            self.process(105100, 1, f"xcrun simctl io {UDID.lower()} screenshot x.png")
             self.states[UDID] = "Booted"
         cases = [
-            ("still booted, under 2 hours", booted, {}, "simctl shows it Booted, not Shutdown"),
+            ("still booted, as a process names it", booted, {}, "simctl shows it Booted, not Shutdown"),
             ("not listed by simctl here", unlisted, {}, f"simctl here does not list {UDID}"),
             ("listed under another name", renamed, {}, "simctl lists .* as 'Pagepour Duo 2'"),
             ("no pool's", outside, {"key": "Elsewhere Duo 1"}, "neither a member nor a warmed template"),
@@ -689,10 +691,10 @@ class ReapTests(unittest.TestCase):
 
     # Booted, before its expected release (the owner's decision, 2026-11-05, vocaro-engineering#156).
 
-    def booted_early(self, **more):
-        """early's member booted again, its launchd_sim and app running for 3 hours."""
+    def booted_early(self, age=3 * 3600, **more):
+        """early's member booted again, its launchd_sim and app running for age seconds, by default 3 hours."""
         before = self.early(**more)
-        self.simulator()
+        self.simulator(age=age)
         self.states[UDID] = "Booted"
         return before
 
@@ -711,6 +713,35 @@ class ReapTests(unittest.TestCase):
         said = "\n".join(remote.reap_lines(remote.HERE, report, listing=False))
         self.assertIn(f"stopped {NAME}", said)
         self.assertIn(f"released {NAME}", said)
+
+    def test_a_dead_runs_member_booted_minutes_ago_goes_without_waiting_for_reap_after(self):
+        """On 2026-12-10 a gate stopped for disk space left 6 members booted, the next gate booted 6 more, and reap
+        kept all 12 until each had run 2 hours (REAP_AFTER), while swap grew by tens of GiB."""
+        self.booted_early(age=300)
+        report = self.reap()
+        self.assertStopped(report)
+        self.assertIn("has run 0.1 h", report["stopped"][0]["reason"])
+        self.assertIn("before its expected release", report["stopped"][0]["reason"])
+        self.assertEqual([item["key"] for item in report["released"]], [NAME], report)
+        self.assertEqual(devices.condition(devices.Record(self.record).entry(NAME)), "released")
+        # Negative controls: a live holder still holds it, and a member no reservation holds keeps REAP_AFTER.
+        def live_holder():
+            entry = json.loads(self.record.read_text())
+            entry["devices"][NAME]["holderProcess"]["start"] = ago(600)
+            self.record.write_text(json.dumps(entry))
+            self.process(HOLDER, 1, "python3 -m queuekeeper_apple.simulators.matrix", start=ago(600))
+        def unreserved():
+            entry = json.loads(self.record.read_text())
+            entry["devices"].pop(NAME)
+            self.record.write_text(json.dumps(entry))
+        for name, arrange, hold in (("a live holder", live_holder, "not due for release"),
+                                    ("no reservation", unreserved, r"it has run 0\.1 h, under 2 h")):
+            with self.subTest(name):
+                self.setUp()
+                self.booted_early(age=300)
+                arrange()
+                self.assertKept(self.reap(), hold)
+                self.assertEqual(self.states[UDID], "Booted")
 
     def test_a_dry_run_names_the_booted_one_it_would_stop_and_release_and_changes_nothing(self):
         before = self.booted_early()
