@@ -476,7 +476,7 @@ svg.strip { display: block; width: 100%; height: 34px; cursor: pointer; }
 .logtext.nowrap .ln { width: max-content; min-width: 100%; }
 .logtext .ln.fail { background: var(--bad-bg); } .logtext .ln.fail .tx { color: var(--bad); font-weight: 600; }
 .logtext .ln.trace .tx, .logtext .ln.suite-bad .tx { color: var(--bad); } .logtext .ln.suite-ok .tx { color: var(--good); }
-.logtext .ln.remote .tx { color: var(--muted); }
+.logtext .ln.remote .tx, .logtext .ln.beat .tx { color: var(--muted); }
 .logtext .ln.summary { background: var(--warn-bg); } .logtext .ln.summary .tx { font-weight: 600; }
 .logtext .ln.target { box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-bg); }
 .logtext mark { background: var(--hit); color: inherit; border-radius: 2px; }

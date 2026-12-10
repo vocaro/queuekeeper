@@ -729,6 +729,50 @@ class Panels(Fixture):
         self.assertEqual((before["offset"], before["next"], before["text"]), (0, start(12), "\n".join(lines[:11]) + "\n"))
         with self.assertRaises(LookupError): logs.data(self.one, {"name": "gate.log", "line": "x"})
 
+    def test_the_logs_say_in_their_own_words_what_the_page_draws(self):
+        # The page's script decides nothing: each log's mark, the rounds and their reruns, the header, the failures and
+        # each line's kind are in the answer.
+        queue_ = mq.Queue(self.repo)
+        round_, now = "20261116-212941-9f43197f", time.time()
+        lines = ["== core.test_b.B[1]: FAILED (failures=1) (3 tests, 31.1s)", "FAIL: test_two (core.test_b.B.test_two)",
+                 "Traceback (most recent call last):", "AssertionError: [] != [1]",
+                 "queuekeeper unittest: 5 tests (0 skipped) in 2 processes, 8 at a time, 1.5s: FAILED: core.test_b.B[1]"]
+        passed = "queuekeeper unittest: 1 tests (0 skipped) in 1 processes, 1 at a time, 0.9s: OK (command exit 0)\n"
+        for lane, text in (("gate", "\n".join(lines) + "\n"), ("docs", "x\n"), ("lint", "x\n"), ("rerun-1-1", passed), ("rerun-1-2", passed)):
+            (queue_.logs / f"{round_}-{lane}.log").write_text(text)
+            os.utime(queue_.logs / f"{round_}-{lane}.log", (now - 600, now - 600))
+        (queue_.directory / "worker.log").write_text("worker\n")
+        for lane, status, seconds in (("gate", 1, 1488), ("docs", 0, 41), ("lint", 3, 2)):
+            events.emit(queue_.directory, "gate.ended", lane=lane, round=round_, status=status, seconds=seconds,
+                        log=str(queue_.logs / f"{round_}-{lane}.log"))
+        events.emit(queue_.directory, "test.flaky", test="core.test_b.B.test_two", commit="9f43197f" + "0" * 32, issue="https://x/issues/9")
+        listed = logs.data(self.one, {})
+        group, = listed["browse"]["rounds"]
+        self.assertEqual(([log["label"] for log in group["logs"]], group["at"]), (["gate", "docs", "lint"], time.mktime((2026, 11, 16, 21, 29, 41, 0, 0, -1))))
+        gate = group["logs"][0]
+        self.assertEqual((gate["mark"], gate["meta"], gate["failed"], gate["rerunSaid"]),
+                         ({"tone": "warn", "glyph": "≈", "said": "failed, then passed on rerun"}, "24m 48s", True, "2 reruns of 1 test · all passed"))
+        self.assertEqual([(rerun["label"], rerun["mark"]["glyph"]) for rerun in gate["reruns"]], [("rerun 1.1", "✓"), ("rerun 1.2", "✓")])
+        self.assertEqual([log["mark"]["said"] for log in group["logs"][1:]], ["passed", "unmeasured"])
+        self.assertEqual(([one["label"] for one in listed["browse"]["workers"]], listed["browse"]["workersSaid"]), (["worker.log"], "1 worker log"))
+        self.assertEqual(listed["browse"]["lanes"][0], {"value": "gate", "text": "gate · the tests every entry must pass", "title": "the tests every entry must pass"})
+        chosen = logs.data(self.one, {"name": f"{round_}-gate.log"})
+        self.assertEqual(chosen["header"]["title"], "gate")
+        self.assertEqual(chosen["header"]["mark"]["tone"], "warn")
+        self.assertEqual(chosen["header"]["facts"][1:], [["Took", "24m 48s"], ["Tests", "5, 1 failed"], ["Size", "261 B, 5 lines"]])
+        failure, = chosen["failures"]["items"]
+        self.assertEqual((chosen["failures"]["count"], failure["go"], failure["then"], failure["flaky"]),
+                         ("1 test, each passed on rerun", "Go to line 2", "2 reruns: passed every time. ", True))
+        self.assertEqual(failure["recorded"], {"issue": {"text": "issue 9", "link": {"to": "url", "url": "https://x/issues/9"}}})
+        self.assertEqual(chosen["kinds"], [["suite-bad", "failed", 1], ["fail", "failed", 1], ["trace", "failed", 2], ["summary", None, 1]])
+        self.assertIsNone(chosen["overview"])
+        self.assertTrue(chosen["note"].endswith(", up to date"))
+        self.assertNotIn("carry", chosen)
+        # A stretch that starts after a traceback began goes on from it.
+        middle = logs.data(self.one, {"name": f"{round_}-gate.log", "offset": str(len("\n".join(lines[:3])) + 1)})
+        self.assertEqual(middle["kinds"], [["trace", "failed", 1], ["summary", None, 1]])
+        self.assertEqual(logs.present({"logs": [], "unread": [{"repository": "x", "error": "gone"}]}, several=True)["unreadSaid"], ["x cannot be read: gone"])
+
     def test_a_long_log_is_read_by_whole_lines_and_from_near_a_line_asked_for(self):
         path = mq.Queue(self.repo).logs / "gate.log"
         path.write_text("".join(f"line {number:06}\n" for number in range(1, 60001)))  # 12 bytes a line
@@ -849,7 +893,7 @@ class Panels(Fixture):
         self.assertEqual([(entry["id"], entry["state"]) for entry in r1["entries"]], [("e1", "landed"), ("e2", "retested")])
         self.assertEqual((r1["entries"][0]["subject"], r1["entries"][0]["branch"], r1["entries"][0]["landedAs"]), ("Add one", "agent/one", "a" * 40))
         self.assertEqual([(lane["lane"], lane["status"], lane["log"]) for lane in r1["lanes"]], [("spelling", 0, "r1-spelling.log"), ("gate", 1, "r1-gate.log")])
-        self.assertEqual(r1["flaky"], [{"test": "t.T.test_x", "issue": "https://x/issues/7"}])
+        self.assertEqual([{key: one[key] for key in ("test", "issue")} for one in r1["flaky"]], [{"test": "t.T.test_x", "issue": "https://x/issues/7"}])
         self.assertEqual([(entry["id"], entry["state"]) for entry in r2["entries"]], [("e2", "testing")])
         self.assertEqual([(lane["lane"], lane["status"], lane["log"]) for lane in r2["lanes"]], [("gate", None, "r2-gate.log")])
         # A settled entry that came back says why, in the round it was tested in last.
@@ -866,6 +910,40 @@ class Panels(Fixture):
         self.assertEqual([one["name"] for one in found["notices"]], sections)
         for one in found["notices"]:
             self.assertTrue(one["url"].startswith("https://") and one["licenseUrl"].startswith("https://"), one["name"])
+
+    def test_activity_says_in_its_own_words_what_the_page_draws(self):
+        # The page's script decides nothing: each round's pills, chips and links, and what a search finds it by, are in the answer.
+        batch = {"kind": "round", "time": 50.0, "round": "r1", "head": None, "repository": "beta",
+                 "entries": [{"id": "e1", "subject": "Add one", "branch": "agent/one", "state": "landed", "landedAs": "a" * 40},
+                             {"id": "e2", "subject": None, "branch": None, "state": "back", "why": "its gate failed: x; and y", "reason": "Its gate failed: x."},
+                             {"id": "e3", "subject": "Add three", "branch": None, "state": "back", "why": "conflict", "reason": "conflict"}],
+                 "lanes": [{"lane": "gate", "role": "batch", "status": 1, "seconds": 75, "log": "r1-gate.log"},
+                           {"lane": "lint", "role": "stacked", "status": None, "seconds": 20, "log": None},
+                           {"lane": "docs", "role": "batch", "status": 0, "seconds": None, "log": None}],
+                 "flaky": [{"test": "t.T.test_x", "issue": "https://x/issues/7"}]}
+        one = {"kind": "round", "time": 40.0, "round": "r0", "head": None, "lanes": [], "flaky": [],
+               "entries": [{"id": "e0", "subject": "Fix", "branch": "b", "state": "landed", "landedAs": "c" * 40}]}
+        found = activity.present({"feed": [batch, {"kind": "notice", "time": 45.0, "text": "held", "level": "warning"}, one], "total": 70})
+        first = found["feed"][0]
+        self.assertEqual((first["back"], first["landed"], first["pills"], first["together"], first["landedAs"]),
+                         (True, True, [{"tone": "landed", "text": "1 landed"}, {"tone": "failed", "text": "2 came back"}], "3 entries tested together", None))
+        self.assertEqual([(entry["title"], entry["pill"]["text"], entry["said"], entry["whole"]) for entry in first["entries"]],
+                         [("Add one", "landed", None, None), ("e2", "came back", "Its gate failed: x.", "its gate failed: x; and y"),
+                          ("Add three", "came back", "conflict", None)])
+        self.assertEqual(first["entries"][0]["link"], {"to": "entry", "repository": "beta", "entry": "e1"})
+        self.assertEqual([(chip["tone"], chip["label"], chip["after"], chip["title"]) for chip in first["chips"]],
+                         [("bad", "gate", " · exited 1", "gate: exited 1, 1m 15s. Opens its log."),
+                          ("run", "stacked lint", " · 20s so far", "stacked lint: running, 20s"), ("ok", "docs", None, "docs: passed")])
+        self.assertEqual(first["chips"][0]["link"], {"to": "log", "repository": "beta", "log": "r1-gate.log"})
+        self.assertEqual(first["flaky"][0]["issueLink"], {"text": "issue 7", "link": {"to": "url", "url": "https://x/issues/7"}})
+        self.assertIn("agent/one", first["find"].split("\n"))
+        self.assertIn("t.t.test_x", first["find"])
+        self.assertEqual((found["feed"][2]["pills"], found["feed"][2]["landedAs"], found["feed"][2]["entries"][0]["pill"]),
+                         ([{"tone": "landed", "text": "landed"}], "→ cccccccc", None))
+        self.assertEqual((found["empty"], found["noMatch"], found["older"]),
+                         (None, "Nothing in the last 2 rounds matches.", {"rounds": 62, "text": "Show older rounds · 68 more"}))
+        nothing = activity.present({"feed": [], "total": 0, "unread": [{"name": "gamma", "error": "no queue"}]})
+        self.assertEqual((nothing["empty"], nothing["older"], nothing["unreadSaid"]), ("No round has run yet.", None, ["gamma cannot be read: no queue"]))
 
     def test_activity_shows_the_last_rounds_and_more_when_asked(self):
         directory = mq.Queue(self.repo).directory
@@ -957,6 +1035,37 @@ def verdict_of(verdict, level, label, *signs, sentence=""):
 class EveryRepository(Fixture):
     """The page's first view, every repository at once: each panel's `everywhere`, combined from each repository's
     own answer."""
+
+    def test_the_queues_picture_says_its_columns_blocks_and_words(self):
+        now = 10000.0
+        row = lambda name, **fields: {"name": name, "medianGateSeconds": 600, "worker": True, "held": False, "recent": [], "settledToday": 0, **fields}
+        entry = lambda name, number, **fields: {"id": f"{name}{number}", "subject": f"Change {number}", "repository": name, **fields}
+        late = entry("alpha", 0, landing={"to": now - 60})
+        waiting = [entry("alpha", number, landing={"to": now + 600 * number}) for number in range(1, 7)]
+        landed = {"id": "x", "subject": "Landed", "state": "landed", "settled": now - 120, "repository": "beta"}
+        answer = {"repositories": [row("alpha"), row("beta", held=True, recent=[landed], settledToday=3), row("gamma"), row("delta", error="no queue")],
+                  "rounds": [{"repository": "alpha", "gates": [{"entries": ["alpha0"], "began": now - 900}]}],
+                  "active": [late], "pending": waiting, "counts": {"landed": 4}}
+        found = queue.tower(answer, now)
+        alpha, beta = found["columns"]
+        self.assertEqual((alpha["state"], alpha["tone"], beta["state"], beta["tone"], beta["nothing"]), ("7 jobs", None, "held", "danger", "held, nothing waiting"))
+        # The run past its landing is late and full; six blocks show, the last folding the rest.
+        self.assertEqual([(block["kind"], block["subject"]) for block in alpha["blocks"]],
+                         [("testing late", "Change 0"), *(("queued", f"Change {number}") for number in range(1, 5)), ("queued more", "+2 more")])
+        self.assertEqual((alpha["blocks"][0]["when"], alpha["blocks"][0]["share"], alpha["blocks"][0]["minutes"]), ("past its usual time", 1, 5.0))
+        self.assertEqual(alpha["blocks"][1]["when"], ["lands ", {"at": now + 600, "as": "minute"}])
+        self.assertEqual((alpha["blocks"][-1]["when"], alpha["blocks"][-1]["link"]),
+                         (["last lands ", {"at": now + 3600, "as": "minute"}], {"to": "panel", "panel": "queue", "repository": "alpha"}))
+        self.assertEqual(beta["landed"][0]["said"], ["", {"at": now - 120, "as": "roughly"}])
+        self.assertEqual(found["idle"]["queues"], [{"name": "gamma", "link": {"to": "panel", "panel": "queue", "repository": "gamma"}}])
+        self.assertEqual((found["lead"], found["mainToday"]), ("Idle: ", "main · 4 landed today"))
+        # When every queue is idle, the last to land or come back anywhere, newest first.
+        quiet = queue.tower({**answer, "repositories": [row("beta", recent=[landed]), row("gamma", recent=[{**landed, "id": "y", "state": "failed", "settled": now - 60, "repository": None}])],
+                             "rounds": [], "active": [], "pending": []}, now)
+        self.assertEqual((quiet["columns"], quiet["quiet"], quiet["queues"]), ([], "Every queue is idle: nothing is testing or waiting in any of the 2.", "Queues: "))
+        self.assertEqual([(one["id"], one["repository"], one["back"], one["said"][0]) for one in quiet["last"]],
+                         [("y", "gamma", True, "came back "), ("x", "beta", False, "landed ")])
+        self.assertIn("No repository has a queue yet", queue.tower({**answer, "repositories": []}, now)["empty"])
 
     def test_every_queue_is_combined_and_each_entry_and_gate_names_its_repository(self):
         now = 1_800_000_000.0

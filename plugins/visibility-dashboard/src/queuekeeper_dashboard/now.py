@@ -55,7 +55,7 @@ def role_name(role):
 # Text: a string, or a list of strings and times.
 
 def at(when, how):
-    """A time in a text, for the renderer to say: how is "since", "ago", "time", "minute" or "clock". A time that is not
+    """A time in a text, for the renderer to say: how is "since", "ago", "roughly", "time", "minute" or "clock". A time that is not
     known is nothing."""
     return {"at": when, "as": how} if number(when) else ""
 
@@ -89,6 +89,11 @@ def to_log(repository, log):
 
 def to_admission(repository, host, admission):
     return {"to": "admission", "repository": repository, "host": host, "admission": admission}
+
+
+def issue(url):
+    """A link to an issue, said by its number where the address names one: issue 41."""
+    return {"text": "issue " + url.rsplit("/issues/", 1)[1] if "/issues/" in url else url, "link": {"to": "url", "url": url}}
 
 
 def tag(repository):

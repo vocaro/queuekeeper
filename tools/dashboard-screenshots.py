@@ -483,16 +483,23 @@ def everywhere(tab, query, data=MADE_UP):
     if tab == "logs":
         listed = sorted(({**log, "repository": name} for name, found in ((REPOSITORY, LOGS), *OTHER_LOGS.items()) for log in found),
                         key=lambda log: (log["name"] != "worker.log", -log["modified"]))
-        if not query.get("name"): return {"logs": listed, "unread": []}
-        found = logs(query)
-        return {**found, "repository": query.get("repository"), "log": {**found["log"], "repository": query.get("repository")},
-                "logs": listed, "unread": []}
-    combined = panels.load(tab).combine([(name, found[tab], None) for name, found in data.items()])
-    return presented(tab, combined, query, several=True) if tab == "history" else combined
+        if not query.get("name"): return presented("logs", {"logs": listed, "unread": []}, several=True, now=NOW)
+        found = raw_logs(query)
+        return presented("logs", {**found, "repository": query.get("repository"), "log": {**found["log"], "repository": query.get("repository")},
+                                  "logs": listed, "unread": []}, several=True, now=NOW)
+    parts = [(name, found[tab], None) for name, found in data.items()]
+    combined = panels.load(tab).combine(parts, now=NOW) if tab == "queue" else panels.load(tab).combine(parts)
+    if tab == "history": return presented(tab, combined, query, several=True)
+    return presented(tab, combined) if tab == "activity" else combined
 
 
 def logs(query):
-    """What the Logs panel is answered: the logs, and the round's gate log, indexed, once the page asks for one."""
+    """What the Logs panel is answered, its words added (its present) as the server adds them."""
+    return presented("logs", raw_logs(query), now=NOW)
+
+
+def raw_logs(query):
+    """The Logs panel's figures: the logs, and the round's gate log, indexed, once the page asks for one."""
     if not query.get("name"): return {"logs": LOGS}
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "gate.log"
@@ -539,6 +546,7 @@ class App(server.App):
             if parts[3] == "farm":
                 return presented("farm", {**own["farm"], "flow": panels.load("queue").flow_map(own["queue"], REPOSITORY)}, REPOSITORY)
             if parts[3] == "history": return presented("history", own["history"], query)
+            if parts[3] == "activity": return presented("activity", own["activity"], REPOSITORY)
             return logs(query) if parts[3] == "logs" else own[parts[3]]
         raise server.Refused(404, "no such address")
 

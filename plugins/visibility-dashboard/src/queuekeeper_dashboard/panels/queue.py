@@ -7,7 +7,7 @@ import stat
 import threading
 import time
 
-from queuekeeper import health, lane_wait, merge_queue, remote
+from queuekeeper import health, landing_estimate, lane_wait, merge_queue, remote, trends
 from . import each
 from .. import now as sections
 
@@ -469,7 +469,83 @@ def combine(parts, now=None, session=None):
                                   key=lambda one: ({"danger": 0, "warning": 1}.get(one["level"], 2), -(one.get("at") or now))),
               "active": sorted(active, key=submitted), "pending": sorted(pending, key=submitted),
               "flow": {"queues": queues, "agents": agents, "macs": macs_, "back": back}}
-    return {**answer, "sections": sections.everywhere(answer, session)}
+    return {**answer, "sections": sections.everywhere(answer, session), "tower": tower(answer, now)}
+
+
+# The Queues picture: a column shows its first SHOWN blocks and folds the rest into one; the idle queues are named,
+# the first IDLE of them.
+SHOWN, IDLE = 6, 8
+BLOCKS = {"testing": "testing", "waiting": "testing waiting", "late": "testing late", "queued": "queued"}
+
+
+def tower_block(block, name, now):
+    """A block of a column as the page draws it: its style, its minutes, its entries' subjects, when it lands, and
+    how far its run has got (share) where one is running."""
+    entries, state = block["entries"], block["state"]
+    began = block.get("began")
+    share = None
+    if state in ("testing", "late") and sections.number(began):
+        share = 1 if state == "late" else max(0, min(1, (now - began) / max(60, block["top"] - began)))
+    when = ("waiting for a Mac" if state == "waiting" else "past its usual time" if state == "late"
+            else ["lands ", sections.at(block["lands"], "minute")] if block["lands"] else "time unknown")
+    first = entries[0]
+    return {"kind": BLOCKS[state], "minutes": (block["top"] - block["from"]) / 60, "subject": first.get("subject") or first["id"],
+            "title": "\n".join(one.get("subject") or "" for one in entries), "when": when, "late": state == "late", "share": share,
+            "plus": f"+{len(entries) - 1}" if len(entries) > 1 else None, "link": sections.to_entry(name, first["id"]), "entries": len(entries)}
+
+
+def settled_row(one, name, said_landed):
+    back = one.get("state") != "landed"
+    return {"repository": one.get("repository") or name, "id": one.get("id"), "subject": one.get("subject"), "back": back,
+            "said": ["came back " if back else said_landed, sections.at(one.get("settled"), "roughly")],
+            "link": sections.to_entry(one.get("repository") or name, one.get("id"))}
+
+
+def tower(answer, now):
+    """The Queues picture of every repository's queue, as the page draws it: a column for each queue with something
+    testing or waiting or a hold, its blocks stacked by when each may land (landing_estimate.stack) and below main
+    the last LANDED that landed or came back; the idle queues named; or, when every queue is idle, the last LANDED
+    that landed or came back anywhere."""
+    repositories = [row for row in answer["repositories"] if not row.get("error")]
+    if not repositories: return {"empty": "No repository has a queue yet. One appears here once qk land or qk queue add is run in it."}
+    columns, idle, midnight = [], [], trends.midnight(now)
+    for row in repositories:
+        name = row["name"]
+        round_ = next((one for one in answer["rounds"] if one["repository"] == name), None)
+        blocks = landing_estimate.stack((round_ or {}).get("gates"), [one for one in answer["active"] if one["repository"] == name],
+                                        [one for one in answer["pending"] if one["repository"] == name], row.get("medianGateSeconds") or 300, now)
+        drawn = [tower_block(block, name, now) for block in blocks]
+        if len(blocks) > SHOWN:
+            rest = blocks[SHOWN - 1:]
+            more = sum(len(block["entries"]) for block in rest)
+            drawn[SHOWN - 1:] = [{"kind": "queued more", "minutes": (rest[-1]["top"] - rest[0]["from"]) / 60, "subject": f"+{more} more",
+                                  "title": "\n".join(one.get("subject") or "" for block in rest for one in block["entries"]),
+                                  "when": ["last lands ", sections.at(rest[-1]["top"], "minute")] if all(block["lands"] for block in rest) else "times unknown",
+                                  "late": False, "share": None, "plus": None, "link": sections.to_panel("queue", name), "entries": more, "more": True}]
+        jobs = sum(len(block["entries"]) for block in blocks)
+        if not jobs and not row.get("held"):
+            idle.append(row)
+            continue
+        stopped = not row.get("worker") and jobs > 0
+        recent = row.get("recent") or []
+        landed = [settled_row(one, name, "") for one in recent[:LANDED]]
+        today = max(0, (row.get("settledToday") or 0) - sum((one.get("settled") or 0) >= midnight for one in recent[:LANDED]))
+        columns.append({"name": name, "link": sections.to_panel("queue", name), "held": bool(row.get("held")),
+                        "state": "held" if row.get("held") else "no worker" if stopped else sections.plural(jobs, "job"),
+                        "tone": "danger" if row.get("held") else "warning" if stopped else None, "blocks": drawn,
+                        "nothing": "held, nothing waiting" if row.get("held") else "nothing waiting", "landed": landed,
+                        "more": {"text": f"+{today} more today", "link": sections.to_panel("history", name)} if today else None})
+    named = {"queues": [{"name": row["name"], "link": sections.to_panel("queue", row["name"])} for row in idle[:IDLE]],
+             "rest": f" and {len(idle) - IDLE} more" if len(idle) > IDLE else ""}
+    landed = answer["counts"].get("landed")
+    picture = {"columns": columns, "idle": named if idle else None, "lead": "Idle: " if columns else "",
+               "main": "main", "mainToday": "main" + (f" · {landed} landed today" if sections.number(landed) else "")}
+    if columns: return picture
+    last = sorted(({**one, "repository": one.get("repository") or row["name"]} for row in idle for one in row.get("recent") or []),
+                  key=lambda one: -(one.get("settled") or 0))[:LANDED]
+    return {**picture, "quiet": "The queue is idle: nothing is testing or waiting." if len(idle) == 1
+            else f"Every queue is idle: nothing is testing or waiting in any of the {len(idle)}.",
+            "last": [settled_row(one, one["repository"], "landed ") for one in last], "queues": "Queues: " if len(idle) > 1 else None}
 
 
 def flow_map(found, name=None):
