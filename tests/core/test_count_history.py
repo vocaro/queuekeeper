@@ -382,7 +382,7 @@ class CountHistoryTests(unittest.TestCase):
                     self.plan_correction(first)
         second = self.commit()
         self.correction_receipts(second)
-        with self.assertRaisesRegex(ValueError, "first-parent history of origin/main"):
+        with self.assertRaisesRegex(ValueError, "not in the recent first-parent history of origin/main"):
             self.plan_correction(second)
         git(self.root, "update-ref", "refs/remotes/origin/main", second)
         with self.assertRaisesRegex(ValueError, "is not the current"):
@@ -469,8 +469,15 @@ class CountHistoryTests(unittest.TestCase):
         self.keep(first, 100)
         second = self.commit()
         self.keep(second, 120)
+        with self.assertRaisesRegex(ValueError, "has no origin/main"):
+            count_history.retirement_plan(self.root, self.store, "gate", second, "mac-a", HERE, "Reviewed")
+        git(self.root, "update-ref", "refs/remotes/origin/main", first)
         for revision, mac, reason, refused in (
-            (second, "mac-a", "Reviewed", "first-parent history of origin/main"),
+            (second, "mac-a", "Reviewed", f"{second} is not in the recent first-parent history of origin/main"),
+            ("17c2e950e0ae46900ce586c397acf04e0d0a01cc", "mac-a", "Reviewed",
+             "is not a commit of the repository at .*name it with qk --project PATH"),
+            ("FULL_17c2e950_SHA", "mac-a", "Reviewed", "is not a commit of the repository"),
+            (second[:12], "mac-a", "Reviewed", f"give the baseline as its full revision, {second}"),
         ):
             with self.subTest(refused):
                 with self.assertRaisesRegex(ValueError, refused):

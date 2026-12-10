@@ -144,6 +144,25 @@ def same_selection(before, after):
         and 0 < new < old and old + old_skips == new + new_skips
 
 
+def published_main(root, revision):
+    """origin/main's commit, once revision is a full commit of the repository at root in its recent first-parent
+    history; else ValueError saying which it is not. A revision of another repository is named as one: a bare qk
+    started in one project's checkout works on that project, not the one that kept the run."""
+    published = git(root, "rev-parse", "--verify", MAINS[0])
+    if not published:
+        raise ValueError(f"{root} has no origin/main to read the baseline's history on")
+    found = git(root, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}")
+    if not found:
+        raise ValueError(f"{revision} is not a commit of the repository at {root}: run qk test-count in the checkout "
+                         f"of the project that kept the run, or name it with qk --project PATH")
+    if found != revision:
+        raise ValueError(f"give the baseline as its full revision, {found}")
+    if revision not in below(root, published):
+        raise ValueError(f"{revision} is not in the recent first-parent history of origin/main in {root}: fetch "
+                         f"origin, or check that the revision landed on main")
+    return published
+
+
 def correction_plan(root, store, group, lane, revision, mac, here, reason, member_command, clean):
     """Validate both kept runs against published main and the member's command at the recorded revision."""
     reason = reason.strip()
@@ -151,9 +170,7 @@ def correction_plan(root, store, group, lane, revision, mac, here, reason, membe
         raise ValueError("name the execution Mac and give the reviewed reason for the correction")
     if any(not name or Path(name).name != name or name in {".", ".."} for name in (group, lane)):
         raise ValueError("the group and member must be lane names")
-    published = git(root, "rev-parse", "--verify", MAINS[0])
-    if not published or revision not in below(root, published):
-        raise ValueError("the baseline must be a full revision in the recent first-parent history of origin/main")
+    published = published_main(root, revision)
     members, command = member_command(revision, group, lane)
     found = baseline(root, store, lane, mac, published, here, group=group)
     if found is None or not found.own or found.commit != revision:
@@ -237,9 +254,7 @@ def retirement_plan(root, store, lane, revision, mac, here, reason, group=None):
         raise ValueError("name the execution Mac and give the reviewed reason for retiring the baseline")
     if any(not name or Path(name).name != name or name in {".", ".."} for name in (lane, group or lane)):
         raise ValueError("the lane and group must be lane names")
-    published = git(root, "rev-parse", "--verify", MAINS[0])
-    if not published or revision not in below(root, published):
-        raise ValueError("the baseline must be a full revision in the recent first-parent history of origin/main")
+    published = published_main(root, revision)
     found = baseline(root, store, lane, mac, published, here, group=group)
     named_lane = f"{group}/{lane}" if group else lane
     if found is None or not found.own or found.commit != revision:

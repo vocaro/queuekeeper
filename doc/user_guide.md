@@ -1849,7 +1849,8 @@ qk test-count retire LANE --baseline FULL_SHA --mac EXECUTION_MAC --reason "Revi
 ```
 
 Name a group's member as LANE with `--group GROUP`. Run it in the checkout that kept the run, with
-an up-to-date `origin/main`. Only the lane's current baseline on that Mac can be retired. The dry
+an up-to-date `origin/main`, or from elsewhere with `qk --project PATH test-count retire ...`: a bare `qk`
+works on the project of the folder it starts in. Only the lane's current baseline on that Mac can be retired. The dry
 run shows its counts and the kept run that will be held as the baseline next; repeat without
 `--dry-run` to record it. Queuekeeper keeps the run and writes an audit record with a snapshot of
 it, its hash and the reason. A retired run is no baseline on any Mac. If the run below is inflated
