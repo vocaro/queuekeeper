@@ -198,7 +198,7 @@ def load(root):
 # The keys a lane and a lane group take, which parse checks and schemas/queuekeeper.schema.json lists (a test
 # compares them, vocaro-engineering#248).
 LANE_KEYS = frozenset({"command", "resource", "minimumTests", "timeout", "foreground", "here", "model", "display",
-                       "budgetMinutes", "wholeHost", "apps", "unlockedScreen", "devices", "compileFirst",
+                       "budgetMinutes", "wholeHost", "width", "apps", "unlockedScreen", "devices", "compileFirst",
                        "deviceRunMinutes", "stall", "unity", "arguments", "idioms", "dimensions", "exactTests",
                        "failedTests", "labels", "sandbox", "timing", "targetMinutes", "notice", "disk", "inputs",
                        "environmentInputs",
@@ -212,7 +212,7 @@ PLUGIN_LANE_KEYS = {"display": "queuekeeper_mac_desktop", "unity": "queuekeeper_
 PLUGIN_CONFIG_KEYS = {"unity": "queuekeeper_unity", "app": "queuekeeper_apple", "simulatorPool": "queuekeeper_apple",
                          "android": "queuekeeper_android", "emulatorPool": "queuekeeper_android",
                          "emulatorRetention": "queuekeeper_android"}
-GROUP_KEYS = frozenset({"parallel", "jobs", "resource", "here", "model", "budgetMinutes", "wholeHost", "unlockedScreen",
+GROUP_KEYS = frozenset({"parallel", "jobs", "resource", "here", "model", "budgetMinutes", "wholeHost", "width", "unlockedScreen",
                         "labels", "failFast", "disk", "inputs"})
 
 
@@ -310,6 +310,7 @@ def parse(source):
         disk_settings(f"{name}.disk", lane.get("disk", {}))
         model(name, lane)
         whole_host(name, lane)
+        width(name, lane)
         screen(name, lane)
         compile_first(name, lane)
         stall(name, lane)
@@ -632,7 +633,7 @@ PREFLIGHT_LIMIT = 300
 PROJECT_CHECKOUT_VARIABLE = "QUEUEKEEPER_PROJECT_CHECKOUT"
 # The lane keys a preflight lane cannot have: it is one command, run before the queue takes an entry, in a scratch
 # worktree on the Mac that ran qk land, with no admission.
-NOT_PREFLIGHT = ("parallel", "foreground", "unlockedScreen", "wholeHost", "model", "compileFirst")
+NOT_PREFLIGHT = ("parallel", "foreground", "unlockedScreen", "wholeHost", "width", "model", "compileFirst")
 # The longest timeout, in seconds, of a lane the merge queue's worker may run unadmitted as a quick check
 # (quick_check): the minute a preflight lane or `qk docs check` may run so (merge_queue.DOCS_CHECK_LIMIT). On
 # 2026-11-23 MathMLLayout's docs lane, `python3 scripts/eng docs check` with a 10 s timeout, waited 25m29s for
@@ -1424,12 +1425,72 @@ def whole_host(name, lane):
                          "admission holds the host already")
 
 
+def unittest_jobs(command):
+    """The processes at a time a lane's command runs, when it is `qk unittest` (whatever launcher names qk): its -j or
+    --jobs, else the runner's default. None when the command is no such runner, or its jobs are not a whole number
+    (vocaro/queuekeeper#494)."""
+    if not isinstance(command, list): return None
+    words = [word for word in command if isinstance(word, str)]
+    for at, word in enumerate(words):
+        if word == "--": return None
+        if word == "unittest" and at and Path(words[at - 1]).name == "qk": break
+    else:
+        return None
+    from . import parallel
+    jobs, rest = parallel.DEFAULT_JOBS, words[at + 1:]
+    for index, word in enumerate(rest):
+        if word == "--": break
+        if word in ("-j", "--jobs") and index + 1 < len(rest): value = rest[index + 1]
+        elif word.startswith("--jobs="): value = word.split("=", 1)[1]
+        elif re.fullmatch(r"-j\d+", word): value = word[2:]
+        else: continue
+        try: jobs = int(value)
+        except ValueError: return None
+    return jobs
+
+
+def lane_width(lane):
+    """The width a lane or group declares, as a whole number of guaranteed slots: "width": N, or "jobs", which reads
+    the processes at a time of the lane's own `qk unittest` command, or of a group's `jobs` (its lanes at a time, else
+    all of them). None for a lane that declares none, and for a whole-host lane, which takes every guaranteed slot
+    (vocaro/queuekeeper#494)."""
+    value = lane.get("width")
+    if value is None or lane.get("wholeHost"): return None
+    if value == "jobs":
+        return lane.get("jobs", len(lane["parallel"])) if "parallel" in lane else unittest_jobs(lane.get("command"))
+    return value if type(value) is int else None
+
+
+def width(name, lane):
+    """A lane's or group's "width": N, the guaranteed slots it counts as, for a gate that runs N processes side by side
+    without needing the whole Mac: admission waits until N guaranteed slots are free, takes them, and leaves the rest of
+    the Mac open to one-slot work. "jobs" reads N from the lane's own `qk unittest --jobs`, or a group's `jobs`.
+    A width that reaches a Mac's guaranteed slots is "wholeHost": true there. Wide lanes need a heavy lane, as
+    "wholeHost" does, and say one or the other (vocaro/queuekeeper#494)."""
+    if "width" not in lane: return
+    value = lane["width"]
+    if lane.get("wholeHost"):
+        raise ValueError(f"{name}.width and {name}.wholeHost: say one. wholeHost takes every guaranteed slot, and a "
+                         "width takes that many")
+    if admission(lane) != "heavy":
+        raise ValueError(f"{name}.width needs a heavy lane: a self lane is not admitted, and exclusive admission holds "
+                         "the host already")
+    if value == "jobs":
+        if lane_width(lane) is None:
+            raise ValueError(f"{name}.width \"jobs\" needs a lane whose command is `qk unittest`, with --jobs a whole "
+                             "number, or a lane group")
+    elif type(value) is not int or value < 1:
+        raise ValueError(f"{name}.width must be a whole number of slots from 1, or \"jobs\"")
+    if lane_width(lane) < 1:
+        raise ValueError(f"{name}.width must be at least 1")
+
+
 def group(name, lane, lanes):
     """A lane group names other lanes to run side by side under its one admission, so it needs
     the heaviest resource among them, the model when one of them runs a model, and one lane at a
     time when several do."""
     if set(lane) - GROUP_KEYS:
-        raise ValueError(f"Lane group {name} takes only parallel, jobs, resource, here, model, wholeHost, "
+        raise ValueError(f"Lane group {name} takes only parallel, jobs, resource, here, model, wholeHost, width, "
                          "unlockedScreen, labels, failFast, disk and budgetMinutes")
     members = lane["parallel"]
     if not isinstance(members, list) or not members or len(set(members)) != len(members) \
@@ -1456,6 +1517,11 @@ def group(name, lane, lanes):
         if other.get("wholeHost") and not lane.get("wholeHost") and resource != "exclusive":
             raise ValueError(f"{name} runs {member} under its own admission, so it needs \"wholeHost\": true or an "
                              "exclusive resource")
+        if lane_width(other) and not lane.get("wholeHost") and resource != "exclusive" \
+                and lane_width(other) > (lane_width(lane) or 1):
+            raise ValueError(f"{name} runs {member}, which is {lane_width(other)} slots wide, under its own admission, "
+                             f"so it needs \"wholeHost\": true, an exclusive resource or a width of at least "
+                             f"{lane_width(other)}")
         if other.get("unlockedScreen") and not lane.get("unlockedScreen"):
             raise ValueError(f"{name} runs {member}, which needs an unlocked screen, on the Mac it is placed on, so it "
                              "needs \"unlockedScreen\": true too")
@@ -1474,6 +1540,7 @@ def group(name, lane, lanes):
     disk_settings(f"{name}.disk", lane.get("disk", {}))
     model(name, lane)
     whole_host(name, lane)
+    width(name, lane)
     screen(name, lane)
 
 

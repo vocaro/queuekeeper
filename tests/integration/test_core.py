@@ -1328,7 +1328,7 @@ class ResourceTests(unittest.TestCase):
                                json.dumps({"capacity": True})], capture_output=True, text=True, timeout=stretched(60))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(set(json.loads(done.stdout.splitlines()[-1])),
-                         {"slots", "slotsMax", "busy", "load", "cpuBusy", "busyLimit", "wholeHost", "exclusive", "kept",
+                         {"slots", "slotsMax", "busy", "load", "cpuBusy", "busyLimit", "wholeHost", "wide", "exclusive", "kept",
                           "queuedExclusive", "sinceAdmission", "settle", "memory", "screen", "limitsFrom", "limitsFile",
                           "takes", "takesSet", "labels", "settingsFile", "settingsIgnored"})
 

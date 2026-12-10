@@ -1675,6 +1675,7 @@ The most useful settings:
 | `failFast` | Ends a group at its first failed member ([Lane groups](#lane-groups)) |
 | `resource` | `"exclusive"` for timing measurements that need the Mac to themselves; `"self"` for a script that admits its own parts |
 | `wholeHost` | The lane starts its own parallel jobs and needs the whole Mac |
+| `width` | The lane starts N parallel jobs and needs N guaranteed slots, not the whole Mac: a number, or `"jobs"` to read it from the lane's own `qk unittest --jobs` or a group's `jobs` ([Choosing the request](#choosing-the-request)) |
 | `here` | Why the lane runs only on this Mac, such as a physical device |
 | `unlockedScreen` | Runs only on a Mac whose screen is unlocked ([Screen lock](#screen-lock)) |
 | `labels` | Runs only on a Mac whose settings give it every label, such as `["unity-license"]` |
@@ -2580,10 +2581,27 @@ for a slot and chooses the Mac.
 |---|---|---|
 | One slot | `qk admit`, or a lane with `"resource": "heavy"` or none | Builds, tests, setup |
 | Model | `qk admit --model`, or `"model": true` with `"resource": "heavy"` | On-device generation, MLX, Core ML that uses the GPU: one slot plus the Mac's single model lock |
-| Whole host | `"wholeHost": true` on the lane or its group | A gate that runs the project's suites side by side |
+| Wide | `"width": N` on the lane or its group | A gate that runs N processes side by side and needs less than the whole Mac |
+| Whole host | `"wholeHost": true` on the lane or its group | A gate that runs the project's suites side by side and needs the whole Mac |
 | Exclusive | `qk admit --exclusive`, or `"resource": "exclusive"` | A timed or whole-machine measurement only |
 | Self | `"resource": "self"` | A script that admits each of its own parts |
 
+- **A lane declares its width.** Admission counts a gate that starts N processes itself as one job, so
+  a Mac can be overpacked with several of them. `"width": N` makes admission count it as N guaranteed
+  slots: it waits until N are free, takes them, and one-slot work uses the rest of the guaranteed
+  slots beside it. `"width": "jobs"` reads N from the lane's own `qk unittest --jobs` (`-j`; the
+  runner's default of 4 when it has none) or from a group's `jobs` (else its lane count). A lane
+  never takes its width silently from `--jobs`: say `"width": "jobs"`. A width that reaches the
+  guaranteed slots of the Mac the lane runs on, or goes past them, is `wholeHost` on that Mac, so
+  raise `slots` before expecting room beside a wide lane. `wholeHost` stays as the shorthand for
+  every guaranteed slot, and a lane says one or the other. A waiting wide lane keeps the guaranteed
+  slots from later work as a whole-host lane does, so it cannot starve; while it runs, one-slot work
+  is admitted only into the guaranteed slots it leaves, never beyond them, since its load dips
+  between phases. Placement offers it to a Mac with N guaranteed slots free; it takes no waiting
+  place on other Macs, as a whole-host lane does. Every Mac that may run it needs a Queuekeeper that
+  knows `width`: an older one refuses the project's configuration as unknown. `qk admissions now`
+  names a wide holder or waiter with its slots, and `qk admissions --wait-breakdown` counts wide
+  requests as their own kind, between whole-host and one-slot.
 - **Only the timed part is exclusive.** Build and set up with `qk admit --here`, then run the
   timed part alone with `qk admit --here --exclusive`. Both need `--here` so they run on the same
   Mac. An exclusive request inside a one-slot admission is refused, so a lane that needs both is a
@@ -2662,7 +2680,7 @@ the request it waits behind. The reasons are:
 | `cpu` | The CPU's busy share to fall under `busyLimit` |
 | `memory` | Memory pressure to return to normal |
 | `model` | The run holding the model lock |
-| `exclusive`, `wholeHost` | Exclusive or whole-host work queued ahead or running |
+| `exclusive`, `wholeHost` | Exclusive or whole-host work queued ahead or running, or a wide lane's guaranteed slots kept for it |
 | `stranded`, `guard` | An entry no running admission vouches for (see [Stuck admission entries](#stuck-admission-entries)) |
 
 Arrival order holds across kinds: an older one-slot request runs before a later whole-host or
@@ -3027,7 +3045,8 @@ against a limit of 90% has 50 points; against a limit of 70%, 30.
   Mac admits within 90 minutes ends with exit 75.
 - **Exclusive work** sent to another Mac waits up to 15 minutes for a moment it can start at once
   before it joins that Mac's queue, so that Mac keeps taking other work meanwhile.
-- **A gate** that runs its own suites side by side says `"wholeHost": true` and holds a whole Mac.
+- **A gate** that runs its own suites side by side says `"wholeHost": true` and holds a whole Mac, or
+  `"width": N` when it uses N slots' worth, and holds only those N of the Mac's guaranteed slots.
 
 A placement line says where a lane went and why, for example
 `queuekeeper: trying LANE on this Mac: this Mac has the most headroom ...`, and a refusal names

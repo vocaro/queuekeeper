@@ -1861,6 +1861,13 @@ def queued_ahead(directory, slots, maximum, owners, own=None, before=None):
     return None
 
 
+def width_of(entry):
+    """The width a guard entry or queue record declares, for a wide lane (resources.Admission): a whole number above 1,
+    else None. Such an entry says wholeHost too, which an older toolkit reads as a whole-host lane."""
+    width = entry.get("width")
+    return width if type(width) is int and width > 1 else None
+
+
 def capacity(own=None, *, diagnostic=False, before=None):
     """This Mac's spare capacity for heavy work, which `qk run` reads on the Macs before it chooses one
     (remote.spare; vocaro-engineering#168): its guaranteed slots and their maximum; the slots busy among those
@@ -1896,7 +1903,8 @@ def capacity(own=None, *, diagnostic=False, before=None):
     blockers = []
     if diagnostic:
         for owner in running:
-            owner_kind = "exclusive" if owner.get("exclusive") else "wholeHost" if owner.get("wholeHost") else None
+            owner_kind = ("exclusive" if owner.get("exclusive") else "wide" if width_of(owner)
+                          else "wholeHost" if owner.get("wholeHost") else None)
             if owner_kind:
                 blockers.append({"state": "running", "kind": owner_kind, "pid": owner["pid"],
                                  "identity": owner["identity"], "processStart": owner["start"]})
@@ -1905,7 +1913,10 @@ def capacity(own=None, *, diagnostic=False, before=None):
                              "identity": ahead.get("identity"), "processStart": ahead["start"]})
     return {"slots": found["slots"], "slotsMax": found["slotsMax"], "busy": busy_slots(directory, found["slotsMax"]),
             "load": load, "cpuBusy": cpu_busy(directory, record=not diagnostic), "busyLimit": found["busyLimit"],
-            "wholeHost": [label(owner) for owner in running if owner.get("wholeHost") and not owner.get("exclusive")],
+            "wholeHost": [label(owner) for owner in running
+                          if owner.get("wholeHost") and not owner.get("exclusive") and not width_of(owner)],
+            "wide": [{"label": label(owner), "width": width_of(owner)} for owner in running
+                     if width_of(owner) and not owner.get("exclusive")],
             "exclusive": [label(owner) for owner in running if owner.get("exclusive")],
             "kept": label(ahead, "an unnamed request") if kind == "wholeHost" else None,
             "queuedExclusive": label(ahead, "an unnamed request") if kind == "exclusive" else None,
@@ -2452,7 +2463,9 @@ def admissions_now(at=None):
                             "pid": owner["pid"], "start": owner["start"], "admittedAt": since,
                             "heldSeconds": None if since is None else round(max(0.0, at - since), 1),
                             "sleptSeconds": slept_while(owner.get("asleep")),
-                            "exclusive": exclusive, "wholeHost": owner.get("wholeHost") is True,
+                            "exclusive": exclusive,
+                            "wholeHost": owner.get("wholeHost") is True and not width_of(owner),
+                            "width": width_of(owner),
                             "origin": origin_of(owner.get("origin")),
                             "model": owner.get("model") is True or exclusive,
                             # Slots its files name; None for an entry that held a slot no file still names, such as one
@@ -2520,6 +2533,7 @@ def admissions_now(at=None):
                     continue
                 if record and process_state(record, listed) != "running": record = None
             row = waiter_reading(waiter, record, kind, position if kind != "ordinary" else None, process, at, hold)
+            if kind == "wholeHost" and width_of(waiter): row["width"] = width_of(waiter)
             if farm_place: row.update(heldFor=sender[:160], away=True, holdsBack=True)
             waiting.append(row)
             seen.add(identity)
