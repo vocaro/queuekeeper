@@ -2098,11 +2098,17 @@ and the emulator's AVD creation and first boot.
   the next time the mobile record changes it with the Android platform loaded.
 - **Beside the entries** it keeps `mac-foreground`, the owner's notification setup, the `queues` that
   `take` waits in (so joining a line never changes the holder's revision; a place whose `take` process
-  is gone drops out), and `declarations`. Reach readings go in `device-reach.json` beside it, never in
-  it.
-- **No approval.** The record schedules devices and `mac-foreground` first come first served, and
-  refuses `--approved-*`. `devices.require_window` stops work under a reservation whose recorded
-  approval has ended.
+  is gone drops out), `declarations`, and `deviceUse`. Reach readings go in `device-reach.json` beside it,
+  never in it.
+- **No approval, and a declared use that is shown.** The record schedules devices and `mac-foreground` first
+  come first served, and refuses `--approved-*`. `devices.require_window` stops work under a reservation whose
+  recorded approval has ended. The owner's `qk devices declare KEY --use standing|ask` is kept apart, in
+  `deviceUse`, as `{KEY: {"use", "declaredBy", "declaredAt"}}`, never inside a declaration: `reach.problems`
+  refuses a declaration that holds a key it does not know, so an older toolkit on another Mac that read a
+  `use` there would take the device as undeclared and lose its reach. It ignores `deviceUse`. `reach.use_of`
+  reads it; `take`, `device-pass`, `devices run` and `status` show it, and nothing checks it (`reach.use_notice`
+  words the reminder). `doctor` notes a physical device without one through `plugins.DOCTOR_NOTES`, which
+  adds to the report's `notes` and never to its warnings or errors.
 - **Legacy records.** The helper refuses a record in `/private/tmp`, where entries can be lost. `qk devices import PATH… --by SESSION` merges one once, by its SHA-256:
   a held version wins over a released one, the later activity between equals, the loser is kept in
   `importedVersions`, and two holds of one device leave it uncertain.

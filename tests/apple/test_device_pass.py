@@ -178,6 +178,24 @@ class DevicePass(Fixture):
         self.assertNotIn(TABLET, summary)
         self.assertNotIn(PHONE, summary)
 
+    def test_a_pass_says_each_devices_declared_use_and_reminds_for_an_ask_or_undeclared_one_but_refuses_none(self):
+        from queuekeeper_mobile import reach
+        value = self.record.load()
+        value[reach.USE_KEY] = {"iPad": reach.declared_use("standing", by="owner", at=later())}
+        self.record._replace(value)
+        parts, code, said = self.run_pass(["iPad", "iPhone"], self.command("{key}"))
+        self.assertEqual((code, {key: part.outcome for key, part in parts.items()}),
+                         (0, {"iPad": "passed", "iPhone": "passed"}), said)
+        self.assertIn("iPad: the owner declared standing use", said)
+        self.assertIn("iPhone: the owner has not declared its use. Ask the owner first, and set --release-by", said)
+        self.assertNotIn("iPad: the owner has not declared", said)
+        value = self.record.load()
+        value[reach.USE_KEY]["iPhone"] = reach.declared_use("ask", by="owner", at=later())
+        self.record._replace(value)
+        _parts, code, said = self.run_pass(["iPhone"], self.command("{key}"))
+        self.assertEqual(code, 0, said)
+        self.assertIn("iPhone: the owner declared it ask-first. Ask the owner first", said)
+
     def test_the_iphone_is_taken_in_turn_run_on_and_released_as_the_ipad_is(self):
         # The owner's decision of 2026-11-06: the pass checks no approval, which is between the session and the
         # owner; it only takes the device in turn.

@@ -37,7 +37,7 @@ import os
 from pathlib import Path
 import sys
 
-from . import devices, platforms, upkeep
+from . import devices, platforms, reach, upkeep
 from queuekeeper import processes
 from queuekeeper.lane_results import UNMEASURED
 from queuekeeper.parallel import RESULTS_VARIABLE
@@ -108,6 +108,8 @@ def acquire(record, key, owner, *, purpose, minutes, wait, said, silence=True):
             entry = devices.silence_notifications(record, key, owner=owner, revision=entry["revision"], said=said)
         return entry, False
     release_by = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+    # The owner's declared use, shown and never enforced: an ask-first device, or one with none declared, is a reminder.
+    said(f"device-pass: {reach.use_notice(key, reach.use_of(value, key))}")
     try:
         entry = record.take(key, owner=owner, purpose=purpose, release_by=release_by, timeout=wait, said=said)
     except (TimeoutError, devices.Refused, ValueError) as error:

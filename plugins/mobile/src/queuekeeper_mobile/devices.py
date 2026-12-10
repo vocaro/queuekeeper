@@ -509,16 +509,21 @@ class Record(reservations.Record):
             self._replace(record)
             return setup
 
-    def declare(self, key, *, by, reach_ways=None, cable_on=None, absent=None, clear=False, macs=None):
+    def declare(self, key, *, by, reach_ways=None, cable_on=None, absent=None, clear=False, macs=None, use=None):
         """Record the owner's declaration of key's physical device: the ways a Mac may reach it, in his order, the
         Mac its cable is expected on, and what it means when no Mac reaches it (reach.py); or with clear, remove
         it. It is kept beside the entries, under key, so it changes no entry: a held, orphaned or uncertain entry's
-        reservation, its revision included, stays as it was. macs are the names a cable may name. Returns the
-        declaration, or None once cleared."""
+        reservation, its revision included, stays as it was. macs are the names a cable may name. use, standing or
+        ask, is the owner's word on whether a session may take it unasked: shown and never enforced, it is given alone
+        or with the ways, kept apart from the declaration (reach.USE_KEY) and removed with it by clear. Returns the
+        declaration, or None once cleared or when only a use was given."""
         if not by:
             raise ValueError("a declaration records who made it: the owner")
-        declaration = None if clear else reach.declared(reach_ways or [], cable_on, absent, by=by, at=now())
-        wrong = [] if clear else reach.problems(declaration, macs)
+        if use is not None and use not in reach.USES:
+            raise ValueError(f"a use is {' or '.join(reach.USES)}, not {use!r}")
+        ways = bool(reach_ways) or cable_on is not None or absent is not None
+        declaration = reach.declared(reach_ways or [], cable_on, absent, by=by, at=now()) if ways and not clear else None
+        wrong = [] if declaration is None else reach.problems(declaration, macs)
         if wrong:
             raise ValueError("; ".join(wrong) + ". Nothing was changed")
         with self._exclusive():
@@ -527,16 +532,21 @@ class Record(reservations.Record):
                 raise Refused(f"physical devices are declared in {record[DEFERRED]}'s device record, which holds them, "
                               "not this one. Nothing was changed")
             declarations = record.get(reach.DECLARATIONS) or {}
+            uses = record.get(reach.USE_KEY) or {}
             if clear:
-                if key not in declarations:
+                if key not in declarations and key not in uses:
                     raise Refused(f"{key} is not declared. Nothing was changed")
-                declarations.pop(key)
+                declarations.pop(key, None)
+                uses.pop(key, None)
             else:
                 if not physical((record["devices"].get(key) or {}).get("device")):
                     raise Refused(f"{key} records no physical device, so there is none to declare; its first "
                                   f"reservation, `devices reserve {key} --device ID`, records it. Nothing was changed")
-                declarations[key] = declaration
+                if declaration is not None: declarations[key] = declaration
+                if use is not None: uses[key] = reach.declared_use(use, by=by, at=now())
             record[reach.DECLARATIONS] = declarations
+            if uses: record[reach.USE_KEY] = uses
+            else: record.pop(reach.USE_KEY, None)
             self._replace(record)
             return declaration
 
@@ -1126,14 +1136,22 @@ def overdue_silences(entries, at=None):
     return found
 
 
-def status(record, macs=None, owner=None):
+def status(record, macs=None, owner=None, as_json=False):
     """Print every entry's condition (reservations.status), then each device's declaration and what each Mac reads of
     it now: this Mac's and macs', (name, SSH destination) pairs, by default the farm's. Given owner, the entries and
     overdue silencings are only those owner holds (reservations.held_by)."""
     macs = reach.farm_macs() if macs is None else macs
     # What is due by itself first, so that the entries below show what it did (upkeep).
     from . import upkeep
-    for line in upkeep.upkeep(record): print(f"Put right: {line.removeprefix('devices: ')}")
+    for line in upkeep.upkeep(record): print(f"Put right: {line.removeprefix('devices: ')}", file=sys.stderr if as_json else sys.stdout)
+    if as_json:
+        value = record.load()
+        found = reach.readings(macs=macs)
+        names = [reach.mac_here(), *(name for name, _host in macs)]
+        answer = reach.judged(value, record.path, found, names)
+        print(json.dumps({"record": str(record.path), "revision": value.get("revision", 0),
+                          "deferredTo": value.get(DEFERRED), **answer}, indent=2))
+        return
     value = reservations.status(record, _describe, owner=owner)
     held = value["devices"] if owner is None else \
         {key: entry for key, entry in value["devices"].items() if reservations.held_by(entry, owner)}
@@ -1161,6 +1179,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     reservations.add_actions(commands, status_help="every entry's condition, each device's declaration and which "
                              "Macs reach it now, and legacy records not yet imported")
+    commands.choices["status"].add_argument("--json", action="store_true", help="print each device's key, declared use, "
+                                            "declaration and readings as JSON, in place of the text")
     declare = commands.add_parser("declare", help="the owner's declaration of a physical device: the ways a Mac may "
                                   "reach it, in order, and what it means when no Mac does; it changes no entry")
     declare.add_argument("key")
@@ -1171,7 +1191,9 @@ def main(argv=None):
                          "or this Mac's")
     declare.add_argument("--absent", choices=reach.ABSENT, help="reached by no Mac is an error, or the device is "
                          "offline, which is no error")
-    declare.add_argument("--clear", action="store_true", help="remove the declaration")
+    declare.add_argument("--use", choices=reach.USES, help="whether a session may take it unasked: standing, "
+                         "whenever it is free, or ask, the owner first; shown, never enforced; may be given alone")
+    declare.add_argument("--clear", action="store_true", help="remove the declaration and the use")
     take = commands.add_parser("take", help="wait in line for a recorded physical device, first come first served, "
                                "and reserve it; prints the entry")
     take.add_argument("key", help="the physical device's key in the device record")
@@ -1238,17 +1260,22 @@ def main(argv=None):
     try:
         record = Record()
         if args.action == "status":
-            status(record, owner=reservations.status_owner(args))
+            status(record, owner=reservations.status_owner(args), as_json=args.json)
         elif args.action == "declare":
-            if args.clear and (args.reach or args.cable_on or args.absent):
-                raise ValueError("--clear removes the declaration, and takes no --reach, --cable-on or --absent")
-            if not args.clear and not (args.reach and args.absent):
-                raise ValueError("a declaration names --reach and --absent")
+            if args.clear and (args.reach or args.cable_on or args.absent or args.use):
+                raise ValueError("--clear removes the declaration, and takes no --reach, --cable-on, --absent or "
+                                 "--use")
+            ways = bool(args.reach or args.cable_on or args.absent)
+            if not args.clear and ways and not (args.reach and args.absent):
+                raise ValueError("a declaration of ways names --reach and --absent")
+            if not args.clear and not ways and not args.use:
+                raise ValueError("declare --use standing|ask, or the ways: --reach and --absent")
             macs = [reach.mac_here(), *(name for name, _host in reach.farm_macs())]
             declaration = record.declare(args.key, by=args.by, clear=args.clear, cable_on=args.cable_on,
-                                         absent=args.absent, macs=macs,
-                                         reach_ways=[way.strip() for way in (args.reach or "").split(",")])
-            print(json.dumps({"key": args.key, "declaration": declaration}, indent=2))
+                                         absent=args.absent, macs=macs, use=args.use,
+                                         reach_ways=[way.strip() for way in args.reach.split(",")] if args.reach else None)
+            print(json.dumps({"key": args.key, "declaration": declaration,
+                              "use": reach.use_of(record.load(), args.key)}, indent=2))
         elif args.action == "reserve":
             entry = record.reserve(args.key, owner=args.owner, revision=args.revision,
                 purpose=args.purpose, release_by=args.release_by, device=args.device, title=args.title,
@@ -1258,11 +1285,13 @@ def main(argv=None):
         elif args.action == "take":
             if not args.owner:
                 raise ValueError(f"name the session: --owner, or {OWNER}")
+            use = reach.use_of(record.load(), args.key)
+            said(f"devices: {reach.use_notice(args.key, use)}")
             entry = record.take(args.key, owner=args.owner, purpose=args.purpose,
                                 release_by=args.release_by, timeout=args.wait, title=args.title,
                                 details=reservations.fields(args.set))
             reservations.report(args.key, silence_notifications(record, args.key, owner=args.owner,
-                                                                revision=entry["revision"], said=said))
+                                                                revision=entry["revision"], said=said), use=use)
         elif args.action == "release":
             # A run whose process is proven gone ends first, so that its holder releases it rather than an attended
             # recovery (vocaro/queuekeeper#230); the revision read before names the entry that recovery ended.
@@ -1317,6 +1346,7 @@ def main(argv=None):
                 raise ValueError("name the command after --: devices run KEY -- COMMAND")
             run = BoundedRun([args.key], args.owner, command, record=record, revision=args.revision,
                              limit=args.limit, restoration=args.restoration)
+            said(f"devices: {reach.use_notice(args.key, reach.use_of(record.load(), args.key))}")
             # A run that starts without its notifications silenced says so, and its entry records it.
             notified = None
             if run.revisions is not None:

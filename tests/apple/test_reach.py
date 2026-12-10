@@ -236,7 +236,7 @@ class Recorded(unittest.TestCase):
         # A Mac that cannot be read is said, and its devices are not taken as unlisted.
         code, output, _error = self.cli("status", there=RuntimeError("its devicectl listing exited 255: no route"))
         self.assertIn("studio's devices were not read: its devicectl listing exited 255: no route", output)
-        self.assertIn("iPad: not declared. Read: owner-mac by cable\n", output)
+        self.assertIn("iPad: not declared. Read: owner-mac by cable. Use:", output)
 
     def test_status_says_a_wrong_declaration_and_a_way_it_does_not_list(self):
         self.write(self.entries(), declarations={"iPad": {"reach": ["network"], "absent": "error"},
@@ -253,6 +253,130 @@ class Recorded(unittest.TestCase):
         self.assertIn("Devices are declared in owner-mac's record", output)
         self.assertIn(f"Seen, whether owner-mac's record declares it is said there: {PHONE} (iPhone, iPhone 17 Pro "
                       "Max, named 'iPhone'). Read: studio by network", output)
+
+    def released(self):
+        """The iPad and iPhone released, so each can be taken, and the spare held by a session."""
+        entries = {key: {"device": device, "state": "released", "revision": 2, "physicalDevice": True,
+                         "ownerChatID": "first"} for key, device in (("iPad", TABLET), ("iPhone", PHONE))}
+        return entries
+
+    def test_the_owner_declares_a_use_alone_or_with_the_ways_and_clearing_removes_it_with_the_rest(self):
+        self.write(self.entries())
+        before = self.record.load()["devices"]
+        code, output, error = self.cli("declare", "iPad", "--by", "owner", "--use", "standing")
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(json.loads(output), {"key": "iPad", "declaration": None, "use": "standing"})
+        value = self.record.load()
+        self.assertEqual(value[reach.USE_KEY]["iPad"]["use"], "standing")
+        self.assertEqual(value[reach.USE_KEY]["iPad"]["declaredBy"], "owner")
+        # A use alone makes no declaration of the ways, and changes no entry.
+        self.assertNotIn("iPad", value.get(reach.DECLARATIONS, {}))
+        self.assertEqual(value["devices"], before)
+        # With the ways, both are kept; a later use alone leaves the ways as they were.
+        self.cli("declare", "iPhone", "--by", "owner", "--reach", "cable,network", "--absent", "offline", "--use", "ask")
+        self.cli("declare", "iPhone", "--by", "owner", "--use", "standing")
+        value = self.record.load()
+        self.assertEqual(value[reach.DECLARATIONS]["iPhone"]["reach"], ["cable", "network"])
+        self.assertEqual(reach.use_of(value, "iPhone"), "standing")
+        # The ways alone leave the use as it was, and the declaration holds no use: an older toolkit reads it strictly.
+        self.cli("declare", "iPhone", "--by", "owner", "--reach", "network", "--absent", "error")
+        value = self.record.load()
+        self.assertEqual(reach.use_of(value, "iPhone"), "standing")
+        self.assertEqual(reach.problems(value[reach.DECLARATIONS]["iPhone"]), [])
+        # --clear removes the use and the declaration, and also a use declared alone.
+        self.assertEqual(self.cli("declare", "iPhone", "--by", "owner", "--clear")[0], 0)
+        self.assertEqual(self.cli("declare", "iPad", "--by", "owner", "--clear")[0], 0)
+        value = self.record.load()
+        self.assertEqual((value.get(reach.USE_KEY), value[reach.DECLARATIONS]), (None, {}))
+        code, _output, error = self.cli("declare", "iPad", "--by", "owner", "--clear")
+        self.assertEqual(code, 2)
+        self.assertIn("iPad is not declared", error)
+
+    def test_a_wrong_use_or_one_for_no_physical_device_changes_nothing(self):
+        self.write(self.entries())
+        written = self.path.read_bytes()
+        for arguments, said in ((["iPad", "--use", "whenever"], "invalid choice"),
+                                (["iPad", "--clear", "--use", "ask"], "takes no --reach"),
+                                (["iPod", "--use", "ask"], "records no physical device"),
+                                (["iPad"], "declare --use standing|ask")):
+            with self.subTest(arguments=arguments), contextlib.suppress(SystemExit):
+                code, _output, error = self.cli("declare", *arguments, "--by", "owner")
+                self.assertEqual(code, 2)
+                self.assertIn(said, error)
+        self.assertEqual(self.path.read_bytes(), written)
+
+    def test_a_declaration_made_before_use_existed_stays_valid_and_a_record_with_a_use_still_reads_as_before(self):
+        self.write(self.entries(), declarations={"iPad": {"reach": ["network"], "absent": "error"}})
+        _code, output, _error = self.cli("status")
+        self.assertIn("iPad: declared: reach network; reached by no Mac means an error. Read: ", output)
+        self.assertIn("Use: not declared by the owner, so ask him first", output)
+        self.cli("declare", "iPad", "--by", "owner", "--use", "ask")
+        # What an older reader sees of the declaration is as it was: it holds no key an older toolkit refuses.
+        value = self.record.load()
+        self.assertEqual(value[reach.DECLARATIONS]["iPad"], {"reach": ["network"], "absent": "error"})
+        self.assertEqual(reach.problems(value[reach.DECLARATIONS]["iPad"]), [])
+
+    def test_status_shows_each_devices_use_in_text_and_json(self):
+        self.write(self.entries(), declarations={"iPhone": {"reach": ["network"], "absent": "offline"}},
+                   **{reach.USE_KEY: {"iPad": reach.declared_use("standing", by="owner", at="2026-12-09T20:00:00+00:00"),
+                                      "iPhone": reach.declared_use("ask", by="owner", at="2026-12-09T20:00:00+00:00")}})
+        _code, output, _error = self.cli("status")
+        self.assertIn("iPad: not declared. Read: owner-mac by cable; studio by network. Use: standing, a session may "
+                      "take it whenever it is free", output)
+        self.assertIn("reached by no Mac means offline, no error. Read: owner-mac by cable, which its declaration "
+                      "does not list; studio by network. Use: ask the owner first", output)
+        self.assertIn("spare: not declared. Read: owner-mac not listed; studio not listed. Use: not declared by the "
+                      "owner, so ask him first", output)
+        code, output, error = self.cli("status", "--json")
+        self.assertEqual(code, 0, error)
+        found = {item["key"]: item for item in json.loads(output)["devices"]}
+        self.assertEqual({key: item["use"] for key, item in found.items()},
+                         {"iPad": "standing", "iPhone": "ask", "spare": None})
+        self.assertEqual(found["iPhone"]["declaration"]["absent"], "offline")
+
+    def test_taking_a_device_says_its_use_and_asks_the_owner_first_for_an_ask_or_undeclared_one_and_refuses_none(self):
+        self.write(self.released())
+        self.cli("declare", "iPad", "--by", "owner", "--use", "standing")
+        self.cli("declare", "iPhone", "--by", "owner", "--use", "ask")
+        for key, said, asks in (("iPad", "declared standing use", False), ("iPhone", "declared it ask-first", True)):
+            with self.subTest(key=key):
+                code, output, error = self.cli("take", key, "--owner", "s", "--purpose", "p", "--release-by", later())
+                self.assertEqual(code, 0, error)
+                self.assertIn(said, error)
+                self.assertEqual("Ask the owner first, and set --release-by" in error, asks)
+                self.assertEqual(json.loads(output)["use"], "standing" if key == "iPad" else "ask")
+                self.assertEqual(json.loads(output)["entry"]["ownerChatID"], "s")
+        # One with no declared use is taken too, with the reminder.
+        self.cli("declare", "iPad", "--by", "owner", "--clear")
+        self.cli("release", "iPad", "--owner", "s", "--revision", str(self.record.entry("iPad")["revision"]),
+                 "--outcome", "o", "--restoration", "r")
+        code, output, error = self.cli("take", "iPad", "--owner", "s", "--purpose", "p", "--release-by", later())
+        self.assertEqual(code, 0, error)
+        self.assertIn("the owner has not declared its use. Ask the owner first, and set --release-by to the end of the "
+                      "time agreed", error)
+        self.assertIsNone(json.loads(output)["use"])
+
+    def test_doctor_notes_a_physical_device_with_no_declared_use_as_information_only(self):
+        entries = {**self.released(), "mac-foreground": {"state": "released", "revision": 1}}
+        self.write(entries)
+        notes = reach.undeclared_uses(self.path)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("iPad, iPhone have no declared use", notes[0])
+        self.assertIn("qk devices declare KEY --by owner --use standing|ask", notes[0])
+        self.cli("declare", "iPad", "--by", "owner", "--use", "standing")
+        self.assertIn("iPhone has no declared use", reach.undeclared_uses(self.path)[0])
+        self.cli("declare", "iPhone", "--by", "owner", "--use", "ask")
+        self.assertEqual(reach.undeclared_uses(self.path), [])
+        # Information only: no error and no warning of the declared devices.
+        self.assertEqual(reach.findings(self.path), ([], []))
+        # A record that defers physical devices, and one that cannot be read, note nothing.
+        self.write({}, physicalDevicesRecordedOn="owner-mac")
+        self.assertEqual(reach.undeclared_uses(self.path), [])
+        self.assertEqual(reach.undeclared_uses(self.root / "absent.json"), [])
+        from queuekeeper import plugins
+        from queuekeeper_mobile import doctor
+        doctor.register()
+        self.assertIn(doctor.undeclared_uses, plugins.DOCTOR_NOTES)
 
 
 class Absence(Recorded):
