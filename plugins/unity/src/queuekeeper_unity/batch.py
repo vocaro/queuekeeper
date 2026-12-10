@@ -30,18 +30,26 @@ def say(line):
     print(line, file=sys.stderr, flush=True)
 
 
-def run(command, log, project, *, quiet=QUIET, poll=5, grace=5, say=say):
+def run(command, log, project, *, quiet=QUIET, poll=5, grace=5, say=say, clock=time.monotonic):
     """command's exit status, or HUNG once it was ended for leaving log unwritten for quiet seconds. command is a
     Unity batch run on project that writes log (-logFile). Its own output is dropped, as the log holds it. A run
-    that is ended takes its import workers with it, which are this project's alone, and the lock they leave."""
+    that is ended takes its import workers with it, which are this project's alone, and the lock they leave.
+    Silence is the time on clock since the log last changed in size or modification time as a poll saw it, so a
+    clock that stands still or a Mac too loaded to poll on time never counts as the log going quiet."""
     log = Path(log)
     log.write_bytes(b"")
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    seen, since = None, clock()
     while True:
         try: return process.wait(poll)
         except subprocess.TimeoutExpired: pass
-        try: age = time.time() - log.stat().st_mtime
-        except OSError: age = 0
+        now = clock()
+        try:
+            stat = log.stat()
+            changed = (stat.st_size, stat.st_mtime_ns)
+        except OSError: changed = None
+        if changed != seen: seen, since = changed, now
+        age = now - since
         if age <= quiet: continue
         say(f"TIMEOUT: Unity wrote nothing for {int(age)}s; treating it as hung and ending it")
         process.terminate()
