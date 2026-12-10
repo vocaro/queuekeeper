@@ -11,7 +11,10 @@ with. An alert, or an enqueue from a package outside the run's own, counts as a 
 run, whether or not Do Not Disturb is on. The event tags are Android's own (frameworks/base services EventLogTags). On a
 Xiaomi 14T (Android 14, HyperOS 1.0, 2026-12-09) `logcat -b events -v epoch -T 1` is accepted, a posted notification
 logs notification_enqueue from its package and, with Do Not Disturb off, notification_alert with its buzz flag, and
-Do Not Disturb priority leaves the enqueue and suppresses the alert. Xiaomi's own Security Center and Cleaner post
+Do Not Disturb priority leaves the enqueue and suppresses the alert. On a Redmi 14C (Android 16, HyperOS 3.0,
+2026-12-09) the alert is logged under Do Not Disturb priority too, with every flag 0 and nothing shown, and a
+notification that the phone groups with others adds an enqueue of the group's summary, flagged AUTOGROUP_SUMMARY: an
+alert with no flag set and an automatic group's summary count nothing. Xiaomi's own Security Center and Cleaner post
 notifications while an app is installed or uninstalled, which counts like any other app's.
 """
 import os
@@ -31,6 +34,10 @@ SET_DND = {"off": "off", "priority": "priority", "none": "none", "alarms": "alar
 SILENT = "priority"
 WATCH = "QUEUEKEEPER_DEVICE_LOG_WATCH"
 GUIDE = "see the Android plugin's README"
+# The flags of a notification in an enqueue record, by name (Android 16) or as hex, and the bit of an automatic group's
+# summary, which the system posts for notifications that others posted.
+FLAGS = re.compile(r"\bflags=(?P<flags>0x[0-9a-fA-F]+|[A-Z_|]+)")
+AUTOGROUP_SUMMARY = 0x400
 EVENT = re.compile(r"\b(?P<tag>notification_enqueue|notification_alert)\b\s*:?\s*\[(?P<fields>[^\]]*)\]")
 # Seconds a change of the mode has to read back.
 SETTLE = 5
@@ -97,6 +104,16 @@ def ask(key):
             f"authorized for this Mac ({GUIDE})")
 
 
+def autogroup_summary(fields):
+    """Whether an enqueue record's notification is the summary the system posts over notifications that others posted,
+    once enough of one package's are shown: it adds nothing the notifications under it do not."""
+    found = FLAGS.search(fields)
+    if not found: return False
+    flags = found["flags"]
+    if flags.startswith("0x"): return bool(int(flags, 16) & AUTOGROUP_SUMMARY)
+    return "AUTOGROUP_SUMMARY" in flags.split("|")
+
+
 def events(text, own=()):
     """The notifications text, logcat's events, records: [{"tag", "package", "line"}], leaving out an enqueue from a
     package in own, the run's own app and test app, whose notifications are part of what it tests."""
@@ -113,6 +130,10 @@ def events(text, own=()):
             key = fields[0].split("|") if fields else []
             package = key[1] if len(key) > 1 else ""
         if match.group("tag") == "notification_enqueue" and package in own: continue
+        if match.group("tag") == "notification_enqueue" and autogroup_summary(match.group("fields")): continue
+        # An alert whose buzz, beep, blink and next flags are all 0 sounded, vibrated and blinked nothing. Android 16
+        # on a Redmi 14C logs one for a notification that Do Not Disturb kept silent, for the run's own app too.
+        if match.group("tag") == "notification_alert" and len(fields) > 1 and set(fields[1:5]) == {"0"}: continue
         found.append({"tag": match.group("tag"), "package": package, "line": line.strip()[:300]})
     return found
 
