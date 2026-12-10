@@ -1,6 +1,7 @@
 """The repositories the dashboard shows: those whose queues have journaled an event while the feature was on, and
 those `qk serve` was started in or given. They are kept as paths, beside the owner's settings, in
-dashboard-repositories.json; one whose folder or queue is gone is left out when the list is read."""
+dashboard-repositories.json; one whose folder, queue or Git directory is gone is left out when the list is read, and
+a queue under a session's scratchpad (/tmp/claude-*) is never added by its events."""
 import contextlib
 import json
 import os
@@ -41,15 +42,24 @@ def checkout_of(directory):
     return common.parent if common.name == ".git" and Path(directory).name == QUEUE else None
 
 
+def scratch(root):
+    """Whether root lies in a session's scratchpad, a throwaway folder such as /private/tmp/claude-501/..."""
+    parts = Path(root).resolve().parts
+    return any(before == "tmp" and after.startswith("claude-") for before, after in zip(parts, parts[1:]))
+
+
 def note(directory, event):
     """Add the repository whose queue wrote event to the list, once a process (plugins.AFTER_EVENT)."""
     if directory in NOTED or visibility.switched_off(): return
     NOTED.add(directory)
     root = checkout_of(directory)
-    if root is not None:
+    if root is not None and not scratch(root):
         with contextlib.suppress(OSError): add(root)
 
 
 def known():
-    """The main checkout of each listed repository that still has a queue, in the order listed."""
-    return [Path(root) for root in stored() if (Path(root) / ".git" / QUEUE).is_dir()]
+    """The main checkout of each listed repository that still has a queue and a Git directory (HEAD), in the order
+    listed. A folder whose files were cleaned away but whose directories stayed has the queue and no HEAD; it is left
+    out, and listed again if the checkout returns."""
+    return [Path(root) for root in stored()
+            if (Path(root) / ".git" / QUEUE).is_dir() and (Path(root) / ".git" / "HEAD").is_file()]

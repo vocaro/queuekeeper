@@ -788,13 +788,29 @@ class Panels(Fixture):
     def test_the_registry_lists_each_repository_once_and_drops_one_whose_queue_is_gone(self):
         gone = self.base / "gone"
         (gone / ".git" / registry.QUEUE).mkdir(parents=True)
+        (gone / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        hollow = self.base / "hollow"  # its files cleaned away, its directories left
+        (hollow / ".git" / registry.QUEUE).mkdir(parents=True)
         mq.Queue(self.repo)  # which makes the fixture's queue
-        for root in (self.repo, gone, self.repo): registry.add(root)
+        for root in (self.repo, gone, hollow, self.repo): registry.add(root)
         self.assertEqual(registry.known(), [self.repo, gone])
+        (hollow / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        self.assertEqual(registry.known(), [self.repo, gone, hollow])
+        shutil.rmtree(hollow)
         shutil.rmtree(gone)
         self.assertEqual(registry.known(), [self.repo])
         registry.path().write_text("not json")
         self.assertEqual(registry.known(), [])
+
+    def test_a_queue_in_a_session_scratchpad_is_not_added_by_its_events(self):
+        for place in ("/private/tmp/claude-501/s/1/scratchpad/proj", "/tmp/claude-501/x"):
+            self.assertTrue(registry.scratch(place), place)
+        self.assertFalse(registry.scratch(self.repo))
+        directory = "/private/tmp/claude-501/s/1/scratchpad/proj/.git/" + registry.QUEUE
+        self.addCleanup(registry.NOTED.discard, directory)
+        with patch.object(registry, "add") as added:
+            registry.note(directory, {"kind": "entry.queued"})
+        added.assert_not_called()
 
     def test_a_queue_that_journals_an_event_is_added_to_the_registry_once_a_process(self):
         directory = str(mq.Queue(self.repo).directory)
@@ -1030,6 +1046,7 @@ class Served(Fixture):
     def test_a_repository_added_to_the_registry_after_the_start_is_served(self):
         other = self.base / "other"
         (other / ".git" / registry.QUEUE).mkdir(parents=True)
+        (other / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         registry.add(other)
         self.assertEqual([one["name"] for one in self.api("/repositories")[1]], ["project", "other"])
         self.assertEqual(self.api("/repositories")[1][1]["headline"], "Cannot be read")
