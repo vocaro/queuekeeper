@@ -11,7 +11,7 @@ import stat
 import sys
 import time
 
-from . import lane_report, lane_timing
+from . import lane_report, lane_timing, lane_width
 
 VERSION = 1
 # The most of a log a result reads. The largest queue log on the owner's Macs on 2026-11-15 was 5 MB, so
@@ -128,7 +128,7 @@ def entry_result(queue, entry):
     # The timing warnings, failures and limit notices the run's logs hold (lane_timing), each once.
     timing = []
     for text, _ in texts:
-        timing += [line for line in lane_timing.found_in(text) if line not in timing]
+        timing += [line for line in (*lane_timing.found_in(text), *lane_width.found_in(text)) if line not in timing]
     failure = None
     # The entries this one fails together with, though each passes alone (merge_queue.Worker.together).
     partners = [dict(partner) for partner in entry.get("conflictWith") or []]

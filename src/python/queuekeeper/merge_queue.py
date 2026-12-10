@@ -60,7 +60,7 @@ from xml.etree import ElementTree
 
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
-from . import function_map
+from . import function_map, lane_width
 from . import postflight
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_ownership
@@ -4004,7 +4004,7 @@ def doctor(root, as_json=False):
     hints = admission_hints(root) + holding if working else []
     left, left_notes = left_findings(root, named=bool(holding))
     findings, hints = findings + left, hints + left_notes
-    hints += launcher_hints(root) + screen_hints(root)
+    hints += launcher_hints(root) + screen_hints(root) + width_hints(root)
     held_back, wait_notes = idle_waits(root) if working else ([], [])
     quiet, quiet_notes = quiet_findings({lane_wait.host_of(finding["mac"]) for finding in held_back})
     short, memory_notes = memory_findings()
@@ -4023,6 +4023,16 @@ def doctor(root, as_json=False):
         print(f"{finding['signal']}: {finding['diagnosis']}\n  next: {finding['remedy']}")
     for hint in hints: print(f"note: {hint}")
     return 1
+
+
+def width_hints(root, config=None):
+    """Notes for `qk queue doctor`: one for each lane whose declared width, or wholeHost, is well off what this Mac's
+    recent counted runs of it used, with the width that would do, in place of wholeHost for a whole-host lane
+    (lane_width, vocaro/queuekeeper#494). A suggestion only: nothing here changes a lane."""
+    try:
+        config = config if config is not None else configuration.load(root)
+        return lane_width.notes(config["name"], config.get("lanes", {}), resources.limits()["slots"][0])
+    except Exception: return []  # noqa: BLE001 - a note never fails the doctor
 
 
 def screen_hints(root, config=None, at=None):
