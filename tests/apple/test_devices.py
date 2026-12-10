@@ -1124,6 +1124,20 @@ class BoundedRunTests(unittest.TestCase):
             self.assertIn(f"ends {deadline.isoformat()}, 60s reserved for cleanup", line)
             self.assertNotIn(TABLET, line)
 
+    def test_a_run_says_the_devices_declared_use_and_runs_whatever_it_is(self):
+        from queuekeeper_mobile import reach
+        self.hold()
+        code, _output, error = self.cli("run", "iPad", "--owner", "session-a", "--", *self.mark())
+        self.assertEqual(code, 0, error)
+        self.assertIn("iPad: the owner has not declared its use. Ask the owner first, and set --release-by", error)
+        value = self.record.load()
+        value[reach.USE_KEY] = {"iPad": reach.declared_use("standing", by="owner", at=later())}
+        self.record._replace(value)
+        code, _output, error = self.cli("run", "iPad", "--owner", "session-a", "--", *self.mark())
+        self.assertEqual(code, 0, error)
+        self.assertIn("iPad: the owner declared standing use", error)
+        self.assertNotIn("Ask the owner first", error)
+
     def test_a_run_on_the_held_device_is_recorded_in_its_entry_which_stays_reserved(self):
         held = self.hold()
         during = self.root / "during.json"

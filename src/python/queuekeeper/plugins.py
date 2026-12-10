@@ -65,6 +65,8 @@ DOCTOR_WITHOUT_REPAIRS = {}
 # Each (root, config) -> (errors, warnings): checks `doctor` adds whose errors fail it, as a difference between the
 # Macs does.
 DOCTOR_CHECKS = []
+# Each (root, config) -> [note]: information `doctor` adds to its notes, never a warning or an error.
+DOCTOR_NOTES = []
 # Each (root, config) -> [warning]: what a landing warns of after its result, beside the gate's budget.
 LANDING_WARNINGS = []
 # Each (config) -> the commands doctor requires on this Mac for the project, beside its own.

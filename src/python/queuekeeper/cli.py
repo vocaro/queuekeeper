@@ -2135,6 +2135,7 @@ def perform(argv, report):
             test_lanes = lane_coverage.report(root, config)  # a warning at most, and never a failure (#289)
             warnings += lane_coverage.doctor_warnings(test_lanes)
             affected = lane_coverage.affected_paths(root, config)
+            plugin_notes = [note for check in plugins.DOCTOR_NOTES for note in check(root, config)]
             launcher_note = checkout.launcher_note(root, TOOLKIT_ROOT)
             # A newer release tag than the one this Queuekeeper is checked out at, from origin, if it answers (#351).
             newer = git_state.newer_release(TOOLKIT_ROOT)
@@ -2146,6 +2147,7 @@ def perform(argv, report):
                 "notes": list(dict.fromkeys([*(note for hosts in compared for note in remote.python_crash_notes(hosts)),
                                              *(note for hosts in compared for note in remote.qk_path_notes(hosts)),
                                              *lane_coverage.skipping_notes(affected),
+                                             *plugin_notes,
                                              *([launcher_note] if launcher_note else []),
                                              *([newer] if newer else [])])),
                 "testLanes": test_lanes, **({"affectedPaths": affected} if affected else {}),

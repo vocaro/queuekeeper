@@ -3695,9 +3695,13 @@ qk devices take iPad --purpose "…" --release-by 2026-10-31T09:00:00Z
 - It refuses a device the record has never seen (its first `reserve --device` records it), an
   uncertain entry, and an orphaned one Queuekeeper cannot recover by itself (see
   [Restoring, releasing and recovering](#restoring-releasing-and-recovering)).
-- The record records no approval. Whether a session may use a device is between it and the owner: take a
-  device the owner has approved standing use of whenever it is free; for any other, such as a personal
-  phone, ask first and set `--release-by` to the end of the time agreed.
+- **The owner's declared use is shown and never enforced.** The record checks no approval: it refuses
+  no take for want of one. The owner declares each device's use himself
+  ([Declared devices](#declared-devices)). `take` prints it first, and `status` lists it. A device declared
+  `standing` may be taken whenever it is free. For one declared `ask`, or one whose use he has not
+  declared, `take` prints a one-line reminder instead: ask the owner first, and set `--release-by` to the
+  end of the time agreed. It takes the device either way. `qk device-pass` and `qk devices run` print the
+  same line, and the take's JSON carries the field `use`.
 
 **The reservation is the window.** A device is held until `--release-by` and no longer for running
 work, but it is released only explicitly: a passed release time, an idle screen or a silent session
@@ -3888,9 +3892,10 @@ the command once on each device named, in turn:
 - **Any device key.** `--device` takes any key in this Mac's device record, as `qk devices` does: `iPad`, `iPhone`, or a second phone's such as `"AndroidPhone 2"`. A key the record holds no device for is refused before any device is taken, with exit 2 and the keys the record holds.
 - **Devices in turn.** For each device, in order, the pass uses your own reservation if you hold one and
   leaves it held; otherwise it takes the device in turn, silencing notifications, and releases it
-  afterward. A device whose turn does not come within `--wait` is not run. The pass checks no approval,
-  so run a lane that names a device without standing approval only once the owner has agreed. Name
-  first a device whose window is shorter than the others' wait.
+  afterward. A device whose turn does not come within `--wait` is not run. The pass refuses no device for want of
+  approval. It prints each device's declared use as `take` does, with the reminder to ask the owner first for
+  one declared `ask` or not declared, so run a lane that names such a device only once the owner has agreed.
+  Name first a device whose window is shorter than the others' wait.
 - **Each run is a bounded run**, as with `qk devices run`, watched for banners and rerun after one.
   `{udid}` and `{key}` become the device's UDID and entry key, which the command also finds in
   `QUEUEKEEPER_DEVICE_UDID` and `QUEUEKEEPER_DEVICE_KEY`. `--launched BUNDLE` and `--apps-quit` say what
@@ -3926,13 +3931,15 @@ device session on the Mac, so Queuekeeper names it and never runs it.
 
 A device belongs to the farm, not to a Mac: one on Wi-Fi is reachable from every Mac, one on a cable from
 one. The owner declares what should be true of each device, and Queuekeeper reports what each Mac
-actually reaches. Declarations change no entry. They decide where a run on the device may start, as
-described below.
+actually reaches. Declarations change no entry. Reach and absence decide where a run on the device may start, as
+described below; the use decides nothing.
 
 ```sh
 qk devices declare iPad --by owner --reach network --absent error
 qk devices declare iPad --by owner --reach cable,network --cable-on studio --absent error
 qk devices declare iPhone --by owner --reach cable,network --absent offline
+qk devices declare iPad --by owner --use standing
+qk devices declare iPhone --by owner --use ask
 qk devices declare iPhone --by owner --clear
 ```
 
@@ -3940,6 +3947,14 @@ qk devices declare iPhone --by owner --clear
   A way not listed counts for nothing. `--cable-on` names the Mac its cable is expected on.
 - **`--absent`** says what it means when no Mac reaches it: `error` for a device that should always be
   there, `offline` for one that may be away.
+- **`--use`** is the owner's word on whether a session may take it without asking. `standing` means
+  whenever it is free. `ask` means ask the owner first, and reserve only until the end of the time agreed.
+  It may be given alone or with the other options, replaces an earlier use, and is optional: a declaration
+  without it stays valid. A device with no declared use is treated as `ask`, with a reminder.
+  The use is shown and never enforced: `status` lists it (`status --json` carries it as `use`),
+  `take`, `device-pass` and `devices run` print it, and none of them refuses a device for it. `--clear`
+  removes the use with the rest. `qk doctor` notes, as information and not as a finding, a physical
+  device in the record with no declared use.
 - A device is declared under its entry's key, once its first reservation has recorded its UDID, and only
   in the record that holds physical devices.
 

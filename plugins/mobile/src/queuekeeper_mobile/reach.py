@@ -33,6 +33,13 @@ ABSENT = ("error", "offline")
 DECLARATIONS = "declarations"
 # The keys of a declaration: the owner's three, and who declared it and when.
 KEYS = ("reach", "cableOn", "absent", "declaredBy", "declaredAt")
+# The owner's declared use of a device, shown and never enforced: standing, a session may take it whenever it is free;
+# ask, ask the owner first and reserve only until the end of the time agreed.
+USES = ("standing", "ask")
+# Where the record keeps them, by entry key, beside DECLARATIONS and not inside one: an older toolkit on another Mac
+# reads a declaration strictly (problems) and would take one holding an unknown key as undeclared, losing its reach.
+# Each is {"use", "declaredBy", "declaredAt"}.
+USE_KEY = "deviceUse"
 # Seconds a device may go unreached before it counts as unreachable: by one way on one Mac, or by every declared way on
 # every Mac, after which its absence counts, as an error or as offline. One drop is not a decision: a momentary loss
 # of Wi-Fi, a device's sleep or a cable moved from one port to another neither raises the error nor, once placement
@@ -132,6 +139,39 @@ def declared(reach, cable_on=None, absent=None, *, by, at):
             "declaredBy": by, "declaredAt": at}
 
 
+def use_of(value, key):
+    """The use the owner declared for key in the record value: standing or ask; None when there is none, or it is
+    not one a declaration takes."""
+    kept = value.get(USE_KEY) if isinstance(value, dict) else None
+    kept = kept.get(key) if isinstance(kept, dict) else None
+    use = kept.get("use") if isinstance(kept, dict) else None
+    return use if use in USES else None
+
+
+def declared_use(use, *, by, at):
+    """A use as the record keeps it."""
+    return {"use": use, "declaredBy": by, "declaredAt": at}
+
+
+COMMAND = "qk devices declare KEY --by owner --use standing|ask"
+
+
+def use_notice(key, use):
+    """What taking key says of its declared use (use_of): the owner's standing word, or a reminder, never a refusal, to
+    ask him first and set --release-by to the end of the time agreed, for an ask device or one with no declared use."""
+    if use == "standing":
+        return f"{key}: the owner declared standing use, so a session may take it whenever it is free"
+    said = "the owner declared it ask-first" if use == "ask" else "the owner has not declared its use"
+    return (f"{key}: {said}. Ask the owner first, and set --release-by to the end of the time agreed "
+            f"(he declares a use with `{COMMAND}`)")
+
+
+def use_text(use):
+    """A declared use as status says it."""
+    return {"standing": "standing, a session may take it whenever it is free",
+            "ask": "ask the owner first"}.get(use, "not declared by the owner, so ask him first")
+
+
 def ways_text(declaration):
     """A declaration's ways, as status says them: cable on studio, then network."""
     said = [f"cable on {declaration['cableOn']}" if way == "cable" and declaration.get("cableOn") else way
@@ -168,6 +208,8 @@ def survey(value, found, macs=None):
     keys = [key for key, entry in entries.items()
             if isinstance(entry, dict) and platforms.physical(str(entry.get("device") or ""))]
     keys += [key for key in declarations if key not in keys]
+    keys += [key for key in (value.get(USE_KEY) if isinstance(value.get(USE_KEY), dict) else {})
+             if key not in keys and use_of(value, key)]
     items, recorded = [], set()
     for key in keys:
         udid = platforms.canonical(str((entries.get(key) or {}).get("device") or "")) or None
@@ -178,6 +220,7 @@ def survey(value, found, macs=None):
         usable = declaration if declaration is not None and not wrong else None
         recorded.add(udid)
         items.append({"key": key, "device": udid, "declaration": declaration, "problems": wrong,
+                      "use": use_of(value, key),
                       "seen": [seen_on(udid, reading, usable) for reading in found] if udid else []})
     unknown = {}
     for reading in found:
@@ -214,7 +257,7 @@ def lines(found, deferred=None):
         seen = seen_text(item["seen"])
         line = f"{head}. Read: {seen}" if seen else head
         if item.get("absence") and item["absence"]["state"] != "reached": line += f". {item['absence']['said']}"
-        said.append(line)
+        said.append(f"{line}. Use: {use_text(item['use'])}")
     for item in found["unknown"]:
         named = ", ".join(str(part) for part in (item["kind"], item["model"], item["name"] and f"named {item['name']!r}")
                           if part)
@@ -539,3 +582,18 @@ def cable_findings(answer, kept, now=None, settle=SETTLE):
         found.append(f"{item['key']}'s cable on {declaration['cableOn']} has not answered since "
                      f"{stamp(mark['missingSince'])}{last}; it is reached another way: {seen_text(item['seen'])}")
     return found
+
+
+def undeclared_uses(record):
+    """What `doctor` notes, as information and never a finding, of each physical device in the record at path record
+    whose use the owner has not declared (use_of): the device and the command that declares it. None when the record
+    defers physical devices, which is where they are declared."""
+    try: value = json.loads(Path(record).read_text())
+    except (OSError, ValueError): return []
+    if not isinstance(value, dict) or value.get(offload_host.DEFERRED) or not isinstance(value.get("devices"), dict):
+        return []
+    keys = [key for key, entry in value["devices"].items()
+            if isinstance(entry, dict) and platforms.physical(str(entry.get("device") or "")) and not use_of(value, key)]
+    if not keys: return []
+    return [f"{', '.join(keys)} {'has' if len(keys) == 1 else 'have'} no declared use, so a session is reminded to ask "
+            f"the owner before taking {'it' if len(keys) == 1 else 'them'}: the owner declares one with `{COMMAND}`"]

@@ -724,9 +724,10 @@ def given_approval(args):
     return {name: value for name, value in given.items() if value is not None} or None
 
 
-def report(key, entry):
+def report(key, entry, **extra):
+    """Print the entry as JSON; extra names more fields beside it, such as a device's declared use."""
     print(json.dumps({"key": key, "revision": (entry or {}).get("revision", 0),
-                      "condition": condition(entry) if entry else None, "entry": entry}, indent=2))
+                      "condition": condition(entry) if entry else None, "entry": entry, **extra}, indent=2))
 
 
 def describe(key, entry, line=(), window=True, held=(), notes=(), hints=()):
