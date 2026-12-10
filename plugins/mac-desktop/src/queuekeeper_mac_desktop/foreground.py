@@ -33,6 +33,10 @@ POLL = 10
 # Seconds a run is expected to hold the foreground when its lane names no timeout. A deadline releases
 # nothing: the run releases the entry when its work ends, however long that takes.
 EXPECTED = 3 * 3600
+# Seconds one foreground hold may be expected to last before admission warns, unless the run gives a reason
+# (vocaro/queuekeeper#498): a hold starves every other foreground run of that Mac, so a long one should say why. A
+# warning, not a refusal, which would break the recipes projects already have.
+MAX_HOLD = 3600
 # Seconds a waiter keeps looking once the holder's expected release falls after its own deadline, in case the holder
 # releases early, before it ends with nothing run (vocaro/queuekeeper#95). A holder already ending its run
 # releases within about this long: its command has up to processes.FOREGROUND_KILL_AFTER, 120 s, between SIGTERM and
@@ -66,6 +70,30 @@ def second_mac(record=None):
     warnings.warn("queuekeeper_mac_desktop.foreground.second_mac is now farm_mac; call that instead. The old name "
                   "stays until 2027-02-16 (vocaro/queuekeeper#103).", DeprecationWarning, stacklevel=2)
     return farm_mac(record)
+
+
+def overrun(due, now=None):
+    """Seconds a holder has run past its expected release, due as ISO 8601 text; None when it has not, or due is
+    no time with a zone (vocaro/queuekeeper#498)."""
+    deadline = reservations.moment(due)
+    if deadline is None: return None
+    late = ((now or datetime.now(timezone.utc)) - deadline).total_seconds()
+    return late if late > 0 else None
+
+
+def duration(seconds):
+    """Seconds as hours and minutes, or minutes, for a sentence."""
+    minutes = round(seconds / 60)
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
+def long_hold(expected, reason=None):
+    """The warning for a hold expected to last over MAX_HOLD seconds without a reason, else None."""
+    if expected is None or expected <= MAX_HOLD or reason: return None
+    return (f"queuekeeper: warning: this run may hold the foreground for up to {duration(expected)}, over the "
+            f"{duration(MAX_HOLD)} one hold is meant to take, and every other foreground run on this Mac waits "
+            "behind it. Do work that never uses the screen, such as builds, before taking it, or lower "
+            "--time-limit, or give the reason with --hold-reason TEXT (vocaro/queuekeeper#498)")
 
 
 def front():
@@ -188,6 +216,7 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
     # whose release falls after it: None while it waits for the deadline, as for a holder with no expected release.
     ends, judged, gives_up = datetime.now(timezone.utc) + timedelta(seconds=timeout), None, None
     again = again or "the same command"
+    overrun_said = None
     while True:
         entry = record.entry(reservations.FOREGROUND)
         if processes.requested() is not None:
@@ -225,6 +254,11 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
             # Judged against each holder, and again when its expected release moves.
             gives_up = min(now + GRACE, deadline) if lane_wait.after_deadline(due, ends) is not None else None
             judged = (holder, due)
+        late_by = overrun(due)
+        if late_by is not None and overrun_said != judged:
+            said(f"queuekeeper: {holder} has held {offload_host.mac_name()}'s foreground {duration(late_by)} past its "
+                 f"expected release, {due}; it may take longer")
+            overrun_said = judged
         if judged != announced:
             after = (f", after this wait's deadline, {ends.isoformat()}: looking again for {gives_up - now:.0f}s in case "
                      f"it releases early, then ending with nothing run; run `{again}` after {due}"

@@ -111,9 +111,14 @@ class Foreground:
         without a measurement (vocaro/queuekeeper#362)."""
         return None
 
-    def foreground_held(self, stack, name, label, timeout, expected=None, again=None):
+    def foreground_held(self, stack, name, label, timeout, expected=None, again=None, why=None):
         """None once another Mac's foreground is held for the work, entered in stack, or BUSY after saying so.
-        again is the command that runs the work again, which a wait that gives up names."""
+        again is the command that runs the work again, which a wait that gives up names. expected is the seconds
+        the run may hold it; a hold that long warns unless why gives the reason."""
+        return None
+
+    def overrun_sentence(self, due):
+        """What to say of a holder whose expected release, due as ISO 8601 text, has passed, or None."""
         return None
 
     def guarded_alerts(self, stack, purpose, receipt, apps=()):

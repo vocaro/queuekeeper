@@ -4387,6 +4387,16 @@ recorded prompt dates and leaves the macOS consent decision with the owner.
   takes it as soon as it is free, for up to the 5,400 seconds `qk run` waits for admission. A holder
   expected to finish after that deadline is judged at once: the waiter looks for 180 more seconds in case
   it ends early, then exits 75 naming the command to run again.
+- **A hold's expected release is what the run can take.** An ad hoc `qk admit --foreground` or
+  `qk remote admit --foreground` run expects to release its hold by its own `--time-limit` (2 hours
+  by default), and a lane by its `timeout`; only a lane with no timeout falls back to 3 hours. A waiter
+  judges the holder by that. `qk remote foreground` and a waiting run say how long a holder has run past
+  its expected release.
+- **Keep one hold short.** A hold expected to last over an hour (`--time-limit` or a lane `timeout`
+  above 3,600 seconds) prints a warning at admission, since every other foreground run on that Mac waits
+  behind it. Nothing is refused, so recipes keep working. Do work that never uses the screen, such as
+  builds, before taking the screen, or lower `--time-limit`, or give the reason with
+  `--hold-reason TEXT`, which silences the warning.
 - **The screen comes before the slot.** A run takes the foreground first and admission after it, so a
   run waiting for the screen holds no slot. Builds and background tests keep running beside a session.
 - **Build before the screen.** A lane holds the foreground for its whole command, so a slow build

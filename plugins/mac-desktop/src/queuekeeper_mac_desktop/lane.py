@@ -29,13 +29,16 @@ class Foreground(plugins.Foreground):
         measured = resources.measured_seconds(label) if label is not None else None
         return reservations.window_wait(name, window, measured, budget=fallback if measured is None else None)
 
-    def foreground_held(self, stack, name, label, timeout, expected=None, again=None):
+    def foreground_held(self, stack, name, label, timeout, expected=None, again=None, why=None):
         """None once another Mac's foreground is held for the work label names, entered in stack; or BUSY, after
         saying so, when the wait for it ran out, as admission's does (vocaro-engineering#297). Nothing ran, and the
         TimeoutError raised, an OSError, would be queuekeeper's own error, exit 2, which the merge queue counts as a
         failure. Only entering is caught: a release that fails once the work has run does not make the work not run.
         A wait that gives up on a holder whose expected release falls after its deadline names again, the command
-        to run after that release (vocaro/queuekeeper#95)."""
+        to run after that release (vocaro/queuekeeper#95). A hold expected over foreground.MAX_HOLD seconds, with no
+        why, warns first (vocaro/queuekeeper#498)."""
+        warning = foreground.long_hold(expected, why)
+        if warning: print(warning, file=sys.stderr, flush=True)
         options = {"expected": foreground.EXPECTED if expected is None else expected, "again": again}
         try:
             stack.enter_context(foreground.slot(label, timeout=timeout, **options))
@@ -43,6 +46,11 @@ class Foreground(plugins.Foreground):
             print(f"queuekeeper: {name} not run on {this_mac()}: {error}", file=sys.stderr)
             return BUSY
         return None
+
+    def overrun_sentence(self, due):
+        """What a holder past its expected release, due, has run over, or None."""
+        late = foreground.overrun(due)
+        return None if late is None else f"it has run {foreground.duration(late)} past its expected release"
 
     def guarded_alerts(self, stack, purpose, receipt, apps=()):
         """Foreground work's crash_alerts.Run, with crash-report dialogs off and the screen's crash-report alerts

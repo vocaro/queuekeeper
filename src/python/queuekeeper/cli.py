@@ -1273,6 +1273,7 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
         if closed is not None: return closed
         # Another Mac's foreground first, so that a command waiting for it holds no slot.
         waited = plugins.FOREGROUND.foreground_held(stack, "the command", " ".join(command), allowed(args.timeout),
+                                                       expected=args.time_limit, why=args.hold_reason,
                                                        again=shlex.join(["qk", "admit", "--foreground", "--", *command])) \
             if second else None
         if waited is not None: return plugins.DEVICES.not_admitted("the command", waiting, waited)
@@ -1859,6 +1860,9 @@ def perform(argv, report):
     admission.add_argument("--time-limit", type=float, default=processes.DEFAULT_LIMIT, metavar="SECONDS",
         help=f"seconds the command may run once admitted before it and its processes are stopped and it exits "
         f"{lane_results.UNMEASURED}, unmeasured (default {processes.DEFAULT_LIMIT}); a backstop for a hang")
+    admission.add_argument("--hold-reason", metavar="TEXT", help="with --foreground, why the command may hold "
+        "the foreground for over an hour, which admission warns of otherwise; its --time-limit is also the "
+        "expected release other runs judge the holder by")
     admission.add_argument("--json", action="store_true", help="write a structured result to stdout and send the "
         "command's output to stderr")
     admission.add_argument("command", nargs=argparse.REMAINDER, help="the command and its arguments, after --; "
@@ -1958,6 +1962,8 @@ def perform(argv, report):
         help="seconds to wait for admission on the other Mac (default 5400)")
     remote_admit.add_argument("--time-limit", type=float, metavar="SECONDS", help="seconds the command may run "
         f"there once admitted, as qk admit's (default {processes.DEFAULT_LIMIT})")
+    remote_admit.add_argument("--hold-reason", metavar="TEXT", help="with --foreground, why the command may hold "
+        "the foreground for over an hour, as qk admit's")
     remote_admit.add_argument("--git-commit", action="append", metavar="REPOSITORY=SHA", help="verify a full "
         "foreign commit hash in a local repository, so its exact positional argument names no hardware device "
         "(repeatable); device options and known device identifiers still require reservations")
