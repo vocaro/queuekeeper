@@ -354,7 +354,9 @@ def assess(state, journal, now=None, readings=None, record=None, findings=None, 
         verdict, level, label = "stopped", DANGER, "Stopped"
         sentence = f"{entries(len(waiting)).capitalize()} wait, but no worker is running. `qk queue resume` starts one."
     elif by(DANGER):
-        verdict, level, label = "stuck", DANGER, "Stuck"
+        # Stuck when work is blocked; with nothing waiting or running, the danger blocks only what comes next.
+        busy = waiting or (state.get("round") or {}).get("round")
+        verdict, level, label = "stuck", DANGER, "Stuck" if busy else "Needs you"
         sentence = upper("; ".join(item["text"] for item in by(DANGER))) + "." + also
     elif by(WARNING) or findings:
         verdict, level, label = "slow", WARNING, "Slower than usual" if by(WARNING) else "Needs a look"
