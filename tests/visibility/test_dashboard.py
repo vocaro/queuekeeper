@@ -756,6 +756,14 @@ class Panels(Fixture):
         self.assertEqual([log["mark"]["said"] for log in group["logs"][1:]], ["passed", "unmeasured"])
         self.assertEqual(([one["label"] for one in listed["browse"]["workers"]], listed["browse"]["workersSaid"]), (["worker.log"], "1 worker log"))
         self.assertEqual(listed["browse"]["lanes"][0], {"value": "gate", "text": "gate · the tests every entry must pass", "title": "the tests every entry must pass"})
+        # A lane no one has described is said to belong to this project when one repository is shown, to the
+        # repository that defines it, or to "these projects" when several do, never "these projects defines".
+        titles = lambda logs_, several: next(one["title"] for one in logs.browse(logs_, several)["lanes"] if one["value"] == "custom")
+        mine = {"name": f"{round_}-custom.log", "round": round_, "commit": "c", "lane": "custom"}
+        self.assertEqual(titles([mine], False), "A lane this project defines in its queuekeeper.json")
+        self.assertEqual(titles([{**mine, "repository": "a"}], True), "A lane a defines in its queuekeeper.json")
+        self.assertEqual(titles([{**mine, "repository": "a"}, {**mine, "repository": "b"}], True),
+                         "A lane these projects define in their queuekeeper.json")
         chosen = logs.data(self.one, {"name": f"{round_}-gate.log"})
         self.assertEqual(chosen["header"]["title"], "gate")
         self.assertEqual(chosen["header"]["mark"]["tone"], "warn")
