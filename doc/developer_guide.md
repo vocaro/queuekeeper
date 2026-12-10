@@ -509,6 +509,55 @@ map](user_guide.md#test-classes-chosen-by-a-function-map) is what a project sees
   runs in a process. The limit on how far behind a map may be bounds how much a diff from it can name, and
   each full run refreshes it.
 
+#### A recorder for another language
+
+The map is not Python's alone (vocaro/queuekeeper#491). A lane whose command is not `qk unittest` records
+through a `plugins.Recorder` that its plugin appends to `plugins.TEST_RECORDERS`. The core's own
+`function_map.PythonRecorder` comes first; after it, the first recorder whose `records(lane)` says yes is the
+lane's. Only a lane that sets `testMap` is asked. A recorder has four methods, all optional but `records`:
+
+- `records(lane)`: whether this recorder records a whole run of `lane`, by its command.
+- `arguments(lane, results)`: words `qk run` adds to the end of the lane's command for a whole run, such as
+  `-enableCodeCoverage YES`. `results` is the run's results folder, where the run may leave raw output.
+- `environment(lane, results)`: variables added to the command's environment.
+- `read(lane, results)`: called once the command exits 0, in the same process that ran it (`qk run` on the Mac that
+  ran the lane). It returns what the run recorded, per test class, or `None`:
+
+  ```python
+  {"MyTests.CacheTests": {
+      "functions": [["Sources/Cache.swift", "Cache.evict()", 41, 58]],  # path, name, first and last line, from 1
+      "files": ["Tests/Fixtures/a.json"],   # optional: files the class opened, relative to the checkout
+      "dirs": ["Tests/Fixtures"],           # optional: folders it listed
+      "modules": [],                        # optional: files loaded as modules, which only Python has
+      "opaque": False}}                     # true if the class could not be traced: it always runs
+  ```
+
+  The lines are those of the function in the file *at the run's commit*, first and last inclusive, as the
+  language's own tooling gives them (`llvm-cov export` for Swift). A function a class entered is listed once for
+  it, however often it ran. A recorder raises `ValueError` for output it cannot read. A class with no
+  entry is not in the map, and a test module the map has no class of runs whole.
+
+The core checks the shape (`function_map.normalize`) and writes `results/test-map.json.gz`
+(`function_map.collect`); nothing is written, and the lane's gate stays whole, when `read` raises, returns nothing
+or returns anything that is not that shape. A whole passing run then keeps the map by commit as Python's does, and
+a map a lane brings back from another Mac is kept the same way.
+
+The map holds `functions` as `[path, name]` pairs and a parallel `ranges` list of `[first, last]` (or `null`).
+A map from before ranges has no `ranges`, and older code that reads a map with them ignores them, so the map's
+`version` stays 1. How selection reads it is by file:
+
+- **A Python file** is placed by `ast` as before, by name; its ranges are recorded but not read.
+- **Any other file** a class entered a function of is placed by range (`Reach.source`). A change whose lines lie
+  strictly inside every recorded function they touch (an insertion between two lines of one counts as inside) reaches
+  the classes that entered those functions. Anything else, a line outside every range, a function's first or last
+  line, a change spanning an end, a deleted file, or a map with no ranges for the file, reaches every class that
+  entered anything in that file. A changed file no class entered anything in, and nothing read as data, runs the
+  whole lane, as does a file of a path `queue.unread` does not take. There is no parser: a blank line or a comment
+  inside a function reaches it.
+
+Choosing the test names a narrowed run passes to the lane (Python's `qk run LANE -- NAME...`) is the lane's own
+and is not part of this hook yet; `Worker.narrow` still narrows only `qk unittest` lanes.
+
 ### Gates beside each other
 
 **A bisect's two halves can gate at once.** The older half is offered as any gate is. Once a Mac
