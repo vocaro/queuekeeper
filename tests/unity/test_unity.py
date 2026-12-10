@@ -213,7 +213,7 @@ class StepClock:
 
     def __call__(self):
         if self.polls and self.log is not None:
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + host_isolation.stretched(60)
             while (not self.log.exists() or self.log.stat().st_size < self.polls) and time.monotonic() < deadline:
                 time.sleep(0.01)
             Path(f"{self.log}.gate{self.polls}").touch()
