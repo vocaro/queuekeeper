@@ -1114,6 +1114,10 @@ class RemoteTests(unittest.TestCase):
         # A dispatch names the cache of the Mac that runs it (offload_host.bytecode_aside), which a gate run on a farm
         # Mac inherits; this test's Macs name their own.
         os.environ.pop("PYTHONPYCACHEPREFIX", None)
+        # Nor does this process find bytecode in it, where the children it starts no longer write any.
+        prefix = patch.object(sys, "pycache_prefix", None)
+        prefix.start()
+        self.addCleanup(prefix.stop)
         # No session holds a device unless a test names one.
         for name in (devices.OWNER, "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
             os.environ.pop(name, None)
