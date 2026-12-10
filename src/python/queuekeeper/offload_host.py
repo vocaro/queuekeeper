@@ -173,9 +173,20 @@ COMMAND_LIMIT = 1000
 STARTED = "%a %b %d %H:%M:%S %Y"
 # The session a device reservation or a farm Mac's pause names, when its session sets it (default_owner).
 OWNER = "QUEUEKEEPER_DEVICE_OWNER"
-# What the work's Python processes are given: no bytecode, whose __pycache__ directories a
-# project's .gitignore need not name, and which would leave its checkout with changes (claim).
-NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}
+# Where the work's Python processes keep their bytecode, under the home of the Mac they run on: not in __pycache__
+# directories beside the source, which a project's .gitignore need not name and which would leave its checkout with
+# changes (claim). A cache of its own keeps each process from compiling every module again, as each qk the work
+# starts would (about 0.5 s of its 0.6 s); the checkout slots' fixed paths, which it mirrors, bound its size.
+BYTECODE_CACHE = "Library/Caches/queuekeeper/bytecode"
+
+
+def bytecode_aside(environment):
+    """The environment, given a bytecode cache apart from every checkout (BYTECODE_CACHE) in place of one that stops
+    Python writing bytecode: a cache the owner's own environment names stands, and one that sets
+    PYTHONDONTWRITEBYTECODE does not stop it. The work's Python keeps nothing in a checkout either way."""
+    environment.pop("PYTHONDONTWRITEBYTECODE", None)
+    environment.setdefault("PYTHONPYCACHEPREFIX", str(Path.home() / BYTECODE_CACHE))
+    return environment
 # The refs under which a repository here names each commit a checkout of it holds. A push learns what
 # another Mac has from its refs alone, and a detached checkout's HEAD is none of them, so without
 # these a push sends the commit's whole history (vocaro-engineering#67).
@@ -4208,7 +4219,7 @@ def defer_devices(kit, mac, command=(), toolkit=None):
                       "nothing runs from it, and send the work again")
     try:
         deferred = subprocess.run([sys.executable, *command], capture_output=True,
-                                  text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, sources)), **NO_BYTECODE},
+                                  text=True, env=bytecode_aside({**os.environ, "PYTHONPATH": os.pathsep.join(map(str, sources))}),
                                   timeout=60)
     except subprocess.TimeoutExpired:
         deferred = subprocess.CompletedProcess([], 1, "", "it did not finish in 60s")
@@ -4604,7 +4615,7 @@ def main(plan):
         result.update(checkout=str(checkout), slot=index)
         if pins: result["siblings"] = pins
         say(f"{checkout} at {project['commit'][:12]}")
-        environment = {**os.environ, "QUEUEKEEPER_ROOT": str(kit), **NO_BYTECODE}
+        environment = bytecode_aside({**os.environ, "QUEUEKEEPER_ROOT": str(kit)})
         # The run's pin set, which every qk command of it loads the project's plugins by (pins.held).
         # An empty one too: a qk run here is a command of the sending Mac's run, and pins nothing of its own.
         if "siblings" in plan: environment[PIN_VARIABLE] = json.dumps(pins)

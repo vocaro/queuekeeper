@@ -1224,7 +1224,11 @@ checks the commit out detached with the toolkit beside it, and runs `qk run` or 
 - **Provision first.** For a named lane or an explicit `qk remote admit`, the project's `provision`
   lane runs as `qk run --here provision`, admitted, with `--if-free` when the work was offered to
   start now. An automatic offer from `qk admit` sends the requested command alone.
-- **No bytecode.** The work runs with `PYTHONDONTWRITEBYTECODE=1`.
+- **Bytecode apart.** The work's Python keeps its bytecode in `~/Library/Caches/queuekeeper/bytecode` on the
+  Mac that runs it (`PYTHONPYCACHEPREFIX`), never in a `__pycache__` in the checkout, and a
+  `PYTHONDONTWRITEBYTECODE` in the environment is cleared so that the cache is used. A cache the environment
+  already names stands. Without it each `qk` the work starts compiled every module again, about 0.5 s each.
+  Its size is bounded by the checkout slots' fixed paths, and deleting it loses nothing.
 - **`QUEUEKEEPER_DISPATCHED_FROM`** is set to the sender's name. Code tests only that it is set.
 
 **Warm pushes.** A push learns what the receiver has only from advertised refs, so each repository
