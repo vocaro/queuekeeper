@@ -824,8 +824,28 @@ def origin(root):
 
 
 def developer_directory():
-    selected = os.environ.get("DEVELOPER_DIR") or offload_host.output(["xcode-select", "-p"])
-    return selected if selected and Path(selected).is_dir() else None
+    """The location a plugin selects its platform's toolchain at on this Mac, or None: what a dispatch and `qk doctor`
+    pass on (plugins.SELECTED_LOCATION). The core knows no toolchain of its own."""
+    return plugins.selected_location()
+
+
+def dispatch_match(location):
+    """What another Mac must match for work sent from here (plugins.DISPATCH_MATCH), for the plan's "matches", and
+    what this Mac itself read for each of them, which its receipt records as the sending Mac's."""
+    matches = plugins.dispatch_matches(location)
+    return matches, {name: value for match in matches for name, value in (match.get("expected") or {}).items()}
+
+
+def host_program(extended=False):
+    """The text of the host program (offload_host.py), whole. With extended, the code plugins add to it
+    (plugins.HOST_EXTENSIONS) goes in before its last statement, which chooses what to run by the request, so that
+    what a plugin's code registers (offload_host.REAPERS) is there when the request is answered. A request that no
+    plugin's code answers is sent the program as it is."""
+    source = Path(offload_host.__file__).read_text()
+    added = [text for _name, text in plugins.host_extensions()] if extended else []
+    if not added: return source
+    last = source.rindex('\nif __name__ == "__main__":')
+    return source[:last] + "\n\n" + "\n\n".join(added) + "\n" + source[last:]
 
 
 def host_command(source, request):
@@ -1663,9 +1683,10 @@ def write(stream, data):
 
 
 def describe(identity):
-    xcode = (identity.get("xcode") or "no Xcode").splitlines()
+    # What a plugin's match read there (plugins.DISPATCH_MATCH), such as the Apple plugin's Xcode.
+    read = [", ".join(str(value).splitlines()) for value in (identity.get("reads") or {}).values() if value]
     return (f"{identity.get('name')} ({identity.get('model')}, macOS {identity.get('macOS')} "
-            f"({identity.get('build')}), {', '.join(xcode)})")
+            f"({identity.get('build')}){''.join(', ' + value for value in read)})")
 
 
 # What a lane's command writes under its results' results/ on another Mac, such as speech transcripts, comes
@@ -1779,15 +1800,17 @@ def group_files(config, lane):
     return [f"lanes/{member}{suffix}" for member in members for suffix in (".log", ".json")] if members else None
 
 
-def dropped_environment(config, lane, result, developer):
-    """Names of caller variables relevant to the lane or members attempted on another Mac."""
+def dropped_environment(config, lane, result, matches=()):
+    """Names of caller variables relevant to the lane or members attempted on another Mac. matches are the plan's
+    (plugins.DISPATCH_MATCH), whose environment the dispatch sends on its own."""
     receipt = result.get("receipt") or {}
     if result.get("stage") != "work" or not receipt:
         return []
     lanes = config.get("lanes", {})
     ran = receipt.get("lanes", {lane: receipt})
-    # The selected Xcode directory travels separately in the dispatch plan.
-    names = tuple(name for name in os.environ if name != "DEVELOPER_DIR" or os.environ[name] != developer)
+    # What a plugin's match gives the work's environment travels separately in the dispatch plan.
+    given = {name: value for match in matches for name, value in (match.get("environment") or {}).items()}
+    names = tuple(name for name in os.environ if name not in given or os.environ[name] != given[name])
     dropped = set()
     for member, outcome in ran.items():
         if member not in lanes or outcome.get("outcome") in (
@@ -2362,6 +2385,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     if sent:
         commit, head, project, kit, developer, local = (sent[key] for key in ("commit", "head", "project", "kit",
                                                                              "developer", "local"))
+        matches = sent.get("matches", [])
         preparation = {**sent["preparation"], "offeredAgain": True} if sent.get("preparation") else None
     else:
         preparation = {"git": {"here": offload_host.output(["git", "--version"])}, "seconds": {}, "sends": []}
@@ -2392,7 +2416,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             raise Unavailable(str(error)) from error
         preparation["seconds"]["staging"] = round(time.monotonic() - began, 3)
         developer = developer_directory()
-        local = offload_host.identity(developer)
+        matches, read = dispatch_match(developer)
+        local = {**offload_host.identity(developer), "reads": read}
     kept = store(root) / commit
     members = group_files(config, lane)
     returns = [*(members or []), RESULTS] if lane is not None else [CHANGES] if changes else None
@@ -2411,7 +2436,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                and needed_labels(config.get("lanes", {}), lane) else {}),
             "unlockedScreen": lane is not None and unlocked_screen(config.get("lanes", {}), lane),
             "provision": provision and "provision" in config.get("lanes", {}) and lane != "provision",
-            "developerDir": developer, "xcode": local["xcode"],
+            "location": developer, "matches": matches,
             "log": f".build/queuekeeper/{lane}/run.log" if lane is not None else None,
             "wait": lane_wait.relative(lane) if lane is not None else None,
             "receipt": f".build/queuekeeper/{name}/source.json",
@@ -2511,7 +2536,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         preparation["seconds"]["send"] = round(time.monotonic() - moment, 3)
         if sent is not None:
             sent.update(commit=commit, head=head, project=project, kit=kit, developer=developer, local=local,
-                        preparation=preparation)
+                        matches=matches, preparation=preparation)
     if processes.requested() is not None:
         raise processes.Interrupted(processes.requested(), f"before {called(host)} started the run")
 
@@ -2702,7 +2727,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             and reconnections is None and (widest := progress.widest_step()) is not None:
         record_step(root, config, lane, host, widest)
     if lane is not None and not (sent or {}).get("saidDroppedEnvironment"):
-        if dropped := dropped_environment(config, lane, result, developer):
+        if dropped := dropped_environment(config, lane, result, matches):
             print(f"remote: {lane} was dispatched to {called(host)} without sending this Mac's environment variables "
                   f"{', '.join(dropped)}; use a lane argument after -- if the runner takes one, or "
                   f"qk run --here {lane} to use this Mac's environment", file=sys.stderr, flush=True)
@@ -3360,11 +3385,6 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
     return status
 
 
-def toolchains(host, developer):
-    """Each Mac's offload_host.toolchain with the Xcode at this Mac's developer directory."""
-    return {HERE: offload_host.toolchain(developer), host: survey(host, developer)}
-
-
 # What an older Apple plugin reads here for runtime images and downloads, which that plugin now holds
 # (queuekeeper_apple/simulators/runtimes.py and runtime_host.py): a read of one is refused by name (__getattr__).
 MOVED_TO_PLUGINS = {name: "the Apple plugin's simulators.runtimes" for name in
@@ -3574,16 +3594,14 @@ def ignored_inputs(command, top, directory):
 def local_environment(environment=None):
     """Why another Mac cannot run a command as it runs here because of this Mac's environment, or None. Its login
     shell has none of this Mac's variables: an xcodebuild TEST_RUNNER_ variable would not reach the tests there.
-    DEVELOPER_DIR goes with every dispatch, and another Mac refuses the work as misconfigured when its Xcode
-    there differs, which only an ssh call could compare beforehand; a command that selects one stays here."""
+    What a plugin matches goes with every dispatch (plugins.DISPATCH_MATCH), and another Mac refuses the work as
+    misconfigured when it differs there, which only an ssh call could compare beforehand; a plugin keeps a command
+    here that selects one of its own (plugins.LOCAL_ENVIRONMENT, as the Apple plugin does for DEVELOPER_DIR)."""
     environment = os.environ if environment is None else environment
     runner = sorted(key for key in environment if key.startswith("TEST_RUNNER_"))
     if runner:
         return f"its environment sets {', '.join(runner)}, which another Mac's login shell does not have"
-    if environment.get("DEVELOPER_DIR"):
-        return (f"its environment selects DEVELOPER_DIR={environment['DEVELOPER_DIR']}, which another Mac's Xcode "
-                "may not match")
-    return None
+    return plugins.local_environment(environment)
 
 
 # How a command's output says an executable was not found, each form with the name in group 1: Python's
@@ -5008,7 +5026,7 @@ def census_command(advertise=None, reap=None, update=None, stop_leftovers=True, 
                **({"reap": reap} if reap is not None else {}), **({"toolkitCheckout": update} if update else {}),
                **({"siblingCheckouts": siblings} if siblings else {}),
                **({} if stop_leftovers else {"leftoverStops": "list"})}
-    return host_command(Path(offload_host.__file__).read_text(), json.dumps(request))
+    return host_command(host_program(extended=reap is not None), json.dumps(request))
 
 
 def update_request(want=True):

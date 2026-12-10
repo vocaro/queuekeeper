@@ -154,13 +154,13 @@ class HostProgramTests(unittest.TestCase):
                                            {"name": "iOS 26", "buildversion": "P", "isAvailable": False}]})
         with patch.object(runtime_host, "output", side_effect=["/Default.app", listing, "Xcode 26"]) as output:
             self.assertEqual(runtime_host.inventory("/X.app", "Xcode 27"),
-                             {"defaultDeveloperDir": "/Default.app", "defaultXcode": "Xcode 26",
+                             {"xcode": "Xcode 27", "defaultDeveloperDir": "/Default.app", "defaultXcode": "Xcode 26",
                               "runtimes": ["iOS 27 (B)"]})
         self.assertEqual(output.call_args_list[0].args, (["xcode-select", "-p"],))
         # With no Xcode selected there are no runtimes to list, and with no default, no default Xcode.
         with patch.object(runtime_host, "output", side_effect=[None]) as output:
             self.assertEqual(runtime_host.inventory(None, None),
-                             {"defaultDeveloperDir": None, "defaultXcode": None, "runtimes": None})
+                             {"xcode": None, "defaultDeveloperDir": None, "defaultXcode": None, "runtimes": None})
         self.assertEqual(output.call_count, 1)
 
     def test_the_inventory_request_reads_the_selected_xcode_first(self):

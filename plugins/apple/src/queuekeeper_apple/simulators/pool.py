@@ -53,7 +53,7 @@ from queuekeeper_mobile.holds import TAKE_HOLD, Holds
 from .. import apple_platform  # noqa: F401 -- switches the Apple platform on
 from queuekeeper import lane_results, offload_host
 from queuekeeper.resources import process_start
-from . import lifecycle, speech, template as warmed
+from . import lifecycle, reap_host, speech, template as warmed
 
 # How long a member other than its kind's lowest-numbered must be unused, and its record entry released, before
 # pruning deletes it: a grace that keeps a member for a lane between two takes. A member is no warmer than a new
@@ -766,7 +766,7 @@ class Pool(Holds):
             lease.revision = entry["revision"]
             if created.returncode == 0 and entry.get(device_record.HOLDER):
                 device = self.entries().get(udid) or {}
-                marker = offload_host.template_marker(device)
+                marker = reap_host.template_marker(device)
                 if marker is not None:
                     with marker.open("x") as stream:
                         json.dump({"version": 1, "pool": self.name, "udid": udid, "name": key, "runtime": runtime,
@@ -1214,7 +1214,7 @@ class Pool(Holds):
             if udid and not offload_host.DEVICE.fullmatch(udid):
                 return "the reservation did not record a simulator UDID"
             if udid:
-                return offload_host.absent_hold(key, udid, simulators, (self.name,), {})
+                return reap_host.absent_hold(key, udid, simulators, (self.name,), {})
             return None
 
         return device_record.release_confirmed(

@@ -8,16 +8,16 @@ import shlex
 import subprocess
 import sys
 
-from queuekeeper import disk, offload_host, plugins, remote
+from queuekeeper import disk, plugins, remote
 from queuekeeper.config import qk_said
-from . import disk as apple_disk
+from . import disk as apple_disk, host_hooks
 from .simulators import pool as simulator_pool, runtime_host, runtimes as simulator_runtimes
 
 
 def remote_setup_xcode():
     """Check the Xcode at this Mac's developer directory in the receiving Mac's login shell."""
     developer = remote.developer_directory()
-    here = " ".join((offload_host.xcode(developer) or "").split())
+    here = " ".join((host_hooks.xcode_at(developer) or "").split())
     selected = f"DEVELOPER_DIR={shlex.quote(developer)} " if developer else ""
     prefix = "xcode   "
     probe = f'echo "{prefix}$({selected}xcrun xcodebuild -version 2>/dev/null | tr \'\\n\' \' \')"'
@@ -32,11 +32,11 @@ def remote_setup_xcode():
 
 
 def read_inventory(report, developer):
-    """Add the default Xcode and the selected Xcode's simulator runtimes to a doctor report's local and, when
+    """Add the selected and default Xcode and the selected Xcode's simulator runtimes to a doctor report's local and, when
     another Mac answered, remote inventories (plugins.HOST_INVENTORY_READS). Another Mac reads them with this
     plugin's own host program, sent whole, so its toolkit need not match."""
     here = report["local"]
-    here.update(runtime_host.inventory(developer, here.get("xcode")))
+    here.update(runtime_host.inventory(developer, host_hooks.xcode_at(developer)))
     if "remote" in report:
         report["remote"].update(remote.ask(report["host"], {"inventory": developer}, program=simulator_runtimes.PROGRAM))
 

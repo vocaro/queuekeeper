@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import lane_results, offload_host, resources
 from queuekeeper_mobile import devices
 import host_isolation
-from queuekeeper_apple.simulators import pool as simulator_pool
+from queuekeeper_apple.simulators import pool as simulator_pool, reap_host
 
 IPHONE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
@@ -1517,7 +1517,7 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(record.entry(member)["device"], pruned)
         self.assertEqual(self.pool_command("release", "--mine")[0], 1)  # The recorded holder is still this test.
         with mock.patch.object(simulator_pool, "process_start", return_value=None), \
-                mock.patch.object(offload_host, "device_folder", side_effect=lambda udid: self.simctl.root / udid):
+                mock.patch.object(reap_host, "device_folder", side_effect=lambda udid: self.simctl.root / udid):
             status, output, error = self.pool_command("release", "--mine")
         self.assertEqual(status, 0, error)
         self.assertIn(f"RELEASED {member}", output)
@@ -1562,7 +1562,7 @@ class PoolTests(unittest.TestCase):
         def killed_while_warming(udid, runtime, *, simctl, **limits):
             # Provenance is outside the copied data and exists before the first boot.
             marker = self.simctl.data(udid).parent / ".queuekeeper-pool-template.json"
-            origin = offload_host.template_provenance({**self.simctl.devices[udid], "udid": udid})
+            origin = reap_host.template_provenance({**self.simctl.devices[udid], "udid": udid})
             self.assertEqual(json.loads(marker.read_text()), origin)
             self.assertEqual((origin["pool"], origin["name"], origin["holder"]["pid"]),
                              ("Project", template, os.getpid()))

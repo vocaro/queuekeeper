@@ -1282,7 +1282,35 @@ Without the plugin, the core refuses `--runtimes`.
 report's `local` and `remote` records before `HOST_INVENTORY_CHECKS` compare them. The Apple plugin adds the default
 Xcode (`defaultDeveloperDir`, `defaultXcode`) and the selected Xcode's `runtimes`, reading another Mac with its
 host program's `{"inventory": DEVELOPER_DIR}` request (`queuekeeper_apple/doctor.py`'s `read_inventory`).
-`offload_host.toolchain` reports only the Mac's identity, with the selected Xcode, and its local diagnostics.
+`offload_host.toolchain` reports only the Mac's identity and its local diagnostics; the Apple plugin's inventory also
+carries the selected Xcode's version (`xcode`).
+
+The core runs none of `xcrun`, `simctl`, `xcodebuild`, `xcode-select`, `devicectl` or `adb`
+(`tests/architecture/test_queuekeeper_imports.py`'s `test_core_runs_none_of_the_platform_tools` fails the build when
+a core module names one as a program to run). A plugin runs them, through these hooks, and an older core or plugin
+without a hook keeps working as before, each side registering or asking only what the other has:
+
+- `plugins.SELECTED_LOCATION` answers where this Mac selects its toolchain (`remote.developer_directory`). The Apple
+  plugin answers with `DEVELOPER_DIR` or `xcode-select -p`.
+- `plugins.DISPATCH_MATCH` answers what another Mac must match for work sent from here: the environment the work
+  is given there, the commands another Mac's host program reads it with and the values this Mac read, and the refusal
+  it says when they differ. They go in the plan's `matches`, and `offload_host.match_reads` and `match_refusal` run
+  the plugin's commands there, so that program names no platform tool. The Apple plugin matches the Xcode at the
+  selected folder and gives the work its `DEVELOPER_DIR`. Without a plugin nothing is matched. The receipt's
+  `local` and `host` records carry each read under `reads`, where they carried `xcode`.
+- `plugins.LOCAL_ENVIRONMENT` says why a command's environment keeps `qk admit` on this Mac (`remote.local_environment`,
+  after its own `TEST_RUNNER_` rule). The Apple plugin keeps a command that sets `DEVELOPER_DIR`.
+- `plugins.HOST_EXTENSIONS` adds a plugin's code to the host program sent to another Mac for a request that needs it,
+  before the program's last statement (`remote.host_program(extended=True)`, used by `census_command` with
+  `reap`). The code uses only the standard library, finds the program's names in `__main__` there and in
+  `queuekeeper.offload_host` where a plugin imports it, and registers itself in `offload_host.REAPERS` when sent.
+  `offload_host.reap` asks each reaper and never raises. The Apple plugin's `queuekeeper_apple/simulators/reap_host.py`
+  shuts down stale pool simulators and releases the reservations of dead or deleted ones, with the same rules and logs
+  as before (`simulator-reaps.jsonl`, `simulator-holds.jsonl`).
+
+A core with these hooks needs the matching Apple plugin to select and match the Xcode, and to reap simulators: an
+older Apple plugin registers none of them, so a dispatch then matches no Xcode and a reap stops nothing, though
+neither fails. A newer Apple plugin with an older core registers none of them either, so the core does both itself.
 
 The plugin reads the selected Xcode and available runtimes when it plans a repair and after it runs.
 `queuekeeper_apple/simulators/runtime_host.py` also lists the images and what an earlier copy left

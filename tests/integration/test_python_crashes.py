@@ -47,9 +47,8 @@ class CrashNotes(unittest.TestCase):
 
     def test_host_survey_carries_crash_notes_for_the_farm_mac(self):
         notes = {"since": "yesterday", "reports": [{"signal": "SIGABRT"}], "notes": []}
-        with patch.object(offload_host, "identity", return_value={"xcode": None}), \
+        with patch.object(offload_host, "identity", return_value={"name": "Example"}), \
                 patch.object(offload_host, "output", return_value=None), \
-                patch.object(offload_host, "xcode", return_value=None), \
                 patch.object(offload_host, "device_record", return_value={}), \
                 patch.object(offload_host, "python_crash_reports", return_value=notes):
             result = offload_host.toolchain(None)
