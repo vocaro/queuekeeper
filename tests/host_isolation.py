@@ -416,9 +416,9 @@ INHERITED = {
             "the same tools (the Android SDK's, the Apple plugin's shims), and a test that runs a tool puts its own first",
     "PYTHONPATH": "the composition of the checkout under test (checkout.activate), which pythonpath reads on purpose so "
                   "that a test's Python child imports the same code",
-    "PYTHONDONTWRITEBYTECODE": "a dispatch sets it so that no __pycache__ is left in the checkout it placed "
-                               "(offload_host.NO_BYTECODE); it changes no result, and a test that needs bytecode written "
-                               "clears it itself, as test_remote does",
+    "PYTHONPYCACHEPREFIX": "a dispatch names the farm Mac's bytecode cache (offload_host.bytecode_aside) for the work it "
+                           "runs, a gate among it, so that no __pycache__ is left in the checkout it placed; it changes "
+                           "no result, and a test that checks where bytecode goes clears it itself, as test_remote does",
     **dict.fromkeys(("HEAVY_SLOTS", "HEAVY_SLOTS_MAX", "HEAVY_SETTLE_SECONDS", "HEAVY_QUIET_LIMIT",
                      "HEAVY_POLL_SECONDS", "HEAVY_RECOVER_SECONDS", "HEAVY_PLACE_SECONDS"), OWNER_LIMIT),
     **dict.fromkeys(("QUEUEKEEPER_APP_STORE", "QUEUEKEEPER_SCREEN_IOREG"), OWNER_PATH),

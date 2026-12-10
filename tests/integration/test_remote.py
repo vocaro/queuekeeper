@@ -1035,11 +1035,15 @@ class RemoteTests(unittest.TestCase):
                                    "pathlib.Path('.build/first.running').exists()); print('Ran 1 tests')"]},
             "turns": {"parallel": ["first", "second"], "resource": "heavy"},
             # Imports a module of the project's, as a project's scripts/qk imports scripts/_engineering.py,
-            # and says whether its Python may write bytecode. Force adjacent caching so the dirty-checkout
-            # negative control also exercises its intended path on Apple's system Python (#368).
-            "imports": {"command": [python, "-c", "import sys; sys.pycache_prefix = None; "
+            # and says where its Python writes bytecode: aside, in the cache the dispatch names, or beside the source.
+            # With no cache named, force adjacent caching so the dirty-checkout negative control also exercises its
+            # intended path on Apple's system Python (#368).
+            "imports": {"command": [python, "-c", "import os, sys; "
+                                    "sys.pycache_prefix = sys.pycache_prefix if os.environ.get('PYTHONPYCACHEPREFIX') else None; "
                                     "sys.path.insert(0, 'scripts'); import helper; "
-                                    "print('bytecode', 'off' if sys.dont_write_bytecode else 'on'); print('Ran 1 tests')"]},
+                                    "print('bytecode', 'off' if sys.dont_write_bytecode else "
+                                    "'aside in ' + sys.pycache_prefix if sys.pycache_prefix else 'on'); "
+                                    "print('Ran 1 tests')"]},
             "pair": {"parallel": ["left", "right"], "resource": "heavy"},
             "mixed": {"parallel": ["left", "broken", "overdue"], "resource": "heavy"},
             "stalled": {"parallel": ["napper", "dozer"], "resource": "heavy"},
@@ -1107,6 +1111,9 @@ class RemoteTests(unittest.TestCase):
         # Python writes bytecode, as it does for a session that sets no PYTHONDONTWRITEBYTECODE and in
         # another Mac's login shell, which never has this Mac's environment.
         os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+        # A dispatch names the cache of the Mac that runs it (offload_host.bytecode_aside), which a gate run on a farm
+        # Mac inherits; this test's Macs name their own.
+        os.environ.pop("PYTHONPYCACHEPREFIX", None)
         # No session holds a device unless a test names one.
         for name in (devices.OWNER, "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
             os.environ.pop(name, None)
@@ -2933,7 +2940,8 @@ class RemoteTests(unittest.TestCase):
             with self.subTest(operation):
                 status, output, error = self.qk("remote", *operation)
                 self.assertEqual(status, 0, output + error)
-                self.assertIn("bytecode off", (results(name) / said).read_text())
+                self.assertIn(f"bytecode aside in {self.home / offload_host.BYTECODE_CACHE}",
+                              (results(name) / said).read_text())
                 self.assertNotIn("passing over", output)
                 self.assertEqual(slot(name), 0)
                 self.assertFalse((self.checkout(0) / "scripts/__pycache__").exists())
@@ -2942,7 +2950,7 @@ class RemoteTests(unittest.TestCase):
         # checkout, and the next run passes that checkout over.
         sent = Path(self.temp.name) / "offload_host.py"
         text = Path(offload_host.__file__).read_text()
-        sent.write_text(text.replace('NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}', "NO_BYTECODE = {}", 1))
+        sent.write_text(text.replace('environment.setdefault("PYTHONPYCACHEPREFIX", ', 'environment.setdefault("UNUSED", ', 1))
         self.assertNotEqual(sent.read_text(), text)
         with patch.object(remote.offload_host, "__file__", str(sent)):
             status, output, error = self.qk("remote", "run", "imports")
