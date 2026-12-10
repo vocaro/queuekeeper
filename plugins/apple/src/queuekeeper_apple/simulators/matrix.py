@@ -353,6 +353,17 @@ def packed(tests, partial, seconds, count):
         for names in shards.packed(units, seconds, count)]
 
 
+def implausible_listing(tests, count):
+    """Why a listing cannot be shared among count shards, or None. Too few entries to give each shard one, or an
+    identifier that names a bundle, not a test, would run more than the run's selection (vocaro/queuekeeper#504)."""
+    if len(tests) < count:
+        return f"the listing holds {len(tests)} tests, fewer than the {count} shards"
+    bundles = [test for test in tests if "/" not in test]
+    if bundles:
+        return f"the listing names a bundle, not a test ({bundles[0]})"
+    return None
+
+
 def case_seconds(node):
     """A Test Case node's seconds. For a parameterized Swift Testing test the node's own duration is about one
     argument's, so the sum of its Arguments children's is the test's; any other test case's is its own."""
@@ -456,28 +467,36 @@ def test_cases(record, activity_timings=None):
 
 
 RUNNER_PREPARATION_TIMEOUT = "The test runner timed out while preparing to run tests."
+# The same startup timer ends a run with this one when the runner makes no progress (vocaro/queuekeeper#501).
+RUNNER_CONNECTION_HUNG = "The test runner hung before establishing connection."
+RUNNER_NEVER_READY = (RUNNER_PREPARATION_TIMEOUT, RUNNER_CONNECTION_HUNG)
 RUNNER_ERROR = re.compile(r"xctest \([0-9]+\) encountered an error")
 TEST_ACTIVITY = re.compile(r"^(?:Test [Cc]ase |\S+ Test (?!run\b))", re.M)
 
 
 def runner_preparation_timed_out(record, console):
-    """The bundle records only XCTest's synthetic startup failure (vocaro/queuekeeper#325)."""
+    return runner_never_ready(record, console) is not None
+
+
+def runner_never_ready(record, console):
+    """The message when the bundle records only XCTest's synthetic startup failure (vocaro/queuekeeper#325,
+    #501), else None."""
     if record is None:
-        return False
+        return None
     summary, tree = record
     counts = ("totalTestCount", "passedTests", "failedTests", "expectedFailures", "skippedTests")
     if summary.get("result") != "Failed" or tuple(summary.get(key) for key in counts) != (1, 0, 1, 0, 0):
-        return False
+        return None
     failures = summary.get("testFailures")
     if not isinstance(failures, list) or len(failures) != 1 or not isinstance(failures[0], dict):
-        return False
+        return None
     failure = failures[0]
     name = failure.get("testName")
     target = failure.get("targetName")
-    if (failure.get("failureText") != RUNNER_PREPARATION_TIMEOUT or not target or
+    if (failure.get("failureText") not in RUNNER_NEVER_READY or not target or
             not isinstance(name, str) or not RUNNER_ERROR.fullmatch(name) or
             failure.get("testIdentifierString") != name):
-        return False
+        return None
 
     def cases(node, path):
         kind = node.get("nodeType")
@@ -490,13 +509,15 @@ def runner_preparation_timed_out(record, console):
 
     nodes = tree.get("testNodes", [])
     if [case for node in nodes for case in cases(node, ())] != [((target, "System Failures"), name, "Failed")]:
-        return False
-    if any(issue.get("expected") or issue["message"] != RUNNER_PREPARATION_TIMEOUT
+        return None
+    if any(issue.get("expected") or issue["message"] != failure["failureText"]
            for node in nodes for issue in issue_messages(node)):
-        return False
+        return None
     # A partial run may leave named test activity only in the console.
-    return not (TEST_ACTIVITY.search(console) or lane_report.XCTEST_ISSUE.search(console)
-                or lane_results.executed_tests(console) or lane_results.skipped_tests(console))
+    if (TEST_ACTIVITY.search(console) or lane_report.XCTEST_ISSUE.search(console)
+            or lane_results.executed_tests(console) or lane_results.skipped_tests(console)):
+        return None
+    return failure["failureText"]
 
 
 TESTMANAGERD_DISCONNECT = "Lost connection to testmanagerd"
@@ -931,7 +952,11 @@ class Run(RunBase):
         args = self.args
         workers = ["-parallel-testing-enabled", "YES", "-parallel-testing-worker-count", str(args.workers)] \
             if args.workers else ["-parallel-testing-enabled", "NO"]
-        passed = args.passed if selection is None else [*[a for a in args.passed if not selecting(a)], *selection]
+        # The run's -skip-testing arguments stay beside a shard's -only-testing ones, so that a unit above the
+        # class level, or a listing that is wrong, still leaves out what the run leaves out (vocaro/queuekeeper#504).
+        passed = args.passed if selection is None else [*[a for a in args.passed if not selecting(a)],
+                                                        *[a for a in args.passed if a.startswith("-skip-testing")],
+                                                        *selection]
         # A hung test fails by itself, named, and the rest still run, well before the run's own backstop.
         allowance = [] if "-test-timeouts-enabled" in args.passed else \
             ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", str(args.test_allowance)]
@@ -959,9 +984,10 @@ class Run(RunBase):
         # Tests that skipped ran nothing, so they are reported beside the count, not in it. The result
         # bundle's record counts them; the console, with no bundle to read, is the fallback.
         record = self.read_bundle(bundle, shard)
-        if status == 65 and runner_preparation_timed_out(record, text):
-            detail = f"{RUNNER_PREPARATION_TIMEOUT} (xcodebuild status {status})"
-            kept(kind, log, record, lane_results.UNMEASURED, seconds, unread=RUNNER_PREPARATION_TIMEOUT,
+        never_ready = runner_never_ready(record, text) if status == 65 else None
+        if never_ready:
+            detail = f"{never_ready} (xcodebuild status {status})"
+            kept(kind, log, record, lane_results.UNMEASURED, seconds, unread=never_ready,
                  cases=[], console_failures=False)
             self.tallies[kind] = tally(0, 0, 0, 0, 0)
             if selection is not None:
@@ -1104,9 +1130,14 @@ class Run(RunBase):
         if xctestrun is None: return record((1, 0, 0, [], "not tested: the build failed"))
         tests, partial = self.listed(device, xctestrun)
         if not tests: return record((1, 0, 0, [], "no tests were listed"))
+        if why := implausible_listing(tests, self.args.shards):
+            self.say(f"LISTING {label}: {why}; the run is unmeasured, not packed")
+            return record((lane_results.UNMEASURED, 0, 0, [], f"{label}: {why}"))
         seconds = self.read_timings(SHARD_TIMINGS)
         shares = packed(tests, partial, seconds, self.args.shards)
-        if not shares[number]: return record((0, 0, 0, [], None))
+        if not shares[number]:
+            self.say(f"SHARD {label}: no tests to run; the shard is unmeasured")
+            return record((lane_results.UNMEASURED, 0, 0, [], f"{label} had no tests to run"))
         record(self.test(label, device, xctestrun, shares[number]))
 
     def shards_finished(self, kind):
