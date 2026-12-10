@@ -211,7 +211,8 @@ def lane_option(lane, logs, several):
     said = MEANING.get(lane) or (MEANING["carry"] if lane.startswith("carry-") and lane[6:].isdigit() else None)
     return {"value": lane, "text": lane + (f" · {said}" if said else "") + (
                 f" ({f'{len(owners)} repositories' if len(owners) > 2 else ', '.join(owners)})" if several and owners else ""),
-            "title": said or "A lane " + (owners[0] if len(owners) == 1 else "these projects") + " defines in its queuekeeper.json"}
+            "title": said or ("A lane these projects define in their queuekeeper.json" if len(owners) > 1
+                              else f"A lane {owners[0] if owners else 'this project'} defines in its queuekeeper.json")}
 
 
 def browse(logs, several, now=None):
