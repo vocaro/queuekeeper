@@ -875,7 +875,7 @@ class WaiterTests(Namespace):
         self.assertEqual(self.records(), [])
         self.assertFalse((self.directory / resources.QUEUE).exists())
 
-    def test_a_retained_place_and_waits_for_farm_dispatch_or_a_shared_gate_are_not_withdrawable(self):
+    def test_waits_for_farm_dispatch_or_a_shared_gate_are_not_withdrawable_and_a_kept_place_is_between_waits(self):
         held = self.hold_slots()
         for fd in held: self.addCleanup(os.close, fd)
         with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
@@ -886,15 +886,136 @@ class WaiterTests(Namespace):
                     self.assertFalse(admission._attempt())
                     admission._observe()
                     if variable is None:
-                        # The place is retained for the next offer, but the local admission attempt has ended.
+                        # The place is retained for the next offer; its request id and owner stay on its entry.
                         admission._withdraw(TimeoutError("the wait expired"))
                     try:
                         waiter, = self.read()["waiters"]
-                        self.assertFalse(waiter.get("withdrawable"))
-                        self.assertEqual(resources.withdraw(admission.identity, out=lambda _message: None), 1)
+                        self.assertEqual(bool(waiter.get("withdrawable")), variable is None)
+                        if variable is not None:
+                            self.assertEqual(resources.withdraw(admission.identity, out=lambda _message: None), 1)
                     finally:
                         admission._unobserve()
                         place.leave()
+
+    def keep_place_between_waits(self, label="Queued gate"):
+        """A whole-host request whose first wait ended unadmitted, its place kept for farm offers, as its session's own."""
+        place = resources.Place()
+        admission = resources.Admission(label, whole_host=True, place=place)
+        self.assertFalse(admission._attempt())
+        admission._observe()
+        admission._withdraw(TimeoutError("the local wait expired"))
+        admission._unobserve()
+        self.addCleanup(place.leave)
+        return place, admission
+
+    def test_a_request_between_waits_keeps_its_id_and_a_withdrawal_ends_it_before_its_next_wait_or_offer(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            place, first = self.keep_place_between_waits()
+            request = first.identity
+            self.assertEqual(place.request, request)
+            waiter, = self.read()["waiters"]
+            self.assertEqual((waiter["request"], waiter["withdrawable"]), (request, True))
+            said = []
+            with patch.dict(os.environ, {"CODEX_THREAD_ID": "another-session"}):
+                self.assertEqual(resources.withdraw(request, out=said.append), 1)
+            self.assertIn("not owned by this session", said[0])
+            self.assertEqual(resources.withdraw(request, out=said.append), 0)
+            self.assertIn("between waits", said[-1])
+            # Its next wait is another Admission of the same place, which keeps the id the session was given.
+            second = resources.Admission("Queued gate", whole_host=True, place=place)
+            self.assertEqual(second.request, request)
+            self.assertNotEqual(second.identity, request)
+            with self.assertRaises(resources.Withdrawn) as ended:
+                second._attempt()
+            self.assertIn(request, str(ended.exception))
+            self.assertIsInstance(second._withdraw(ended.exception), resources.Withdrawn)
+            place.leave()
+        self.assertFalse((self.directory / resources.QUEUE).exists())
+        entries, _unread = resources.read_log()
+        self.assertEqual([(row["event"], row["outcome"]) for row in entries if row["identity"] in (first.identity, second.identity)],
+                         [("withdrawn", "timed-out"), ("withdrawn", "withdrawn")])
+
+    def test_a_withdrawal_accepted_before_an_offer_ends_the_request_and_one_during_an_offer_is_refused(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        queue = self.directory / resources.QUEUE
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            place, first = self.keep_place_between_waits()
+            request = first.identity
+            said = []
+            with place.kept(lambda: True, every=0):
+                waiter, = self.read()["waiters"]
+                self.assertTrue(waiter["offered"])
+                self.assertNotIn("withdrawable", waiter)
+                reading = {"hosts": [{**self.read(), "name": "this Mac"}]}
+                self.assertIn("offered to another Mac: it cannot be withdrawn yet", "\n".join(resources.now_lines(reading)))
+                before = queue.read_bytes()
+                self.assertEqual(resources.withdraw(request, out=said.append), 1)
+                self.assertIn("not supported yet", said[-1])
+                self.assertEqual(queue.read_bytes(), before)
+            # The offer ended, declined: the request is between waits again and a withdrawal now stops it.
+            waiter, = self.read()["waiters"]
+            self.assertTrue(waiter["withdrawable"])
+            self.assertEqual(resources.withdraw(request, out=said.append), 0)
+            with self.assertRaises(resources.Withdrawn) as ended, place.kept(lambda: True, every=0):
+                self.fail("the offer was made after the withdrawal")
+            self.assertIn("before it was offered to another Mac", str(ended.exception))
+        self.assertFalse(queue.exists())
+        entries, _unread = resources.read_log()
+        self.assertEqual([row["outcome"] for row in entries if row["identity"] == request and row["event"] == "withdrawn"],
+                         ["timed-out", "withdrawn"])
+
+    def test_withdrawing_between_waits_stops_the_command_before_it_offers_the_work_again(self):
+        from queuekeeper import cli
+        from unittest.mock import Mock
+
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        offered = Mock(busy="the build Mac was busy", told=None, away=None, started=time.time())
+        offered.soon.return_value = None
+        offered.unreached.return_value = set()
+        said_by_withdraw = []
+
+        def declined(skip_busy=False):
+            # The first offer is in flight while the session withdraws: refused. The second never starts.
+            request = self.read()["waiters"][0]["request"]
+            said_by_withdraw.append(resources.withdraw(request, out=lambda _message: None))
+            return None
+
+        offered.again.side_effect = declined
+        waits, seen = [], []
+        observe = resources.Admission._observe
+
+        def withdraw_between_waits(admission):
+            observe(admission)
+            waits.append(admission.request)
+            if admission.identity not in seen: seen.append(admission.identity)
+            if len(seen) == 2:
+                self.assertEqual(resources.withdraw(admission.request, out=lambda _message: None), 0)
+
+        with contextlib.ExitStack() as admitted, contextlib.redirect_stderr(StringIO()) as said, \
+                patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}), \
+                patch.dict(os.environ, {key: "" for key in resources.CODING_AGENTS["claude"]}), \
+                patch.object(resources.Admission, "_observe", withdraw_between_waits), \
+                patch.object(remote, "places_for", return_value=None), \
+                patch.object(remote, "FREE_WAIT", 0.05), patch.object(remote, "OVERFLOW_WAIT", 0.05):
+            result = cli.admitted_here(admitted, "test lane", "Project test", offered=offered, timeout=stretched(30))
+        self.assertEqual(result, resources.BUSY)
+        self.assertEqual(said_by_withdraw, [1])
+        self.assertEqual(len(set(waits)), 1, "every wait of the place reports the one request id")
+        self.assertEqual(offered.again.call_count, 1)
+        self.assertIn("was withdrawn while waiting; nothing ran", said.getvalue())
+        self.assertFalse((self.directory / resources.QUEUE).exists())
+
+    def test_withdrawing_an_unknown_request_says_a_wait_placed_on_another_mac_is_not_supported_yet(self):
+        said = []
+        self.assertEqual(resources.withdraw("0" * 32, out=said.append), 1)
+        self.assertIn("another Mac", said[0])
+        self.assertIn("#411", said[0])
 
     def test_a_request_that_has_admitted_is_reported_without_changing_its_guard(self):
         with resources.Admission("Already running") as admission:

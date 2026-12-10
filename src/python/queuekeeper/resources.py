@@ -989,6 +989,34 @@ class Place:
     def __init__(self):
         self.identity = uuid.uuid4().hex
         self.started = request_started()
+        # The request id its sender's `qk admissions withdraw` names, kept across this place's local waits (the first
+        # wait's), and what a withdrawn line says of the work, both set by the Admission that waits in it.
+        self.request, self.profile = None, None
+
+    def _offered(self, offering):
+        """Mark under the coordination lock that this place's work is, or no longer is, offered to another Mac, which
+        `qk admissions withdraw` declines to stop (vocaro/queuekeeper#411). A withdrawal accepted before the offer
+        ends the request here instead: it logs it withdrawn, leaves the queue and raises Withdrawn, so that no offer
+        is made. Nothing that goes wrong leaving an offer may stop the work."""
+        directory = slot_directory()
+        if not (directory / QUEUE).exists(): return
+        with (directory / "coordination.lock").open("a+") as bridge:
+            fcntl.flock(bridge, fcntl.LOCK_EX)
+            waiters = queued_requests(directory / QUEUE)
+            mine = next((waiter for waiter in waiters if waiter["identity"] == self.identity), None)
+            if mine is None: return
+            if not offering:
+                if mine.pop("offer", None) is not None: record_queue(directory / QUEUE, waiters)
+                return
+            if mine.get("withdrawRequested") is True:
+                record_queue(directory / QUEUE, [waiter for waiter in waiters if waiter["identity"] != self.identity])
+                append_log({"event": "withdrawn", "identity": self.request or self.identity, "pid": os.getpid(),
+                            "outcome": "withdrawn", "waited": round(max(0.0, time.time() - self.started), 3),
+                            "holders": None, "load": None, "busy": None, **(self.profile or {"kind": "heavy", "label": ""})})
+                raise Withdrawn(f"admission request {self.request or self.identity} was withdrawn before it was "
+                                "offered to another Mac; nothing ran")
+            mine["offer"] = True
+            record_queue(directory / QUEUE, waiters)
 
     def still_waiting(self):
         """Say that the work still waits for this Mac though its process is not asking now: the place goes on holding
@@ -1026,12 +1054,14 @@ class Place:
                     if unplaced() is not True: return
                     self.still_waiting()
         keeper = threading.Thread(target=keep, daemon=True)
+        self._offered(True)
         if every > 0: keeper.start()
         try: yield
         finally:
             done.set()
             # A keeper still waiting for the coordination lock changes nothing once the place has left the queue.
             if keeper.is_alive(): keeper.join(KEEPER_JOIN)
+            with contextlib.suppress(Exception): self._offered(False)
 
     def leave(self):
         directory = slot_directory()
@@ -1148,6 +1178,13 @@ class Admission:
         self.place = place
         self.ordered = place.started if place is not None else request_started()
         self.queued_as = place.identity if place is not None else self.identity
+        # The id `qk admissions withdraw` names: its place's, the first wait's, kept across the place's waits and the
+        # offers between them, or its own.
+        if place is not None:
+            if place.request is None: place.request = self.identity
+            place.profile = {"kind": self.kind, "label": self.label[:LABEL_LIMIT], "wholeHost": self.whole_host,
+                             **({"width": self.wide} if self.wide else {})}
+        self.request = place.request if place is not None else self.identity
         # The place its sender holds for it in this queue while it waited on that Mac (PLACE), if it was sent here
         # for one: a whole-host request queued for this very work, which therefore holds none of its admissions back.
         self.kin = os.environ.get(PLACE) or None
@@ -1166,7 +1203,7 @@ class Admission:
         self.queued = False
         # This request's observation record while it waits (WAITS), when it last wrote it by the monotonic clock, and
         # whether writing it failed, which ends it for this request and changes nothing else.
-        self.wait_record = self.directory / WAITS / f"{self.identity}.json"
+        self.wait_record = self.directory / WAITS / f"{self.request}.json"
         self.observed_at, self.unobserved, self.owner_start = None, False, None
         self.withdraw_owner = {}
 
@@ -1213,7 +1250,7 @@ class Admission:
                 if not (os.environ.get("QUEUEKEEPER_DISPATCHED_FROM") or os.environ.get("QUEUEKEEPER_QUEUE_GATE")):
                     self.withdraw_owner = withdrawal_owner()
             waited = now - self.started
-            record = {"schemaVersion": WAIT_SCHEMA, "identity": self.queued_as, "request": self.identity,
+            record = {"schemaVersion": WAIT_SCHEMA, "identity": self.queued_as, "request": self.request,
                       "pid": os.getpid(), "start": self.owner_start, "label": self.label[:LABEL_LIMIT],
                       "queueKind": self.queue_kind, **({"width": self.wide} if self.wide else {}),
                       "model": self.model, "queuedAt": self.ordered, "startedAt": time.time() - waited,
@@ -1221,7 +1258,7 @@ class Admission:
                       "reason": self.waiting, **({"origin": self.origin} if self.origin else {})}
             if self.wait_lane: record["lane"] = self.wait_lane
             if self.withdraw_owner: record["withdrawOwner"] = self.withdraw_owner
-            with tempfile.NamedTemporaryFile("w", dir=folder, prefix=f".{self.identity}.", delete=False) as stream:
+            with tempfile.NamedTemporaryFile("w", dir=folder, prefix=f".{self.request}.", delete=False) as stream:
                 staged = Path(stream.name)
                 json.dump(record, stream)
             staged.replace(self.wait_record)
@@ -1412,7 +1449,7 @@ class Admission:
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             waiters = self._waiters() if self.queued else []
-            mine = next((waiter for waiter in waiters if waiter.get("request") == self.identity), None)
+            mine = next((waiter for waiter in waiters if waiter.get("request") == self.request), None)
             # A withdrawal accepted before the timeout must end the run, including any further farm offers.
             if mine is not None and mine.get("withdrawRequested") is True and not isinstance(error, Withdrawn):
                 error = self._withdrawn()
@@ -1422,8 +1459,10 @@ class Admission:
             if self.queued:
                 # A timed-out wait keeps its place for another offer, with no active request left to withdraw.
                 if self.place is not None and outcome == "timed-out":
+                    # The request id stays, for `qk admissions withdraw` between waits and offers (#411); the owner
+                    # goes with it, as the observation record that held it ends with this wait.
                     if mine is not None:
-                        del mine["request"]
+                        if self.withdraw_owner: mine["withdrawOwner"] = self.withdraw_owner
                         self._record(waiters)
                 else:
                     self._record([waiter for waiter in waiters if waiter["identity"] != self.queued_as])
@@ -1433,7 +1472,7 @@ class Admission:
         return error
 
     def _withdrawn(self):
-        return Withdrawn(f"admission request {self.identity} was withdrawn while waiting; nothing ran")
+        return Withdrawn(f"admission request {self.request} was withdrawn while waiting; nothing ran")
 
     def _extra_refusal(self):
         """Why no slot beyond the guaranteed ones may be taken now, as the refusal's kind and its reason, or None.
@@ -1694,7 +1733,7 @@ class Admission:
                 self.busies = [busy, busy, busy] if self.busies is None else [self.busies[0], busy, max(self.busies[2], busy)]
             waiters = self._waiters()
             mine = next((waiter for waiter in waiters if waiter["identity"] == self.queued_as), None)
-            if mine is not None and mine.get("request") == self.identity and mine.get("withdrawRequested") is True:
+            if mine is not None and mine.get("request") == self.request and mine.get("withdrawRequested") is True:
                 raise self._withdrawn()
             if mine is None:
                 born = process_start(os.getpid())
@@ -1715,7 +1754,8 @@ class Admission:
             self.queued = True
             # It asks now: what its caller said while it was away (Place.still_waiting) is over.
             mine.pop("asked", None)
-            mine["request"] = self.identity
+            mine.pop("offer", None)
+            mine["request"] = self.request
             mine["seen"] = time.time()
             self._record(waiters)
             state = self._guard()
@@ -2853,7 +2893,9 @@ def now_lines(reading, at=None):
                 else:
                     why = reason or "asking, with no reason recorded (a toolkit older than its record, or before its first refusal)"
                 status = "; its process could not be checked" if waiter.get("process") == "unknown" else ""
-                request = f"; request {waiter['request']}" if waiter.get("withdrawable") else ""
+                request = (f"; request {waiter['request']}" if waiter.get("withdrawable") else
+                           f"; request {waiter['request']}, offered to another Mac: it cannot be withdrawn yet"
+                           if waiter.get("offered") and waiter.get("request") else "")
                 lines.append(f"    {waiter['label']}: {kind}, PID {waiter['pid']}, {waited}: {why}{status}{request}")
                 if whence(waiter.get("origin")): lines.append(f"      from {whence(waiter['origin'])}")
     return lines
@@ -3511,7 +3553,9 @@ def withdraw(request, out=print):
             raise ValueError("the admission queue is unreadable; nothing was changed")
         matches = [waiter for waiter in waiters if waiter.get("request") == request]
         if len(matches) != 1:
-            out(f"No unique active admission request {request} on this Mac. Nothing was changed.")
+            out(f"No unique active admission request {request} on this Mac. Nothing was changed. A request whose wait "
+                "is placed on another Mac, with no place kept here, cannot be withdrawn from this Mac yet "
+                "(vocaro/queuekeeper#411).")
             return 1
         waiter = matches[0]
         try:
@@ -3519,21 +3563,38 @@ def withdraw(request, out=print):
         except FileNotFoundError:
             record = None
         pid, start = waiter.get("pid"), waiter.get("start")
-        if (not isinstance(record, dict) or record.get("schemaVersion") != WAIT_SCHEMA
-                or record.get("request") != request or record.get("identity") != waiter.get("identity")
-                or record.get("pid") != pid or record.get("start") != start or type(pid) is not int or pid <= 0
-                or not isinstance(start, str) or not start or process_start(pid) != start):
+        # A request in the middle of a wait here has an observation record, which must agree with its queue entry. One
+        # whose place is kept between waits and offers has none, and its entry carries the owner (Admission._withdraw).
+        if record is not None:
+            agreed = (isinstance(record, dict) and record.get("schemaVersion") == WAIT_SCHEMA
+                      and record.get("request") == request and record.get("identity") == waiter.get("identity")
+                      and record.get("pid") == pid and record.get("start") == start)
+            stored = record.get("withdrawOwner") if agreed else None
+        else:
+            agreed, stored = True, waiter.get("withdrawOwner")
+        if (not agreed or type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start
+                or process_start(pid) != start):
             out(f"Cannot verify admission request {request} is still waiting. Nothing was changed.")
             return 1
         owner = withdrawal_owner()
-        if not owner or record.get("withdrawOwner") != owner:
+        if not owner or stored != owner:
             out(f"Admission request {request} is not owned by this session or cannot be withdrawn here. "
                 "Nothing was changed.")
+            return 1
+        if waiter.get("offer") is True:
+            out(f"Admission request {request} has been offered to another Mac, and withdrawing a request that is "
+                "waiting there, or being offered, is not supported yet (vocaro/queuekeeper#411). Nothing was "
+                "changed: it was not stopped, and it may still be admitted there. Interrupt its `qk run` or "
+                "`qk admit` process to stop it, as its session started it.")
             return 1
         if waiter.get("withdrawRequested") is not True:
             waiter["withdrawRequested"] = True
             record_queue(directory / QUEUE, waiters)
-        out(f"Withdrawal requested for admission request {request}. It will stop waiting on its next check.")
+        if record is None:
+            out(f"Withdrawal requested for admission request {request}. It is between waits here, with no offer to "
+                "another Mac in progress: it will stop before its next wait or offer, and nothing will run.")
+        else:
+            out(f"Withdrawal requested for admission request {request}. It will stop waiting on its next check.")
         return 0
 
 
