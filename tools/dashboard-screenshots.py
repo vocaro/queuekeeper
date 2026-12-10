@@ -123,17 +123,20 @@ REPOSITORIES = [
 
 # When the round may land (queue.estimate).
 ESTIMATE = {"from": ago(-180), "to": ago(-540), "rounds": 1, "basis": ["20 passing rounds on studio.local"]}
+# The Claude session two of lumen-ios's entries came from, which the Claude pane's picture is taken in
+# (tools/claude-pane-screenshot.py).
+SESSION = "local_readme"
 # Each entry as the panel gives it, with whose it is (queue.agent) as "by".
 WAITING = [
     {"id": E["0412"], "state": "testing", "subject": "Cache decoded thumbnails between launches",
-     "branch": "claude/thumbnail-cache", "commits": 2, "submitted": ago(410), "by": "Claude", "landing": ESTIMATE},
+     "branch": "claude/thumbnail-cache", "commits": 2, "submitted": ago(410), "by": "Claude", "session": SESSION, "landing": ESTIMATE},
     {"id": E["0413"], "state": "testing", "subject": "Fix the share sheet on iPad",
      "branch": "claude/issue-42-share-sheet-ipad", "submitted": ago(365), "by": "Claude", "landing": ESTIMATE},
     {"id": E["0415"], "state": "queued", "subject": "Add VoiceOver labels to the editor toolbar",
      "branch": "toolbar-labels", "submitted": ago(120), "by": "Person",
      "landing": {"from": ago(-780), "to": ago(-1200), "rounds": 2, "basis": []}},
     {"id": E["0416"], "state": "queued", "subject": "Show progress while a notebook imports",
-     "branch": "claude/import-progress", "submitted": ago(45), "by": "Claude",
+     "branch": "claude/import-progress", "submitted": ago(45), "by": "Claude", "session": SESSION,
      "landing": {"from": ago(-780), "to": ago(-1200), "rounds": 2, "basis": []}},
 ]
 
@@ -488,7 +491,9 @@ def everywhere(tab, query, data=MADE_UP):
         return presented("logs", {**found, "repository": query.get("repository"), "log": {**found["log"], "repository": query.get("repository")},
                                   "logs": listed, "unread": []}, several=True, now=NOW)
     parts = [(name, found[tab], None) for name, found in data.items()]
-    combined = panels.load(tab).combine(parts, now=NOW) if tab == "queue" else panels.load(tab).combine(parts)
+    # One session's alone only when asked, so that --compare can draw an older checkout's page, whose combine has no session.
+    alone = {"session": query["session"]} if query.get("session") else {}
+    combined = panels.load(tab).combine(parts, now=NOW, **alone) if tab == "queue" else panels.load(tab).combine(parts)
     if tab == "history": return presented(tab, combined, query, several=True)
     return presented(tab, combined) if tab == "activity" else combined
 

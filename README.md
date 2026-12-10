@@ -67,7 +67,7 @@ tell whether the project should keep its pull requests.
    pull-request project. The first landing uses the checks in the setup
    commit and creates `main` if the remote has none. Later landings use `main`'s queue policy
    ([details](doc/user_guide.md#a-projects-first-landing)).
-5. **Follow the work** in the [dashboard](#dashboard), through
+5. **Follow the work** in the [dashboard or the Claude pane](#dashboards), through
    [notifications](doc/user_guide.md#the-notify-feature), or with `qk queue status`.
 
 ## Project configuration
@@ -124,7 +124,12 @@ already runs.
 
 For more details, see the [project configuration guide](doc/user_guide.md#configure-a-project).
 
-## Dashboard
+## Dashboards
+
+Queuekeeper shows the queues and the build farm in two places: a web dashboard of everything, and a
+pane in Claude beside the session at work.
+
+### Web dashboard
 
 The dashboard is a web page of the queue and the build farm, served from your own Mac. It shows
 every project whose queue has run since the dashboard was turned on, all at once, and redraws itself
@@ -184,6 +189,28 @@ log, which opens in **Logs** with its failures marked.
 </p>
 
 See [the user guide](doc/user_guide.md#the-dashboard) for details.
+
+### Claude pane
+
+The Claude pane shows the queue inside Claude Code and the Claude desktop app, beside the chat: the
+verdict and when the queue should clear, what needs attention, this session's own entries with when
+each may land, each gate's progress against its usual time, and the line of entries waiting. Its
+**Queue** menu switches between this repository, all of them and any other. Install it once, then
+run `/queue` in a session to open it.
+
+```sh
+claude plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/claude-pane
+claude plugin install queuekeeper@queuekeeper
+```
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/claude-pane-light.png">
+    <img src="assets/claude-pane.png" alt="The Claude pane in the Claude desktop app's side panel, showing all repositories: the verdict in a framed card with a bar to when the queue should clear, a flaky test needing attention, this session's two entries, the current round's gates, each with its usual range shaded and labeled under its bar and how long it has run, and the line of entries waiting, this session's filled in." width="50%">
+  </picture>
+</p>
+
+See [the user guide](doc/user_guide.md#the-claude-pane) for details.
 
 ## Notifications
 

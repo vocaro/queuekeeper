@@ -6,18 +6,25 @@ export type Target = {
 }
 export type Row = {
   id: string; title: string; pill?: { text: string; tone: string }; link?: Target; facts?: Said[]; time?: Said
-  place?: number; landing?: Said
+  place?: number; landing?: Said; landingBrief?: string; session?: string; state?: string
 }
-export type Need = { id: string; level: string; title: string; text: string; reason?: string; time?: Said }
+export type Need = { id: string; level: string; title: string; text: string; reason?: string; time?: Said; links?: { text: string; link: Target }[] }
 export type Gate = {
   id: string; title: string; link?: Target; facts?: Said[]; time?: Said; state?: string
-  bar?: { from: number; low: number; high: number; lateAt: number; text: Said }
+  bar?: { from: number; low: number; high: number; lateAt: number; text: Said; usual?: string; due?: Said }
 }
 export type Group = {
   id: string; heading: string; summary?: string; notes?: Said[]; gates?: Gate[]; rows?: Row[]; empty?: string
 }
 /** One section as the dashboard describes it; a kind this pane does not know is not drawn. */
-export type Section = { id: string; kind: string; summary?: Said; rows?: Need[]; groups?: Group[] }
+export type Sign = { id: string; level: string; title: string; text: string; detail?: string; link?: Target; quiet?: boolean }
+export type Forecast = { heading: string; text: Said; bar?: { from: number; to: number; late: boolean } }
+export type Section = {
+  id: string; kind: string; summary?: Said; heading?: string; rows?: Need[]; groups?: Group[]
+  level?: string; label?: string; text?: string; signs?: Sign[]; forecast?: Forecast
+  /** A lists section's line about one session's entries, when the sections are one session's. */
+  brief?: Said
+}
 export type Reading = {
   /** The sections of this session's entries alone, and of the whole queue. */
   mine: Section[]; all: Section[]
@@ -25,10 +32,16 @@ export type Reading = {
   at: number; dashboard?: string
 }
 /** The last good reading, and why the last try failed if it did. */
+/** One repository as the dashboard's server lists it. */
+export type Listed = { name: string; level?: string; headline?: string; waiting?: number }
 export type Held = { reading?: Reading; fault?: string; now: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    queuekeeper: { held: Shaped<Held>; closed: Shaped<string[]>; mode: Shaped<'unset' | 'open' | 'closed'> }
+    queuekeeper: {
+      held: Shaped<Held>; closed: Shaped<string[]>; mode: Shaped<'unset' | 'open' | 'closed'>
+      /** '' for this session's repository, 'all', or another repository's name. */
+      scope: Shaped<string>; here: Shaped<string>; repositories: Shaped<Listed[]>
+    }
   }
 }

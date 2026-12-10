@@ -60,6 +60,14 @@ def at(when, how):
     return {"at": when, "as": how} if number(when) else ""
 
 
+def short_range(low, high):
+    """A usual range as briefly as it reads: 18–20m where both ends are whole minutes under an hour, else as
+    lane_timing.range_words says it (1h–1h 5m, or 12m once)."""
+    words = lane_timing.range_words(low, high)
+    both = re.fullmatch(r"(\d+)m–(\d+)m", words)
+    return f"{both[1]}–{both[2]}m" if both else words
+
+
 def landing(found):
     """An entry's estimated landing (the Queue panel's estimate) as text: when it may land, or why that is unknown."""
     if not found: return ""
@@ -125,7 +133,8 @@ def gate_tile(found, usual, round_, repository, several=False):
     """A gate as a tile. A gate of the gate lane has a bar of how far it has gone against usual, the range that lane
     usually takes in its repository (usual_gate), past whose high end it is late. The text gives the range and the
     clock time the high end is reached, both to the nearest minute; a renderer adds how far over it is, from its own
-    clock, in whole minutes and only once that is a minute or more."""
+    clock, in whole minutes and only once that is a minute or more. A renderer short of room says the range as usual
+    and, until late, when it is due as due."""
     name, began = role_name(found.get("role")), found.get("began")
     repository = found.get("repository") or repository
     doing = "Waiting" if found.get("waiting") else found.get("phase") or "Running"
@@ -138,7 +147,8 @@ def gate_tile(found, usual, round_, repository, several=False):
     if found.get("lane") == "gate" and usual and number(began):
         low, high = usual["low"], usual["high"]
         tile["bar"] = {"from": began, "low": low, "high": high, "lateAt": began + high,
-                       "text": [f"Usually {lane_timing.range_words(low, high)} (", at(began + high, "time"), ")"]}
+                       "text": [f"Usually {lane_timing.range_words(low, high)} (", at(began + high, "time"), ")"],
+                       "usual": f"usually {short_range(low, high)}", "due": ["done about ", at(began + high, "time")]}
     return tile
 
 
@@ -214,8 +224,20 @@ def queue(rounds, active, pending, repository, several=False, session=None):
                  "summary": f"{plural(len(pending), 'entry', 'entries')} · {order}" if pending else ""}
     if not pending:
         following["empty"] = "None of this session's entries waits for a round." if session else "Nothing is waiting for a round."
-    return {"id": "queue", "kind": "lists", "heading": "Queue",
-            "summary": f"{len(active)} testing · {len(pending)} waiting", "groups": [testing, following]}
+    found = {"id": "queue", "kind": "lists", "heading": "Queue",
+             "summary": f"{len(active)} testing · {len(pending)} waiting", "groups": [testing, following]}
+    if session: found["brief"] = brief(active, pending)
+    return found
+
+
+def brief(active, pending):
+    """One session's entries in a line: none, or how many are testing and waiting, and when the one entry there is
+    may land if that is known."""
+    if not active and not pending: return "no entries"
+    counts = " · ".join(words for count, words in ((len(active), f"{len(active)} testing"), (len(pending), f"{len(pending)} waiting"))
+                        if count)
+    estimate = (active + pending)[0].get("landing") if len(active) + len(pending) == 1 else None
+    return [counts, " · lands ", *landing(estimate)] if estimate and not estimate.get("unknown") else counts
 
 
 def kept(session, rounds, active, pending, items):
