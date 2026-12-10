@@ -164,6 +164,51 @@ class StretchTests(unittest.TestCase):
                       str(failed.exception))
         self.assertIn("stretched 24 times", lease.scopes[-1][0])
 
+    def measured_lease(self, *seconds, to=False):
+        """A lease whose record keeps the transitions measured on this Mac, each to `to` taking one of seconds."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / state.MEASURED
+        path.write_text("".join(f'{{"to": {"true" if to else "false"}, "seconds": {value}, "factor": 1}}\n'
+                                for value in seconds))
+        record = type("Record", (), {"path": folder / "record.json"})()
+        return type("Lease", (), {"check": lambda self, restoring=False: None, "scopes": [[]], "record": record})(), path
+
+    def test_a_verification_waits_for_the_slowest_measured_transition_not_one_load_reading(self):
+        # build-host, 2026-12-10 (#496): a restoration to off was watched for 9.6 s, from one load reading, under a
+        # load of 19 to 35, and the lease was left uncertain. Here off has taken up to 12 s before.
+        lease, _ = self.measured_lease(2.5, 12, 4)
+        clock = [0]
+        def sleep(seconds): clock[0] += seconds
+        with patch.object(state.os, "getloadavg", return_value=(19.12,) * 3), \
+                patch.object(state.os, "cpu_count", return_value=10), \
+                patch.object(state.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(state.time, "sleep", side_effect=sleep), \
+                self.assertRaises(state.TransitionFailed) as failed:
+            state._set(lease, False, lambda: True, lambda: None, poll=1)
+        self.assertEqual(clock[0], 36)
+        self.assertIn("VoiceOver did not reach off within 36s (stretched 1.912 times, by a one-minute load of 19.12 on "
+                      "10 cores; 3 times the slowest of 3 measured transitions to off here, 12s, is 36s)",
+                      str(failed.exception))
+
+    def test_measured_transitions_never_shorten_the_stretched_bound_or_pass_its_limit(self):
+        reading = {"factor": 2, "load": 20, "cores": 10, "busy": None}
+        for seconds, expected in [((1, 2), 10), ((15,), 45), ((90,), state.WAIT * state.STRETCH_LIMIT)]:
+            with self.subTest(seconds=seconds), patch.object(state.waiting, "stretch_words", return_value="words"):
+                _, path = self.measured_lease(*seconds)
+                self.assertEqual(state.verification_bound(False, reading, path)[0], expected)
+        # Transitions to on are another measure.
+        _, path = self.measured_lease(90, to=True)
+        self.assertEqual(state.verification_bound(False, reading, path)[0], 10)
+
+    def test_a_verified_transition_is_measured_for_the_next(self):
+        lease, path = self.measured_lease()
+        enabled = [True]
+        with patch.object(state.os, "getloadavg", return_value=(1,) * 3), \
+                patch.object(state.os, "cpu_count", return_value=10):
+            state._set(lease, False, lambda: enabled[0], lambda: enabled.__setitem__(0, False))
+        self.assertEqual(len(state.measured(path, False)), 1)
+        self.assertEqual(state.measured(path, True), [])
+
     def test_bounds_stretch_with_load_per_core_up_to_the_limit(self):
         for load, cores, expected in [(0.5, 10, 5), (10, 10, 5), (217, 10, 108.5), (5000, 10, 5 * state.STRETCH_LIMIT)]:
             with self.subTest(load=load), patch.object(state.os, "getloadavg", return_value=(load,) * 3), \

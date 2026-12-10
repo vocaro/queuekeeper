@@ -4193,9 +4193,11 @@ a holder. A Local Network consent prompt can still block a configured host. Have
 the prompt on that Mac before retrying. The name shown in the prompt is a display name. If the
 requester is unclear, identify the app that asked before granting access.
 
-The report exits 78 when host settings need attention. An uncertain or orphaned lease needs attended
-recovery even when the host is configured. The check exits 2 and gives the recovery command with the
-lease's revision. It also exits 2 if the lease or its recorded process cannot be verified.
+The report exits 78 when host settings need attention. An uncertain or orphaned lease exits 2 even when
+the host is configured. The next foreground run there recovers it by itself when it can (see
+[Recovering the foreground](#recovering-the-foreground)). The report gives the attended recovery
+command, with the lease's revision, for when it cannot. It also exits 2 if the lease or its recorded
+process cannot be verified.
 
 #### Setting up a Mac for foreground work
 
@@ -4267,7 +4269,8 @@ recorded prompt dates and leaves the macOS consent decision with the owner.
 
 - **VoiceOver** is put back exactly as the run found it, however the run ends. VoiceOver on at the start
   is a valid state, not a sign of a failed run. A restoration that cannot be verified leaves the
-  foreground uncertain for recovery.
+  foreground uncertain, and Queuekeeper recovers it as
+  [Recovering the foreground](#recovering-the-foreground) says.
 - **Apps the run opened** are asked to quit before the screen is released, and never forced. On another
   Mac that means new apps from the Applications folders, built in the run's checkout, or recorded with
   `qk devices update mac-foreground --launched BUNDLE`; on any other Mac only the last two. Anything
@@ -4303,19 +4306,43 @@ recorded prompt dates and leaves the macOS consent decision with the owner.
 
 #### Recovering the foreground
 
-A run whose Queuekeeper process died leaves the `mac-foreground` entry orphaned, and every later run
-stops on it, naming the recovery command. Attended recovery is the owner's decision. On that Mac, once
-the run's work has stopped:
+A lease left orphaned or uncertain is held back from the next run for two reasons. No run may drive
+the screen while an earlier run's work may still act on it. And what the earlier run changed must be
+put back to the state it recorded at its start, and seen to hold, before another run starts. Otherwise
+the next run would take, say, VoiceOver left on as its own baseline and keep it on. Queuekeeper checks
+both by itself, so nobody needs to look at the Mac:
+
+- **While the run lives, it puts right its own sessions' restorations.** A session whose restoration
+  to VoiceOver's original state is not seen in time marks the lease uncertain. The run's own guard,
+  which holds the lease, then restores that original over it, with up to three settled attempts,
+  clears the uncertainty and releases. A session runner may also do this between sessions
+  (`voiceover.state.recover_restoration`). A run waiting for the screen keeps waiting while the
+  holder's process lives, whether the lease is uncertain or not.
+- **Once the run's process is gone, the next foreground run recovers it.** The lease must have been
+  held by a Queuekeeper run on that Mac, and its work must be proven stopped. That means its process
+  has ended, no process it recorded as its own runs, and no process of the account still carries its
+  lease in `QUEUEKEEPER_DEVICE_OWNER`. Any uncertainty must be an unverified VoiceOver restoration and
+  nothing else. The next run then claims the lease at its revision. It reads VoiceOver, sets it back to
+  the original that the dead run recorded under the same lease, and watches it hold. It quits the apps
+  the run opened since its start, as the run's own release would have. Then it releases the lease,
+  recording each check in the entry's `recovery` and its claim in `automaticRecovery`, and takes the
+  screen itself. `qk remote foreground` keeps exiting 2 until that run comes.
+- **Each VoiceOver transition is watched for a measured time.** The wait is five seconds stretched by
+  the host's load, or three times the slowest of the last 50 transitions to the same state on that Mac
+  if that is longer, and at most 120 seconds. Each transition that is seen is added to
+  `voiceover-transitions.jsonl` beside the device record.
+
+Attended recovery remains only for what Queuekeeper cannot prove or put back. That covers a lease that
+is not a Queuekeeper run's, any other uncertainty, a process still carrying the lease, an original not
+recorded under the same lease, and a recovery that already failed. The next run refuses with the reason,
+and `qk remote foreground` shows a failed automatic recovery. On that Mac, once the run's work has
+stopped:
 
 1. Put VoiceOver back as the run's `host.txt` recorded it, with Command-F5. If VoiceOver was quit
    through AppleScript, also run `defaults write com.apple.universalaccess voiceOverOnOffKey -bool false`
    and check that it reads 0.
 2. Record it: `qk devices recover mac-foreground --by SESSION --revision N --verified "WHAT WAS
    CHECKED"`. From another Mac, add `--host HOST` after `recover`.
-
-One exception needs no owner: when a session's own VoiceOver restoration could not be verified and
-nothing else is uncertain, the live run's session runner may set VoiceOver back to the recorded original
-once and carry on.
 
 #### Attended sessions on this Mac
 

@@ -29,10 +29,22 @@ def preserved_voiceover(owner, *, record, said, voiceover=None):
         yield
 
 
+def recover_voiceover(entry, *, record, check, said):
+    """Put back the VoiceOver state preserved_voiceover recorded for a run whose process is gone
+    (foreground.RECOVERIES)."""
+    return voiceover_state.recover_abandoned(entry, record=record, check=check, said=said)
+
+
+ABANDONED_VOICEOVER = (voiceover_state.abandoned_problem, recover_voiceover)
+
+
 def register():
     """Put the plugin's lane hooks and commands in the core."""
     platforms.register(apple_platform.PLATFORM)
     if preserved_voiceover not in foreground.GUARDS: foreground.GUARDS.append(preserved_voiceover)
+    # Whatever the guard recorded is put back by itself for a run whose process is gone (vocaro/queuekeeper#496).
+    if ABANDONED_VOICEOVER not in getattr(foreground, "RECOVERIES", [ABANDONED_VOICEOVER]):
+        foreground.RECOVERIES.append(ABANDONED_VOICEOVER)
     for hooks, hook in ((plugins.AROUND_RUN, app_registrations.around_run), (plugins.REPORT_RESULTS, run_results.report),
                         (plugins.TEST_ALLOWANCE, matrix.default_test_allowance),
                         (plugins.LANE_TEST_ALLOWANCE, matrix.lane_test_allowance)):

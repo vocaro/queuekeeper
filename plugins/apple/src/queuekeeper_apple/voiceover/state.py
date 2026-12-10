@@ -33,6 +33,12 @@ SETTLE = 5
 RESTORE_ATTEMPTS = 3
 # The most any bound stretches: 24 times, 120 s for a 5 s bound, at a load of 24 per core or more.
 STRETCH_LIMIT = 24
+# Each verified transition's seconds, from the key's return to the state read, kept beside the device record, one
+# JSON line each: the verification waits MEASURED_MARGIN times the slowest of the last MEASURED_KEPT to the same state
+# when that is longer than its stretched WAIT, never more than WAIT stretched to the limit (vocaro/queuekeeper#496).
+MEASURED = "voiceover-transitions.jsonl"
+MEASURED_KEPT = 50
+MEASURED_MARGIN = 3
 VOICEOVER = "/System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver"
 _CURRENT = contextvars.ContextVar("voiceover_lease", default=None)
 READ = """ObjC.import('AppKit');
@@ -69,6 +75,57 @@ def stretched(seconds, reading=None):
     """seconds scaled by stretch_reading's factor, or by that of reading, a reading already taken: the one-minute
     load average per core, as the tests' host_isolation.stretched scales theirs, at most STRETCH_LIMIT times."""
     return seconds * (reading or stretch_reading())["factor"]
+
+
+def _measured_path(lease):
+    record = getattr(lease, "record", None)
+    return record.path.with_name(MEASURED) if record is not None else None
+
+
+def measured(path, desired):
+    """The seconds of the last MEASURED_KEPT verified transitions to desired kept at path, oldest first."""
+    try: lines = path.read_text().splitlines() if path is not None else []
+    except OSError: return []
+    found = []
+    for line in lines:
+        try: item = json.loads(line)
+        except ValueError: continue
+        if isinstance(item, dict) and item.get("to") is desired and isinstance(item.get("seconds"), (int, float)):
+            found.append(float(item["seconds"]))
+    return found[-MEASURED_KEPT:]
+
+
+def _keep_measurement(path, desired, seconds, reading):
+    """Add one verified transition to path, keeping the file to a few times MEASURED_KEPT lines. A measurement that
+    cannot be kept is lost, never a failure of the transition."""
+    if path is None: return
+    line = json.dumps({"at": reservations.now(), "to": desired, "seconds": round(seconds, 3),
+                       "factor": round(reading["factor"], 3), "load": reading.get("load")})
+    try:
+        with open(path, "a") as stream: stream.write(line + "\n")
+        lines = path.read_text().splitlines()
+        if len(lines) > 4 * MEASURED_KEPT:
+            staged = path.with_name(path.name + f".{os.getpid()}")
+            staged.write_text("\n".join(lines[-2 * MEASURED_KEPT:]) + "\n")
+            os.replace(staged, path)
+    except OSError:
+        pass
+
+
+def verification_bound(desired, reading, path=None):
+    """(seconds, words): how long a transition to desired is watched for after its key, the larger of WAIT stretched
+    by reading and MEASURED_MARGIN times the slowest measured transition to desired on this Mac, at most WAIT stretched
+    to the limit; and what the bound was, for a failure to say. On build-host on 2026-12-10 a restoration to off
+    under a load of 19 to 35 was given 9.6 s from one load reading and the lease was left uncertain (#496)."""
+    stretched_wait = stretched(WAIT, reading)
+    words = waiting.stretch_words(reading)
+    found = measured(path, desired)
+    if found:
+        slowest = max(found)
+        words += (f"; {MEASURED_MARGIN} times the slowest of {len(found)} measured transitions to "
+                  f"{'on' if desired else 'off'} here, {slowest:g}s, is {MEASURED_MARGIN * slowest:g}s")
+        return min(max(stretched_wait, MEASURED_MARGIN * slowest), WAIT * STRETCH_LIMIT), words
+    return stretched_wait, words
 
 
 def _public(timeout=None):
@@ -184,6 +241,20 @@ class _Lease:
             raise reservations.Refused("The foreground lease changed before VoiceOver state access")
         return entry
 
+    def adopt_restoration(self):
+        """Adopt, for this lease's own restoration, the uncertainty a session of the same live run left when it could
+        not verify its own VoiceOver restoration, and nothing else (devices.unrecoverable_restoration): the entry's
+        revision, or None. On build-host on 2026-12-10 the run's guard met that marker, refused to restore over it
+        and left the lease uncertain with VoiceOver on, though its run was alive and held the lease (#496)."""
+        if self.uncertainty_revision is not None: return None
+        try: entry = self.record.entry(reservations.FOREGROUND)
+        except (reservations.Refused, OSError): return None
+        if entry is None or entry.get("ownerChatID") != self.owner or self._identity(entry) != self.identity:
+            return None
+        if devices.unrecoverable_restoration(entry) is not None: return None
+        self.uncertainty_revision = entry["revision"]
+        return entry["revision"]
+
     def uncertain(self, reason):
         # Never write into a subsequent holder's entry, even if a PID/owner string is reused.
         try:
@@ -282,17 +353,20 @@ def _set(lease, desired, reader, toggle, *, restoring=False, wait=None, poll=POL
     try:
         toggle()
         # A slow key command can outlast the conditions it started under. Sample at verification's start.
-        reading = stretch_reading() if wait is None else None
-        if reading is not None: wait = stretched(WAIT, reading)
-        deadline = time.monotonic() + wait
+        reading, bound, path = (stretch_reading(), None, _measured_path(lease)) if wait is None else (None, None, None)
+        if reading is not None: wait, bound = verification_bound(desired, reading, path)
+        began = time.monotonic()
+        deadline = began + wait
         while True:
             try:
-                if _known(lease, reader, restoring=restoring) == desired: return
+                if _known(lease, reader, restoring=restoring) == desired:
+                    if reading is not None: _keep_measurement(path, desired, time.monotonic() - began, reading)
+                    return
             except UnknownState:
                 # A temporary query failure while the known transition settles is bounded.
                 pass
             if time.monotonic() >= deadline:
-                evidence = f" ({waiting.stretch_words(reading)})" if reading is not None else ""
+                evidence = f" ({bound})" if bound is not None else ""
                 raise UnknownState(f"VoiceOver did not reach {'on' if desired else 'off'} within {wait:g}s{evidence}")
             time.sleep(poll)
     except Exception as error:
@@ -386,6 +460,66 @@ def recover_restoration(owner=None, *, record=None, by=None, read_state=None, to
     return original
 
 
+def abandoned_problem(entry):
+    """Why VoiceOver cannot be put back by itself for this mac-foreground entry, whose run's process is gone
+    (queuekeeper_mac_desktop.foreground.recover), or None: the original was recorded under this very lease, and any
+    uncertainty is a VoiceOver restoration a session or the run could not verify, with nothing else (#496)."""
+    original = entry.get("voiceOverOriginal")
+    if not isinstance(original, dict) or type(original.get("enabled")) is not bool:
+        return "it records no original VoiceOver state, so what to put back is not known"
+    if (original.get("reservedAt"), original.get("hostProcessIdentifier"), original.get("hostProcessStart")) != \
+            reservations.identity(entry):
+        return "its original VoiceOver state was recorded under another lease"
+    if entry.get("uncertain"):
+        marker = entry.get("voiceOverRestoration")
+        if not isinstance(marker, dict) or marker.get("verified") is not False:
+            return "its uncertainty is not an unverified VoiceOver restoration"
+    return None
+
+
+class _Claimed(_Lease):
+    """The lease of a run whose process is gone, as its automatic recovery claimed it: every query and key first
+    checks, by check, that the entry is still the one claimed."""
+
+    def __init__(self, entry, record, check):
+        self.owner, self.record, self._held = entry.get("ownerChatID"), record, check
+        self.identity, self.uncertainty_revision, self.scopes = self._identity(entry), entry["revision"], []
+
+    def check(self, *, restoring=False):
+        entry = self._held()
+        if self._identity(entry) != self.identity:
+            raise reservations.Refused("The foreground lease changed before VoiceOver state access")
+        return entry
+
+    def adopt_restoration(self):
+        return None
+
+    def uncertain(self, reason):
+        """The recovery records its own failure (Record.recovery_failed)."""
+
+
+def recover_abandoned(entry, *, check, said, record=None, read_state=None, toggle=None):
+    """Put VoiceOver back to the original entry's run recorded, the run's process being gone and its work proven
+    stopped (queuekeeper_mac_desktop.foreground.recover, which registers this through the plugin's lane hooks): read
+    it, set the original again as a run's guard does after a failed transition, watching it hold for a stretched
+    SETTLE, at most RESTORE_ATTEMPTS times, each key's verification bounded by measured transitions
+    (verification_bound). Returns what it read and did, as sentences for the recovery's record; raises when the
+    original is not restored and verified."""
+    record = record or reservations.Record()
+    original = entry["voiceOverOriginal"]["enabled"]
+    lease = _Claimed(entry, record, check)
+    reader, toggle = read_state or _read, toggle or _toggle
+    words = lambda value: "on" if value else "off"
+    with guard.restoring_signals():
+        found = _known(lease, reader, restoring=True)
+        said(f"VoiceOver read {words(found)}; the run recorded {words(original)} at its start")
+        _restore(lease, original, reader, toggle, settle=True)
+    said(f"VoiceOver restored to original {words(original)}")
+    return [f"VoiceOver read {words(found)} and the run recorded {words(original)} at its start"
+            + ("" if found == original else f"; Command-F5 put it back to {words(original)}")
+            + ", which then held through a stretched settle window"]
+
+
 @contextlib.contextmanager
 def preserved(owner=None, *, target=None, record=None, read_state=None, toggle=None, said=None, settle=None):
     """Capture after acquisition; optionally choose target; restore before lease release.
@@ -422,8 +556,16 @@ def preserved(owner=None, *, target=None, record=None, read_state=None, toggle=N
                 # bounded restoration is delivered only after the original state is verified.
                 with guard.restoring_signals():
                     try:
+                        # A session of this live run that could not verify its own restoration leaves it to this one.
+                        adopted = lease.adopt_restoration()
+                        if adopted is not None:
+                            said(f"VoiceOver restoring over a session's unverified restoration at revision {adopted}")
                         _restore(lease, original, reader, toggle,
-                                 settle=bool(failures) if settle is None else settle)
+                                 settle=True if adopted is not None else bool(failures) if settle is None else settle)
+                        if adopted is not None:
+                            devices.restoration_recovered(lease.record, reservations.FOREGROUND, owner=lease.owner,
+                                                          revision=adopted, by=f"{lease.owner}'s VoiceOver guard")
+                            lease.uncertainty_revision = None
                         said(f"VoiceOver restored to original {'on' if original else 'off'}")
                     except BaseException as error:
                         lease.uncertain(f"VoiceOver original state restoration was not verified: {error}")

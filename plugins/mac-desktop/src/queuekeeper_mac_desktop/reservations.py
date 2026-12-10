@@ -57,7 +57,7 @@ DEFERRED = "physicalDevicesRecordedOn"
 MANAGED = {"revision", "ownerChatID", "lastOwnerChatID", "previousLease", "recovery", "importedFrom",
            "importedVersions", "uncertainReason", "hostProcessStart", "approval", "ownedProcesses", "frontmost",
            "launchedApps", "appsQuit", "openedWindows", "notifications", "runRecoveries", "runRecoveryFailed",
-           offload_host.PHYSICAL_DEVICE}
+           "automaticRecovery", offload_host.PHYSICAL_DEVICE}
 # Sessions waiting in line for an entry, by its key, kept beside the entries.
 QUEUES = "queues"
 # Seconds between looks at an entry while `take` waits for it.
@@ -241,6 +241,84 @@ def running(entry):
     """The processes an entry records as its own that still run with their recorded start."""
     return [item for item in entry.get("ownedProcesses", [])
             if isinstance(item, dict) and item.get("start") and process_start(item.get("pid")) == item["start"]]
+
+
+def carriers(owner):
+    """The PIDs of this account's processes, other than this one, whose environment names owner as the session they
+    act for (OWNER), as foreground.slot sets it for a run's every command; None when the environments cannot be
+    read. `ps -E` shows an account's own processes' environments after their command lines."""
+    plain = offload_host.listing(["ps", "-axww", "-o", "pid=,command="])
+    shown = offload_host.listing(["ps", "-E", "-axww", "-o", "pid=,command="])
+    if plain is None or shown is None: return None
+
+    def lines(text):
+        found = {}
+        for line in text.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if pid.isdigit(): found[int(pid)] = command
+        return found
+    commands, environments, marker, found = lines(plain), lines(shown), f"{OWNER}={owner}", []
+    # A listing that failed is empty, not a proof that nothing carries the lease: each must show this process.
+    if os.getpid() not in commands or os.getpid() not in environments: return None
+    for pid, text in environments.items():
+        if pid == os.getpid(): continue
+        # Only what follows the command line is its environment: a command's own words may name the owner.
+        environment = text[len(commands[pid]):] if pid in commands and text.startswith(commands[pid]) else text
+        at = environment.find(f" {marker}")
+        while at >= 0:
+            end = at + 1 + len(marker)
+            if end == len(environment) or environment[end] == " ":
+                found.append(pid)
+                break
+            at = environment.find(f" {marker}", end)
+    return found
+
+
+def abandoned(entry):
+    """Why the work of the run that holds entry, another Mac's mac-foreground, is not proven to have stopped, or None
+    when it is: what an automatic recovery needs before it puts back what the run changed (foreground.recover).
+
+    The run was queuekeeper's own (foreground.slot, whose owner names its process on this Mac), on a Mac whose
+    settings say it takes foreground work; its process has ended, or its PID names another process; no process it
+    recorded as its own runs; no process of the account still carries its lease in QUEUEKEEPER_DEVICE_OWNER; nothing
+    but a restoration a plugin can verify left it uncertain; and no earlier automatic recovery of it failed. A
+    session's own reservation, on a workstation within the owner's window, is never recovered by itself."""
+    if not takes_foreground():
+        return "this Mac is a workstation, whose foreground only the session that reserved it or the owner recovers"
+    pid, start, owner = entry.get("hostProcessIdentifier"), entry.get("hostProcessStart"), entry.get("ownerChatID")
+    if not entry.get("activeRun") or type(pid) is not int or pid <= 0 or not isinstance(start, str):
+        return "it records no run whose process can be checked"
+    if owner != f"queuekeeper {pid} on {offload_host.mac_name()}":
+        return f"it is held by {owner}, not by a queuekeeper run on this Mac"
+    if entry.get("uncertainReason") or entry.get("state") == "restoration-unverified":
+        return f"its uncertainty is not only a restoration: {entry.get('uncertainReason') or entry.get('state')}"
+    claim = entry.get("automaticRecovery")
+    if isinstance(claim, dict) and tuple(claim.get("identity") or ()) == identity(entry):
+        if claim.get("failed"):
+            return f"its automatic recovery failed: {claim['failed']}"
+        if recovering(entry) is not None:
+            return f"process {claim.get('pid')} is recovering it"
+        return f"its automatic recovery by process {claim.get('pid')} ended without a result"
+    if process_start(pid) == start:
+        return f"its run's process {pid} still runs"
+    alive = running(entry)
+    if alive:
+        return f"its own processes {', '.join(str(item['pid']) for item in alive)} still run"
+    found = carriers(owner)
+    if found is None:
+        return "the processes' environments could not be read, so whether any still works for it is not known"
+    if found:
+        return f"process{'es' if len(found) > 1 else ''} {', '.join(map(str, sorted(found)))} still carry its lease"
+    return None
+
+
+def recovering(entry):
+    """The PID of a live process recovering entry by itself (Record.claim_recovery), or None."""
+    claim = entry.get("automaticRecovery") if isinstance(entry, dict) else None
+    if not isinstance(claim, dict) or claim.get("failed") or tuple(claim.get("identity") or ()) != identity(entry):
+        return None
+    pid, start = claim.get("pid"), claim.get("start")
+    return pid if type(pid) is int and pid > 0 and isinstance(start, str) and process_start(pid) == start else None
 
 
 def waiting(record, key):
@@ -546,6 +624,29 @@ class Record:
             return entry
         return self._change(key, revision, change)
 
+    def claim_recovery(self, key, *, revision, by):
+        """Mark key's entry, at revision, as being recovered by this process, so that no other recovers it at the same
+        time and every step of the recovery can check that the entry is still the one it claimed. The caller has
+        found, by abandoned, that the run's work stopped at revision, which the record checks; abandoned's listings
+        are not repeated under the record's lock, which every other change waits for."""
+        def change(current, _record):
+            if current is None or condition(current) not in ("orphan", "uncertain"):
+                raise Refused(f"{key} is {condition(current) if current else 'absent'}, not left by a run; "
+                              "nothing was changed")
+            return {**current, "automaticRecovery": {"by": by, "pid": os.getpid(), "start": process_start(os.getpid()),
+                                                     "at": now(), "identity": list(identity(current))}}
+        return self._change(key, revision, change)
+
+    def recovery_failed(self, key, *, revision, reason):
+        """Record on key's entry, at revision, that this process's automatic recovery of it could not put back and
+        verify what the run left, so that nothing tries it by itself again: attended recovery follows."""
+        def change(current, _record):
+            claim = (current or {}).get("automaticRecovery") or {}
+            if claim.get("pid") != os.getpid():
+                raise Refused(f"{key} is not being recovered by this process; nothing was changed")
+            return {**current, "automaticRecovery": {**claim, "failed": reason, "failedAt": now()}}
+        return self._change(key, revision, change)
+
     def _named(self, device):
         """Refuse a device identifier this record does not take. This record, which knows no devices, takes any."""
 
@@ -657,7 +758,11 @@ def describe(key, entry, line=(), window=True, held=(), notes=(), hints=()):
             parts.append(f"run process {entry.get('hostProcessIdentifier')} is gone or unrecorded; kept for attended recovery")
         if state == "uncertain":
             parts.append((entry.get("uncertainReason") or "termination or restoration is unverified")
-                         + "; kept for attended recovery")
+                         + ("; the next foreground run recovers it by itself once its work has stopped, or says why "
+                            "it needs attended recovery" if key == FOREGROUND and takes_foreground()
+                            else "; kept for attended recovery"))
+        failed = (entry.get("automaticRecovery") or {}).get("failed")
+        if failed: parts.append(f"its automatic recovery failed: {failed}")
         if entry.get("launchedApps"):
             parts.append(f"launched apps: {', '.join(entry['launchedApps'])}")
     parts.extend(notes)
