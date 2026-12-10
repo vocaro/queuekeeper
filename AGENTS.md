@@ -120,18 +120,20 @@ are evidence, not caches.
 
 See [the merge queue](doc/developer_guide.md#the-merge-queue) for queue operation and [spelling](doc/developer_guide.md#spelling) for spelling.
 
-<!-- queuekeeper:agents begin sha256=c5be0e00bc1dc440 -- written by `qk agents setup`; `qk agents remove` takes it out -->
-Never push to main. Commit on your own branch, then run `qk land --wait` as a
-background command and follow it to its result. Exit 0 means landed, 1 means it came back
+<!-- queuekeeper:agents begin sha256=e12b04de3ff2babc -- written by `qk agents setup`; `qk agents remove` takes it out -->
+Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
+background command from your own session's folder, even when the branch is checked out in
+another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
 with a reason, and 75 means the queue is held or still waiting. If the wait is interrupted, the
-entry still lands: follow it with `qk queue wait ID`, or run the same `qk land --wait` again,
+entry still lands: follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again,
 which follows the entry already queued. Run tests and builds with `qk run LANE` or
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
-`origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait`
-with no redirect or wrapper: the background command's output file and exit status already hold the
-result, and a permission rule that allows `qk land` may not match a wrapped one.
+`origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait BRANCH`
+bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit
+status already hold the result, and a permission rule that allows `qk land` matches only the bare
+command, leaving a compound one to Claude Code auto mode's classifier, which may refuse it.
 <!-- queuekeeper:agents end -->
