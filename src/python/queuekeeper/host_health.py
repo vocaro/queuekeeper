@@ -106,3 +106,59 @@ def warnings(reading, where):
     """qk doctor's warning for a Mac short of memory (assessed), or none."""
     found = assessed(reading, where)
     return [f"{found[0]}. {found[1][0].upper()}{found[1][1:]}"] if found else []
+
+
+# What admission judges a Mac by, as one reading: its CPU's busy share against its limit, its load, its memory
+# pressure, whether its screen is locked, whether it is short of memory, and what kind of Mac it is.
+
+# The memory pressure levels' names, as dispatch/source.h gives them (PRESSED).
+MEMORY = {1: "normal", **PRESSED}
+# The kinds of Mac a hardware reading tells apart; any other is "other".
+KINDS = ("laptop", "desktop")
+
+
+def measured(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def hardware(found):
+    """A Mac's model and kind from its pressure answer (offload_host.hardware): its kind `other` when unknown or
+    absent, as from another Mac whose toolkit predates the reading."""
+    found = found if isinstance(found, dict) else {}
+    model = found.get("model") if isinstance(found.get("model"), str) else None
+    return {"model": model, "kind": found.get("kind") if found.get("kind") in KINDS else "other"}
+
+
+def condition(pressure, screen, where="this Mac"):
+    """What a Mac's pressure answer (offload_host.pressure) and its screen reading (offload_host.screen) say. What
+    either lacks is None. health is the warning of a Mac short of memory that the pressure answer's health reading
+    gives (warnings), where naming the Mac, or None, and shortage the same reading's parts (shortage)."""
+    pressure, screen = (found if isinstance(found, dict) else {} for found in (pressure, screen))
+    return {"cpuBusy": measured(pressure.get("cpuBusy")), "busyLimit": measured(pressure.get("busyLimit")),
+            "load": measured(pressure.get("load")), "memory": MEMORY.get(pressure.get("memory")),
+            "screen": screen.get("state") if screen.get("state") in ("locked", "unlocked") else "unknown",
+            "error": pressure.get("error"), "health": (warnings(pressure.get("health"), where) or [None])[0],
+            "shortage": shortage(pressure.get("health")), "hardware": hardware(pressure.get("hardware"))}
+
+
+def over_limit(found):
+    """Whether a Mac's CPU is at or over the busy share at which admission opens no further slot (condition)."""
+    found = found or {}
+    return measured(found.get("cpuBusy")) is not None and measured(found.get("busyLimit")) is not None \
+        and found["cpuBusy"] >= found["busyLimit"]
+
+
+def holding_back(found):
+    """What in a Mac's condition holds work back, each one of "cpu", "memory", "shortage" and "screen"."""
+    found = found or {}
+    return [name for name, holds in (("cpu", over_limit(found)), ("memory", found.get("memory") in PRESSED.values()),
+                                     ("shortage", bool(found.get("health"))), ("screen", found.get("screen") == "locked"))
+            if holds]
+
+
+def standing(state, found):
+    """How a Mac stands, by whether admission read it (state, "observed" when it did) and its condition: bad when it
+    was not read or its condition could not be; warning when something holds work back (holding_back); else good."""
+    found = found or {}
+    if state != "observed" or found.get("error"): return "bad"
+    return "warning" if holding_back(found) else "good"

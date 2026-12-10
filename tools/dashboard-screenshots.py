@@ -467,11 +467,18 @@ OTHER_LOGS = {"orbit-game": [{"name": "worker.log", "size": 20117, "modified": a
               "harbor-mac": [{"name": "worker.log", "size": 6342, "modified": ago(6800)}]}
 
 
+def presented(tab, answer, *arguments, **options):
+    """A panel's made-up figures with its words added (its present), as the server answers; as they are for a
+    checkout whose panel has no present yet, so that --compare can draw an older checkout's page too."""
+    present = getattr(panels.load(tab), "present", None)
+    return present(answer, *arguments, **options) if present else answer
+
+
 def everywhere(tab, query, data=MADE_UP):
     """What a tab is answered for every repository at once, from each one's made-up answer."""
     if tab == "farm":  # the Macs are every project's already; the flow map is every repository's queue
         queue = panels.load("queue")
-        return {**PANELS["farm"], "flow": queue.flow_map(queue.combine([(name, found["queue"], None) for name, found in data.items()]))}
+        return presented("farm", {**PANELS["farm"], "flow": queue.flow_map(queue.combine([(name, found["queue"], None) for name, found in data.items()]))})
     if tab == "about": return panels.load("about").answer()
     if tab == "logs":
         listed = sorted(({**log, "repository": name} for name, found in ((REPOSITORY, LOGS), *OTHER_LOGS.items()) for log in found),
@@ -480,7 +487,8 @@ def everywhere(tab, query, data=MADE_UP):
         found = logs(query)
         return {**found, "repository": query.get("repository"), "log": {**found["log"], "repository": query.get("repository")},
                 "logs": listed, "unread": []}
-    return panels.load(tab).combine([(name, found[tab], None) for name, found in data.items()])
+    combined = panels.load(tab).combine([(name, found[tab], None) for name, found in data.items()])
+    return presented(tab, combined, query, several=True) if tab == "history" else combined
 
 
 def logs(query):
@@ -527,8 +535,10 @@ class App(server.App):
                             if entry["id"] == query["admission"]:
                                 detail = {**entry, "state": state, "host": host["name"], "kind": "ordinary", "pid": 4021,
                                           "process": "running", "origin": {"repository": "fieldnotes", "branch": "codex/sync-tests"}}
-                return {**PANELS["farm"], "admission": detail, "flow": None}
-            if parts[3] == "farm": return {**own["farm"], "flow": panels.load("queue").flow_map(own["queue"], REPOSITORY)}
+                return presented("farm", {**PANELS["farm"], "admission": detail, "flow": None}, REPOSITORY)
+            if parts[3] == "farm":
+                return presented("farm", {**own["farm"], "flow": panels.load("queue").flow_map(own["queue"], REPOSITORY)}, REPOSITORY)
+            if parts[3] == "history": return presented("history", own["history"], query)
             return logs(query) if parts[3] == "logs" else own[parts[3]]
         raise server.Refused(404, "no such address")
 

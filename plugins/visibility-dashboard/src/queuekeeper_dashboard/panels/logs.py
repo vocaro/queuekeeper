@@ -10,7 +10,7 @@ import os
 import re
 import stat
 
-from queuekeeper import farm
+from queuekeeper import farm, trends
 from . import each
 
 TITLE, ORDER = "Logs", 100
@@ -62,11 +62,10 @@ def described(repository, found):
         if event["kind"] in ("gate.began", "gate.ended"):
             (began.add if event["kind"] == "gate.began" else began.discard)(f"{event.get('round')}-{event.get('lane')}.log")
     if ended:
-        from . import load
         try: names = {mac["ssh"]: mac["name"] for mac in farm.read()}
         except Exception:  # noqa: BLE001 - a farm list that cannot be read leaves each Mac as the journal names it
             names = {}
-        mac_name = load("history").mac_name
+        mac_name = trends.mac_name
     for log in found:
         named = NAMED.fullmatch(log["name"])
         if not named: continue

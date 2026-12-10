@@ -1,202 +1,187 @@
-"""The Trends tab, whose address is still `history`: each of the last PERIOD days, what landed, came back and was
-found flaky and how long passing gates took against their usual time, for the page to set the last 7 or 30 days
-against the ones before; today's lane runs on each Mac, when work has landed by day and hour, how long passing
-gates take, and each lane's timing baseline on this Mac beside its recent passing runs (baselines); and every repository's at once (everywhere), each repository's own answer combined (combine). What is
-happening now is the Now tab's (queue), and what happened, round by round, the Activity tab's (activity)."""
-import os
-from pathlib import Path
-import re
-import statistics
+"""The Trends tab, whose address is still `history`: what landed, came back and was found flaky over the last 7 or
+30 days against the ones before, today's lane runs on each Mac, when work has landed by day and hour, how long
+passing gates take, and each lane's timing baseline on this Mac beside its recent passing runs; and every
+repository's at once (everywhere), each repository's own figures combined (combine). What is happening now is the
+Now tab's (queue), and what happened, round by round, the Activity tab's (activity).
+
+facts and combine give the journal's figures (queuekeeper.trends); present adds what the page draws, in its words,
+so that the page's script decides nothing (the developer guide's "Python decides, the page draws")."""
+import math
 import time
 
-from queuekeeper import config as configuration, farm, lane_timing
+from queuekeeper import lane_timing, trends
 from . import each
+from .. import now as words
 
 TITLE, ORDER = "Trends", 40
-PERIOD = 60  # the days daily covers, today last: twice the longest period the page sets against the one before
+TONES = {"passed": "good", "unmeasured": "unknown", "failed": "danger", "running": "active"}
+SAID = {"passed": "passed", "unmeasured": "unmeasured"}
 
 
-def midnight(now):
-    """Local midnight before now, in seconds."""
-    return time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-
-
-def totals(journal, now):
-    """The totals from local midnight to now, by the journal."""
-    start = midnight(now)
-    day = [event for event in journal if start <= event.get("time", 0) <= now]
-    kinds = [event["kind"] for event in day]
-    gates = [event["seconds"] for event in day if event["kind"] == "gate.ended" and event.get("lane") == "gate"
-             and event.get("status") == 0 and isinstance(event.get("seconds"), (int, float))]
-    return {"landed": kinds.count("entry.landed"), "cameBack": kinds.count("entry.failed") + kinds.count("entry.conflict"),
-            "failed": kinds.count("entry.failed"), "conflict": kinds.count("entry.conflict"), "removed": kinds.count("entry.removed"),
-            "flaky": kinds.count("test.flaky"), "rounds": kinds.count("round.began"),
-            "medianGateSeconds": round(statistics.median(gates)) if gates else None}
-
-
-DAYS = 7  # the days the landings' heatmap covers, today last
-RUNS = 60  # the passing gate runs the durations' chart covers, newest
-
-
-def mac_name(said, names):
-    """A Mac as the journal names it, by its farm name where one is known, or None for this Mac. Earlier toolkits
-    wrote "this Mac (HOST)" and "the second Mac (SSH DESTINATION)"; names maps a farm Mac's SSH destination to its
-    name."""
-    if not isinstance(said, str) or not said: return None
-    found = re.fullmatch(r"(this Mac|the second Mac) \((.+)\)", said)
-    if found and found[1] == "this Mac": return None
-    said = found[2] if found else said
-    return names.get(said, said)
-
-
-def gate_runs(journal, now):
-    """Each lane run that ended today with its seconds, oldest first: when it began and ended, its lane, whether it
-    passed (0), failed or went unmeasured (3), the Mac that ran it, None for this Mac, and its log's name."""
-    start = midnight(now)
-    try: names = {mac["ssh"]: mac["name"] for mac in farm.read()}
-    except Exception:  # noqa: BLE001 - a farm list that cannot be read leaves each Mac as the journal names it
-        names = {}
-    return [{"began": event["time"] - event["seconds"], "ended": event["time"], "lane": event.get("lane"),
-             "status": event.get("status"), "mac": mac_name(event.get("mac"), names), "round": event.get("round"),
-             "log": os.path.basename(event["log"]) if isinstance(event.get("log"), str) else None}
-            for event in journal if event["kind"] == "gate.ended" and event.get("time", 0) >= start
-            and isinstance(event.get("seconds"), (int, float)) and event["seconds"] > 0]
-
-
-def landings(journal, now):
-    """How many entries landed in each hour of the last DAYS days, oldest day first, each day as its local midnight
-    and 24 counts; days before the journal's first event are left out, since it cannot say."""
-    today, first = midnight(now), min((event.get("time", now) for event in journal), default=now)
-    days = [midnight(today - 86400 * back + 3600) for back in reversed(range(DAYS))]
-    days = [day for day in days if day + 86400 > first]
-    counts = {day: [0] * 24 for day in days}
-    for event in journal:
-        at = event.get("time")
-        if event["kind"] != "entry.landed" or not isinstance(at, (int, float)): continue
-        day = midnight(at)
-        if day in counts: counts[day][time.localtime(at).tm_hour] += 1
-    return [{"day": day, "hours": counts[day]} for day in days]
-
-
-def daily(journal, now):
-    """Each of the last PERIOD days, oldest first, as its local midnight: how many entries landed and came back,
-    how many tests were found flaky, the median of its passing gate runs' seconds, and each of those runs as a share
-    of the median of every passing gate run over the PERIOD days, which a repository's runs are measured by alone,
-    so that days, and repositories, whose gates differ in length can be set side by side. Days before the journal's
-    first event are left out, since it cannot say what happened on them."""
-    today, first = midnight(now), min((event.get("time", now) for event in journal), default=now)
-    days = [day for day in (midnight(today - 86400 * back + 3600) for back in reversed(range(PERIOD))) if day + 86400 > first]
-    found = {day: {"day": day, "landed": 0, "cameBack": 0, "flaky": 0, "gates": []} for day in days}
-    for event in journal:
-        at = event.get("time")
-        if not isinstance(at, (int, float)): continue
-        one = found.get(midnight(at))
-        if one is None: continue
-        kind = event["kind"]
-        if kind == "entry.landed": one["landed"] += 1
-        elif kind in ("entry.failed", "entry.conflict"): one["cameBack"] += 1
-        elif kind == "test.flaky": one["flaky"] += 1
-        elif kind == "gate.ended" and event.get("lane") == "gate" and event.get("status") == 0 \
-                and isinstance(event.get("seconds"), (int, float)) and event["seconds"] > 0:
-            one["gates"].append(event["seconds"])
-    usual = statistics.median([seconds for one in found.values() for seconds in one["gates"]] or [0]) or None
-    for one in found.values():
-        gates = one.pop("gates")
-        one["medianGateSeconds"] = round(statistics.median(gates)) if gates else None
-        one["gateShares"] = [round(seconds / usual, 2) for seconds in gates] if usual else []
-    return [found[day] for day in days]
-
-
-def gate_seconds(journal):
-    """The seconds of the last RUNS passing runs of the gate lane, oldest first."""
-    return [round(event["seconds"]) for event in journal if event["kind"] == "gate.ended" and event.get("lane") == "gate"
-            and event.get("status") == 0 and isinstance(event.get("seconds"), (int, float))][-RUNS:]
-
-
-LANE_RUNS = 40  # the passing runs of each lane the baselines' chart draws, newest, before a stale mark among them
-
-
-def baselines(root, entries=None):
-    """Each lane's timing baseline on this Mac (lane_timing), as `qk timing show` gives it, beside the seconds of
-    its newest LANE_RUNS passing runs, oldest first, as [epoch time, seconds], those before its last stale mark among
-    them, so that the page can draw the baseline's p90 and the lane's fail threshold against them and mark where the
-    history was marked stale. A lane with fewer than lane_timing.FEWEST passing runs since then has no baseline.
-    countedFrom is the time of the oldest run the baseline counts, its newest lane_timing.RECENT since the mark, or
-    None with none since it, so that the page fades every run the baseline leaves out, for age as well as for the
-    mark (vocaro/queuekeeper#280)."""
-    try:
-        config = configuration.load(root)
-        from queuekeeper import cli
-        project = cli.project_name(Path(root), config)
-    except Exception:  # noqa: BLE001 - a configuration that cannot be read leaves the tab without baselines
-        return []
-    entries = lane_timing.read() if entries is None else entries
-    marks = lane_timing.stale_marks(project, entries)
-    rows = []
-    for name in lane_timing.lanes_of(config):
-        settings = config["lanes"][name].get("timing")
-        settings = settings if isinstance(settings, dict) else {}
-        found = lane_timing.baseline(project, name, entries)
-        try: limit = lane_timing.fail_seconds(settings, found)
-        except ValueError: limit = None
-        every = [[entry["time"], entry["seconds"]] for entry in entries if entry.get("event") == "run"
-                 and entry.get("project") == project and entry.get("lane") == name
-                 and lane_timing.number(entry.get("seconds"))]
-        since = lane_timing.stale_since(marks, name)
-        counted = [run for run in every if since is None or run[0] > since][-lane_timing.RECENT:]
-        runs = every[-LANE_RUNS:]
-        rows.append({"lane": name, "runs": runs, "baseline": found, "fail": settings.get("fail"),
-                     "failSeconds": round(limit, 1) if limit else None,
-                     "minSamples": settings.get("minSamples", lane_timing.MIN_SAMPLES) if "fail" in settings else None,
-                     "staleSince": since, "countedFrom": counted[0][0] if counted else None})
-    return rows
-
-
-def data(repository, query):
+def facts(repository):
+    """A repository's figures, by its journal (queuekeeper.trends)."""
     journal, now = repository.events(), time.time()
-    return {"today": totals(journal, now),
+    return {"today": trends.totals(journal, now),
             # Yesterday from its midnight to this time of day, for the change beside each of today's totals.
-            "yesterday": totals(journal, now - 86400), "gates": gate_runs(journal, now), "landings": landings(journal, now),
-            "gateSeconds": gate_seconds(journal), "daily": daily(journal, now), "baselines": baselines(repository.root),
+            "yesterday": trends.totals(journal, now - 86400), "gates": trends.gate_runs(journal, now),
+            "landings": trends.landings(journal, now), "gateSeconds": trends.gate_seconds(journal),
+            "daily": trends.daily(journal, now), "baselines": trends.baselines(repository.root),
             "fewest": lane_timing.FEWEST}
 
 
-SUMMED = ("landed", "cameBack", "failed", "conflict", "removed", "flaky", "rounds")
-
-
 def combine(parts):
-    """Every repository's History at once, from parts, [(name, its History answer (data), None)] or (name, None,
-    why it cannot be read): the day's totals summed beside yesterday's, a row for each repository with its own day
-    and gate times, every lane run on the Macs they share, landings summed by day and hour, and each day's counts
-    summed with every repository's gate runs as shares of its own usual time. A gate time is a repository's alone, so
-    no median of seconds is taken across them. A run carries its repository's name."""
+    """Every repository's figures at once, from parts, [(name, its figures (facts), None)] or (name, None, why it
+    cannot be read): the day's totals summed beside yesterday's, a row for each repository with its own day and
+    gate times, every lane run on the Macs they share, landings summed by day and hour, and each day's counts summed
+    with every repository's gate runs as shares of its own usual time. A run carries its repository's name."""
     read = [(name, found) for name, found, _ in parts if found]
-    def day(key):
-        return {**{name: sum(found[key].get(name) or 0 for _, found in read) for name in SUMMED}, "medianGateSeconds": None}
-    landings = {}
-    for _, found in read:
-        for one in found["landings"]:
-            hours = landings.setdefault(one["day"], [0] * 24)
-            for hour, count in enumerate(one["hours"]): hours[hour] += count
     rows = [{"name": name, "error": why} if found is None else
             {"name": name, "today": found["today"], "yesterday": found["yesterday"], "gateSeconds": found["gateSeconds"]}
             for name, found, why in parts]
     tagged = lambda key: [{**one, "repository": name} for name, found in read for one in found.get(key) or []]
-    days = {}
-    for _, found in read:
-        for one in found["daily"]:
-            kept = days.setdefault(one["day"], {"day": one["day"], "landed": 0, "cameBack": 0, "flaky": 0,
-                                                "medianGateSeconds": None, "gateShares": []})
-            for key in ("landed", "cameBack", "flaky"): kept[key] += one[key]
-            kept["gateShares"] += one["gateShares"]
-    return {"today": day("today"), "yesterday": day("yesterday"), "repositories": rows,
+    return {"today": trends.summed([found["today"] for _, found in read]),
+            "yesterday": trends.summed([found["yesterday"] for _, found in read]), "repositories": rows,
             "gates": sorted(tagged("gates"), key=lambda run: run["began"]),
-            "landings": [{"day": at, "hours": landings[at]} for at in sorted(landings)],
-            "daily": [days[at] for at in sorted(days)], "baselines": tagged("baselines"), "fewest": lane_timing.FEWEST}
+            "landings": trends.summed_landings([found["landings"] for _, found in read]),
+            "daily": trends.summed_daily([found["daily"] for _, found in read]), "baselines": tagged("baselines"),
+            "fewest": lane_timing.FEWEST}
+
+
+def data(repository, query):
+    return present(facts(repository), query)
 
 
 def everywhere(repositories, query):
-    return combine(each(repositories, lambda repository: data(repository, query)))
+    return present(combine(each(repositories, facts)), query, several=True)
+
+
+# What the page draws, in its words.
+
+def whole(value):
+    """value rounded to a whole number, a half up, as the page has always shown it."""
+    return math.floor(value + 0.5)
+
+
+def chip(found, said, same, against):
+    """A change (trends.change) as a chip beside a number: {text, tone, title}, or None for no change to show."""
+    if not found: return None
+    if found["direction"] == "same": return {"text": "same", "tone": "flat", "title": same}
+    return {"text": ("▲ " if found["direction"] == "up" else "▼ ") + said(abs(found["by"])), "tone": found["tone"],
+            "title": against}
+
+
+def period(days, span, several):
+    """The period's numbers (trends.period): each {label, value, caption, change, chart}, chart a sparkline's
+    values, oldest first, whether it is bars, its tone and its title."""
+    found = trends.period(days, span)
+    span = found["span"]
+    same, against = f"The same as the {span} days before", f"Against the {span} days before"
+    chart = lambda key, **more: {"values": found[key]["daily"], "title": f"Each of the last {span} days, oldest first", **more}
+    percent = lambda value: "–" if value is None else f"{whole(value)}%"
+    points = lambda value: f"{whole(value)} pts"
+    count = lambda value: str(whole(value))
+    last = found["last"] or {}
+    usual = "of each repository's usual" if several else "of usual" + (
+        f" · today {words.span(last['medianGateSeconds'])}" if last.get("medianGateSeconds") else "")
+    landed, back, gate, flaky = (found[key] for key in ("landed", "cameBack", "gateTime", "flaky"))
+    return {"span": span, "spans": list(trends.SPANS), "heading": f"Over the last {span} days",
+            "note": f" against the {span} before",
+            "numbers": [
+                {"label": "Landed per day", "value": "–" if landed["value"] is None else count(landed["value"]),
+                 "caption": f"{landed['total']} in all", "change": chip(landed["change"], count, same, against),
+                 "chart": chart("landed", bars=True, tone="good")},
+                {"label": "Came back", "value": percent(back["value"]), "caption": "of what settled",
+                 "change": chip(back["change"], points, same, against), "chart": chart("cameBack", tone="danger")},
+                {"label": "Gate time", "value": percent(gate["value"]), "caption": usual,
+                 "change": chip(gate["change"], points, same, against), "chart": chart("gateTime")},
+                {"label": "Flaky tests", "value": str(flaky["value"]), "caption": "found",
+                 "change": chip(flaky["change"], count, same, against), "chart": chart("flaky", bars=True, tone="warning")}]}
+
+
+def runs(found, several):
+    """Today's lane runs (trends.gate_runs) for the page's lanes of Macs: the Macs in order, and each run with its
+    Mac, how it ended and its tone, whether it is the gate's, and what a pointer over it is told."""
+    rows = []
+    for run in found:
+        ended = trends.outcome(run.get("status"))
+        rows.append({**run, "mac": run.get("mac") or trends.THIS_MAC, "outcome": ended, "tone": TONES[ended],
+                     "main": run.get("lane") == "gate",
+                     "title": [f"{run['repository']} · " if several and run.get("repository") else "",
+                               f"{run.get('lane')} {SAID.get(ended, 'exited ' + str(run.get('status')))} · "
+                               f"{words.span(run['ended'] - run['began'])} · ended ", words.at(run["ended"], "clock")]})
+    macs = trends.macs(found)
+    return {"macs": macs, "rows": rows,
+            "repositories": sorted({run["repository"] for run in found if run.get("repository")}),
+            "label": f"{words.plural(len(found), 'lane run')} today on {words.plural(len(macs), 'Mac')}",
+            "empty": "No lane has finished today."}
+
+
+def durations(seconds):
+    """How long passing gates took (trends.durations), each bin with what a pointer over it is told."""
+    found = trends.durations(seconds)
+    note = f"Last {words.plural(len(seconds), 'passing run')}" if seconds else ""
+    if not found: return {"note": note, "empty": "Too few passing gate runs to chart yet."}
+    middle = words.span(found["middle"])
+    return {**found, "note": note, "said": f"median {middle}", "label": f"Passing gate durations, median {middle}",
+            "bins": [{**one, "title": f"{words.plural(one['count'], 'run')} of {one['from']}–{one['from'] + found['width']} min"}
+                     for one in found["bins"]]}
+
+
+def lane(one, fewest):
+    """A lane's baseline (trends.baselines) as the Lane timing table says it."""
+    found, stale = one.get("baseline"), one.get("staleSince")
+    runs_ = one.get("runs") or []
+    shown = {**one,
+             "points": [{"at": at, "seconds": seconds, "counted": trends.counted([at, seconds], stale, one.get("countedFrom")),
+                         "title": [f"{words.span(seconds)} · ", words.at(at, "clock")]} for at, seconds in runs_],
+             "label": f"{one['lane']}: {words.plural(len(runs_), 'recent passing run')}"
+                      + (f", p90 {words.span(found['p90'])}" if found else ", no baseline yet"),
+             "empty": "No passing run yet", "stale": ["Marked stale ", words.at(stale, "clock")] if stale else None}
+    if found:
+        shown["said"] = {"p90": words.span(found["p90"]), "p90Title": f"p90 {words.span(found['p90'])}",
+                         "rest": f" · median {words.span(found['median'])} · {words.plural(found['samples'], 'run')}"}
+    else:
+        shown["said"] = {"none": f"Too few passing runs for a baseline: {trends.since_stale(runs_, stale)} of {fewest}"
+                                 + (" since it was marked stale" if stale else "")}
+    if one.get("failSeconds"):
+        shown["failing"] = {"value": words.span(one["failSeconds"]), "rest": f" ({one['fail']})",
+                            "title": f"Fails past {words.span(one['failSeconds'])}"}
+    elif one.get("fail"):
+        shown["failing"] = {"pending": f"{one['fail']} after {one['minSamples']} runs",
+                            "title": f"Applies once the baseline has {one['minSamples']} runs"}
+    return shown
+
+
+def repository_row(one):
+    """A repository's row in By repository: its day beside yesterday's."""
+    if one.get("error"): return {**one, "said": f"Cannot be read: {one['error']}"}
+    today, yesterday = one["today"], one.get("yesterday") or {}
+    return {**one, "landedChange": chip(trends.change(today.get("landed"), yesterday.get("landed"), "more"), str,
+                                        "The same as yesterday at this time",
+                                        f"{yesterday.get('landed')} yesterday at this time"),
+            "medianGate": words.span(today["medianGateSeconds"]) if trends.number(today.get("medianGateSeconds")) else "–"}
+
+
+def present(answer, query, several=False):
+    """answer (facts, or combine with several) with what the page draws in its words added: the period the page asks
+    for (?span=7 or 30) as numbers, today's lane runs by Mac, the gate durations' bins, each lane's baseline and,
+    with several, a row for each repository, those that cannot be read first, then the busiest today."""
+    span = int(query["span"]) if str(query.get("span", "")).isdigit() else trends.SPANS[0]
+    fewest = answer.get("fewest") or lane_timing.FEWEST
+    shown = {**answer, "period": period(answer.get("daily") or [], span, several),
+             "runs": runs(answer.get("gates") or [], several), "durations": durations(answer.get("gateSeconds") or []),
+             "landings": [{**day, "titles": [f"{words.plural(count, 'landed', 'landed')}, {hour:02d}:00"
+                                             for hour, count in enumerate(day["hours"])]} for day in answer.get("landings") or []],
+             "landingsEmpty": "Nothing has landed yet.",
+             "lanes": [lane(one, fewest) for one in answer.get("baselines") or []],
+             "lanesEmpty": "No lane has a timing history on this Mac yet.",
+             "lanesNote": f"On this Mac. The live warning comes past the p90 of a lane's newest passing runs since it was "
+                          f"last marked stale; it needs {fewest} of them."}
+    if several:
+        rows = sorted(answer.get("repositories") or [],
+                      key=lambda one: -1e9 if one.get("error") else -trends.busyness(one["today"]))
+        shown["repositories"] = [repository_row(one) for one in rows]
+    return shown
 
 
 def summary(repository):

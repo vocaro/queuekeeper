@@ -49,6 +49,7 @@
     "queuekeeper.sandbox",
     "queuekeeper.shims",
     "queuekeeper.stopped_lane",
+    "queuekeeper.trends",
     "queuekeeper.trial",
     "queuekeeper.visibility",
     "queuekeeper.wait_history",

@@ -96,6 +96,9 @@ are evidence, not caches.
 - `src/python/queuekeeper/plugins.py`: plugin hooks. Keep platform behavior in its plugin;
   the core does not import plugins directly.
 - `src/python/queuekeeper/visibility/`: optional visibility features.
+- `plugins/visibility-dashboard/`: the dashboard. Its scripts only draw: judgments go in the core and
+  wording in the dashboard's Python, never in a panel's JavaScript. See
+  [Python decides, the page draws](doc/developer_guide.md#python-decides-the-page-draws).
 - `plugins/`: separately packaged platform and visibility plugins; `queuekeeper-workspace.json` declares checkout composition.
 - `tests/`: component suites, `integration/`, architecture checks, and `test_support/` fixtures. Follow neighboring tests' `host_isolation` setup.
 - `doc/user_guide.md` and `doc/developer_guide.md`: the documentation, for users and for people changing Queuekeeper.

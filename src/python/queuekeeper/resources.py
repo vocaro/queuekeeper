@@ -2621,6 +2621,21 @@ def admissions_now(here_only=False, read_here=None, read_there=None, macs=None):
     return admission_report(hosts + readings)
 
 
+def waiting_brief(reason):
+    """The first of the reasons a request waits (a waiter's reason in admissions_now), without the parenthesis
+    that ends it, for a list with no room for the whole: "No Mac has 4 slots free." of "No Mac has 4 slots free.;
+    and ...". Empty for none."""
+    first = re.split(r";\s+(?:and\s+)?", str(reason or ""))[0]
+    return re.sub(r"\s*\([^()]*\)\s*$", "", first)
+
+
+def admission_kind(found):
+    """How a holder or waiter (admissions_now) takes its Mac: "ordinary", "wholeHost" or "exclusive", by its own
+    kind or its flags; None when it says nothing."""
+    if found.get("kind") in ("ordinary", "wholeHost", "exclusive"): return found["kind"]
+    return "exclusive" if found.get("exclusive") else "wholeHost" if found.get("wholeHost") else None
+
+
 def activity_words(activity):
     """When the files a holder's work writes last changed (offload_host.holder_activity), in words, or None."""
     if not isinstance(activity, dict) or type(activity.get("quietSeconds")) not in (int, float): return None
