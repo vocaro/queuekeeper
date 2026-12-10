@@ -14,8 +14,8 @@ logs notification_enqueue from its package and, with Do Not Disturb off, notific
 Do Not Disturb priority leaves the enqueue and suppresses the alert. On a Redmi 14C (Android 16, HyperOS 3.0,
 2026-12-09) the alert is logged under Do Not Disturb priority too, with every flag 0 and nothing shown, and a
 notification that the phone groups with others adds an enqueue of the group's summary, flagged AUTOGROUP_SUMMARY: an
-alert with no flag set and an automatic group's summary count nothing. Xiaomi's own Security Center and Cleaner post
-notifications while an app is installed or uninstalled, which counts like any other app's.
+alert with no flag set and an automatic group's summary count nothing. Xiaomi's own Security Center and Cleaner posted
+notifications around installs the 14T was refusing; the watch counts them like any other app's.
 """
 import os
 import re

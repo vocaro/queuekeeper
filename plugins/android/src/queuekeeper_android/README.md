@@ -151,14 +151,20 @@ Android phone needs no setup by the owner:
   and reads `zen_mode` back to confirm it. Releasing the device restores the mode it found. A device already in Do
   Not Disturb is left as it is.
 - `devices run` watches the device's event log (`adb logcat -b events`) during the run. A notification from another
-  app, or one that sounded or vibrated, makes the run unmeasured, and the run is repeated once.
+  app, or one that sounded or vibrated, makes the run unmeasured, and the run is repeated once. An alert with no flag
+  set, and the summary Android posts over an automatic group, count nothing.
 
 On the Xiaomi 14T a notification logs `notification_enqueue` from its package, and with Do Not Disturb off also
 `notification_alert`, and `logcat -b events -v epoch -T 1` is accepted. With Do Not Disturb on (priority only) the
 enqueue is still logged and the alert is not, so a notification from another app still makes the run unmeasured.
-Xiaomi's own apps, `com.miui.securitycenter` and `com.miui.cleaner`, post notifications while an app is installed or
-uninstalled, so a Gradle run that installs its app can be unmeasured by them twice over. The message names the first
-package: `the first notification_enqueue from com.miui.cleaner`.
+Xiaomi's own apps, `com.miui.securitycenter` and `com.miui.cleaner`, posted notifications around installs that the
+phone was refusing, and a Gradle run was unmeasured by them twice over. The message names the first package: `the first
+notification_enqueue from com.miui.cleaner`. No install by Gradle succeeded there, so whether a successful one draws
+them too is not known.
+
+A Redmi 14C on Android 16 logs `notification_alert` with every flag 0 under Do Not Disturb, with no banner shown, and
+adds an enqueue flagged `AUTOGROUP_SUMMARY` once it groups a package's notifications. Neither counts: a notification
+that the run's own app posted leaves the run measured.
 
 ### TalkBack
 
@@ -167,7 +173,7 @@ package: `the first notification_enqueue from com.miui.cleaner`.
 
 ### What a real phone did
 
-Tried on 2026-12-09 on one phone: a Xiaomi 14T (model 2406APNFAG), HyperOS 1.0, Android 14 (API 34), adb 37.0.3 on
+Tried first, on 2026-12-09, on a Xiaomi 14T (model 2406APNFAG), HyperOS 1.0, Android 14 (API 34), adb 37.0.3 on
 macOS 27.2, over a cable and over Wi-Fi, by address and by wireless-debugging service name (vocaro/queuekeeper#243).
 
 - **Naming.** The cable serial, 16 letters and digits, is a physical device and is recorded as adb prints it. After
@@ -198,6 +204,17 @@ macOS 27.2, over a cable and over Wi-Fi, by address and by wireless-debugging se
 - **TalkBack.** The phone's TalkBack is `com.google.android.marvin.talkback/.TalkBackService`, the name `talkback.py`
   uses, and both settings read `null` and `0`. Writing them was refused: see below.
 
+#### A second phone: Redmi 14C
+
+Tried on 2026-12-09 on a Redmi 14C (model 2409BRN2CY), HyperOS 3.0, Android 16 (API 36), over a cable, with the 14T
+attached beside it (vocaro/queuekeeper#243).
+
+- Its serial listed and was read as a physical device, `health` passed it and refused an absent serial, and
+  `devices reserve`, `devices run` and `qk device-pass` took it.
+- Reserving it set Do Not Disturb to priority and releasing it put `zen_mode` back to off.
+- A notification posted during a run made the run unmeasured and ran it once more.
+- TalkBack's two settings read `null` and `0`. Writing them was refused, and so was installing an app: see below.
+
 #### What a Xiaomi phone needs
 
 Xiaomi's HyperOS stops adb from doing several things unless the owner allows them in Developer options, and an
@@ -211,10 +228,12 @@ unattended run is stopped by each:
   `adb.install` use (`INSTALL_GRANT_RUNTIME_PERMISSIONS`), for `settings put secure ...`, which TalkBack's
   `write` uses, and for `input`. Without it each fails with `SecurityException: Permission denial, must have one of:
   [android.permission.WRITE_SECURE_SETTINGS]` or its sibling. Xiaomi may ask for a Mi account to turn it on.
+- **A SIM card** is asked for before the Redmi 14C turns on either of those two settings. Without one neither turns
+  on, so that phone cannot take an unattended install or a TalkBack write.
 - **Android Gradle Plugin 9.5's connected-test runner** printed `AndroidTestRunner failed on SERIAL` when it could
   not install, and still ended the build in success with no test run. `devices run` now reports that as unmeasured.
-- **Xiaomi's own apps** (`com.miui.securitycenter`, `com.miui.cleaner`) post notifications while an app is installed
-  or uninstalled, so each Gradle run that reinstalls its app is unmeasured by them, twice.
+- **Xiaomi's own apps** (`com.miui.securitycenter`, `com.miui.cleaner`) posted notifications around installs the 14T
+  refused, which left a Gradle run unmeasured twice. The watch counts them like any other app's.
 - **`adb reconnect`** made the phone vanish from adb until the adb server was restarted (`adb kill-server`). Use
   `adb usb` to restart the phone's adbd instead; the phone listed again within two seconds.
 - **`adb shell svc power stayon true`** is killed on the phone. The owner turns on Stay awake in Developer options,
