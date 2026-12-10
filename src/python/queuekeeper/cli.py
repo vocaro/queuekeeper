@@ -19,7 +19,7 @@ import traceback
 
 from . import pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
     direct_status, launcher_patch, parallel, pre_push, preflight, processes, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
-from .config import FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, plugins_of, lane_to_run, load, parse as parse_configuration, qk_said, \
+from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, plugins_of, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
@@ -676,7 +676,7 @@ def space_wait(name, seconds, paths, floor=None):
 
 def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusive=False, model=False, whole_host=False,
                   screen=False, placement=None, space=None, floor=None, *, beside=None, foreground=None, wait_lane=None,
-                  limit=None, on_timeout=None, timing_lane=None):
+                  limit=None, on_timeout=None, timing_lane=None, width=1):
     """This Mac's heavy-work admission of the work label names, entered in stack, or the work's status
     instead: its status on another Mac when another Mac took it after all, MISCONFIGURED, or
     BUSY when no admission came, after saying so. Work another Mac did not take (offered), declined
@@ -718,7 +718,7 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
                 left = max(deadline - time.monotonic(), 0) if space or screen else seconds
                 context = resources.Admission(label, exclusive=exclusive, timeout=left,
                                               model=model, whole_host=whole_host, place=place, placement=placement,
-                                              supervised=True, wait_lane=wait_lane, limit=limit, timing_lane=timing_lane)
+                                              supervised=True, wait_lane=wait_lane, limit=limit, timing_lane=timing_lane, width=width)
                 admission = context.__enter__()
             except TimeoutError as error:
                 # Admission published nothing but the place, which the finally below leaves.
@@ -2637,7 +2637,8 @@ def perform(argv, report):
                                                       # A lane that sets its timeout states its limit, which its entry
                                                       # records for whoever waits behind it (#255). The 2-hour default
                                                       # is no stated limit.
-                                                      limit=limit if "timeout" in lane else None, timing_lane=timing_lane)
+                                                      limit=limit if "timeout" in lane else None, timing_lane=timing_lane,
+                                                      width=config_lane_width(lane) or 1)
                             if isinstance(admission, int): return plugins.DEVICES.not_admitted(args.lane, waiting, admission)
                             if offer_id:
                                 os.environ.pop(offload_host.ADMISSION_OFFER, None)

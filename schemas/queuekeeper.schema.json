@@ -166,6 +166,7 @@
                 "display",
                 "budgetMinutes",
                 "wholeHost",
+                "width",
                 "apps",
                 "unlockedScreen",
                 "devices",
@@ -206,6 +207,7 @@
                 "model",
                 "budgetMinutes",
                 "wholeHost",
+                "width",
                 "unlockedScreen",
                 "labels",
                 "failFast",
@@ -522,6 +524,18 @@
           "wholeHost": {
             "description": "A heavy lane that is a Mac's work, such as a gate that runs the project's suites side by side: it takes every guaranteed slot of the Mac it runs on, so a second such lane never runs beside it there, and qk run sends it to the Mac that has them all free, while a lighter heavy lane still shares. A lane group that runs it needs wholeHost too, or an exclusive resource, which holds the host already",
             "type": "boolean"
+          },
+          "width": {
+            "description": "A heavy lane that runs N processes side by side without needing the whole Mac: admission counts it as N guaranteed slots, waits until N are free and takes them, and leaves the rest of the Mac open to one-slot work. A width that reaches the guaranteed slots of the Mac it runs on is wholeHost there. \"jobs\" reads N from the lane's own `qk unittest --jobs` (the runner's default when it has none), or a lane group's jobs (else its lane count). Not with wholeHost. A lane group that runs a wide lane needs wholeHost, an exclusive resource or a width of at least the lane's",
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "const": "jobs"
+              }
+            ]
           },
           "idioms": {
             "description": "Why the lane runs its whole selection on an iPhone and an iPad simulator: that every class it selects depends on the idiom, and where the project classifies them. Without it, qk doctor warns of a lane whose command names both with --device, outside release.lanes",

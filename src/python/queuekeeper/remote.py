@@ -71,7 +71,7 @@ import zlib
 
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, resources, git_state
 from . import count_history, window_placement
-from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
+from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
 from .resources import BUSY, FREE_WAIT
 
@@ -3081,7 +3081,7 @@ def waiting_host(hosts, lane=None, labels=()):
                 continue
             reason = spare(capacity_there(host), farm.named(host), bool(lane.get("wholeHost")),
                            lane.get("resource") == "exclusive", model=bool(lane.get("model")), labels=labels,
-                           foreground=bool(lane.get("foreground")))
+                           foreground=bool(lane.get("foreground")), width=lane_width(lane) or 0)
             if reason is None: return host
             if isinstance(reason, Unfit): declined.append(reason)
             else: reached = reached or host
@@ -3710,10 +3710,13 @@ class Offer:
     and this Mac has (Loaded); and None once it ran there or can no longer take it."""
 
     def __init__(self, name, instead, send, refused=None, whole_host=False, exclusive=False, screen=False,
-                 queue_gate=False, hosts=None, exclude=None, fallback=True, model=False, labels=(), foreground=False):
+                 queue_gate=False, hosts=None, exclude=None, fallback=True, model=False, labels=(), foreground=False,
+                 width=0):
         self.started = resources.request_started()
         self.name, self.instead, self.send, self.refused = name, instead, send, refused
         self.whole_host, self.exclusive, self.screen = whole_host, exclusive, screen
+        # The guaranteed slots a lane that declares a width needs free (spare), or 0.
+        self.width = width
         # Whether the work is a model run and the labels it needs, by which a Mac's settings may decline it (unfit),
         # and why each Mac that declines it does: such a Mac is passed over, and holds no place for the work.
         self.model, self.labels, self.foreground, self.unfit = model, tuple(labels), foreground, {}
@@ -3778,7 +3781,7 @@ class Offer:
         room, which judges this Mac as it judges every other (spare). Until vocaro/queuekeeper#211 a slot beyond the
         guaranteed ones counted as room on another Mac of several and never on this Mac."""
         return spare(reading, mac, self.whole_host, self.exclusive, self.screen, self.model, self.labels,
-                     self.foreground)
+                     self.foreground, self.width)
 
     def attempt(self, *, skip_busy=False):
         """Offer the work once: its status on the Mac that took it, or Busy, Unreachable or Unavailable raised when
@@ -4604,7 +4607,7 @@ class Declined(ValueError):
     change it."""
 
 
-def unfit(reading, mac, whole_host=False, exclusive=False, model=False, labels=(), foreground=False):
+def unfit(reading, mac, whole_host=False, exclusive=False, model=False, labels=(), foreground=False, width=0):
     """Why mac, read as reading (offload_host.capacity), does not take the work by its own settings, as an Unfit, or
     None when it does (the owner's decision, 2026-11-17, vocaro/queuekeeper#211): a Mac's settings say which kinds
     of work it takes, whole-host gates, exclusive work, model runs and foreground work, and which labels it has,
@@ -4627,7 +4630,7 @@ def unfit(reading, mac, whole_host=False, exclusive=False, model=False, labels=(
     return None
 
 
-def here_unfit(whole_host=False, exclusive=False, model=False, labels=(), foreground=False):
+def here_unfit(whole_host=False, exclusive=False, model=False, labels=(), foreground=False, width=0):
     """Why this Mac does not take the work by its own settings, read now, or None when it does (unfit). Settings
     that cannot be read raise ValueError, as a limits file admission cannot read does."""
     found = offload_host.mac_settings()
@@ -4640,7 +4643,7 @@ def lane_needs(lanes, name):
     the labels it and the lanes of its group need, and whether it takes a Mac's foreground."""
     lane = lanes.get(name, {})
     return {"model": bool(lane.get("model")), "labels": needed_labels(lanes, name),
-            "foreground": bool(lane.get("foreground"))}
+            "foreground": bool(lane.get("foreground")), "width": lane_width(lane) or 0}
 
 
 def settings_reading(reading):
@@ -4749,7 +4752,8 @@ def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SE
     return found
 
 
-def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=False, labels=(), foreground=False):
+def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=False, labels=(), foreground=False,
+          width=0):
     """Why mac, read as reading (offload_host.capacity), has no spare capacity now for the work, or None while
     it has (vocaro-engineering#168). The work needs a guaranteed slot free there, every guaranteed slot for a
     whole-host lane and every slot up to the maximum for exclusive work, no whole-host lane or exclusive work
@@ -4773,7 +4777,12 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     Mac has a test of room of its own, and none depends on how many Macs the farm has (vocaro/queuekeeper#211).
     Until then such a slot counted only on another Mac of several. A Mac that does not take the work at all, by its
     own settings, has none for it, said as an Unfit (unfit): model says the work is a model run, labels are those
-    it needs, and foreground says it takes a Mac's foreground."""
+    it needs, and foreground says it takes a Mac's foreground. width says the lane declares a width: it needs that many
+    guaranteed slots free, and one that reaches this Mac's guaranteed slots is a whole-host lane here, as its admission
+    rules (resources.Admission._widen, vocaro/queuekeeper#494)."""
+    slots_there = reading.get("slots")
+    if width and not (whole_host or exclusive) and type(slots_there) is int and width >= slots_there:
+        whole_host, width = True, 0
     declined = unfit(reading, mac, whole_host, exclusive, model, labels, foreground)
     if declined is not None: return declined
     if screen:
@@ -4799,7 +4808,7 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     held = None
     if kept is not None:
         held = f"the guaranteed slots of {mac} are kept for a whole-host lane queued ahead: {kept}"
-        if exclusive or whole_host:
+        if exclusive or whole_host or width:
             return f"{held}, which the lane would wait behind"
         if len([slot for slot in busy if slot >= slots]) >= maximum - slots:
             return f"{held}, and every slot beyond them up to {said('slotsMax', maximum)} is busy"
@@ -4807,9 +4816,12 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     if whole_host and taken:
         return (f"a whole-host lane needs every guaranteed slot of {mac} (HEAVY_SLOTS={slots}) free, and {len(taken)} "
                 f"{'is' if len(taken) == 1 else 'are'} busy")
+    if width and slots - len(taken) < width:
+        return (f"a lane {width} slots wide needs {width} of the guaranteed slots of {mac} (HEAVY_SLOTS={slots}) free, "
+                f"and {len(taken)} {'is' if len(taken) == 1 else 'are'} busy")
     # Whether the work needs a slot beyond the guaranteed ones because they are all busy, which its reason then says.
     crowded = ""
-    if not exclusive and not whole_host and kept is None and len(taken) >= slots:
+    if not exclusive and not whole_host and not width and kept is None and len(taken) >= slots:
         held = f"every guaranteed slot of {mac} is busy (HEAVY_SLOTS={slots})"
         if len(busy) >= maximum: return held
         crowded = f"{held}, and "
