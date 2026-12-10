@@ -320,3 +320,37 @@ def compare_words(result):
     for why, count in sorted(result["unknown"].items(), key=lambda item: -item[1]):
         lines.append(f"landed with a first estimate unknown, {count}: {why}")
     return lines
+
+
+def stack(gates, testing, waiting, usual, now):
+    """When what a queue tests and what waits in it may land, as a stack: what is tested first, a block for each gate
+    of the round with the entries it tests, then each waiting entry in the order it is taken, each block running from
+    the top of the one below (from, now for the first) to when it lands (top). A block is {state, entries, from, top,
+    lands, began}: state testing, waiting (its gate waits for a Mac), late (its estimate has passed), or queued; lands
+    is when its estimate says it lands, None where it gives none. An entry's estimate is its landing's "to"; a block
+    with none takes usual seconds, half of them for a testing one, and every block takes a minute at least.
+
+    gates are the round's, each with the entries it tests; testing and waiting are the queue's entries, each with its
+    landing estimate."""
+    def lands(one):
+        to = (one.get("landing") or {}).get("to")
+        return to if isinstance(to, (int, float)) and not isinstance(to, bool) else None
+
+    blocks, seen, floor = [], set(), now
+    for gate in gates or []:
+        mine = [one for one in testing if one["id"] in (gate.get("entries") or []) and one["id"] not in seen]
+        seen.update(one["id"] for one in mine)
+        if not mine: continue
+        known = [at for at in map(lands, mine) if at]
+        late = bool(known) and max(known) < now
+        top = max(floor + 60, *known) if known and not late else floor + usual / 2
+        state = "waiting" if gate.get("waiting") else "late" if late else "testing"
+        blocks.append({"state": state, "entries": mine, "from": floor, "top": top,
+                       "lands": top if known and state == "testing" else None, "began": gate.get("began")})
+        floor = top
+    for one in waiting:
+        known = lands(one)
+        top = max(floor + 60, known or floor + usual)
+        blocks.append({"state": "queued", "entries": [one], "from": floor, "top": top, "lands": known, "began": None})
+        floor = top
+    return blocks

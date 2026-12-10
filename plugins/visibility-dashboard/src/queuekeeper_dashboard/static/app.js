@@ -27,7 +27,7 @@
   // pressing it is; these only draw it. The developer guide documents their vocabulary.
   // A text is a string, or a list of strings and times, {at, as}, each said as the page's clock has it.
   QK.said = function (text) {
-    const how = { since: QK.since, ago: QK.ago, clock: QK.clock, minute: at => QK.clock(at).replace(/:\d\d$/, ""),
+    const how = { since: QK.since, ago: QK.ago, clock: QK.clock, minute: at => QK.clock(at).replace(/:\d\d$/, ""), roughly: QK.roughly,
       time: at => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) };
     if (Array.isArray(text)) return text.map(QK.said).join("");
     return text && typeof text === "object" ? how[text.as](text.at) : text === null || text === undefined ? "" : String(text);
@@ -302,6 +302,12 @@
   };
   QK.since = function (at) { return typeof at === "number" ? QK.span(Date.now() / 1000 - at) : ""; };
   QK.ago = function (at) { return typeof at === "number" ? QK.since(at) + " ago" : ""; };
+  // How long ago, in its largest unit alone and at least a minute: 3m ago, 2h ago, 1d ago.
+  QK.roughly = function (at) {
+    if (typeof at !== "number") return "";
+    const minutes = Math.max(1, Math.round((Date.now() / 1000 - at) / 60));
+    return minutes < 60 ? minutes + "m ago" : minutes < 1440 ? Math.round(minutes / 60) + "h ago" : Math.round(minutes / 1440) + "d ago";
+  };
   QK.clock = function (at) {
     if (typeof at !== "number") return "";
     const when = new Date(at * 1000), today = new Date().toDateString() === when.toDateString();

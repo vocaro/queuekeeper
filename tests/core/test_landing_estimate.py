@@ -210,5 +210,23 @@ class Comparison(unittest.TestCase):
         self.assertIn("no estimate in the journal", estimate.compare_words(estimate.compare([]))[0])
 
 
+class Stack(unittest.TestCase):
+    def test_what_is_tested_sits_below_what_waits_each_block_reaching_when_it_lands(self):
+        now = 1000.0
+        testing = [{"id": "a", "landing": {"to": 1600.0}}, {"id": "b", "landing": {"to": 1500.0}}, {"id": "c"}]
+        waiting = [{"id": "d", "landing": {"to": 2000.0}}, {"id": "e"}]
+        gates = [{"entries": ["a", "b"], "began": 900.0}, {"entries": ["b", "c"], "waiting": "a Mac"}, {"entries": ["x"]}]
+        found = estimate.stack(gates, testing, waiting, 300, now)
+        self.assertEqual([(block["state"], [one["id"] for one in block["entries"]], block["from"], block["top"], block["lands"]) for block in found],
+                         [("testing", ["a", "b"], 1000.0, 1600.0, 1600.0),  # to its latest landing; b is tested once
+                          ("waiting", ["c"], 1600.0, 1750.0, None),  # half the usual time, with no landing
+                          ("queued", ["d"], 1750.0, 2000.0, 2000.0), ("queued", ["e"], 2000.0, 2300.0, None)])
+        self.assertEqual(found[0]["began"], 900.0)
+
+    def test_a_block_past_its_landing_is_late_and_every_block_takes_a_minute(self):
+        found = estimate.stack([{"entries": ["a"]}], [{"id": "a", "landing": {"to": 900.0}}], [{"id": "b", "landing": {"to": 1010.0}}], 300, 1000.0)
+        self.assertEqual([(block["state"], block["top"], block["lands"]) for block in found], [("late", 1150.0, None), ("queued", 1210.0, 1010.0)])
+
+
 if __name__ == "__main__":
     unittest.main()

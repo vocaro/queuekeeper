@@ -1,23 +1,18 @@
 """The Activity tab: what the queue did, newest first, one row for each round it tested and one line for each time
-it was held, resumed, closed or reopened; and every repository's at once (everywhere), merged by time.
-
-A round, by the journal, is what round.began names: the entries it tested, each with its subject and branch as
-entry.queued gave them, and how each ended (landed, came back, conflicted or was removed) where the entry settled
-before it was tested again; each lane it ran, from gate.ended, with how it ended, its log and how long it took, and
-each lane begun and not yet ended as running; and the tests found flaky at its commit."""
-import os
+it was held, resumed, closed or reopened (queuekeeper.round_feed); and every repository's at once (everywhere), merged
+by time. present adds what the page says of each row: its pills, chips, links and words, and what it is found by."""
 import time
 
+from queuekeeper import round_feed, trends
 from . import each
+from .. import now as words
 
 TITLE, ORDER = "Activity", 90
-ROUNDS = 60  # the rounds a repository's feed shows, newest first; ?more asks for that many again
-NOTICES = ("queue.held", "queue.resumed", "queue.closed", "queue.renewed", "queue.lapsed", "queue.reopened")
-STALE = 6 * 3600  # seconds after which a lane that began and never ended is no longer shown as running
-SETTLED = {"entry.landed": "landed", "entry.failed": "back", "entry.conflict": "conflict", "entry.removed": "removed"}
+ROUNDS = round_feed.ROUNDS  # the rounds a repository's feed shows, newest first; ?rounds asks for more
 
 
 def notice(event):
+    """A hold, resume, closure or reopening in words."""
     kind = event["kind"]
     if kind == "queue.held": return f"The queue was held {event.get('why') or ''}".strip()
     if kind == "queue.resumed": return "The queue resumed" + (f" after it was held {event['was']}" if event.get("was") else "")
@@ -34,64 +29,83 @@ def reason(why):
 
 
 def rounds(journal, now, most=ROUNDS):
-    """The last most rounds and the notices among them, newest first (see the module's docstring)."""
-    queued, settled, began, lanes, running, flaky, notices = {}, {}, [], {}, {}, {}, []
-    for order, event in enumerate(journal):
-        kind, at = event["kind"], event.get("time")
-        if not isinstance(at, (int, float)): continue
-        if kind == "entry.queued" and isinstance(event.get("entry"), str):
-            queued[event["entry"]] = {"subject": event.get("subject"), "branch": event.get("branch")}
-        elif kind in SETTLED and isinstance(event.get("entry"), str):
-            settled.setdefault(event["entry"], []).append({"at": at, "state": SETTLED[kind], "why": event.get("why"),
-                                                          "landedAs": event.get("landedAs"), "subject": event.get("subject")})
-        elif kind == "round.began" and isinstance(event.get("round"), str):
-            began.append({**event, "order": order})
-        elif kind == "gate.began" and isinstance(event.get("round"), str):
-            running.setdefault(event["round"], {})[(event.get("lane"), event.get("role"))] = at
-        elif kind == "gate.ended" and isinstance(event.get("round"), str):
-            running.get(event["round"], {}).pop((event.get("lane"), event.get("role")), None)
-            lanes.setdefault(event["round"], []).append({
-                "lane": event.get("lane"), "role": event.get("role"), "status": event.get("status"),
-                "seconds": event.get("seconds"), "log": os.path.basename(event["log"]) if isinstance(event.get("log"), str) else None})
-        elif kind == "test.flaky" and isinstance(event.get("commit"), str):
-            flaky.setdefault(event["commit"], []).append({"test": event.get("test"), "issue": event.get("issue")})
-        elif kind in NOTICES:
-            notices.append({"kind": "notice", "time": at, "order": order, "text": notice(event), "level": "warning" if kind == "queue.held" else "plain"})
-    # Each entry's rounds in order, so that an outcome belongs to the last round that began before it.
-    tested = {}
-    for event in began:
-        for entry in event.get("entries") or []: tested.setdefault(entry, []).append(event["time"])
-    shown = []
-    for event in began[-most:]:
-        name, at = event["round"], event["time"]
-        entries = []
-        for entry in event.get("entries") or []:
-            later = [start for start in tested.get(entry, []) if start > at]
-            until = min(later) if later else now + 1
-            outcome = next((one for one in settled.get(entry, []) if at <= one["at"] < until), None)
-            known = queued.get(entry, {})
-            entries.append({"id": entry, "subject": known.get("subject") or (outcome or {}).get("subject"), "branch": known.get("branch"),
-                            "state": outcome["state"] if outcome else "retested" if later else "testing",
-                            **({"why": outcome["why"], "reason": reason(outcome["why"])} if outcome and outcome.get("why") else {}),
-                            **({"landedAs": outcome["landedAs"]} if outcome and outcome.get("landedAs") else {})})
-        ran = lanes.get(name, [])
-        # A lane begun and not ended is running, unless it began so long ago that its end went unrecorded.
-        still = [{"lane": lane, "role": role, "status": None, "seconds": now - start, "log": f"{name}-{lane}.log"}
-                 for (lane, role), start in running.get(name, {}).items() if now - start < STALE]
-        shown.append({"kind": "round", "time": at, "order": event["order"], "round": name, "head": event.get("head"), "entries": entries,
-                      "lanes": ran + still, "flaky": flaky.get(event.get("head") or "", [])})
-    # Newest first, and of two in the same moment the later in the journal; the order is the journal's alone.
-    first = shown[0]["time"] if shown else now
-    found = sorted(shown + [one for one in notices if one["time"] >= first], key=lambda one: (-one["time"], -one["order"]))
-    for one in found: del one["order"]
+    """The last most rounds and the notices among them, newest first (round_feed.feed), each notice in words and each
+    entry that came back with the first clause of why."""
+    found = round_feed.feed(journal, now, most)
+    for one in found:
+        if one["kind"] == "notice":
+            event = {"kind": one.pop("notice"), **{key: one.pop(key) for key in ("by", "why", "was")}}
+            one["text"] = notice(event)
+        for entry in one.get("entries", []):
+            if entry.get("why"): entry["reason"] = reason(entry["why"])
     return found
 
 
-def data(repository, query):
-    try: most = max(ROUNDS, min(2000, int(query.get("rounds") or ROUNDS)))
+def most_of(query):
+    try: return max(ROUNDS, min(2000, int(query.get("rounds") or ROUNDS)))
     except ValueError: raise LookupError("rounds is a number") from None
+
+
+def facts(repository, query):
+    """The feed's rows and how many rounds the journal holds, before present says them."""
     journal = repository.events()
-    return {"feed": rounds(journal, time.time(), most), "total": sum(1 for event in journal if event["kind"] == "round.began")}
+    return {"feed": rounds(journal, time.time(), most_of(query)), "total": sum(1 for event in journal if event["kind"] == "round.began")}
+
+
+def data(repository, query):
+    return present(facts(repository, query), getattr(repository, "name", None))
+
+
+# How the page says an entry's state: a pill's style and its words.
+PILLS = {"landed": "landed", "back": "failed", "conflict": "conflict", "removed": "removed", "testing": "testing", "retested": "queued"}
+SAID = {"landed": "landed", "back": "came back", "conflict": "conflicted", "removed": "removed", "testing": "testing", "retested": "tested again"}
+CHIPS = {"running": "run", "passed": "ok", "unmeasured": "unknown", "failed": "bad"}
+FILTERS = (("everything", "Everything"), ("back", "Came back"), ("landed", "Landed"))
+
+
+def chip(lane, repository):
+    """A lane's chip: its tone, its label, what follows it (how it ended, unless it passed), its title and its log."""
+    tone = CHIPS[trends.outcome(lane.get("status"))]
+    said = {"run": "running", "ok": "passed", "unknown": "unmeasured", "bad": f"exited {lane.get('status')}"}[tone]
+    label = " ".join(part for part in (lane.get("role") if lane.get("role") != "batch" else None, lane.get("lane")) if part)
+    took = words.span(lane["seconds"]) if words.number(lane.get("seconds")) else None
+    after = None if tone == "ok" else " · " + ((f"{took} so far" if took else "running") if tone == "run" else said)
+    return {"tone": tone, "label": label, "after": after, "title": f"{label}: {said}" + (f", {took}" if took else "") + (". Opens its log." if lane.get("log") else ""),
+            "link": words.to_log(repository, lane["log"]) if lane.get("log") else None}
+
+
+def round_row(one, repository):
+    """A round as the page draws it: whether it came back or landed, its pills, each entry's link and why, its flaky
+    tests and its lanes' chips, and the text a search finds it by."""
+    where = one.get("repository") or repository
+    entries, several = one["entries"], len(one["entries"]) > 1
+    states = list(dict.fromkeys(entry["state"] for entry in entries))
+    if "testing" in states: pills = [{"tone": "testing", "text": "testing"}]
+    else: pills = [{"tone": PILLS[state], "text": (f"{sum(entry['state'] == state for entry in entries)} " if several else "") + SAID[state]} for state in states]
+    found = [one.get("repository"), one.get("round"), *(value for entry in entries for value in (entry.get("subject"), entry.get("branch"), entry.get("id"), entry.get("landedAs"))),
+             *(lane.get("lane") for lane in one["lanes"]), *(flake.get("test") for flake in one["flaky"])]
+    return {**one, "back": round_feed.came_back(one), "landed": round_feed.landed(one), "pills": pills,
+            "together": words.plural(len(entries), "entry", "entries") + " tested together" if several else None,
+            "landedAs": "→ " + entries[0]["landedAs"][:8] if len(entries) == 1 and entries[0].get("landedAs") else None,
+            "entries": [{**entry, "title": entry.get("subject") or entry["id"], "link": words.to_entry(where, entry["id"]),
+                         "pill": {"tone": PILLS[entry["state"]], "text": SAID[entry["state"]]} if several else None,
+                         "said": entry.get("reason") or entry.get("why"),
+                         "whole": entry["why"] if entry.get("reason") and entry["reason"] != entry.get("why") else None} for entry in entries],
+            "flaky": [{**flake, "issueLink": words.issue(flake["issue"]) if flake.get("issue") else None} for flake in one["flaky"]],
+            "chips": [chip(lane, where) for lane in one["lanes"]],
+            "find": "\n".join(str(value).lower() for value in found if value)}
+
+
+def present(answer, repository=None):
+    """answer, its rows said as the page draws them (round_row), with what the page says when nothing is shown and the
+    way to older rounds."""
+    count = sum(one["kind"] == "round" for one in answer["feed"])
+    return {**answer, "feed": [round_row(one, repository) if one["kind"] == "round" else one for one in answer["feed"]],
+            "filters": [{"value": value, "label": label} for value, label in FILTERS],
+            "empty": "No round has run yet." if not answer["feed"] else None,
+            "noMatch": f"Nothing in the last {words.plural(count, 'round')} matches.",
+            "older": {"rounds": count + ROUNDS, "text": f"Show older rounds · {answer['total'] - count:,} more"} if count < answer["total"] else None,
+            "unreadSaid": [f"{one['name']} cannot be read: {one['error']}" for one in answer.get("unread") or []]}
 
 
 def combine(parts, most=ROUNDS):
@@ -109,6 +123,5 @@ def combine(parts, most=ROUNDS):
 
 
 def everywhere(repositories, query):
-    try: most = max(ROUNDS, min(2000, int(query.get("rounds") or ROUNDS)))
-    except ValueError: raise LookupError("rounds is a number") from None
-    return combine(each(repositories, lambda repository: data(repository, query)), most)
+    most = most_of(query)
+    return present(combine(each(repositories, lambda repository: facts(repository, query)), most))

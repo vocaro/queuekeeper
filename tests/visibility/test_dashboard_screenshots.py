@@ -45,6 +45,7 @@ class MadeUpData(test_dashboard.Fixture):
         module = panels.load(name)
         if name == "history": return module.facts(self.one)
         if name == "farm": return module.facts(self.one, {})
+        if name == "activity": return module.facts(self.one, {})
         return module.data(self.one, {})
 
     def test_every_repositorys_made_up_data_has_the_fields_the_panel_gives_for_every_repository(self):
@@ -70,11 +71,12 @@ class MadeUpData(test_dashboard.Fixture):
     def test_the_made_up_logs_have_the_fields_the_logs_panel_gives(self):
         (self.one.logs / "one-gate.log").parent.mkdir(parents=True, exist_ok=True)
         (self.one.logs / "one-gate.log").write_text("a line\n")
-        real = panels.load("logs").data(self.one, {"name": "one-gate.log"})
-        made_up = self.script.logs({"name": "one-gate.log"})
-        self.assertEqual(set(real), set(made_up))
+        real = panels.load("logs").facts(self.one, {"name": "one-gate.log"})
+        made_up = self.script.raw_logs({"name": "one-gate.log"})
+        # Less where the server's reading of the file leads its words: the line before the chunk, and the whole index.
+        self.assertEqual(set(real) - {"carry", "whole"}, set(made_up))
         self.assertEqual(set(real["logs"][0]), set(made_up["logs"][0]))
-        self.assertEqual(set(self.script.logs({})), set(panels.load("logs").data(self.one, {})))
+        self.assertEqual(set(self.script.raw_logs({})), set(panels.load("logs").facts(self.one, {})))
 
     def test_an_entry_and_a_gate_have_only_fields_the_queue_panel_shows(self):
         queue = panels.load("queue")

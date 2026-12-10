@@ -2641,13 +2641,14 @@ can reuse it. A panel's script holds none. Put each piece where the most consume
    [the Now tab's sections](#the-now-tabs-sections).
 3. **A panel's script only draws**: its elements, SVG geometry, times that tick on the reader's
    clock, and the page's own state, such as open toggles, scroll, focus and what is typed. It does
-   not classify a status, choose the words for data, or filter, sort, group, count or total it.
+   not classify a status, choose the words for data, or sort, group, count or total it. It may
+   show only the rows the reader asked for, by a filter or a search over text the answer gives,
+   head them by day on the reader's clock, and name its own controls and say what the reader did,
+   such as a fold's lines or a find's "3 of 12".
 
-Test the logic in the Python suites. Farm and Trends follow this rule: `host_health`, `health`,
-`resources` and `trends` judge, and each panel's `present` says it. Some scripts still hold logic
-from before the rule: Activity's round outcomes, Logs' run marks and the Queues picture's stacking.
-A change that touches one of them moves that logic into Python as part of the change, and adds
-none to a script.
+Test the logic in the Python suites. Every panel follows this rule: `trends`, `host_health`,
+`health`, `resources`, `round_feed`, `log_index` and `landing_estimate` judge, and each panel's
+`present` step, or the Queue panel's `tower`, says it. A change adds no logic to a script.
 
 ### The Now tab's sections
 
@@ -2656,7 +2657,7 @@ the same ones. `queuekeeper_dashboard/now.py` decides what they show, in which w
 how pressing each piece is. A renderer draws them and decides nothing: the dashboard's is
 `QK.section` in `static/app.js`, and the [Claude pane](../plugins/visibility-dashboard/claude-pane/README.md)
 draws some of them too. The Queues picture and the Farm tab's Flow map are not
-sections; the page draws them, the Flow map from the Farm answer's `flow` (`queue.flow_map`).
+sections; the page draws them, the Queues picture from the answer's `tower` (`queue.tower`) and the Flow map from the Farm answer's `flow` (`queue.flow_map`).
 
 The panel's answer holds them as `sections`, a list in the order the tab shows them, at
 `/api/r/REPOSITORY/panel/queue` for one repository and `/api/all/panel/queue` for all. With
@@ -2676,7 +2677,7 @@ say is left out unless the tables say otherwise, and a reader ignores what it do
 | Piece | Form |
 |---|---|
 | Text | A string, or a list of strings and times said one after the other. A fact is a text; join a row's facts with " · " |
-| Time | `{"at": SECONDS, "as": HOW}`, seconds since the epoch. `since` is the time since then and `ago` the same with "ago", both ticking; `time` is an hour and minute in the reader's locale; `minute` is an hour and minute, and `clock` adds seconds, both with the date unless it is today. `""` when not known |
+| Time | `{"at": SECONDS, "as": HOW}`, seconds since the epoch. `since` is the time since then and `ago` the same with "ago", both ticking; `roughly` is how long ago in its largest unit alone, 3m ago or 2h ago; `time` is an hour and minute in the reader's locale; `minute` is an hour and minute, and `clock` adds seconds, both with the date unless it is today. `""` when not known |
 | Link | `{"to": KIND}` with `panel` (`panel`, `repository`, null for all), `entry` (`repository`, `entry`), `gate` (`repository`, `gate`, `round`), `log` (`repository`, `log`), `admission` (`repository`, `host`, `admission`: an admission's own page on the Farm tab) or `url` (`url`). Each renderer resolves it, as `QK.target` does |
 | Tag | `{text, repository, link}`: the repository a row belongs to, where several are shown |
 | Pill | `{text, tone}`: an entry's state, its tone `plain`, `active`, `good` or `danger` |
