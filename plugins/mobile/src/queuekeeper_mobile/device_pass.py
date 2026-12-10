@@ -120,6 +120,18 @@ def acquire(record, key, owner, *, purpose, minutes, wait, said, silence=True):
     return entry, True
 
 
+def unknown_keys(record, keys):
+    """Refuse, before any device is taken, a key the device record holds no device for (a mistyped one), naming the
+    keys it does hold, read now. A record that defers physical devices is left to acquire, which says where they are."""
+    value = record.load()
+    if value.get(devices.DEFERRED): return
+    known = sorted(key for key, entry in value["devices"].items() if (entry or {}).get("device"))
+    missing = [key for key in keys if key not in known]
+    if missing:
+        raise ValueError(f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} not in this Mac's device record; "
+                         f"it holds {', '.join(known) or 'no device'}. Nothing was taken")
+
+
 def execute(record, key, owner, entry, command, *, limit, cwd, results, said, launched=()):
     """Run command on key's device under a bounded run; the device's Part. launched, the bundle identifiers of
     the apps the command launches there, joins the entry's launched apps first, so its release says how they
@@ -200,6 +212,7 @@ def run(keys, command, *, owner=None, purpose="release device pass", minutes=MIN
     owner = owner or devices.default_owner()
     if not owner: raise ValueError(f"name the session: --owner, or {devices.OWNER}")
     record = record or devices.Record()
+    unknown_keys(record, keys)
     results = results if results is not None else os.environ.get(RESULTS_VARIABLE)
     parts = []
     for key in keys:
@@ -236,8 +249,9 @@ def run(keys, command, *, owner=None, purpose="release device pass", minutes=MIN
 def main(argv, project=None):
     parser = argparse.ArgumentParser(prog="qk device-pass", description="Run a release's device pass: COMMAND "
         "once on each physical device named, in turn, under its reservation")
-    parser.add_argument("--device", action="append", required=True, metavar="KEY", choices=sorted(devices.paired()),
-                        help="a paired device's entry; repeat for each, in the order to run them")
+    parser.add_argument("--device", action="append", required=True, metavar="KEY",
+                        help="a device's entry in the device record, such as iPad or \"AndroidPhone 2\"; repeat for "
+                        "each, in the order to run them")
     parser.add_argument("--owner", default=devices.default_owner(), help=f"the session (default: {devices.OWNER}, "
                         "else the agent session)")
     parser.add_argument("--purpose", default="release device pass", help="the reservation's purpose")
