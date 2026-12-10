@@ -256,6 +256,41 @@ TEST_ALLOWANCE = []
 LANE_TEST_ALLOWANCE = []
 
 
+class Recorder:
+    """How a plugin records which functions each test class of a lane enters, for the function map that narrows the
+    lane's gate (function_map.py, vocaro/queuekeeper#491). The core keeps and reads the map; a recorder only adds
+    recording to the lane's command and reads what it left into the map's records. Register one in TEST_RECORDERS.
+    The core's own recorder, for `qk unittest`, comes first and needs no plugin."""
+
+    def records(self, lane):
+        """Whether this recorder records a whole run of lane, a lane that sets "testMap": its command is one this
+        plugin's language runs. The core asks only of lanes that set testMap."""
+        return False
+
+    def arguments(self, lane, results):
+        """The words added to the end of the lane's command for a whole run that records, or []. results is the run's
+        results folder, a place to leave raw output."""
+        return []
+
+    def environment(self, lane, results):
+        """{variable: value} the lane's command runs with, besides the run's own, when it records, or {}."""
+        return {}
+
+    def read(self, lane, results):
+        """What the lane's whole passing run recorded, from what it left in results: {test class: {"functions":
+        [[path, name, first line, last line]], "files": [path], "dirs": [folder], "modules": [path], "opaque":
+        bool}}, or None when it recorded nothing. Paths are relative to the checkout. A function is one the class
+        entered, with the lines it spans in the file at the run's commit, the first and last inclusive, counted from 1.
+        "files", "dirs" and "modules" may be left out. A class whose run the recorder could not trace is
+        "opaque", and always runs. It raises ValueError for output it cannot read: the run then records no map."""
+        return None
+
+
+# Each a Recorder, for a lane whose command no recorder of the core's records: the first whose `records` says yes
+# is the lane's. The Apple plugin adds the Swift and XCTest one (vocaro/queuekeeper#491).
+TEST_RECORDERS = []
+
+
 def provide(slot, provider):
     """Put provider in slot, FOREGROUND or DEVICES. A slot has one provider: a second plugin's is refused, since
     the core asks a slot one question and takes one answer. The same plugin registering again changes nothing."""
