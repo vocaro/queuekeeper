@@ -4649,7 +4649,7 @@ to their result.
 - **Refusals** say what did not run and the command to run next.
 - **JSON** is available from `land`, `queue add`, `queue wait`, `queue result`, `queue status`,
   `queue inbox`, `queue confirm`, `queue logs`, `queue doctor`, `queue health`, `queue placement`, `queue events`,
-  `queue estimates`, `admissions now` and `doctor`.
+  `queue estimates`, `queue activity`, `queue log`, `admissions now` and `doctor`.
 - **`qk queue status --idle`** answers by exit status: 0 only when nothing is queued, testing or
   passed and no worker runs, or the one that runs only waits to move the shared checkout, and 75
   otherwise.
@@ -5135,6 +5135,23 @@ qk queue events --json
 ```
 
 The [developer guide](developer_guide.md#the-event-journal) lists the event kinds and their keys.
+
+Two commands read the journal and the queue's logs as judgments, with no dashboard running:
+
+```sh
+qk queue activity                     # each round, newest first: its entries and how each ended, its lanes, flaky tests, holds
+qk queue activity --rounds 200 --json
+qk queue log                          # each recent log and how its run ended
+qk queue log 20261210-101010-abcdef1-gate.log --json
+```
+
+`activity --json` prints `{schemaVersion, total, feed}`: `feed` holds a `round` row (`round`, `head`,
+`entries` with `state` of `landed`, `back`, `conflict`, `removed`, `testing` or `retested`, `lanes`
+with `status`, `seconds` and `log`, and `flaky`) or a `notice` row (a hold, resume or closure), newest
+first. `log NAME --json` prints the log's `outcome` (`passed`, `unmeasured`, `flaky`, `failed`,
+`running` or `unknown`), its `failures` (each with `test`, `line`, the first line of its `reason`,
+and whether it `passedOnRerun`), its `summary` and `tests`, and its `reruns`. NAME is a file name
+in the queue's logs, as a lane's `log` in `activity` gives it; a name that is no log exits 1.
 
 ## Troubleshooting
 
