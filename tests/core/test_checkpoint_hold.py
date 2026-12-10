@@ -12,12 +12,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- isolates this module's host state as every test module's
-from queuekeeper import checkpoint_hold, cli, offload_host
+from queuekeeper import checkpoint_hold, cli, offload_host, waiting
 
 ALPHA = {"name": "Alpha", "id": "AAAA-1", "ssh": "alpha.local"}
 BRAVO = {"name": "Bravo", "id": "BBBB-2", "ssh": "bravo.local"}
@@ -108,17 +107,17 @@ class SimultaneousTakes(HoldCase):
             self.assertEqual(loser["holder"]["process"], "running")
 
     def test_negative_control_without_the_copy_lock_two_takes_at_once_can_both_win(self):
-        """The race test can see a lost race: with the lock made a no-op and a pause between reading a copy and
-        writing it, both takes are answered taken."""
-        reading = offload_host.read_holds
-        def slow(path):
+        """The race test can see a lost race: with the lock made a no-op, and both takes made to read each copy
+        before either writes it, both are answered taken."""
+        reading, reads, barriers = offload_host.read_holds, {}, {}
+        def interleaved(path):
             found = reading(path)
-            time.sleep(0.05)
+            reads[path] = reads.get(path, 0) + 1
+            if reads[path] <= 2: barriers.setdefault(path, threading.Barrier(2)).wait(timeout=waiting.stretched(30))
             return found
-        with patch.object(offload_host.fcntl, "flock"), patch.object(offload_host, "read_holds", slow):
-            rounds = self.race(rounds=3)
-        self.assertTrue(any(sorted(result["result"] for result in results.values()) == ["taken", "taken"]
-                            for results, _ in rounds))
+        with patch.object(offload_host.fcntl, "flock"), patch.object(offload_host, "read_holds", interleaved):
+            [(results, _)] = self.race(rounds=1)
+        self.assertEqual(sorted(result["result"] for result in results.values()), ["taken", "taken"])
 
     def test_positive_control_takes_of_two_projects_both_win(self):
         holds = self.farm.holds(ALPHA)
@@ -339,7 +338,7 @@ class AnotherMacsSide(HoldCase):
                                        ({"op": "take", "project": "Book", "hold": {**hold, "attempt": "other"}}, "taken", False),
                                        ({"op": "list"}, "holds", {"Book": hold})]:
             found = subprocess.run([sys.executable, str(source), json.dumps({"checkpointHold": request})],
-                                   capture_output=True, text=True, timeout=60, env=os.environ)
+                                   capture_output=True, text=True, timeout=waiting.stretched(60), env=os.environ)
             self.assertEqual(json.loads(found.stdout.splitlines()[-1])[key], expected, found.stderr)
 
     def test_a_copy_that_is_no_copy_is_an_error_and_is_left_as_it_is(self):
