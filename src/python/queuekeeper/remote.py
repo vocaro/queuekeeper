@@ -2941,7 +2941,8 @@ def main(root, config, args):
     kind =(["--exclusive"] if args.exclusive else ["--model"] if args.model else []) + \
         (["--foreground"] if args.foreground else []) + \
         [word for app in (getattr(args, "app", None) or []) for word in ("--app", app)] + \
-        (["--time-limit", f"{args.time_limit:g}"] if args.time_limit is not None else [])
+        (["--time-limit", f"{args.time_limit:g}"] if args.time_limit is not None else []) + \
+        (["--hold-reason", args.hold_reason] if getattr(args, "hold_reason", None) else [])
     refused = exclusive_refusal(config, command) if args.exclusive else None
     if refused: raise ValueError(f"qk remote admit --exclusive refused: {refused}")
     labels = command_labels(args)
@@ -3151,6 +3152,8 @@ def foreground_report(host, capture_runner=None):
     else:
         holder = (f"{entry.get('ownerChatID')} holds it for {entry.get('purpose')}, "
                   f"expected release {entry.get('expectedReleaseBy')}")
+        late = plugins.FOREGROUND.overrun_sentence(entry.get("expectedReleaseBy"))
+        if late: holder += f"; {late}"
     print(f"{found.get('mac')}'s foreground: {holder}")
     if condition in ("orphan", "uncertain"):
         if entry.get("uncertainReason"):

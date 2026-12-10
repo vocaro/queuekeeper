@@ -1050,6 +1050,27 @@ class DeadlineTests(unittest.TestCase):
         self.assertEqual(clock.seconds, foreground.GRACE)
         self.assertEqual(self.record.entry(devices.FOREGROUND), held)
 
+    def test_a_holder_past_its_expected_release_is_said_to_be_once_to_a_waiter(self):
+        clock = Clock()
+        self.hold("eng 21346", clock.at(-600))
+        error, waited = self.wait(clock)
+        self.assertIsInstance(error, TimeoutError)
+        late = [line for line in self.said if "past its expected release" in line]
+        self.assertEqual(len(late), 1, self.said)
+        self.assertIn("eng 21346 has held", late[0])
+        self.assertIn("10 min past its expected release", late[0])
+
+    def test_the_report_and_the_warning_name_an_overrun_and_a_hold_over_the_maximum(self):
+        past = (datetime.now(timezone.utc) - timedelta(seconds=5400)).isoformat()
+        self.assertIn("1 h 30 min", cli.plugins.FOREGROUND.overrun_sentence(past))
+        self.assertIsNone(cli.plugins.FOREGROUND.overrun_sentence(
+            (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()))
+        self.assertIsNone(cli.plugins.FOREGROUND.overrun_sentence(None))
+        self.assertIsNone(foreground.long_hold(foreground.MAX_HOLD))
+        self.assertIsNone(foreground.long_hold(None))
+        self.assertIsNone(foreground.long_hold(foreground.MAX_HOLD + 1, "a reason"))
+        self.assertIn("--hold-reason", foreground.long_hold(foreground.MAX_HOLD + 1))
+
 
 class ReadinessTests(unittest.TestCase):
     def problems(self, console="trevor", trusted=True, capture=True, settings=None, system_events=True):
@@ -1322,6 +1343,28 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("the screen is locked: unlock it", error)
         self.assertFalse(self.during.exists())
+
+    def test_an_ad_hoc_foreground_admit_expects_to_release_by_its_own_time_limit_and_warns_of_a_long_one(self):
+        """vocaro/queuekeeper#498: not foreground.EXPECTED, 3 h, which turned waiters away; and a hold over
+        foreground.MAX_HOLD warns unless the run gives a reason."""
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+        command = self.lanes["voiceover-mac"]["command"]
+        cases = [("a short limit", ["--time-limit", "1800"], 1800, False),
+                 ("a long limit", ["--time-limit", "5400"], 5400, True),
+                 ("a long limit with a reason", ["--time-limit", "5400", "--hold-reason", "one session"], 5400, False),
+                 ("the default limit", [], 7200, True)]
+        for name, options, seconds, warned in cases:
+            with self.subTest(name):
+                self.during.unlink(missing_ok=True)
+                with patch.object(foreground, "problems", return_value=[]):
+                    status, error = self.qk("admit", "--foreground", *options, "--", *command)
+                self.assertEqual(status, 0, error)
+                entry = json.loads(self.during.read_text())["entry"]
+                due = datetime.fromisoformat(entry["expectedReleaseBy"])
+                self.assertAlmostEqual((due - datetime.fromisoformat(entry["reservedAt"])).total_seconds(), seconds,
+                                       delta=60)
+                self.assertEqual("may hold the foreground for up to" in error, warned, error)
 
 
 class ResultsTests(unittest.TestCase):
