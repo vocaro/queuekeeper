@@ -1835,6 +1835,24 @@ their snapshots, hashes and the reason. The next whole gate checks the corrected
 member on that Mac. A further shortfall still fails. A newer eligible group receipt takes
 precedence through the normal history lookup.
 
+#### Retiring an inflated baseline
+
+A pass can set a count higher than the lane's selection gives, as when a sharded simulator run
+executed a whole bundle that the lane's `-skip-testing` arguments leave out (vocaro/queuekeeper#504).
+Every later whole run on that Mac then falls short. Nothing was removed, so a `Tests-Removed`
+trailer would say what is not so. Once the owner has reviewed the run, retire it as a baseline:
+
+```sh
+qk test-count retire LANE --baseline FULL_SHA --mac EXECUTION_MAC --reason "Reviewed evidence reference" --dry-run
+```
+
+Name a group's member as LANE with `--group GROUP`. Run it in the checkout that kept the run, with
+an up-to-date `origin/main`. Only the lane's current baseline on that Mac can be retired. The dry
+run shows its counts and the kept run that will be held as the baseline next; repeat without
+`--dry-run` to record it. Queuekeeper keeps the run and writes an audit record with a snapshot of
+it, its hash and the reason. A retired run is no baseline on any Mac. If the run below is inflated
+too, retire it next. With no run below, the next whole pass on `main` sets the count.
+
 ### Compiling before the tests
 
 A lane whose tests need a build first names that build in `compileFirst`:

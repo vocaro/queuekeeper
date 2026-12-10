@@ -1034,6 +1034,10 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   base does; otherwise, or on any Git error, the failure is blamed or bisected as before. A `qk unittest`
   lane goes through `weigh_passed`.
   `exactTests` lanes are held to their own count instead.
+  `qk test-count retire` writes `count-retirements/KEY.json` beside the kept runs, KEY the SHA-256 of the
+  group (or nothing), the lane and the kept receipt's bytes. `read_run` passes over a run with a matching
+  record for its Mac, so it is neither a baseline nor `later_pass`'s evidence; a receipt rewritten at the
+  commit no longer matches.
 - **Outcome details.** A failure before any test (exit 4, `lane_report.before_tests`) quotes the
   log's last error under `beforeTests`. A run that failed or was unmeasured without counting or
   naming a test quotes its last five non-blank lines of its own (`lane_report.own_output`). A

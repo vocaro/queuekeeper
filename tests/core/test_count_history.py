@@ -1,14 +1,18 @@
 """A whole run's executed-test count held against the lane's last passing whole run on main (count_history)."""
+import argparse
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import count_history, merge_queue, remote
+from queuekeeper import cli, count_history, merge_queue, remote
 
 HERE = "this Mac"
 
@@ -384,6 +388,105 @@ class CountHistoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "is not the current"):
             self.plan_correction(first)
         self.assertFalse((self.store / "count-corrections").exists())
+
+    def test_a_retired_baseline_is_passed_over_for_the_run_below_it(self):
+        # vocaro/queuekeeper#504: one gate ran a whole bundle its selection leaves out and passed with 7252.
+        first = self.commit()
+        self.keep(first, 5456, skipped=52)
+        inflated = self.commit()
+        self.keep(inflated, 7252, skipped=64)
+        git(self.root, "update-ref", "refs/remotes/origin/main", inflated)
+        head = self.commit()
+        why, _ = self.run_at(head, 5460, skipped=52)
+        self.assertIn("1792 fewer than the 7252", why)
+        kept = self.store / inflated / "gate.json"
+        original = kept.read_bytes()
+        path, record = count_history.retirement_plan(self.root, self.store, "gate", inflated, "mac-a", HERE,
+                                                     "Reviewed: ran EPUBViewingTests unfiltered")
+        self.assertFalse(path.parent.exists())
+        self.assertEqual((record["tests"], record["following"]["revision"], record["following"]["executed"]),
+                         ({"executed": 7252, "skipped": 64}, first, 5456))
+        count_history.record_retirement(path, record)
+        with self.assertRaisesRegex(ValueError, "a retirement already exists"):
+            count_history.record_retirement(path, record)
+        self.assertEqual(kept.read_bytes(), original)
+        self.assertEqual(self.run_at(head, 5460, skipped=52), (None, []))
+        why, _ = self.run_at(head, 5400, skipped=52)
+        self.assertIn(f"56 fewer than the 5456 its last passing whole run on mac-a executed at {first[:12]}", why)
+        # The retirement names its Mac: the run read as another Mac's is retired with it, as it is the same run.
+        self.assertEqual(count_history.baseline(self.root, self.store, "gate", "mac-b", head, HERE).executed, 5456)
+        # A receipt replaced at the commit is a different run, and the retirement no longer binds it.
+        kept.write_bytes(original + b"\n")
+        self.assertIn("1792 fewer than the 7252", self.run_at(head, 5460, skipped=52)[0])
+        kept.write_bytes(original)
+        # The retired run excuses no fall as a later pass on main either.
+        self.assertIsNone(count_history.read_run(self.store, inflated, "gate", HERE))
+
+    def test_a_retirement_with_no_run_below_says_the_next_pass_sets_the_count(self):
+        only = self.commit()
+        self.keep(only, 7252)
+        git(self.root, "update-ref", "refs/remotes/origin/main", only)
+        path, record = count_history.retirement_plan(self.root, self.store, "gate", only, "mac-a", HERE, "Reviewed")
+        self.assertIsNone(record["following"])
+        count_history.record_retirement(path, record)
+        self.assertEqual(self.run_at(self.commit(), 10), (None, []))
+
+    def test_qk_test_count_retire_shows_a_dry_run_and_then_records_it(self):
+        first = self.commit()
+        self.keep(first, 5456, skipped=52)
+        inflated = self.commit()
+        self.keep(inflated, 7252, skipped=64)
+        git(self.root, "update-ref", "refs/remotes/origin/main", inflated)
+        parsed = argparse.Namespace(operation="retire", lane="gate", group=None, baseline=inflated, mac="mac-a",
+                                    reason="Reviewed", dry_run=True)
+        printed = io.StringIO()
+        with mock.patch.object(remote, "store", return_value=self.store), contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.correct_test_count(self.root, parsed), 0)
+            self.assertFalse((self.store / "count-retirements").exists())
+            parsed.dry_run = False
+            self.assertEqual(cli.correct_test_count(self.root, parsed), 0)
+        said = printed.getvalue()
+        self.assertIn(f"Would retire the gate count baseline on mac-a at {inflated}: 7252 executed and 64 skipped",
+                      said)
+        self.assertIn(f"Held to next: {first[:12]} on mac-a, which executed 5456 and skipped 52", said)
+        self.assertIn("Retired the gate count baseline", said)
+        self.assertEqual(len(list((self.store / "count-retirements").iterdir())), 1)
+
+    def test_a_group_members_baseline_is_retired_apart_from_the_others(self):
+        first = self.commit()
+        git(self.root, "update-ref", "refs/remotes/origin/main", first)
+        self.correction_receipts(first)
+        path, _ = count_history.retirement_plan(self.root, self.store, "unit", first, "mac-a", HERE, "Reviewed",
+                                                group="gate")
+        count_history.record_retirement(path, _)
+        head = self.commit()
+        self.assertIsNone(count_history.baseline(self.root, self.store, "unit", "mac-a", head, HERE, group="gate"))
+        self.assertEqual(count_history.baseline(self.root, self.store, "other", "mac-a", head, HERE,
+                                                group="gate").executed, 4232)
+
+    def test_retirement_refuses_what_is_not_the_current_published_baseline(self):
+        first = self.commit()
+        self.keep(first, 100)
+        second = self.commit()
+        self.keep(second, 120)
+        for revision, mac, reason, refused in (
+            (second, "mac-a", "Reviewed", "first-parent history of origin/main"),
+        ):
+            with self.subTest(refused):
+                with self.assertRaisesRegex(ValueError, refused):
+                    count_history.retirement_plan(self.root, self.store, "gate", revision, mac, HERE, reason)
+        git(self.root, "update-ref", "refs/remotes/origin/main", second)
+        for revision, mac, reason, refused in (
+            (first, "mac-a", "Reviewed", "is not the current gate baseline on mac-a"),
+            (second, "mac-b", "Reviewed", "is not the current gate baseline on mac-b"),
+            (second, "mac-a", "  ", "give the reviewed reason"),
+        ):
+            with self.subTest(refused):
+                with self.assertRaisesRegex(ValueError, refused):
+                    count_history.retirement_plan(self.root, self.store, "gate", revision, mac, HERE, reason)
+        with self.assertRaisesRegex(ValueError, "lane and group must be lane names"):
+            count_history.retirement_plan(self.root, self.store, "../gate", second, "mac-a", HERE, "Reviewed")
+        self.assertFalse((self.store / "count-retirements").exists())
 
 
 if __name__ == "__main__":

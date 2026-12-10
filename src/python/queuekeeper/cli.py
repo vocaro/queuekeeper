@@ -471,7 +471,30 @@ def lane_command(lane, extra=(), root=None):
     return plugins.lane_command(lane, [*command, *extra])
 
 
+def retire_test_count(root, args):
+    """Retire a lane's, or a group member's, inflated count baseline on one Mac by an audit record (qk test-count
+    retire), saying which run is held as its baseline after it."""
+    path, record = count_history.retirement_plan(root, remote.store(root), args.lane, args.baseline, args.mac,
+                                                 remote.HERE, args.reason, group=args.group)
+    if not args.dry_run:
+        count_history.record_retirement(path, record)
+    name = f"{args.group}/{args.lane}" if args.group else args.lane
+    tests, following = record["tests"], record["following"]
+    after = ("no kept run: the next whole pass on main sets the count" if following is None else
+             f"{following['revision'][:12]} on {following['mac']}, which executed {following['executed']} and "
+             f"skipped {following['skipped']} ({following['path']})"
+             + ("" if following["own"] else f"; {args.mac} has no older pass of its own, so it is held to the tests "
+                                            f"that run selected"))
+    print(f"{'Would retire' if args.dry_run else 'Retired'} the {name} count baseline on {args.mac} at "
+          f"{args.baseline}: {tests['executed']} executed and {tests['skipped']} skipped\n"
+          f"Baseline: {record['baseline']['path']}\nHeld to next: {after}\n"
+          f"Audit record: {path}\nReason: {record['reason']}")
+    return 0
+
+
 def correct_test_count(root, args):
+    if args.operation == "retire": return retire_test_count(root, args)
+
     def member_command(revision, group, member):
         source = count_history.git(root, "show", f"{revision}:{CONFIG_FILE}")
         if source is None:
@@ -1767,8 +1790,19 @@ def perform(argv, report):
         "qk unittest [-s START] [-p PATTERN] [-j JOBS] [-k PATTERN] [-v] [NAME ...]; qk unittest -h for the rest. "
         "Started outside an admission it is admitted and placed first, as qk admit would run it; --unadmitted "
         "runs it with none, on this Mac")
-    test_count = commands.add_parser("test-count", help="record a reviewed correction to a group member's test count")
-    correction = test_count.add_subparsers(dest="operation", required=True).add_parser(
+    test_count = commands.add_parser("test-count", help="record a reviewed correction to a group member's test "
+                                     "count, or retire a baseline shown to be inflated")
+    operations = test_count.add_subparsers(dest="operation", required=True)
+    retirement = operations.add_parser(
+        "retire", help="retire the current count baseline of a lane, or a group's member, on one Mac, shown to be "
+        "inflated, so that the run below it is held as the baseline; the kept run is not changed")
+    retirement.add_argument("lane", help="the lane, or with --group the member, whose count the baseline holds")
+    retirement.add_argument("--group", help="the group whose kept receipt holds the member's count")
+    retirement.add_argument("--baseline", required=True, help="full published main revision of the kept run to retire")
+    retirement.add_argument("--mac", required=True, help="execution Mac name as written in the kept receipt")
+    retirement.add_argument("--reason", required=True, help="reviewed reason and evidence reference")
+    retirement.add_argument("--dry-run", action="store_true", help="validate and show the retirement without recording it")
+    correction = operations.add_parser(
         "correct", help="correct the current group member baseline using a kept whole standalone run")
     correction.add_argument("group")
     correction.add_argument("member")
