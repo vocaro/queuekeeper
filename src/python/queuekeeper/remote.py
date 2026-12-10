@@ -3119,7 +3119,8 @@ def foreground_report(host, capture_runner=None):
         holder = "no run holds it"
     elif condition in ("orphan", "uncertain"):
         holder = (f"mac-foreground is {condition}, held by {entry.get('ownerChatID')} for {entry.get('purpose')}; "
-                  "it needs attended recovery first")
+                  "the next foreground run there recovers it by itself once the run's work has stopped and what it "
+                  "recorded is put back, or says why it needs attended recovery")
     elif condition == "unknown":
         holder = "the recorded run's process could not be verified"
     else:
@@ -3130,7 +3131,9 @@ def foreground_report(host, capture_runner=None):
         if entry.get("uncertainReason"):
             print(f"- {entry['uncertainReason']}")
         command = offload_host.recover_command("mac-foreground", entry.get("revision", 0), host=host, toolkit=TOOLKIT_ROOT)
-        print(f"- after checking what the run left, recover that Mac's lease with `{command}`")
+        failed = (entry.get("automaticRecovery") or {}).get("failed")
+        if failed: print(f"- its automatic recovery failed: {failed}")
+        print(f"- only if it cannot, after checking what the run left, recover that Mac's lease with `{command}`")
     dialogs = found.get("crashDialogs")
     for line in crash_dialog_report(dialogs, entry): print(line)
     if "captureApprovals" in found:  # another Mac whose toolkit predates them says nothing

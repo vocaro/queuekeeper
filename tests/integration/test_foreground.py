@@ -263,8 +263,13 @@ class SlotTests(unittest.TestCase):
         command = (f"python3 {shlex.quote(str(config.TOOLKIT_ROOT / 'bin/qk'))} "
                    f"--project {shlex.quote(str(config.TOOLKIT_ROOT))} devices recover "
                    f"mac-foreground --by SESSION --revision {entry['revision']} --verified WHAT")
-        with self.assertRaisesRegex(devices.Refused, re.escape(f"`{command}`")) as refused:
+        # Once the run's process is gone, and when the next run cannot recover it by itself (AbandonedRunTests).
+        with patch.object(reservations, "process_start", return_value="another start"), \
+                patch.object(foreground, "recover", return_value="a reason it cannot") as recover, \
+                self.assertRaisesRegex(devices.Refused, re.escape(f"`{command}`")) as refused:
             with self.slot(): self.fail("ran over an uncertain foreground")
+        recover.assert_called_once()
+        self.assertIn("not recovered by itself: a reason it cannot", str(refused.exception))
         self.assertIn("`qk devices recover --host HOST`", str(refused.exception))
         ran = run_printed(str(refused.exception).partition("`")[2].partition("`")[0] + " --help")
         self.assertEqual(ran.returncode, 0, ran.stderr)
@@ -442,6 +447,242 @@ class SlotTests(unittest.TestCase):
             with self.assertRaisesRegex(devices.Refused, "orphan.*attended recovery"):
                 with self.slot(): self.fail("ran over an orphan")
         self.assertEqual(self.record.entry(devices.FOREGROUND)["ownerChatID"], "other run")
+
+    def test_the_runs_guard_restores_over_its_sessions_unverified_restoration_and_releases(self):
+        # build-host, 2026-12-10 (#496): a session's restoration to off was not seen within 9.6 s under load, so it
+        # marked the lease uncertain; the run's own guard then refused to restore ("The original foreground lease no
+        # longer permits VoiceOver restoration") and left VoiceOver on behind an uncertain lease, its run alive.
+        self.farm_mac()
+        enabled = [False]
+        def toggle(): enabled[0] = not enabled[0]
+        def unseen(): raise subprocess.TimeoutExpired("osascript", voiceover_state.WAIT)
+        def session():
+            with self.assertRaises(voiceover_state.TransitionFailed):
+                with voiceover_state.preserved(None, record=self.record, read_state=lambda: enabled[0], toggle=unseen):
+                    enabled[0] = True
+        with patch.object(voiceover_state, "_toggle", toggle), \
+                patch.object(voiceover_state, "_ready_to_enable", return_value=True):
+            with self.slot(voiceover=lambda: enabled[0]):
+                contextvars.Context().run(session)
+                self.assertEqual(devices.condition(self.record.entry(devices.FOREGROUND)), "uncertain")
+        self.assertIs(enabled[0], False)
+        entry = self.record.entry(devices.FOREGROUND)
+        self.assertEqual((entry["state"], entry["run"]), ("released", "the run's work ended"))
+        self.assertTrue(entry["voiceOverRestoration"]["verified"])
+        self.assertRegex(entry["voiceOverRestoration"]["recoveredBy"], "VoiceOver guard")
+        self.assertTrue(any("restoring over a session's unverified restoration" in line for line in self.said))
+
+
+class AbandonedRunTests(unittest.TestCase):
+    """A run whose process is gone, its work stopped, is recovered by the next run, which then takes the foreground;
+    only what cannot be proven or put back is left for attended recovery (vocaro/queuekeeper#496)."""
+    MAC = "Second"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.record = devices.Record(self.root / "device-handoff.json")
+        self.said = []
+        for patcher in (patch.dict(os.environ, {devices.OVERRIDE: str(self.record.path)}),
+                        patch.object(foreground, "front", return_value="Finder (ASN:0x0-0x1:)"),
+                        patch.object(offload_host, "mac_name", return_value=self.MAC),
+                        patch.object(voiceover_state, "SETTLE", 0.3),
+                        patch.object(voiceover_state, "_ready_to_enable", return_value=True),
+                        # Never the Mac's own VoiceOver: the recovery reads the state these tests set.
+                        patch.object(voiceover_state, "_read", lambda: self.enabled[0])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop(devices.OWNER, None)
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+        self.enabled = [True]
+        self.keys = []
+
+    def sleeper(self, environment=None):
+        """A process of this account that runs until the test ends, with environment added to its own."""
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                   env={**os.environ, **(environment or {})}, preexec_fn=host_isolation.default_signals)
+        def end():
+            process.kill()
+            process.wait()
+        self.addCleanup(end)
+        return process
+
+    def toggle(self):
+        self.keys.append(not self.enabled[0])
+        self.enabled[0] = not self.enabled[0]
+
+    def left_by_a_dead_run(self, *, uncertain=True):
+        """The entry build-host's run left on 2026-12-10, revision 2585: its process gone, VoiceOver recorded off at
+        its start and on now, and the session's unverified restoration marking it uncertain. Returns the run's
+        process, which has ended."""
+        run = self.sleeper()
+        owner = f"queuekeeper {run.pid} on {self.MAC}"
+        entry = self.record.reserve(devices.FOREGROUND, owner=owner, revision=0, purpose="BreezEPUB mac-menu-voiceover",
+                                    release_by=(datetime.now(timezone.utc) + timedelta(minutes=25)).isoformat())
+        entry = self.record.update(devices.FOREGROUND, owner=owner, revision=entry["revision"], activeRun=True,
+                                   hostProcessIdentifier=run.pid)
+        entry = self.record.update(devices.FOREGROUND, owner=owner, revision=entry["revision"], voiceOverOriginal={
+            "enabled": False, **{name: entry[name] for name in ("reservedAt", "hostProcessIdentifier",
+                                                                "hostProcessStart")}})
+        if uncertain:
+            self.record.update(devices.FOREGROUND, owner=owner, revision=entry["revision"], uncertain=True,
+                               voiceOverRestoration={"verified": False, "revision": entry["revision"] + 1, "reason":
+                                   "VoiceOver transition to off was not verified: VoiceOver did not reach off within "
+                                   "9.55933s"})
+        run.kill()
+        run.wait()
+        return run
+
+    def slot(self, **options):
+        options.setdefault("ready", lambda: [])
+        options.setdefault("voiceover", lambda: self.enabled[0])
+        options.setdefault("said", self.said.append)
+        return foreground.slot("Project voiceover-mac", timeout=options.pop("timeout", stretched(5)), record=self.record,
+                               poll=0.05, **options)
+
+    def refused(self, pattern):
+        """The next run takes nothing and sends no key, leaving the entry for attended recovery, saying why."""
+        before = self.record.entry(devices.FOREGROUND)
+        with patch.object(voiceover_state, "_toggle", self.toggle), \
+                self.assertRaisesRegex(devices.Refused, f"not recovered by itself: .*{pattern}.*attended recovery"):
+            with self.slot(): self.fail("ran over a run it could not recover")
+        self.assertEqual(self.keys, [])
+        self.assertIs(self.enabled[0], True)
+        return before
+
+    def test_the_next_run_puts_voiceover_back_releases_with_the_evidence_and_takes_the_foreground(self):
+        run = self.left_by_a_dead_run()
+        left = self.record.entry(devices.FOREGROUND)
+        with patch.object(voiceover_state, "_toggle", self.toggle):
+            with self.slot(voiceover=lambda: self.enabled[0]) as owner:
+                held = self.record.entry(devices.FOREGROUND)
+                self.assertEqual((held["ownerChatID"], devices.condition(held)), (owner, "active"))
+                # The new run's own baseline is the original the dead run recorded, not the state it left.
+                self.assertIs(held["voiceOverOriginal"]["enabled"], False)
+        self.assertEqual(self.keys, [False])
+        self.assertIs(self.enabled[0], False)
+        recovered = self.record.entry(devices.FOREGROUND)["previousLease"]
+        self.assertEqual((recovered["state"], recovered["lastOwnerChatID"]), ("released", left["ownerChatID"]))
+        self.assertNotIn("uncertain", recovered)
+        self.assertEqual(recovered["recovery"]["condition"], "uncertain")
+        self.assertRegex(recovered["recovery"]["by"], f"queuekeeper {os.getpid()} on {self.MAC}, recovering by itself")
+        for words in (f"the run's process {run.pid} had ended", "no process carried its lease",
+                      "VoiceOver read on and the run recorded off at its start; Command-F5 put it back to off",
+                      "the run recorded no apps at its start"):
+            self.assertIn(words, recovered["recovery"]["verified"])
+        self.assertEqual(recovered["automaticRecovery"]["identity"], list(reservations.identity(left)))
+        self.assertTrue(any("recovered Second's mac-foreground by itself" in line for line in self.said))
+
+    def test_an_orphan_whose_guard_never_restored_is_put_back_too(self):
+        # A run killed outright leaves no marker: only its original, recorded under its lease.
+        self.left_by_a_dead_run(uncertain=False)
+        self.assertEqual(devices.condition(self.record.entry(devices.FOREGROUND)), "orphan")
+        with patch.object(voiceover_state, "_toggle", self.toggle):
+            with self.slot(): pass
+        self.assertEqual(self.keys, [False])
+        self.assertEqual(self.record.entry(devices.FOREGROUND)["previousLease"]["recovery"]["condition"], "orphan")
+
+    def test_a_run_whose_process_still_runs_is_waited_for_not_recovered(self):
+        run = self.sleeper()
+        owner = f"queuekeeper {run.pid} on {self.MAC}"
+        entry = self.record.reserve(devices.FOREGROUND, owner=owner, revision=0, purpose="P",
+                                    release_by=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        entry = self.record.update(devices.FOREGROUND, owner=owner, revision=entry["revision"], activeRun=True,
+                                   hostProcessIdentifier=run.pid)
+        self.record.update(devices.FOREGROUND, owner=owner, revision=entry["revision"], uncertain=True,
+                           voiceOverRestoration={"verified": False, "reason": "unseen"})
+        with patch.object(voiceover_state, "_toggle", self.toggle), self.assertRaisesRegex(TimeoutError, "stayed held"):
+            with self.slot(timeout=0.3): self.fail("ran beside a live run")
+        self.assertEqual(self.keys, [])
+        self.assertEqual(self.record.entry(devices.FOREGROUND)["ownerChatID"], owner)
+
+    def test_a_process_still_carrying_the_lease_keeps_it_for_attended_recovery(self):
+        # The run's process is gone, but a command it started still acts for its lease.
+        run = self.left_by_a_dead_run()
+        carrier = self.sleeper({devices.OWNER: f"queuekeeper {run.pid} on {self.MAC}"})
+        before = self.refused(f"process {carrier.pid} still carr")
+        self.assertEqual(self.record.entry(devices.FOREGROUND), before)
+
+    def test_uncertainty_other_than_a_voiceover_restoration_is_left_for_attended_recovery(self):
+        self.left_by_a_dead_run()
+        with self.record._exclusive():
+            value = self.record.load()
+            value["devices"][devices.FOREGROUND]["uncertainReason"] = "its termination is unconfirmed"
+            self.record._replace(value)
+        before = self.refused("not only a restoration")
+        self.assertEqual(self.record.entry(devices.FOREGROUND), before)
+
+    def test_an_original_recorded_under_another_lease_is_not_put_back(self):
+        self.left_by_a_dead_run()
+        with self.record._exclusive():
+            value = self.record.load()
+            value["devices"][devices.FOREGROUND]["voiceOverOriginal"]["reservedAt"] = "2026-12-09T18:30:25+00:00"
+            self.record._replace(value)
+        before = self.refused("recorded under another lease")
+        self.assertEqual(self.record.entry(devices.FOREGROUND), before)
+
+    def test_a_run_that_recorded_no_original_or_no_voiceover_marker_is_left_for_attended_recovery(self):
+        # What to put back is not known, or something other than a VoiceOver restoration left it uncertain.
+        for field, value, words in (("voiceOverOriginal", {"enabled": None}, "records no original VoiceOver state"),
+                                    ("voiceOverRestoration", None, "not an unverified VoiceOver restoration")):
+            with self.subTest(field):
+                self.record = devices.Record(self.root / f"{field}.json")
+                os.environ[devices.OVERRIDE] = str(self.record.path)
+                self.left_by_a_dead_run()
+                with self.record._exclusive():
+                    value_ = self.record.load()
+                    entry = value_["devices"][devices.FOREGROUND]
+                    if field == "voiceOverOriginal": entry[field] = {**entry[field], **value}
+                    else: entry.pop(field)
+                    self.record._replace(value_)
+                before = self.refused(words)
+                self.assertEqual(self.record.entry(devices.FOREGROUND), before)
+
+    def test_a_run_another_process_is_recovering_is_waited_for(self):
+        self.left_by_a_dead_run()
+        recoverer = self.sleeper()
+        with self.record._exclusive():
+            value = self.record.load()
+            entry = value["devices"][devices.FOREGROUND]
+            entry["automaticRecovery"] = {"pid": recoverer.pid, "start": reservations.process_start(recoverer.pid),
+                                          "identity": list(reservations.identity(entry))}
+            self.record._replace(value)
+        with patch.object(voiceover_state, "_toggle", self.toggle), self.assertRaisesRegex(TimeoutError, "stayed held"):
+            with self.slot(timeout=0.3): self.fail("ran beside a recovery")
+        self.assertEqual(self.keys, [])
+
+    def test_uncertainty_no_loaded_plugin_puts_back_is_left_for_attended_recovery(self):
+        self.left_by_a_dead_run()
+        with patch.object(foreground, "RECOVERIES", []):
+            self.refused("no plugin loaded here can put back")
+
+    def test_an_entry_changed_during_its_recovery_stops_it_before_any_further_key(self):
+        self.left_by_a_dead_run()
+        def changed_then_toggle():
+            with self.record._exclusive():
+                value = self.record.load()
+                value["devices"][devices.FOREGROUND]["revision"] += 1
+                self.record._replace(value)
+            self.toggle()
+        with patch.object(voiceover_state, "_toggle", changed_then_toggle), \
+                self.assertRaisesRegex(devices.Refused, "automatic recovery failed: the foreground entry changed "
+                                                        "during its automatic recovery"):
+            with self.slot(): self.fail("ran over an entry changed during its recovery")
+        self.assertEqual(self.keys, [False])
+        self.assertEqual(devices.condition(self.record.entry(devices.FOREGROUND)), "uncertain")
+
+    def test_a_recovery_that_cannot_verify_is_recorded_and_never_tried_by_itself_again(self):
+        self.left_by_a_dead_run()
+        def unseen(): raise subprocess.TimeoutExpired("osascript", voiceover_state.WAIT)
+        with patch.object(voiceover_state, "_toggle", unseen), \
+                self.assertRaisesRegex(devices.Refused, "automatic recovery failed: .*attended recovery"):
+            with self.slot(): self.fail("ran over a failed recovery")
+        entry = self.record.entry(devices.FOREGROUND)
+        self.assertEqual(devices.condition(entry), "uncertain")
+        self.assertRegex(entry["automaticRecovery"]["failed"], "VoiceOver")
+        self.refused("automatic recovery failed")
 
 
 class OpenedAppsTests(unittest.TestCase):
@@ -928,7 +1169,8 @@ class ReadinessTests(unittest.TestCase):
                 self.assertIn(words, said)
                 self.assertEqual(path.read_text(), record)
                 if condition in ("orphan", "uncertain"):
-                    self.assertIn("it needs attended recovery first", said)
+                    self.assertIn("the next foreground run there recovers it by itself", said)
+                    self.assertIn("only if it cannot, after checking what the run left", said)
                     self.assertIn("devices recover --host build-host mac-foreground --by SESSION --revision 19", said)
                     self.assertNotIn("Ready for foreground", said)
                 if condition == "uncertain":

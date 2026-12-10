@@ -42,8 +42,14 @@ GRACE = 180
 # Each (owner, record=, said=, **options) -> a context held for the run while it holds the foreground: what an
 # plugin that builds on this one saves before the run and puts back after it, as the Apple plugin does
 # VoiceOver's state. options are slot's own, passed on. A guard that could not put back what it changed raises
-# an error whose `restored` is False, and the foreground then stays held for attended recovery.
+# an error whose `restored` is False, and the foreground then stays held until it is recovered (recover).
 GUARDS = []
+# Each (entry) -> why it cannot put back what entry's run recorded it changed, or None, paired with
+# (entry, *, record, check, said) -> what it put back and verified, as a list of sentences, raising when it cannot:
+# what a plugin that guards a run (GUARDS) puts back for a run whose process is gone, as the Apple plugin does
+# VoiceOver's state. check() refuses unless the entry is still the one recover claimed; call it before every query
+# and key.
+RECOVERIES = []
 
 
 def farm_mac(record=None):
@@ -84,6 +90,69 @@ def refusal(found):
     lines = [f"- {problem}: {fix}" for problem, fix in found]
     return reservations.Refused(f"{offload_host.mac_name()}'s foreground is not ready for work started over SSH, and setting it up is "
                            "the owner's:\n" + "\n".join(lines))
+
+
+def recover(entry, *, record, said):
+    """Recover another Mac's mac-foreground entry, left orphaned or uncertain by a run of slot's whose process is
+    gone, by itself: None once it is released, or why it is left for attended recovery, having changed nothing
+    unless the reason says what it tried (vocaro/queuekeeper#496; the owner's decisions, 2026-11-19, "make it
+    automatic wherever possible", vocaro/queuekeeper#230, and 2026-12-09, "QK should be designed to auto-diagnose
+    and auto-recover").
+
+    What attended recovery protected is kept: the lease is released only once the run's work is proven stopped
+    (reservations.abandoned), so that no two runs drive the screen at once; and only once what the run changed is
+    put back to what it recorded at its start and seen to hold, so that the next run does not take a state the run
+    left as its own baseline and keep it. Each plugin's recovery (RECOVERIES) first says whether it can put back
+    what it recorded; the entry is then claimed, at its revision, and each puts its state back under that claim. Then
+    the apps the run opened are quit, as the run's own release would have, and the entry is released with the
+    evidence. A step that fails is recorded on the entry, which nothing then recovers by itself again."""
+    key, revision = reservations.FOREGROUND, entry.get("revision", 0)
+    problem = reservations.abandoned(entry)
+    if problem is None and entry.get("uncertain") and not RECOVERIES:
+        problem = "its uncertainty is a restoration that no plugin loaded here can put back"
+    for check, _restore in RECOVERIES:
+        problem = problem or check(entry)
+    if problem: return problem
+    by = f"queuekeeper {os.getpid()} on {offload_host.mac_name()}, recovering by itself"
+    try:
+        claimed = record.claim_recovery(key, revision=revision, by=by)
+    except reservations.Refused as error:
+        return f"it changed as its recovery began: {error}"
+    claim = claimed["automaticRecovery"]
+
+    def held():
+        current = record.entry(key)
+        if current is None or (current.get("revision"), current.get("automaticRecovery")) != (claimed["revision"], claim):
+            raise reservations.Refused("the foreground entry changed during its automatic recovery")
+        return current
+    said(f"queuekeeper: {offload_host.mac_name()}'s {key} was left {reservations.condition(entry)} by "
+         f"{entry.get('ownerChatID')} for {entry.get('purpose')}, whose work has stopped; recovering it by itself")
+    evidence = [f"the run's process {entry.get('hostProcessIdentifier')} had ended, no process it recorded ran, and "
+                "no process carried its lease"]
+    try:
+        for _check, restore in RECOVERIES:
+            evidence += restore(claimed, record=record, check=held, said=said)
+        held()
+        evidence.append(_settle_apps(claimed, said=said))
+        held()
+        record.recover(key, by=by, revision=claimed["revision"], verified="; ".join(evidence))
+    except Exception as error:  # every failure is recorded and leaves the entry for attended recovery
+        try: record.recovery_failed(key, revision=claimed["revision"], reason=str(error))
+        except (reservations.Refused, OSError, TimeoutError): pass
+        said(f"queuekeeper: could not recover {key} by itself: {error}")
+        return f"its automatic recovery failed: {error}"
+    said(f"queuekeeper: recovered {offload_host.mac_name()}'s {key} by itself: {'; '.join(evidence)}")
+    return None
+
+
+def _settle_apps(entry, *, said):
+    """Quit the apps entry's run opened, as its release would have, from what it recorded at its start (runApps)."""
+    started = entry.get("runApps")
+    if not isinstance(started, dict) or not isinstance(started.get("before"), list):
+        return "the run recorded no apps at its start, so no app was quit"
+    settled = opened_apps.settle(started["before"], started.get("checkout"), said=said,
+                                 launched=entry.get("launchedApps", []), workstation=False)
+    return opened_apps.summary(settled) or "the run left no app it opened"
 
 
 @contextlib.contextmanager
@@ -132,13 +201,23 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
                 break
             except reservations.Stale:
                 continue
-        if state in ("orphan", "uncertain"):
-            command = offload_host.recover_command(reservations.FOREGROUND, entry.get("revision"), "WHAT",
+        # An uncertain entry whose run still runs is that run's to put right as it ends (the Apple plugin's VoiceOver
+        # guard restores over its session's unverified restoration), and one being recovered is about to be free:
+        # both are waited for like any holder.
+        live = entry.get("activeRun") and reservations.process_start(entry.get("hostProcessIdentifier")) \
+            == entry.get("hostProcessStart") and entry.get("hostProcessStart") is not None
+        if state in ("orphan", "uncertain") and not live and reservations.recovering(entry) is None:
+            # A run whose work has stopped is recovered by the next one, which then takes the foreground.
+            why = recover(entry, record=record, said=said)
+            if why is None: continue
+            current = record.entry(reservations.FOREGROUND) or entry
+            command = offload_host.recover_command(reservations.FOREGROUND, current.get("revision"), "WHAT",
                                                    toolkit=TOOLKIT_ROOT)
             raise reservations.Refused(f"{offload_host.mac_name()}'s {reservations.FOREGROUND} is {state}, held by {entry.get('ownerChatID')} "
-                                  f"for {entry.get('purpose')}; it needs attended recovery first, on that Mac: "
-                                  f"`{command}`. To recover it remotely, run `qk devices recover --host HOST` "
-                                  "on the calling Mac with the same recovery arguments and the holding Mac's SSH name")
+                                  f"for {entry.get('purpose')}, and is not recovered by itself: {why}. It needs "
+                                  f"attended recovery first, on that Mac: `{command}`. To recover it remotely, run "
+                                  "`qk devices recover --host HOST` on the calling Mac with the same recovery "
+                                  "arguments and the holding Mac's SSH name")
         holder, due = entry.get("ownerChatID"), entry.get("expectedReleaseBy")
         lane_wait.waiting(lane_wait.FOREGROUND, f"held by {holder} for {entry.get('purpose')}, expected release {due}")
         now = time.monotonic()
@@ -165,6 +244,10 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
     identity = reservations.identity(entry)
     before = front()
     opened, own = opened_apps.read(), opened_apps.checkout()
+    if opened is not None:
+        # For a recovery of the run, should its process die before its release quits the apps it opened (recover).
+        entry = record.update(reservations.FOREGROUND, owner=owner, revision=entry["revision"],
+                              runApps={"before": opened, "checkout": own})
     said(f"queuekeeper: holding {offload_host.mac_name()}'s foreground as {owner} for {purpose}; {before or 'no application'} is in front")
     previous = os.environ.get(reservations.OWNER)
     os.environ[reservations.OWNER] = owner
