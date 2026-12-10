@@ -3104,7 +3104,7 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
   here: its directory is outside the checkout or ignored by Git; its arguments name a path only
   this Mac has (this checkout's absolute path, `/tmp`, a scratchpad, anything under `~`, an
   existing ignored file such as a scratch script, a physical device, or with the Apple plugin a pool
-  simulator); or the environment sets `DEVELOPER_DIR` or a `TEST_RUNNER_` variable. System paths
+  simulator); or the environment sets a `TEST_RUNNER_` variable, or, with the Apple plugin, `DEVELOPER_DIR`. System paths
   such as `/usr` and `/opt/homebrew` do not count. Bare runners such as `qk unittest` in a
   project without `scripts/qk` use the dispatched toolkit on the receiving Mac. Their own
   arguments still follow the same path rules.

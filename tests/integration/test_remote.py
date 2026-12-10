@@ -33,7 +33,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper.checkout import source_paths
 from queuekeeper import budgets, cli, config, farm, lane_report, lane_results, lane_timing, merge_queue, offload_host, processes, remote, resources
-from queuekeeper_apple import device_notifications, disk as apple_disk, doctor as apple_doctor
+from queuekeeper_apple import device_notifications, disk as apple_disk, doctor as apple_doctor, host_hooks as apple_host_hooks
 from queuekeeper_apple.simulators import runtimes as simulator_runtimes
 from queuekeeper_apple.simulators import runtime_host
 from queuekeeper_mobile import devices, leases
@@ -1723,14 +1723,34 @@ class RemoteTests(unittest.TestCase):
             (self.toolkit / "queuekeeper.json").write_text("{}\n")
             self.assertIn("toolkit's working tree changed after", remote.changed_since(self.project, offered))
 
-    def test_a_different_xcode_on_the_farm_mac_is_refused(self):
-        local = {**offload_host.identity(None), "xcode": "Xcode 99.0\nBuild version 99A1"}
-        with patch.object(remote, "developer_directory", return_value=self.temp.name), \
-                patch.object(remote.offload_host, "identity", return_value=local):
+    def toolchain_match(self, expected="Xcode 99.0\nBuild version 99A1"):
+        """What a plugin asks another Mac to match (plugins.DISPATCH_MATCH), read there by a command of the plugin's own:
+        the Mac here read `expected`, and the other Mac's command prints another version."""
+        return {"environment": {"EXAMPLE_TOOLCHAIN": self.temp.name},
+                "reads": {"xcode": {"command": [sys.executable, "-c", "print('Xcode 98.0')"],
+                                    "environment": {"EXAMPLE_TOOLCHAIN": self.temp.name}, "requires": self.temp.name}},
+                "expected": {"xcode": expected},
+                "refusal": f"the Xcode at {self.temp.name} is {{found}}, not the dispatcher's {{expected}}",
+                "fix": "install this Mac's Xcode at that path on another Mac, or select with DEVELOPER_DIR an Xcode "
+                       "the Macs have at the same path"}
+
+    def test_a_different_toolchain_a_plugin_matches_on_the_farm_mac_is_refused(self):
+        with patch.object(plugins, "DISPATCH_MATCH", [lambda location: self.toolchain_match()]):
             status, _output, error = self.qk("remote", "run", "check")
         self.assertEqual(status, 2)
         self.assertIn("not the dispatcher's Xcode 99.0", error)
         self.assertFalse(self.checkout(0).exists())
+
+    def test_the_core_dispatches_with_no_toolchain_match_and_gives_the_work_what_a_plugin_matches(self):
+        # Without a plugin, nothing is matched or selected: the dispatch refuses nothing and sets no variable.
+        with patch.object(plugins, "DISPATCH_MATCH", []):
+            status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, 0, output + error)
+        # A match the other Mac satisfies is not refused, and is reported with the receipt's host reads.
+        agreed = self.toolchain_match("Xcode 98.0")
+        with patch.object(plugins, "DISPATCH_MATCH", [lambda location: agreed]):
+            status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, 0, output + error)
 
     def test_local_admit_names_the_holder_when_its_wait_runs_out(self):
         with self.busy_mac("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "--whole-host"):
@@ -6042,10 +6062,8 @@ class RemoteTests(unittest.TestCase):
             stack.enter_context(patch.dict(os.environ, {"FAKE_DENIED": "1"}))
 
         def xcode(stack):
-            # Another Mac has nothing at this Mac's developer directory.
-            local = {**offload_host.identity(None), "xcode": "Xcode 99.0\nBuild version 99A1"}
-            stack.enter_context(patch.object(remote, "developer_directory", return_value=self.temp.name))
-            stack.enter_context(patch.object(remote.offload_host, "identity", return_value=local))
+            # Another Mac has another toolchain than a plugin asks it to match.
+            stack.enter_context(patch.object(plugins, "DISPATCH_MATCH", [lambda location: self.toolchain_match()]))
 
         def toolkit(stack):
             # Another Mac's login shell has no python3 to run the toolkit.
@@ -8498,13 +8516,16 @@ class DispatchResultsTests(unittest.TestCase):
                                        "environmentInputs": [variable, "DEVELOPER_DIR"]}}}
         with patch.dict(os.environ, {variable: "runtime", "DEVELOPER_DIR": developer}):
             receipt = {"outcome": "passed"}
+            matches = [{"environment": {"DEVELOPER_DIR": developer}}]
             self.assertEqual(remote.dropped_environment(config, "wrapper", {"stage": "work", "receipt": receipt},
-                                                         developer), [variable])
+                                                         matches), [variable])
+            self.assertEqual(remote.dropped_environment(config, "wrapper", {"stage": "work", "receipt": receipt}),
+                             ["DEVELOPER_DIR", variable])
             early = ({"stage": "provision", "receipt": receipt}, {"stage": "work"},
                      {"stage": "work", "receipt": {"outcome": "not-started"}})
             for result in early:
                 with self.subTest(result=result):
-                    self.assertEqual(remote.dropped_environment(config, "wrapper", result, developer), [])
+                    self.assertEqual(remote.dropped_environment(config, "wrapper", result, matches), [])
 
     def staged(self, label):
         staging = self.base / f".admit.{label}"
@@ -8848,7 +8869,7 @@ class RemoteSetupTests(unittest.TestCase):
         host_isolation.executable(xcrun)
         # This project has no platform plugin, even though the sender has an Xcode.
         with patch.object(remote, "developer_directory", return_value=str(developer)) as selected, \
-                patch.object(offload_host, "xcode", return_value="Xcode 99.0\nBuild version 99A1") as read:
+                patch.object(apple_host_hooks, "xcode_at", return_value="Xcode 99.0\nBuild version 99A1") as read:
             status, output, error = self.qk()
             self.assertEqual(status, 0, output + error)
             self.assertNotIn("Xcode", output)

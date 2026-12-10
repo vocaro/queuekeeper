@@ -3,6 +3,8 @@
 A plugin names the plugins it requires, which load first. FOREGROUND and DEVICES take one provider each,
 and what any number of plugins may add is a list."""
 import contextlib
+import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -11,7 +13,7 @@ from unittest.mock import patch
 
 import host_isolation  # noqa: F401 -- first, as every test module
 
-from queuekeeper import plugins, remote
+from queuekeeper import offload_host, plugins, remote
 
 # What each stand-in plugin's register appends its own name to.
 REGISTERED = []
@@ -160,6 +162,86 @@ class SharedHookTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "evens out only the simulator runtimes"):
                 remote.setup("fake", ["numpy"], [], False, runtimes=True)
         self.assertEqual(calls, [("first", "fake", False)])
+
+    def test_the_first_location_a_plugin_selects_is_the_one_a_dispatch_passes_on(self):
+        with patch.object(plugins, "SELECTED_LOCATION", [lambda: None, lambda: "/first", lambda: "/later"]):
+            self.assertEqual(plugins.selected_location(), "/first")
+            self.assertEqual(remote.developer_directory(), "/first")
+        with patch.object(plugins, "SELECTED_LOCATION", []):
+            self.assertIsNone(remote.developer_directory())
+
+    def test_each_plugins_dispatch_match_goes_in_the_plan_with_what_this_mac_read_for_it(self):
+        match = {"environment": {"TOOL_HOME": "/tool"}, "expected": {"tool": "Tool 9"}}
+        with patch.object(plugins, "DISPATCH_MATCH", [lambda location: None, lambda location: {**match, "at": location}]):
+            self.assertEqual(remote.dispatch_match("/tool"), ([{**match, "at": "/tool"}], {"tool": "Tool 9"}))
+            # What the dispatch sends on its own is not a caller variable the work lacks there.
+            with patch.dict(os.environ, {"TOOL_HOME": "/tool", "OTHER": "1"}, clear=True):
+                config = {"lanes": {"lane": {"environmentInputs": ["TOOL_HOME", "OTHER"]}}}
+                result = {"stage": "work", "receipt": {"outcome": "passed"}}
+                self.assertEqual(remote.dropped_environment(config, "lane", result, [match]), ["OTHER"])
+                self.assertEqual(remote.dropped_environment(config, "lane", result), ["OTHER", "TOOL_HOME"])
+        with patch.object(plugins, "DISPATCH_MATCH", []):
+            self.assertEqual(remote.dispatch_match("/tool"), ([], {}))
+
+    def test_a_plugin_keeps_a_command_here_for_its_environment_and_the_core_keeps_the_runner_variables(self):
+        with patch.object(plugins, "LOCAL_ENVIRONMENT", [lambda environment: None,
+                                                         lambda environment: f"it sets {sorted(environment)}"]):
+            self.assertEqual(remote.local_environment({"A": "1"}), "it sets ['A']")
+        with patch.object(plugins, "LOCAL_ENVIRONMENT", []):
+            self.assertIsNone(remote.local_environment({"DEVELOPER_DIR": "/Xcode"}))
+            self.assertIn("TEST_RUNNER_X", remote.local_environment({"TEST_RUNNER_X": "1"}))
+
+    def test_the_host_program_reads_and_matches_what_a_plan_names_without_a_platform_tool_of_its_own(self):
+        python = sys.executable
+        match = {"environment": {"TOOL_HOME": "/tool"},
+                 "reads": {"tool": {"command": [python, "-c", "import os; print('Tool ' + os.environ['TOOL_HOME'])"],
+                                    "environment": {"TOOL_HOME": "/tool"}, "requires": "/"}},
+                 "expected": {"tool": "Tool /tool"}, "refusal": "the tool at /tool is {found}, not the dispatcher's {expected}",
+                 "fix": "install it"}
+        found = offload_host.match_reads([match])
+        self.assertEqual(found, {"tool": "Tool /tool"})
+        self.assertIsNone(offload_host.match_refusal([match], found))
+        refusal = offload_host.match_refusal([{**match, "expected": {"tool": "Tool  /other"}}], found)
+        self.assertEqual((str(refusal), refusal.fix), ("the tool at /tool is Tool /tool, not the dispatcher's Tool /other",
+                                                       "install it"))
+        # A folder that is missing there reads nothing, so a Mac without the tool is refused as missing it.
+        absent = {"reads": {"tool": {**match["reads"]["tool"], "requires": "/no/such/folder"}}, "expected": match["expected"],
+                  "refusal": match["refusal"]}
+        found = offload_host.match_reads([absent])
+        self.assertEqual(found, {"tool": None})
+        self.assertIn("is missing, not", str(offload_host.match_refusal([absent], found)))
+        # A read the dispatcher itself could not make (expected None) asks nothing of another Mac.
+        self.assertIsNone(offload_host.match_refusal([{**match, "expected": {"tool": None}}], {"tool": "other"}))
+
+    def test_the_host_program_gets_each_plugins_code_before_its_last_statement_only_when_asked(self):
+        source = remote.host_program()
+        self.assertEqual(source, Path(offload_host.__file__).read_text())
+        with patch.object(plugins, "HOST_EXTENSIONS", [lambda: ("one", "MARK = 1"), lambda: ("two", "MARK = 2")]):
+            self.assertEqual(remote.host_program(), source)
+            extended = remote.host_program(extended=True)
+            self.assertEqual(remote.census_command(reap={"pools": []}), remote.host_command(extended, json.dumps(
+                {"leftovers": remote.ROOT, "reap": {"pools": []}})))
+        self.assertLess(extended.index("MARK = 1"), extended.index("MARK = 2"))
+        self.assertLess(extended.index("MARK = 2"), extended.rindex('if __name__ == "__main__":'))
+        self.assertTrue(extended.rstrip().endswith(source.rstrip()[source.rindex('if __name__ == "__main__":'):]))
+
+    def test_the_core_reaps_through_each_registered_reaper_and_survives_one_that_fails(self):
+        def reaper(root, pools, dry_run, scan, listed, begin, clock):
+            return {"stopped": [{"udid": "A"}], "pools": ["Pagepour"], "problem": "first", "released": [{"key": "k"}]}
+
+        def failing(*arguments):
+            raise ValueError("broken")
+
+        with patch.object(offload_host, "REAPERS", [reaper, failing]):
+            report = offload_host.reap("root", ["Other"])
+        self.assertEqual(([item["udid"] for item in report["stopped"]], report["pools"], report["problem"],
+                          [item["key"] for item in report["released"]]), (["A"], ["Other", "Pagepour"], "first", ["k"]))
+        with patch.object(offload_host, "REAPERS", [failing]):
+            self.assertEqual(offload_host.reap("root", [])["problem"], "ValueError: broken")
+        with patch.object(offload_host, "REAPERS", []):
+            self.assertEqual(offload_host.reap("root", ["Other"]), {
+                "root": "root", "pools": ["Other"], "dryRun": False, "stopped": [], "failed": [], "skipped": [],
+                "eligible": [], "kept": [], "problem": None, "recoverable": [], "released": []})
 
     def test_every_plugin_recovers_and_reports(self):
         calls = []

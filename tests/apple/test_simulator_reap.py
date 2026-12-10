@@ -1,4 +1,4 @@
-"""`qk simulator-pool reap` (offload_host.reap) over fake ps, lsof and simctl listings of a Mac whose home
+"""`qk simulator-pool reap` (reap_host.reap_simulators) over fake ps, lsof and simctl listings of a Mac whose home
 is a temporary directory, with its own device record, admission guard and log. No test runs simctl."""
 import contextlib
 from contextlib import redirect_stdout
@@ -21,7 +21,7 @@ from queuekeeper_mobile import devices
 import host_isolation
 from test_support import farm as farm_fixture
 from test_support.devices import run_printed
-from queuekeeper_apple.simulators import pool as simulator_pool
+from queuekeeper_apple.simulators import pool as simulator_pool, reap_host
 
 UDID = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
 OTHER = "11111111-2222-4333-8444-555555555555"
@@ -68,8 +68,8 @@ class ReapTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         # Any path past these fakes fails rather than reaching this host's simulators.
-        for name in ("start_shutdown", "listing"):
-            guard = patch.object(offload_host, name, side_effect=AssertionError(f"{name} reached this host"))
+        for owner, name in ((reap_host, "start_shutdown"), (offload_host, "listing")):
+            guard = patch.object(owner, name, side_effect=AssertionError(f"{name} reached this host"))
             guard.start()
             self.addCleanup(guard.stop)
         self.guard = Path(os.environ["QUEUEKEEPER_GATE_LOCK_FILE"] + ".warm-push-guard")
@@ -123,7 +123,7 @@ class ReapTests(unittest.TestCase):
 
     def reap(self, **options):
         options.setdefault("scan", False)
-        return offload_host.reap(remote.ROOT, ["Pagepour"], listed=self.listed, begin=self.begin, **options)
+        return reap_host.reap_simulators(remote.ROOT, ["Pagepour"], listed=self.listed, begin=self.begin, **options)
 
     def reserve(self, key=NAME, **entry):
         self.record.write_text(json.dumps({"vocaroDeviceHandoff": 1, "revision": 1, "devices": {key: {
@@ -515,7 +515,7 @@ class ReapTests(unittest.TestCase):
         self.guard.write_text("not a guard")
         self.assertNamed(self.reap(), hold="this reap met a problem")
         self.guard.unlink()
-        report = offload_host.reap(remote.ROOT, [], listed=self.listed, begin=self.begin, scan=False)
+        report = reap_host.reap_simulators(remote.ROOT, [], listed=self.listed, begin=self.begin, scan=False)
         self.assertNamed(report, hold="no simulator pool was named or found")
         self.assertEqual(self.record.read_bytes(), before)
 
@@ -683,7 +683,7 @@ class ReapTests(unittest.TestCase):
 
     def test_admissions_that_cannot_be_read_for_the_owner_keep_it(self):
         before = self.early()
-        with patch.object(offload_host, "live_admissions", side_effect=offload_host.ReapProblem("the admission log broke")):
+        with patch.object(reap_host, "live_admissions", side_effect=offload_host.ReapProblem("the admission log broke")):
             report = self.reap()
         self.assertHeldEarly(report, "its owner could not be checked: the admission log broke", before)
 
@@ -788,7 +788,7 @@ class ReapTests(unittest.TestCase):
     def test_an_unlistable_host_names_nothing_and_says_so(self):
         self.reserve(**self.held_entry())
         listed = lambda command: None if command[0] == "ps" else self.listed(command)
-        report = offload_host.reap(remote.ROOT, [], listed=listed, scan=False)
+        report = reap_host.reap_simulators(remote.ROOT, [], listed=listed, scan=False)
         self.assertEqual(report["recoverable"], [])
         self.assertIn("could not be listed", report["problem"])
 
@@ -845,13 +845,13 @@ class ReapTests(unittest.TestCase):
                 self.assertKept(self.reap(), "neither a member of a simulator pool nor a pool's warmed template")
 
     def test_it_reads_a_template_as_the_pool_does(self):
-        self.assertEqual(offload_host.TEMPLATE.pattern, simulator_pool.TEMPLATE.pattern)
+        self.assertEqual(reap_host.TEMPLATE.pattern, simulator_pool.TEMPLATE.pattern)
         for name, runtime in ((TEMPLATE, RUNTIME), (TEMPLATE, "com.apple.CoreSimulator.SimRuntime.iOS-27-1"),
                               ("Pagepour Duo 3", RUNTIME), ("Pagepour template (iOS-27-2)", RUNTIME)):
             with self.subTest(name=name, runtime=runtime):
                 listing = {"devices": {runtime: [{"udid": UDID, "name": name, "deviceTypeIdentifier": "Duo"}]}}
                 listed = bool(simulator_pool.templates("Pagepour", listing))
-                self.assertEqual(offload_host.pool_of(name, ["Pagepour"], runtime)[1] == "template", listed)
+                self.assertEqual(reap_host.pool_of(name, ["Pagepour"], runtime)[1] == "template", listed)
 
     def test_a_template_under_2_hours_is_kept(self):
         self.template()
@@ -897,7 +897,7 @@ class ReapTests(unittest.TestCase):
         self.simulator(OTHER, pid=LAUNCHD + 2)
         self.names[OTHER], self.runtimes[OTHER] = name, RUNTIME
         # This is the remote preflight request; the fake substitutes only the host observations and shutdown.
-        reap, leftovers = offload_host.reap, offload_host.leftovers
+        reap, leftovers = reap_host.reap_simulators, offload_host.leftovers
         with patch.object(offload_host, "reap", side_effect=lambda root, **request:
                 reap(root, listed=self.listed, begin=self.begin, **request)), \
                 patch.object(offload_host, "leftovers", side_effect=lambda root, listed=self.listed, written=None:
@@ -932,14 +932,14 @@ class ReapTests(unittest.TestCase):
 
     def test_no_pool_in_a_scoped_reap_lists_nothing_and_asks_nothing_of_simctl(self):
         self.simctl_fails = True
-        report = offload_host.reap(remote.ROOT, [], listed=self.listed, begin=self.begin, scan=False)
+        report = reap_host.reap_simulators(remote.ROOT, [], listed=self.listed, begin=self.begin, scan=False)
         self.assertEqual((report["pools"], report["kept"], report["problem"], self.looks), ([], [], None, 0))
 
     def test_a_scan_finds_the_pool_a_checkout_names(self):
         checkout = self.home / remote.ROOT / "checkouts/pagepour/0/pagepour"
         checkout.mkdir(parents=True)
         (checkout / "queuekeeper.json").write_text(json.dumps({"simulatorPool": "Pagepour"}))
-        report = offload_host.reap(remote.ROOT, [], listed=self.listed, begin=self.begin)
+        report = reap_host.reap_simulators(remote.ROOT, [], listed=self.listed, begin=self.begin)
         self.assertStopped(report)
 
     # Condition 2: left over.
@@ -1123,7 +1123,7 @@ class ReapTests(unittest.TestCase):
     def test_a_census_that_cannot_list_its_processes_or_their_directories_stops_nothing(self):
         for missing in ("ps", "lsof"):
             with self.subTest(missing):
-                report = offload_host.reap(remote.ROOT, ["Pagepour"], scan=False, begin=self.begin,
+                report = reap_host.reap_simulators(remote.ROOT, ["Pagepour"], scan=False, begin=self.begin,
                                            listed=lambda command: None if command[0] == missing else self.listed(command))
                 self.assertEqual(self.stops, [])
                 self.assertTrue(report["problem"], report)
@@ -1149,7 +1149,7 @@ class ReapTests(unittest.TestCase):
 
     def test_reading_is_bounded_by_what_the_reap_has_left(self):
         with patch.object(offload_host, "listing", return_value=None) as listing:
-            report = offload_host.reap(remote.ROOT, ["Pagepour"], scan=False, begin=self.begin)
+            report = reap_host.reap_simulators(remote.ROOT, ["Pagepour"], scan=False, begin=self.begin)
         self.assertLessEqual(listing.call_args[0][1], 60)
         self.assertIn("ps listed no processes", report["problem"])
 

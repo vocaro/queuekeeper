@@ -71,7 +71,8 @@ def xcode_version(developer_dir):
 
 
 def inventory(developer_dir, selected_xcode):
-    """The default Xcode and the available runtimes of the selected Xcode, which `qk doctor` compares between Macs."""
+    """The selected Xcode, the default Xcode and the available runtimes of the selected Xcode, which `qk doctor`
+    compares between Macs."""
     default = output(["xcode-select", "-p"])
     runtimes = None
     if selected_xcode:
@@ -81,8 +82,8 @@ def inventory(developer_dir, selected_xcode):
                               for runtime in json.loads(listed)["runtimes"] if runtime.get("isAvailable"))
         except (TypeError, ValueError, KeyError, AttributeError):
             pass
-    return {"defaultDeveloperDir": default, "defaultXcode": xcode_version(default) if default else None,
-            "runtimes": runtimes}
+    return {"xcode": selected_xcode, "defaultDeveloperDir": default,
+            "defaultXcode": xcode_version(default) if default else None, "runtimes": runtimes}
 
 
 def record_path():

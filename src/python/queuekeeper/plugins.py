@@ -249,6 +249,27 @@ REPORT_RESULTS = []
 # Each (command) -> why another Mac cannot run an admitted command as it runs here because its words name something
 # of this Mac's alone, or None (remote.first_command). The Apple plugin names a simulator of this Mac's pool.
 COMMAND_KEPT_HERE = []
+# Each () -> the location this Mac selects a platform's toolchain at, or None: what `qk doctor` and a dispatch pass
+# on, opaque to the core, as the selected_location of HOST_INVENTORY_CHECKS (selected_location). The Apple plugin
+# answers with DEVELOPER_DIR or `xcode-select -p`, when that names a folder.
+SELECTED_LOCATION = []
+# Each (location) -> what another Mac must match for work sent from this one, or None (dispatch_matches), where
+# location is what SELECTED_LOCATION gave. A dict, each key optional: "environment" {NAME: value}, the work's
+# environment there; "reads" {name: {"command": argv, "environment": {NAME: value}, "requires": a folder that must
+# exist}}, which the other Mac's host program runs, reporting each one's output as its host[name]; "expected"
+# {name: value}, what this Mac read for each of them, which the other Mac must read too; and "refusal" and "fix",
+# what it says when one differs, in which {found} and {expected} stand for the values. The commands are the
+# plugin's, so that the core's host program runs no platform tool of its own. The Apple plugin matches the Xcode.
+DISPATCH_MATCH = []
+# Each (environment) -> why another Mac cannot run a command as it runs here because of this Mac's environment, or
+# None (remote.local_environment). The Apple plugin keeps a command that selects an Xcode on this Mac.
+LOCAL_ENVIRONMENT = []
+# Each () -> (name, Python source): code added to the host program sent to another Mac (remote.host_program) that
+# is not a plan, and which also runs here as a plugin module of its own. It uses only the standard library, as the
+# program does, finds the program's names in `queuekeeper.offload_host` when imported and in `__main__` when sent, and
+# when sent registers itself with the program's own hooks (offload_host.REAPERS) while `__name__` is `__main__`; a
+# plugin registers the same functions here in its own `register`. The Apple plugin reaps simulators.
+HOST_EXTENSIONS = []
 # Each (words) -> the default allowance in seconds for one simulator test, or None, from the runner's arguments.
 TEST_ALLOWANCE = []
 # Each (command, arguments) -> the default allowance in seconds for one test, or None. command is the lane's
@@ -302,6 +323,32 @@ def system_crash(results, log, began, ended):
         except Exception: continue
         if isinstance(found, dict) and found.get("words"): return found
     return None
+
+
+def selected_location():
+    """The first location a plugin selects its platform's toolchain at, in the order registered, or None."""
+    for selected in SELECTED_LOCATION:
+        location = selected()
+        if location: return location
+    return None
+
+
+def dispatch_matches(location):
+    """What each plugin asks another Mac to match for work sent from here (DISPATCH_MATCH), in the order registered."""
+    return [match for match in (matching(location) for matching in DISPATCH_MATCH) if match]
+
+
+def local_environment(environment):
+    """The first reason a plugin gives that a command's environment keeps it on this Mac, or None."""
+    for keeps in LOCAL_ENVIRONMENT:
+        reason = keeps(environment)
+        if reason: return reason
+    return None
+
+
+def host_extensions():
+    """[(name, source)] each plugin adds to the host program (HOST_EXTENSIONS), in the order registered."""
+    return [extension() for extension in HOST_EXTENSIONS]
 
 
 def kept_here(command):

@@ -14,6 +14,14 @@ import unittest
 import host_isolation
 
 ROOT = Path(__file__).resolve().parents[2]
+# The platform tools the core never runs (vocaro/queuekeeper#156): a plugin does, and the core's host program runs
+# the commands a plugin names.
+PLATFORM_TOOLS = frozenset({"xcrun", "simctl", "xcodebuild", "xcode-select", "devicectl", "adb"})
+# The calls that start a program, by the name each is called by.
+STARTING_CALLS = frozenset({"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput",
+                            "system", "popen", "output", "ssh", "execv", "execve", "execvp", "execvpe", "execl",
+                            "execle", "execlp", "execlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "spawnl",
+                            "spawnle", "spawnlp", "spawnlpe", "create_subprocess_exec", "create_subprocess_shell"})
 COMPONENTS = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
 PACKAGES = {"queuekeeper": ROOT / "src/python", **{name: ROOT / item["source"] for name, item in COMPONENTS.items()}}
 
@@ -33,6 +41,37 @@ def imports(source, module, package=False):
             called = getattr(node.func, "attr", getattr(node.func, "id", None))
             if called in {"import_module", "__import__"} and isinstance(node.args[0], ast.Constant):
                 found.append((node.lineno, node.args[0].value))
+    return found
+
+
+def program_name(word):
+    """The program a command word names, without the folder it is given in: `/usr/bin/xcrun` is xcrun."""
+    return word.rsplit("/", 1)[-1]
+
+
+def tool_runs(source):
+    """Each line where source names a platform tool as a program to run, with the tool: an argument list that holds one
+    (["xcrun", "simctl", ...]), or a command line given to a call that starts a program whose first word is one. A
+    comment, a docstring, a pattern that matches a tool's name and a comparison with it run nothing."""
+    found = []
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            for part in node.elts:
+                if isinstance(part, ast.Constant) and isinstance(part.value, str) \
+                        and program_name(part.value) in PLATFORM_TOOLS:
+                    found.append((part.lineno, part.value))
+        elif isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", getattr(node.func, "id", None))
+            if called not in STARTING_CALLS: continue
+            for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
+                words = None
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    words = argument.value.split()
+                elif isinstance(argument, ast.JoinedStr) and argument.values \
+                        and isinstance(argument.values[0], ast.Constant):
+                    words = str(argument.values[0].value).split()
+                if words and program_name(words[0]) in PLATFORM_TOOLS: found.append((argument.lineno, words[0]))
     return found
 
 
@@ -92,6 +131,20 @@ assert plugins.HOST_INVENTORY_CHECKS == []
 # The default Xcode and the simulator runtimes are the Apple plugin's to read (HOST_INVENTORY_READS), not the core's.
 assert plugins.HOST_INVENTORY_READS == []
 assert not hasattr(offload_host, "apple_toolchain_inventory")
+# Without a platform plugin, no Xcode is selected or matched, no command keeps its DEVELOPER_DIR here, and nothing
+# is reaped: the core runs no platform tool, and the hooks for them are empty.
+assert plugins.SELECTED_LOCATION == [] and plugins.DISPATCH_MATCH == [] and plugins.LOCAL_ENVIRONMENT == []
+assert plugins.HOST_EXTENSIONS == [] and offload_host.REAPERS == []
+assert remote.developer_directory() is None
+assert remote.dispatch_match(None) == ([], {})
+assert remote.local_environment({"DEVELOPER_DIR": "/Xcode"}) is None
+assert remote.host_program(extended=True) == remote.host_program()
+assert not any(hasattr(offload_host, name) for name in ("xcode", "observe", "release_dead", "release_hold",
+                                                        "absent_hold", "stop_simulator", "start_shutdown",
+                                                        "SIMULATORS", "MEMBER", "TEMPLATE", "device_folder"))
+reaped = offload_host.reap("root", ["Pagepour"])
+assert reaped["problem"] is None and not any(reaped[key] for key in ("stopped", "failed", "released", "recoverable"))
+assert offload_host.match_reads([]) == {} and offload_host.match_refusal([], {}) is None
 # Without the Apple plugin, a simulator's identifier keeps no admitted command on this Mac.
 assert plugins.COMMAND_KEPT_HERE == []
 assert not hasattr(remote, "simulators")
@@ -142,6 +195,24 @@ assert cli.main(["--version"]) == 0
         found = [(line, name) for line, name in imports(source, "queuekeeper.offload_host")
                  if name.split(".", 1)[0] not in sys.stdlib_module_names]
         self.assertEqual(found, [])
+
+    def test_core_runs_none_of_the_platform_tools(self):
+        # xcrun, simctl, xcodebuild, xcode-select, devicectl and adb are a plugin's to run. The core asks a plugin
+        # through a hook (plugins.SELECTED_LOCATION, DISPATCH_MATCH, HOST_EXTENSIONS and the rest), and its host program,
+        # which another Mac runs, runs the commands a plugin names in a plan or adds to the program itself.
+        found = []
+        for path in sorted((PACKAGES["queuekeeper"] / "queuekeeper").rglob("*.py")):
+            found.extend(f"{path.relative_to(ROOT)}:{line} runs {tool}" for line, tool in tool_runs(path.read_text()))
+        self.assertEqual(found, [], "the core runs no platform tool; move it behind a plugin hook "
+                                    "(doc/developer_guide.md, `queuekeeper.plugins`)")
+
+    def test_the_apple_plugins_reaper_runs_in_the_host_program_with_only_the_standard_library(self):
+        # It is added to the program another Mac runs (plugins.HOST_EXTENSIONS), before that Mac has a toolkit.
+        path = ROOT / COMPONENTS["queuekeeper_apple"]["source"] / "queuekeeper_apple/simulators/reap_host.py"
+        outside = [(line, name) for line, name in imports(path.read_text(), "queuekeeper_apple.simulators.reap_host")
+                   if name.split(".", 1)[0] not in sys.stdlib_module_names and name != "queuekeeper.offload_host"
+                   and name != "queuekeeper"]
+        self.assertEqual(outside, [])
 
     def test_remote_host_bootstrap_changes_no_simulator_runtime(self):
         # `simctl runtime` lists, adds and deletes runtime images, which the Apple plugin's own host program does
@@ -205,6 +276,16 @@ class Controls(unittest.TestCase):
                                ("import importlib; importlib.import_module('queuekeeper_apple.devices')", "queuekeeper.remote"),
                                ("import queuekeeper_notify as notify", "queuekeeper.cli")]:
             with self.subTest(source=source): self.assertTrue(violations(source, module))
+
+    def test_the_platform_tool_check_finds_each_way_to_run_a_tool_and_nothing_that_only_names_one(self):
+        for source in ('subprocess.run(["xcrun", "simctl", "list"])', 'output(["/usr/bin/xcode-select", "-p"])',
+                       'subprocess.run("adb devices", shell=True)', 'COMMAND = ("xcodebuild", "-version")',
+                       'os.system(f"devicectl list devices {x}")', 'subprocess.Popen(["env", "x=1", "xcrun"])'):
+            with self.subTest(source=source): self.assertTrue(tool_runs(source))
+        for source in ('if tool == "xcodebuild": pass', 'PATTERN = re.compile(r"(?:swift|xcodebuild)\\\\b")',
+                       '"""Runs xcrun simctl."""', '# ["xcrun", "simctl"]', 'subprocess.run(["git", "adb-like"])',
+                       'print("xcrun is missing")'):
+            with self.subTest(source=source): self.assertEqual(tool_runs(source), [])
 
     def test_declared_dependencies_and_internal_relative_imports_are_allowed(self):
         for source, module in [("from queuekeeper import plugins", "queuekeeper_apple.lane"),
