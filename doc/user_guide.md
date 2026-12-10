@@ -2728,8 +2728,12 @@ To give up a request still waiting on this Mac, get its request id from `qk admi
 session. The request stops on its next admission check and exits 75. If its slot was granted first,
 Queuekeeper reports that the request was already admitted and lets the command continue.
 
-The command applies while the request is actively waiting for a slot here. A place kept between
-farm offers, a wait on another Mac, or a merge-queue gate uses its own lifecycle.
+The command applies while the request is waiting for a slot here and while its place is kept here
+between waits and offers to other Macs; the request id is the same throughout. A withdrawal
+accepted before the next offer ends the request, and nothing runs. Once the work is offered to
+another Mac, or waits or runs there, the command changes nothing, says that withdrawing it there is
+not supported yet (vocaro/queuekeeper#411) and exits 1; `qk admissions now` marks such a request
+as offered. A merge-queue gate or a farm dispatch uses its own lifecycle.
 
 When the wait times out, the request fails with nothing run and no lock reclaimed, naming the
 reason, the Mac and what held it. When no Mac admits the work, the message gives another Mac's
