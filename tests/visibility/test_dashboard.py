@@ -879,6 +879,12 @@ class EveryRepository(Fixture):
         self.assertEqual((quiet["label"], quiet["sentence"]), ("All quiet", "Nothing is waiting in any of the 2 repositories."))
         unread = queue.verdict([("alpha", gamma, None), ("beta", None, "no queue")])
         self.assertEqual((unread["label"], unread["sentence"]), ("Can't tell", "beta cannot be read. The other one is fine."))
+        # A device every queue shares that no Mac reaches: stuck while a queue is busy, needing the owner while all are idle.
+        ipad = health.sign("devices", health.DANGER, "iPad, declared always reachable, is reached by no Mac", "iPad can't be reached")
+        idle = queue_part("alpha", health_=verdict_of("stuck", health.DANGER, "Needs you", ipad))
+        busy = queue_part("beta", health_=verdict_of("stuck", health.DANGER, "Stuck", ipad))
+        self.assertEqual(queue.verdict([("alpha", idle, None)])["label"], "Needs you")
+        self.assertEqual(queue.verdict([("alpha", idle, None), ("beta", busy, None)])["label"], "Stuck")
 
     def test_every_history_is_summed_and_merged_newest_first(self):
         def day(landed): return {"landed": landed, "cameBack": 1, "failed": 1, "conflict": 0, "removed": 0, "flaky": 0,

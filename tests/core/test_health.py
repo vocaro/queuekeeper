@@ -164,6 +164,10 @@ class Verdict(unittest.TestCase):
         self.assertIn("Pad, declared always reachable, is reached by no Mac", found["sentence"])
         # The summary, a page's headline, names the device in plain words; its times and Macs stay in the sign.
         self.assertEqual(found["summary"], "iPad can't be reached.")
+        # With work running it is stuck; with nothing waiting or running it needs the owner, and is no less an error.
+        self.assertEqual(found["label"], "Stuck")
+        idle = assess({"round": None, "waiting": [], "worker": None}, record=record(gone))
+        self.assertEqual((idle["verdict"], idle["label"], idle["exitStatus"]), ("stuck", "Needs you", health.ATTENTION))
         # Away, it is offline, said with since when, and no problem.
         away = ("iPhone", "unreachable", "offline", "2026-11-18T08:00:00+00:00", "iPhone is offline")
         found = assess(state({"began": NOW - 60}), record=record(away))

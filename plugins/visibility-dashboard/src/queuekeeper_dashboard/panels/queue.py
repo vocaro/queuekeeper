@@ -332,7 +332,9 @@ def verdict(parts):
             return one["level"], one["label"], (one.get("summary") or one["sentence"].split(". ")[0]).rstrip(".")
         worst = own(one)
         if worst and rank(worst["level"]) > rank(health.UNKNOWN):
-            return worst["level"], "Stuck" if worst["level"] == health.DANGER else "Slower than usual", worst["short"]
+            # health says Stuck only while work waits or runs (assess); an idle queue's danger needs the owner.
+            danger = "Stuck" if one.get("label") == "Stuck" else "Needs you"
+            return worst["level"], danger if worst["level"] == health.DANGER else "Slower than usual", worst["short"]
         if one.get("findings"): return health.WARNING, "Needs a look", f"doctor has {plural(len(one['findings']), 'finding')}"
         return None
     trouble = sorted([(name, found) for name, one in read if (found := trouble_of(one))], key=lambda item: -rank(item[1][0]))
@@ -363,7 +365,9 @@ def verdict(parts):
         + ([health.UNKNOWN] if unknown or unread else [])
     level = max(levels, key=rank, default=health.OK if any(one["verdict"] != "quiet" for _, one in read) else health.IDLE)
     if trouble: label = trouble[0][1][1]
-    elif shared_bad: label = "Stuck" if level == health.DANGER else "Needs a look"
+    elif shared_bad:
+        label = ("Stuck" if any(one.get("label") == "Stuck" for _, one in read) else "Needs you") \
+            if level == health.DANGER else "Needs a look"
     elif unknown or unread: label = "Can't tell"
     else: label = "All good" if level == health.OK else "All quiet"
     sentence = " ".join(said)
