@@ -21,6 +21,10 @@ commit. Nothing else explains a fall away: without such a run the failure names 
 baseline, in the words the queue reads (MAIN_MOVED) to hold with no entry blamed when the sources show main removed
 tests and no entry did.
 
+A pass whose count the owner has shown to be inflated, such as a run that executed a whole bundle its lane's selection
+leaves out (vocaro/queuekeeper#504), is retired by an audit record (retirement_plan, `qk test-count retire`): it is no
+baseline, nor evidence for one, and the history lookup passes over it to the run below. The kept run is not changed.
+
 Between 2026-10-01 and 2026-11-18 the projects committed about 100 edits to their lanes' minimumTests, 30 of them
 Pagepour's, the number following the tests rather than guarding them.
 """
@@ -206,10 +210,70 @@ def record_correction(path, record):
             raise ValueError(f"a correction already exists at {path}") from error
 
 
-def read_run(store, older, lane, here, group=None):
+def retirement_path(store, lane, original, group=None):
+    """A retirement belongs to one lane, or one member of a group, of the exact kept receipt."""
+    key = hashlib.sha256((group or "").encode() + b"\0" + lane.encode() + b"\0" + original).hexdigest()
+    return Path(store) / "count-retirements" / f"{key}.json"
+
+
+def retired(store, lane, original, mac, group=None):
+    """The audit record that retires this kept run of the lane on the Mac named mac as a count baseline, or None."""
+    path = retirement_path(store, lane, original, group)
+    try:
+        record = json.loads(path.read_bytes())
+        if record["schemaVersion"] == 1 and record["lane"] == lane and record.get("group") == group \
+                and record["mac"] == mac:
+            return path
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def retirement_plan(root, store, lane, revision, mac, here, reason, group=None):
+    """Validate that revision's kept run is the lane's current baseline on the Mac named mac in published main's
+    history, and return (path, record) for the audit record that retires it, with the baseline that would follow."""
+    reason = reason.strip()
+    if not reason or not mac.strip():
+        raise ValueError("name the execution Mac and give the reviewed reason for retiring the baseline")
+    if any(not name or Path(name).name != name or name in {".", ".."} for name in (lane, group or lane)):
+        raise ValueError("the lane and group must be lane names")
+    published = git(root, "rev-parse", "--verify", MAINS[0])
+    if not published or revision not in below(root, published):
+        raise ValueError("the baseline must be a full revision in the recent first-parent history of origin/main")
+    found = baseline(root, store, lane, mac, published, here, group=group)
+    named_lane = f"{group}/{lane}" if group else lane
+    if found is None or not found.own or found.commit != revision:
+        raise ValueError(f"{revision} is not the current {named_lane} baseline on {mac}")
+    original = found.path.read_bytes()
+    path = retirement_path(store, lane, original, group)
+    if path.exists():
+        raise ValueError(f"a retirement already exists at {path}")
+    following = baseline(root, store, lane, mac, published, here, group=group, passing_over={found.path})
+    return path, {
+        "schemaVersion": 1, "recordedAt": datetime.now(timezone.utc).isoformat(), "reason": reason,
+        "publishedMain": published, "revision": revision, "lane": lane, "group": group, "mac": mac,
+        "tests": {"executed": found.executed, "skipped": found.skipped},
+        "following": None if following is None else {
+            "revision": following.commit, "mac": following.mac, "own": following.own,
+            "executed": following.executed, "skipped": following.skipped, "path": str(following.path)},
+        "baseline": {"path": str(found.path), "sha256": hashlib.sha256(original).hexdigest(),
+                     "receipt": json.loads(original)},
+    }
+
+
+def record_retirement(path, record):
+    """Publish the audit record that retires a baseline, refusing to replace an earlier one."""
+    try:
+        record_correction(path, record)
+    except ValueError as error:
+        raise ValueError(f"a retirement already exists at {path}") from error
+
+
+def read_run(store, older, lane, here, group=None, passing_over=()):
     """(path, the bytes kept, the lane's receipt, the tests it counted) of the pass of the whole lane kept at commit
-    older, as baseline reads it; or None when none is kept, it did not pass, or it recorded no executed count. A group
-    member reads the named member of the group's kept receipt (group), with the same eligibility rules."""
+    older, as baseline reads it; or None when none is kept, it did not pass, it recorded no executed count, or an audit
+    record retired it (retired), as passing_over's paths are passed over. A group member reads the named member of
+    the group's kept receipt (group), with the same eligibility rules."""
     recorded_lane = group or lane
     path = Path(store) / older / f"{recorded_lane}.json"
     try:
@@ -222,8 +286,9 @@ def read_run(store, older, lane, here, group=None):
         kept = json.loads(original)
     except (OSError, ValueError):
         return None
-    if not passing(kept, older, recorded_lane, here): return None
+    if not passing(kept, older, recorded_lane, here) or path in passing_over: return None
     inner = lane_receipt(kept)
+    if retired(store, lane, original, inner.get("mac"), group) is not None: return None
     tests = inner.get("tests") if isinstance(inner.get("tests"), dict) else {}
     if group is not None:
         members = inner.get("lanes")
@@ -236,7 +301,7 @@ def read_run(store, older, lane, here, group=None):
     return path, original, inner, tests
 
 
-def baseline(root, store, lane, mac, commit, here, group=None):
+def baseline(root, store, lane, mac, commit, here, group=None, passing_over=()):
     """The newest passing whole run of the lane at a commit of main at or below commit, on the Mac named mac, that
     recorded its count, as a Baseline; else the newest on any Mac that recorded both its executed and its skipped
     count, as a Baseline that is not its own; or None. A kept run written before counts were recorded is passed
@@ -244,7 +309,7 @@ def baseline(root, store, lane, mac, commit, here, group=None):
     if not mac or not commit: return None
     other = None
     for older in below(root, commit):
-        run = read_run(store, older, lane, here, group)
+        run = read_run(store, older, lane, here, group, passing_over)
         if run is None: continue
         path, original, inner, tests = run
         executed, skipped = count(tests.get("executed")), count(tests.get("skipped"))
