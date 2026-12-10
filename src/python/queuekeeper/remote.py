@@ -5464,6 +5464,8 @@ def compare_hosts(host=None, *, timing_project=None):
         if UNANSWERED is not None and not getattr(away, "answered", False): UNANSWERED.setdefault(host, time.monotonic())
         report["unchecked"].append(f"{host}, which cannot be reached, so work runs on this Mac until it can: "
                                    f"{away.problem}")
+        # This Mac's side is still reported.
+        read_inventories(report, host, developer)
         return report
     except Misconfigured as problem:
         report["errors"].append(str(problem))
@@ -5478,6 +5480,14 @@ def compare_hosts(host=None, *, timing_project=None):
             report["leftovers"] = census["leftovers"]
             report["unchecked"] += [f"on {host}, {item}" for item in census.get("unchecked", [])]
         compare_device_records(report, host, here, there)
+    read_inventories(report, host, developer)
+    for compare in plugins.HOST_INVENTORY_CHECKS: compare(report, developer)
+    return report
+
+
+def read_inventories(report, host, developer):
+    """Each plugin's inventory of this Mac and, when another Mac answered, of that Mac (plugins.HOST_INVENTORY_READS),
+    added to the report's local and remote records."""
     for read in plugins.HOST_INVENTORY_READS:
         try:
             read(report, developer)
@@ -5487,5 +5497,3 @@ def compare_hosts(host=None, *, timing_project=None):
             report["unchecked"].append(f"{host}'s inventory a plugin reads, which cannot be reached: {away.problem}")
         except Misconfigured as problem:
             report["errors"].append(str(problem))
-    for compare in plugins.HOST_INVENTORY_CHECKS: compare(report, developer)
-    return report
