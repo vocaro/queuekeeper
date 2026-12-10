@@ -38,7 +38,8 @@ before it chooses one (remote.spare); given `{"admissionLog": SINCE}`, its admis
 SINCE, an epoch time, for `qk admissions usage`; given `{"waitLog": SINCE}`, the lines of its history of lanes' waits
 that ended from SINCE, for `qk admissions waits` (wait_log); given `{"admissionsNow": 1}`, who holds and who waits for its
 admission now, for `qk admissions now` (admissions_now); given `{"screen": true}`, whether its console screen is locked, for
-`qk host screen --remote` (screen).
+`qk host screen --remote` (screen); given `{"checkpointHold": STEP}`, one step of a checkpoint hold on its copy of
+the farm's holds, for `qk checkpoint-hold` (checkpoint_hold).
 """
 import base64
 import contextlib
@@ -2356,6 +2357,105 @@ def checkpoint_readings(directory, reasons):
     return found if found or len(reasons) == before else None
 
 
+# A Mac's copy of the farm's checkpoint holds, beside its admission log, and the lock each change to it takes:
+# {"schemaVersion": 1, "holds": {PROJECT: HOLD}}, a hold being what checkpoint_hold.py takes (vocaro/queuekeeper#507).
+CHECKPOINT_HOLDS, CHECKPOINT_HOLDS_SCHEMA = "checkpoint-holds.json", 1
+# What names a project and an attempt in a hold: no path, no space, nothing a shell or a file name reads.
+HOLD_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+# The fields of a hold, each a string but pid, an int, and commit and macId, which may be null.
+HOLD_FIELDS = ("attempt", "mac", "macId", "pid", "start", "commit", "takenAt")
+
+
+def valid_hold(hold):
+    """Whether hold is a checkpoint hold as checkpoint_hold.py writes it."""
+    return (isinstance(hold, dict) and set(hold) == set(HOLD_FIELDS)
+            and isinstance(hold["attempt"], str) and bool(HOLD_WORD.fullmatch(hold["attempt"]))
+            and type(hold["pid"]) is int and hold["pid"] > 0
+            and all(isinstance(hold[key], str) and 0 < len(hold[key]) <= 200 for key in ("mac", "start", "takenAt"))
+            and all(hold[key] is None or isinstance(hold[key], str) and 0 < len(hold[key]) <= 200
+                    for key in ("macId", "commit")))
+
+
+def read_holds(path):
+    """The holds a Mac's copy keeps, by project: {} for no file, ValueError for one that is no copy."""
+    try: found = read_json(path, 1 << 20)
+    except FileNotFoundError: return {}
+    except OSError as error: raise ValueError(f"{path} cannot be read: {error}")
+    holds = found.get("holds") if isinstance(found, dict) and found.get("schemaVersion") == CHECKPOINT_HOLDS_SCHEMA else None
+    if not isinstance(holds, dict) or not all(isinstance(project, str) and HOLD_WORD.fullmatch(project) and valid_hold(hold)
+                                              for project, hold in holds.items()):
+        raise ValueError(f"{path} is no version {CHECKPOINT_HOLDS_SCHEMA} copy of the checkpoint holds")
+    return holds
+
+
+def holder_process(pid, start):
+    """Whether the process a hold names runs here as itself: ("running", None), ("gone", why), proved, or
+    ("unknown", why) when the kernel cannot say."""
+    try: started = kernel_start(pid)
+    except LookupError: return "gone", f"no process {pid} runs on {mac_name()}"
+    except OSError as error: return "unknown", f"the start of process {pid} on {mac_name()} cannot be read: {error}"
+    if " ".join(started.split()) == " ".join(start.split()): return "running", None
+    return "gone", f"process {pid} on {mac_name()} is another process, started {started}, not {start}"
+
+
+def checkpoint_hold(request, directory=None):
+    """One step of a checkpoint hold on this Mac's copy (checkpoint_hold.py, vocaro/queuekeeper#507), under the
+    copy's lock, so that of two takes of one project at once exactly one is answered taken:
+
+    - {"op": "take", "project", "hold"}: taken, unless another attempt's hold is here, which is answered held.
+      The same attempt's hold is taken again.
+    - {"op": "release", "project", "attempt"}: removes the project's hold only when that attempt holds it, so that
+      a stale or late release never frees another attempt's; the hold found, if any, is answered held.
+    - {"op": "list"}: every hold here.
+    - {"op": "alive", "project", "pid", "start"}: asked of the holder's own Mac, whether its process runs as
+      itself (holder_process), with the project's checkpoint records here (checkpoint_readings).
+
+    directory is the admission state that keeps the copy, by default this Mac's (admission_directory). A copy that
+    cannot be read or written is answered with an error, and changes nothing."""
+    op, project = request.get("op"), request.get("project")
+    answered = {"mac": mac_name(), "macId": hardware_id()}
+    if op != "list" and not (isinstance(project, str) and HOLD_WORD.fullmatch(project)):
+        return {**answered, "error": f"no project to hold: {project!r}"}
+    if op == "alive":
+        pid, start = request.get("pid"), request.get("start")
+        if type(pid) is not int or not isinstance(start, str):
+            return {**answered, "error": "an alive request names a pid and its start"}
+        state, why = holder_process(pid, start)
+        reasons = []
+        try: found = checkpoint_readings(slot_directory(), reasons)
+        except RuntimeError as error: found, reasons = None, [str(error)]
+        checkpoints = None if found is None else [each for each in found if each["project"] == project]
+        return {**answered, "process": state, "why": why, "checkpoints": checkpoints, "reasons": reasons}
+    if op not in ("take", "release", "list"): return {**answered, "error": f"no such step: {op!r}"}
+    hold, attempt = request.get("hold"), request.get("attempt")
+    if op == "take" and not valid_hold(hold): return {**answered, "error": f"no hold to take: {hold!r}"}
+    if op == "release" and not (isinstance(attempt, str) and HOLD_WORD.fullmatch(attempt)):
+        return {**answered, "error": f"no attempt to release: {attempt!r}"}
+    try:
+        directory = Path(directory) if directory is not None else admission_directory()
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / CHECKPOINT_HOLDS
+        with open(directory / (CHECKPOINT_HOLDS + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            holds = read_holds(path)
+            if op == "list": return {**answered, "holds": holds}
+            found = holds.get(project)
+            if op == "take":
+                if found is not None and found["attempt"] != hold["attempt"]:
+                    return {**answered, "taken": False, "held": found}
+                holds[project] = hold
+            elif found is None or found["attempt"] != attempt:
+                return {**answered, "released": False, "held": found}
+            else:
+                del holds[project]
+            partial = path.with_name(f".{CHECKPOINT_HOLDS}.{os.getpid()}.{threading.get_ident()}")
+            partial.write_text(json.dumps({"schemaVersion": CHECKPOINT_HOLDS_SCHEMA, "holds": holds}, indent=2) + "\n")
+            os.replace(partial, path)
+    except (OSError, ValueError) as error:
+        return {**answered, "error": f"this Mac's checkpoint holds cannot be changed: {error}"}
+    return {**answered, "taken": True} if op == "take" else {**answered, "released": True}
+
+
 def admissions_now(at=None):
     """Who holds and who waits for heavy-work admission on this Mac now, for `qk admissions now` here and on the second
     Mac (vocaro-engineering#342). It changes nothing: it reads the guard, the queue, the slot files' names and the
@@ -3502,6 +3602,7 @@ def answer(request):
         return admissions_now() if request["admissionsNow"] == NOW_SCHEMA else \
             {"error": f"this Mac's toolkit reads admissionsNow version {NOW_SCHEMA}, not {request['admissionsNow']!r}"}
     if "screen" in request: return screen()
+    if "checkpointHold" in request: return checkpoint_hold(request["checkpointHold"])
     if "sandbox" in request: return sandbox_check()
     if "leftovers" in request or "device" in request:
         reaped = reap(request["leftovers"], **request["reap"]) if "reap" in request else None
@@ -4764,7 +4865,8 @@ if __name__ == "__main__":
     if "keepUnlocked" in request: sys.exit(keep_unlocked(request["keepUnlocked"]))
     if "reattach" in request: sys.exit(reattach(request["reattach"]))
     if {"toolchain", "join", "leftovers", "device", "keychain", "foreground", "pressure", "capacity", "admissionLog",
-            "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "sandbox", *MOVED_REQUESTS} \
+            "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "sandbox", "checkpointHold",
+            *MOVED_REQUESTS} \
             & request.keys():
         print(json.dumps(answer(request)))
     else:

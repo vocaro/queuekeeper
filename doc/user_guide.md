@@ -2822,7 +2822,8 @@ Each Mac's `checkpoints` list shows observed `eng checkpoint` runs, including th
 preparing their first lane or waiting for a slot. An unavailable reading is unknown. A held slot
 also names its checkpoint when the report can match the slot to the checkpoint's dedicated
 worktree, including a lane sent to another Mac when both Macs answer. The list is a snapshot.
-Duplicate protection remains local to `eng checkpoint`.
+It cannot keep a second checkpoint from starting; a
+[checkpoint hold](#one-checkpoint-of-a-project-at-a-time) does.
 
 `qk admissions` summarizes each kind and label over a period: requests admitted and withdrawn,
 their waits and what they waited behind, the loads seen and how admissions ended. Each Mac keeps
@@ -3480,6 +3481,47 @@ fi
 
 Don't compare host names, user IDs or the variable's value: macOS renames a Mac whose name
 another machine claims, and a check written for the old name then fails without saying why.
+
+### One checkpoint of a project at a time
+
+A checkpoint hold keeps a second `eng checkpoint` of a project from starting on any Mac of the farm
+while one runs. The toolkit takes the hold before a checkpoint starts and releases it when the
+checkpoint ends:
+
+```sh
+qk checkpoint-hold take PROJECT --commit SHA --attempt ID --json   # before the checkpoint starts
+qk checkpoint-hold release PROJECT --attempt ID --json             # when it ends, however it ends
+qk checkpoint-hold status [PROJECT] [--json]                       # every Mac's copy of the holds
+qk checkpoint-hold recover PROJECT --attempt ID [--unchecked REASON]
+```
+
+- **Take exits 0 with the hold, or 75 when another attempt holds it.** The refusal names that
+  checkpoint's Mac, commit and current lane ("before its first lane" while it prepares), as its
+  own Mac's checkpoint record gives them, and its attempt, process and start. In `--json`, `result`
+  is `taken` or `held`, and `holder` has `mac`, `commit`, `attempt`, `pid`, `takenAt`, `process`
+  and that Mac's `checkpoints` for the project. Exit 78 means a Mac refused the login or its copy
+  cannot be read: the owner's to fix, and nothing was taken. Exit 2 is a mistaken command line.
+- **Acquisition is atomic across the farm.** Every Mac keeps a copy of the holds beside its admission
+  log (`checkpoint-holds.json`), changed under its own lock. A take writes the hold to every Mac in
+  one order all Macs share, by hardware UUID, so two takes at once meet at the same Mac first and
+  exactly one wins. A take that meets a live hold anywhere takes back what it wrote.
+- **The release belongs to its attempt.** Give the same `--attempt` to take and release; without
+  one, take makes an id and prints it. A release removes a hold only where that attempt holds it,
+  so a stale or late release never frees another attempt's hold. Taking again with the same attempt
+  is allowed. A release exits 0, or 75 when a Mac could not be reached.
+- **The holder is a process.** The hold names the process that took it, by PID and start: by
+  default the one that ran `qk checkpoint-hold`, or `--pid`. Keep that process running while the
+  checkpoint runs. A hold whose process has ended, which its own Mac proves, is recovered by the
+  next take, which says so.
+- **An unreachable Mac** is passed over by a take, as `qk run` passes it over, and named under
+  `unchecked`: once it answers again, a take there meets the hold on the others. A hold whose
+  holder's Mac cannot be asked stays held, as a device reservation does. Once the owner knows that
+  checkpoint has ended, `recover --unchecked REASON` removes it; `recover` never removes a hold
+  whose holder runs.
+
+Only two Macs that cannot reach each other at the same moment can both take a project's hold.
+Neither Mac is special: a take works from any Mac of the farm, and a Mac whose `farm.json` lists
+none of the others still meets the holds they write to it.
 
 ### Screen lock
 
@@ -4664,7 +4706,7 @@ to their result.
 - **Refusals** say what did not run and the command to run next.
 - **JSON** is available from `land`, `queue add`, `queue wait`, `queue result`, `queue status`,
   `queue inbox`, `queue confirm`, `queue logs`, `queue doctor`, `queue health`, `queue placement`, `queue events`,
-  `queue estimates`, `queue activity`, `queue log`, `admissions now` and `doctor`.
+  `queue estimates`, `queue activity`, `queue log`, `admissions now`, `checkpoint-hold` and `doctor`.
 - **`qk queue status --idle`** answers by exit status: 0 only when nothing is queued, testing or
   passed and no worker runs, or the one that runs only waits to move the shared checkout, and 75
   otherwise.
