@@ -1001,9 +1001,9 @@ def merge_queue(queue, lanes):
         affected_retired(queue)
     if not isinstance(queue, dict) or set(queue) - {"lanes", "carryOverChecks", "hookCoveredBy", "unread",
                                                     "noVerdictRuns", "followLandings", "preflight", "quick", "fullRun", "addOnlyJson",
-                                                    "reuseGate"}:
+                                                    "reuseGate", "postflight"}:
         raise ValueError("queue supports only lanes, unread, carryOverChecks, hookCoveredBy, noVerdictRuns, "
-                         "followLandings, preflight, quick, fullRun, addOnlyJson and reuseGate")
+                         "followLandings, preflight, quick, fullRun, addOnlyJson, reuseGate and postflight")
     added = queue.get("addOnlyJson", {})
     if not isinstance(added, dict) or any(not isinstance(path, str) or not ADD_ONLY_JSON_PATH.fullmatch(path)
                                          or not isinstance(keys, list) or any(not isinstance(key, str) for key in keys)
@@ -1032,6 +1032,7 @@ def merge_queue(queue, lanes):
     if "followLandings" in queue and type(queue["followLandings"]) is not bool:
         raise ValueError("queue.followLandings is true or false: whether the queue fast-forwards the project's main "
                          "checkout after each landing; true where it is unset")
+    if "postflight" in queue: postflight_lanes(queue, lanes)
     if "noVerdictRuns" in queue and (type(queue["noVerdictRuns"]) is not int or queue["noVerdictRuns"] < 1):
         raise ValueError("queue.noVerdictRuns is how many runs in a row may give no verdict before the batch comes back, "
                          "a positive integer")
@@ -1056,6 +1057,20 @@ def merge_queue(queue, lanes):
     if not isinstance(checks, list) or any(not carry_over_check(check) for check in checks):
         raise ValueError("queue.carryOverChecks lists objects with a command, an argv list and never shell source, and "
                          "optional paths, a nonempty list limiting it to moves of those paths, a directory ending in /")
+
+
+def postflight_lanes(queue, lanes):
+    """queue.postflight, checked: distinct configured lanes, never provision, which the merge queue starts in the
+    project's main checkout after each landing that fast-forwarded it (vocaro/queuekeeper#500)."""
+    named = queue["postflight"]
+    if not isinstance(named, list) or any(not isinstance(name, str) or not name.strip() for name in named) \
+            or len(set(named)) != len(named):
+        raise ValueError("queue.postflight lists distinct lane names, the lanes the merge queue starts in the "
+                         "project's main checkout after each landing that fast-forwarded it; [] for none")
+    for name in named:
+        if name not in lanes: raise ValueError(f"queue.postflight names {name}, which is no configured lane")
+        if name == PROVISION:
+            raise ValueError(f"queue.postflight names {name}, which every lane runs first where it needs it")
 
 
 def preflight_lanes(queue, lanes):

@@ -800,6 +800,15 @@
           "description": "Whether the queue fast-forwards the project's main checkout to origin/main after each landing, when it is on main, clean, holds no commit of its own and nothing runs from it, so that sessions cut from it start current; true where it is unset. false leaves the checkout for a person to move. Read from main",
           "type": "boolean"
         },
+        "postflight": {
+          "description": "The project's postflight lanes: those the merge queue starts in its main checkout after each landing, once it has fast-forwarded that checkout to origin/main, each as `qk run --here LANE` runs it, admitted, one after another, detached from the worker. A lane that fails is shown in qk queue status and never sends an entry back; landings that come faster than the lanes run coalesce into one more run, for the newest. A landing that leaves the checkout where it was, as with followLandings false, starts none. Unlike a preflight lane, which can refuse an entry, a postflight lane runs after the entry has landed and never affects the queue. [] or leaving it out for none. Read from main",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "preflight": {
           "description": "The project's preflight lanes, in order: cheap checks, each one command, that qk land runs on an entry replayed onto origin/main before it queues it, refusing it on a finding (exit 1), and that the queue runs first in every round, ungated landing and docs-only batch. [] or leaving it out for none. Read from main",
           "type": "array",

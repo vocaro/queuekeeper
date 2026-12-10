@@ -471,6 +471,20 @@ none of it keeps the queue from reading idle: while `Worker.catch_up` retries, t
 so marked as idle when no entry waits, since nothing is left to test or push and the holder can be
 another project's worker for as long as its gates take (vocaro/queuekeeper#285).
 
+A follow that leaves the checkout at `origin/main` then starts the lanes main's `queue.postflight`
+names (`Worker.start_postflight`, `postflight.py`, vocaro/queuekeeper#500). The worker writes
+the commit each lane is wanted at to `postflight.json` in the queue's directory, under
+`postflight.state.lock`, and spawns a runner in a process group of its own, as the Apple
+plugin's keep after landing is. The runner takes `postflight.lock` without waiting, runs each
+lane wanted at a commit it has not run for as `scripts/qk run --here LANE` in the main checkout,
+and records `running` and then `last`; a runner that finds the lock taken exits, and the holder
+looks again after it lets the lock go, so landings during a run coalesce into one more run at the
+newest commit. A lane running there also holds the next follow back (`Worker.stays`), and
+`catch_up`'s follow once it ends starts the next run. A follow that leaves the checkout records a
+`skipped` with the reason instead (`Worker.skip_postflight`), `deferred` while `catch_up` still
+tries. `qk queue status` shows the record as `postflight` (`postflight.snapshot`, `words`);
+nothing of it can hold or fail the queue.
+
 ### Narrowing a gate by a function map
 
 A `qk unittest` lane with `testMap` records a map in each whole passing run and lets a later gate run only the
