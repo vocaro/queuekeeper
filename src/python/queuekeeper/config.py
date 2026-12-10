@@ -202,7 +202,7 @@ LANE_KEYS = frozenset({"command", "resource", "minimumTests", "timeout", "foregr
                        "deviceRunMinutes", "stall", "unity", "arguments", "idioms", "dimensions", "exactTests",
                        "failedTests", "labels", "sandbox", "timing", "targetMinutes", "notice", "disk", "inputs",
                        "environmentInputs",
-                       "testAllowance", "unmovedMinutes", "testMap"})
+                       "testAllowance", "unmovedMinutes", "testMap", "holdReason"})
 # The lane keys above that a plugin shipped here adds (hooks.LANE_KEYS), by its module: a project that uses one
 # without the plugin is told which to switch on.
 PLUGIN_LANE_KEYS = {"display": "queuekeeper_mac_desktop", "unity": "queuekeeper_unity", "devices": "queuekeeper_mobile",
@@ -305,6 +305,10 @@ def parse(source):
         if lane.get("foreground") and unadmitted(lane):
             raise ValueError(f"{name}.foreground needs an admitted lane: another Mac's foreground is held inside the "
                              "run's admission, and a self lane is not admitted")
+        if "holdReason" in lane and (not lane.get("foreground") or not isinstance(lane["holdReason"], str)
+                                     or not lane["holdReason"].strip()):
+            raise ValueError(f"{name}.holdReason is a foreground lane's reason, in words, for holding the foreground "
+                             "longer than one hold is meant to take")
         place(name, lane)
         labels(name, lane)
         disk_settings(f"{name}.disk", lane.get("disk", {}))

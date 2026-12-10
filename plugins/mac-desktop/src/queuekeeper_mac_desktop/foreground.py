@@ -92,8 +92,9 @@ def long_hold(expected, reason=None):
     if expected is None or expected <= MAX_HOLD or reason: return None
     return (f"queuekeeper: warning: this run may hold the foreground for up to {duration(expected)}, over the "
             f"{duration(MAX_HOLD)} one hold is meant to take, and every other foreground run on this Mac waits "
-            "behind it. Do work that never uses the screen, such as builds, before taking it, or lower "
-            "--time-limit, or give the reason with --hold-reason TEXT (vocaro/queuekeeper#498)")
+            "behind it. Do work that never uses the screen, such as builds, before taking it, or lower its limit "
+            "(--time-limit, or a lane's timeout), or give the reason (--hold-reason TEXT, or a lane's holdReason in "
+            "queuekeeper.json) (vocaro/queuekeeper#498)")
 
 
 def front():

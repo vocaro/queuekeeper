@@ -1680,6 +1680,7 @@ The most useful settings:
 | `width` | The lane starts N parallel jobs and needs N guaranteed slots, not the whole Mac: a number, or `"jobs"` to read it from the lane's own `qk unittest --jobs` or a group's `jobs` ([Choosing the request](#choosing-the-request)) |
 | `here` | Why the lane runs only on this Mac, such as a physical device |
 | `unlockedScreen` | Runs only on a Mac whose screen is unlocked ([Screen lock](#screen-lock)) |
+| `holdReason` | A foreground lane's reason, in words, for a `timeout` over an hour; without one, admission warns of the long hold on every run |
 | `labels` | Runs only on a Mac whose settings give it every label, such as `["unity-license"]` |
 | `compileFirst` | A build command run before the tests, in the same admission ([Compiling before the tests](#compiling-before-the-tests)) |
 | `minimumTests` | Rarely needed: a typed floor beside the [count from history](#test-counts), which already fails a whole run that executes fewer tests than the lane's last pass on main |
@@ -4437,8 +4438,10 @@ recorded prompt dates and leaves the macOS consent decision with the owner.
 - **Keep one hold short.** A hold expected to last over an hour (`--time-limit` or a lane `timeout`
   above 3,600 seconds) prints a warning at admission, since every other foreground run on that Mac waits
   behind it. Nothing is refused, so recipes keep working. Do work that never uses the screen, such as
-  builds, before taking the screen, or lower `--time-limit`, or give the reason with
-  `--hold-reason TEXT`, which silences the warning.
+  builds, before taking the screen, or lower `--time-limit` or the lane's `timeout`, or give the
+  reason, which silences the warning: `--hold-reason TEXT` for an ad hoc run, and for a lane
+  `"holdReason": "TEXT"` beside its `timeout` in `queuekeeper.json`. A Mac whose Queuekeeper is older
+  than this one refuses a configuration that sets `holdReason`, so update every Mac of the farm first.
 - **The screen comes before the slot.** A run takes the foreground first and admission after it, so a
   run waiting for the screen holds no slot. Builds and background tests keep running beside a session.
 - **Build before the screen.** A lane holds the foreground for its whole command, so a slow build

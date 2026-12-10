@@ -161,6 +161,7 @@
                 "minimumTests",
                 "timeout",
                 "foreground",
+                "holdReason",
                 "here",
                 "model",
                 "display",
@@ -474,6 +475,11 @@
           "foreground": {
             "description": "The lane takes a Mac's screen, keyboard, pointer, focus or speech, as Mac VoiceOver and Mac XCUITest lanes do. It needs a heavy or exclusive resource. qk run sends it to another Mac, which queuekeeper takes the foreground of for the run, waiting while another run holds it, and never to this Mac; qk run --here, or here, runs it on this Mac only for the session holding mac-foreground within the owner's window",
             "type": "boolean"
+          },
+          "holdReason": {
+            "description": "A foreground lane's reason, in words, for a timeout over the hour one foreground hold is meant to take: every other foreground run on that Mac waits behind it. Admission warns of such a lane each run unless it gives one",
+            "type": "string",
+            "minLength": 1
           },
           "apps": {
             "description": "A foreground lane's app under test, each name as a crash-report alert names the process that quit, such as EPUBLib. A failed run during which queuekeeper cleared a crash-report alert for another process, one that stood longer than one look, is unmeasured; one for these, or for a process queuekeeper cannot name, stays failed",
