@@ -5505,7 +5505,10 @@ at a second check just before the stop:
    longer runs.
 2. It is left over: the search above lists it, and no process outside it names its UDID.
 3. No live reservation holds it.
-4. It has run for 2 hours.
+4. It has run for 2 hours, unless the reservation that held it is proved dead: a run's whose
+   processes are gone, as when a stopped gate's run was killed while it released its members, or one
+   whose release is past and whose processes are gone. Such a member goes at once
+   (`reap_host.observe`).
 
 **A pool member with no live reservation goes after 2 hours, whoever booted it.** To keep one,
 boot a simulator outside the pool, or reserve it with `qk devices reserve`. A member taken with
