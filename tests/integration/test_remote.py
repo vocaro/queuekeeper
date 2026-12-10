@@ -11375,9 +11375,10 @@ class MacSettingsPlacementTests(unittest.TestCase):
         lanes = {"suite": {"command": ["x"], "labels": ["gpu"]}, "model": {"command": ["x"], "model": True},
                  "screen": {"command": ["x"], "foreground": True, "labels": ["gpu", "display"]},
                  "all": {"parallel": ["suite", "screen"], "labels": ["license"]}}
-        self.assertEqual(remote.lane_needs(lanes, "suite"), {"model": False, "labels": ("gpu",), "foreground": False})
-        self.assertEqual(remote.lane_needs(lanes, "model"), {"model": True, "labels": (), "foreground": False})
-        self.assertEqual(remote.lane_needs(lanes, "screen"), {"model": False, "labels": ("gpu", "display"), "foreground": True})
+        self.assertEqual(remote.lane_needs(lanes, "suite"), {"model": False, "labels": ("gpu",), "foreground": False, "width": 0})
+        self.assertEqual(remote.lane_needs(lanes, "model"), {"model": True, "labels": (), "foreground": False, "width": 0})
+        self.assertEqual(remote.lane_needs(lanes, "screen"), {"model": False, "labels": ("gpu", "display"), "foreground": True, "width": 0})
+        self.assertEqual(remote.lane_needs({"wide": {"command": ["x"], "width": 3}}, "wide")["width"], 3)
         self.assertEqual(remote.lane_needs(lanes, "all")["labels"], ("license", "gpu", "display"))
 
     def test_a_mac_that_declines_the_work_is_passed_over_and_holds_no_place_for_it(self):
