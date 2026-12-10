@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 
-from . import pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
+from . import lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
     direct_status, launcher_patch, parallel, pre_push, preflight, processes, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
 from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, plugins_of, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
@@ -672,6 +672,23 @@ def space_wait(name, seconds, paths, floor=None):
         left = deadline - time.monotonic()
         if left <= 0: return refused
         time.sleep(min(SPACE_POLL, left))
+
+
+def footprint_recorded(root, config, name, lane, footprint, receipt):
+    """Keep what a passing whole run of the lane used (lane_width), in the receipt and this Mac's timing history, and say how
+    its declared width compares once the lane has runs enough. Feedback only: nothing it reads changes the lane. A
+    measurement that fails is left out."""
+    try:
+        found = footprint.summary() if footprint is not None else None
+        if found is None: return
+        slots = resources.limits()["slots"][0]
+        declaration = lane_width.declared(lane, slots)
+        _written, counts, why = lane_width.record(project_name(root, config), name, found, declaration)
+        receipt["footprint"] = {**found, "declared": declaration, "counted": counts, **({"excluded": why} if why else {})}
+        said = lane_width.line(project_name(root, config), name, declaration, slots)
+        if said: print(said, file=sys.stderr, flush=True)
+    except Exception as error:  # noqa: BLE001 - a measurement never stops a lane
+        print(f"queuekeeper: the lane's width was not measured: {error}", file=sys.stderr, flush=True)
 
 
 def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusive=False, model=False, whole_host=False,
@@ -2371,7 +2388,7 @@ def perform(argv, report):
             asleep_began = None
             # When the lane's command started, an epoch time: the start of the window whose crash reports count
             # (system_crashed).
-            command_began = None
+            command_began = footprint = None
             # checkout_state's reading as the lane's command starts in this checkout, for the move it checks for once
             # the run, or a group's lane, ends (moved, vocaro/queuekeeper#310). None for a run in a worktree of what
             # was sent, which nothing else moves.
@@ -2676,7 +2693,7 @@ def perform(argv, report):
                             began = started_here(root, args.lane, receipt) if tree == root else None
                             asleep_began = remote.asleep()
                             command_began = time.time()
-                            result = execute(admission.interrupted)
+                            with lane_width.Meter() as footprint: result = execute(admission.interrupted)
                             # A failed build ran no test an alert could have disturbed.
                             if alerts is not None and not compile_failed(receipt): result = alerts.judged(result)
             except processes.TimedOut as error:
@@ -2791,6 +2808,8 @@ def perform(argv, report):
             if pace is not None and status == 0:
                 lane_timing.record(project_name(root, config), args.lane, time.monotonic() - pace.began,
                                    receipt["project"].get("revision"))
+            if status == 0 and whole and not extra and not unadmitted(lane):
+                footprint_recorded(root, config, args.lane, lane, footprint, receipt)
             if status == 0 and "timeoutCalibrationExcluded" not in receipt:
                 warning = lane_timing.passing_timeout_warning(args.lane, command_seconds,
                                                               limit if "timeout" in lane else None)
