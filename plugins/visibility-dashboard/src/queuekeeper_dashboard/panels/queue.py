@@ -1,5 +1,6 @@
 """The Queue tab: the round's gates and every entry waiting, then the last ones settled; and, as the page's first
 view, every repository's at once (everywhere), each repository's own answer combined (combine)."""
+import contextlib
 import json
 from pathlib import Path
 import re
@@ -7,7 +8,7 @@ import stat
 import threading
 import time
 
-from queuekeeper import health, landing_estimate, lane_wait, merge_queue, remote, trends
+from queuekeeper import health, landing_estimate, lane_wait, merge_queue, readings, remote, trends
 from . import each
 from .. import now as sections
 
@@ -162,6 +163,7 @@ def findings(repository):
     def read():
         try: found = merge_queue.diagnose(repository.root)[0]
         except Exception: found = None  # noqa: BLE001 - the verdict then goes without them
+        with contextlib.suppress(OSError): readings.store_doctor(repository.root, found)  # for every process
         with DOCTOR_LOCK: DOCTOR[repository.root] = {"findings": found, "at": time.time(), "busy": False}
     with DOCTOR_LOCK:
         kept = DOCTOR.setdefault(repository.root, {"findings": None, "at": 0.0, "busy": False})
@@ -171,8 +173,8 @@ def findings(repository):
         return kept["findings"]
 
 
-# Whether this process asks no Mac and no device, as `qk dashboard now` does not (command.without_readings), so that
-# an idle queue's health is not left unknown for what nothing needs (health.assess's unasked).
+# Whether this process reads no Mac and no device itself but takes what Queuekeeper keeps (command.from_kept), so
+# that an idle queue's health is not left unknown before any is kept (health.assess's unasked).
 UNASKED = False
 
 
@@ -180,19 +182,13 @@ def health_of(repository, state):
     """The queue's health (queuekeeper.health), judged from the Farm panel's last readings of the Macs and devices,
     which it keeps fresh, and doctor's last findings: the same verdict as `qk queue health`, without asking a Mac."""
     from . import available, load
-    readings = record = None
+    found = record = None
     if "farm" in available():
         farm = load("farm")
         at = farm.current()[1]
         with farm.LOCK: detail, record = dict(farm.STATE.get("detail") or {}), farm.STATE.get("devices")
-        if detail:
-            readings = [{"name": lane_wait.HERE, "reading": detail.get("here"), "readAt": at}]
-            from queuekeeper import farm as macs_of, resources
-            macs = macs_of.active()
-            for mac in macs:
-                readings.append({"name": lane_wait.farm_mac(mac["ssh"]),
-                                 "reading": detail.get(resources.farm_role(mac, len(macs))), "readAt": at})
-    return health.assess(state, repository.events(), readings=readings, record=record, findings=findings(repository),
+        found = readings.for_health({"at": at, "detail": detail})
+    return health.assess(state, repository.events(), readings=found, record=record, findings=findings(repository),
                          unasked=UNASKED)
 
 

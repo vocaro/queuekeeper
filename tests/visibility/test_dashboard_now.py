@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
@@ -171,13 +172,19 @@ class Sections(unittest.TestCase):
         self.assertEqual(now.quiet([flaky(), flaky(issue=False)]), "2 flaky tests")
         self.assertEqual(now.quiet([flaky(), {**flaky(), "title": "Other"}]), "2 notices, each tracked by an issue")
 
-    def test_the_command_asks_no_mac_so_an_idle_queues_unread_macs_decide_nothing(self):
+    def test_the_command_asks_no_mac_but_takes_what_is_kept(self):
+        from queuekeeper import readings
         from queuekeeper_dashboard import command, panels
         farm = panels.load("farm")
-        was, busy = queue.UNASKED, farm.STATE.get("busy")
-        self.addCleanup(lambda: (setattr(queue, "UNASKED", was), farm.STATE.__setitem__("busy", busy)))
-        command.without_readings([])
+        was, kept = queue.UNASKED, dict(farm.STATE)
+        self.addCleanup(lambda: (setattr(queue, "UNASKED", was), farm.STATE.clear(), farm.STATE.update(kept)))
+        readings.store_fleet({"here": {"memory": "normal"}}, {"devices": []}, at=500.0)
+        with patch.object(readings, "start") as started:
+            command.from_kept([])
+        self.assertFalse(started.called)  # asked for no repository, it starts no reading
         self.assertTrue(queue.UNASKED)
+        self.assertEqual((farm.STATE["detail"], farm.STATE["devices"], farm.STATE["at"], farm.STATE["busy"]),
+                         ({"here": {"memory": "normal"}}, {"devices": []}, 500.0, True))
 
     def test_no_worker_and_stuck_are_worded_as_the_queue_panel_says_them(self):
         items = queue.attention({"waiting": [{"id": "a"}], "round": {"gates": {"batch": {"lane": "gate", "stuck": "silent"}}}}, [], 1000.0)

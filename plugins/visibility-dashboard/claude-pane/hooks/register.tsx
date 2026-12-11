@@ -9,9 +9,8 @@ import { landing, over, said, span } from './words'
 // which entries, words, order and tones is decided there. The pane opens only with /queue, and draws SVG pictures
 // where the app can and text alone on the terminal, which draws none.
 const PANE = 'queuekeeper'
-const SERVER = 'http://127.0.0.1:8750'
-const SERVER_EVERY = 5_000
-const COMMAND_EVERY = 30_000
+// How often the pane reads the queue: `qk dashboard now` takes about a second, and reads no Mac itself.
+const EVERY = 10_000
 
 const held = atom({ plugin: 'queuekeeper', key: 'held' } as const, { now: 0 }, { shape: 'held-1' })
 const closed = atom({ plugin: 'queuekeeper', key: 'closed' } as const, [], { shape: 'closed-1' })
@@ -28,17 +27,6 @@ const WAITING_SHOWN = 6
 
 const TONES: Record<string, string> = { good: 'success', danger: 'error', warning: 'warning', active: 'suggestion', unknown: 'inactive' }
 
-function address(link: Target, base: string): string {
-  if (link.to === 'url') return link.url ?? base
-  const query = (pairs: Record<string, string | undefined>) =>
-    Object.entries(pairs).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v as string)}`).join('&')
-  const place = link.repository ? `/r/${encodeURIComponent(link.repository)}/` : '/all/'
-  if (link.to === 'entry') return `${base}${place}queue?${query({ entry: link.entry })}`
-  if (link.to === 'gate') return `${base}${place}queue?${query({ gate: link.gate, round: link.round })}`
-  if (link.to === 'log') return `${base}${place}logs?${query({ name: link.log })}`
-  return base + place + (link.panel ?? 'queue')
-}
-
 const groups = (sections: Section[]): Group[] =>
   sections.filter(one => one.kind === 'lists').flatMap(one => one.groups ?? [])
 
@@ -52,58 +40,36 @@ async function hereName($: EngineInterface): Promise<string> {
   return git.exitCode === 0 ? git.stdout.trim().replace(/\/\.git$/, '').split('/').pop() ?? '' : ''
 }
 
-async function fromServer($: EngineInterface, session: string, chosen: string, name: string): Promise<Reading | undefined> {
-  try {
-    const place = chosen === 'all' ? 'all' : `r/${encodeURIComponent(chosen || name)}`
-    if (place === 'r/') return undefined
-    const at = `${SERVER}/api/${place}/panel/queue`
-    const [all, mine, listed] = await Promise.all([at, `${at}?session=${encodeURIComponent(session)}`, `${SERVER}/api/repositories`]
-      .map(url => $.http.fetch(url, { timeoutMs: 10_000 })))
-    if (!all?.ok || !mine?.ok) return undefined
-    if (listed?.ok) {
-      const found = (JSON.parse(listed.text) as Listed[]).map(({ name, level, headline, waiting }) => ({ name, level, headline, waiting }))
-      await update($, repositories, () => found)
-    }
-    const of = (text: string) => (JSON.parse(text) as { sections?: Section[] }).sections
-    const [whole, own] = [of(all.text), of(mine.text)]
-    if (!whole || !own) return undefined
-    return { all: whole, mine: own, at: await $.clock.now(), dashboard: `${SERVER}/${place}/queue` }
-  } catch {
-    return undefined
-  }
-}
-
-async function command($: EngineInterface, more: string[]): Promise<Section[]> {
+async function command($: EngineInterface, more: string[]): Promise<{ sections: Section[]; repositories?: Listed[] }> {
   const ran = await $.process.run(['qk', 'dashboard', 'now', '--json', ...more])
-  if (ran.exitCode === 0) return (JSON.parse(ran.stdout) as { sections: Section[] }).sections
+  if (ran.exitCode === 0) return JSON.parse(ran.stdout) as { sections: Section[]; repositories?: Listed[] }
   throw new Error(ran.stderr.trim().split('\n').pop()?.slice(0, 200) || 'qk dashboard now failed')
 }
 
-async function refresh($: EngineInterface): Promise<boolean> {
+async function refresh($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
   const session = await sessionId($)
   if (!session) {
     await update($, held, () => ({ now, fault: 'This session has no ID to find its entries by.' }))
-    return false
+    return
   }
   const name = await hereName($)
   await update($, here, () => name)
   const chosen = await read($, scope)
-  let reading = await fromServer($, session, chosen, name)
   try {
-    if (!reading) {
-      // With no server, qk reads this repository or every one, but no other one alone.
-      if (chosen && chosen !== 'all' && chosen !== name) throw new Error(`showing ${chosen} alone needs the dashboard running (qk serve)`)
-      const every = chosen === 'all' ? ['--all'] : []
-      reading = { all: await command($, every), mine: await command($, [...every, '--session', session]), at: await $.clock.now() }
+    // qk reads the queue and what Queuekeeper keeps of the Macs, whether or not the dashboard's server runs.
+    const which = chosen === 'all' ? ['--all'] : chosen && chosen !== name ? ['--repository', chosen] : []
+    const [all, mine] = [await command($, which), await command($, [...which, '--session', session])]
+    if (all.repositories) {
+      const listed = all.repositories.map(({ name, level, headline, waiting }) => ({ name, level, headline, waiting }))
+      await update($, repositories, () => listed)
     }
-    const found = reading
+    const found: Reading = { all: all.sections, mine: mine.sections, at: await $.clock.now() }
     await update($, held, () => ({ reading: found, now: found.at }))
   } catch (error) {
     const fault = error instanceof Error ? error.message : String(error)
     await update($, held, (was: Held) => ({ ...(was.reading ? { reading: was.reading } : {}), fault, now }))
   }
-  return Boolean(reading?.dashboard)
 }
 
 let polling = false
@@ -113,8 +79,8 @@ async function poll($: EngineInterface): Promise<void> {
   polling = true
   try {
     while ((await read($, mode)) === 'open') {
-      const served = await refresh($)
-      await $.clock.sleep(served ? SERVER_EVERY : COMMAND_EVERY)
+      await refresh($)
+      await $.clock.sleep(EVERY)
     }
   } finally {
     polling = false
@@ -213,18 +179,18 @@ export const register: Register = on => {
     const lists = reading.mine.find(one => one.kind === 'lists')
     const mineSummary = said(lists?.brief ?? lists?.summary, now)
 
-    const base = reading.dashboard ? SERVER : undefined
-    // The desktop app opens a link of https alone; the dashboard's own address is drawn there as text.
+    // A link to a page of the web (an issue, say) alone: the dashboard's own pages may not be served, and the
+    // desktop app opens https links alone.
     const opens = (href: string) => e.surface === 'terminal' || href.startsWith('https:')
     const linked = (text: string, link: Target | undefined, bold = false) => {
-      const href = link && (link.to === 'url' ? link.url : base && address(link, base))
+      const href = link?.to === 'url' ? link.url : undefined
       return href && opens(href) ? <Link href={href} label={text} /> : <Text weight={bold ? 'semibold' : undefined} wrap="end">{text}</Text>
     }
     // Where a need is and when, with the links it has that this surface opens.
     const where = (need: Need) => {
       const said_ = [need.repository, said(need.time, now)].filter(Boolean).join(' · ')
       const links = (need.links ?? []).flatMap(one => {
-        const href = one.link.to === 'url' ? one.link.url : base && address(one.link, base)
+        const href = one.link.to === 'url' ? one.link.url : undefined
         return href && opens(href) ? [<Link href={href} label={one.text} />] : []
       })
       return said_ || links.length ? <Box gap={1}>{said_ ? <Text dimColor>{said_}</Text> : null}{links}</Box> : null
@@ -285,7 +251,7 @@ export const register: Register = on => {
       <Box flexDirection="column" gap={1}>
         <Box justifyContent="space-between" alignItems="center">
           {picker}
-          <Text dimColor>{`Read at ${said({ at: reading.at / 1000, as: 'time' }, now)} · every ${(reading.dashboard ? SERVER_EVERY : COMMAND_EVERY) / 1000}s`}</Text>
+          <Text dimColor>{`Read at ${said({ at: reading.at / 1000, as: 'time' }, now)} · every ${EVERY / 1000}s`}</Text>
         </Box>
         {fault ? <Text color="warning">{`Not updated for ${span(now - reading.at / 1000)}: ${fault}`}</Text> : null}
 

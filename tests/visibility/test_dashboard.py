@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
-from queuekeeper import cli, events, host_health, lane_timing, plugins, merge_queue as mq, resources, trends, visibility
+from queuekeeper import cli, events, host_health, lane_timing, plugins, merge_queue as mq, readings, resources, trends, visibility
 from queuekeeper import __version__ as queuekeeper_version
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
@@ -1350,7 +1350,7 @@ class Command(Fixture):
         self.assertEqual(list(made[0].app.repositories), ["project"])
         self.assertEqual(registry.stored(), [str(self.repo)])
 
-    def test_the_now_tabs_sections_are_printed_with_no_server_and_no_mac_asked(self):
+    def test_the_now_tabs_sections_are_printed_with_no_server_and_no_mac_asked_but_what_is_kept(self):
         visibility.switch("dashboard", True)
         for name in ("one", "two"):
             self.commit(f"{name}.txt", name)
@@ -1359,20 +1359,35 @@ class Command(Fixture):
         for entry, session in zip(state["waiting"], ("s1", "s2")): entry["agentSession"] = session
         self.addCleanup(queue.DOCTOR.clear)
         self.addCleanup(setattr, queue, "UNASKED", queue.UNASKED)  # the command asks no Mac, for this process
+        kept = dict(farm.STATE)
+        self.addCleanup(lambda: (farm.STATE.clear(), farm.STATE.update(kept)))
+        started = []
         def asked(*words):
             printed, errors = io.StringIO(), io.StringIO()
             with patch("sys.stdout", printed), patch("sys.stderr", errors), \
                     patch.object(farm, "refresh", side_effect=AssertionError("a Mac was asked")) as refresh, \
                     patch.object(mq, "diagnose", side_effect=AssertionError("doctor ran")) as diagnose, \
-                    patch.object(repository.merge_queue, "snapshot", return_value=state):
+                    patch.object(repository.merge_queue, "snapshot", return_value=state), \
+                    patch.object(readings, "start", side_effect=started.append):
                 self.assertEqual(cli.main(["--project", str(self.repo), "dashboard", "now", *words]), 0, errors.getvalue())
             self.assertFalse(refresh.called or diagnose.called)
-            return {one["id"]: one for one in json.loads(printed.getvalue())["sections"]}
+            answered = json.loads(printed.getvalue())
+            self.assertEqual([one["name"] for one in answered["repositories"]], [self.repo.name])
+            return {one["id"]: one for one in answered["sections"]}
         sessions = lambda found: [row["session"] for row in found["queue"]["groups"][1]["rows"]]
         self.assertEqual(sessions(asked("--json")), ["s1", "s2"])
         self.assertEqual(sessions(asked("--json", "--session", "s2")), ["s2"])
+        # Nothing is kept yet, so a reading is started apart, and the Macs are unknown meanwhile.
+        self.assertEqual(started[0], [self.repo])
         found = asked("--all")
         self.assertEqual((found["verdict"]["signs"][2]["level"], found["queue"]["groups"][1]["rows"][0]["tag"]["text"]), ("unknown", self.repo.name))
+        # What a reading kept decides the Macs and the devices, and doctor's findings, with no reading started.
+        readings.store_fleet({"here": {**host_health.condition({"memory": "normal", "load": 1.0}, {}), "memory": "normal"}},
+                             {"devices": []})
+        readings.store_doctor(self.repo, [])
+        started.clear()
+        found = asked("--repository", self.repo.name)
+        self.assertEqual((found["verdict"]["signs"][2]["level"], started), ("ok", []))
         self.assertEqual(registry.stored(), [])  # reading lists nothing
         printed, errors = io.StringIO(), io.StringIO()
         with patch("sys.stdout", printed), patch("sys.stderr", errors):

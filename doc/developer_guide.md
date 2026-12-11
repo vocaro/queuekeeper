@@ -2676,10 +2676,17 @@ The panel's answer holds them as `sections`, a list in the order the tab shows t
 them, the Needs attention rows about them, and the rows about no entry, such as a hold. The verdict
 stays the whole queue's. The rest of the answer is the panel's own and may change.
 
-With no server running, `qk dashboard now --json` prints `{"sections": [...]}` with the same sections
-for this project, or with `--all` for every repository, and takes `--session ID`. It reads only the
-queue's snapshot and journal, so the Macs' and devices' signs are `unknown`. It exits 2 when the
-queue cannot be read. Prefer the server's address where it answers.
+With no server running, `qk dashboard now --json` prints `{"sections": [...], "repositories": [...]}`
+with the same sections for this project, `--repository NAME`'s or with `--all` every repository's,
+and takes `--session ID`; `repositories` is `/api/repositories`'s list (`home.listing`). It reads the
+queue's snapshot and journal, and the Macs', devices' and doctor's readings as `queuekeeper.readings`
+keeps them on disk, in admission's folder (`readings.json`), for every process. It reads none of those
+itself: `readings.ask` starts `readings.refresh` in a process of its own when the Macs' are over
+`FRESH` (60 s, under `health.STALE`) or a repository's doctor over `DOCTORED` (120 s) old, one at a time
+under `readings.lock`, and the next call has them. The server's Farm panel and doctor reading keep
+theirs there too (`store_fleet`, `store_doctor`). Before any is kept the Macs' and devices' signs are
+`unknown`. It exits 2 when the queue cannot be read, or `--repository` names none the dashboard
+shows. The Claude pane reads this alone, so that it never depends on the server running.
 
 Sections are plain JSON, with no markup, style names or addresses. **Draw every text as text, never
 as markup**, since subjects and reasons are whatever was committed or logged. A key with nothing to

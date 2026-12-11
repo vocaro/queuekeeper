@@ -5165,8 +5165,12 @@ under way", with the whole reason on hover.
 
 `qk dashboard now --json` prints what the Now tab shows, its verdict, what needs attention and the
 queue, as JSON for another program to draw, with no server running. It shows this project's queue,
-or with `--all` every repository's; `--session ID` keeps one agent session's entries. It asks no Mac
-or device, so the verdict cannot be better than "Can't tell". The
+`--repository NAME` another one the dashboard shows, or `--all` every repository's; `--session ID`
+keeps one agent session's entries. It also lists the repositories, each with what its queue is doing.
+It asks no Mac, device or doctor itself, which takes seconds: it judges the verdict by their last
+readings, which Queuekeeper keeps for every process, and when those are over a minute old it starts a
+new reading in the background for the next call. The dashboard's server keeps its readings there
+too. Until the first reading is kept, the Macs and devices are unknown. The
 [developer guide](developer_guide.md#the-now-tabs-sections) documents the JSON.
 
 ### The Claude pane
@@ -5195,26 +5199,26 @@ conversation.
 
 - **Queue** at the top chooses what it shows: this session's repository (the default), all
   repositories, or any other repository the dashboard shows. The choice is kept for later sessions.
-  Other repositories are listed only while the dashboard's server answers; without it the pane
-  offers this repository and all of them.
 - A gate being tested is a framed card: how long it has run across from its name, then a bar with its
   usual range shaded and labeled under it, such as "usually 18–20m". Under the bar are how far it has
   got, such as "simulator tests, 212 of 340", or "Waiting for a Mac", and when it should end, or how
   far over its usual range it is, in amber.
 - What needs attention is a framed card each, with its repository, how long ago and any GitHub
   link. Flaky tests, which need no one now, fold into one closed line such as "3 flaky tests, each
-  tracked by an issue"; open it for each test with its issue. The desktop app opens `https:` links
-  alone, so the dashboard's own pages are not linked there.
-- With no dashboard server, the pane asks no Mac and no device, so an idle queue is "All quiet"
-  with the Macs and devices said to be unread; while work runs or waits, it says it can't tell.
+  tracked by an issue"; open it for each test with its issue. The dashboard's own pages are not
+  linked, since its server may not be running.
+- The verdict is judged as `qk queue health` judges it, from the Macs', devices' and doctor's
+  readings that Queuekeeper keeps, read again in the background when they are over a minute old.
+  For a few seconds after the pane first opens, before any is kept, the Macs and devices are unread:
+  an idle queue is then "All quiet", and one with work running says it can't tell.
 - **Waiting** lists the entries waiting, one line each in the order they are taken, with this
   session's marked "yours"; past six, the rest are counted.
 - In a terminal the pane draws the same sections as text, since a terminal draws no pictures.
-- It reads the dashboard's server on port 8750 every 5 seconds where the server answers. Otherwise it
-  runs `qk dashboard now --json` every 30 seconds, which needs the dashboard feature on. It reads
-  nothing while closed.
-- It finds a repository on the server by the name of its main checkout's folder, so it can show the
-  wrong one where two repositories' folders have the same name.
+- It runs `qk dashboard now --json` every 10 seconds, which needs the dashboard feature on but not
+  its server: the pane is the same whether or not the dashboard is open. It reads nothing while
+  closed.
+- It finds a repository by the name of its main checkout's folder, as the dashboard names it, so it
+  can show the wrong one where two repositories' folders have the same name.
 
 ### The event journal
 
