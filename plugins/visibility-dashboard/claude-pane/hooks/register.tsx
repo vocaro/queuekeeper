@@ -352,19 +352,21 @@ export const register: Register = on => {
               {(testing?.notes ?? []).map(note => <Text color="warning">{said(note, now)}</Text>)}
               {gates.map(gate => Svg ? (
                 <Box flexDirection="column">
-                  <Box justifyContent="space-between" gap={1}>
-                    {linked(gate.title, gate.link, true)}
-                    <Text dimColor wrap="end">{(gate.facts ?? []).map(one => said(one, now)).filter(Boolean).join(' · ')}</Text>
-                  </Box>
+                  {linked(gate.title, gate.link, true)}
                   {(() => {
+                    // The gate's facts go under its bar, across from how long it has run, to leave the bar its title.
+                    const facts = <Text dimColor wrap="end">{(gate.facts ?? []).map(one => said(one, now)).filter(Boolean).join(' · ')}</Text>
                     const drawn = svg.gate(gate, now)
-                    if (!drawn) return null
+                    if (!drawn) return facts
                     return (
-                      <Box flexDirection="column">
+                      <Box flexDirection="column" marginTop={1}>
                         <Svg source={drawn.bar.source} height={drawn.bar.height} alt={`${gate.title}: ${drawn.ran}, ${drawn.then}`} isInteractive />
-                        <Box>
-                          <Text color={drawn.late ? 'warning' : undefined} weight="semibold" tabular>{drawn.ran}</Text>
-                          <Text color={drawn.late ? 'warning' : undefined} dimColor={!drawn.late} wrap="end">{` · ${drawn.then}`}</Text>
+                        <Box justifyContent="space-between" gap={2}>
+                          <Box flexShrink={0}>
+                            <Text color={drawn.late ? 'warning' : undefined} weight="semibold" tabular>{drawn.ran}</Text>
+                            <Text color={drawn.late ? 'warning' : undefined} dimColor={!drawn.late} wrap="end">{` · ${drawn.then}`}</Text>
+                          </Box>
+                          {facts}
                         </Box>
                       </Box>
                     )
