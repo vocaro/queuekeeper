@@ -6326,7 +6326,11 @@ class Worker:
         return 0, log
 
     def lane_stopped(self, lane, began, error, removal):
-        """Record that lane, which began at began, was stopped, and how (stopped_lane)."""
+        """Stop a dead dispatcher's remote run, then record how lane was stopped (stopped_lane)."""
+        # Supervision can end the dispatcher's SSH child before it carries the stop across the connection.
+        # A journaled run outlives that connection: recover it now, not at the next worker or dispatch.
+        # Only proven-dead dispatcher identities are stopped; a live sender's work is left alone.
+        remote.stop_dead_dispatches()
         if lane == PROVISION: return
         how = (f"stopped as {', '.join(removal.gone)} left the queue" if removal.gone
                else "stopped for a stack or probe thrown away" if isinstance(error, processes.Canceled)
