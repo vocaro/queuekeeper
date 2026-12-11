@@ -135,12 +135,16 @@ An Android phone is reserved in the same record as an iPhone, under its adb seri
 
 ```sh
 qk devices reserve AndroidPhone --owner S --revision 0 --purpose "..." --release-by T --device 33041FDH2000QK
-qk devices run AndroidPhone -- env ANDROID_SERIAL=33041FDH2000QK ./gradlew connectedDebugAndroidTest
+qk devices run AndroidPhone -- env ANDROID_SERIAL=33041FDH2000QK ./gradlew --no-daemon connectedDebugAndroidTest
 ```
 
 Gradle's `connectedAndroidTest` runs on every device adb lists, so the command names its device with
 `ANDROID_SERIAL`. A command run under a reservation that names another device's serial is refused. A device's serial is case-sensitive,
 and the record keeps it exactly as adb prints it.
+
+Pass `--no-daemon` for a Gradle command under `qk devices run`. A reusable Gradle daemon started by the
+command can stay alive after the tests finish, so Queuekeeper waits 60 seconds before stopping it. If Gradle
+needs a single-use daemon with `--no-daemon`, that daemon exits when the build ends.
 
 ### Notifications
 

@@ -3841,6 +3841,9 @@ qk devices run iPhone --owner SESSION --revision N --limit 180 -- \
 - It never releases the device, changes VoiceOver, uninstalls apps or deletes data. Read the new
   revision with `qk devices show KEY` before your next change.
 
+When the device command runs Gradle, pass `--no-daemon` to avoid the 60-second wait for a reusable daemon
+started by the command. See the [Android plugin example](../plugins/android/src/queuekeeper_android/README.md#physical-devices).
+
 A project's own launcher can do the same from Python with `devices.BoundedRun`.
 
 #### Restoring, releasing and recovering
