@@ -1103,6 +1103,16 @@ class LaneGroupTests(unittest.TestCase):
             status = cli.main(["--project", str(self.root), "run", *arguments])
         return status, output.getvalue() + error.getvalue()
 
+    def test_standalone_and_group_members_receive_their_own_lane_name(self):
+        inspect = "import os, sys\nassert os.environ[sys.argv[1]] == sys.argv[2]\nprint('Ran 1 test')"
+        names = ["first", "second"]
+        lanes = {name: {"command": [sys.executable, "-c", inspect, parallel.LANE_VARIABLE, name]} for name in names}
+        self.configure({**lanes, "group": {"parallel": names}})
+        for lane in ("first", "group"):
+            with self.subTest(lane=lane):
+                status, output = self.run_lane("--here", lane)
+                self.assertEqual(status, 0, output)
+
     def meet(self, mine, theirs, limit):
         return {"command": [sys.executable, "-c", RENDEZVOUS, str(self.root / mine), str(self.root / theirs), str(limit)],
                 "minimumTests": 1}

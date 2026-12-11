@@ -46,6 +46,7 @@ PROCESS_LIMIT = 1800
 # The variable that gives a lane's command the absolute path of its results/ directory, which `qk run` empties
 # before each run and brings back from another Mac.
 RESULTS_VARIABLE = "QUEUEKEEPER_RESULTS_DIR"
+LANE_VARIABLE = "QUEUEKEEPER_LANE"
 # Set in each test process qk unittest starts, so that a suite's shared setup can tell that run from a bare `python3 -m
 # unittest`, which takes no slot (tests/host_isolation.py, vocaro/queuekeeper#36).
 SHARD_VARIABLE = "QUEUEKEEPER_UNITTEST_PROCESS"
@@ -103,11 +104,14 @@ def combined(statuses):
     return lane_results.UNMEASURED if lane_results.UNMEASURED in statuses else 0
 
 
-def results_environment(directory, base=None):
-    """The environment of a lane's command, with RESULTS_VARIABLE naming directory, its results/, made if missing."""
+def results_environment(directory, base=None, *, lane=None):
+    """Give a lane's command its results directory, made if missing, and its configured name when known."""
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    return {**(os.environ if base is None else base), RESULTS_VARIABLE: str(directory)}
+    environment = {**(os.environ if base is None else base), RESULTS_VARIABLE: str(directory)}
+    if lane is not None:
+        environment[LANE_VARIABLE] = lane
+    return environment
 
 
 def hand_up(results, lane, environment=None):
@@ -239,7 +243,7 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
                                    **({"stall": lane["stall"], "progress_path": results_directory / name / "progress.json"
                                       if results_directory is not None else directory / f"{name}.progress.json"}
                                       if "stall" in lane else {}),
-                                   env=shims.environment(results_environment(results_directory / name)
+                                   env=shims.environment(results_environment(results_directory / name, lane=name)
                                        if results_directory is not None else os.environ, root))
             # A member that ended by itself past its own target warns, as it would alone (vocaro/queuekeeper#367).
             if timed is not None: timed.said_ended(log)

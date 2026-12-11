@@ -2519,7 +2519,8 @@ def perform(argv, report):
                 def execute(on_stop=None):
                     def work():
                         nonlocal command_seconds
-                        env = shims.environment(parallel.results_environment(directory / "results"), tree)
+                        env = shims.environment(parallel.results_environment(directory / "results", lane=args.lane),
+                                                tree)
                         if recorded: env = {**env, **recorded.environment(lane, directory / "results")}
                         # The lane's place against its own recent passing runs, from the start of its own work
                         # (lane_timing): a series or a filtered run is no run its baseline measures.

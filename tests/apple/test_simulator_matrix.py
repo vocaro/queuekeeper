@@ -116,6 +116,8 @@ XCRUN = textwrap.dedent("""\
         if device(rest[0])["state"] != "Shutdown": sys.exit("Unable to boot device in current state: Booted")
         change(rest[0], state="Booted", lastUsedAt=datetime.datetime.now(datetime.timezone.utc).isoformat())
     elif action == "shutdown":
+        if os.environ.get("FAKE_SHUTDOWN_FAIL") and device(rest[0])["state"] == "Booted":
+            sys.exit("simctl: could not shut down the booted device")
         change(rest[0], state="Shutdown")
     elif action == "erase":
         if device(rest[0])["state"] != "Shutdown": sys.exit("Unable to erase contents and settings in current state")
@@ -222,12 +224,16 @@ XCODEBUILD = textwrap.dedent("""\
     chosen = lambda test, names: any(test == name or test.startswith(name + "/") for name in names)
     selected = [test for test in every if (not only or chosen(test, only)) and not chosen(test, skip)]
     if "-enumerate-tests" in arguments:
-        if os.environ.get("FAKE_ENUMERATE_FAIL"): sys.exit("xcodebuild: error: enumeration failed")
+        enumeration_failure = os.environ.get("FAKE_ENUMERATE_FAIL")
+        if enumeration_failure and enumeration_failure != "after-listing":
+            sys.exit("xcodebuild: error: enumeration failed")
         pathlib.Path(value("-test-enumeration-output-path")).write_text(json.dumps({"errors": [], "values": [{
             "enabledTests": [{"identifier": test} for test in selected],
             "disabledTests": [{"identifier": test} for test in every if test not in selected]}]}))
         (state / "listed").write_text(str(time.monotonic()))
         time.sleep(float(os.environ.get("FAKE_ENUMERATE_LINGER", "0")))
+        if enumeration_failure:
+            sys.exit("xcodebuild: error: enumeration failed after writing the listing")
         sys.exit(0)
     if os.environ.get("FAKE_SHARD_STARTS"):
         with open(os.environ["FAKE_SHARD_STARTS"], "a") as starts: starts.write(f"{time.monotonic()}\\n")
@@ -1770,6 +1776,73 @@ class SimulatorMatrixTests(unittest.TestCase):
                 self.assertIn(why, output)
                 self.assertNotIn("PASS iPhone-17-Pro", output)
                 self.assertIn("UNMEASURED iPhone-17-Pro: Executed 0 tests in 2 shards", output)
+
+    def test_a_short_listing_never_runs_shards_or_replaces_the_passing_reference(self):
+        options = ("--shards", "2", "--xcode-project", "Hosted/Host.xcodeproj", "--xcodegen", "Hosted/project.yml")
+        cases = [f"T/Suite{i}/test()" for i in range(12)]
+        status, output = self.run_matrix(*options, FAKE_TESTS=json.dumps(cases))
+        self.assertEqual(status, 0, output)
+        logs = self.root / ".build/simulator-tests/logs"
+        reference, = (logs / "shard-listings").glob("*.json")
+        self.assertEqual(json.loads(reference.read_text())["count"], 12)
+        calls = self.state / "xcodebuild.log"
+        calls.unlink()
+
+        status, output = self.run_matrix(*options, FAKE_TESTS=json.dumps(cases[:3]))
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertIn("the listing holds 3 tests, less than half of the 12 listed", output)
+        self.assertIn("the run is unmeasured, not packed", output)
+        self.assertEqual(self.shard_runs(), [])
+        self.assertEqual(json.loads(reference.read_text())["count"], 12)
+        self.assert_every_device_returned()
+
+        for failure, expected in (("", lane_results.UNMEASURED), ("after-listing", 1)):
+            with self.subTest(enumeration_failure=failure):
+                status, output = self.run_matrix(*options, FAKE_TESTS="[]", FAKE_ENUMERATE_FAIL=failure)
+                self.assertEqual(status, expected, output)
+                self.assertEqual(self.shard_runs(), [])
+                self.assertEqual(json.loads(reference.read_text())["count"], 12)
+                detail = "the listing holds 0 tests, less than half of the 12 listed" if not failure else "no tests were listed"
+                self.assertIn(detail, output)
+
+        # An explicit selection of the same three suites can pass with its own reference.
+        status, output = self.run_matrix(*options, "--", *[f"-only-testing:{test}" for test in cases[:3]],
+                                         FAKE_TESTS=json.dumps(cases))
+        self.assertEqual(status, 0, output)
+        self.assertIn("PASS iPhone-17-Pro: Executed 3 tests in 2 shards", output)
+        self.assertEqual(json.loads(reference.read_text())["count"], 12)
+
+    def test_a_new_matching_tests_removed_trailer_permits_a_lower_listing(self):
+        def git(*arguments):
+            subprocess.run(["git", "-c", "user.email=test@example.com", "-c", "user.name=Test", *arguments],
+                           cwd=self.root, check=True, capture_output=True,
+                           env={**self.environment, "GIT_CONFIG_GLOBAL": os.devnull})
+
+        git("init")
+        git("commit", "--allow-empty", "-m", "Original tests")
+        arguments = ["--shards", "2"]
+        cases = [f"T/Suite{i}/test()" for i in range(12)]
+        lane = {matrix.LANE_VARIABLE: "ios-tests"}
+        status, output = self.run_matrix(*arguments, **lane, FAKE_TESTS=json.dumps(cases))
+        self.assertEqual(status, 0, output)
+
+        git("commit", "--allow-empty", "-m", "Remove tests in another lane", "-m", "Tests-Removed: android-tests")
+        status, output = self.run_matrix(*arguments, **lane, FAKE_TESTS=json.dumps(cases[:3]))
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+
+        git("commit", "--allow-empty", "-m", "Remove tests", "-m", "Tests-Removed: ios-tests")
+        status, output = self.run_matrix(*arguments, **lane, FAKE_TESTS=json.dumps(cases[:3]))
+        self.assertEqual(status, 0, output)
+        self.assertIn("PASS iPhone-17-Pro: Executed 3 tests in 2 shards", output)
+        reference, = (self.root / ".build/simulator-tests/logs/shard-listings").glob("*.json")
+        self.assertEqual(json.loads(reference.read_text())["count"], 3)
+
+    def test_unconfirmed_simulator_release_does_not_publish_a_passing_listing(self):
+        status, output = self.run_matrix("--shards", "2", FAKE_TESTS=json.dumps(self.SHARDED),
+                                         FAKE_SHUTDOWN_FAIL="1")
+        self.assertEqual(status, 0, output)
+        self.assertIn("reservation kept for recovery", output)
+        self.assertFalse(list((self.root / ".build/simulator-tests/logs/shard-listings").glob("*.json")))
 
     def test_an_empty_shard_is_unmeasured_not_a_silent_pass(self):
         # One class of two tests is two listed entries but one unit: the second shard has nothing to run.

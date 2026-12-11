@@ -64,6 +64,7 @@ import argparse
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -80,8 +81,8 @@ from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 import uuid
 
-from queuekeeper import lane_report, lane_results, plugins, processes, resources
-from queuekeeper.parallel import RESULTS_VARIABLE, TAIL, combined, outcome
+from queuekeeper import count_history, lane_report, lane_results, plugins, processes, resources
+from queuekeeper.parallel import LANE_VARIABLE, RESULTS_VARIABLE, TAIL, combined, outcome
 from queuekeeper_mobile import shards
 from queuekeeper_mobile.runner import RunBase
 from .. import stale_modules
@@ -362,6 +363,48 @@ def implausible_listing(tests, count):
     if bundles:
         return f"the listing names a bundle, not a test ({bundles[0]})"
     return None
+
+
+class ListingHistory:
+    """The last listing followed by passing shards of this selection in the same logs folder."""
+
+    def __init__(self, logs, args):
+        self.root = Path.cwd()
+        self.lane = os.environ.get(LANE_VARIABLE)
+        spec = str(args.xcodegen) if args.xcodegen is not None else None
+        selection = [str(self.root), self.lane, args.scheme, args.xcode_project, args.workspace, spec,
+                     args.runtime, args.device, args.setting, args.xcodebuild_arg, args.passed]
+        key = hashlib.sha256(json.dumps(selection).encode()).hexdigest()
+        self.path = logs / "shard-listings" / f"{key}.json"
+        self.revision = count_history.git(self.root, "rev-parse", "--verify", "HEAD")
+
+    def shortfall(self, listed):
+        try:
+            previous = json.loads(self.path.read_text())
+            expected, revision = previous["count"], previous["revision"]
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+        if type(expected) is not int or listed * 2 >= expected:
+            return None
+        if revision != self.revision:
+            if not self.revision or not isinstance(revision, str) or not re.fullmatch(
+                    r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+                return None
+            if count_history.git(self.root, "merge-base", "--is-ancestor", revision, self.revision) is None:
+                return None
+            if count_history.acknowledged(self.root, revision, self.revision, self.lane):
+                return None
+        return (f"the listing holds {listed} tests, less than half of the {expected} listed "
+                "by the last passing run of this selection")
+
+    def keep(self, count, say):
+        temporary = self.path.with_suffix(".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps({"count": count, "revision": self.revision}) + "\n")
+            temporary.replace(self.path)
+        except OSError as error:
+            say(f"LISTING: could not keep the passing listing count in {self.path}: {error}")
 
 
 def case_seconds(node):
@@ -743,6 +786,8 @@ class Run(RunBase):
         super().__init__(args.logs.resolve())
         self.args = args
         self.shards = {}
+        self.listing_history = self.listing_problem = None
+        self.release_unconfirmed = False
         # Each test run's own, for a series: what finished it, its seconds (RunBase.details, durations), its test
         # counts and its loads.
         self.tallies, self.loads = {}, {}
@@ -1099,6 +1144,16 @@ class Run(RunBase):
             if self.args.shards:
                 self.say(f"LISTED {len(enabled)} tests to share among {self.args.shards} members of each device; "
                          f"log: {log}")
+                if enabled:
+                    self.listing_problem = (implausible_listing(enabled, self.args.shards)
+                                            or self.listing_history.shortfall(len(enabled)))
+                elif isinstance(data.get("values"), list) and not data.get("errors"):
+                    if why := self.listing_history.shortfall(0):
+                        # Nothing can start on this listing. Wait for Xcode to distinguish a successful
+                        # empty enumeration from a failed command that left an empty result behind.
+                        self.listing_thread.join()
+                        if ended == [0]:
+                            self.listing_problem = why
             if not enabled and not data.get("errors"):
                 hints = [f"NO TESTS SELECTED: try the Swift Testing selector {selector}"
                          for selector in selector_corrections(self.args.passed, disabled)]
@@ -1129,10 +1184,10 @@ class Run(RunBase):
         xctestrun = built.result()
         if xctestrun is None: return record((1, 0, 0, [], "not tested: the build failed"))
         tests, partial = self.listed(device, xctestrun)
-        if not tests: return record((1, 0, 0, [], "no tests were listed"))
-        if why := implausible_listing(tests, self.args.shards):
+        if why := self.listing_problem:
             self.say(f"LISTING {label}: {why}; the run is unmeasured, not packed")
             return record((lane_results.UNMEASURED, 0, 0, [], f"{label}: {why}"))
+        if not tests: return record((1, 0, 0, [], "no tests were listed"))
         seconds = self.read_timings(SHARD_TIMINGS)
         shares = packed(tests, partial, seconds, self.args.shards)
         if not shares[number]:
@@ -1280,8 +1335,11 @@ def taken(pool, run, kind, runtime, purpose, keep_state=False, erase=False, labe
         yield lease
     finally:
         status = run.results.get(label or kind)
-        pool.release(lease, outcome=f"queuekeeper simulator-tests: {outcome(status) if status is not None else 'stopped'}",
-                     report_timing=bool(run.args.shards) and not run.args.build_only)
+        released = pool.release(
+            lease, outcome=f"queuekeeper simulator-tests: {outcome(status) if status is not None else 'stopped'}",
+            report_timing=bool(run.args.shards) and not run.args.build_only)
+        if released is False:
+            run.release_unconfirmed = True
 
 
 # What a run's console says of its failures when no result bundle does.
@@ -1484,9 +1542,14 @@ def main(argv, project=None):
     pool = simulator_pool.Pool(name, owner=simulator_pool.default_owner() or f"simulator-tests-{uuid.uuid4()}",
                                log=run.say, alone=True)
     try:
-        with processes.forwarding_signals(), contextlib.ExitStack() as stack:
-            # Before any device is taken, so that a run that waits holds none.
-            stack.enter_context(folders_held([args.derived_data, run.logs], run.say))
+        # Hold the folders before taking any device and until any reference has been kept.
+        with (
+            processes.forwarding_signals(),
+            folders_held([args.derived_data, run.logs], run.say),
+            contextlib.ExitStack() as stack,
+        ):
+            if args.shards and not args.build_only:
+                run.listing_history = ListingHistory(run.logs, args)
             if args.repeat is not None:
                 if args.set_aside_shards:
                     run.say(f"SERIES: --shards {args.set_aside_shards} set aside: each run is one test process")
@@ -1522,6 +1585,10 @@ def main(argv, project=None):
             if errors:
                 uncertain = [error for error in errors if not isinstance(error, processes.Interrupted)]
                 raise uncertain[0] if uncertain else errors[0]
+            if args.shards and all(run.results.get(kind) == 0 for kind in kinds):
+                stack.close()  # Release all members while the run still holds the logs folder.
+                if not run.release_unconfirmed:
+                    run.listing_history.keep(len(run.listing[0]), run.say)
     except (OSError, ValueError, RuntimeError, TimeoutError) as error:
         print(f"queuekeeper simulator-tests: {error}", file=sys.stderr)
         return 1
