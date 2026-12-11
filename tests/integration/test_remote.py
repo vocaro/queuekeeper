@@ -121,6 +121,28 @@ exec /bin/sh "$@"
 FARM_FREE_WAIT = 1
 
 
+def fixture_git_path(tools):
+    """Keep real Git, but select Apple's underlying binary once rather than starting its /usr/bin launcher for
+    every fixture command (#493). Leave custom Git alone, and fall back if Xcode cannot name the same version.
+    Only Git is added: putting Xcode's entire bin directory on PATH would change the tests' other tools too."""
+    path = os.environ["PATH"]
+    if shutil.which("git") != "/usr/bin/git": return path
+    try:
+        found = subprocess.run(["/usr/bin/xcrun", "--find", "git"], capture_output=True, text=True, timeout=stretched(10))
+        native = Path(found.stdout.strip())
+        if found.returncode or not native.is_file() or native == Path("/usr/bin/git"): return path
+        versions = [subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=stretched(10))
+                    for binary in ("/usr/bin/git", str(native))]
+    except (OSError, subprocess.SubprocessError): return path
+    if any(item.returncode for item in versions) or not versions[0].stdout.strip() \
+            or versions[0].stdout.strip() != versions[1].stdout.strip(): return path
+    directory = tools / "native-git"
+    directory.mkdir()
+    # This is the actual executable, like the fixture's python3 symlink, not a stand-in.
+    (directory / "git").symlink_to(native)
+    return f"{directory}{os.pathsep}{path}"
+
+
 def free_wait(toolkit, seconds, now=remote.FREE_WAIT):
     """Give a toolkit copy's resources an --if-free wait (FREE_WAIT) of seconds in place of now, as the Macs that run
     it read it: they get its text, so nothing patched in this process reaches them. A limit no longer found fails the
@@ -936,6 +958,10 @@ class RemoteTests(unittest.TestCase):
         # Another Mac's Python is this one: Queuekeeper needs 3.14 or newer on every Mac.
         (tools / "python3").symlink_to(sys.executable)
         fake_census(tools)
+        git_path = fixture_git_path(tools)
+        git_environment = patch.dict(os.environ, {"PATH": git_path})
+        git_environment.start()
+        self.addCleanup(git_environment.stop)
         self.toolkit = self.make_toolkit(base / "vocaro-engineering")
         self.project = base / "example"
         self.project.mkdir()
@@ -1077,7 +1103,7 @@ class RemoteTests(unittest.TestCase):
         self.addCleanup(self.listener.close)
         self.environment = patch.dict(os.environ, {
             "FAKE_PORT": str(self.listener.getsockname()[1]),
-            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_HOME": str(self.home),
+            "PATH": f"{tools}{os.pathsep}{git_path}", "FAKE_HOME": str(self.home),
             "FAKE_SHELL": str(tools / "login-shell"), "HEAVY_SLOT_DIR": str(base / "slots"),
             "QUEUEKEEPER_GATE_LOCK_FILE": str(base / "gate"), "HEAVY_POLL_SECONDS": "0.01",
             # The Macs have spare capacity by their CPU whatever this Mac's real reading, so that queuekeeper's choice of a
@@ -7403,7 +7429,8 @@ exec {shlex.quote(real)} "$@"
             with self.subTest(words):
                 self.assertTrue(remote.local_paths(words, top).startswith(said), remote.local_paths(words, top))
         # The controls: the system tools a command starts or uses, a URL, and paths relative to the checkout go there.
-        which = shutil.which("git")
+        # The fixture's Git symlink is a scratch path; this control names the actual system tool.
+        which = str(Path(found).resolve()) if (found := shutil.which("git")) else None
         controls = ["/usr/bin/true", "/bin/sh", "2>/dev/null", "/opt/homebrew/bin/python3",
                     "/Applications/Xcode-beta.app/Contents/Developer", "/Library/Developer/CommandLineTools",
                     "pkg/README.md", "./pkg", "https://example.com/a/b", "--flag", *([which] if which else []),
