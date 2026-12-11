@@ -601,6 +601,15 @@ agent starts from the shared checkout instead, and `worker.log` says why wheneve
 changes. `qk queue launcher-plist` prints on standard error what the agent would start from now,
 and `qk queue doctor` adds a note saying the same for the installed agent.
 
+`qk queue doctor` also checks login recovery while a worker runs or the queue is idle. With no
+launcher installed, it notes that automatic login recovery is unavailable; setup remains optional.
+For an installed launcher it checks the plist's queue, login and interval settings, the executable,
+Python and app signature, and whether launchd has registered and enabled the service in this account's GUI
+session. A registered service with no running process is normal for an idle queue. An invalid
+installation or an unavailable registration is a finding (exit 1), with repair steps. A check that
+cannot finish reports the uncertainty. `--json` includes these details in `launcher`; it is null
+off macOS. Doctor never bootstraps, starts, resumes or repairs an agent.
+
 An agent installed before this default keeps starting from the shared checkout, and doctor says
 so. To move it to the copy, boot it out and remove its plist as
 [Removing the launcher](#removing-the-launcher) shows, then install it again with the commands

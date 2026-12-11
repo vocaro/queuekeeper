@@ -163,8 +163,10 @@ os.environ.pop('QUEUEKEEPER_KEYCHAIN_UNLOCKED', None)
 # dispatch would send on as its own toolchain on the second Mac and not here (remote.developer_directory), or give its
 # git the dispatch's credential file, which GIT_CONFIG_COUNT and its numbered keys and values name
 # (offload_host.credentials) and which offsets the keys a test's own git configuration numbers from 0
-# (vocaro/queuekeeper#46). A test of either sets it itself.
-for variable in [name for name in os.environ if name in ("DEVELOPER_DIR", "GIT_CONFIG_COUNT")
+# (vocaro/queuekeeper#46). Nor do the login-recovery helper's file-only protocol and disabled account Git configuration
+# reach a suite's own Git fixtures. A test of any of these sets it itself.
+for variable in [name for name in os.environ if name in ("DEVELOPER_DIR", "GIT_CONFIG_COUNT", "GIT_ALLOW_PROTOCOL",
+                                                        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
                  or re.fullmatch(r"GIT_CONFIG_(?:KEY|VALUE)_[0-9]+", name)]:
     os.environ.pop(variable)
 # Launcher patch inspection reads local Git objects only. Keep its fetch restriction scoped to those Git calls.

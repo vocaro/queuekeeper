@@ -383,6 +383,7 @@ class QueueDoctor(unittest.TestCase):
                    "mac": "this Mac", "largest": []}
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(merge_queue, "diagnose", return_value=([], [], False)), \
+                patch.object(merge_queue, "launcher_health", return_value=None), \
                 patch.object(merge_queue, "memory_findings", return_value=([finding], [])), \
                 contextlib.redirect_stdout(StringIO()) as output:
             self.assertEqual(merge_queue.doctor(Path(directory), as_json=True), 1)

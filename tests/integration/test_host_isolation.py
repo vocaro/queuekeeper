@@ -693,7 +693,8 @@ class InheritedVariableTests(unittest.TestCase):
         left = self.left(dict.fromkeys([*(name for name in others if name != "PATH"), self.OTHER_CONTROL], self.PLANTED))
         self.assertEqual(self.unexplained(left), [self.OTHER_CONTROL],
                          {name: found.get(name, found.get(name[:-1] + "*")) for name in self.unexplained(left)})
-        for name in ("DEVELOPER_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+        for name in ("DEVELOPER_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+                     "GIT_ALLOW_PROTOCOL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"):
             self.assertNotIn(name, left)
 
     def test_a_new_variable_the_code_sets_for_a_child_fails_until_it_is_cleared_or_listed(self):

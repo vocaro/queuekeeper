@@ -893,7 +893,10 @@ gate's log when the lane ends.
   waits. A repository with its [signed launcher](user_guide.md#the-signed-queue-launcher)
   installed also starts a worker at login and on the launcher's interval when work waits and the
   queue is free and unheld. When entries wait with no worker and no launcher plist, `qk queue doctor`
-  points the owner to that setup. After taking the lock, the worker requests a stop for each run
+  points the owner to that setup. Doctor also checks installed launchers while a worker runs or the
+  queue is idle: the plist's queue and startup settings, the executable, interpreter, signature and
+  launchd registration. A missing optional installation is a note; a broken installed one is a
+  finding. It never starts or repairs an agent. After taking the lock, the worker requests a stop for each run
   whose dispatcher is proven gone.
 - After that, it removes each scratch worktree whose maker its record proves gone
   (`worktree_ownership.reclaim`, as `qk queue reclaim` runs it). A scratch worktree's lock names its
@@ -989,6 +992,63 @@ entries with no worker, a hold, and a gate waiting `IDLE_WAIT_SECONDS` (15 minut
 a Mac under its busy limit, naming every holder there with its command, PID, age, CPU and session.
 What cannot be read is `unknown`, never guessed light. It exits 0 when healthy and 1 otherwise, and
 changes nothing; restarting a dead worker is not its job yet.
+
+#### Qualifying recovery after login
+
+Use `tools/queue-login-recovery.py` on the Mac whose login should start the worker. The second
+Mac can host this check without rebooting the workstation. Its account needs a GUI login after
+reboot; SSH alone does not create the GUI launchd domain. Arrange the restart and any required
+login with the owner, after the Mac's admitted work has ended. Installing temporary LaunchAgents
+and restarting a Mac are system steps requiring the owner's approval.
+Place the approved restart request through exclusive admission on that Mac, retaining admission
+until shutdown begins, so another run cannot start between an idle reading and the restart. Bound
+the request and release admission if macOS refuses it or needs an unanswered system prompt.
+
+Run `prepare` through admission, with a new absolute evidence directory, a Queuekeeper checkout,
+and an existing Apple-signed Queuekeeper app:
+
+```sh
+python3 scripts/qk admit --here -- python3 tools/queue-login-recovery.py prepare /ABSOLUTE/EVIDENCE \
+  --toolkit /ABSOLUTE/QUEUEKEEPER --app /ABSOLUTE/Queuekeeper.app
+```
+
+The helper installs nothing. It freezes the checkout's committed revision in a test-only toolkit,
+creates two repositories with local bare origins, and seeds each queue with one `testing` and one
+`queued` entry. The `held` queue also has a hold. On the preparation boot, the observer agent keeps
+the `mixed` fixture's worker lock until reboot, so installing its agent cannot drain it early. This
+models saved states; it does not induce or qualify a hard crash during a gate. Gates use the Mac's real admission and
+assert the recovered tree before writing a receipt in the evidence directory. The host-local lane
+records why its evidence must stay on the Mac under test.
+
+Keep the evidence directory outside temporary folders that a reboot or cleanup may remove. Once
+the owner approves, review the three installation command pairs the helper prints. Install its
+observer first, wait for `guard-ready.json`, then install each fixture's signed agent. Use the printed
+account's GUI domain. Confirm that all three agents loaded, the mixed entries still wait and the held queue is
+unchanged. Retain `manifest.json`, the staged plists, guard identity and pre-reboot service output.
+
+After restarting and logging into that account, allow the observer five minutes. It reads the
+service registrations, queue files and process names every five seconds; it issues no queue
+command and starts no worker. Do not run `queue wait`, `queue resume`, `land` or `launchctl
+kickstart` against the fixtures before collecting the observation. Run the retained helper:
+
+```sh
+python3 /ABSOLUTE/EVIDENCE/observe.py verify /ABSOLUTE/EVIDENCE
+```
+
+The verifier requires observations from a different boot, both mixed entries landed, the held
+entries and hold unchanged, registered services and the mixed gate's assertion receipt. Review
+the raw observations to correlate the worker's round with its signed launcher's PID and to bound
+startup from the first login observation. The launcher must run within three minutes, but the gate
+may wait longer for normal admission. The verifier reads the eventual mixed entry records, so rerun
+it once they settle if the five-minute observer finished while the gate waited. It starts no worker.
+Keep `verification.json`, receipts and complete worker
+logs together; a failed or missing observation is unmeasured evidence, never a pass.
+
+After the observer ends and both fixtures have no worker, boot out only these three test labels
+and remove only their installed plists, retaining their copies under `agents/`. If abandoning a
+test before reboot, stop only the guard whose PID and boot `guard-ready.json` records after
+checking its identity; then remove the test agents when idle. Keep the repositories, toolkit,
+queue records and captures as evidence. Do not remove them with `git worktree remove`.
 
 ### What a receipt records
 

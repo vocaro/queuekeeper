@@ -331,9 +331,9 @@ class Doctor(UnittestGate):
         self.assertIn("`python3 scripts/qk admissions now`", found["hints"][0])
         # The negative control: a gate waiting for something else, or with no worker, has no pointer.
         queue.note(lambda state: state["gates"]["main"].update(waitingKind="screen"))
-        self.assertEqual(self.doctor()[2]["hints"], [])
+        self.assertFalse(any("admissions now" in hint for hint in self.doctor()[2]["hints"]))
         queue.note(lambda state: state["gates"]["main"].update(waitingKind="admission"))
-        self.assertEqual(self.doctor(working=False)[2]["hints"], [])
+        self.assertFalse(any("admissions now" in hint for hint in self.doctor(working=False)[2]["hints"]))
 
     # vocaro/queuekeeper#89: on 2026-11-11 BreezEPUB's gate waited 45 minutes on this Mac, 83% idle, behind one slot
     # held by another session's iPad Quick Look run at about 3% CPU, while doctor said healthy.
