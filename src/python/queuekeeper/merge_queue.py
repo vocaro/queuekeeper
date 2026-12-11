@@ -4051,6 +4051,86 @@ def launcher_hints(root):
     return [launcher_words(loads)] if loads else []
 
 
+def launcher_health(root):
+    """Read this queue's login recovery setup, even when its worker runs. An absent opt-in is a note; a broken
+    installed agent is a finding. launchctl print checks registration without starting or stopping the agent.
+    A registered on-demand agent need not have a running PID while its queue is idle."""
+    if sys.platform != "darwin": return None
+    queue = Queue(root)
+    path, label = queue.launcher_file(), queue.launcher_label()
+    service = f"gui/{os.getuid()}/{label}"
+    guide = "the user guide's signed queue launcher setup"
+
+    def result(status, message, remedy=None):
+        return {"status": status, "message": message, "remedy": remedy}
+
+    def invalid(message):
+        return result("invalid", message, f"follow {guide} to replace {path}; close the queue and wait for "
+                      "`qk queue status --idle` before booting out an existing agent")
+
+    try: agent = plistlib.loads(path.read_bytes())
+    except FileNotFoundError:
+        return result("not-installed", "automatic login recovery is not installed for this repository; "
+                      f"follow {guide} to install its signed LaunchAgent")
+    except (OSError, ValueError) as error:
+        return invalid(f"the signed launcher's plist at {path} could not be read: {error}")
+    if not isinstance(agent, dict): return invalid(f"the signed launcher's plist at {path} is not a dictionary")
+    if agent.get("Label") != label:
+        return invalid(f"the signed launcher's plist at {path} names another service")
+    if agent.get("WorkingDirectory") != str(queue.main_checkout):
+        return invalid(f"the signed launcher's plist at {path} names another working directory")
+    interval = agent.get("StartInterval")
+    if agent.get("RunAtLoad") is not True or type(interval) is not int or not 0 < interval <= LAUNCHER_INTERVAL:
+        return invalid(f"the signed launcher at {path} does not check at login and at least every {LAUNCHER_INTERVAL}s")
+    arguments = agent.get("ProgramArguments")
+    if (not isinstance(arguments, list) or len(arguments) < 7
+            or not all(isinstance(word, str) for word in arguments) or arguments[2] != "-c"
+            or not (arguments[3].startswith(LAUNCHER_FIRST_LINE) or arguments[3].endswith(WORKER_SCRIPT))
+            or arguments[-2:] != [str(queue.main_checkout), "--if-waiting"]):
+        return invalid(f"the signed launcher's command at {path} does not name an idle-safe worker")
+    if not Path(arguments[1]).is_file():
+        return invalid(f"the signed launcher's Python interpreter is missing: {arguments[1]}")
+    executable = Path(arguments[0])
+    if (executable.name != LAUNCHER_PROGRAM or executable.parent.name != "MacOS"
+            or executable.parent.parent.name != "Contents" or not executable.is_file()):
+        return invalid(f"the signed launcher's executable is missing or misplaced: {executable}")
+    associations = agent.get("AssociatedBundleIdentifiers")
+    if not isinstance(associations, list) or LAUNCHER_BUNDLE not in associations:
+        return invalid(f"the signed launcher at {path} has no association with its app")
+    app = executable.parent.parent.parent
+    if not signed_launcher(app):
+        return invalid(f"the signed launcher app at {app} could not be verified with an Apple signing identity")
+    try:
+        registered = subprocess.run([LAUNCHCTL, "print", service], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        return result("unknown", f"the signed launcher's registration could not be checked: {error}",
+                      f"check with {shlex.join([LAUNCHCTL, 'print', service])}")
+    if registered.returncode:
+        # A failed lookup can also mean that this session has no GUI domain. Say what the lookup establishes,
+        # rather than treating every failure as proof that somebody unloaded an otherwise valid agent.
+        said = registered.stderr.strip() or f"launchctl exited {registered.returncode}"
+        return result("unavailable", f"launchd could not find this queue's signed launcher in {service}: {said}",
+                      f"from the account's logged-in GUI session, run "
+                      f"{shlex.join([LAUNCHCTL, 'bootstrap', f'gui/{os.getuid()}', str(path)])}; "
+                      "if the service is disabled, enable it first with "
+                      f"{shlex.join([LAUNCHCTL, 'enable', service])}")
+    try:
+        disabled = subprocess.run([LAUNCHCTL, "print-disabled", f"gui/{os.getuid()}"],
+                                  capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        return result("unknown", f"the signed launcher's disabled override could not be checked: {error}",
+                      f"check with {shlex.join([LAUNCHCTL, 'print-disabled', f'gui/{os.getuid()}'])}")
+    if disabled.returncode:
+        return result("unknown", "launchd could not report whether this queue's launcher is disabled: "
+                      + (disabled.stderr.strip() or f"launchctl exited {disabled.returncode}"),
+                      f"check with {shlex.join([LAUNCHCTL, 'print-disabled', f'gui/{os.getuid()}'])}")
+    if re.search(r'"' + re.escape(label) + r'"\s*=>\s*true\b', disabled.stdout):
+        return result("disabled", "automatic login recovery is disabled in launchd for this repository",
+                      f"enable it with {shlex.join([LAUNCHCTL, 'enable', service])}")
+    return result("registered", f"automatic login recovery is registered with launchd; it checks at login "
+                  f"and every {interval}s, including when no session follows the queue")
+
+
 def doctor(root, as_json=False):
     """`qk queue doctor`: report queue, admission, and host findings. 0 when healthy, 1 when it finds anything. A
     repository with a signed launcher installed gets a note of the toolkit it starts the worker from."""
@@ -4059,6 +4139,12 @@ def doctor(root, as_json=False):
     hints = admission_hints(root) + holding if working else []
     left, left_notes = left_findings(root, named=bool(holding))
     findings, hints = findings + left, hints + left_notes
+    launcher = launcher_health(root)
+    if launcher:
+        if launcher["status"] in ("not-installed", "registered"):
+            hints.append(launcher["message"])
+        else:
+            findings.append({"signal": "launcher", "diagnosis": launcher["message"], "remedy": launcher["remedy"]})
     hints += launcher_hints(root) + screen_hints(root) + width_hints(root)
     held_back, wait_notes = idle_waits(root) if working else ([], [])
     quiet, quiet_notes = quiet_findings({lane_wait.host_of(finding["mac"]) for finding in held_back})
@@ -4066,7 +4152,7 @@ def doctor(root, as_json=False):
     findings, hints = findings + held_back + quiet + short, hints + wait_notes + quiet_notes + memory_notes
     if as_json:
         print(json.dumps({"healthy": not findings, "waiting": len(waiting), "worker": working, "findings": findings,
-                          "hints": hints}, indent=2))
+                          "hints": hints, "launcher": launcher}, indent=2))
         return 1 if findings else 0
     if not findings:
         print(f"qk queue doctor: healthy: {entries_word(len(waiting))} waiting, worker "

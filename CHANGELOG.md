@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk queue doctor` reports whether this repository has automatic login recovery, even while a worker runs. A missing launcher is a note; an installed launcher with an invalid plist, missing executable or Python, unverifiable signature, or unavailable or disabled launchd registration is a finding (exit 1), with repair steps. `--json` includes `launcher` with its status, message and remedy. The check starts and changes nothing (vocaro/queuekeeper#58).
 - `qk run --status LANE` and the live progress of a running lane no longer report a live run as gone when this Mac is busy: they gave the process list one second to say when a process started and counted a late answer as an absent process (vocaro/queuekeeper#516). They now wait up to 20 seconds, which only ends a process list that hangs.
 - `qk simulator-tests` now shuts down all the pool members it holds at once when it ends, instead of one after another, so a stopped run (out of disk space, timeout, stall) finishes releasing them within the 10 s before supervise's SIGKILL. Released one at a time, the later members were cut off still Booted with their reservations held until the next reap (vocaro/queuekeeper#513).
 - `qk unittest --check-clean` exits 1 and lists tracked and nonignored untracked files changed during discovery or testing. Queuekeeper's own gate enables the check (vocaro/queuekeeper#512).
