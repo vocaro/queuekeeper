@@ -37,6 +37,10 @@ class Fixture(unittest.TestCase):
             (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.checkout / name)
         shutil.copytree(ROOT / "src/python", self.checkout / "src/python", ignore=shutil.ignore_patterns("__pycache__"))
+        # The commands started below need the same pruning stand-in as this process. Otherwise
+        # their detached pruner can recreate pins while TemporaryDirectory removes the fixture.
+        with (self.checkout / "src/python/queuekeeper/copies.py").open("a") as source:
+            source.write("\ndef prune_later(copy, checkout):\n    pass\n")
         # --version prints the checkout it runs from, and the two variables it hands on.
         main = self.checkout / "src/python/queuekeeper/cli.py"
         main.write_text("import os\nfrom pathlib import Path\ndef main(words=None):\n"

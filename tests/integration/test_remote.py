@@ -4223,12 +4223,25 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(list((engineering / "notes/results/left").iterdir()), [])
 
     def test_a_group_on_the_farm_mac_brings_back_what_its_lanes_wrote_in_their_results(self):
+        # Wait for an actual observation, rather than assuming a very short command was sampled.
+        settings = json.loads((self.project / "queuekeeper.json").read_text())
+        observe = ("import os, pathlib, time\n"
+                   "path = pathlib.Path(os.environ['QUEUEKEEPER_RESULTS_DIR']).parents[1] / 'lanes/left.progress.json'\n"
+                   f"deadline = time.monotonic() + {stretched(30)!r}\n"
+                   "while not path.exists():\n"
+                   "    if time.monotonic() > deadline: raise SystemExit('no progress observation')\n"
+                   "    time.sleep(.01)\nprint('Ran 2 tests')\n")
+        settings["lanes"]["left"]["command"] = [sys.executable, "-c", observe]
+        (self.project / "queuekeeper.json").write_text(json.dumps(settings))
+        commit_all(self.project)
         results = self.project / ".build/queuekeeper/remote/notes"
         status, output, error = self.qk("run", "notes")
         self.assertEqual(status, 0, output + error)
         self.assertEqual((results / "results/noted/note.txt").read_text(), "noted")
         self.assertIn("results/noted/note.txt", json.loads((results / "source.json").read_text())["returned"])
         self.assertIn(f"in {results.resolve()}/results, from noted", error)
+        observation = json.loads((results / "source.json").read_text())["result"]["receipt"]["lanes"]["left"]["stall"]
+        self.assertEqual((observation["state"], observation["action"]), ("exit-0", "report"))
         there = (self.checkout(0) / ".build/queuekeeper").resolve()
         self.assertIn(f"results in {there}/notes/results/noted\n", self.lane_files("notes", "noted")[0])
         # A lane alone there writes in its own results/, which comes back as the lane's.
@@ -4477,7 +4490,8 @@ class RemoteTests(unittest.TestCase):
             directory = self.project / ".build/queuekeeper/remote" / lane
             retained = json.loads((directory / observation).read_text())
             self.assertEqual((retained["phase"], retained["state"]), ("ended", "Stalled"))
-            self.assertEqual(retained["wait"], "unknown")
+            self.assertIsInstance(retained["wait"], str)
+            self.assertIn(f"wait {retained['wait']}", output + error)
             self.assertNotEqual(self.qk("remote", "passed", lane)[0], 0)
             if lane == "quiet-group":
                 self.assertEqual(self.lane_files(lane, "quiet")[1]["outcome"], "unmeasured")

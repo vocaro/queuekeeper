@@ -416,7 +416,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     A timeout that finds the root still running is carried out the same way with SIGTERM, without
     on_stop, and the run raises TimedOut, which admission also releases. If a delayed sample first
     discovers the root's exit after the deadline, its exit status stands because poll gives no exit time.
-    With an opt-in progress monitor, a confirmed quiet bound uses that same stop and cleanup,
+    With a progress monitor, a confirmed quiet bound uses that same stop and cleanup,
     raising Stalled only once the owned tree ended. Missing samples never establish a stall.
     space, called every SPACE_POLL seconds while the root runs, says why the disk is too full to go on, or None;
     once it says why, the same stop and cleanup follow, and the run raises OutOfSpace.
@@ -475,6 +475,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     finally:
         if on_start is not None: os.close(held_gate); os.close(tell)
     note(root=child.pid, spaces=[child.pid])
+    if progress is not None: progress.root = child.pid
     # Each observed descendant's (parent, group, start) when first seen, for its identity and report.
     known, born, exited, stopping = {}, None, None, set()
     # When the first SIGTERM went to descendants that outlived the root, which starts their kill_after.
@@ -595,7 +596,14 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 if detail and child.poll() is None:
                     # Recheck CPU/output immediately before committing to the stop. A completed
                     # command keeps its real verdict, and a new observation can invalidate the interval.
-                    detail = progress.observe(identities, progress_controls(identities), force=True)
+                    # Blocker inspection can take time. Include work born since that observation,
+                    # and discard exited/reused identities, rather than checking the old tree again.
+                    try: latest = snapshot()
+                    except (OSError, subprocess.TimeoutExpired): latest = {}
+                    fresh = {pid: start for pid, start in identities.items()
+                             if latest.get(pid, (None, None, None))[2] == start}
+                    fresh.update({pid: row[2] for pid, row in descendants(latest, fresh).items()})
+                    detail = progress.observe(fresh, progress_controls(fresh), force=True)
                     if detail and child.poll() is None:
                         expired, stalled = time.monotonic(), detail
                         logged(stdout, f"supervise: stalled: {detail}; sending SIGTERM to the command (PID {child.pid}) "

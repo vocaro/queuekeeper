@@ -18,7 +18,7 @@ import time
 import traceback
 
 from . import lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
-    direct_status, launcher_patch, parallel, pre_push, preflight, processes, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
+    direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
 from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, plugins_of, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
@@ -100,6 +100,8 @@ def record(directory, receipt, work):
     """Run work, then write its exit status or failure beside the source identities, and under load the load of this
     Mac while it ran (lane_report.RunLoad), however it ended (vocaro/queuekeeper#133)."""
     directory.mkdir(parents=True, exist_ok=True)
+    observations = {name: directory / f"{name}.progress.json" for name in ("run", "compile")}
+    for path in observations.values(): path.unlink(missing_ok=True)
     load = lane_report.RunLoad().start()
     try:
         result = work()
@@ -118,6 +120,8 @@ def record(directory, receipt, work):
         raise
     finally:
         receipt["load"] = load.finish()
+        kept = {name: value for name, path in observations.items() if (value := progress.recorded(path)) is not None}
+        if kept: receipt["stall"] = kept
         (directory / "source.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return result
 
@@ -299,7 +303,7 @@ def compile_failed(receipt):
     return receipt.get("compile", {}).get("outcome") == "failed"
 
 
-def compile_first(lane, root, directory, receipt, limit, env, on_stop, kill_after, wrap=(), stop_when=None):
+def compile_first(lane, root, directory, receipt, limit, env, on_stop, kill_after, wrap=(), stop_when=None, stall=None):
     """A lane's "compileFirst" command, run inside the lane's one admission and environment, so that its xcodebuild or
     swift has the stale-module rebuild the lane's own has (shims.py). Returns (status, seconds left): the
     status of a failed build with None, its output staying in run.log, or None with what remains of limit for the
@@ -316,6 +320,7 @@ def compile_first(lane, root, directory, receipt, limit, env, on_stop, kill_afte
     began = time.monotonic()
     status = processes.run([*wrap, *launched(command, root)], cwd=root, log_path=log, timeout=limit,
                            on_stop=on_stop, env=env, kill_after=kill_after,
+                           stall=stall, progress_path=directory / "compile.progress.json",
                            **({"stop_when": stop_when} if stop_when is not None else {}))
     seconds = time.monotonic() - began
     step.update(exitStatus=status, seconds=round(seconds, 3))
@@ -2555,8 +2560,9 @@ def perform(argv, report):
                         if sandboxed: receipt["sandbox"] = sandboxed
                         if not wrap: refusals = None
                         def commands():
+                            stall = progress.policy(lane, lane_label(root, config, args.lane))
                             failed, left = compile_first(lane, tree, directory, receipt, limit,
-                                                         env, on_stop, kill_after, wrap, screen_watch)
+                                                         env, on_stop, kill_after, wrap, screen_watch, stall)
                             if failed is not None: return failed
                             why = unstartable(lane["command"], tree)
                             if why: return not_started(directory, receipt, args.lane, why)
@@ -2565,9 +2571,8 @@ def perform(argv, report):
                                                       log_path=directory / "run.log",
                                                       timeout=left, on_stop=on_stop, env=env, kill_after=kill_after,
                                                       pace=pace, **({"stop_when": screen_watch} if screen_watch else {}),
-                                                      **({"stall": lane["stall"],
-                                                                     "progress_path": directory / "results/progress.json"}
-                                                                    if "stall" in lane else {}))
+                                                      stall=stall,
+                                                      progress_path=directory / "results/progress.json" if "stall" in lane else None)
                             except processes.NotStarted as error:
                                 return not_started(directory, receipt, args.lane, str(error))
                             # A plugin's recorder leaves what it saw for the core to turn into the map (function_map.collect).
@@ -2637,7 +2642,9 @@ def perform(argv, report):
                         return parallel.lanes(tree, wrapped, directory / "lanes", jobs, judged, receipt, on_stop,
                                               results_directory=directory / "results", fail_fast=fail_fast, pace=pace,
                                               unselected=unselected, record_skips=whole,
-                                              timing_project=None if args.serial else project, stop_when=screen_watch)
+                                              timing_project=None if args.serial else project, stop_when=screen_watch,
+                                              stall_policy=lambda name, member: progress.policy(
+                                                  member, lane_label(root, config, name), lane_label(root, config, args.lane)))
                     return record(directory, receipt, lambda: prepared(work))
             try:
                 with processes.forwarding_signals():

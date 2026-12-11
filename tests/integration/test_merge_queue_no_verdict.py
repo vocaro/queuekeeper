@@ -923,7 +923,10 @@ class NoVerdict(Fixture):
     def test_a_no_verdict_send_back_quotes_the_error_its_own_receipt_records(self):
         """A lane that reached its own limit: the real qk run, its real receipt, and a log that just stops (#288)."""
         config = self.config()
-        config["lanes"]["gate"] = {"command": ["python3", "-c", "import time; time.sleep(120)"], "timeout": 2}
+        # This receipt must exercise the timeout, even after the fixture has enough fast holds
+        # for a shorter default stall bound.
+        config["lanes"]["gate"] = {"command": ["python3", "-c", "import time; time.sleep(120)"], "timeout": 2,
+                                    "stall": {"seconds": 1, "action": "report"}}
         config["queue"]["noVerdictRuns"] = 1
         self.publish(config)
         self.commit("a", "a")
