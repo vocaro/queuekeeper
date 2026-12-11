@@ -606,6 +606,42 @@ class HolderActivityTests(Namespace):
                          {run_progress.LOG, run_progress.STATE, run_progress.OUTPUT, run_progress.RECORD})
 
 
+class NativeCensusTests(unittest.TestCase):
+    def setUp(self):
+        if sys.platform != "darwin": self.skipTest("native process starts require macOS")
+        locale = patch.dict(os.environ, {"LC_ALL": "C", "LC_TIME": "", "LANG": ""})
+        locale.start()
+        self.addCleanup(locale.stop)
+
+    def test_recorded_pids_do_not_need_ps_when_the_kernel_answers(self):
+        with patch.object(offload_host, "kernel_start", side_effect=lambda pid: f"start {pid}"), \
+                patch.object(offload_host.subprocess, "run", side_effect=AssertionError("no full-table ps")):
+            self.assertEqual(offload_host.census([11, 22]), {11: "start 11", 22: "start 22"})
+
+    def test_one_unknown_pid_is_kept_and_an_absent_pid_is_proven_independently(self):
+        def start(pid):
+            if pid == 11: raise OSError("unreadable")
+            if pid == 22: raise LookupError("absent")
+            return "known start"
+        with patch.object(offload_host, "kernel_start", side_effect=start), \
+                patch.object(offload_host.subprocess, "run", side_effect=AssertionError("no full-table ps")):
+            self.assertEqual(offload_host.census([11, 22, 33]), {11: None, 33: "known start"})
+
+    def test_a_native_census_that_cannot_answer_uses_the_bounded_ps_fallback(self):
+        answer = subprocess.CompletedProcess([], 0, "11 a start\n", "")
+        with patch.object(offload_host, "kernel_start", side_effect=OSError("unreadable")), \
+                patch.object(offload_host.subprocess, "run", return_value=answer) as run:
+            self.assertEqual(offload_host.census([11]), {11: "a start"})
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
+
+    def test_a_locale_with_a_different_start_order_keeps_ps_formatting(self):
+        answer = subprocess.CompletedProcess([], 0, "11 Thu 28 Nov 2026 12:30:00\n", "")
+        with patch.dict(os.environ, {"LC_ALL": "en_GB.UTF-8"}), \
+                patch.object(offload_host, "kernel_start", side_effect=AssertionError("ps must format the start")), \
+                patch.object(offload_host.subprocess, "run", return_value=answer):
+            self.assertEqual(offload_host.census([11]), {11: "Thu 28 Nov 2026 12:30:00"})
+
+
 class FailedCensusTests(Namespace):
     """A ps that fails or times out is retried PID by PID with the kernel, so that it hides no holder whose state the
     kernel can give, and a holder whose start no one can read is unknown; admission frees both an ended and an unknown
