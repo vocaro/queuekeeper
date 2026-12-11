@@ -152,7 +152,10 @@ class Started(Fixture):
     """bin/qk as the installed command starts it."""
 
     def qk(self, home, where=None, script="bin/qk", **variables):
-        environment = host_isolation.reduced(os.environ, **variables)
+        # Cleanup makes the pinned tree writable. A detached pruner still importing from it must not recreate
+        # removed folders with late bytecode writes (observed while verifying #76).
+        environment = host_isolation.reduced(os.environ,
+                                            **{"PYTHONDONTWRITEBYTECODE": "1", **variables})
         done = subprocess.run([sys.executable, str(home / script), "--version"], env=environment, cwd=where or self.base,
                               capture_output=True, text=True, timeout=stretched(120))
         self.assertEqual(done.returncode, 0, done.stderr)
