@@ -2806,6 +2806,32 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   `dashboard-screenshots` lane. Retake the screenshots after changing how the dashboard looks. See
   [The README's screenshots](#the-readmes-screenshots).
 
+### Investigating a slow process listing
+
+For a stall such as [#76](https://github.com/vocaro/queuekeeper/issues/76), run:
+
+```sh
+python3 scripts/qk admit -- python3 tools/process-listing-probe.py
+```
+
+Admission chooses the Mac. The probe starts sixty pairs of process listings, at least two
+seconds apart, one with command arguments and one without. `--trials`, `--interval`, `--timeout`
+and `--sample-after` set the trial count and bounds in seconds (defaults: 60, 2, 30 and 2).
+Each listing still running after the sampling threshold gets a one-second native `sample`
+while it is alive, before its timeout kills it. A sample failure, including a macOS permission
+refusal, is kept in its status file; a named sample file alone does not prove sampling succeeded.
+The sampler gets at most five more seconds to finish after the listing ends. Killing a process
+blocked in the kernel can still delay reaping it, as with `subprocess.run`.
+
+The printed output folder, under `.build/process-listings/` on the Mac that ran it, keeps
+`run.json`, `timings.jsonl` and a folder per trial with the samples and their status files.
+`--output PATH` chooses a new folder instead. Timings include sample overhead on slow trials;
+use them to identify a wait, not to claim a speedup. The probe keeps row counts, not the listed
+processes' command arguments, and records pressure and swap before and after each pair. Slow
+production listings in `slow-listings.jsonl` record only the state after the command ends, so
+cannot identify its blocked stack. A quiet probe does not rule out an intermittent stall, and
+a timeout without arguments does not establish that argument reads never stall too.
+
 ### No hosted CI
 
 The gate runs only through the merge queue, on the owner's Macs, and that is Queuekeeper's CI. No
