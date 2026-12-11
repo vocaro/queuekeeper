@@ -2801,6 +2801,11 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 
 ### Investigating a slow process listing
 
+Apple's [published ps implementation](https://github.com/apple-oss-distributions/adv_cmds/blob/main/ps/ps.c)
+requests `KERN_PROC_ALL` when `-p` names more than one PID. A lookup naming recorded PIDs therefore can still
+read the full kernel table. The recorded-PID census uses `kernel_start` first in locales where its formatting
+matches ps, preserving unreadable identities as unknown and using ps when native reads cannot answer.
+
 For a stall such as [#76](https://github.com/vocaro/queuekeeper/issues/76), run:
 
 ```sh

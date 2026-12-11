@@ -2025,30 +2025,42 @@ NOW_RECLAIMED_SECONDS, NOW_RECLAIMED, NOW_LOG_TAIL = 3600, 16, 256 << 10
 
 def census(pids):
     """{PID: process start with its spacing collapsed} for those of pids that run, or None when nothing can answer:
-    an absent PID is proven absent only by an answer, never by a failure (admissions_now). One bounded `ps` reads them
-    all; when it fails or times out, each PID is asked of the kernel instead (kernel_start), so that one bad PID or a
-    ps that fails once does not hide every holder (vocaro/queuekeeper#23). A PID the kernel says runs but whose start
-    it will not give maps to None, its process unknown, never ended: a live holder slow to confirm keeps its slot."""
+    an absent PID is proven absent only by an answer, never by a failure (admissions_now). In the locales where the
+    kernel's start reads as ps prints it, read each PID directly first: macOS ps asks for KERN_PROC_ALL even with -p
+    when more than one PID is named (vocaro/queuekeeper#76). Otherwise, or when no native read can answer, use one
+    bounded ps, with the kernel as its fallback (#23). A PID the kernel cannot identify maps to None, its process
+    unknown, never ended: a live holder slow to confirm keeps its slot."""
     pids = sorted({pid for pid in pids if type(pid) is int and pid > 0})
     if not pids: return {}
+    # The same locale restriction as processes.kernel_table: ps uses the locale's %c, while kernel_start formats
+    # its fields explicitly. A different ordering, as en_GB's, must still be read by ps itself.
+    locale = os.environ.get("LC_ALL") or os.environ.get("LC_TIME") or os.environ.get("LANG") or ""
+    if sys.platform == "darwin" and re.fullmatch(r"(?:|C|POSIX|C\..*|en_US(?:\..*)?)", locale):
+        native = kernel_census(pids)
+        if native is not None: return native
     try:
         found = subprocess.run(["ps", "-p", ",".join(map(str, pids)), "-o", "pid=,lstart="], capture_output=True,
                                text=True, timeout=5, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError): found = None
     # ps exits 1 with nothing said when a PID it was asked about does not run; anything it says is a failure.
     if found is None or found.returncode not in (0, 1) or found.stderr.strip():
-        listed = {}
-        for pid in pids:
-            try: started = kernel_start(pid)
-            except OSError: started = None
-            except LookupError: continue  # the kernel says no such process runs
-            listed[pid] = started
-        return listed if any(start is not None for start in listed.values()) or len(listed) < len(pids) else None
+        return kernel_census(pids)
     listed = {}
     for line in found.stdout.splitlines():
         parts = line.split()
         if len(parts) > 1 and parts[0].isdigit(): listed[int(parts[0])] = " ".join(parts[1:])
     return listed
+
+
+def kernel_census(pids):
+    """Per-PID starts, retaining uncertainty independently; None only when no PID could be placed at all."""
+    listed = {}
+    for pid in pids:
+        try: start = kernel_start(pid)
+        except OSError: start = None
+        except LookupError: continue  # the kernel says no such process runs
+        listed[pid] = start
+    return listed if any(start is not None for start in listed.values()) or len(listed) < len(pids) else None
 
 
 def cpu_use(pids):
