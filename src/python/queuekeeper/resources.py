@@ -75,6 +75,7 @@ from datetime import datetime, timedelta, timezone
 import fcntl
 import functools
 import json
+import locale
 import math
 import os
 from pathlib import Path
@@ -109,11 +110,30 @@ GATE_LOCK = "/tmp/queuekeeper-gate-suite.lock"
 _held = {}
 
 
+def _kernel_start_matches_ps():
+    # ps uses the subprocess's LC_TIME format, which can change both the words and their order.
+    # The kernel formatter below has ps's C/US format. Keep ps for other locales rather than
+    # treating an existing owner's differently formatted timestamp as another process's.
+    selected = os.environ.get("LC_ALL") or os.environ.get("LC_TIME") or os.environ.get("LANG") or "C"
+    if "@" in selected or selected.split(".", 1)[0] not in {"C", "POSIX", "en_US"}:
+        return False
+    try:
+        return locale.getlocale(locale.LC_TIME)[0] in (None, "en_US")
+    except (ValueError, locale.Error):
+        return False
+
+
 def process_start(pid):
     """When pid started, as `ps -o lstart=` prints it, or None when no such process runs.
 
-    A process in an app's sandbox, such as an XCTest runner checking the foreground reservation that
-    queuekeeper holds on another Mac, may not start ps; the kernel's record gives it the same text."""
+    On macOS, use the kernel's record without starting ps when their timestamp formats match.
+    Keep ps for other locales or when the kernel cannot answer. An app's sandbox may not start ps
+    either, so keep the kernel fallback for that case too."""
+    if sys.platform == "darwin" and type(pid) is int and pid > 0 and _kernel_start_matches_ps():
+        try:
+            return kernel_start(pid)
+        except OSError:
+            pass
     try:
         result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True)
     except OSError:
