@@ -5,7 +5,9 @@ export type Target = {
   log?: string; url?: string
 }
 export type Row = {
-  id: string; title: string; pill?: { text: string; tone: string }; link?: Target; facts?: Said[]; time?: Said
+  id: string; title: string; pill?: { text: string; tone: string }
+  /** Its time with what it is, "queued 6m 50s ago", where the sections have one. */
+  age?: Said; link?: Target; facts?: Said[]; time?: Said
   place?: number; landing?: Said; landingBrief?: string; session?: string; state?: string
 }
 export type Need = {

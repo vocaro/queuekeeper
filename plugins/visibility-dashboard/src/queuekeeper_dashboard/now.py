@@ -121,6 +121,9 @@ def entry_row(found, repository, several=False):
            "title": found.get("subject") or found.get("id"), "link": to_entry(repository, found.get("id")),
            "facts": [fact for fact in facts if fact],
            "time": at(found["settled"], "ago") if number(found.get("settled")) else at(found.get("submitted"), "since")}
+    # An entry still in the queue's time, said with what it is, for a renderer that draws it apart from the page's
+    # columns: "queued 6m 50s ago".
+    if not number(found.get("settled")) and number(found.get("submitted")): row["age"] = ["queued ", at(found["submitted"], "ago")]
     for key in ("session", "place"):
         if found.get(key): row[key] = found[key]
     if estimate: row["landing"] = landing(estimate)
@@ -139,10 +142,12 @@ def gate_tile(found, usual, round_, repository, several=False):
     repository = found.get("repository") or repository
     # Running goes unsaid: the tile's time, and any bar, say it; waiting, which they do not, is said.
     doing = "Waiting" if found.get("waiting") else found.get("phase")
-    tile = {"id": found.get("role"), "repository": repository, "title": repository if several else name,
+    # Where every repository is shown, the title names the repository and the role both, since a repository may
+    # have two gates, a batch and one testing ahead of it.
+    tile = {"id": found.get("role"), "repository": repository, "title": f"{repository} · {name}" if several else name,
             "link": to_gate(repository, found.get("role"), round_), "entries": found.get("entries") or [],
             "state": "waiting" if found.get("waiting") else "running",
-            "facts": [fact for fact in (name if several else None, found.get("lane"), doing, found.get("mac")) if fact],
+            "facts": [fact for fact in (found.get("lane"), doing, found.get("mac")) if fact],
             "time": at(began, "since")}
     if several: tile["mark"] = repository
     if found.get("lane") == "gate" and usual and number(began):

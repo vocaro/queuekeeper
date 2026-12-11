@@ -10,7 +10,7 @@ const PANE = {
 const AT = 1_800_000_000
 const row = { id: 'qk1', title: 'Fix it', pill: { text: 'waiting', tone: 'plain' }, place: 2, session: 'local_me',
   link: { to: 'entry', repository: 'queuekeeper', entry: 'qk1' }, facts: ['qk1'],
-  time: { at: AT - 90, as: 'since' }, landing: ['about ', { at: AT + 60, as: 'minute' }] }
+  time: { at: AT - 90, as: 'since' }, age: ['queued ', { at: AT - 90, as: 'ago' }], landing: ['about ', { at: AT + 60, as: 'minute' }] }
 const other = { ...row, id: 'qk2', title: 'Theirs', place: 1, session: 'local_other' }
 const bar = (from: number, lateAt: number) => ({ from, low: 60, high: 120, lateAt,
   text: ['Usually 1m–2m (', { at: lateAt, as: 'time' }, ')'], usual: 'usually 1–2m', due: ['done about ', { at: lateAt, as: 'time' }] })
@@ -59,7 +59,7 @@ test('the server is asked first, and its sections are drawn on every surface', a
   expect(asked).toContain('http://127.0.0.1:8750/api/r/queuekeeper/panel/queue?session=local_me')
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text).toMatch(/number 2 in line · lands about .* · 1m 30s/)
+    expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text).toMatch(/number 2 in line · lands about .* · queued 1m 30s ago/)
     expect(await ui.find({ type: 'Text', text: /^ 1 waiting$/ })).toBeDefined()
     await ui.unmount()
   }
@@ -123,7 +123,7 @@ test('a landing with no estimate says its time is unknown, not that it lands unk
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text)
-    .toMatch(/number 2 in line · landing time unknown: a bisect is under way · 1m 30s/)
+    .toMatch(/number 2 in line · landing time unknown: a bisect is under way · queued 1m 30s ago/)
   await ui.unmount()
 })
 
