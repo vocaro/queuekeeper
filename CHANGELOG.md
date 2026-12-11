@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk simulator-tests` now shuts down all the pool members it holds at once when it ends, instead of one after another, so a stopped run (out of disk space, timeout, stall) finishes releasing them within the 10 s before supervise's SIGKILL. Released one at a time, the later members were cut off still Booted with their reservations held until the next reap (vocaro/queuekeeper#513).
 - `qk unittest --check-clean` exits 1 and lists tracked and nonignored untracked files changed during discovery or testing. Queuekeeper's own gate enables the check (vocaro/queuekeeper#512).
 - The Android plugin takes a cable serial with one digit when its letters are all one case, as a Redmi 13's `hawkbypjlvaev8oj` is. It required two digits, so such a phone could not be reserved and `qk devices status` and `qk doctor` did not see it (vocaro/queuekeeper#243).
 - A foreground lane can give the reason it holds the foreground for over an hour: `"holdReason": "TEXT"` beside its `timeout` in `queuekeeper.json`, as `--hold-reason` does for an ad hoc `qk admit --foreground` run, and admission no longer warns of it on every run. Only a foreground lane may set it, in words. A Mac whose Queuekeeper is older than this one refuses a configuration that sets `holdReason`: update every Mac of the farm first. The long-hold warning now names both ways to lower the limit or give the reason (vocaro/queuekeeper#498).
