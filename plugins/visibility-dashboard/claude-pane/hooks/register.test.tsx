@@ -155,6 +155,23 @@ test('flaky tests fold under one line, closed, and open to each one\'s repositor
   await ui.unmount()
 })
 
+test('a long reason wraps whole, and a long waiting subject is cut, not whose it is', async ($, on) => {
+  const reason = 'The queue is held for the owner, since nobody else can fix it: the push of b2306baa failed. fatal: unable to access the remote'
+  const held = { id: 'h', level: 'danger', title: 'Held', text: reason, repository: 'PDFReflowLib', links: [] }
+  const needs = { id: 'attention', kind: 'needs', heading: 'Needs attention', summary: '1 item', rows: [held] }
+  const long = { ...other, title: 'A subject much too long for the pane to hold on one row beside whose entry it is', tag: { repository: 'queuekeeper' } }
+  const clock = engine(on, { run: answered(() => [...of([long, row], []), needs] as unknown as Section[]) })
+  await opened($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Wrapped: no wrap that would keep it to one row and cut it.
+  expect((await ui.find({ type: 'Text', text: reason }))?.props?.wrap).toBeUndefined()
+  const line = JSON.stringify(await ui.find({ key: `waiting-${other.id}` }))
+  expect(line).toMatch(/"minWidth":0/)
+  expect(line).toMatch(/"truncate-end"/)
+  expect(line).toMatch(/"queuekeeper"/)
+  await ui.unmount()
+})
+
 test('the waiting line lists each entry in order and marks this session\'s', async ($, on) => {
   const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([other, row], []) })) })
   await opened($, clock)
