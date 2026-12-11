@@ -199,7 +199,20 @@ def attention(items, lines, repository, several=False):
         rows.append(row)
     if not rows: return None
     rows.sort(key=lambda row: row["level"] == "notice")  # a notice, such as a flaky test, after what needs acting on
-    return {"id": "attention", "kind": "needs", "heading": "Needs attention", "summary": plural(len(rows), "item"), "rows": rows}
+    found = {"id": "attention", "kind": "needs", "heading": "Needs attention", "summary": plural(len(rows), "item"), "rows": rows}
+    notices = [row for row in rows if row["level"] == "notice"]
+    for row in notices: row["quiet"] = True
+    if notices: found["quiet"] = quiet(notices)
+    return found
+
+
+def quiet(notices):
+    """A line for the notices among what needs attention, which need no one now, for a renderer short of room to show
+    in their place until asked: how many flaky tests (or notices of other kinds), and whether an issue tracks each."""
+    words = plural(len(notices), "flaky test") if all(row["title"] == "Flaky" for row in notices) else plural(len(notices), "notice")
+    tracked = all(any(link["link"].get("to") == "url" and "/issues/" in link["link"].get("url", "") for link in row["links"])
+                  for row in notices)
+    return words + (("" if len(notices) == 1 else ", each") + " tracked by an issue" if tracked else "")
 
 
 def queue(rounds, active, pending, repository, several=False, session=None):

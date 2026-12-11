@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Group, Held, Listed, Reading, Row, Section, Target } from '../types'
+import type { Group, Held, Listed, Need, Reading, Row, Section, Target } from '../types'
 import * as svg from './svg'
 import { landing, over, said, span } from './words'
 
@@ -196,7 +196,12 @@ export const register: Register = on => {
 
     const verdict = reading.all.find(one => one.kind === 'verdict')
     const own = groups(reading.mine)
-    const needs = reading.mine.filter(one => one.kind === 'needs').flatMap(one => one.rows ?? [])
+    const needed = reading.mine.filter(one => one.kind === 'needs')
+    const needs = needed.flatMap(one => one.rows ?? []).filter(one => !one.quiet)
+    const notices = needed.flatMap(one => one.rows ?? []).filter(one => one.quiet)
+    // A server from before quiet rows says no line for them: then they are drawn as the rest are.
+    const noticeLine = needed.map(one => one.quiet).find(Boolean)
+    if (!noticeLine) needs.push(...notices.splice(0))
     const testing = groups(reading.all).find(one => one.id === 'testing')
     const waiting = groups(reading.all).find(one => one.id === 'next')
     const rows = own.flatMap(one => one.rows ?? [])
@@ -206,8 +211,29 @@ export const register: Register = on => {
     const mineSummary = said(lists?.brief ?? lists?.summary, now)
 
     const base = reading.dashboard ? SERVER : undefined
-    const linked = (text: string, link: Target | undefined, bold = false) =>
-      base && link ? <Link href={address(link, base)} label={text} /> : <Text weight={bold ? 'semibold' : undefined} wrap="end">{text}</Text>
+    // The desktop app opens a link of https alone; the dashboard's own address is drawn there as text.
+    const opens = (href: string) => e.surface === 'terminal' || href.startsWith('https:')
+    const linked = (text: string, link: Target | undefined, bold = false) => {
+      const href = link && (link.to === 'url' ? link.url : base && address(link, base))
+      return href && opens(href) ? <Link href={href} label={text} /> : <Text weight={bold ? 'semibold' : undefined} wrap="end">{text}</Text>
+    }
+    // Where a need is and when, with the links it has that this surface opens.
+    const where = (need: Need) => {
+      const said_ = [need.repository, said(need.time, now)].filter(Boolean).join(' · ')
+      const links = (need.links ?? []).flatMap(one => {
+        const href = one.link.to === 'url' ? one.link.url : base && address(one.link, base)
+        return href && opens(href) ? [<Link href={href} label={one.text} />] : []
+      })
+      return said_ || links.length ? <Box gap={1}>{said_ ? <Text dimColor>{said_}</Text> : null}{links}</Box> : null
+    }
+    // The notices fold closed until opened, unlike the sections, which fold open.
+    const noticesOpen = shut.includes('notices:open')
+    const noticeRow = (need: Need) => (
+      <Box flexDirection="column" paddingLeft={Svg ? 1 : 2}>
+        <Text wrap="end">{need.text}</Text>
+        {where(need)}
+      </Box>
+    )
     const heading = (id: string, title: string, note: string, holds: boolean) => (
       <Box>
         {holds ? (
@@ -286,6 +312,7 @@ export const register: Register = on => {
                 <Text color={need.level === 'danger' ? 'error' : 'warning'} weight="semibold">{need.title}</Text>
                 <Text wrap="end">{need.text}</Text>
                 {need.reason ? <Text dimColor>{need.reason}</Text> : null}
+                {where(need)}
               </Box>
             ) : (
               <Box flexDirection="column">
@@ -293,6 +320,18 @@ export const register: Register = on => {
                 {need.reason ? <Text dimColor>{need.reason}</Text> : null}
               </Box>
             ))}
+          </Box>
+        ) : null}
+
+        {notices.length && noticeLine ? (
+          <Box flexDirection="column" gap={noticesOpen && Svg ? 1 : 0}>
+            <Button
+              key="notices"
+              plain
+              label={`${noticesOpen ? '▾' : '▸'} ${noticeLine}`}
+              onPress={() => update($, closed, list => (list.includes('notices:open') ? list.filter(one => one !== 'notices:open') : [...list, 'notices:open']))}
+            />
+            {noticesOpen ? notices.map(noticeRow) : null}
           </Box>
         ) : null}
 

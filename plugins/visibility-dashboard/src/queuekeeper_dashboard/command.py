@@ -2,7 +2,8 @@
 
 It reads the queue's snapshot and journal and nothing else. It asks no Mac and no device, and runs no doctor, which the
 server does in the background and a command that ends at once could only leave half done; so the verdict's signs of the
-Macs and devices are unknown here, as they are on the server before its first reading."""
+Macs and devices are unknown here, as they are on the server before its first reading. With nothing running or
+waiting, no work needs them, so they leave an idle queue quiet rather than unknown (health.assess's unasked)."""
 import argparse
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ HELP = "print what the dashboard's Now tab shows, as JSON, without serving it"
 def without_readings(roots):
     """Keep this process's panels from starting their readings in the background (see above)."""
     farm, queue = panels.load("farm"), panels.load("queue")
+    queue.UNASKED = True
     with farm.LOCK: farm.STATE["busy"] = True
     with queue.DOCTOR_LOCK:
         for root in roots: queue.DOCTOR[root] = {"findings": None, "at": 0.0, "busy": True}

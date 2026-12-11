@@ -151,6 +151,9 @@ class Sections(unittest.TestCase):
         self.assertEqual((back["time"], back["reason"], back["detail"]["text"]), ({"at": 40.0, "as": "ago"}, "Its gate failed.", "its gate failed: fix it"))
         self.assertEqual([one["text"] for one in back["links"]], ["Entry", "Log"])
         self.assertEqual(flaky["links"], [{"text": "Issue 7", "link": {"to": "url", "url": "https://x/y/issues/7"}}])
+        # A notice needs no one now: it is quiet, with a line a renderer short of room can show in its place.
+        self.assertEqual([row.get("quiet", False) for row in found["rows"]], [False, False, False, True])
+        self.assertEqual(found["quiet"], "1 flaky test tracked by an issue")
         self.assertEqual(macs["links"], [{"text": "Open", "link": {"to": "panel", "panel": "farm", "repository": "alpha"}}])
         # Where every repository is shown, an item names its own and a shared panel opens for all of them.
         rows = sections(full(), several=True)["attention"]["rows"]
@@ -158,6 +161,21 @@ class Sections(unittest.TestCase):
         # A reason that is the whole of it has nothing more to open.
         same = answer(attention=[{**ITEMS[1], "detail": ITEMS[1]["reason"]}])
         self.assertNotIn("detail", sections(same)["attention"]["rows"][0])
+
+    def test_the_quiet_line_counts_the_notices_and_says_whether_an_issue_tracks_each(self):
+        flaky = lambda issue=True: {"level": "notice", "title": "Flaky", "text": "t", "links": [
+            {"text": "Issue 7", "link": {"to": "url", "url": "https://x/y/issues/7"}}] if issue else []}
+        self.assertEqual(now.quiet([flaky(), flaky()]), "2 flaky tests, each tracked by an issue")
+        self.assertEqual(now.quiet([flaky(), flaky(issue=False)]), "2 flaky tests")
+        self.assertEqual(now.quiet([flaky(), {**flaky(), "title": "Other"}]), "2 notices, each tracked by an issue")
+
+    def test_the_command_asks_no_mac_so_an_idle_queues_unread_macs_decide_nothing(self):
+        from queuekeeper_dashboard import command, panels
+        farm = panels.load("farm")
+        was, busy = queue.UNASKED, farm.STATE.get("busy")
+        self.addCleanup(lambda: (setattr(queue, "UNASKED", was), farm.STATE.__setitem__("busy", busy)))
+        command.without_readings([])
+        self.assertTrue(queue.UNASKED)
 
     def test_no_worker_and_stuck_are_worded_as_the_queue_panel_says_them(self):
         items = queue.attention({"waiting": [{"id": "a"}], "round": {"gates": {"batch": {"lane": "gate", "stuck": "silent"}}}}, [], 1000.0)

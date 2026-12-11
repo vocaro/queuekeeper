@@ -171,6 +171,11 @@ def findings(repository):
         return kept["findings"]
 
 
+# Whether this process asks no Mac and no device, as `qk dashboard now` does not (command.without_readings), so that
+# an idle queue's health is not left unknown for what nothing needs (health.assess's unasked).
+UNASKED = False
+
+
 def health_of(repository, state):
     """The queue's health (queuekeeper.health), judged from the Farm panel's last readings of the Macs and devices,
     which it keeps fresh, and doctor's last findings: the same verdict as `qk queue health`, without asking a Mac."""
@@ -187,7 +192,8 @@ def health_of(repository, state):
             for mac in macs:
                 readings.append({"name": lane_wait.farm_mac(mac["ssh"]),
                                  "reading": detail.get(resources.farm_role(mac, len(macs))), "readAt": at})
-    return health.assess(state, repository.events(), readings=readings, record=record, findings=findings(repository))
+    return health.assess(state, repository.events(), readings=readings, record=record, findings=findings(repository),
+                         unasked=UNASKED)
 
 
 def data(repository, query):
@@ -344,7 +350,12 @@ def verdict(parts):
         if sign_["name"] in SHARED and rank(sign_["level"]) > rank(shared.get(sign_["name"], {}).get("level", health.IDLE)):
             shared[sign_["name"]] = sign_
     shared_bad = [sign_ for sign_ in shared.values() if rank(sign_["level"]) > rank(health.UNKNOWN)]
-    unknown = list(dict.fromkeys(sign_["short"] for sign_ in signs_ if sign_["level"] == health.UNKNOWN))
+    # A quiet queue's unknown signs are of what nothing needs, left unread by a caller that asks no Mac
+    # (health.assess's unasked): said as not read, never Can't tell.
+    unknown = list(dict.fromkeys(sign_["short"] for _, one in read if one["verdict"] != "quiet"
+                                 for sign_ in one.get("signs") or [] if sign_["level"] == health.UNKNOWN))
+    idle_unread = [name for name in health.UNREAD if any(sign_["name"] == name and sign_["level"] == health.UNKNOWN
+                                                        for _, one in read if one["verdict"] == "quiet" for sign_ in one.get("signs") or [])]
     said, fine = [], len(read) - len(trouble)
     if trouble:
         said.append(f"{len(trouble)} of {len(parts)} {'needs' if len(trouble) == 1 else 'need'} a look: "
@@ -355,6 +366,7 @@ def verdict(parts):
                     else f"{', '.join(names[:-1])} and {names[-1]} cannot be read.")
     said += [sign_["short"] + "." for sign_ in shared_bad]
     if unknown: said.append("Can't tell: " + "; ".join([unknown[0], *(health.lower(one) for one in unknown[1:])]) + ".")
+    elif idle_unread: said.append(f"The {' and '.join(health.UNREAD[name] for name in idle_unread)} were not read here.")
     if trouble or unread:
         if fine: said.append(f"The other {fine} are fine." if fine > 1 else "The other one is fine.")
     elif any(one["verdict"] != "quiet" for _, one in read):
