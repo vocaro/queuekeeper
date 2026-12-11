@@ -1567,6 +1567,7 @@ def main(argv, project=None):
             processes.forwarding_signals(),
             folders_held([args.derived_data, run.logs], run.say),
             contextlib.ExitStack() as stack,
+            ThreadPoolExecutor(max_workers=1) as builder,
         ):
             if args.shards and not args.build_only:
                 run.listing_history = ListingHistory(run.logs, args)
@@ -1577,13 +1578,16 @@ def main(argv, project=None):
                 print(f"Simulator tests (wall-clock {round(time.monotonic() - started)}s), series of "
                       f"{args.repeat}: {outcome(status)}", flush=True)
                 return status
-            devices = []
+            devices, built = [], None
             for kind in kinds:
                 purpose = f"qk simulator-tests {args.scheme}" + (", build only" if args.build_only else "")
                 for number in range(1 if args.build_only else args.shards or 1):
                     device = stack.enter_context(taken(pool, run, kind, args.runtime, purpose,
                                                        args.keep_state or args.build_only, args.erase))
                     devices.append((kind, number, device))
+                    if args.shards and not args.build_only and built is None:
+                        # The build names this reserved member. Later takes change only their own members.
+                        built = builder.submit(run.build, f"platform=iOS Simulator,id={device.udid}")
             if args.build_only:
                 # The member names the destination alone: nothing boots, installs or runs on it.
                 xctestrun = run.build(f"platform=iOS Simulator,id={devices[0][2].udid}")
@@ -1591,10 +1595,10 @@ def main(argv, project=None):
                 print(f"Simulator build (wall-clock {round(time.monotonic() - started)}s): "
                       f"{'BUILT' if xctestrun is not None else 'FAIL'}, no test run", flush=True)
                 return run.results[kinds[0]]
-            # The build runs while every device boots; tests wait for both.
-            with ThreadPoolExecutor(max_workers=1) as builder, \
-                    ThreadPoolExecutor(max_workers=(args.jobs or len(kinds)) * (args.shards or 1)) as testers:
+            # Each boot starts after the takes. A test waits for its own boot and the shared build.
+            if built is None:
                 built = builder.submit(run.build, f"platform=iOS Simulator,id={devices[0][2].udid}")
+            with ThreadPoolExecutor(max_workers=(args.jobs or len(kinds)) * (args.shards or 1)) as testers:
                 futures = [testers.submit(run.shard, kind, number, device, built) if args.shards else
                            testers.submit(run.device, kind, device, built) for kind, number, device in devices]
             if args.shards:
