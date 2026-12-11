@@ -3495,6 +3495,31 @@ class RemoteTests(unittest.TestCase):
             self.assert_stopped_and_slot_free(lane)
             self.assertEqual(self.records(), [])
 
+    def test_a_stopped_queue_gate_stops_its_dead_dispatchers_run_without_a_later_dispatch(self):
+        for error in (processes.Canceled("discarded probe"), processes.TimedOut("gate limit")):
+            (self.checkout(0) / ".build/resident.pid").unlink(missing_ok=True)
+            with self.subTest(error=type(error).__name__), self.resident() as (lane, _):
+                worker = merge_queue.Worker(merge_queue.Queue(self.project))
+                worker.checkout = self.project
+                removal = merge_queue.Removal(worker.queue, [])
+                with contextlib.redirect_stderr(StringIO()) as said:
+                    worker.lane_stopped("resident", time.time(), error, removal)
+                self.assertIn("has died; told fake to stop its run", said.getvalue())
+                self.assert_stopped_and_slot_free(lane)
+                self.assertEqual(self.records(), [])
+
+    def test_a_stopped_queue_gate_leaves_a_live_dispatchers_run_alone(self):
+        with self.resident(kill=False) as (lane, dispatcher):
+            worker = merge_queue.Worker(merge_queue.Queue(self.project))
+            worker.checkout = self.project
+            removal = merge_queue.Removal(worker.queue, [])
+            with contextlib.redirect_stderr(StringIO()) as said:
+                worker.lane_stopped("resident", time.time(), processes.Canceled("another gate"), removal)
+            self.assertEqual(said.getvalue(), "")
+            os.kill(lane, 0)
+            self.assertIsNone(dispatcher.poll())
+            self.assertEqual(len(self.records()), 1)
+
     def test_a_live_dispatchers_run_is_left_alone_by_the_next_dispatch(self):
         # The negative control: a Mac that sleeps leaves its dispatcher alive, as this one is.
         with self.resident(kill=False) as (lane, dispatcher):
