@@ -101,7 +101,7 @@ class Sections(unittest.TestCase):
         self.assertEqual((batch["title"], batch["facts"], batch["time"]), ("Current batch", ["gate", "testing", "this Mac"], {"at": 50.0, "as": "since"}))
         self.assertEqual(batch["bar"], {"from": 50.0, "low": 250, "high": 400, "lateAt": 450.0,
                                     "text": ["Usually 4m–7m (", {"at": 450.0, "as": "time"}, ")"],
-                                    "usual": "usually 4–7m", "due": ["done about ", {"at": 450.0, "as": "time"}]})
+                                    "usual": "usually 4–7m", "due": ["ends ~", {"at": 450.0, "as": "time"}], "brief": "testing"})
         # Only the gate lane has a usual range here, and a gate that waits says so rather than its phase.
         self.assertEqual((stacked["title"], stacked["facts"], "bar" in stacked), ("Testing ahead", ["lint", "Waiting"], False))
         # An entry tested in the batch and ahead of it is shown once, by the first gate that tests it.

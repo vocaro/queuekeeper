@@ -23,6 +23,9 @@ const scope = atom({ plugin: 'queuekeeper', key: 'scope' } as const, '', { shape
 const here = atom({ plugin: 'queuekeeper', key: 'here' } as const, '', { shape: 'here-1' })
 const repositories = atom({ plugin: 'queuekeeper', key: 'repositories' } as const, [], { shape: 'repositories-1' })
 
+/** The most waiting entries listed; the rest are counted. */
+const WAITING_SHOWN = 6
+
 const TONES: Record<string, string> = { good: 'success', danger: 'error', warning: 'warning', active: 'suggestion', unknown: 'inactive' }
 
 function address(link: Target, base: string): string {
@@ -350,27 +353,31 @@ export const register: Register = on => {
             <Box flexDirection="column" gap={Svg ? 1 : 0} paddingLeft={Svg ? 0 : 2}>
               {(testing?.notes ?? []).map(note => <Text color="warning">{said(note, now)}</Text>)}
               {gates.map(gate => Svg ? (
-                <Box flexDirection="column">
-                  {linked(gate.title, gate.link, true)}
-                  {(() => {
-                    // The gate's facts go under its bar, across from how long it has run, to leave the bar its title.
-                    const facts = <Text dimColor wrap="end">{(gate.facts ?? []).map(one => said(one, now)).filter(Boolean).join(' · ')}</Text>
-                    const drawn = svg.gate(gate, now)
-                    if (!drawn) return facts
-                    return (
+                (() => {
+                  // How long it has run stands across from its title, over the bar; under the bar its facts, and
+                  // across from them when it should be done.
+                  const facts = <Text dimColor wrap="end">{(gate.facts ?? []).map(one => said(one, now)).filter(Boolean).join(' · ')}</Text>
+                  const drawn = svg.gate(gate, now)
+                  // Framed as the cards above it are, each gate apart from the next.
+                  const frame = { flexDirection: 'column', borderStyle: 'round', borderColor: drawn?.late ? 'warning' : 'inactive', paddingX: 1 } as const
+                  if (!drawn) return <Box {...frame}>{linked(gate.title, gate.link, true)}{facts}</Box>
+                  const tone = { color: drawn.late ? 'warning' : undefined } as const
+                  return (
+                    <Box {...frame}>
+                      <Box justifyContent="space-between" gap={2}>
+                        {linked(gate.title, gate.link, true)}
+                        <Box flexShrink={0}><Text {...tone} weight="semibold" tabular>{drawn.ran}</Text></Box>
+                      </Box>
                       <Box flexDirection="column" marginTop={1}>
-                        <Svg source={drawn.bar.source} height={drawn.bar.height} alt={`${gate.title}: ${drawn.ran}, ${drawn.then}`} isInteractive />
-                        <Box justifyContent="space-between" gap={2}>
-                          <Box flexShrink={0}>
-                            <Text color={drawn.late ? 'warning' : undefined} weight="semibold" tabular>{drawn.ran}</Text>
-                            <Text color={drawn.late ? 'warning' : undefined} dimColor={!drawn.late} wrap="end">{` · ${drawn.then}`}</Text>
-                          </Box>
-                          {facts}
+                        <Svg source={drawn.bar.source} height={drawn.bar.height} alt={[`${gate.title}: ${drawn.ran}`, drawn.then, ...(gate.facts ?? []).map(one => said(one, now))].filter(Boolean).join(', ')} isInteractive />
+                        <Box justifyContent="space-between" gap={2} marginTop="xs">
+                          <Box flexShrink={1}><Text dimColor wrap="end">{gate.bar?.brief ?? ''}</Text></Box>
+                          <Box flexShrink={0}><Text {...tone} dimColor={!drawn.late}>{drawn.then}</Text></Box>
                         </Box>
                       </Box>
-                    )
-                  })()}
-                </Box>
+                    </Box>
+                  )
+                })()
               ) : (
                 <Box flexDirection="column">
                   {linked(gate.title, gate.link)}
@@ -391,12 +398,26 @@ export const register: Register = on => {
 
         {Svg && waitingRows.length ? (
           <Box flexDirection="column" gap={1}>
-            {heading('line', 'Waiting', `${waitingRows.length} in line${waitingRows.some(row => row.session === session) ? ' · yours filled' : ''}`, true)}
+            {heading('line', 'Waiting', `${waitingRows.length} in line`, true)}
             {shut.includes('line') ? null : (
-              (() => {
-                const chips = svg.line(waitingRows, session, now)
-                return <Svg source={chips.source} width={chips.width} height={chips.height} alt={`${waitingRows.length} ${waitingRows.length === 1 ? 'entry' : 'entries'} waiting`} isInteractive />
-              })()
+              // One line an entry, in the order it is taken: its place, its subject, and whose it is.
+              <Box flexDirection="column">
+                {waitingRows.slice(0, WAITING_SHOWN).map((row, i) => {
+                  const mine = row.session === session
+                  return (
+                    <Box key={`waiting-${row.id}`} justifyContent="space-between" gap={2}>
+                      <Box flexShrink={1} gap={1}>
+                        <Text dimColor tabular>{String(row.place ?? i + 1)}</Text>
+                        <Text color={mine ? 'suggestion' : undefined} weight={mine ? 'semibold' : undefined} wrap="truncate-end">{row.title}</Text>
+                      </Box>
+                      <Box flexShrink={0}>
+                        <Text color={mine ? 'suggestion' : undefined} dimColor={!mine}>{mine ? 'yours' : row.tag?.repository ?? ''}</Text>
+                      </Box>
+                    </Box>
+                  )
+                })}
+                {waitingRows.length > WAITING_SHOWN ? <Text dimColor>{`and ${waitingRows.length - WAITING_SHOWN} more`}</Text> : null}
+              </Box>
             )}
           </Box>
         ) : null}

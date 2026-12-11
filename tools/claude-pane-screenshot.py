@@ -39,6 +39,7 @@ PANEL, SCALE = 400, 2
 SHOWN = ("lumen-ios", "harbor-mac")
 # One cell of the pane's layout (a gap, a margin, a padding of 1), in points.
 CELL = 8
+STEPS = {"xs": 4, "sm": 6, "md": 8, "lg": 12, "xl": 16}
 # The tones a Text or a border names, as Claude draws them in each theme.
 THEMES = {
     "dark": {"background": "#262624", "header": "#1f1e1d", "text": "#f5f4ef", "dim": "#9c9a92", "line": "#3d3c38",
@@ -108,7 +109,8 @@ def paint(node):
         if props.get("gap"): style.append(f"gap:{props['gap'] * CELL}px")
         if props.get("justifyContent"): style.append(f"justify-content:{props['justifyContent']}")
         if props.get("alignItems"): style.append(f"align-items:{props['alignItems']}")
-        if props.get("marginTop"): style.append(f"margin-top:{props['marginTop'] * CELL}px")
+        # A step is drawn as the desktop app is likely to size it; only the app itself can show it exactly.
+        if props.get("marginTop"): style.append(f"margin-top:{STEPS.get(props['marginTop'], props['marginTop'] * CELL if isinstance(props['marginTop'], (int, float)) else CELL)}px")
         if props.get("paddingLeft"): style.append(f"padding-left:{props['paddingLeft'] * CELL}px")
         if "flexShrink" in props: style.append(f"flex-shrink:{props['flexShrink']}")
         framed = props.get("borderStyle")
@@ -150,7 +152,7 @@ header{{display:flex;justify-content:space-between;align-items:center;padding:10
 header .close{{color:var(--dim);font-weight:400;}}
 main{{padding:12px 14px 16px;}}
 .box{{display:flex;min-width:0;}}
-.box[style*="flex-direction:row"]>.text:first-child{{flex-shrink:0;}}
+.box[style*="flex-direction:row"]>.text:first-child:not(:only-child){{flex-shrink:0;}}
 .box.framed{{border:1px solid;border-radius:8px;}}
 .text{{white-space:pre-wrap;overflow-wrap:anywhere;}}
 .dim{{color:var(--dim);}}

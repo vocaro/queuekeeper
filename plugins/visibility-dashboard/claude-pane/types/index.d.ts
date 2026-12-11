@@ -7,7 +7,9 @@ export type Target = {
 export type Row = {
   id: string; title: string; pill?: { text: string; tone: string }
   /** Its time with what it is, "queued 6m 50s ago", where the sections have one. */
-  age?: Said; link?: Target; facts?: Said[]; time?: Said
+  age?: Said
+  /** Where every repository is shown, the repository it belongs to. */
+  tag?: { repository: string }; link?: Target; facts?: Said[]; time?: Said
   place?: number; landing?: Said; landingBrief?: string; session?: string; state?: string
 }
 export type Need = {
@@ -18,7 +20,7 @@ export type Need = {
 }
 export type Gate = {
   id: string; title: string; link?: Target; facts?: Said[]; time?: Said; state?: string
-  bar?: { from: number; low: number; high: number; lateAt: number; text: Said; usual?: string; due?: Said }
+  bar?: { from: number; low: number; high: number; lateAt: number; text: Said; usual?: string; due?: Said; brief?: string }
 }
 export type Group = {
   id: string; heading: string; summary?: string; notes?: Said[]; gates?: Gate[]; rows?: Row[]; empty?: string

@@ -13,7 +13,7 @@ const row = { id: 'qk1', title: 'Fix it', pill: { text: 'waiting', tone: 'plain'
   time: { at: AT - 90, as: 'since' }, age: ['queued ', { at: AT - 90, as: 'ago' }], landing: ['about ', { at: AT + 60, as: 'minute' }] }
 const other = { ...row, id: 'qk2', title: 'Theirs', place: 1, session: 'local_other' }
 const bar = (from: number, lateAt: number) => ({ from, low: 60, high: 120, lateAt,
-  text: ['Usually 1m–2m (', { at: lateAt, as: 'time' }, ')'], usual: 'usually 1–2m', due: ['done about ', { at: lateAt, as: 'time' }] })
+  text: ['Usually 1m–2m (', { at: lateAt, as: 'time' }, ')'], usual: 'usually 1–2m', due: ['ends ~', { at: lateAt, as: 'time' }] })
 const gate = { id: 'batch', title: 'Current batch', link: { to: 'gate', repository: 'queuekeeper', gate: 'batch', round: 'r' },
   facts: ['gate', 'this Mac'], time: { at: AT - 60, as: 'since' }, bar: bar(AT - 180, AT - 60 + 120) }
 const slow = { ...gate, id: 'late', title: 'Running late', bar: bar(AT - 200, AT - 80) }
@@ -75,7 +75,7 @@ test('the app draws pictures where it can, and the terminal text alone', async (
     expect(pictures).toMatch(/usually 1–2m/)
     expect(await ui.find({ type: 'Text', text: /^● All good$/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /^3m in$/ }))).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /^ · done about / }))).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /^ends ~/ }))).toBeDefined()
     await ui.unmount()
   }
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -90,7 +90,7 @@ test('the pane says when it read the queue and how often, and counts what it hol
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^Read at .+ · every 30s$/ })).toBeDefined()
-  expect(JSON.stringify(await ui.findAll({ type: 'Svg' }))).toMatch(/"alt":"1 entry waiting"/)
+  expect(await ui.find({ type: 'Text', text: /^ ?1 in line$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -110,7 +110,7 @@ test('a gate past the high end of its usual range says how far over it is', asyn
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^3m in$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^ · 1m over$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^1m over$/ })).toBeDefined()
   await ui.unmount()
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(JSON.stringify(await terminal.find({ text: /Usually/ }))).toMatch(/Usually 1m–2m \(.+\) · 1m over"/)
@@ -151,12 +151,14 @@ test('flaky tests fold under one line, closed, and open to each one\'s repositor
   await ui.unmount()
 })
 
-test('the waiting line marks this session\'s entries', async ($, on) => {
+test('the waiting line lists each entry in order and marks this session\'s', async ($, on) => {
   const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([other, row], []) })) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /2 in line · yours filled/ })).toBeDefined()
-  expect(JSON.stringify(await ui.findAll({ type: 'Svg' }))).toMatch(/#2 Fix it — about .* \(this session\)/)
+  expect(await ui.find({ type: 'Text', text: /^ ?2 in line$/ })).toBeDefined()
+  const mine = await ui.find({ key: `waiting-${row.id}` })
+  expect(JSON.stringify(mine)).toMatch(/"2".*"Fix it".*"yours"/)
+  expect(JSON.stringify(await ui.find({ key: `waiting-${other.id}` }))).not.toMatch(/yours/)
   await ui.unmount()
 })
 

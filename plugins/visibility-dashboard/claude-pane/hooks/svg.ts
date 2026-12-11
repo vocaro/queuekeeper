@@ -1,4 +1,4 @@
-import type { Gate, Row } from '../types'
+import type { Gate } from '../types'
 import { estimate, over, said } from './words'
 
 // The pane's pictures, where the app draws SVG (not the terminal). The desktop app scales a picture to the pane's
@@ -76,34 +76,5 @@ export function gate(one: Gate, now: number): { bar: Bar; ran: string; then: str
       height,
       source: `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${height}">${STYLE}<title>${esc(tip)}</title>${body}</svg>`,
     },
-  }
-}
-
-/** The line of waiting entries, one chip each in order, this session's filled, at its own size. */
-export function line(rows: Row[], session: string, now: number): { source: string; width: number; height: number } {
-  const size = 22
-  const gap = 5
-  const most = 12
-  const shown = rows.length > most ? rows.slice(0, most - 1) : rows
-  let body = ''
-  shown.forEach((row, i) => {
-    const mine = row.session === session
-    const cx = i * (size + gap)
-    const tip = `${row.place ? `#${row.place} ` : ''}${row.title}${row.landing ? ` — ${said(row.landing, now)}` : ''}${mine ? ' (this session)' : ''}`
-    body += `<g><title>${esc(tip)}</title>`
-    body += mine
-      ? `<rect class="active" x="${cx}" y="1" width="${size}" height="${size}" rx="6"/>`
-      : `<rect class="chip" x="${cx + 0.6}" y="1.6" width="${size - 1.2}" height="${size - 1.2}" rx="6"/>`
-    body += `<text class="${mine ? 'on' : ''}" x="${cx + size / 2}" y="${size / 2 + 5}" text-anchor="middle">${row.place ?? i + 1}</text></g>`
-  })
-  let width = shown.length * (size + gap)
-  if (shown.length < rows.length) {
-    body += `<text x="${width + 2}" y="${size / 2 + 5}">+${rows.length - shown.length}</text>`
-    width += 28
-  }
-  const height = size + 2
-  return {
-    width, height,
-    source: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${STYLE}${body}</svg>`,
   }
 }
