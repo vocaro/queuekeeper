@@ -53,6 +53,17 @@ class ProcessListingProbe(unittest.TestCase):
         self.assertIn("sample unavailable", row["sampleError"])
         self.assertIsNone(row["sample"])
 
+    def test_privileged_sampling_is_explicit_and_never_prompts(self):
+        for privileged in (False, True):
+            with self.subTest(privileged=privileged):
+                self.process.communicate.side_effect = [subprocess.TimeoutExpired(["ps"], 2), ("123\n", "")]
+                with mock.patch.object(probe.subprocess, "Popen", side_effect=[self.process, self.sampler]) as launch:
+                    probe.measure(["ps"], self.output, timeout=10, sample_after=2, sudo_sample=privileged,
+                                  clock=iter([0, 2, 3, 4]).__next__)
+                command = launch.call_args_list[1].args[0]
+                self.assertEqual(command[:3] if privileged else command[:1],
+                                 ["/usr/bin/sudo", "-n", "/usr/bin/sample"] if privileged else ["/usr/bin/sample"])
+
     def test_a_listing_past_its_deadline_is_killed_without_sampling(self):
         expired = subprocess.TimeoutExpired(["ps"], 2)
         self.process.communicate.side_effect = [expired, expired, ("", "")]

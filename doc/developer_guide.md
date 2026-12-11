@@ -2823,6 +2823,13 @@ refusal, is kept in its status file; a named sample file alone does not prove sa
 The sampler gets at most five more seconds to finish after the listing ends. Killing a process
 blocked in the kernel can still delay reaping it, as with `subprocess.run`.
 
+When `/bin/ps` is setuid root (`ls -l /bin/ps`), native sampling needs elevated access.
+Authorize sudo in the Terminal session that will run the probe (`sudo -v`), then add
+`--sudo-sample`. This uses `sudo -n` for the sampler only and never prompts. Admission and
+the probe run as your user. If admission chooses another Mac, authorization must be available
+there; an unavailable authorization is recorded in the sample's status file. An exact-PID
+capture authorized on the Mac admission chose can also be taken separately.
+
 The printed output folder, under `.build/process-listings/` on the Mac that ran it, keeps
 `run.json`, `timings.jsonl` and a folder per trial with the samples and their status files.
 `--output PATH` chooses a new folder instead. Timings include sample overhead on slow trials;

@@ -6,6 +6,7 @@ The default is sixty simultaneous pairs, two seconds apart, with and without arg
 Only timings and row counts are retained, never the listed processes' arguments.
 Samples and diagnostics stay in the output folder on the Mac admission chooses.
 Sampling can perturb a slow trial; it is evidence of the wait, not a benchmark.
+--sudo-sample uses previously authorized sudo for the sampler only; it never prompts.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +32,7 @@ def memory():
         return {"error": str(error)}
 
 
-def measure(command, output, *, timeout=30, sample_after=2, clock=time.monotonic):
+def measure(command, output, *, timeout=30, sample_after=2, sudo_sample=False, clock=time.monotonic):
     """Sample once after the threshold, without extending the listing's timeout for sampling.
 
     The native sampler runs beside ps and gets at most five more seconds to finish after
@@ -51,7 +52,8 @@ def measure(command, output, *, timeout=30, sample_after=2, clock=time.monotonic
                 if remaining > 0:
                     path = output / f"ps-{process.pid}.sample.txt"
                     try:
-                        sampler = subprocess.Popen(["/usr/bin/sample", str(process.pid), "1", "10", "-file", str(path)],
+                        prefix = ["/usr/bin/sudo", "-n"] if sudo_sample else []
+                        sampler = subprocess.Popen([*prefix, "/usr/bin/sample", str(process.pid), "1", "10", "-file", str(path)],
                                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                         row["sample"] = str(path)
                     except OSError as error:
@@ -93,6 +95,7 @@ def main():
     parser.add_argument("--interval", type=positive, default=2)
     parser.add_argument("--timeout", type=positive, default=30)
     parser.add_argument("--sample-after", type=positive, default=2)
+    parser.add_argument("--sudo-sample", action="store_true", help="use previously authorized sudo for sample, without prompting")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.trials < 1:
@@ -102,7 +105,8 @@ def main():
     host = socket.gethostname()
     (output / "run.json").write_text(json.dumps({"host": host, "system": list(os.uname()),
                                                "trials": args.trials, "interval": args.interval,
-                                               "timeout": args.timeout, "sampleAfter": args.sample_after}) + "\n")
+                                               "timeout": args.timeout, "sampleAfter": args.sample_after,
+                                               "sudoSample": args.sudo_sample}) + "\n")
     print(f"{host}: process listing evidence: {output.resolve()}", flush=True)
     with (output / "timings.jsonl").open("x") as log, ThreadPoolExecutor(2) as pool:
         for trial in range(args.trials):
@@ -112,7 +116,8 @@ def main():
             trial_output = output / f"trial-{trial}"
             trial_output.mkdir()
             futures = [pool.submit(measure, ["/bin/ps", "-axww", "-o", fields], trial_output,
-                                   timeout=args.timeout, sample_after=args.sample_after) for fields in FIELDS]
+                                   timeout=args.timeout, sample_after=args.sample_after,
+                                   sudo_sample=args.sudo_sample) for fields in FIELDS]
             rows = [future.result() for future in futures]
             after = memory()
             for found in rows:
