@@ -93,6 +93,81 @@ class UnittestRunnerTests(unittest.TestCase):
         # Standard error first: queuekeeper's line about a toolkit copy behind origin/main is not what a run prints last.
         return finished.returncode, finished.stderr + finished.stdout
 
+    def version_suite(self, root):
+        (root / ".gitignore").write_text(".build/\n__pycache__/\nignored/\n")
+
+        def git(*words):
+            subprocess.run(["git", "-C", str(root), *words], check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=Example", "-c", "user.email=example@example.invalid", "commit", "-qm", "Suite")
+
+    def test_checkout_check_fails_a_passing_suite_and_names_discovery_and_test_writes(self):
+        root = self.suite(module("test_changes", """
+            (HERE / "added during discovery").touch()
+            class Changes(unittest.TestCase):
+                def test_write(self):
+                    (HERE / "NOTICE").write_text("changed again")
+                    (HERE / "untracked folder" / "new file").touch()
+        """))
+        (root / "NOTICE").write_text("original")
+        self.version_suite(root)
+        (root / "NOTICE").write_text("changed before tests")
+        (root / "untracked folder").mkdir()
+        (root / "untracked folder" / "old file").touch()
+        output_map = root / "function-map.json"
+
+        status, output = self.run_suite(root, "--check-clean", "--record-map", str(output_map))
+
+        self.assertEqual(status, 1, output)
+        self.assertIn("== test_changes: OK (1 tests", output)
+        self.assertIn("FAILED: checkout cleanliness", output)
+        for name in ("NOTICE", "added during discovery", "untracked folder/new file"):
+            self.assertIn(f"    {name!r}\n", output)
+        self.assertNotIn("old file", output)
+        self.assertEqual((root / "NOTICE").read_text(), "changed again")
+        self.assertTrue((root / "untracked folder" / "new file").exists())
+        self.assertFalse(output_map.exists())
+        self.assertEqual(merge_queue.failed_tests(output), (None, "qk unittest's checkout check failed"))
+
+    def test_checkout_check_accepts_existing_edits_and_ignored_outputs(self):
+        root = self.suite(module("test_ignored", """
+            class Build(unittest.TestCase):
+                def test_build(self):
+                    ignored = HERE / "ignored"
+                    ignored.mkdir()
+                    (ignored / "artifact").touch()
+        """))
+        (root / "NOTICE").write_text("original")
+        self.version_suite(root)
+        (root / "NOTICE").write_text("work in progress")
+        (root / "untracked work").touch()
+
+        status, output = self.run_suite(root, "--check-clean")
+
+        self.assertEqual(status, 0, output)
+        self.assertIn("== test_ignored: OK (1 tests", output)
+        self.assertEqual((root / "NOTICE").read_text(), "work in progress")
+        self.assertTrue((root / "untracked work").exists())
+        self.assertTrue((root / "ignored" / "artifact").exists())
+
+    def test_checkout_check_fails_discovery_writes_even_when_no_test_was_selected(self):
+        root = self.suite(module("test_changes", """
+            (HERE / "discovery artifact").touch()
+            class Changes(unittest.TestCase):
+                def test_did_not_run(self):
+                    self.fail("not selected")
+        """))
+        self.version_suite(root)
+
+        status, output = self.run_suite(root, "--check-clean", "test_changes.missing")
+
+        self.assertEqual(status, 1, output)
+        self.assertIn("no test discovered", output)
+        self.assertIn("    'discovery artifact'", output)
+        self.assertNotIn("== test_changes:", output)
+
     def test_modules_run_side_by_side_and_one_job_runs_them_one_after_another(self):
         root = self.suite(module("test_left", meeting("left", "right")), module("test_right", meeting("right", "left")))
         status, output = self.run_suite(root, "-j", "2")
@@ -1437,6 +1512,8 @@ class Options(unittest.TestCase):
     def test_the_runner_parses_with_the_parser_the_readers_read(self):
         args = parallel.unittest_parser().parse_args(["-s", "tests", "--fail-fast", "-k", "x", "test_a"])
         self.assertEqual((args.start_directory, args.fail_fast, args.selectors, args.names), ("tests", True, ["x"], ["test_a"]))
+        self.assertEqual(merge_queue.rerun_command(["qk", "unittest", "-s", "tests", "--check-clean"]),
+                         ["qk", "unittest", "-s", "tests", "--check-clean", "-j", "1", "-v"])
         self.assertNotIn("-h", [option for action in parallel.unittest_options() for option in action.option_strings])
 
 

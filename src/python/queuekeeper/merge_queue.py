@@ -1666,6 +1666,7 @@ def unittest_failures(log):
     summary = summaries[-1]
     verdict = summary[1].split(f"; {parallel.STOPPED}", 1)[0]
     if "UNMEASURED: " in verdict: return None, "qk unittest also left tests unmeasured"
+    if parallel.CHECKOUT_FAILURE in verdict: return None, "qk unittest's checkout check failed"
     if not verdict.startswith("FAILED: "): return None, f"qk unittest's verdict is {verdict}"
     shards = FAILED_SHARD.findall(verdict[len("FAILED: "):])
     if not shards: return None, f"qk unittest's verdict names no process: {verdict}"

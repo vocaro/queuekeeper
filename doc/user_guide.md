@@ -2050,6 +2050,10 @@ it reports skipped XCTest tests as passed and prints no total to count.
   failure that passes alone lets the run go on. Such a run starts with the test classes that failed
   in the repository's `--fail-fast` runs of the last 14 days, the latest first, since a failure
   tends to come back where one just was. Queuekeeper's own gate runs this way.
+- **Checking the checkout.** `--check-clean` fails with exit 1 and lists the tracked and nonignored
+  untracked paths that discovery or tests changed. Existing edits that stay the same and files
+  Git ignores are allowed. Projects using this check ignore Queuekeeper's `.build/queuekeeper/`
+  work files. Queuekeeper enables this check in its own gate.
 - **Recording.** `--record-map FILE` makes a whole run record which repository functions and files each
   class used, and writes them to FILE when it passes ([Test classes chosen by a function
   map](#test-classes-chosen-by-a-function-map)).
