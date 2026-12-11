@@ -59,17 +59,18 @@ def data(repository, query):
 # How the page says an entry's state: a pill's style and its words.
 PILLS = {"landed": "landed", "back": "failed", "conflict": "conflict", "removed": "removed", "testing": "testing", "retested": "queued"}
 SAID = {"landed": "landed", "back": "came back", "conflict": "conflicted", "removed": "removed", "testing": "testing", "retested": "tested again"}
-CHIPS = {"running": "run", "passed": "ok", "unmeasured": "unknown", "failed": "bad"}
+# "running", not "run": the Now tab styles a gate tile as .run, which a chip of that class would take on.
+CHIPS = {"running": "running", "passed": "ok", "unmeasured": "unknown", "failed": "bad"}
 FILTERS = (("everything", "Everything"), ("back", "Came back"), ("landed", "Landed"))
 
 
 def chip(lane, repository):
     """A lane's chip: its tone, its label, what follows it (how it ended, unless it passed), its title and its log."""
     tone = CHIPS[trends.outcome(lane.get("status"))]
-    said = {"run": "running", "ok": "passed", "unknown": "unmeasured", "bad": f"exited {lane.get('status')}"}[tone]
+    said = {"running": "running", "ok": "passed", "unknown": "unmeasured", "bad": f"exited {lane.get('status')}"}[tone]
     label = " ".join(part for part in (lane.get("role") if lane.get("role") != "batch" else None, lane.get("lane")) if part)
     took = words.span(lane["seconds"]) if words.number(lane.get("seconds")) else None
-    after = None if tone == "ok" else " · " + ((f"{took} so far" if took else "running") if tone == "run" else said)
+    after = None if tone == "ok" else " · " + ((f"{took} so far" if took else "running") if tone == "running" else said)
     return {"tone": tone, "label": label, "after": after, "title": f"{label}: {said}" + (f", {took}" if took else "") + (". Opens its log." if lane.get("log") else ""),
             "link": words.to_log(repository, lane["log"]) if lane.get("log") else None}
 
