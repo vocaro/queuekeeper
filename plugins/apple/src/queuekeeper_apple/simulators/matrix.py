@@ -788,12 +788,29 @@ class Run(RunBase):
         self.shards = {}
         self.listing_history = self.listing_problem = None
         self.release_unconfirmed = False
+        # The members this run holds that no release has begun, and the lock that guards them.
+        self.holding, self.holding_lock = [], threading.Lock()
         # Each test run's own, for a series: what finished it, its seconds (RunBase.details, durations), its test
         # counts and its loads.
         self.tallies, self.loads = {}, {}
         self.daemon_crashes = set()
         self.isolated = {}
         self.isolated_selector = None
+
+    def shut_down_together(self, pool):
+        """Ask every member this run holds to shut down at once, before any is released one by one. A stopped run is
+        SIGKILLed processes.KILL_AFTER seconds after its SIGTERM, and releasing in turn made that deadline
+        the sum of the members' shutdowns, which left the later ones Booted and reserved (vocaro/queuekeeper#513).
+        Each release still confirms its own member is Shutdown; a shutdown that fails here is left to it."""
+        with self.holding_lock:
+            pending, self.holding = list(self.holding), []
+        if len(pending) < 2: return
+        def shut_down(lease):
+            try: pool.run("shutdown", lease.udid, timeout=300)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                self.say(f"{lease.key} ({lease.udid}): shutdown did not finish: {error}; its release tries again")
+        with ThreadPoolExecutor(max_workers=len(pending)) as shutdowns:
+            list(shutdowns.map(shut_down, pending))
 
     def boot(self, kind, device, vot=None):
         """None once the device has booted; otherwise its outcome is already reported. vot, a
@@ -1331,9 +1348,12 @@ def taken(pool, run, kind, runtime, purpose, keep_state=False, erase=False, labe
     a series' run of the kind; by default the kind."""
     lease = pool.take(qualified(DEVICE_TYPE, kind), qualified(RUNTIME, runtime), purpose=purpose,
                       keep_state=keep_state, erase=erase)
+    with run.holding_lock: run.holding.append(lease)
     try:
         yield lease
     finally:
+        # The first release to start shuts every member down together; its own and the others' shutdowns follow quickly.
+        run.shut_down_together(pool)
         status = run.results.get(label or kind)
         released = pool.release(
             lease, outcome=f"queuekeeper simulator-tests: {outcome(status) if status is not None else 'stopped'}",

@@ -116,6 +116,12 @@ XCRUN = textwrap.dedent("""\
         if device(rest[0])["state"] != "Shutdown": sys.exit("Unable to boot device in current state: Booted")
         change(rest[0], state="Booted", lastUsedAt=datetime.datetime.now(datetime.timezone.utc).isoformat())
     elif action == "shutdown":
+        if os.environ.get("FAKE_SHUTDOWN_DELAY"):
+            # A slow shutdown, with when it began and ended, so that a test can tell whether shutdowns overlapped.
+            import time
+            began = time.monotonic()
+            time.sleep(float(os.environ["FAKE_SHUTDOWN_DELAY"]))
+            with (state / "shutdown-times.log").open("a") as times: times.write(f"{rest[0]} {began} {time.monotonic()}\\n")
         if os.environ.get("FAKE_SHUTDOWN_FAIL") and device(rest[0])["state"] == "Booted":
             sys.exit("simctl: could not shut down the booted device")
         change(rest[0], state="Shutdown")
@@ -1221,6 +1227,35 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertEqual(process.returncode, -signal.SIGTERM, output)
         self.assert_streams_ended(iphone, ipad)
         self.assertIn("VOICEOVER LOG iPhone-17-Pro: 6 lines in", output)
+        self.assert_every_device_returned()
+
+    def test_a_stop_shuts_every_member_down_at_once_so_the_release_fits_before_sigkill(self):
+        # supervise SIGKILLs a stopped run KILL_AFTER seconds after its SIGTERM. Members released one after another took
+        # the sum of their shutdowns and the later ones stayed Booted and reserved (vocaro/queuekeeper#513).
+        self.add("Project iPhone 17 Pro 1")
+        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+                   "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project"]
+        process = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                   env={**self.environment, "FAKE_MEET": "3", "FAKE_MEET_LIMIT": str(stretched(600)),
+                                        "FAKE_SHUTDOWN_DELAY": "2"},
+                                   preexec_fn=host_isolation.default_signals)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        followed = Followed(process)
+        testing = lambda: len(list(self.state.glob("testing-*")))
+        reported = lambda: any(line is not None and line.startswith(("PASS ", "FAIL ", "UNMEASURED ", "NOT RUN "))
+                               for line in list(followed.lines))
+        waiting.wait_until(lambda: testing() >= 2 or process.poll() is not None or reported(),
+                           progress=waiting.combined(waiting.files(self.state), lambda: len(followed.lines),
+                                                     waiting.cpu(self.root / "bin", exclude=["test-without-building"])))
+        self.assertEqual(testing(), 2, f"the devices never started testing: {followed.text()}")
+        process.send_signal(signal.SIGTERM)
+        output = followed.communicate(timeout=stretched(60))
+        self.assertEqual(process.returncode, -signal.SIGTERM, output)
+        spans = sorted((float(began), float(ended)) for _udid, began, ended in
+                       (line.split() for line in (self.state / "shutdown-times.log").read_text().splitlines()))
+        self.assertGreaterEqual(len(spans), 2, spans)
+        self.assertLess(spans[1][0], spans[0][1], f"the second shutdown began only after the first ended: {spans}")
         self.assert_every_device_returned()
 
     def test_xcodegen_generates_the_project_before_the_build_and_its_failure_fails_the_build(self):
