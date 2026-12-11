@@ -1053,12 +1053,14 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   `queuekeeper: scroll bars:` log line per Mac. An unreadable value appears as `unknown`.
   The next line records the online displays' pixel and apparent resolutions, their scale, and
   which display is main. The lane receipt keeps this reading under `displays`.
-- **Stall observation.** With `stall`, the supervisor samples the lane's log metadata and its owned
+- **Stall observation.** With the default policy or an explicit `stall`, the supervisor samples the lane's log metadata and its owned
   processes' cumulative CPU once a second, checking each PID's start identity and leaving out nested
   admission owners. A changed process set or log counts as progress; an unreadable sample or a gap
-  over three sampling intervals (such as sleep) resets the quiet interval. Each leaf writes
-  `results/progress.json` (with `observedSeconds` and `maximumObservationGapSeconds`, to review
-  coverage before choosing a bound) and publishes a live copy in its wait record's namespace for
+  over three sampling intervals (such as sleep) resets the quiet interval. Each default monitor writes
+  `run.progress.json` beside the lane log (a group's `lanes/NAME.progress.json`), and the receipt
+  keeps it under `stall` for copy-back. An explicit `stall` still writes `results/progress.json`.
+  These records include `observedSeconds` and `maximumObservationGapSeconds`, to review
+  coverage before choosing a bound. Each monitor publishes a live copy in its wait record's namespace for
   `qk queue status` and `qk admissions now`; a copy expires 15 seconds after its last observation.
   The retained receipt's `samplingGapSamples` counts samples invalidated by either clock moving
   backward or advancing by more than three sampling intervals, even if the sample was also unreadable.
@@ -1078,7 +1080,7 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   Other destinations can still receive the observation, and the failure does not reset its quiet interval.
   Stopping rechecks output and CPU, uses the supervisor's TERM and KILL, and reports `Stalled` as
   unmeasured only after the owned tree has ended.
-- **Holder activity.** A holder whose lanes declare no `stall` publishes no observation. Its guard
+- **Holder activity.** A holder with no lane monitor, such as a bare admitted command, publishes no observation. Its guard
   entry names where it runs instead (`resources.work_place`): `directory`, the working directory
   at admission, and `progressRun`, the progress folder of a runner admitted for a bare command
   (`run_progress.VARIABLE`). `offload_host.holder_activity` stats that folder's files, the newest
@@ -1102,9 +1104,20 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   (`health.SILENT`) and the default otherwise, so a short lane's measure never makes the note
   fire sooner than before, and a Mac running an older version, which sends no `quietBound`,
   gets the default. The note's words say which bound applied and from how many holds. This is
-  a display rule only. The proposed stopping bound in vocaro/queuekeeper#70 is separate and not
-  enabled.
-- **A lane's declared quiet bound.** A lane's `unmovedMinutes` (`config.unmoved_minutes`) comes
+  a display rule. Separately, `progress.policy` selects the same measured bound for an admitted
+  leaf lane's default stop, without the display's fifteen-minute floor. With fewer than five
+  released holds or unreadable history it reports only. A project's explicit `stall` setting
+  wins, including `action: report`. Direct runs and pre-push hooks use the single-lane path;
+  groups select each member's policy independently, falling back to the group's holds when the
+  member has too few of its own: every member's quiet interval fits inside the whole group hold.
+  This happens on the Mac running the work. A self lane's
+  wrapper has no default monitor. The monitor counts consecutive readable CPU and log samples,
+  resetting after gaps or sleep, and refreshes the process census and rechecks progress before requesting the existing unmeasured
+  TERM/KILL cleanup. At the bound, `progress_wait.waiting_on` reads the current parent tree,
+  process groups and a bounded `lsof` pipe listing. It names identity-checked possible blockers
+  outside that tree in the report, stop and live progress record. Pipe evidence alone never
+  authorizes signaling; ownership and settlement remain the supervisor's decisions.
+- **A lane's declared quiet bound.** For the doctor's file-activity note, a lane's `unmovedMinutes` (`config.unmoved_minutes`) comes
   ahead of the measure and the default, shorter than the default or longer, as the project knows
   the lane and the admission log can't tell a long healthy hold from a stalled one. `qk run` puts
   it in the lane's environment in whole seconds (`resources.UNMOVED_VARIABLE`), and the lane's own

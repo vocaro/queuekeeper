@@ -1,4 +1,4 @@
-"""Opt-in quiet-interval observations for one supervised lane, never an inactivity default."""
+"""Quiet-interval observations and the history-based default for one admitted lane."""
 import json
 import os
 from pathlib import Path
@@ -12,11 +12,47 @@ INTERVAL = 1.0
 DIAGNOSTIC_LIMIT = 1024
 
 
+def policy(lane, label=None, group=None):
+    """An explicit stall wins. Otherwise five released holds of this label on this Mac enable a stop.
+
+    Use the doctor's same latest twenty holds and margin, without its fifteen-minute display floor.
+    A self lane is a polling wrapper: watch its admitted work instead. No label means the caller
+    has no comparable admission identity, so no default applies.
+    """
+    if "stall" in lane: return lane["stall"]
+    if label is None or lane.get("resource") == "self": return None
+    from . import offload_host
+    held = offload_host.past_holds({label, group} if group is not None else {label})
+    bound = offload_host.quiet_bound(None if held is None else held[label])
+    # A group takes the admission, so members run only inside it may have no own holds.
+    # Its whole hold also bounds every member's healthy quiet intervals conservatively.
+    source = label
+    if (not bound or bound["seconds"] is None) and group is not None:
+        bound = offload_host.quiet_bound(None if held is None else held[group])
+        source = group
+    measured = bound and bound["seconds"]
+    if measured is not None and measured > 0:
+        return {"seconds": measured, "action": "stop",
+                "reason": f"{offload_host.QUIET_MARGIN:g} times the longest of {bound['holds']} past released holds "
+                          f"of {source} on this Mac "
+                          f"({bound['longestSeconds']:g}s)"}
+    return {"seconds": lane.get("unmovedMinutes", 15) * 60, "action": "report",
+            "reason": "no measured comparable hold bound on this Mac; report only"}
+
+
 def diagnostic_text(value):
     if not value: return ""
     prefix = value[:DIAGNOSTIC_LIMIT]
     if isinstance(prefix, bytes): prefix = prefix.decode(errors="replace")
     return prefix + (" [truncated]" if len(value) > DIAGNOSTIC_LIMIT else "")
+
+
+def recorded(path):
+    """A retained monitor observation for the lane's receipt, including after a remote run."""
+    try:
+        value = json.loads(Path(path).read_text())
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError): return None
 
 
 def cpu(identities, *, unavailable=None):
@@ -108,6 +144,7 @@ class Monitor:
         self.observed_seconds, self.maximum_gap, self.observed_previous = 0, 0, None
         self.previously_observable = False
         self.observed_wall = None
+        self.root, self.wait = None, None
 
     def observe(self, identities, excluded=(), force=False):
         now, wall = time.monotonic(), time.time()
@@ -146,6 +183,10 @@ class Monitor:
         else: self.maximum = max(self.maximum, quiet)
         threshold = self.settings["seconds"]
         stalled = quiet is not None and quiet >= threshold
+        if not stalled: self.wait = None
+        elif self.wait is None and self.root is not None:
+            from .progress_wait import waiting_on
+            self.wait = waiting_on(identities, self.root)
         self.last = {"run": self.run, "host": socket.gethostname(), "phase": "running", "observedAt": wall,
                      "startedAt": self.began,
                      "quietSeconds": quiet, "thresholdSeconds": threshold, "action": self.settings.get("action", "report"),
@@ -154,7 +195,7 @@ class Monitor:
                      "unobservableSamples": self.unobservable, "reason": self.settings.get("reason"),
                      "lastProgressAt": None if quiet is None else wall - quiet,
                      "processes": [{"pid": pid, "start": start} for pid, start in sorted(work.items())],
-                     "wait": "unknown", "reporter": os.getpid(), "reporterStart": self.reporter_start,
+                     "wait": self.wait or "unknown", "reporter": os.getpid(), "reporterStart": self.reporter_start,
                      "lane": self.log.stem if self.log.name != "run.log" else self.log.parent.name,
                      "observedSeconds": self.observed_seconds, "maximumObservationGapSeconds": self.maximum_gap}
         if not self.publish():
@@ -173,8 +214,9 @@ class Monitor:
         if not stalled:
             self.warned = False
             return None
-        detail = (f"no observed CPU or log progress for {quiet:.1f}s (configured {threshold:g}s); "
-                  f"host {self.last['host']}; owned work PIDs {', '.join(map(str, sorted(work)))}; wait unknown; "
+        detail = (f"no observed CPU or log progress for {quiet:.1f}s (bound {threshold:g}s; "
+                  f"{self.settings.get('reason') or 'project stall setting'}); "
+                  f"host {self.last['host']}; owned work PIDs {', '.join(map(str, sorted(work)))}; wait {self.last['wait']}; "
                   f"observations: {self.status}")
         if not self.warned:
             import sys

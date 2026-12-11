@@ -2283,11 +2283,26 @@ appends the reason to the timing history and leaves the original record and rece
 To do this on another Mac from this Mac, run the project's launcher with those `timing`
 arguments through `qk remote admit --host HOST --`.
 
-**Quiet lanes.** A lane can report when it has made no progress (no log output, no CPU, no new
-process) for a while, with `"stall": {"seconds": 600}` on the admitted lane that does the work,
-never on a group. The current and longest quiet interval go to `results/progress.json`, and
-`qk queue status` and `qk admissions now` show them. Once healthy runs have been measured, the lane
-can stop on a stall:
+**Quiet lanes.** An admitted leaf lane with at least five comparable released holds on its Mac
+stops by default when it has made no progress (no log output, no CPU, no new process) for
+1.5 times the longest of its latest twenty holds. A member with too little history of its own
+can use its group's holds: each member's quiet interval fits inside the whole group hold.
+With fewer holds, or unreadable history, it
+reports only, after fifteen minutes (or its `unmovedMinutes`). A self lane's polling wrapper has
+no default monitor; the admitted lanes doing its work are watched instead. This applies to
+`qk run`, a pre-push hook's lanes and the merge queue, on the Mac that runs the lane.
+
+The current and longest quiet interval go beside the log in `run.progress.json` (a group's
+`lanes/NAME.progress.json`), and the lane receipt keeps them under `stall`, so they also come back
+from another Mac. An explicit `stall` keeps its existing `results/progress.json` path.
+A `compileFirst` step keeps its observations in `compile.progress.json` and in the lane receipt.
+`qk queue status` and `qk admissions now` show live observations. A quiet report names possible blockers outside the current process
+tree: processes still in its groups or holding its pipes. Missing pipe evidence is named too;
+sharing a pipe alone never authorizes stopping another process. Missing CPU or log observations,
+sleep and delayed samples reset the quiet interval.
+
+A project's `stall` setting overrides this default. `"stall": {"seconds": 600, "action": "report"}`
+turns stopping off for that lane, even with history. To declare a different measured stopping bound:
 
 ```json
 "stall": {"seconds": 600, "action": "stop", "reason": "Healthy runs were quiet at most 240 s"}

@@ -31,7 +31,7 @@ import time
 import unittest
 
 from . import function_map, function_recorder, git_state, lane_results, lane_timing, plugins, processes, resources, \
-    run_progress, shims
+    progress, run_progress, shims
 
 # Lines of a failed lane's log printed under its result.
 TAIL = 40
@@ -160,7 +160,7 @@ def keep_skip_evidence(results_directory, skipped):
 
 
 def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_directory=None, fail_fast=False,
-          pace=None, unselected=(), record_skips=False, timing_project=None, stop_when=None):
+          pace=None, unselected=(), record_skips=False, timing_project=None, stop_when=None, stall_policy=None):
     """Run members, (name, lane) pairs, jobs at a time, each with its log at directory/NAME.log and
     its receipt at directory/NAME.json, and return the combined status. judge(name, lane, status, log) is
     a lane's status from its command's and its log, raising ValueError for a run that executed too
@@ -187,6 +187,7 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
     and the group's output.
 
     stop_when is a stop condition shared by all members, such as a confirmed screen lock on their Mac.
+    stall_policy selects each member's own quiet bound on this Mac; without it only explicit stall settings apply.
 
     unselected, (name, lane) pairs, are the group's lanes this run was asked to leave out, as the merge queue asks
     for those whose inputs a batch does not change (vocaro/queuekeeper#289). Each has a log and a receipt that say
@@ -215,6 +216,8 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
                   "skippedTests": None if found is None else found[1], **({"error": detail} if detail else {}),
                   **({"timing": timing} if timing else {})}
         if screen_after is not None: result["screenAfter"] = screen_after
+        if verdict != NOT_SELECTED and (observation := progress.recorded(log.with_suffix(".progress.json"))):
+            result["stall"] = observation
         if verdict != NOT_SELECTED: result.update(lane_timing.timeout_exclusion_fields())
         results[name] = result
         if record_skips and results_directory is not None and verdict == "passed" and found and found[1]:
@@ -231,6 +234,7 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
 
     def one(name, lane):
         log = directory / f"{name}.log"
+        log.with_suffix(".progress.json").unlink(missing_ok=True)
         began = time.monotonic()
         if cut is not None and cut.is_set():
             # Its log says so, rather than an earlier run's staying beside this run's receipt.
@@ -244,9 +248,10 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
                                    timeout=lane.get("timeout", processes.DEFAULT_LIMIT),
                                    on_stop=on_stop, cancel=cut, pace=timed if timed is not None and timed.active() else None,
                                    **({"stop_when": stop_when} if stop_when is not None else {}),
-                                   **({"stall": lane["stall"], "progress_path": results_directory / name / "progress.json"
-                                      if results_directory is not None else directory / f"{name}.progress.json"}
-                                      if "stall" in lane else {}),
+                                   stall=stall_policy(name, lane) if stall_policy else lane.get("stall"),
+                                   progress_path=(results_directory / name / "progress.json"
+                                      if results_directory is not None else log.with_suffix(".progress.json"))
+                                      if "stall" in lane else None,
                                    env=shims.environment(results_environment(results_directory / name, lane=name)
                                        if results_directory is not None else os.environ, root))
             # A member that ended by itself past its own target warns, as it would alone (vocaro/queuekeeper#367).

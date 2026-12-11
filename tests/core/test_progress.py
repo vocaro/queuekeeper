@@ -6,12 +6,65 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 import host_isolation
 from host_isolation import stretched
-from queuekeeper import cli, config, lane_progress, lane_results, parallel, processes, progress, resources
+from queuekeeper import cli, config, lane_progress, lane_results, offload_host, parallel, pre_push, processes, progress, resources
+
+
+class PolicyTests(unittest.TestCase):
+    def test_a_members_own_history_wins_else_its_groups_holds_bound_its_quiet_time(self):
+        for own, expected in (([], 90), ([2] * 5, 3)):
+            with patch.object(offload_host, "past_holds", return_value={"test member": own, "test group": [60] * 5}):
+                settings = progress.policy({}, "test member", "test group")
+            self.assertEqual(settings["seconds"], expected)
+            self.assertEqual(settings["action"], "stop")
+            self.assertIn("test member" if own else "test group", settings["reason"])
+
+    def test_five_local_holds_enable_the_same_measured_bound_as_doctor_without_its_display_floor(self):
+        for held in ([], [2] * 4, [1, 2, 3, 4, 6]):
+            with self.subTest(held=held), patch.object(offload_host, "past_holds", return_value={"test gate": held}) as read:
+                policy = progress.policy({}, "test gate")
+            read.assert_called_once_with({"test gate"})
+            self.assertEqual(policy["action"], "stop" if len(held) >= 5 else "report")
+            self.assertEqual(policy["seconds"], 9 if len(held) >= 5 else 900)
+        with patch.object(offload_host, "past_holds", return_value=None):
+            self.assertEqual(progress.policy({}, "test gate")["action"], "report")
+
+    def test_explicit_report_and_stop_override_history_and_self_wrappers_have_no_default(self):
+        with patch.object(offload_host, "past_holds") as read:
+            for action in ("report", "stop"):
+                setting = {"seconds": 60, "action": action, "reason": "measured by the project"}
+                self.assertIs(progress.policy({"stall": setting}, "test gate"), setting)
+            self.assertIsNone(progress.policy({"resource": "self"}, "test gate"))
+            self.assertIsNone(progress.policy({}))
+        read.assert_not_called()
+
+    def test_default_monitor_reports_with_less_history_and_leaves_cpu_or_output_progress_alone(self):
+        for channel in ("quiet", "cpu", "output", "little-history"):
+            held = [2] * (4 if channel == "little-history" else 5)
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(offload_host, "past_holds", return_value={"test gate": held}):
+                settings = progress.policy({"unmovedMinutes": .05}, "test gate")
+                log = Path(folder) / "run.log"
+                log.touch()
+                monitor = progress.Monitor(settings, log, None)
+                used = [0]
+                with patch.object(progress, "cpu", side_effect=lambda *_a, **_k: {1: ("born", used[0])}), \
+                        contextlib.redirect_stderr(StringIO()) as error:
+                    for moment in range(5):
+                        if channel == "cpu": used[0] = moment
+                        if channel == "output": log.write_text(str(moment))
+                        with patch.object(progress.time, "monotonic", return_value=moment), \
+                                patch.object(progress.time, "time", return_value=moment):
+                            detail = monitor.observe({1: "born"})
+                        self.assertEqual(bool(detail), channel == "quiet" and moment >= 3)
+                if channel == "little-history":
+                    self.assertIn("action report", error.getvalue())
+                    self.assertEqual(monitor.last["state"], "quiet")
 
 
 class QuietTests(unittest.TestCase):
@@ -115,6 +168,25 @@ class CpuTests(unittest.TestCase):
 
 
 class MonitorTests(unittest.TestCase):
+    def test_blocker_evidence_is_published_before_the_stop_and_named_in_the_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "run.log"
+            log.touch()
+            monitor = progress.Monitor({"seconds": 1, "action": "stop"}, log, None)
+            monitor.root = 1
+            blocker = "possible blockers outside the current tree: PID 3 (cat, parent 1), holding a lane pipe"
+            with patch("queuekeeper.progress_wait.waiting_on", return_value=blocker) as diagnose, \
+                    patch.object(progress, "cpu", return_value={1: ("born", 0)}), \
+                    contextlib.redirect_stderr(StringIO()) as error:
+                for moment in (0, 1):
+                    with patch.object(progress.time, "monotonic", return_value=moment), \
+                            patch.object(progress.time, "time", return_value=moment):
+                        detail = monitor.observe({1: "born"})
+                self.assertIn(blocker, detail)
+                self.assertIn(blocker, error.getvalue())
+                self.assertEqual(json.loads(monitor.status.read_text())["wait"], blocker)
+            diagnose.assert_called_once_with({1: "born"}, 1)
+
     def test_the_1200_second_boundary_and_final_work_recheck_are_independent_of_real_time(self):
         # Exact value verification, not a claim that a physical 20-minute run occurred or
         # that this fixture value is calibrated for a production lane.
@@ -320,6 +392,84 @@ class MonitorTests(unittest.TestCase):
 
 
 class LaneTests(unittest.TestCase):
+    def test_a_worker_born_during_blocker_inspection_withdraws_the_default_stop(self):
+        worker = ("import pathlib, sys, time\nhere = pathlib.Path(sys.argv[1])\n"
+                  "while not (here / 'finish').exists(): time.sleep(.01)\n")
+        script = ("import pathlib, subprocess, sys, time\nhere = pathlib.Path(sys.argv[1])\n"
+                  "while not (here / 'spawn').exists(): time.sleep(.01)\n"
+                  f"worker = subprocess.Popen([sys.executable, '-c', {worker!r}, str(here)])\n"
+                  "(here / 'worker.tmp').write_text(str(worker.pid))\n"
+                  "(here / 'worker.tmp').replace(here / 'worker')\nworker.wait()\n")
+        with tempfile.TemporaryDirectory() as folder:
+            here = Path(folder)
+            def inspect(_identities, _root):
+                (here / "spawn").touch()
+                deadline = time.monotonic() + stretched(30)
+                while not (here / "worker").exists():
+                    self.assertLess(time.monotonic(), deadline, "new worker did not start")
+                    time.sleep(.01)
+                return "unknown"
+            def readings(identities, **_options):
+                if (here / "worker").exists() and int((here / "worker").read_text()) in identities:
+                    (here / "finish").touch()
+                return {pid: (start, 0) for pid, start in identities.items()}
+            with patch.object(offload_host, "past_holds", return_value={"test gate": [.7] * 5}), \
+                    patch("queuekeeper.progress_wait.waiting_on", side_effect=inspect), \
+                    patch.object(progress, "cpu", side_effect=readings), contextlib.redirect_stderr(StringIO()):
+                status = processes.run([sys.executable, "-c", script, folder], cwd=folder,
+                                       log_path=here / "run.log", timeout=stretched(30),
+                                       stall=progress.policy({}, "test gate"))
+            self.assertEqual(status, 0)
+            self.assertTrue((here / "finish").exists(), "the final census must observe the new worker before stopping")
+
+    def test_default_stops_a_gate_with_history_in_direct_group_and_pre_push_runs(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"HEAVY_SLOT_DIR": str(Path(folder) / "slots")}):
+            root = Path(folder)
+            lane = {"command": [sys.executable, "-c", "import time; time.sleep(60)"],
+                    "timeout": round(stretched(30))}
+            configuration = {"schemaVersion": 1, "name": "history-test", "lanes": {
+                "gate": lane, "both": {"parallel": ["gate"]}}}
+            (root / "queuekeeper.json").write_text(json.dumps(configuration))
+            # Real journal selection, including the fact that another label's holds do not qualify.
+            history = Path(os.environ["HEAVY_SLOT_DIR"]) / "admissions.jsonl"
+            history.parent.mkdir(parents=True, exist_ok=True)
+            def holds(label):
+                history.write_text("".join(json.dumps({"event": "ended", "outcome": "released", "held": .7,
+                                                      "label": label}) + "\n" for _ in range(5)))
+            holds("history-test gate")
+            readings = lambda ids, **_: {pid: (start, 0) for pid, start in ids.items()} if ids else None
+            def run(_root, name): return cli.main(["--project", folder, "run", "--here", name])
+            with patch.object(progress, "cpu", side_effect=readings), patch.object(cli, "source_identity", return_value={}), \
+                    contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as error:
+                for name in ("gate", "both"):
+                    self.assertEqual(run(root, name), lane_results.UNMEASURED, error.getvalue())
+                direct = json.loads((root / ".build/queuekeeper/gate/source.json").read_text())
+                grouped = json.loads((root / ".build/queuekeeper/both/source.json").read_text())
+                self.assertEqual(direct["stall"]["run"]["state"], "Stalled")
+                self.assertEqual(grouped["lanes"]["gate"]["stall"]["state"], "Stalled")
+                self.assertEqual(list((root / ".build/queuekeeper/both/results/gate").iterdir()), [])
+                # Most group members never take a separate admission. Group-only history qualifies too.
+                holds("history-test both")
+                self.assertEqual(run(root, "both"), lane_results.UNMEASURED, error.getvalue())
+                holds("history-test gate")
+                with patch.object(pre_push, "pushed", return_value=(["tip"], ["code.py"])):
+                    self.assertEqual(pre_push.main(root, configuration, [], StringIO(""), environ={}, run=run),
+                                     lane_results.UNMEASURED, error.getvalue())
+                configuration["lanes"]["gate"] = {**lane, "compileFirst": lane["command"],
+                                                   "command": [sys.executable, "-c", "print('Ran 1 test')"]}
+                (root / "queuekeeper.json").write_text(json.dumps(configuration))
+                self.assertEqual(run(root, "gate"), lane_results.UNMEASURED, error.getvalue())
+            self.assertIn("past released holds", error.getvalue())
+            self.assertIn("BLOCKED: gate was unmeasured", error.getvalue())
+            self.assertEqual(json.loads((root / ".build/queuekeeper/gate/source.json").read_text())["outcome"], "unmeasured")
+            self.assertEqual(json.loads((root / ".build/queuekeeper/gate/compile.progress.json").read_text())["state"],
+                             "Stalled")
+            receipt = json.loads((root / ".build/queuekeeper/gate/source.json").read_text())
+            self.assertEqual(receipt["stall"]["compile"]["state"], "Stalled")
+            self.assertEqual(list((root / ".build/queuekeeper/gate/results").iterdir()), [])
+            self.assertNotIn("Ran 1 test", (root / ".build/queuekeeper/gate/run.log").read_text())
+
     def test_an_unwritable_observation_does_not_stop_the_command_or_change_its_result(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
