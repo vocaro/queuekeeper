@@ -236,14 +236,13 @@ export const register: Register = on => {
     )
     const heading = (id: string, title: string, note: string, holds: boolean) => (
       <Box>
-        {holds ? (
-          <Button
-            key={`section-${id}`}
-            plain
-            label={`${shut.includes(id) ? '▸' : '▾'} ${title}`}
-            onPress={() => update($, closed, list => (list.includes(id) ? list.filter(one => one !== id) : [...list, id]))}
-          />
-        ) : <Text weight="semibold">{title}</Text>}
+        {/* A heading with nothing to fold is a Button too, so that every title starts where the others do. */}
+        <Button
+          key={`section-${id}`}
+          plain
+          label={holds ? `${shut.includes(id) ? '▸' : '▾'} ${title}` : title}
+          onPress={() => holds ? update($, closed, list => (list.includes(id) ? list.filter(one => one !== id) : [...list, id])) : undefined}
+        />
         <Text dimColor wrap="end">{` ${note}`}</Text>
       </Box>
     )
@@ -338,7 +337,7 @@ export const register: Register = on => {
 
         <Box flexDirection="column" gap={Svg ? 1 : 0}>
           {heading('mine', 'This session', mineSummary, rows.length > 0)}
-          {shut.includes('mine') ? null : (
+          {shut.includes('mine') || !rows.length ? null : (
             <Box flexDirection="column" gap={Svg ? 1 : 0} paddingLeft={Svg ? 0 : 2}>
               {own.filter(one => one.rows?.length).flatMap(group => (group.rows ?? []).map(row => (Svg ? card(row) : plainRow(row))))}
             </Box>

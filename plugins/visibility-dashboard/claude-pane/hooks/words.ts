@@ -33,8 +33,10 @@ export function said(text: Said | undefined, now: number): string {
   if (as === 'ago') return `${span(now - at)} ago`
   const when = new Date(at * 1000)
   if (as === 'time') return when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  // A minute is said as a time is, so that a landing and a forecast read alike in the pane; a clock keeps its seconds.
   const two = (n: number) => String(n).padStart(2, '0')
-  const clock = `${two(when.getHours())}:${two(when.getMinutes())}${as === 'clock' ? `:${two(when.getSeconds())}` : ''}`
+  const clock = as === 'minute' ? when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : `${two(when.getHours())}:${two(when.getMinutes())}${as === 'clock' ? `:${two(when.getSeconds())}` : ''}`
   return when.toDateString() === new Date(now * 1000).toDateString()
     ? clock
     : `${when.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${clock}`
