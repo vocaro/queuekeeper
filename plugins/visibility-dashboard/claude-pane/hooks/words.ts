@@ -41,7 +41,3 @@ export function said(text: Said | undefined, now: number): string {
     ? clock
     : `${when.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${clock}`
 }
-
-export function landing(text: string): string {
-  return /^unknown\b/.test(text) ? `landing time ${text}` : `lands ${text}`
-}

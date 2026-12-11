@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Group, Held, Listed, Need, Reading, Row, Section, Target } from '../types'
+import type { Held, Listed, Need, Reading, Row, Target } from '../types'
 import * as svg from './svg'
-import { landing, over, said, span } from './words'
+import { over, said, span } from './words'
 
 // Draws the sections Queuekeeper's dashboard describes as data (its developer guide, "The Now tab's sections"):
 // which entries, words, order and tones is decided there. The pane opens only with /queue, and draws SVG pictures
@@ -12,7 +12,7 @@ const PANE = 'queuekeeper'
 // How often the pane reads the queue: `qk dashboard now` takes about a second, and reads no Mac itself.
 const EVERY = 10_000
 
-const held = atom({ plugin: 'queuekeeper', key: 'held' } as const, { now: 0 }, { shape: 'held-1' })
+const held = atom({ plugin: 'queuekeeper', key: 'held' } as const, { now: 0 }, { shape: 'held-2' })
 const closed = atom({ plugin: 'queuekeeper', key: 'closed' } as const, [], { shape: 'closed-1' })
 const mode = atom({ plugin: 'queuekeeper', key: 'mode' } as const, 'unset', { shape: 'mode-1' })
 
@@ -22,28 +22,16 @@ const scope = atom({ plugin: 'queuekeeper', key: 'scope' } as const, '', { shape
 const here = atom({ plugin: 'queuekeeper', key: 'here' } as const, '', { shape: 'here-1' })
 const repositories = atom({ plugin: 'queuekeeper', key: 'repositories' } as const, [], { shape: 'repositories-1' })
 
-/** The most waiting entries listed; the rest are counted. */
-const WAITING_SHOWN = 6
-
 const TONES: Record<string, string> = { good: 'success', danger: 'error', warning: 'warning', active: 'suggestion', unknown: 'inactive' }
-
-const groups = (sections: Section[]): Group[] =>
-  sections.filter(one => one.kind === 'lists').flatMap(one => one.groups ?? [])
 
 async function sessionId($: EngineInterface): Promise<string> {
   return (await $.env.get('CLAUDE_CODE_HOST_SESSION_ID')) || (await $.env.get('CLAUDE_CODE_SESSION_ID')) || ''
 }
 
-// This session's repository, named as the server names it: by its main checkout's folder.
-async function hereName($: EngineInterface): Promise<string> {
-  const git = await $.process.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'])
-  return git.exitCode === 0 ? git.stdout.trim().replace(/\/\.git$/, '').split('/').pop() ?? '' : ''
-}
-
-async function command($: EngineInterface, more: string[]): Promise<{ sections: Section[]; repositories?: Listed[] }> {
-  const ran = await $.process.run(['qk', 'dashboard', 'now', '--json', ...more])
-  if (ran.exitCode === 0) return JSON.parse(ran.stdout) as { sections: Section[]; repositories?: Listed[] }
-  throw new Error(ran.stderr.trim().split('\n').pop()?.slice(0, 200) || 'qk dashboard now failed')
+async function command($: EngineInterface, scope: string, session: string): Promise<Reading> {
+  const ran = await $.process.run(['qk', 'dashboard', 'pane', '--session', session, ...(scope ? ['--scope', scope] : [])])
+  if (ran.exitCode === 0) return JSON.parse(ran.stdout) as Reading
+  throw new Error(ran.stderr.trim().split('\n').pop()?.slice(0, 200) || 'qk dashboard pane failed')
 }
 
 async function refresh($: EngineInterface): Promise<void> {
@@ -53,20 +41,15 @@ async function refresh($: EngineInterface): Promise<void> {
     await update($, held, () => ({ now, fault: 'This session has no ID to find its entries by.' }))
     return
   }
-  const name = await hereName($)
-  await update($, here, () => name)
   const chosen = await read($, scope)
   try {
-    // qk reads the queue and what Queuekeeper keeps of the Macs, whether or not the dashboard's server runs.
-    const which = chosen === 'all' ? ['--all'] : chosen && chosen !== name ? ['--repository', chosen] : []
-    const [all, mine] = [await command($, which), await command($, [...which, '--session', session])]
-    if (all.repositories) {
-      const listed = all.repositories.map(({ name, level, headline, waiting }) => ({ name, level, headline, waiting }))
-      await update($, repositories, () => listed)
-    }
-    const found: Reading = { all: all.sections, mine: mine.sections, at: await $.clock.now() }
+    const found = await command($, chosen, session)
+    if (chosen !== await read($, scope)) return
+    await update($, here, () => found.here)
+    await update($, repositories, () => found.repositories)
     await update($, held, () => ({ reading: found, now: found.at }))
   } catch (error) {
+    if (chosen !== await read($, scope)) return
     const fault = error instanceof Error ? error.message : String(error)
     await update($, held, (was: Held) => ({ ...(was.reading ? { reading: was.reading } : {}), fault, now }))
   }
@@ -125,7 +108,6 @@ export const register: Register = on => {
     const Svg = e.surface !== 'terminal' && 'Svg' in ui ? ui.Svg : undefined
     const { reading, fault, now: last } = await read($, held)
     const shut = await read($, closed)
-    const session = await sessionId($)
     const now = last / 1000
     const chosen = await read($, scope)
     const name = await read($, here)
@@ -163,21 +145,9 @@ export const register: Register = on => {
       )
     }
 
-    const verdict = reading.all.find(one => one.kind === 'verdict')
-    const own = groups(reading.mine)
-    const needed = reading.mine.filter(one => one.kind === 'needs')
-    const needs = needed.flatMap(one => one.rows ?? []).filter(one => !one.quiet)
-    const notices = needed.flatMap(one => one.rows ?? []).filter(one => one.quiet)
-    // A server from before quiet rows says no line for them: then they are drawn as the rest are.
-    const noticeLine = needed.map(one => one.quiet).find(Boolean)
-    if (!noticeLine) needs.push(...notices.splice(0))
-    const testing = groups(reading.all).find(one => one.id === 'testing')
-    const waiting = groups(reading.all).find(one => one.id === 'next')
-    const rows = own.flatMap(one => one.rows ?? [])
-    const gates = testing?.gates ?? []
-    // A server from before the sections had a brief says the queue's own summary.
-    const lists = reading.mine.find(one => one.kind === 'lists')
-    const mineSummary = said(lists?.brief ?? lists?.summary, now)
+    const { verdict, needs, notices, noticeLine, mine: rows, gates, notes, roundSummary,
+      waiting: waitingRows, waitingSummary, waitingRemainder } = reading
+    const mineSummary = said(reading.mineSummary, now)
 
     // A link to a page of the web (an issue, say) alone: the dashboard's own pages may not be served, and the
     // desktop app opens https links alone.
@@ -222,11 +192,7 @@ export const register: Register = on => {
           {linked(row.title, row.link)}
         </Box>
         <Text dimColor tabular>
-          {[
-            row.place ? `number ${row.place} in line` : '',
-            ...(row.landing ? [landing(said(row.landing, now))] : (row.facts ?? []).map(one => said(one, now))),
-            said(row.age ?? row.time, now),
-          ].filter(Boolean).join(' · ')}
+          {(row.paneFacts ?? []).map(one => said(one, now)).filter(Boolean).join(' · ')}
         </Text>
       </Box>
     )
@@ -237,15 +203,10 @@ export const register: Register = on => {
           {linked(row.title, row.link)}
         </Box>
         <Text dimColor tabular>
-          {[
-            row.place ? `number ${row.place} in line` : '',
-            ...(row.landing ? [landing(said(row.landing, now))] : (row.facts ?? []).map(one => said(one, now))),
-            said(row.age ?? row.time, now),
-          ].filter(Boolean).join(' · ')}
+          {(row.paneFacts ?? []).map(one => said(one, now)).filter(Boolean).join(' · ')}
         </Text>
       </Box>
     )
-    const waitingRows = waiting?.rows ?? []
 
     return (
       <Box flexDirection="column" gap={1}>
@@ -308,16 +269,16 @@ export const register: Register = on => {
           {heading('mine', 'This session', mineSummary, rows.length > 0)}
           {shut.includes('mine') || !rows.length ? null : (
             <Box flexDirection="column" gap={Svg ? 1 : 0} paddingLeft={Svg ? 0 : 2}>
-              {own.filter(one => one.rows?.length).flatMap(group => (group.rows ?? []).map(row => (Svg ? card(row) : plainRow(row))))}
+              {rows.map(row => Svg ? card(row) : plainRow(row))}
             </Box>
           )}
         </Box>
 
         <Box flexDirection="column" gap={Svg ? 1 : 0}>
-          {heading('round', 'Current round', [gates.length ? `${gates.length} ${gates.length === 1 ? 'gate' : 'gates'}` : '', testing?.rows?.length ? `${testing.rows.length} testing` : ''].filter(Boolean).join(' · ') || 'idle', gates.length + (testing?.notes?.length ?? 0) > 0)}
+          {heading('round', 'Current round', roundSummary, gates.length + notes.length > 0)}
           {shut.includes('round') ? null : (
             <Box flexDirection="column" gap={Svg ? 1 : 0} paddingLeft={Svg ? 0 : 2}>
-              {(testing?.notes ?? []).map(note => <Text color="warning">{said(note, now)}</Text>)}
+              {notes.map(note => <Text color="warning">{said(note, now)}</Text>)}
               {gates.map(gate => Svg ? (
                 (() => {
                   // How long it has run stands across from its title, over the bar; under the bar its facts, and
@@ -364,17 +325,17 @@ export const register: Register = on => {
 
         {Svg && waitingRows.length ? (
           <Box flexDirection="column" gap={1}>
-            {heading('line', 'Waiting', `${waitingRows.length} in line`, true)}
+            {heading('line', 'Waiting', waitingSummary, true)}
             {shut.includes('line') ? null : (
               // One line an entry, in the order it is taken: its place, its subject, and whose it is.
               <Box flexDirection="column">
-                {waitingRows.slice(0, WAITING_SHOWN).map((row, i) => {
-                  const mine = row.session === session
+                {waitingRows.map(row => {
+                  const mine = row.yours
                   return (
                     <Box key={`waiting-${row.id}`} justifyContent="space-between" gap={2}>
                       {/* minWidth 0 lets the subject shrink below its own width and be cut, not push whose it is off. */}
                       <Box flexGrow={1} flexShrink={1} minWidth={0} gap={1}>
-                        <Text dimColor tabular>{String(row.place ?? i + 1)}</Text>
+                        <Text dimColor tabular>{String(row.linePlace)}</Text>
                         <Text color={mine ? 'suggestion' : undefined} weight={mine ? 'semibold' : undefined} wrap="truncate-end">{row.title}</Text>
                       </Box>
                       <Box flexShrink={0}>
@@ -383,7 +344,7 @@ export const register: Register = on => {
                     </Box>
                   )
                 })}
-                {waitingRows.length > WAITING_SHOWN ? <Text dimColor>{`and ${waitingRows.length - WAITING_SHOWN} more`}</Text> : null}
+                {waitingRemainder ? <Text dimColor>{waitingRemainder}</Text> : null}
               </Box>
             )}
           </Box>

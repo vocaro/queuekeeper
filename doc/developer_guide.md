@@ -2789,7 +2789,15 @@ itself: `readings.ask` starts `readings.refresh` in a process of its own when th
 under `readings.lock`, and the next call has them. The server's Farm panel and doctor reading keep
 theirs there too (`store_fleet`, `store_doctor`). Before any is kept the Macs' and devices' signs are
 `unknown`. It exits 2 when the queue cannot be read, or `--repository` names none the dashboard
-shows. The Claude pane reads this alone, so that it never depends on the server running.
+shows.
+
+Both conversation panes use `command.pane` and `pane_sections` for a single snapshot, the notice
+fold, the round summary and the waiting list. Claude calls `qk dashboard pane`; the Codex plugin
+starts `qk dashboard codex-mcp`, a local stdio server that advertises a thread entry point and serves
+the HTML in `static/codex-pane.html`. The Codex pane asks the MCP Apps bridge for fresh readings
+while visible and scopes its entries and gates to the chat. The server uses the host's thread ID
+when present, then an explicit chat link; without either it returns only the verdict and general
+queue notices. Both panes read locally without the web server.
 
 Sections are plain JSON, with no markup, style names or addresses. **Draw every text as text, never
 as markup**, since subjects and reasons are whatever was committed or logged. A key with nothing to

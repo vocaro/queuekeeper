@@ -10,7 +10,7 @@ export type Row = {
   age?: Said
   /** Where every repository is shown, the repository it belongs to. */
   tag?: { repository: string }; link?: Target; facts?: Said[]; time?: Said
-  place?: number; landing?: Said; landingBrief?: string; session?: string; state?: string
+  place?: number; landing?: Said; landingBrief?: string; session?: string; state?: string; paneFacts?: Said[]
 }
 export type Need = {
   id: string; level: string; title: string; text: string; reason?: string; time?: Said; links?: { text: string; link: Target }[]
@@ -37,8 +37,13 @@ export type Section = {
   quiet?: string
 }
 export type Reading = {
-  /** The sections of this session's entries alone, and of the whole queue. */
-  mine: Section[]; all: Section[]
+  verdict: Section | null
+  needs: Need[]; notices: Need[]; noticeLine?: string
+  mine: Row[]; mineSummary?: Said
+  gates: Gate[]; notes: Said[]; roundSummary: string
+  waiting: (Row & { yours: boolean; linePlace: number })[]
+  waitingSummary: string; waitingRemainder: string
+  here: string; repositories: Listed[]
   /** When they were read. */
   at: number
 }
