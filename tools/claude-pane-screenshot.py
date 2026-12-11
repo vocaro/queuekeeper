@@ -59,9 +59,9 @@ test('picture', async ($, on) => {
   on('command.register', () => ({ value: { command: 'queue' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
-  on('http.fetch', (_, e: any) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(
-    e.url.endsWith('/api/repositories') ? answers.listed : e.url.includes('session=') ? answers.mine : answers.all) } }))
+  // The pane reads `qk dashboard now`, answered here with the fixtures' sections: this session's with --session.
+  on('process.run', (_, e: any) => ({ value: { exitCode: e.argv[0] === 'qk' ? 0 : 128, isStdoutTruncated: false, isStderrTruncated: false, stderr: '',
+    stdout: e.argv[0] === 'qk' ? JSON.stringify({ ...(e.argv.includes('--session') ? answers.mine : answers.all), repositories: answers.listed }) : '' } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.command.run({ args: '', origin: { kind: 'human' }, presentation: 'foreground', command: 'queue' } as any)
   await clock.advance(10)
@@ -113,6 +113,8 @@ def paint(node):
         if props.get("marginTop"): style.append(f"margin-top:{STEPS.get(props['marginTop'], props['marginTop'] * CELL if isinstance(props['marginTop'], (int, float)) else CELL)}px")
         if props.get("paddingLeft"): style.append(f"padding-left:{props['paddingLeft'] * CELL}px")
         if "flexShrink" in props: style.append(f"flex-shrink:{props['flexShrink']}")
+        if "flexGrow" in props: style.append(f"flex-grow:{props['flexGrow']}")
+        if "minWidth" in props: style.append(f"min-width:{props['minWidth']}")
         framed = props.get("borderStyle")
         if framed:
             style.append(f"border-color:var(--{props.get('borderColor', 'line')})")
@@ -122,6 +124,8 @@ def paint(node):
         classes = ["text"] + (["dim"] if props.get("dimColor") else []) + (["tabular"] if props.get("tabular") else [])
         weight = "font-weight:600;" if props.get("weight") == "semibold" or props.get("bold") else ""
         color = f"color:var(--{props['color']});" if props.get("color") else ""
+        # Every wrap but the default keeps a line on one row and cuts it with an ellipsis, as the app does.
+        if props.get("wrap") not in (None, "wrap"): color += "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;"
         return f'<span class="{" ".join(classes)}" style="{weight}{color}">{inner}</span>'
     if kind == "Button":
         return f'<span class="text button">{html.escape(props.get("label", ""))}</span>'

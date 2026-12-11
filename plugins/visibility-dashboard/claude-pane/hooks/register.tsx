@@ -199,7 +199,7 @@ export const register: Register = on => {
     const noticesOpen = shut.includes('notices:open')
     const noticeRow = (need: Need) => (
       <Box flexDirection="column" paddingLeft={Svg ? 1 : 2}>
-        <Text wrap="end">{need.text}</Text>
+        <Text>{need.text}</Text>
         {where(need)}
       </Box>
     )
@@ -212,7 +212,7 @@ export const register: Register = on => {
           label={holds ? `${shut.includes(id) ? '▸' : '▾'} ${title}` : title}
           onPress={() => holds ? update($, closed, list => (list.includes(id) ? list.filter(one => one !== id) : [...list, id])) : undefined}
         />
-        <Text dimColor wrap="end">{` ${note}`}</Text>
+        <Text dimColor>{` ${note}`}</Text>
       </Box>
     )
     const card = (row: Row) => (
@@ -258,7 +258,7 @@ export const register: Register = on => {
         {verdict && Svg ? (
           <Box flexDirection="column" borderStyle="round" borderColor={TONES[svg.tone(verdict.level)] ?? 'inactive'} paddingX={1}>
             <Text color={TONES[svg.tone(verdict.level)]} weight="semibold">{`● ${verdict.label ?? ''}`}</Text>
-            <Text dimColor wrap="end">{said(verdict.summary, now)}</Text>
+            <Text dimColor>{said(verdict.summary, now)}</Text>
             {verdict.forecast?.bar ? (() => {
               const { from, to, late } = verdict.forecast.bar
               const words = said(verdict.forecast.text, now)
@@ -279,7 +279,7 @@ export const register: Register = on => {
             {needs.map(need => Svg ? (
               <Box flexDirection="column" borderStyle="round" borderColor={need.level === 'danger' ? 'error' : 'warning'} paddingX={1}>
                 <Text color={need.level === 'danger' ? 'error' : 'warning'} weight="semibold">{need.title}</Text>
-                <Text wrap="end">{need.text}</Text>
+                <Text>{need.text}</Text>
                 {need.reason ? <Text dimColor>{need.reason}</Text> : null}
                 {where(need)}
               </Box>
@@ -322,7 +322,7 @@ export const register: Register = on => {
                 (() => {
                   // How long it has run stands across from its title, over the bar; under the bar its facts, and
                   // across from them when it should be done.
-                  const facts = <Text dimColor wrap="end">{(gate.facts ?? []).map(one => said(one, now)).filter(Boolean).join(' · ')}</Text>
+                  const facts = <Text dimColor>{(gate.facts ?? []).map(one => said(one, now)).filter(Boolean).join(' · ')}</Text>
                   const drawn = svg.gate(gate, now)
                   // Framed as the cards above it are, each gate apart from the next.
                   const frame = { flexDirection: 'column', borderStyle: 'round', borderColor: drawn?.late ? 'warning' : 'inactive', paddingX: 1 } as const
@@ -337,7 +337,7 @@ export const register: Register = on => {
                       <Box flexDirection="column" marginTop={1}>
                         <Svg source={drawn.bar.source} height={drawn.bar.height} alt={[`${gate.title}: ${drawn.ran}`, drawn.then, ...(gate.facts ?? []).map(one => said(one, now))].filter(Boolean).join(', ')} isInteractive />
                         <Box justifyContent="space-between" gap={2} marginTop="xs">
-                          <Box flexShrink={1}><Text dimColor wrap="end">{gate.bar?.brief ?? ''}</Text></Box>
+                          <Box flexShrink={1}><Text dimColor>{gate.bar?.brief ?? ''}</Text></Box>
                           <Box flexShrink={0}><Text {...tone} dimColor={!drawn.late}>{drawn.then}</Text></Box>
                         </Box>
                       </Box>
@@ -372,7 +372,8 @@ export const register: Register = on => {
                   const mine = row.session === session
                   return (
                     <Box key={`waiting-${row.id}`} justifyContent="space-between" gap={2}>
-                      <Box flexShrink={1} gap={1}>
+                      {/* minWidth 0 lets the subject shrink below its own width and be cut, not push whose it is off. */}
+                      <Box flexGrow={1} flexShrink={1} minWidth={0} gap={1}>
                         <Text dimColor tabular>{String(row.place ?? i + 1)}</Text>
                         <Text color={mine ? 'suggestion' : undefined} weight={mine ? 'semibold' : undefined} wrap="truncate-end">{row.title}</Text>
                       </Box>
