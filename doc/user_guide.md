@@ -5184,6 +5184,12 @@ conversation.
 - A gate being tested has a bar of how long it has run, with its usual range shaded and labeled under
   it, such as "usually 18–20m". The line under the bar says how long it has run and when it should be
   done, or how far over its usual range it is, in amber.
+- What needs attention is a framed card each, with its repository, how long ago and any GitHub
+  link. Flaky tests, which need no one now, fold into one closed line such as "3 flaky tests, each
+  tracked by an issue"; open it for each test with its issue. The desktop app opens `https:` links
+  alone, so the dashboard's own pages are not linked there.
+- With no dashboard server, the pane asks no Mac and no device, so an idle queue is "All quiet"
+  with the Macs and devices said to be unread; while work runs or waits, it says it can't tell.
 - **Waiting** draws the line of waiting entries in order, with this session's filled in; hover over
   one for its subject and when it may land.
 - In a terminal the pane draws the same sections as text, since a terminal draws no pictures.

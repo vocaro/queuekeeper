@@ -107,6 +107,30 @@ test('a landing with no estimate says its time is unknown, not that it lands unk
   await ui.unmount()
 })
 
+test('flaky tests fold under one line, closed, and open to each one\'s repository, age and issue', async ($, on) => {
+  const flaky = { id: 'f', level: 'notice', title: 'Flaky', text: 'tests.test_a.A.test_one', quiet: true, repository: 'queuekeeper',
+    time: { at: AT - 7200, as: 'ago' }, links: [{ text: 'Issue 7', link: { to: 'url', url: 'https://github.com/o/r/issues/7' } }] }
+  const back = { id: 'b', level: 'warning', title: 'Came back', text: 'Fix it', repository: 'queuekeeper', time: { at: AT - 60, as: 'ago' },
+    links: [{ text: 'Entry', link: { to: 'entry', repository: 'queuekeeper', entry: 'qk1' } }] }
+  const needs = { id: 'attention', kind: 'needs', heading: 'Needs attention', summary: '2 items', rows: [back, flaky],
+    quiet: '1 flaky test tracked by an issue' }
+  const clock = engine(on, { fetch: served(() => [...of([row], []), needs] as unknown as Section[]) })
+  await opened($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^Came back$/ })).toBeDefined()
+  // The dashboard's own address is no link the desktop app opens.
+  expect(await ui.find({ type: 'Link', text: /Entry/ })).toBeUndefined()
+  expect((await ui.find({ key: 'notices' }))?.text).toMatch(/▸ 1 flaky test tracked by an issue/)
+  expect(await ui.find({ type: 'Text', text: /tests\.test_a/ })).toBeUndefined()
+  await ui.press({ key: 'notices' })
+  expect(await ui.find({ type: 'Text', text: /^tests\.test_a\.A\.test_one$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^queuekeeper · 2h 0m ago$/ })).toBeDefined()
+  expect(JSON.stringify(await ui.find({ type: 'Link' }))).toMatch(/https:\/\/github\.com\/o\/r\/issues\/7/)
+  await ui.press({ key: 'notices' })
+  expect(await ui.find({ type: 'Text', text: /tests\.test_a/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('the waiting line marks this session\'s entries', async ($, on) => {
   const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([other, row], []) })) })
   await opened($, clock)

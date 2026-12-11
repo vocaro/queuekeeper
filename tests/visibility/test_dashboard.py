@@ -1122,6 +1122,13 @@ class EveryRepository(Fixture):
         self.assertEqual((progress["short"], shared["short"]), ("alpha: Waiting 20m for a Mac", macs["short"]))
         quiet = queue.verdict([("alpha", gamma, None), ("beta", gamma, None)])
         self.assertEqual((quiet["label"], quiet["sentence"]), ("All quiet", "Nothing is waiting in any of the 2 repositories."))
+        # A quiet queue whose Macs and devices nobody asked (`qk dashboard now`, health.assess's unasked) is quiet still.
+        unasked = queue_part("alpha", health_=verdict_of("quiet", health.IDLE, "All quiet",
+            health.sign("macs", health.UNKNOWN, "no Mac's reading was made", "Macs not read"),
+            health.sign("devices", health.UNKNOWN, "the devices were not read", "Devices not read")))
+        found = queue.verdict([("alpha", unasked, None), ("beta", unasked, None)])
+        self.assertEqual((found["level"], found["label"], found["sentence"]), ("idle", "All quiet",
+            "Nothing is waiting in any of the 2 repositories. The Macs and devices were not read here."))
         unread = queue.verdict([("alpha", gamma, None), ("beta", None, "no queue")])
         self.assertEqual((unread["label"], unread["sentence"]), ("Can't tell", "beta cannot be read. The other one is fine."))
         # A device every queue shares that no Mac reaches: stuck while a queue is busy, needing the owner while all are idle.
@@ -1351,6 +1358,7 @@ class Command(Fixture):
         state = mq.snapshot(self.repo)
         for entry, session in zip(state["waiting"], ("s1", "s2")): entry["agentSession"] = session
         self.addCleanup(queue.DOCTOR.clear)
+        self.addCleanup(setattr, queue, "UNASKED", queue.UNASKED)  # the command asks no Mac, for this process
         def asked(*words):
             printed, errors = io.StringIO(), io.StringIO()
             with patch("sys.stdout", printed), patch("sys.stderr", errors), \

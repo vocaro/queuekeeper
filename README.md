@@ -206,7 +206,7 @@ claude plugin install queuekeeper@queuekeeper
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/claude-pane-light.png">
-    <img src="assets/claude-pane.png" alt="The Claude pane in the Claude desktop app's side panel, showing all repositories: the verdict in a framed card with a bar to when the queue should clear, a flaky test needing attention, this session's two entries, the current round's gates, each with its usual range shaded and labeled under its bar and how long it has run, and the line of entries waiting, this session's filled in." width="50%">
+    <img src="assets/claude-pane.png" alt="The Claude pane in the Claude desktop app's side panel, showing all repositories: the verdict in a framed card with a bar to when the queue should clear, a folded line for a flaky test tracked by an issue, this session's two entries, the current round's gates, each with its usual range shaded and labeled under its bar and how long it has run, and the line of entries waiting, this session's filled in." width="50%">
   </picture>
 </p>
 

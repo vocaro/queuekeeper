@@ -8,7 +8,12 @@ export type Row = {
   id: string; title: string; pill?: { text: string; tone: string }; link?: Target; facts?: Said[]; time?: Said
   place?: number; landing?: Said; landingBrief?: string; session?: string; state?: string
 }
-export type Need = { id: string; level: string; title: string; text: string; reason?: string; time?: Said; links?: { text: string; link: Target }[] }
+export type Need = {
+  id: string; level: string; title: string; text: string; reason?: string; time?: Said; links?: { text: string; link: Target }[]
+  repository?: string
+  /** A notice that needs no one now, such as a flaky test: drawn folded under its section's quiet line. */
+  quiet?: boolean
+}
 export type Gate = {
   id: string; title: string; link?: Target; facts?: Said[]; time?: Said; state?: string
   bar?: { from: number; low: number; high: number; lateAt: number; text: Said; usual?: string; due?: Said }
@@ -24,6 +29,8 @@ export type Section = {
   level?: string; label?: string; text?: string; signs?: Sign[]; forecast?: Forecast
   /** A lists section's line about one session's entries, when the sections are one session's. */
   brief?: Said
+  /** A needs section's line for its quiet rows, such as "3 flaky tests, each tracked by an issue". */
+  quiet?: string
 }
 export type Reading = {
   /** The sections of this session's entries alone, and of the whole queue. */

@@ -44,10 +44,10 @@ DEVICES = {"devices": [{"name": "Test iPad", "connection": "connected", "state":
            "connectionError": None, "deferredTo": None}
 
 
-def assess(found, events=None, readings="well", record=DEVICES, findings=(), log_changed=NOW - 20):
+def assess(found, events=None, readings="well", record=DEVICES, findings=(), log_changed=NOW - 20, unasked=False):
     return health.assess(found, journal() if events is None else events, now=NOW,
                          readings=macs() if readings == "well" else readings, record=record, findings=list(findings),
-                         modified=lambda path: log_changed)
+                         modified=lambda path: log_changed, unasked=unasked)
 
 
 def levels(found):
@@ -140,6 +140,19 @@ class Verdict(unittest.TestCase):
         self.assertEqual((found["verdict"], found["exitStatus"]), ("quiet", health.HEALTHY))
         self.assertIn("The last entry landed 10m ago", found["sentence"])
         self.assertEqual(assess(state(waiting=0), readings=None)["verdict"], "unknown")
+
+    def test_a_caller_that_asks_no_mac_calls_an_idle_queue_quiet_and_says_what_it_did_not_read(self):
+        # `qk dashboard now` asks no Mac and no device: with no work to need them, they decide nothing.
+        found = assess(state(waiting=0), readings=None, record=None, unasked=True)
+        self.assertEqual((found["verdict"], found["label"], found["exitStatus"]), ("quiet", "All quiet", health.HEALTHY))
+        self.assertEqual(found["sentence"], "Nothing is waiting. The last entry landed 10m ago. The Macs and devices were not read here.")
+        self.assertEqual((levels(found)["macs"], levels(found)["devices"]), ("unknown", "unknown"))
+        self.assertTrue(assess(state(waiting=0), readings=None, unasked=True)["sentence"].endswith(" The Macs were not read here."))
+        # Work waiting or running needs them, and a reading that failed is still unknown.
+        self.assertEqual(assess(state({"began": NOW - 300}), readings=None, unasked=True)["verdict"], "unknown")
+        self.assertEqual(assess(state({"began": NOW - 300}, waiting=0), readings=None, unasked=True)["verdict"], "unknown")
+        failed = macs(second={"error": "ssh: connect to host build-host: Operation timed out"})
+        self.assertEqual(assess(state(waiting=0), readings=failed, unasked=True)["verdict"], "unknown")
 
     def test_a_device_a_gate_waits_for_that_is_not_connected_stops_it(self):
         record = {**DEVICES, "devices": [{"name": "Test iPad", "connection": "notDetected", "state": "held"}]}

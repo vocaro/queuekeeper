@@ -342,11 +342,18 @@ def lower(text):
     return text if word.startswith("Mac") or not word[1:2].islower() else text[:1].lower() + text[1:]
 
 
-def assess(state, journal, now=None, readings=None, record=None, findings=None, modified=None):
+# What a sign an unasking caller did not read is of, in assess's sentence.
+UNREAD = {"macs": "Macs", "devices": "devices"}
+
+
+def assess(state, journal, now=None, readings=None, record=None, findings=None, modified=None, unasked=False):
     """The verdict on the queue from what was read: state is merge_queue.snapshot's, journal the events oldest first,
     readings each Mac's (macs), record the devices' (devices), findings doctor's (merge_queue.diagnose), modified a
-    function from a log's path to when it last changed, or None when it cannot be read. Returns {verdict, level,
-    label, sentence, signs, forecast, findings, exitStatus}."""
+    function from a log's path to when it last changed, or None when it cannot be read. unasked says that the caller
+    asks no Mac and no device, as `qk dashboard now` does not: then, with nothing running or waiting, the Macs and
+    devices it did not read (None, not a reading that failed) decide nothing, since no work needs them yet, and the
+    queue is quiet with them said to be unread. `qk queue health` asks them, so a quiet queue is quiet only with its
+    Macs confirmed. Returns {verdict, level, label, sentence, signs, forecast, findings, exitStatus}."""
     now = time.time() if now is None else now
     modified = modified or changed_at
     usual = usual_gate(journal)
@@ -357,7 +364,10 @@ def assess(state, journal, now=None, readings=None, record=None, findings=None, 
     by = lambda level: [item for item in found if item["level"] == level]
     waiting, held = state.get("waiting") or [], state.get("held")
     expected = forecast(state, usual, now, found[0]["level"])
-    unknown = "; ".join(item["text"] for item in by(UNKNOWN))
+    idle = not held and not waiting and not (state.get("round") or {}).get("round")
+    unread = [item for item, input_ in ((found[2], readings), (found[3], record))
+              if unasked and idle and input_ is None and item["level"] == UNKNOWN]
+    unknown = "; ".join(item["text"] for item in by(UNKNOWN) if item not in unread)
     also = f" What could not be checked: {unknown}." if unknown else ""
     if held:
         owner = str(held).startswith("for the owner")
@@ -391,7 +401,7 @@ def assess(state, journal, now=None, readings=None, record=None, findings=None, 
         verdict, level, label = "quiet", IDLE, "All quiet"
         landed = [event["time"] for event in journal if event.get("kind") == "entry.landed"]
         sentence = "Nothing is waiting." + (f" The last entry landed {span(now - max(landed))} ago." if landed else "") \
-            + " The Macs are ready."
+            + (f" The {' and '.join(UNREAD[item['name']] for item in unread)} were not read here." if unread else " The Macs are ready.")
     status = HEALTHY if verdict in ("good", "quiet") else UNKNOWN_STATUS if verdict == "unknown" else ATTENTION
     return {"verdict": verdict, "level": level, "label": label, "sentence": sentence, "signs": found,
             "summary": summary(verdict, sentence, found, held, waiting, expected, findings),
