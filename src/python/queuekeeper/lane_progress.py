@@ -14,6 +14,10 @@ import time
 from . import lane_wait
 
 LIMIT, MAX_BYTES, FRESH = 128, 65536, 15
+# Seconds `ps` may take to name when processes started. It answers at once, and a Mac loaded by a gate's many test
+# processes can still keep it waiting past one second, which made a live process look gone (vocaro/queuekeeper#516).
+# The bound only ends a `ps` that hangs.
+PS_SECONDS = 20
 VARIABLE = "QUEUEKEEPER_LANE_PROGRESS_RUN"
 
 
@@ -29,7 +33,7 @@ def starts(pids):
     if not pids: return {}
     try:
         found = subprocess.run(["ps", "-p", ",".join(map(str, sorted(set(pids)))), "-o", "pid=,lstart="],
-                               capture_output=True, text=True, timeout=1, stdin=subprocess.DEVNULL)
+                               capture_output=True, text=True, timeout=PS_SECONDS, stdin=subprocess.DEVNULL)
         return {int(parts[0]): " ".join(parts[1:]) for line in found.stdout.splitlines()
                 if len(parts := line.split()) == 6 and parts[0].isdigit()}
     except (OSError, ValueError, subprocess.SubprocessError): return {}
