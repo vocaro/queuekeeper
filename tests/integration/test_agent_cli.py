@@ -95,13 +95,15 @@ class AgentCli(Fixture):
                  "gateLog": "/pruned/gate.log", "rerunLogs": [f"/pruned/rerun-{n}.log" for n in range(3)],
                  "trackerError": "tracker unavailable", "mac": "build-host"}
 
-        def settle(_seconds):
+        def settle(seconds):
+            self.assertEqual(seconds, mq.POLL)
             queue.record(queue.read(identifier), state=mq.LANDED, landedAs="a" * 40, flakes=[flake])
 
         for command in (("queue", "wait", identifier), ("land", "feature", "--wait")):
             with self.subTest(command=command):
                 queue.save(original)
-                with patch.object(mq, "add", return_value=identifier), patch.object(mq.time, "sleep", settle):
+                # A subprocess can sleep while waiting for Git before the queue wait starts.
+                with patch.object(mq, "add", return_value=identifier), patch.object(mq, "time", wraps=time, sleep=settle):
                     status, result, progress = self.invoke(*command, "--json")
                 self.assertEqual(status, 0)
                 self.assertEqual(result["state"], mq.LANDED)
