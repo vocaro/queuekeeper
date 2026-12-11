@@ -1,0 +1,23 @@
+name: SettingsTemplateProbe
+options:
+  bundleIdPrefix: org.queuekeeper.probes
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: '17.0'
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGNING_ALLOWED: NO
+    SWIFT_VERSION: '6.0'
+targets:
+  SettingsTemplateProbe:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - SettingsTests.swift
+schemes:
+  SettingsTemplateProbe:
+    build:
+      targets:
+        SettingsTemplateProbe: [test]
+    test:
+      targets:
+        - SettingsTemplateProbe
