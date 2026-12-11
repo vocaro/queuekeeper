@@ -281,8 +281,9 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1}>
-        <Box justifyContent="space-between">
+        <Box justifyContent="space-between" alignItems="center">
           {picker}
+          <Text dimColor>{`Read at ${said({ at: reading.at / 1000, as: 'time' }, now)} · every ${(reading.dashboard ? SERVER_EVERY : COMMAND_EVERY) / 1000}s`}</Text>
         </Box>
         {fault ? <Text color="warning">{`Not updated for ${span(now - reading.at / 1000)}: ${fault}`}</Text> : null}
 
@@ -345,7 +346,7 @@ export const register: Register = on => {
         </Box>
 
         <Box flexDirection="column" gap={Svg ? 1 : 0}>
-          {heading('round', 'Current round', gates.length ? `${gates.length} ${gates.length === 1 ? 'gate' : 'gates'} · ${testing?.rows?.length ?? 0} testing` : 'idle', gates.length + (testing?.notes?.length ?? 0) > 0)}
+          {heading('round', 'Current round', [gates.length ? `${gates.length} ${gates.length === 1 ? 'gate' : 'gates'}` : '', testing?.rows?.length ? `${testing.rows.length} testing` : ''].filter(Boolean).join(' · ') || 'idle', gates.length + (testing?.notes?.length ?? 0) > 0)}
           {shut.includes('round') ? null : (
             <Box flexDirection="column" gap={Svg ? 1 : 0} paddingLeft={Svg ? 0 : 2}>
               {(testing?.notes ?? []).map(note => <Text color="warning">{said(note, now)}</Text>)}
@@ -393,7 +394,7 @@ export const register: Register = on => {
             {shut.includes('line') ? null : (
               (() => {
                 const chips = svg.line(waitingRows, session, now)
-                return <Svg source={chips.source} width={chips.width} height={chips.height} alt={`${waitingRows.length} entries waiting`} isInteractive />
+                return <Svg source={chips.source} width={chips.width} height={chips.height} alt={`${waitingRows.length} ${waitingRows.length === 1 ? 'entry' : 'entries'} waiting`} isInteractive />
               })()
             )}
           </Box>
