@@ -143,7 +143,9 @@ os.environ.pop("QUEUEKEEPER_TEST_SELECTION", None)
 # cache a stale build may clear, its self lane, app registrations, device window and owner, the toolkit it dispatched,
 # or the project checkout it named (vocaro/queuekeeper#69), which a lane a test runs names for itself, or the unmoved
 # bound it declares, which a test's admission would otherwise record as its own (vocaro/queuekeeper#70).
-for variable in (cli.parallel.RESULTS_VARIABLE, "QUEUEKEEPER_STALE_MODULES_ROOT", cli.SELF_LANE, 'QUEUEKEEPER_APP_REGISTRATIONS_RUN',
+# Its lane name must not identify a simulator listing a fixture reads or keeps (vocaro/queuekeeper#508).
+for variable in (cli.parallel.RESULTS_VARIABLE, cli.parallel.LANE_VARIABLE, "QUEUEKEEPER_STALE_MODULES_ROOT",
+                 cli.SELF_LANE, 'QUEUEKEEPER_APP_REGISTRATIONS_RUN',
                  'QUEUEKEEPER_DEVICE_WINDOW', 'QUEUEKEEPER_DEVICE_OWNER', "QUEUEKEEPER_ROOT",
                  "QUEUEKEEPER_COPY", "QUEUEKEEPER_INSTALLED",
                  cli.PROJECT_CHECKOUT_VARIABLE, cli.resources.UNMOVED_VARIABLE):

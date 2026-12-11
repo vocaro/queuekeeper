@@ -1108,10 +1108,12 @@ class LaneGroupTests(unittest.TestCase):
         names = ["first", "second"]
         lanes = {name: {"command": [sys.executable, "-c", inspect, parallel.LANE_VARIABLE, name]} for name in names}
         self.configure({**lanes, "group": {"parallel": names}})
-        for lane in ("first", "group"):
-            with self.subTest(lane=lane):
-                status, output = self.run_lane("--here", lane)
-                self.assertEqual(status, 0, output)
+        with patch.dict(os.environ, {parallel.LANE_VARIABLE: "enclosing"}):
+            for lane in ("first", "group"):
+                with self.subTest(lane=lane):
+                    status, output = self.run_lane("--here", lane)
+                    self.assertEqual(status, 0, output)
+                    self.assertEqual(os.environ[parallel.LANE_VARIABLE], "enclosing")
 
     def meet(self, mine, theirs, limit):
         return {"command": [sys.executable, "-c", RENDEZVOUS, str(self.root / mine), str(self.root / theirs), str(limit)],
