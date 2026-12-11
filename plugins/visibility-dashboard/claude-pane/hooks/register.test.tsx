@@ -167,7 +167,8 @@ test('with no server the command answers, and a section folds', async ($, on) =>
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /Dashboard not running/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /no entries/ })).toBeDefined()
-  expect(await ui.find({ key: 'section-mine' })).toBeUndefined()
+  // With nothing to fold its title has no fold mark, but stands where the others do.
+  expect((await ui.find({ key: 'section-mine' }))?.text).toBe('This session')
   expect(await ui.find({ type: 'Text', text: /gate · this Mac/ })).toBeDefined()
   await ui.press({ key: 'section-round' })
   expect(await ui.find({ type: 'Text', text: /gate · this Mac/ })).toBeUndefined()
