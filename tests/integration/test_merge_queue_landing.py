@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT / "src/python"))
 from queuekeeper import agent_results, cli, config as configuration, landing_proofs, merge_queue as mq, offload_host
 import host_isolation
 
+from test_support.farm import mac
 from test_support.queue import Fixture, run
 from test_support.queue_parts import REFUSED
 
@@ -120,6 +122,105 @@ class EntryIdentifiers(Fixture):
             for name in sessions: os.environ.pop(name, None)
             second, = self.add("by-hand")
         self.assertNotIn("agent", self.state(second))
+
+
+class ConcurrentFarmLandings(Fixture):
+    def peer(self, *, independent=False):
+        checkout = self.base / "peer"
+        origin = self.origin
+        if independent:
+            origin = self.base / "independent.git"
+            shutil.copytree(self.origin, origin)
+        run(self.repo, "git", "clone", "-q", str(origin), str(checkout))
+        return checkout
+
+    def add_branch(self, root, branch):
+        run(root, "git", "checkout", "-qb", branch, "origin/main")
+        (root / branch).write_text(branch)
+        run(root, "git", "add", branch)
+        run(root, "git", "commit", "-qm", f"Add {branch}")
+        with patch.object(mq.Queue, "start"):
+            return mq.add(root, branch)
+
+    def test_same_origin_on_another_mac_warns_and_its_ended_worker_does_not(self):
+        peer = self.peer()
+        local_state, peer_state = self.base / "local-admission", self.base / "peer-admission"
+        def ask(host, request, **options):
+            self.assertEqual(host, "peer-mac")
+            self.assertTrue(offload_host.active_landing(request["activeLanding"], local_state))
+            return {"active": offload_host.active_landing(request["activeLanding"], peer_state)}
+
+        stated = io.StringIO()
+        with contextlib.ExitStack() as active, patch.object(mq.remote, "ask", side_effect=ask), \
+                patch.object(mq.farm, "read", return_value=[mac("peer-mac", state=mq.farm.PAUSED)]), \
+                contextlib.redirect_stderr(stated):
+            with patch.object(offload_host, "admission_directory", return_value=peer_state):
+                active.enter_context(mq.advertise_landing(mq.landing_identity(peer)))
+            with patch.object(offload_host, "admission_directory", return_value=local_state):
+                first = self.add_branch(self.repo, "first")
+                self.assertIn("active landing on peer-mac", stated.getvalue())
+                self.assertEqual(self.state(first)["state"], mq.QUEUED)
+                active.close()
+                stated.seek(0)
+                stated.truncate()
+                second = self.add_branch(self.repo, "second")
+                self.assertEqual(self.state(second)["state"], mq.QUEUED)
+                self.assertNotIn("active landing", stated.getvalue())
+        self.assertTrue(offload_host.landing_marker(mq.landing_identity(peer), peer_state).is_file())
+
+    def test_independent_projects_can_land_while_the_other_mac_has_a_worker(self):
+        peer = self.peer(independent=True)
+        local_state, peer_state = self.base / "local-admission", self.base / "peer-admission"
+        peer_entry = self.add_branch(peer, "peer-file")
+        drain = mq.Worker.drain
+        check = mq.concurrent_landing
+        local_entries = []
+        remote_macs = [mac("local-mac")]
+
+        def observe(identity):
+            with patch.object(mq.farm, "read", return_value=remote_macs):
+                check(identity)
+
+        def ask(host, request, **options):
+            directory = peer_state if host == "peer-mac" else local_state
+            return {"active": offload_host.active_landing(request["activeLanding"], directory)}
+
+        def overlap(worker):
+            if worker.queue.root == peer:
+                self.assertTrue(offload_host.active_landing(mq.landing_identity(peer), peer_state))
+                remote_macs[:] = [mac("peer-mac")]
+                try:
+                    with patch.object(offload_host, "admission_directory", return_value=local_state):
+                        local_entries.append(self.add_branch(self.repo, "local-file"))
+                        self.assertEqual(mq.run(self.repo), 0)
+                finally:
+                    remote_macs[:] = [mac("local-mac")]
+            return drain(worker)
+
+        stated = io.StringIO()
+        with patch.object(offload_host, "admission_directory", return_value=peer_state), \
+                patch.object(mq, "concurrent_landing", side_effect=observe), \
+                patch.object(mq.remote, "ask", side_effect=ask), patch.object(mq.Worker, "drain", overlap), \
+                patch.object(mq.Worker, "catch_up"), patch.object(mq, "scan_labeled"), \
+                contextlib.redirect_stderr(stated), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mq.run(peer), 0)
+        local, = local_entries
+        self.assertEqual(self.state(local)["state"], mq.LANDED)
+        self.assertEqual(mq.Queue(peer).read(peer_entry)["state"], mq.LANDED)
+        self.assertNotIn("active landing", stated.getvalue())
+
+    def test_identity_uses_push_origin_and_an_unreachable_mac_is_advisory(self):
+        peer = self.peer(independent=True)
+        run(self.repo, "git", "remote", "set-url", "--push", "origin", "git@github.com:Example/Project.git")
+        run(peer, "git", "remote", "set-url", "--push", "origin", "https://github.com/example/project")
+        self.assertEqual(mq.landing_identity(self.repo), mq.landing_identity(peer))
+        with patch.object(mq.farm, "read", return_value=[mac("peer-mac", state=mq.farm.PAUSED)]), \
+                \
+                patch.object(mq.remote, "ask", side_effect=mq.remote.Unreachable("unreachable", "check the connection")), \
+                contextlib.redirect_stderr(io.StringIO()) as stated:
+            entry = self.add_branch(self.repo, "feature")
+        self.assertEqual(self.state(entry)["state"], mq.QUEUED)
+        self.assertNotIn("active landing", stated.getvalue())
 
 
 class GateReceiptReuse(Fixture):

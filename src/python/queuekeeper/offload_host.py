@@ -39,7 +39,8 @@ SINCE, an epoch time, for `qk admissions usage`; given `{"waitLog": SINCE}`, the
 that ended from SINCE, for `qk admissions waits` (wait_log); given `{"admissionsNow": 1}`, who holds and who waits for its
 admission now, for `qk admissions now` (admissions_now); given `{"screen": true}`, whether its console screen is locked, for
 `qk host screen --remote` (screen); given `{"checkpointHold": STEP}`, one step of a checkpoint hold on its copy of
-the farm's holds, for `qk checkpoint-hold` (checkpoint_hold).
+the farm's holds, for `qk checkpoint-hold` (checkpoint_hold); given `{"activeLanding": ID}`, whether a queue for that
+push destination is active on this Mac.
 """
 import base64
 import contextlib
@@ -1566,6 +1567,26 @@ def admission_directory():
     """Where the admission log is: a HEAVY_SLOT_DIR namespace's own, else in the account's durable state."""
     return Path(os.environ["HEAVY_SLOT_DIR"]) if os.environ.get("HEAVY_SLOT_DIR") else \
         Path(pwd.getpwuid(os.getuid()).pw_dir) / ADMISSION_STATE
+
+
+def landing_marker(identity, directory=None):
+    """The persistent lock inode for a push destination. Keep the file when the last worker ends."""
+    return (admission_directory() if directory is None else directory) / "landings" / f"{identity}.lock"
+
+
+def active_landing(identity, directory=None):
+    """Only a held lock counts, so an ended or crashed process leaves no active landing."""
+    if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
+        return None
+    try:
+        with landing_marker(identity, directory).open("rb") as marker:
+            try: fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError: return True
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    return False
 
 
 def slot_directory():
@@ -3603,6 +3624,7 @@ def answer(request):
             {"error": f"this Mac's toolkit reads admissionsNow version {NOW_SCHEMA}, not {request['admissionsNow']!r}"}
     if "screen" in request: return screen()
     if "checkpointHold" in request: return checkpoint_hold(request["checkpointHold"])
+    if "activeLanding" in request: return {"active": active_landing(request["activeLanding"])}
     if "sandbox" in request: return sandbox_check()
     if "leftovers" in request or "device" in request:
         reaped = reap(request["leftovers"], **request["reap"]) if "reap" in request else None
@@ -4865,7 +4887,7 @@ if __name__ == "__main__":
     if "keepUnlocked" in request: sys.exit(keep_unlocked(request["keepUnlocked"]))
     if "reattach" in request: sys.exit(reattach(request["reattach"]))
     if {"toolchain", "join", "leftovers", "device", "keychain", "foreground", "pressure", "capacity", "admissionLog",
-            "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "sandbox", "checkpointHold",
+            "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "sandbox", "checkpointHold", "activeLanding",
             *MOVED_REQUESTS} \
             & request.keys():
         print(json.dumps(answer(request)))

@@ -1193,6 +1193,8 @@ class FarmMacSettle(Fixture):
         among them is raised, as remote.ask raises for another Mac it cannot reach. Yields the requests."""
         asked = []
         def ask(host, request, timeout=None):
+            if "activeLanding" in request:
+                return {"active": False}
             asked.append((host, request))
             said = answers[min(len(asked) - 1, len(answers) - 1)]
             if isinstance(said, Exception): raise said

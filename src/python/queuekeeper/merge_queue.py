@@ -833,6 +833,60 @@ def github_repository(url):
     return name.lower() if re.fullmatch(r"[\w.-]+/[\w.-]+", name) else None
 
 
+def landing_identity(root):
+    """Match the destination the worker pushes to without sharing its URL or credentials."""
+    try:
+        origin = git(root, "remote", "get-url", "--push", "origin", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    url = origin.stdout.strip() if origin.returncode == 0 else ""
+    if not url: return None
+    repository = github_repository(url)
+    destination = f"github.com/{repository}" if repository else url
+    return hashlib.sha256(os.fsencode(destination)).hexdigest()
+
+
+@contextlib.contextmanager
+def advertise_landing(identity):
+    """Several local processes can advertise one origin. Loss of observation must not stop a landing."""
+    with contextlib.ExitStack() as files:
+        if identity is not None:
+            with contextlib.suppress(OSError):
+                marker = offload_host.landing_marker(identity)
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                held = files.enter_context(marker.open("ab"))
+                fcntl.flock(held, fcntl.LOCK_SH)
+        yield
+
+
+def concurrent_landing(identity):
+    """Warn only on an affirmative, bounded read of another Mac's landing lock."""
+    if identity is None:
+        return
+    try:
+        # A paused Mac still accepts its own local landings.
+        hosts = {mac["ssh"]: mac["name"] for mac in farm.read()}
+        if not hosts:
+            return
+        readings = remote.read_macs(hosts, lambda host: remote.ask(host, {"activeLanding": identity}, timeout=3),
+                                    3, name=hosts.__getitem__)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    active = [name for name, reading in readings.items()
+              if isinstance(reading, dict) and reading.get("active") is True]
+    if active:
+        print(f"queue: warning: this repository also has an active landing on {', '.join(active)}; "
+              "a concurrent push can require this gate to run again", file=sys.stderr, flush=True)
+
+
+def start_after_submission(queue):
+    """Advertise before probing, so simultaneous submissions can see each other before their workers start."""
+    identity = landing_identity(queue.root)
+    with advertise_landing(identity):
+        queue.start()
+        concurrent_landing(identity)
+
+
 def git_operations():
     """(status, None) of GitHub's Git Operations, such as operational or partial_outage, or (None, why not)."""
     asked = urllib.request.Request(GITHUB_STATUS, headers={"User-Agent": "queuekeeper", "Accept": "application/json"})
@@ -3077,7 +3131,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
             raise Refused(f"{same['id']} already holds {tip[:12]}; --alone cannot be changed on a queued entry")
         print(f"{same['id']} already holds {tip[:12]} ({same['state']})")
         if flags and not same.get("alone"): promote(queue, same, flags)
-        queue.start()
+        start_after_submission(queue)
         return same["id"]
     # A closed queue takes nothing new, whatever its options, and replaces nothing (vocaro/queuekeeper#32): before the
     # checks, which cost a trial and a preflight run, and again under the lock that saves the entry. A closure past its
@@ -3166,7 +3220,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
         if name in flags: print(f"queue: {identifier} {asked_for(name)}{because(flags)}")
     why = queue.held()
     if why: print(f"queue: {identifier} waits, since the queue is held {why}", file=sys.stderr)
-    queue.start()
+    start_after_submission(queue)
     if not quiet_wait:
         print("nothing else is needed for it to land; to be told at once if it comes back, run as a background "
               f"command: {qk_said(['queue', 'wait', identifier], root, anywhere=True)}")
@@ -10739,12 +10793,17 @@ def run(root, *, if_waiting=False):
     queue = Queue(root)
     progress, tries, lock = carried(), 0, kept_lock()
     while True:
-        with queue.worker(lock) as free:
+        with queue.worker(lock) as free, contextlib.ExitStack() as observation:
             lock = None
             if not free: return 0
             # The launcher's look, every two minutes, is when a label a person added is noticed (queue_labeled).
             if if_waiting and not queue.held(): look_at_pull_requests(root)
             if if_waiting and (queue.held() or not queue.waiting()): return 0
+            if queue.waiting():
+                identity = landing_identity(root)
+                observation.enter_context(advertise_landing(identity))
+                # A submission can end before the worker starts. Check again once the worker is visible.
+                concurrent_landing(identity)
             # A gate its worker's crash left running holds a slot and admission this worker needs.
             remote.stop_dead_dispatches()
             # And a scratch worktree a killed `qk land` or worker left, once its record proves its maker gone.

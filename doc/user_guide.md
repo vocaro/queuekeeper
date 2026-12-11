@@ -1014,6 +1014,11 @@ that test's issue before you land again, so the flake becomes somebody's to fix.
   failure, the failed tests waiting to rerun alone, then each rerun with its log and what its
   admission waits for.
 
+If you submit a landing from a farm Mac while another Mac is landing to the same push destination,
+`qk land` and `qk queue add` warn when they can see the other landing. Both queues can continue.
+Git still refuses a push that would overwrite the other Mac's landing, so a gate may have to run
+again. A Mac that cannot answer the check does not hold the queue.
+
 ### No verdict is not a failure
 
 A lane ends as **passed**, **failed** or **unmeasured**. A timeout, a lost connection, a Mac too
