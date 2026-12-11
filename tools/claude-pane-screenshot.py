@@ -110,6 +110,7 @@ def paint(node):
         if props.get("alignItems"): style.append(f"align-items:{props['alignItems']}")
         if props.get("marginTop"): style.append(f"margin-top:{props['marginTop'] * CELL}px")
         if props.get("paddingLeft"): style.append(f"padding-left:{props['paddingLeft'] * CELL}px")
+        if "flexShrink" in props: style.append(f"flex-shrink:{props['flexShrink']}")
         framed = props.get("borderStyle")
         if framed:
             style.append(f"border-color:var(--{props.get('borderColor', 'line')})")
