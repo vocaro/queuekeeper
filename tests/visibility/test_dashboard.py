@@ -941,7 +941,7 @@ class Panels(Fixture):
         self.assertEqual(first["entries"][0]["link"], {"to": "entry", "repository": "beta", "entry": "e1"})
         self.assertEqual([(chip["tone"], chip["label"], chip["after"], chip["title"]) for chip in first["chips"]],
                          [("bad", "gate", " · exited 1", "gate: exited 1, 1m 15s. Opens its log."),
-                          ("run", "stacked lint", " · 20s so far", "stacked lint: running, 20s"), ("ok", "docs", None, "docs: passed")])
+                          ("running", "stacked lint", " · 20s so far", "stacked lint: running, 20s"), ("ok", "docs", None, "docs: passed")])
         self.assertEqual(first["chips"][0]["link"], {"to": "log", "repository": "beta", "log": "r1-gate.log"})
         self.assertEqual(first["flaky"][0]["issueLink"], {"text": "issue 7", "link": {"to": "url", "url": "https://x/issues/7"}})
         self.assertIn("agent/one", first["find"].split("\n"))

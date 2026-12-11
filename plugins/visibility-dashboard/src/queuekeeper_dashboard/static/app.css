@@ -415,7 +415,7 @@ ol.rows.next > li::after { content: counter(place); position: absolute; left: 0;
 .lanechip { font: var(--text-micro)/1.7 var(--mono); padding: 0 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); white-space: nowrap; text-decoration: none; }
 a.lanechip:hover { border-color: var(--accent); }
 .lanechip.ok::before { content: "✓ "; color: var(--good); } .lanechip.bad { border-color: var(--bad); background: var(--bad-bg); } .lanechip.bad::before { content: "✕ "; color: var(--bad); }
-.lanechip.run { border-color: var(--accent); } .lanechip.run::before { content: "◐ "; color: var(--accent); } .lanechip.unknown::before { content: "? "; color: var(--note); }
+.lanechip.running { border-color: var(--accent); } .lanechip.running::before { content: "◐ "; color: var(--accent); } .lanechip.unknown::before { content: "? "; color: var(--note); }
 .activity button.more { font: inherit; font-size: var(--text-small); color: var(--accent); background: none; border: 0; padding: 10px 0 0; cursor: pointer; }
 .pill.removed { background: var(--soft); color: var(--muted); }
 .logs .lanepick { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; }
