@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk run` and `qk admit` read macOS process start times from the kernel when its timestamp format matches `ps`, preserving PID identity comparisons and the `ps` fallback for other locales or when the kernel cannot answer (#493).
+
 - A canceled or timed-out merge-queue gate now stops a journaled run left on another Mac when its local dispatcher ended before forwarding the stop, freeing the remote admission and checkout without waiting for the next dispatch or worker start (vocaro/queuekeeper#53).
 
 - `qk queue doctor` reports whether this repository has automatic login recovery, even while a worker runs. A missing launcher is a note; an installed launcher with an invalid plist, missing executable or Python, unverifiable signature, or unavailable or disabled launchd registration is a finding (exit 1), with repair steps. `--json` includes `launcher` with its status, message and remedy. The check starts and changes nothing (vocaro/queuekeeper#58).

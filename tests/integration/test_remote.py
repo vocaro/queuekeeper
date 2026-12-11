@@ -42,6 +42,7 @@ from queuekeeper import waiting
 import host_isolation
 from host_isolation import stretched
 from test_support import farm as farm_fixture
+from test_support.runtime_images import delete_image, write_inventory
 
 # Shard the fake-farm dispatch tests individually: together their real Queuekeeper runs can bound the suite.
 # RemoteReportingTests groups the short, in-process controls separately.
@@ -9870,7 +9871,7 @@ class LeftoverCensusTests(unittest.TestCase):
 # `simctl runtime match list -j` prints there. FAKE_RUNTIMES/catalog holds what xcodebuild downloads, and
 # FAKE_ADD_FAIL makes simctl refuse every image it is given. Nothing reaches the real runtimes.
 # These queries only read fixture text. Answer them without starting Python for each inventory of each Mac;
-# the image listings and mutations below still read and change the actual fake images.
+# mutations below still change the actual fake images and publish their inventories afterward.
 RUNTIME_QUERIES = """#!/bin/sh
 store="$FAKE_RUNTIMES/$FAKE_MAC"
 case "$#:$*" in
@@ -9879,22 +9880,27 @@ case "$#:$*" in
         else printf 'Xcode 27.2\\nBuild version 27B48\\n'; fi ;;
     '5:simctl runtime match list -j') cat "$store/matches.json" ;;
     '4:simctl list devices -j') cat "$store/devices.json" ;;
+    '4:simctl list runtimes -j')
+        if [ -f "$store/runtimes.json" ]; then cat "$store/runtimes.json"
+        else printf '{"runtimes": []}\\n'; fi ;;
+    '4:simctl runtime list -j')
+        if [ -f "$store/images.json" ]; then cat "$store/images.json"
+        else printf '{}\\n'; fi ;;
     *) exec "$FAKE_RUNTIME_PYTHON" "$FAKE_RUNTIME_XCRUN" "$@" ;;
 esac
 """
 RUNTIME_XCRUN = """#!PYTHON
 import json, os, pathlib, shutil, sys
+sys.path.insert(0, os.environ["FAKE_RUNTIME_TESTS"])
+from test_support.runtime_images import delete_image, inventories, write_inventory
 runtimes = pathlib.Path(os.environ["FAKE_RUNTIMES"])
 store, arguments = runtimes / os.environ["FAKE_MAC"], sys.argv[1:]
-
-def held():
-    for image in sorted(store.glob("*.asset/AssetData/Restore/*.dmg")):
-        with image.open("rb") as file: yield image, json.loads(file.readline())
 
 def install(image, record):
     target = store / f"{record['build']}.asset/AssetData/Restore/{record['build']}.dmg"
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(image, target)
+    write_inventory(store)
 
 def log(name):
     with (store / name).open("a") as file: print(" ".join(arguments), file=file)
@@ -9909,23 +9915,13 @@ if arguments[:2] == ["xcodebuild", "-downloadPlatform"]:
     print("Downloading iOS Simulator: 100%")
     with offered.open("rb") as file: install(offered, json.loads(file.readline()))
 elif arguments == ["simctl", "list", "runtimes", "-j"]:
-    print(json.dumps({"runtimes": [{"name": record["name"], "buildversion": record["build"], "isAvailable": True}
-                                   for _, record in held()]}))
+    print(json.dumps(inventories(store)[0]))
 elif arguments == ["simctl", "runtime", "list", "-j"]:
-    print(json.dumps({record["build"]: {
-        "build": record["build"], "identifier": record["build"], "kind": "Patchable Cryptex Disk Image",
-        "path": str(image.parents[1]), "sizeBytes": image.stat().st_size + bool(record.get("unreadable")),
-        "state": "Ready", "version": record["name"].split()[-1], "supportedArchitectures": ["arm64"],
-        "platformIdentifier": "com.apple.platform.iphonesimulator",
-        "runtimeBundlePath": f"/Library/Developer/CoreSimulator/Volumes/{record['build']}/{record['name']}.simruntime",
-        "runtimeIdentifier": "com.apple.CoreSimulator.SimRuntime." + record["name"].replace(" ", "-").replace(".", "-"),
-        "lastUsedAt": record.get("lastUsedAt"),
-    } for image, record in held()}))
+    print(json.dumps(inventories(store)[1]))
 elif arguments[:3] == ["simctl", "runtime", "delete"]:
     log("deletes.log")
-    found = [image for image, record in held() if record["build"] == arguments[3]]
-    if not found: sys.exit(1)
-    shutil.rmtree(found[0].parents[2])
+    try: delete_image(store, arguments[3])
+    except LookupError: sys.exit(1)
 elif arguments[:3] == ["simctl", "runtime", "add"]:
     log("adds.log")
     if os.environ.get("FAKE_ADD_FAIL"):
@@ -10137,6 +10133,7 @@ class RemoteRuntimeTests(unittest.TestCase):
             "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_HOME": str(self.home), "HOME": str(self.local),
             "FAKE_SHELL": str(tools / "login-shell"), "FAKE_RUNTIMES": str(self.runtimes), "FAKE_MAC": "here",
             "FAKE_DEVELOPER": str(self.developer), "FAKE_RUNTIME_PYTHON": sys.executable,
+            "FAKE_RUNTIME_TESTS": str(Path(__file__).resolve().parents[1]),
             "FAKE_RUNTIME_XCRUN": str(tools / "runtime-xcrun")})
         self.environment.start()
         farm_fixture.use(self, "fake")
@@ -10157,6 +10154,7 @@ class RemoteRuntimeTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps({"name": name, "build": build, **record}).encode() + b"\n"
         path.write_bytes(line + build.encode().ljust(IMAGE - len(line), b"\0"))
+        write_inventory(self.runtimes / mac)
         return path
 
     def give(self, mac, runtimes):
@@ -10400,7 +10398,7 @@ class RemoteRuntimeTests(unittest.TestCase):
         self.assertEqual(self.users(), {"24Z434": (["Example iPhone 1"], None),
                                         "24Z5423a": (["Example iPhone 1"], None)})
         # One build of an identifier supersedes nothing.
-        shutil.rmtree(self.runtimes / "here/24Z434.asset")
+        delete_image(self.runtimes / "here", "24Z434")
         self.assertEqual(self.users(), {"24Z5423a": (["Example iPhone 1"], None)})
 
     def test_a_stamp_reads_alike_on_python_3_9(self):

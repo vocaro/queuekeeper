@@ -2235,7 +2235,15 @@ class ProcessStartTests(unittest.TestCase):
     def test_a_process_that_may_not_start_ps_reads_the_start_from_the_kernel(self):
         expected = process_start(os.getpid())
         refused = PermissionError(1, "Operation not permitted")
-        with patch.object(resources.subprocess, "run", side_effect=refused) as run:
+        kernel = resources.kernel_start
+        first = {os.getpid(), 99999999}
+        def after_refusal(pid):
+            if pid in first:
+                first.remove(pid)
+                raise OSError("try ps before the sandbox's kernel fallback")
+            return kernel(pid)
+        with patch.object(resources, "kernel_start", side_effect=after_refusal), \
+                patch.object(resources.subprocess, "run", side_effect=refused) as run:
             self.assertEqual(process_start(os.getpid()), expected)
             self.assertIsNone(process_start(99999999))
         self.assertEqual(run.call_count, 2)
