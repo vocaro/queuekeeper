@@ -76,6 +76,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - `queuekeeper_apple.simulators.matrix.bundle_results` now returns a `BundleResults` named tuple (`executed`, `skipped`, `unmeasured`) and `queuekeeper_apple.voiceover.guard.run_again` a `Ran` (`status`, `transcript`, `stopped`), as `hold_mute` returns a `MuteHold`, in the order they returned them, so code that unpacks them keeps working. The user guide now says to build a stubbed Queuekeeper function's result with the type it exports, never a bare tuple, so a renamed or removed field fails your own tests (vocaro/queuekeeper#479).
 - `qk remote admit -- qk ...` runs a leading `qk` on the other Mac as the Queuekeeper toolkit sent with the command, so the Mac needs no `qk` on its PATH; before, it failed there with `Command did not start: No such file or directory: 'qk'`. `qk doctor` notes a farm Mac that has no `qk` on its login PATH (`python3 tools/install-checkout.py` in its checkout adds one).
 
+- `qk devices finder-window FOLDER` creates a Finder window under the foreground run's resident observer and closes it before releasing the screen (vocaro/queuekeeper#99). Python drivers can use `queuekeeper_mac_desktop.finder_windows.create(folder)`. Cleanup checks the same lease and current user's Finder process, retires destroyed references, verifies destruction, and records `finderWindows`; observer loss leaves windows alone and is logged. Tab bars and full-screen windows are left alone to protect other tabs; use standalone windows. A close without verified destruction keeps the foreground uncertain and held. `record-window` remains evidence only.
+
 ## 2.0.0 - 2026-12-07
 
 ### Breaking changes

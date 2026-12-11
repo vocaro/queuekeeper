@@ -2477,6 +2477,31 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
 
 ### Foreground internals
 
+- **Creator-owned Finder windows** (`finder_windows.py`, `finder_accessibility.py`). The foreground
+  guard provides a private Unix socket to child drivers through `QUEUEKEEPER_FINDER_ENDPOINT`.
+  `devices finder-window FOLDER` asks that service to create a window; it never adopts a window
+  supplied by numeric ID. The service's single thread subscribes to Finder's creation events before
+  making a window on a private temporary folder, correlates one observed creation by that folder's
+  random name, subscribes to destruction, and sets the requested target before returning an opaque
+  token. Titles and folder paths are not written into the lease or cleanup log.
+  Destruction permanently retires the window reference and its descendants. Cleanup drains events,
+  checks the same lease and Finder PID/start while holding the device-record lock, presses the retained
+  window's close button, and waits for its destruction notification. A lost event source or process,
+  failed callback, changed lease, or ambiguous creation closes nothing further; saved tokens are
+  evidence only, never recovery locators. `QUEUEKEEPER_FINDER_WINDOWS=off` disables the service in
+  tests, which use fake observers. The admitted live checks are `tools/finder-window-probe.py` and
+  `tools/finder-window-smoke.py`; run each with `qk remote admit --foreground -- python3 SCRIPT`.
+  An attempted close whose destruction cannot be verified marks the lease uncertain and keeps it held.
+  Destruction alone can also mean a hidden AX element: a read-only Finder query confirms that the
+  creation's numeric ID is absent before reporting a verified close. An ID still present is left alone.
+  Finder is resolved only among the current user's processes, including after fast user switching.
+  A bounded walk of window chrome refuses tab bars before configuration or closing, without reading
+  tab titles or folder contents. Full-screen windows are refused because their tab chrome can live
+  outside that tree. Cleanup never presses a tab group's red close button.
+  The retained window must also still be in Finder's application children: inactive tabs retain
+  window references without exposing the selected tab's tab bar, and are left alone.
+  `tools/finder-window-tabs.py` checks that behavior through an owned tab group on an empty Finder
+  baseline, using the same foreground-admitted command as the other live checks.
 - **The lease.** On another Mac the foreground is that Mac's own `mac-foreground` entry. `foreground.slot`
   reserves it as `queuekeeper PID on MAC`, records its process as the active run and sets
   `QUEUEKEEPER_DEVICE_OWNER` so drivers' checks pass. The check confirms the run by its start time,

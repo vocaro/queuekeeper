@@ -220,6 +220,8 @@ os.environ["QUEUEKEEPER_DIAGNOSTIC_REPORTS"] = str(ROOT / "diagnostic-reports")
 os.environ.pop("QUEUEKEEPER_CRASH_REPORT_TEXT", None)
 os.environ['QUEUEKEEPER_DEVICE_LOG_WATCH'] = "off"
 os.environ['QUEUEKEEPER_QUIT_OPENED_APPS'] = "off"
+os.environ['QUEUEKEEPER_FINDER_WINDOWS'] = "off"
+os.environ.pop('QUEUEKEEPER_FINDER_ENDPOINT', None)
 # Nor does any command a test runs start an upkeep of the device record apart from itself (queuekeeper_mobile.upkeep,
 # vocaro/queuekeeper#230), nor does an upkeep a test runs post a banner on this Mac for the owner
 # (queuekeeper_mac_desktop.owner_notice, vocaro/queuekeeper#174). A test of either clears it.
@@ -391,7 +393,7 @@ ISOLATION = {name: os.environ[name] for name in (
     "QUEUEKEEPER_RUN_FREE_GB", "QUEUEKEEPER_DISK_LOW_GB", "QUEUEKEEPER_DISK_GOAL_GB",
     "QUEUEKEEPER_CRASH_DIALOG_RECORD", "QUEUEKEEPER_DIAGNOSTIC_REPORTS", 'QUEUEKEEPER_DEVICE_LOG_WATCH', offload_host.SCROLL_BARS_RECORDING,
     offload_host.DISPLAY_RECORDING, offload_host.HEALTH_RECORDING, "QUEUEKEEPER_EVIDENCE_RETRY", cli.REAP_SWITCH, offload_host.PINS_DIRECTORY, 'QUEUEKEEPER_QUIT_OPENED_APPS', 'QUEUEKEEPER_DEVICE_UPKEEP',
-    'QUEUEKEEPER_OWNER_NOTICE', TOLD,
+    'QUEUEKEEPER_OWNER_NOTICE', 'QUEUEKEEPER_FINDER_WINDOWS', TOLD,
     remote.RESPONSIBLE, "QUEUEKEEPER_DEVICE_LISTING", "QUEUEKEEPER_ADB_LISTING", "QUEUEKEEPER_DEVICE_PROBE",
     "QUEUEKEEPER_DEVICE_RECORD")}
 

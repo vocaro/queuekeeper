@@ -4507,6 +4507,19 @@ recorded prompt dates and leaves the macOS consent decision with the owner.
   titles and content out of the token. A successful recording advances the lease revision and does
   not close the window. If the revision is stale, verify that the same lease and window still belong
   to the run before using a newer revision.
+- **Finder windows created through Queuekeeper** are closed before the foreground run releases the
+  screen. Use `qk devices finder-window FOLDER` inside a foreground lane or a command admitted with
+  `qk remote admit --foreground`; a Python driver can call
+  `queuekeeper_mac_desktop.finder_windows.create(folder)`. The resident creator observes the window's
+  destruction, closes only its own creation results, and verifies each close. It logs the result and
+  records it under `finderWindows` on the lease. A window already destroyed stays retired even if a
+  replacement has the same numeric ID. An unrelated window is left alone. If the observer or Finder
+  process is lost, or the lease changes, cleanup reports what it left; persisted tokens are never
+  replayed by a new observer. `record-window` alone still records evidence without closing a window.
+  Windows with a tab bar, unlisted inactive tabs, or full-screen windows are left alone, with a
+  reason, because their close button may affect other tabs or their chrome cannot be completely
+  checked. Use standalone windows.
+  A close dispatched without a verified destruction leaves the foreground uncertain and held.
 - **Crash-report alerts** ("APP quit unexpectedly.") would take the run's clicks. For every foreground
   run Queuekeeper turns crash dialogs off and puts the exact setting back afterward, and clears any crash
   report on screen with Ignore or OK before and during the run. It never presses Reopen or Report…, and
