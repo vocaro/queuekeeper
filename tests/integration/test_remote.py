@@ -117,7 +117,7 @@ FAKE_SHELL = """#!/bin/sh
 [ "$1" = -l ] && shift
 exec /bin/sh "$@"
 """
-# How long an --if-free admission waits in the toolkit RemoteTests sends, before load stretches it (free_wait).
+# How long an --if-free admission waits in the toolkit RemoteTests sends (free_wait).
 FARM_FREE_WAIT = 1
 
 
@@ -1141,9 +1141,10 @@ class RemoteTests(unittest.TestCase):
         for part in ["bin", "scripts", "src/python", "plugins"]:
             shutil.copytree(config.TOOLKIT_ROOT / part, root / part, ignore=shutil.ignore_patterns("__pycache__", "build", "*.egg-info"))
         shutil.copyfile(config.TOOLKIT_ROOT / "queuekeeper-workspace.json", root / "queuekeeper-workspace.json")
-        # Each offer to a Mac a test holds busy waited out the real 5 s FREE_WAIT before that Mac declined it, several
-        # times in a test (vocaro/queuekeeper#257). A Mac with room admits at once, so a shorter wait changes no choice.
-        self.free_wait = free_wait(root, round(stretched(FARM_FREE_WAIT), 1))
+        # A busy holder lasts until the test releases it, so this is a deliberate refusal interval, not a bound on
+        # a stall. At a saturated CPU, stretching it made each busy offer wait 24 s (vocaro/queuekeeper#493).
+        # Tests that release a holder during admission explicitly give that offer a wait that outlives the test.
+        self.free_wait = free_wait(root, FARM_FREE_WAIT)
         # Its .gitignore keeps out the bytecode that running it writes beside its source.
         shutil.copyfile(config.TOOLKIT_ROOT / ".gitignore", root / ".gitignore")
         (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "vocaro-engineering", "plugins": ["queuekeeper_apple"]}))
@@ -9802,6 +9803,19 @@ class LeftoverCensusTests(unittest.TestCase):
 # says unreadable is listed with another size, so no file is its image. MAC/matches.json is what
 # `simctl runtime match list -j` prints there. FAKE_RUNTIMES/catalog holds what xcodebuild downloads, and
 # FAKE_ADD_FAIL makes simctl refuse every image it is given. Nothing reaches the real runtimes.
+# These queries only read fixture text. Answer them without starting Python for each inventory of each Mac;
+# the image listings and mutations below still read and change the actual fake images.
+RUNTIME_QUERIES = """#!/bin/sh
+store="$FAKE_RUNTIMES/$FAKE_MAC"
+case "$#:$*" in
+    '2:xcodebuild -version')
+        if [ -f "$store/version" ]; then cat "$store/version"
+        else printf 'Xcode 27.2\\nBuild version 27B48\\n'; fi ;;
+    '5:simctl runtime match list -j') cat "$store/matches.json" ;;
+    '4:simctl list devices -j') cat "$store/devices.json" ;;
+    *) exec "$FAKE_RUNTIME_PYTHON" "$FAKE_RUNTIME_XCRUN" "$@" ;;
+esac
+"""
 RUNTIME_XCRUN = """#!PYTHON
 import json, os, pathlib, shutil, sys
 runtimes = pathlib.Path(os.environ["FAKE_RUNTIMES"])
@@ -9819,10 +9833,7 @@ def install(image, record):
 def log(name):
     with (store / name).open("a") as file: print(" ".join(arguments), file=file)
 
-if arguments == ["xcodebuild", "-version"]:
-    version = store / "version"
-    print(version.read_text().strip() if version.exists() else "Xcode 27.2\\nBuild version 27B48")
-elif arguments[:2] == ["xcodebuild", "-downloadPlatform"]:
+if arguments[:2] == ["xcodebuild", "-downloadPlatform"]:
     log("downloads.log")
     build = arguments[arguments.index("-buildVersion") + 1]
     offered = runtimes / "catalog" / f"{build}.asset/AssetData/Restore/{build}.dmg"
@@ -9844,16 +9855,6 @@ elif arguments == ["simctl", "runtime", "list", "-j"]:
         "runtimeIdentifier": "com.apple.CoreSimulator.SimRuntime." + record["name"].replace(" ", "-").replace(".", "-"),
         "lastUsedAt": record.get("lastUsedAt"),
     } for image, record in held()}))
-elif arguments == ["simctl", "runtime", "match", "list", "-j"]:
-    # A Mac's matches.json, the build simctl chooses for each SDK; without one, simctl fails.
-    matches = store / "matches.json"
-    if not matches.exists(): sys.exit(1)
-    print(matches.read_text())
-elif arguments == ["simctl", "list", "devices", "-j"]:
-    # A Mac's devices.json, as simctl lists them; without one, simctl fails.
-    listed = store / "devices.json"
-    if not listed.exists(): sys.exit(1)
-    print(listed.read_text())
 elif arguments[:3] == ["simctl", "runtime", "delete"]:
     log("deletes.log")
     found = [image for image, record in held() if record["build"] == arguments[3]]
@@ -10050,7 +10051,8 @@ class RemoteRuntimeTests(unittest.TestCase):
         tools = base / "bin"
         tools.mkdir()
         for name, text in [("ssh", RUNTIME_SSH), ("login-shell", FAKE_SHELL),
-                           ("xcrun", RUNTIME_XCRUN.replace("PYTHON", sys.executable, 1)),
+                           ("xcrun", RUNTIME_QUERIES),
+                           ("runtime-xcrun", RUNTIME_XCRUN.replace("PYTHON", sys.executable, 1)),
                            ("xcode-select", '#!/bin/sh\n[ "$1" = -p ] && echo "$FAKE_DEVELOPER"\n')]:
             (tools / name).write_text(text)
             host_isolation.executable(tools / name)
@@ -10068,7 +10070,8 @@ class RemoteRuntimeTests(unittest.TestCase):
         self.environment = patch.dict(os.environ, {
             "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_HOME": str(self.home), "HOME": str(self.local),
             "FAKE_SHELL": str(tools / "login-shell"), "FAKE_RUNTIMES": str(self.runtimes), "FAKE_MAC": "here",
-            "FAKE_DEVELOPER": str(self.developer)})
+            "FAKE_DEVELOPER": str(self.developer), "FAKE_RUNTIME_PYTHON": sys.executable,
+            "FAKE_RUNTIME_XCRUN": str(tools / "runtime-xcrun")})
         self.environment.start()
         farm_fixture.use(self, "fake")
         for name in ("DEVELOPER_DIR", "FAKE_CUT", "FAKE_ADD_FAIL"): os.environ.pop(name, None)
