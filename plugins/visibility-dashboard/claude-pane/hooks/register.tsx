@@ -298,7 +298,7 @@ export const register: Register = on => {
               return (
                 <Box flexDirection="column" marginTop={1}>
                   <Svg source={bar.source} height={bar.height} alt={words} isInteractive />
-                  <Text dimColor>{words}</Text>
+                  <Box marginTop={1}><Text dimColor>{words}</Text></Box>
                 </Box>
               )
             })() : null}
