@@ -8,6 +8,7 @@
     "gate": {
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "--split", "class", "--batch-size", "4", "--jobs", "8", "--fail-fast", "--check-clean", "-v"],
       "resource": "heavy",
+      "width": "jobs",
       "timeout": 2400,
       "budgetMinutes": 20,
       "testMap": true
