@@ -884,6 +884,8 @@ def add_actions(commands, *, status_help="every entry's condition and the held e
     window.add_argument("--pid", type=int, required=True, help="the application's process ID")
     window.add_argument("--start", required=True, help="the application's process start as ps -o lstart= prints it")
     window.add_argument("--token", required=True, help="the app-specific window token obtained by its creator")
+    finder = commands.add_parser("finder-window", help="create a Finder window watched and closed by this foreground run")
+    finder.add_argument("path", help="the folder to show")
     release = commands.add_parser("release", help="release your own entry")
     release.add_argument("key")
     release.add_argument("--owner", required=True)
@@ -929,6 +931,9 @@ def act(args, record, *, restore=None, said=None):
     elif args.action == "record-window":
         report(FOREGROUND, record.record_window(owner=args.owner, revision=args.revision, pid=args.pid,
                                                 start=args.start, token=args.token))
+    elif args.action == "finder-window":
+        from . import finder_windows
+        print(json.dumps(finder_windows.create(args.path)))
     elif args.action == "release":
         report(args.key, record.release(args.key, owner=args.owner, revision=args.revision, outcome=args.outcome,
                                         restoration=args.restoration, frontmost=args.frontmost,

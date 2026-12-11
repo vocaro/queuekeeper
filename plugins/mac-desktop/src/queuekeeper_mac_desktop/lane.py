@@ -6,7 +6,7 @@ import sys
 
 from queuekeeper import plugins, lane_results, resources
 from queuekeeper.resources import BUSY
-from . import capture_approvals, crash_alerts, foreground, keychain, notification_center, reservations
+from . import capture_approvals, crash_alerts, finder_windows, foreground, keychain, notification_center, reservations
 
 
 def this_mac():
@@ -57,6 +57,11 @@ class Foreground(plugins.Foreground):
         cleared until the stack closes; or UNMEASURED, with nothing run, when an alert queuekeeper cannot clear is
         over the screen (crash_alerts.py). apps names the app under test, as a crash-report alert names its process."""
         try:
+            # A workstation's attended run has no foreground.slot, so install its creator service here.
+            if not os.environ.get(finder_windows.ENDPOINT) and os.environ.get(finder_windows.SWITCH) != "off":
+                stack.enter_context(finder_windows.guarded(os.environ.get(reservations.OWNER),
+                                    record=reservations.Record(),
+                                    said=lambda line: print(line, file=sys.stderr, flush=True)))
             return stack.enter_context(crash_alerts.guarded(purpose, receipt=receipt, apps=apps))
         except crash_alerts.Blocked as error:
             print(f"queuekeeper: unmeasured: {error}; nothing ran", file=sys.stderr)
@@ -93,6 +98,7 @@ def notifications_arguments(parser):
 def register():
     """Put the plugin's lane hooks and commands in the core."""
     plugins.provide("FOREGROUND", Foreground())
+    if finder_windows.guarded not in foreground.GUARDS: foreground.GUARDS.append(finder_windows.guarded)
     # A foreground run whose command died left crash-report dialogs off; the next command puts them back.
     if crash_alerts.recover not in plugins.RECOVER: plugins.RECOVER.append(crash_alerts.recover)
     # A run sent to another Mac unlocks its login keychain there, for its own session, before its command.
