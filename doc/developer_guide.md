@@ -29,9 +29,14 @@ this guide assumes you know what a lane, a gate, admission and the farm are.
 
   ```sh
   python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landing
-  python3 scripts/qk run gate
   python3 scripts/qk admit -- COMMAND
   ```
+
+  Before landing, run the focused tests that cover a change. The queue runs the full gate,
+  `python3 scripts/qk run gate`, on each batch; running it by hand as well holds a whole Mac for as
+  long as it runs and holds up the queue's landings. Do that when it is worth
+  it: when asked, to reproduce a failure the queue reported, or after a broad change whose failures
+  are cheaper to find first than by a bisect of the queue's batch.
 
 - **Land through the queue**, with `python3 scripts/qk land --wait --json` in the background.
   Never push to `main`.

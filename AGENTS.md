@@ -31,8 +31,12 @@ Run focused tests with:
 python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landing
 ```
 
-Replace the example with the relevant module, class or test. Run the configured full gate with
-`python3 scripts/qk run gate`. Every test or build must take admission, even a single test:
+Replace the example with the relevant module, class or test. Before landing, run the focused tests
+that cover the change, not the full gate: the queue runs `python3 scripts/qk run gate` on the batch,
+and a full gate by hand holds a whole Mac for as long as it runs, which holds up the queue's
+landings (vocaro-engineering's `doc/agents/core.md` says the same). Run it by hand when that is worth it: when you are asked, to reproduce a failure the queue
+reported, or after a broad change whose failures are cheaper to find first than by a bisect of the
+queue's batch. Every test or build must take admission, even a single test:
 use `python3 scripts/qk admit -- COMMAND` for other build commands. Do not run bare
 `python3 -m unittest`, `swift test` or `xcodebuild`. Use `--unadmitted` only when testing a runner
 itself, as described in [the user guide's admission section](doc/user_guide.md#admission).
