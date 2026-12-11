@@ -91,3 +91,17 @@ def data(repository, query):
     waiting, journal = len(state.get("waiting") or []), repository.events()
     return {"level": level, "headline": said, "detail": detail, "began": began,
             "counts": {"waiting": waiting, **today(journal, now)}, "trend": trend(journal, waiting, now), "lines": lines}
+
+
+def listing(repositories):
+    """The repositories, each by its name with what its queue is doing: {name, level, headline, detail, waiting}, as
+    the server's /api/repositories and `qk dashboard now` list them."""
+    found = []
+    for name, one in repositories.items():
+        try:
+            state = one.snapshot()
+            level, said, detail = headline(state, None)
+            found.append({"name": name, "level": level, "headline": said, "detail": detail, "waiting": len(state.get("waiting") or [])})
+        except Exception as error:  # noqa: BLE001
+            found.append({"name": name, "level": "warning", "headline": "Cannot be read", "detail": str(error), "waiting": 0})
+    return found

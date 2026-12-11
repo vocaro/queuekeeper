@@ -27,22 +27,25 @@ const of = (rows: unknown[], gates: unknown[], brief?: unknown) => [
     { id: 'next', heading: 'Waiting', gates: [], rows, notes: [] }] }] as unknown as Section[]
 
 type Answer = (_: unknown, e: any) => any
-function engine(on: On, answers: { fetch?: Answer; run?: Answer; opened?: () => void } = {}) {
+function engine(on: On, answers: { run?: Answer; opened?: () => void } = {}) {
   const clock = mock.clock(on, { now: AT * 1000 })
   mock.env(on, { CLAUDE_CODE_HOST_SESSION_ID: 'local_me' })
   mock.store(on)
   on('command.register', () => ({ value: { command: 'queue' } }))
   on('ui.open', () => { answers.opened?.(); return { value: { isPlaced: true } } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('http.fetch', answers.fetch ?? (() => { throw new Error('refused') }))
+  // The pane asks no server: anything it fetches is refused.
+  on('http.fetch', () => { throw new Error('refused') })
   on('process.run', answers.run ?? ((_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([row], [gate]) }))))
   return clock
 }
 const ran = (stdout: string, exitCode = 0, stderr = '') =>
   ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
-const served = (sections: (url: string) => Section[], listed: unknown[] = []): Answer => (_, e) => ({ value: {
-  status: 200, ok: true, headers: {},
-  text: JSON.stringify(e.url.endsWith('/api/repositories') ? listed : { sections: sections(e.url) }) } })
+// What qk dashboard now answers, by its arguments, with the repositories it lists; each command run is noted in runs.
+const answered = (sections: (argv: string[]) => Section[], listed: unknown[] = [], runs: string[] = []): Answer => (_, e) => {
+  runs.push(e.argv.join(' '))
+  return e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: sections(e.argv), repositories: listed }))
+}
 const RUN = { args: '', origin: { kind: 'human' }, presentation: 'foreground' } as any
 const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
 
@@ -52,11 +55,12 @@ async function opened($: any, clock: { advance: (ms: number) => Promise<unknown>
   await clock.advance(10)
 }
 
-test('the server is asked first, and its sections are drawn on every surface', async ($, on) => {
-  const asked: string[] = []
-  const clock = engine(on, { fetch: (_, e) => { asked.push(e.url); return served(url => url.includes('session=') ? of([row], [], '1 waiting') : of([row], [gate]))(_, e) } })
+test('qk is asked for this session and the whole queue, and its sections are drawn on every surface', async ($, on) => {
+  const runs: string[] = []
+  const clock = engine(on, { run: answered(argv => argv.includes('--session') ? of([row], [], '1 waiting') : of([row], [gate]), [], runs) })
   await opened($, clock)
-  expect(asked).toContain('http://127.0.0.1:8750/api/r/queuekeeper/panel/queue?session=local_me')
+  expect(runs).toContain('qk dashboard now --json --session local_me')
+  expect(runs).toContain('qk dashboard now --json')
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text).toMatch(/number 2 in line · lands about .* · queued 1m 30s ago/)
@@ -89,7 +93,7 @@ test('the pane says when it read the queue and how often, and counts what it hol
   const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([row], []) })) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /^Read at .+ · every 30s$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Read at .+ · every 10s$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^ ?1 in line$/ })).toBeDefined()
   await ui.unmount()
 })
@@ -134,11 +138,11 @@ test('flaky tests fold under one line, closed, and open to each one\'s repositor
     links: [{ text: 'Entry', link: { to: 'entry', repository: 'queuekeeper', entry: 'qk1' } }] }
   const needs = { id: 'attention', kind: 'needs', heading: 'Needs attention', summary: '2 items', rows: [back, flaky],
     quiet: '1 flaky test tracked by an issue' }
-  const clock = engine(on, { fetch: served(() => [...of([row], []), needs] as unknown as Section[]) })
+  const clock = engine(on, { run: answered(() => [...of([row], []), needs] as unknown as Section[]) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^Came back$/ })).toBeDefined()
-  // The dashboard's own address is no link the desktop app opens.
+  // The dashboard's own pages may not be served, so they are no link.
   expect(await ui.find({ type: 'Link', text: /Entry/ })).toBeUndefined()
   expect((await ui.find({ key: 'notices' }))?.text).toMatch(/▸ 1 flaky test tracked by an issue/)
   expect(await ui.find({ type: 'Text', text: /tests\.test_a/ })).toBeUndefined()
@@ -162,7 +166,7 @@ test('the waiting line lists each entry in order and marks this session\'s', asy
   await ui.unmount()
 })
 
-test('with no server the command answers, and a section folds', async ($, on) => {
+test('the command answers, and a section folds', async ($, on) => {
   const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n')
     : ran(JSON.stringify({ sections: e.argv.includes('--session') ? of([], [], 'no entries') : of([row], [gate]) })) })
   await opened($, clock)
@@ -179,10 +183,10 @@ test('with no server the command answers, and a section folds', async ($, on) =>
   await ui.unmount()
 })
 
-test('the dropdown lists the server\'s repositories and reads the one chosen', async ($, on) => {
-  const asked: string[] = []
+test('the dropdown lists qk\'s repositories and reads the one chosen', async ($, on) => {
+  const runs: string[] = []
   const listed = [{ name: 'queuekeeper', level: 'idle', headline: 'Idle', waiting: 0 }, { name: 'mpm', level: 'active', headline: 'Testing 1 entry', waiting: 1 }]
-  const clock = engine(on, { fetch: (_, e) => { asked.push(e.url); return served(() => of([row], [gate]), listed)(_, e) } })
+  const clock = engine(on, { run: answered(() => of([row], [gate]), listed, runs) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const picker = JSON.stringify(await ui.find({ key: 'scope' }))
@@ -190,25 +194,9 @@ test('the dropdown lists the server\'s repositories and reads the one chosen', a
   expect(picker).toMatch(/All repositories/)
   expect(picker).toMatch(/mpm · Testing 1 entry/)
   await ui.select({ key: 'scope', value: 'mpm' })
-  expect(asked).toContain('http://127.0.0.1:8750/api/r/mpm/panel/queue?session=local_me')
+  expect(runs).toContain('qk dashboard now --json --repository mpm --session local_me')
   await ui.select({ key: 'scope', value: 'all' })
-  expect(asked).toContain('http://127.0.0.1:8750/api/all/panel/queue')
-  await ui.unmount()
-})
-
-test('with no server the dropdown offers this repository and All, which runs qk with --all', async ($, on) => {
-  const runs: string[] = []
-  const clock = engine(on, { run: (_, e) => {
-    runs.push(e.argv.join(' '))
-    return e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([row], [gate]) }))
-  } })
-  await opened($, clock)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const picker = JSON.stringify(await ui.find({ key: 'scope' }))
-  expect(picker).toMatch(/All repositories/)
-  expect(picker).not.toMatch(/mpm/)
-  await ui.select({ key: 'scope', value: 'all' })
-  expect(runs).toContain('qk dashboard now --json --all --session local_me')
+  expect(runs).toContain('qk dashboard now --json --all')
   await ui.unmount()
 })
 

@@ -39,11 +39,11 @@ export type Section = {
 export type Reading = {
   /** The sections of this session's entries alone, and of the whole queue. */
   mine: Section[]; all: Section[]
-  /** When they were read, and the dashboard's address when it answered. */
-  at: number; dashboard?: string
+  /** When they were read. */
+  at: number
 }
 /** The last good reading, and why the last try failed if it did. */
-/** One repository as the dashboard's server lists it. */
+/** One repository as `qk dashboard now` lists it. */
 export type Listed = { name: string; level?: string; headline?: string; waiting?: number }
 export type Held = { reading?: Reading; fault?: string; now: number }
 

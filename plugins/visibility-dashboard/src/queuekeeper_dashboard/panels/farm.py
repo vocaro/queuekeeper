@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from queuekeeper import plugins, farm, health, host_health, offload_host, remote, resources
+from queuekeeper import plugins, farm, health, host_health, offload_host, readings, remote, resources
 from .. import admission_ids, now as words
 
 TITLE, ORDER = "Farm", 20
@@ -27,20 +27,13 @@ def read():
 
 
 def read_detail():
-    """{role: host_health.condition(...)} for this Mac, `here`, and each of the farm's Macs that take work now, by the role
-    `qk admissions now` gives it (resources.farm_role). A Mac that cannot be asked has its reason as its error."""
-    found = {"here": host_health.condition({**offload_host.pressure(), "health": offload_host.host_health()}, offload_host.screen())}
-    macs = farm.active()
-    for mac in macs:
-        host, role = mac["ssh"], resources.farm_role(mac, len(macs))
-        try: found[role] = host_health.condition(remote.reading_there(host, health=True)[0], remote.screen_there(host), host)
-        except Exception as error:  # noqa: BLE001
-            found[role] = {**host_health.condition({}, {}), "error": str(getattr(error, "problem", None) or error)}
-    return found
+    """The Macs' readings, as Queuekeeper's shared store reads them (readings.read_detail)."""
+    return readings.read_detail()
+
 
 def read_devices():
-    """Read the active device provider, or an empty inventory without one."""
-    return plugins.DEVICES.observations()
+    """The devices' inventory, as Queuekeeper's shared store reads it (readings.read_devices)."""
+    return readings.read_devices()
 
 
 def project_of(found):
@@ -57,6 +50,10 @@ def refresh():
     except Exception:  # noqa: BLE001
         detail = None
     devices = read_devices()
+    # Kept for every process, so that `qk dashboard now` has them while this server reads them.
+    if detail is not None:
+        try: readings.store_fleet(detail, devices)
+        except OSError: pass
     with LOCK:
         STATE["devices"] = devices
         if reading is not None: STATE["reading"] = reading

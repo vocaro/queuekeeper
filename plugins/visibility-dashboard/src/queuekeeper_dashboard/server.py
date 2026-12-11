@@ -80,17 +80,7 @@ class App:
         return found
 
     def listing(self):
-        home = panels.load("home")
-        found = []
-        for name, one in self.refresh().items():
-            try:
-                level, said, detail = home.headline(one.snapshot(), None)
-                found.append({"name": name, "level": level, "headline": said, "detail": detail,
-                              "waiting": len(one.snapshot().get("waiting") or [])})
-            except Exception as error:  # noqa: BLE001
-                found.append({"name": name, "level": "warning", "headline": "Cannot be read", "detail": str(error),
-                              "waiting": 0})
-        return found
+        return panels.load("home").listing(self.refresh())
 
     def answer(self, path, query):
         """The JSON a path below /api/ is answered with."""
