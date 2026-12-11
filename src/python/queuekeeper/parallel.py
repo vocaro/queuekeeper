@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import fnmatch
 import glob
+import hashlib
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,7 +30,8 @@ import threading
 import time
 import unittest
 
-from . import function_recorder, plugins, lane_results, lane_timing, processes, resources, run_progress, shims, function_map
+from . import function_map, function_recorder, git_state, lane_results, lane_timing, plugins, processes, resources, \
+    run_progress, shims
 
 # Lines of a failed lane's log printed under its result.
 TAIL = 40
@@ -60,6 +63,7 @@ REASON_WIDTH = 300
 # its suite never ran (merge_queue.failed_tests, Worker.rerun).
 STOPPED = "STOPPED: "
 HALTED = "stopped after a failed test failed again alone"
+CHECKOUT_FAILURE = "checkout cleanliness (see the paths or check error above)"
 # The outcome a lane group with "failFast" gives a lane that its first failed lane stopped or kept from starting, which
 # has no status of its own and no verdict on the commits; and the line the group's output then ends with before its
 # verdict, naming that failed lane. The merge queue reads the receipts: a batch whose failure passes alone gates again
@@ -617,7 +621,7 @@ def reason_lines(reasons, saved):
 # An option with no role here makes merge_queue.rerun_command and lane_coverage.unittest_discovery give up on the
 # command, saying which option it was, and core.test_parallel.Options fails.
 UNITTEST_ROLES = {"start_directory": "suite", "pattern": "suite", "top_level_directory": "suite",
-                  "split": "shape", "batch_size": "shape", "timeout": "shape",
+                  "split": "shape", "batch_size": "shape", "timeout": "shape", "check_clean": "shape",
                   "jobs": "pace", "verbose": "pace", "fail_fast": "pace", "record_map": "pace",
                   "selectors": "selection", "names": "selection"}
 
@@ -658,6 +662,9 @@ def unittest_parser(add_help=True):
                         help="run first the processes holding a class that failed in the repository's recent "
                         "--fail-fast runs, rerun alone the failed tests of a process that fails, and stop the run "
                         "once one fails again")
+    parser.add_argument("--check-clean", action="store_true",
+                        help="fail if discovery or tests change tracked files or nonignored untracked files "
+                             "in the working directory's Git checkout")
     parser.add_argument("--record-map", metavar="FILE",
                         help="record which repository functions and files each test class used, as the merge queue's "
                         "test map of a lane that sets testMap (vocaro/queuekeeper#378), and write the map to FILE when "
@@ -692,6 +699,49 @@ def unittest_main(argv):
             with contextlib.suppress(OSError): progress.end(status, getattr(progress, "summary", None))
 
 
+def checkout_files(root):
+    """Git status and the working content of each dirty path. An existing edit can change without changing its
+    status letters. As for the farm's checkout claim, Git-ignored artifacts are outside the check."""
+    status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain=v2", "-z",
+                             "--no-renames", "--untracked-files=all"], cwd=root, env=git_state.environment(),
+                            capture_output=True, check=True, timeout=GIT_SECONDS)
+    files = {}
+    for entry in status.stdout.split(b"\0"):
+        if not entry: continue
+        # Porcelain v2 has fixed metadata columns per record type, followed by the complete path.
+        fields = entry.split(b" ", {b"1": 8, b"u": 10, b"?": 1}[entry[:1]])
+        name = os.fsdecode(fields[-1])
+        path = root / name
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            files[name] = (fields[:-1], None)
+            continue
+        content = None
+        if stat.S_ISREG(mode):
+            with path.open("rb") as opened:
+                content = hashlib.file_digest(opened, "sha256").digest()
+        elif stat.S_ISLNK(mode):
+            content = os.readlink(path)
+        files[name] = (fields[:-1], mode, content)
+    return files
+
+
+def checkout_failure(root, before):
+    """Say which paths changed and give the summary's failure item, or None if the checkout stayed as it was."""
+    try:
+        after = checkout_files(root)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"queuekeeper unittest: could not check the checkout after tests: {error}", flush=True)
+        return CHECKOUT_FAILURE
+    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    if not changed: return None
+    print("queuekeeper unittest: discovery or tests changed the checkout:", flush=True)
+    for name in changed:
+        print(f"    {name!r}", flush=True)
+    return CHECKOUT_FAILURE
+
+
 def discover_and_run(args, progress):
     start = Path(args.start_directory).resolve()
     top = Path(args.top_level_directory).resolve() if args.top_level_directory else isolation_root(start) or start
@@ -701,16 +751,32 @@ def discover_and_run(args, progress):
     if refused:
         for line in refused: print(line, file=sys.stderr)
         return 1
+    checkout = before = None
+    if args.check_clean:
+        root = git_state.git(Path.cwd(), "rev-parse", "--show-toplevel")
+        if root is None:
+            print("queuekeeper unittest: --check-clean needs a Git checkout in the working directory; nothing ran",
+                  file=sys.stderr)
+            return 1
+        checkout = Path(root)
+        try:
+            before = checkout_files(checkout)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"queuekeeper unittest: could not check the checkout before tests: {error}; nothing ran",
+                  file=sys.stderr)
+            return 1
     # Discovery imports every module here, as unittest's own would, and each shard imports its own
     # again: from the top-level directory, then the directory queuekeeper runs in (#74). It sees the tree under
     # test's own copy of a package a plugin loaded from elsewhere, as each shard does (tree_imports).
     with tree_imports((os.getcwd(), top, start)):
         discovered = discover(args, start, top)
-    if isinstance(discovered, int): return discovered
+    if isinstance(discovered, int):
+        if checkout is not None and checkout_failure(checkout, before): return 1
+        return discovered
     # A stop signal, such as the SIGTERM supervise sends a lane's command at its timeout, stops the processes; the run
     # still ends with its summary and what it did not reach, and then by that signal (vocaro/queuekeeper#37).
     with processes.forwarding_signals(), recording(args) as recorded:
-        status = run_shards(args, top, *discovered, progress)
+        status = run_shards(args, top, *discovered, progress, checkout, before)
         recorded.append(status)
         return status
 
@@ -803,7 +869,7 @@ def discover(args, start, top):
 STOP_WAIT = 4
 
 
-def run_shards(args, top, tests, found, members, chosen, progress=None):
+def run_shards(args, top, tests, found, members, chosen, progress=None, checkout=None, before=None):
     """Run found, {shard: tests}, args.jobs at a time, print each one's output and then the run's summary, and return
     its status. tests are the discovered tests the run selected, members is {shard: test ids}, and chosen is
     members for a run that selects tests, else None. progress, a run_progress.Tracker, records each process as it
@@ -924,6 +990,8 @@ def run_shards(args, top, tests, found, members, chosen, progress=None):
         record_failures(Path(args.start_directory).resolve(),
                         [identity for result in results if result["status"]
                          for identity in failed_ids(result["output"], found[result["name"]])])
+    if checkout is not None and (failure := checkout_failure(checkout, before)):
+        failed.append(failure)
     total = sum(result["ran"] for result in results)
     skipped = sum(lane_results.skipped_tests(result["output"]) for result in results)
     # Not "Ran N tests": the shards' own lines already count every test once.
