@@ -111,6 +111,8 @@ class Sections(unittest.TestCase):
                          {"to": "entry", "repository": "alpha", "entry": "a1"}))
         self.assertEqual(one["facts"], ["a1", ["lands ", "about ", {"at": 3600, "as": "minute"}, " to ", {"at": 7200, "as": "minute"}]])
         self.assertEqual([(row["id"], row["place"], row["title"]) for row in following["rows"]], [("a3", 1, "Three"), ("a4", 2, "a4")])
+        # Its time with what it is, for a renderer that draws it alone.
+        self.assertEqual((one["time"]["as"], one["age"]), ("since", ["queued ", {"at": one["time"]["at"], "as": "ago"}]))
         self.assertNotIn("empty", testing)
         self.assertNotIn("tag", one)
 
@@ -211,9 +213,10 @@ class Sections(unittest.TestCase):
         found = {one["id"]: one for one in queue.combine(done, 1000.0)["sections"]}
         self.assertEqual(found["verdict"]["summary"], "2 repositories · 4 testing · 4 waiting")
         testing, following = found["queue"]["groups"]
+        # A repository may have two gates, so the title names its role too, which the facts then leave out.
         self.assertEqual([(gate["title"], gate["mark"], gate["facts"][0]) for gate in testing["gates"]],
-                         [("alpha", "alpha", "Current batch"), ("alpha", "alpha", "Testing ahead"),
-                          ("beta", "beta", "Current batch"), ("beta", "beta", "Testing ahead")])
+                         [("alpha · Current batch", "alpha", "gate"), ("alpha · Testing ahead", "alpha", "lint"),
+                          ("beta · Current batch", "beta", "gate"), ("beta · Testing ahead", "beta", "lint")])
         self.assertEqual({row["tag"]["text"] for row in testing["rows"]}, {"alpha", "beta"})
         # A place is an entry's in its own repository's queue.
         self.assertEqual([(row["repository"], row["place"]) for row in following["rows"]], [("alpha", 1), ("beta", 1), ("alpha", 2), ("beta", 2)])

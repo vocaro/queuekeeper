@@ -2701,11 +2701,12 @@ say is left out unless the tables say otherwise, and a reader ignores what it do
 | `needs` | `heading`, `summary` and `rows`, a `notice` such as a flaky test after the rest. A row has `id`, `level`, `title`, `text`, `links` (each `text`, `link`) and, when it has them, `repository`, `tag`, `time`, `reason`, `detail` (`heading`, `text`: the whole reason, to show when asked), `entry` and `session`. A row that is a `notice` has `quiet`: true, and the section then has `quiet` too, a line for those rows (`3 flaky tests, each tracked by an issue`, by `now.quiet`) that a renderer short of room may show in their place until asked, as the Claude pane does. The section is left out when nothing needs attention |
 | `lists` | `heading`, `summary` and `groups`, and, when the sections are one session's, `brief`: a text of that session's entries in a line, `no entries` or how many are testing and waiting, with when the one entry there is may land if that is known. A group has `id` (`testing`, headed Testing now, or `next`, headed Waiting), `heading`, `summary`, `ordered`, `notes` (texts), `gates`, `rows`, and `empty`, what to say when it has nothing to show |
 
-A gate has `id` (its role), `repository`, `title`, `facts`, `time`, `state` (`waiting` or `running`),
+A gate has `id` (its role), `repository`, `title` (its role's name, or where every repository is shown the repository and the role, `lumen-ios · Current batch`), `facts`, `time`, `state` (`waiting` or `running`),
 `link`, `entries` (the IDs it tests), `shows` (those of them no gate before it shows, so that an entry
 tested in a batch and ahead of it is drawn once), `bar` and, where several repositories are shown,
 `mark` (the repository whose color it bears). An entry's row has `id`, `repository`, `state`, `pill`, `title`,
-`link`, `facts`, `time` and, when it has them, `session`, `place` (from 1, in its own repository's
+`link`, `facts`, `time` and, when it has them, `age` (for one still in the queue, its time with what it
+is: `queued ` and its submission as `ago`), `session`, `place` (from 1, in its own repository's
 queue, for one that waits), `landing` (a text: when it may land, or why that is not known),
 `landingBrief` (when it is not known, a few words for why, `landing_estimate.brief`, for a list with no
 room for the whole) and `tag`.

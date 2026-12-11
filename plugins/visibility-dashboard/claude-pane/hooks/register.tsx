@@ -256,7 +256,7 @@ export const register: Register = on => {
           {[
             row.place ? `number ${row.place} in line` : '',
             ...(row.landing ? [landing(said(row.landing, now))] : (row.facts ?? []).map(one => said(one, now))),
-            said(row.time, now),
+            said(row.age ?? row.time, now),
           ].filter(Boolean).join(' · ')}
         </Text>
       </Box>
@@ -271,7 +271,7 @@ export const register: Register = on => {
           {[
             row.place ? `number ${row.place} in line` : '',
             ...(row.landing ? [landing(said(row.landing, now))] : (row.facts ?? []).map(one => said(one, now))),
-            said(row.time, now),
+            said(row.age ?? row.time, now),
           ].filter(Boolean).join(' · ')}
         </Text>
       </Box>
