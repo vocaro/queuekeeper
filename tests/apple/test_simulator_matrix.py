@@ -127,6 +127,13 @@ XCRUN = textwrap.dedent("""\
         change(rest[0], state="Shutdown")
     elif action == "erase":
         if device(rest[0])["state"] != "Shutdown": sys.exit("Unable to erase contents and settings in current state")
+        if os.environ.get("FAKE_ERASE_REQUIRES_BUILD") == kind(rest[0]):
+            import time
+            deadline = time.monotonic() + float(os.environ["FAKE_MEET_LIMIT"])
+            while not (state / "build-started").exists():
+                if time.monotonic() >= deadline: sys.exit("the reset waited for the build to start")
+                time.sleep(0.05)
+            (state / "reset-overlapped-build").touch()
         if "defaults" in device(rest[0]): change(rest[0], defaults={})
     elif action == "spawn" and rest[1] == "log":
         # VoiceOver's log stream: a speech request among other entries, then nothing until it is stopped, when it
@@ -199,6 +206,7 @@ XCODEBUILD = textwrap.dedent("""\
         log.write(json.dumps({"action": action, **{name: value for name, value in os.environ.items()
                                                    if "PROJECT_" in name or "SYSTEM_VIEWS" in name}}) + "\\n")
     if action == "build-for-testing":
+        if os.environ.get("FAKE_ERASE_REQUIRES_BUILD"): (state / "build-started").touch()
         if os.environ.get("FAKE_BUILD_FAIL"): sys.exit("** TEST BUILD FAILED **")
         # FAKE_BUILD_WAIT holds the build until a file of that name appears in FAKE_STATE.
         while os.environ.get("FAKE_BUILD_WAIT") and not (state / os.environ["FAKE_BUILD_WAIT"]).exists():
@@ -1663,6 +1671,22 @@ class SimulatorMatrixTests(unittest.TestCase):
         for line in timings[5:]:
             self.assertRegex(line, r"^TIMING .+ release \d+\.\d+s \(shutdown command \d+\.\d+s, "
                                    r"other release work \d+\.\d+s\)$")
+
+    def test_the_sharded_build_overlaps_later_resets_on_its_own_reserved_destination(self):
+        first = self.add("Project iPhone 17 Pro 1")
+        self.add("Project iPhone 17 Pro 2")
+        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        self.add("Project iPad Air 13-inch (M4) 2", IPAD)
+        status, output = self.run_matrix(
+            "--shards", "2", "--erase", FAKE_TESTS=json.dumps(self.SHARDED),
+            FAKE_ERASE_REQUIRES_BUILD="iPad-Air-13-inch-M4", FAKE_BUILD_WAIT="reset-overlapped-build",
+        )
+        self.assertEqual(status, 0, output)
+        self.assertTrue((self.state / "reset-overlapped-build").is_file(), output)
+        build, = self.build_calls()
+        self.assertEqual(build[build.index("-destination") + 1], f"platform=iOS Simulator,id={first}")
+        self.assertEqual(lane_results.executed_tests(output), 10, output)
+        self.assert_every_device_returned()
 
     def test_the_shards_start_once_the_listing_is_written_without_waiting_for_its_xcodebuild_to_end(self):
         # The fake listing's xcodebuild lingers 20 s after it writes the list; the shards must not wait for it.
