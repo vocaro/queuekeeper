@@ -338,8 +338,9 @@ class HostIsolationTests(unittest.TestCase):
     def test_a_suite_run_inside_a_lane_drops_what_that_lane_set_for_its_own_command(self):
         # On 2026-11-09 fixtures wrote into the real gate's results/, and its summary named a fixture's test as failed (#289).
         cli = host_isolation.cli
-        names = (cli.parallel.RESULTS_VARIABLE, "QUEUEKEEPER_STALE_MODULES_ROOT", cli.SELF_LANE, host_isolation.app_registrations.RUN,
-                 host_isolation.devices.WINDOW, host_isolation.devices.OWNER, "QUEUEKEEPER_ROOT", "QUEUEKEEPER_LANE_PROGRESS_RUN",
+        names = (cli.parallel.RESULTS_VARIABLE, cli.parallel.LANE_VARIABLE, "QUEUEKEEPER_STALE_MODULES_ROOT",
+                 cli.SELF_LANE, host_isolation.app_registrations.RUN, host_isolation.devices.WINDOW,
+                 host_isolation.devices.OWNER, "QUEUEKEEPER_ROOT", "QUEUEKEEPER_LANE_PROGRESS_RUN",
                  host_isolation.remote.lane_wait.LANE, resources.UNMOVED_VARIABLE)
         source = str(Path(resources.__file__).resolve().parents[1])
         for name in names:
