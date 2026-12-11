@@ -85,6 +85,26 @@ test('the app draws pictures where it can, and the terminal text alone', async (
   await terminal.unmount()
 })
 
+test('the pane says when it read the queue and how often, and counts what it holds in good English', async ($, on) => {
+  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([row], []) })) })
+  await opened($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^Read at .+ · every 30s$/ })).toBeDefined()
+  expect(JSON.stringify(await ui.findAll({ type: 'Svg' }))).toMatch(/"alt":"1 entry waiting"/)
+  await ui.unmount()
+})
+
+test('an entry testing before its gate is listed is no idle round', async ($, on) => {
+  const early = of([], []) as any
+  early[2].groups[0].rows = [row]
+  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: early })) })
+  await opened($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^ 1 testing$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ idle$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a gate past the high end of its usual range says how far over it is', async ($, on) => {
   const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([], [slow]) })) })
   await opened($, clock)

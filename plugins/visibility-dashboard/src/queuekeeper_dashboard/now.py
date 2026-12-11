@@ -286,9 +286,11 @@ def one(repository, found, active, pending, session=None):
 def everywhere(found, session=None):
     """The sections of every repository's Queue answers combined (found, queue.combine)."""
     counts = found["counts"]
+    # The queues' count holds the entries being tested too: said apart, as the Waiting list shows them.
+    after = max(0, counts["waiting"] - counts["testing"])
     said = " · ".join(filter(None, (plural(len(found["repositories"]), "repository", "repositories"),
                                     f"{counts['testing']} testing" if counts["testing"] else None,
-                                    f"{counts['waiting']} in the queues")))
+                                    f"{after} waiting" if after else None if counts["testing"] else "nothing queued")))
     first = (verdict(found["health"], said, earliest(found["rounds"]), None) if found.get("health")
              else {"id": "verdict", "kind": "verdict", "heading": said})
     lines = [line for line in found["lines"] if line.get("panel") != "queue"]

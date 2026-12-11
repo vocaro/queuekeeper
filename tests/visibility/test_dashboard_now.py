@@ -209,7 +209,7 @@ class Sections(unittest.TestCase):
     def test_every_repositorys_pieces_name_their_own(self):
         done = [(name, queue.finish(name, full()), None) for name in ("alpha", "beta")]
         found = {one["id"]: one for one in queue.combine(done, 1000.0)["sections"]}
-        self.assertEqual(found["verdict"]["summary"], "2 repositories · 4 testing · 8 in the queues")
+        self.assertEqual(found["verdict"]["summary"], "2 repositories · 4 testing · 4 waiting")
         testing, following = found["queue"]["groups"]
         self.assertEqual([(gate["title"], gate["mark"], gate["facts"][0]) for gate in testing["gates"]],
                          [("alpha", "alpha", "Current batch"), ("alpha", "alpha", "Testing ahead"),
