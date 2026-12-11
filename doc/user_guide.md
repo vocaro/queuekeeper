@@ -3606,6 +3606,26 @@ Queuekeeper detects this rather than reporting the other Mac as down:
 The signed queue launcher avoids the problem: a LaunchAgent runs a signed app that macOS holds
 responsible for the worker.
 
+A framework build of Python can also need its own Local Network grant for local DNS, even when
+started over SSH. In a controlled check on macOS 27.2, Homebrew Python's lookup of a `.local` name
+raised the Python consent prompt: `mDNSResponder` identified the requester as `org.python.python`,
+although the process-responsibility API identified `sshd-session`. The lookup failed with
+`socket.gaierror` before the connection was made. SSH access and the foreground settings alone did
+not cover that lookup.
+
+When a workflow needs that Python's local-network access, the owner reviews the identified Python
+entry in System Settings, Privacy & Security, Local Network and allows it once. Keep using that
+interpreter installation, then verify the affected command in a fresh SSH session and a guarded
+foreground run. Recheck after replacing or upgrading the interpreter; the prompt's display name
+alone does not identify a particular installation. Queuekeeper never presses Allow or Don't Allow.
+A prompt left open blocks foreground work, and a run that ends unsuccessfully with it over the
+screen is unmeasured (exit 3).
+
+For a controlled first-use check, macOS 27.2 adds a remove button for an app's Local Network entry.
+Only the owner resets that entry, then reruns the affected operation. Removing it does not grant
+access. [Apple's Local Network privacy note](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
+describes the reset and the operations, including local DNS lookups, that require access.
+
 The [Apple plugin](../plugins/apple/src/queuekeeper_apple/README.md) keeps Xcode and simulator
 runtimes alike across Macs.
 
@@ -4380,6 +4400,9 @@ the app under test, as a lane's `"apps"` does.
 a holder. A Local Network consent prompt can still block a configured host. Have the owner review
 the prompt on that Mac before retrying. The name shown in the prompt is a display name. If the
 requester is unclear, identify the app that asked before granting access.
+Python's own local DNS lookups can need a separate grant even over SSH; see
+[macOS Local Network privacy](#macos-local-network-privacy) for the identified requester, setup and
+first-use check.
 
 The report exits 78 when host settings need attention. An uncertain or orphaned lease exits 2 even when
 the host is configured. The next foreground run there recovers it by itself when it can (see
