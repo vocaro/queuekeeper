@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The user guide documents Python's separate Local Network consent for `.local` DNS lookups over SSH, the owner's one-time grant and fresh-session check, and macOS 27.2's per-app reset. `qk remote foreground` can report SSH setup ready while that consent prompt blocks foreground work; Queuekeeper leaves the decision to the owner (vocaro/queuekeeper#73).
 - `tools/settings-template-probe/run.py` checks Bold Text and Increase Contrast on repeated speech-warmed simulator template copies through `qk admit`, retaining the pool's reset origins and Settings accessibility trees for qualification (vocaro/queuekeeper#55).
 - Queuekeeper's own eight-worker `gate` now declares `"width": "jobs"`, so admission counts its parallel work instead of sharing a Mac as a one-slot job (vocaro/queuekeeper#493).
 - `qk run --status LANE` and the live progress of a running lane no longer report a live run as gone when this Mac is busy: they gave the process list one second to say when a process started and counted a late answer as an absent process (vocaro/queuekeeper#516). They now wait up to 20 seconds, which only ends a process list that hangs.
