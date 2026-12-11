@@ -242,6 +242,39 @@ class LaneTests(unittest.TestCase):
             self.assertIsInstance(admission, resources.Admission)
         self.assertIn("gate has the disk space it waited for", said.getvalue())
 
+    def test_a_lane_gives_back_its_slots_when_space_falls_below_the_floor_during_admission(self):
+        os.environ[lane_wait.VARIABLE] = str(self.root / "wait.json")
+        self.addCleanup(os.environ.pop, lane_wait.VARIABLE, None)
+        readings = iter([40, 7, 7, 40, 40])
+        held = []
+
+        def volume_usage(_path):
+            held.append(resources.TOKEN in os.environ)
+            return reading(next(readings))
+
+        with patch.dict(os.environ, {"QUEUEKEEPER_START_FREE_GB": "30"}), patch.object(cli, "SPACE_POLL", 0), \
+                patch.object(disk, "volume_usage", side_effect=volume_usage), contextlib.ExitStack() as stack, \
+                contextlib.redirect_stderr(StringIO()) as said:
+            self.assertNotIn(resources.TOKEN, os.environ)
+            admission = cli.admitted_here(stack, "gate", "Space gate", stretched(30), whole_host=True,
+                                          space=(str(self.root),))
+            self.assertIsInstance(admission, resources.Admission, said.getvalue())
+        self.assertEqual(held, [False, True, False, False, True])
+        self.assertIn("gate gave back its admission, unstarted:", said.getvalue())
+        self.assertIn("gate has the disk space it waited for", said.getvalue())
+
+    def test_a_lane_rechecks_its_floor_even_at_the_end_of_its_admission_wait(self):
+        marker = self.root / "ran"
+        self.project(gate={"command": [sys.executable, "-c", f"open({str(marker)!r}, 'w')"], "wholeHost": True})
+        with patch.dict(os.environ, {"QUEUEKEEPER_START_FREE_GB": "30"}), \
+                patch.object(disk, "volume_usage", side_effect=[reading(40), reading(7)]), \
+                patch.object(cli.remote, "OVERFLOW_TIMEOUT", 0):
+            status, said = self.run_lane("gate")
+        self.assertEqual(status, resources.BUSY, said)
+        self.assertIn("gate gave back its admission, unstarted:", said)
+        self.assertIn("below QUEUEKEEPER_START_FREE_GB=30 GiB", said)
+        self.assertFalse(marker.exists())
+
     def test_a_lane_waits_for_its_configured_floor_and_its_wait_names_it(self):
         os.environ[lane_wait.VARIABLE] = str(self.root / "wait.json")
         self.addCleanup(os.environ.pop, lane_wait.VARIABLE, None)

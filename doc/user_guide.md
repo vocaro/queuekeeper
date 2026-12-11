@@ -5465,6 +5465,9 @@ GiB free on the data volume and on the checkout's volume, prevent it:
 | `QUEUEKEEPER_START_FREE_GB` | 10 | A whole-host or exclusive lane, or one with `compileFirst`, waits for this much before asking for admission, holding no slot. `qk queue status` shows `waiting: free disk space: ...`, with the floor and where it comes from. Waiting longer than the lane's admission wait exits 75 and runs nothing. A project can set its own floor (below) |
 | `QUEUEKEEPER_RUN_FREE_GB` | 2 | A running admitted command is checked every 10 seconds. Below the floor, or when a write finds the disk full, it is stopped as a timeout would stop it: unmeasured, exit 3, with a line starting `queuekeeper: out of disk space:`. The merge queue holds at once |
 
+The lane reads the start floor again once admission gives it slots. If another run used that
+space while it waited, it releases its slots and waits for space before asking for them again.
+
 Both are environment variables inherited by child processes; 0 turns a floor off. Free space with
 `qk disk --delete`.
 
