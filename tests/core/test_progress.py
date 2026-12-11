@@ -68,6 +68,15 @@ class CpuTests(unittest.TestCase):
                 self.assertIsNone(progress.cpu({123: "another birth"}))
                 self.assertIsNone(progress.cpu({123: birth, 124: birth}))
 
+    def test_a_busy_mac_that_answers_late_does_not_make_a_live_process_look_gone(self):
+        # vocaro/queuekeeper#516: `ps` took over a second under a gate's load, and the answer was dropped.
+        pid = os.getpid()
+        def late(command, **options):
+            self.assertGreater(options["timeout"], 1)
+            return subprocess.CompletedProcess(command, 0, f"{pid} Tue Nov 10 12:30:00 2026\n", "")
+        with patch.object(lane_progress.subprocess, "run", side_effect=late):
+            self.assertEqual(lane_progress.start(pid), "Tue Nov 10 12:30:00 2026")
+
     def test_missing_malformed_or_timed_out_cpu_is_unobservable(self):
         for value in (subprocess.CompletedProcess([], 1, "", "denied"),
                       subprocess.CompletedProcess([], 0, "malformed", ""),

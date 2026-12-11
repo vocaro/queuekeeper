@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk run --status LANE` and the live progress of a running lane no longer report a live run as gone when this Mac is busy: they gave the process list one second to say when a process started and counted a late answer as an absent process (vocaro/queuekeeper#516). They now wait up to 20 seconds, which only ends a process list that hangs.
 - `qk simulator-tests` now shuts down all the pool members it holds at once when it ends, instead of one after another, so a stopped run (out of disk space, timeout, stall) finishes releasing them within the 10 s before supervise's SIGKILL. Released one at a time, the later members were cut off still Booted with their reservations held until the next reap (vocaro/queuekeeper#513).
 - `qk unittest --check-clean` exits 1 and lists tracked and nonignored untracked files changed during discovery or testing. Queuekeeper's own gate enables the check (vocaro/queuekeeper#512).
 - The Android plugin takes a cable serial with one digit when its letters are all one case, as a Redmi 13's `hawkbypjlvaev8oj` is. It required two digits, so such a phone could not be reserved and `qk devices status` and `qk doctor` did not see it (vocaro/queuekeeper#243).
