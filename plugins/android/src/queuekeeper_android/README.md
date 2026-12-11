@@ -229,6 +229,8 @@ USB and USB debugging (Security settings) on and no SIM card in it (vocaro/queue
 - `./gradlew connectedDebugAndroidTest` under `devices run` ran its tests. A notification posted during the first
   attempt made it unmeasured, and the rerun saw none and returned 0. Other attempts were unmeasured by notifications
   from `com.xiaomi.finddevice` and `com.xiaomi.discover`.
+- Moved to a second Mac, it was listed by `qk devices status` on the first as reached by that Mac, `by cable`, once
+  macOS there was allowed to connect it.
 
 #### What a Xiaomi phone needs
 
