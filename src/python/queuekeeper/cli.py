@@ -697,6 +697,21 @@ def space_wait(name, seconds, paths, floor=None):
         time.sleep(min(SPACE_POLL, left))
 
 
+def space_reduced(name, context, paths, floor):
+    """Give back the slots without starting work if the space check went stale while waiting for admission."""
+    try:
+        short = disk.short_of_space(disk.START_FREE, paths, floor)
+    except BaseException as error:
+        context.__exit__(type(error), error, error.__traceback__)
+        raise
+    if short is None: return None
+    refused = f"{this_mac()} {lane_results.SHORT_OF_SPACE}: {short}"
+    context.__exit__(processes.NotStarted, processes.NotStarted(refused), None)
+    lane_wait.waiting(lane_wait.SPACE, refused)
+    print(f"queuekeeper: {name} gave back its admission, unstarted: {refused}", file=sys.stderr, flush=True)
+    return refused
+
+
 def footprint_recorded(root, config, name, lane, footprint, receipt):
     """Keep what a passing whole run of the lane used (lane_width), in the receipt and this Mac's timing history, and say how
     its declared width compares once the lane has runs enough. Feedback only: nothing it reads changes the lane. A
@@ -764,14 +779,16 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
                 # Admission published nothing but the place, which the finally below leaves.
                 refused.append(error)
                 return None
-            locked = screen_relocked(name, context, said) if screen else None
-            if locked is None:
+            changed = screen_relocked(name, context, said) if screen else None
+            if changed is None and space:
+                changed = space_reduced(name, context, space, floor)
+            if changed is None:
                 destination.push(context)
                 return admission
-            # The screen locked while the lane waited for its slots, which it gave back: it waits for the screen again
-            # with its place's age, or declines once its time is up (vocaro/queuekeeper#217).
+            # The screen locked or free space fell below the floor during the slot wait. The slots have been returned.
+            # Wait again with the original place's age, or decline once its time is up.
             if time.monotonic() >= deadline:
-                refused.append(locked)
+                refused.append(changed)
                 return None
 
     def admit(seconds):
