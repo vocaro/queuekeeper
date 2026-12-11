@@ -5189,17 +5189,18 @@ conversation.
   repositories, or any other repository the dashboard shows. The choice is kept for later sessions.
   Other repositories are listed only while the dashboard's server answers; without it the pane
   offers this repository and all of them.
-- A gate being tested has a bar of how long it has run, with its usual range shaded and labeled under
-  it, such as "usually 18–20m". The line under the bar says how long it has run and when it should be
-  done, or how far over its usual range it is, in amber.
+- A gate being tested is a framed card: how long it has run across from its name, then a bar with its
+  usual range shaded and labeled under it, such as "usually 18–20m". Under the bar are how far it has
+  got, such as "simulator tests, 212 of 340", or "Waiting for a Mac", and when it should end, or how
+  far over its usual range it is, in amber.
 - What needs attention is a framed card each, with its repository, how long ago and any GitHub
   link. Flaky tests, which need no one now, fold into one closed line such as "3 flaky tests, each
   tracked by an issue"; open it for each test with its issue. The desktop app opens `https:` links
   alone, so the dashboard's own pages are not linked there.
 - With no dashboard server, the pane asks no Mac and no device, so an idle queue is "All quiet"
   with the Macs and devices said to be unread; while work runs or waits, it says it can't tell.
-- **Waiting** draws the line of waiting entries in order, with this session's filled in; hover over
-  one for its subject and when it may land.
+- **Waiting** lists the entries waiting, one line each in the order they are taken, with this
+  session's marked "yours"; past six, the rest are counted.
 - In a terminal the pane draws the same sections as text, since a terminal draws no pictures.
 - It reads the dashboard's server on port 8750 every 5 seconds where the server answers. Otherwise it
   runs `qk dashboard now --json` every 30 seconds, which needs the dashboard feature on. It reads

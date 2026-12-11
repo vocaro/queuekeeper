@@ -154,7 +154,10 @@ def gate_tile(found, usual, round_, repository, several=False):
         low, high = usual["low"], usual["high"]
         tile["bar"] = {"from": began, "low": low, "high": high, "lateAt": began + high,
                        "text": [f"Usually {lane_timing.range_words(low, high)} (", at(began + high, "time"), ")"],
-                       "usual": f"usually {short_range(low, high)}", "due": ["done about ", at(began + high, "time")]}
+                       "usual": f"usually {short_range(low, high)}", "due": ["ends ~", at(began + high, "time")]}
+        # For a renderer short of room, all that the bar does not say: how far the gate has got, or that it waits.
+        brief = "Waiting for a Mac" if found.get("waiting") else found.get("phase")
+        if brief: tile["bar"]["brief"] = brief
     return tile
 
 
