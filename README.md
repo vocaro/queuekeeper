@@ -67,7 +67,7 @@ tell whether the project should keep its pull requests.
    pull-request project. The first landing uses the checks in the setup
    commit and creates `main` if the remote has none. Later landings use `main`'s queue policy
    ([details](doc/user_guide.md#a-projects-first-landing)).
-5. **Follow the work** in the [dashboard or the Claude pane](#dashboards), through
+5. **Follow the work** in the [dashboard, Claude pane, or Codex pane](#dashboards), through
    [notifications](doc/user_guide.md#the-notify-feature), or with `qk queue status`.
 
 ## Project configuration
@@ -211,6 +211,12 @@ claude plugin install queuekeeper@queuekeeper
 </p>
 
 See [the user guide](doc/user_guide.md#the-claude-pane) for details.
+
+### Codex pane
+
+In a local Codex Desktop chat, open **Queuekeeper** from the right-hand panel's **+** menu to
+follow your queue entries and their gates. The pane refreshes from the local queue every ten
+seconds. See [installation and chat linking](doc/user_guide.md#the-codex-pane).
 
 ## Notifications
 

@@ -1350,6 +1350,26 @@ class Command(Fixture):
         self.assertEqual(list(made[0].app.repositories), ["project"])
         self.assertEqual(registry.stored(), [str(self.repo)])
 
+    def test_the_conversation_reading_preserves_places_and_keeps_other_sessions_out_of_codex(self):
+        from queuekeeper_dashboard import command
+
+        for name in ("other", "mine"):
+            self.commit(f"{name}.txt", name)
+            self.add(name)
+        state = mq.snapshot(self.repo)
+        for entry, session in zip(state["waiting"], ("other-chat", "mine-chat")):
+            entry["agentSession"] = session
+        with patch.object(repository.merge_queue, "snapshot", return_value=state), \
+                patch.object(readings, "start"), patch.object(farm, "STATE", dict(farm.STATE)), \
+                patch.object(queue, "DOCTOR", {}), patch.object(queue, "UNASKED", queue.UNASKED):
+            claude = command.pane(self.repo, "", "mine-chat")
+            codex = command.pane(self.repo, "all", "mine-chat", own_only=True)
+        self.assertEqual(claude["here"], self.repo.name)
+        self.assertEqual([row["linePlace"] for row in claude["waiting"]], [1, 2])
+        self.assertEqual([row["linePlace"] for row in codex["waiting"]], [2])
+        self.assertEqual(codex["mine"][0]["paneFacts"][0], "number 2 in line")
+        self.assertEqual([row["session"] for row in codex["mine"]], ["mine-chat"])
+
     def test_the_now_tabs_sections_are_printed_with_no_server_and_no_mac_asked_but_what_is_kept(self):
         visibility.switch("dashboard", True)
         for name in ("one", "two"):

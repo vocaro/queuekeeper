@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Queuekeeper</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui, sans-serif; --line: color-mix(in srgb, CanvasText 22%, Canvas); --active: #2f81f7; --warning: #b77918; --danger: #d54b51; --ok: #358653; }
+  body { margin: 0; padding: 14px; background: Canvas; color: CanvasText; }
+  header, .across, .waiting { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  header { flex-wrap: wrap; }
+  label, select, input, button { font: inherit; }
+  select, input, button { margin: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 5px; }
+  select { max-width: min(240px, 62vw); }
+  #status, .muted { opacity: .77; font-size: .88em; font-variant-numeric: tabular-nums; }
+  #binding { margin: 8px 0; }
+  form { display: flex; gap: 5px; align-items: baseline; }
+  input { min-width: 0; flex: 1; }
+  section, details { margin-top: 10px; }
+  .card { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; overflow-wrap: anywhere; }
+  .card > div + div { margin-top: 4px; }
+  .card[data-tone="danger"] { border-color: var(--danger); }
+  .card[data-tone="warning"] { border-color: var(--warning); }
+  .card[data-tone="ok"] { border-color: var(--ok); }
+  .card[data-tone="active"] { border-color: var(--active); }
+  [data-tone="warning"] strong { color: var(--warning); }
+  [data-tone="danger"] strong { color: var(--danger); }
+  .waiting { padding: 2px 0; }
+  .waiting > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .waiting > :last-child, .duration { flex-shrink: 0; }
+  .bar { position: relative; height: 8px; margin: 5px 0; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .bar > span { position: absolute; height: 100%; }
+  .band { background: #8b949e80; }
+  .filled { background: var(--active); border-radius: 4px; }
+  [data-tone="warning"] .filled { background: var(--warning); }
+  summary { cursor: pointer; }
+  a, .yours { color: LinkText; }
+</style>
+<header>
+  <label>Queue <select id="scope"><option value="all">All repositories</option></select></label>
+  <span id="status" aria-live="polite">Reading the queue…</span>
+</header>
+<details id="binding" hidden>
+  <summary>Connect this chat</summary>
+  <p class="muted">Paste this chat’s Codex link to show its queue entries.</p>
+  <form id="connect">
+    <input id="chat" aria-label="Codex chat link" placeholder="Codex chat link" required>
+    <button>Connect</button>
+  </form>
+</details>
+<main id="queue"></main>
+<script>/* pane script */</script>
+</html>

@@ -1,6 +1,6 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
-import type { Section } from '../types'
+import type { Listed, Section } from '../types'
 
 const PANE = {
   plugin: 'queuekeeper', component: 'Pane', requestId: 'queuekeeper',
@@ -26,6 +26,33 @@ const of = (rows: unknown[], gates: unknown[], brief?: unknown) => [
     { id: 'testing', heading: 'Testing now', gates, rows: [], notes: [], ...(gates.length ? {} : { empty: 'Nothing is being tested.' }) },
     { id: 'next', heading: 'Waiting', gates: [], rows, notes: [] }] }] as unknown as Section[]
 
+const reading = (all: Section[], mine = all, repositories: Listed[] = []) => {
+  const groups = all.find(section => section.kind === 'lists')?.groups ?? []
+  const listed = mine.find(section => section.kind === 'lists')
+  const needs = mine.find(section => section.kind === 'needs')
+  const testing = groups.find(group => group.id === 'testing')
+  const waiting = groups.find(group => group.id === 'next')?.rows ?? []
+  const gates = testing?.gates ?? []
+  const count = testing?.rows?.length ?? 0
+  return {
+    verdict: all.find(section => section.kind === 'verdict'),
+    needs: (needs?.rows ?? []).filter(need => !need.quiet), notices: (needs?.rows ?? []).filter(need => need.quiet),
+    noticeLine: needs?.quiet,
+    mine: (listed?.groups?.flatMap(group => group.rows ?? []) ?? []).map(row => {
+      const estimate = Array.isArray(row.landing) ? row.landing : [row.landing ?? '']
+      const lead = String(estimate[0]).startsWith('unknown') ? 'landing time ' : 'lands '
+      return { ...row, paneFacts: [row.place ? `number ${row.place} in line` : '', [lead, ...estimate], row.age ?? row.time] }
+    }),
+    mineSummary: listed?.brief ?? listed?.summary,
+    gates, notes: testing?.notes ?? [],
+    roundSummary: [gates.length ? `${gates.length} gate${gates.length === 1 ? '' : 's'}` : '', count ? `${count} testing` : '']
+      .filter(Boolean).join(' · ') || 'idle',
+    waiting: waiting.slice(0, 6).map((row, index) => ({ ...row, yours: row.session === 'local_me', linePlace: row.place ?? index + 1 })),
+    waitingSummary: `${waiting.length} in line`, waitingRemainder: waiting.length > 6 ? `and ${waiting.length - 6} more` : '',
+    here: 'queuekeeper', repositories, at: AT * 1000,
+  }
+}
+
 type Answer = (_: unknown, e: any) => any
 function engine(on: On, answers: { run?: Answer; opened?: () => void } = {}) {
   const clock = mock.clock(on, { now: AT * 1000 })
@@ -36,15 +63,15 @@ function engine(on: On, answers: { run?: Answer; opened?: () => void } = {}) {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   // The pane asks no server: anything it fetches is refused.
   on('http.fetch', () => { throw new Error('refused') })
-  on('process.run', answers.run ?? ((_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([row], [gate]) }))))
+  on('process.run', answers.run ?? (() => ran(JSON.stringify(reading(of([row], [gate]))))))
   return clock
 }
 const ran = (stdout: string, exitCode = 0, stderr = '') =>
   ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
-// What qk dashboard now answers, by its arguments, with the repositories it lists; each command run is noted in runs.
-const answered = (sections: (argv: string[]) => Section[], listed: unknown[] = [], runs: string[] = []): Answer => (_, e) => {
+// The pane reads one dashboard answer for each scope.
+const answered = (sections: (argv: string[]) => Section[], listed: Listed[] = [], runs: string[] = []): Answer => (_, e) => {
   runs.push(e.argv.join(' '))
-  return e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: sections(e.argv), repositories: listed }))
+  return ran(JSON.stringify(reading(sections(e.argv), sections(e.argv), listed)))
 }
 const RUN = { args: '', origin: { kind: 'human' }, presentation: 'foreground' } as any
 const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
@@ -57,10 +84,12 @@ async function opened($: any, clock: { advance: (ms: number) => Promise<unknown>
 
 test('qk is asked for this session and the whole queue, and its sections are drawn on every surface', async ($, on) => {
   const runs: string[] = []
-  const clock = engine(on, { run: answered(argv => argv.includes('--session') ? of([row], [], '1 waiting') : of([row], [gate]), [], runs) })
+  const clock = engine(on, { run: (_, e) => {
+    runs.push(e.argv.join(' '))
+    return ran(JSON.stringify(reading(of([row], [gate]), of([row], [], '1 waiting'))))
+  } })
   await opened($, clock)
-  expect(runs).toContain('qk dashboard now --json --session local_me')
-  expect(runs).toContain('qk dashboard now --json')
+  expect(runs).toEqual(['qk dashboard pane --session local_me'])
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text).toMatch(/number 2 in line · lands about .* · queued 1m 30s ago/)
@@ -90,7 +119,7 @@ test('the app draws pictures where it can, and the terminal text alone', async (
 })
 
 test('the pane says when it read the queue and how often, and counts what it holds in good English', async ($, on) => {
-  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([row], []) })) })
+  const clock = engine(on, { run: () => ran(JSON.stringify(reading(of([row], [])))) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^Read at .+ · every 10s$/ })).toBeDefined()
@@ -101,7 +130,7 @@ test('the pane says when it read the queue and how often, and counts what it hol
 test('an entry testing before its gate is listed is no idle round', async ($, on) => {
   const early = of([], []) as any
   early[2].groups[0].rows = [row]
-  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: early })) })
+  const clock = engine(on, { run: () => ran(JSON.stringify(reading(early))) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^ 1 testing$/ })).toBeDefined()
@@ -110,7 +139,7 @@ test('an entry testing before its gate is listed is no idle round', async ($, on
 })
 
 test('a gate past the high end of its usual range says how far over it is', async ($, on) => {
-  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([], [slow]) })) })
+  const clock = engine(on, { run: () => ran(JSON.stringify(reading(of([], [slow])))) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^3m in$/ })).toBeDefined()
@@ -123,7 +152,7 @@ test('a gate past the high end of its usual range says how far over it is', asyn
 
 test('a landing with no estimate says its time is unknown, not that it lands unknown', async ($, on) => {
   const unknown = { ...row, landing: 'unknown: a bisect is under way' }
-  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([unknown], []) })) })
+  const clock = engine(on, { run: () => ran(JSON.stringify(reading(of([unknown], [])))) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /number 2 in line/ }))?.text)
@@ -173,7 +202,7 @@ test('a long reason wraps whole, and a long waiting subject is cut, not whose it
 })
 
 test('the waiting line lists each entry in order and marks this session\'s', async ($, on) => {
-  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n') : ran(JSON.stringify({ sections: of([other, row], []) })) })
+  const clock = engine(on, { run: () => ran(JSON.stringify(reading(of([other, row], [])))) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^ ?2 in line$/ })).toBeDefined()
@@ -184,8 +213,7 @@ test('the waiting line lists each entry in order and marks this session\'s', asy
 })
 
 test('the command answers, and a section folds', async ($, on) => {
-  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('/src/queuekeeper/.git\n')
-    : ran(JSON.stringify({ sections: e.argv.includes('--session') ? of([], [], 'no entries') : of([row], [gate]) })) })
+  const clock = engine(on, { run: () => ran(JSON.stringify(reading(of([row], [gate]), of([], [], 'no entries')))) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /Dashboard not running/ })).toBeUndefined()
@@ -211,16 +239,16 @@ test('the dropdown lists qk\'s repositories and reads the one chosen', async ($,
   expect(picker).toMatch(/All repositories/)
   expect(picker).toMatch(/mpm · Testing 1 entry/)
   await ui.select({ key: 'scope', value: 'mpm' })
-  expect(runs).toContain('qk dashboard now --json --repository mpm --session local_me')
+  expect(runs).toContain('qk dashboard pane --session local_me --scope mpm')
   await ui.select({ key: 'scope', value: 'all' })
-  expect(runs).toContain('qk dashboard now --json --all')
+  expect(runs).toContain('qk dashboard pane --session local_me --scope all')
   await ui.unmount()
 })
 
 test('a failed read says so, and one after a good read keeps it', async ($, on) => {
   let broken = true
-  const clock = engine(on, { run: (_, e) => e.argv[0] === 'git' ? ran('', 128) : broken ? ran('', 2, 'the queue cannot be read')
-    : ran(JSON.stringify({ sections: of([row], []) })) })
+  const clock = engine(on, { run: () => broken ? ran('', 2, 'the queue cannot be read')
+    : ran(JSON.stringify({ ...reading(of([row], [])), at: (AT + 30) * 1000 })) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^The queue can't be read: the queue cannot be read$/ })).toBeDefined()
@@ -247,7 +275,7 @@ test('closing the pane stops the reading, and /queue starts it again', { plugins
   on('command.run', { command: 'shut' }, async $ => { await $.ui.close({ id: 'queuekeeper' }); return { text: '' } })
 } }] }, async ($, on) => {
   let runs = 0
-  const clock = engine(on, { run: (_, e) => { runs++; return e.argv[0] === 'git' ? ran('', 128) : ran(JSON.stringify({ sections: of([], []) })) } })
+  const clock = engine(on, { run: () => { runs++; return ran(JSON.stringify(reading(of([], [])))) } })
   on('ui.close', () => ({ value: undefined }))
   await opened($, clock)
   const at = runs

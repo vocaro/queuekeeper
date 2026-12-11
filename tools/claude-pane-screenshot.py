@@ -59,9 +59,9 @@ test('picture', async ($, on) => {
   on('command.register', () => ({ value: { command: 'queue' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  // The pane reads `qk dashboard now`, answered here with the fixtures' sections: this session's with --session.
+  // Answer qk dashboard pane with the same presentation as the live panes.
   on('process.run', (_, e: any) => ({ value: { exitCode: e.argv[0] === 'qk' ? 0 : 128, isStdoutTruncated: false, isStderrTruncated: false, stderr: '',
-    stdout: e.argv[0] === 'qk' ? JSON.stringify({ ...(e.argv.includes('--session') ? answers.mine : answers.all), repositories: answers.listed }) : '' } }))
+    stdout: e.argv[0] === 'qk' ? JSON.stringify(answers.reading) : '' } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.command.run({ args: '', origin: { kind: 'human' }, presentation: 'foreground', command: 'queue' } as any)
   await clock.advance(10)
@@ -80,8 +80,15 @@ def answers():
     # session's, testing a batch with a round ahead of it, and harbor-mac, idle. The menu still lists all four.
     shown = {name: found for name, found in fixtures["MADE_UP"].items() if name in SHOWN}
     app, session = fixtures["App"](data=shown), fixtures["SESSION"]
-    return {"now": fixtures["NOW"], "session": session, "listed": app.answer("/repositories", {}),
-            "all": app.answer("/all/panel/queue", {}), "mine": app.answer("/all/panel/queue", {"session": session})}
+    from queuekeeper_dashboard.command import pane_sections
+
+    now = fixtures["NOW"]
+    reading = pane_sections(app.answer("/all/panel/queue", {})["sections"],
+                            app.answer("/all/panel/queue", {"session": session})["sections"], session)
+    return {"now": now, "session": session, "reading": {
+        **reading, "at": now * 1000, "here": "", "repositories": app.answer("/repositories", {}),
+    }}
+
 
 
 def drawn(found):

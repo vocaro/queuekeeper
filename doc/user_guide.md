@@ -5275,11 +5275,28 @@ conversation.
 - **Waiting** lists the entries waiting, one line each in the order they are taken, with this
   session's marked "yours"; past six, the rest are counted.
 - In a terminal the pane draws the same sections as text, since a terminal draws no pictures.
-- It runs `qk dashboard now --json` every 10 seconds, which needs the dashboard feature on but not
+- It runs `qk dashboard pane` every 10 seconds, which needs the dashboard feature on but not
   its server: the pane is the same whether or not the dashboard is open. It reads nothing while
   closed.
 - It finds a repository by the name of its main checkout's folder, as the dashboard names it, so it
   can show the wrong one where two repositories' folders have the same name.
+
+### The Codex pane
+
+Codex Desktop can open Queuekeeper as a tab beside the chat. With the dashboard feature enabled
+and the current `qk` installed locally, add and install the plugin:
+
+```sh
+codex plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/codex-pane
+codex plugin add queuekeeper-pane@queuekeeper
+```
+
+For a checkout at a release tag, use that checkout's `plugins/visibility-dashboard/codex-pane` folder.
+In a local Codex chat, open the right-hand panel's **+** menu and choose **Queuekeeper**. The pane
+shows the selected queue's verdict and your chat's entries, with their gate, place in line and landing
+estimate when available. If Codex supplies no chat ID, use the chat's **Copy link** action and paste
+the link into **Connect this chat**. The pane refreshes every ten seconds while visible. It reads
+the local queue with no dashboard server running and makes no model calls.
 
 ### The event journal
 

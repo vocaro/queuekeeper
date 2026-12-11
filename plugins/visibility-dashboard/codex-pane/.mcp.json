@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "queuekeeper-pane": {
+      "command": "/bin/sh",
+      "args": ["-c", "if command -v qk >/dev/null 2>&1; then exec qk dashboard codex-mcp; fi; exec \"$HOME/.local/bin/qk\" dashboard codex-mcp"]
+    }
+  }
+}
