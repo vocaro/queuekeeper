@@ -137,7 +137,8 @@ def gate_tile(found, usual, round_, repository, several=False):
     and, until late, when it is due as due."""
     name, began = role_name(found.get("role")), found.get("began")
     repository = found.get("repository") or repository
-    doing = "Waiting" if found.get("waiting") else found.get("phase") or "Running"
+    # Running goes unsaid: the tile's time, and any bar, say it; waiting, which they do not, is said.
+    doing = "Waiting" if found.get("waiting") else found.get("phase")
     tile = {"id": found.get("role"), "repository": repository, "title": repository if several else name,
             "link": to_gate(repository, found.get("role"), round_), "entries": found.get("entries") or [],
             "state": "waiting" if found.get("waiting") else "running",
