@@ -2113,6 +2113,10 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
 - `--jobs N` tests N devices at a time. `--workers N` turns on xcodebuild's parallel testing on
   each device; leave it off until a suite has been shown to pass with it. `--shards N` instead
   splits each device's tests across N pool members, packed by the last run's times.
+  A listing with less than half the tests listed by the last passing run of the same selection
+  in this logs folder is unmeasured (exit 3) and is left unpacked. A new `Tests-Removed` trailer
+  naming the configured lane or `*` permits an intentional drop. A changed selection, such as
+  a different scheme or test filter, learns its own reference.
   A sharded run logs `TIMING` lines for each shard's result bundle read, the wait for the
   enumeration process after the shards finish, and each member's release. Release timings
   distinguish the shutdown command from other work, including state confirmation and updating
