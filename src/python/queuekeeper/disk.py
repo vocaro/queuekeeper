@@ -34,7 +34,7 @@ import subprocess
 import sys
 import time
 
-from .config import TOOLKIT_ROOT, qk_said
+from .config import TOOLKIT_ROOT, qk_said, queuekeeper_command
 
 CANDIDATE, OWNER, KEPT = "candidate", "owner", "kept"
 STATUS_ORDER = {CANDIDATE: 0, OWNER: 1, KEPT: 2}
@@ -121,6 +121,9 @@ GIB = 1024 ** 3
 LOW_FREE = ("QUEUEKEEPER_DISK_LOW_GB", 50.0)
 GOAL_FREE = ("QUEUEKEEPER_DISK_GOAL_GB", 100.0)
 IDLE_FLOOR = 3600.0
+# How long the reclaim a lane that fills the disk runs before it starts (reclaim) may take, in seconds: an inventory
+# with a cold du of every simulator and DerivedData folder took about 10 minutes on the first Mac in November 2026.
+RECLAIM_TIMEOUT = 1800
 
 
 def volume_usage(path=DATA_VOLUME):
@@ -130,6 +133,22 @@ def volume_usage(path=DATA_VOLUME):
     except OSError:
         return None
     return usage.total, usage.used, usage.free
+
+
+def reclaim(root, who, run=subprocess.run, timeout=RECLAIM_TIMEOUT):
+    """Run `qk disk --delete` on this Mac, for the project at root so that its plugins' categories count, naming who in
+    the ledger: None once it ran to the end, else why not, from the last line it printed. The lane that fills the disk
+    runs it before it starts when the data volume is under LOW_FREE (cli.space_reclaimed). It frees stale files only;
+    it does nothing about swap growth from booted simulators (vocaro/queuekeeper#514)."""
+    command = queuekeeper_command(root, ["disk", "--delete", "--yes", who])
+    try:
+        done = run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                   timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"it could not run: {error}"
+    if done.returncode == 0: return None
+    said = [line.strip() for line in f"{done.stdout or ''}\n{done.stderr or ''}".splitlines() if line.strip()]
+    return f"it exited {done.returncode}" + (f": {said[-1]}" if said else "")
 
 
 def free_floor(setting, configured=None):
