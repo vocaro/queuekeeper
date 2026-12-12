@@ -5004,6 +5004,8 @@ qk queue logs ID --json --cursor CURSOR
 - A cursor fails with `log-cursor-stale` if the file is replaced or truncated; start over
   explicitly.
 - `--artifact KIND` or `--artifact PATH` picks one of the entry's listed logs.
+- Isolated reruns are listed as `rerun-log` artifacts from when each attempt starts through
+  settlement, including failed and unmeasured attempts. Select a full path when several are listed.
 - A successful read is not evidence that the gate passed.
 
 ### Next actions and the outcome inbox

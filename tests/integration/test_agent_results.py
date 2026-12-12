@@ -75,7 +75,38 @@ class AgentResults(unittest.TestCase):
         self.assertIsNone(found["failure"])
         self.assertIsNone(found["tests"])
         self.assertIsNone(found["resultsSummary"])
-        self.assertEqual(found["artifacts"], [])
+        self.assertEqual([item["path"] for item in found["artifacts"]], flake["rerunLogs"])
+        self.assertTrue(all(item["kind"] == "rerun-log" and not item["available"]
+                            and item["producedOn"] == "build-host" for item in found["artifacts"]))
+
+    def test_current_rerun_is_readable_only_for_its_entries_without_changing_gate_counts(self):
+        rerun = self.root / "rerun.log"
+        rerun.write_text("Ran 1 test in 1s\n\nOK\n")
+        self.entry.update(state="testing", logs=[{"kind": "rerun-log", "path": str(rerun), "mac": "build-host"}])
+        self.queue.working.return_value = True
+        failure = {"entries": ["old-entry"], "lane": "gate", "rerunLog": str(rerun), "mac": "build-host"}
+        self.queue.round_state.return_value = {"failure": failure}
+        found = agent_results.lookup(self.queue, "old-entry")
+        [artifact] = found["artifacts"]
+        self.assertTrue(artifact["current"])
+        self.assertEqual(agent_logs.selected(found["artifacts"]), artifact)
+        self.assertEqual(agent_logs.chunk(artifact, limit=4)["content"], "Ran ")
+        self.assertIsNone(found["tests"])
+        self.entry.update(state="landed", flakes=[{"rerunLogs": [str(rerun)], "mac": "build-host"}])
+        settled = agent_results.lookup(self.queue, "old-entry")
+        self.assertEqual(len(settled["artifacts"]), 1)
+        self.assertIsNone(settled["tests"])
+        self.assertNotIn("current", settled["artifacts"][0])
+        gate = self.root / "gate.log"
+        gate.write_text("Ran 7 tests in 1s\n\nOK\n")
+        self.entry["log"] = str(gate)
+        with_gate = agent_results.lookup(self.queue, "old-entry")
+        self.assertEqual(with_gate["tests"]["ran"], 7)
+        self.assertEqual(agent_logs.selected(with_gate["artifacts"])["path"], str(gate))
+        self.entry.pop("log")
+        self.entry.update(state="testing", logs=[], flakes=[])
+        failure["entries"] = ["someone-else"]
+        self.assertEqual(agent_results.lookup(self.queue, "old-entry")["artifacts"], [])
 
     def test_no_recorded_flakes_are_an_empty_list(self):
         self.assertEqual(agent_results.lookup(self.queue, "old-entry")["flakes"], [])

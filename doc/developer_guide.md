@@ -715,6 +715,8 @@ rerun's does, and is not taken for a real failure.
   While reruns wait and run, the worker writes
   `.build/queuekeeper/.waits/rerun.json` in its checkout, which `qk queue status` reads for each
   rerun's test, count, log and admission wait; the record goes once the verdict is in.
+  Each attempt's log path also stays in its entries' `logs` as a `rerun-log` reference, recorded
+  before it starts, so `queue result` and `queue logs` can reach every attempt after settlement.
 - **A gate cut short.** A `--fail-fast` gate whose failed tests all pass alone does not land, since
   the rest of its suite never ran: it gates again, once for that commit, and bisects if it stops
   that way again. So does a `failFast` group that its first failed member ended: `parallel.lanes`
