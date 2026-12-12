@@ -67,7 +67,7 @@ class BootedSimulatorTests(unittest.TestCase):
                                           "watchOS-12": [{"state": "Booted"}], "tvOS": []}})
         with patch.object(runtime_host, "output", return_value=listed) as ran:
             self.assertEqual(host_hooks.booted_simulators(), 3)
-        self.assertEqual(ran.call_args.args[0], ["xcrun", "simctl", "list", "devices", "booted", "-j"])
+        self.assertEqual(ran.call_args.args[0], ["xcrun", "simctl", "list", "devices", "-j"])
         with patch.object(runtime_host, "output", return_value=json.dumps({"devices": {}})):
             self.assertEqual(host_hooks.booted_simulators(), 0)
 
