@@ -54,7 +54,7 @@ def local_environment(environment):
 def booted_simulators():
     """How many simulators `simctl` lists as booted on this Mac, or None when it cannot be read: the count that a lane
     run keeps with its swap figures (plugins.BOOTED_SIMULATORS, vocaro/queuekeeper#514). It only reads."""
-    listed = runtime_host.output(["xcrun", "simctl", "list", "devices", "booted", "-j"], timeout=20)
+    listed = runtime_host.output(["xcrun", "simctl", "list", "devices", "-j"], timeout=20)
     try: devices = json.loads(listed)["devices"] if listed else None
     except (ValueError, KeyError, TypeError): return None
     if not isinstance(devices, dict): return None

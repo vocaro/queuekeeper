@@ -1402,7 +1402,7 @@ without a hook keeps working as before, each side registering or asking only wha
   ends in the lane receipt's `hostReadings` (`start`, `end`: `swapUsedBytes`, `swapTotalBytes`, `bootedSimulators`),
   and says both in one line starting `queuekeeper host:`, which the lane's log and `qk queue result` carry. Swap is
   not sampled during the run, so there are no samples to put the count beside. The Apple plugin counts the devices
-  `xcrun simctl list devices booted -j` lists. Without the plugin, or when it cannot read, the receipt has the swap
+  `xcrun simctl list devices -j` lists. Without the plugin, or when it cannot read, the receipt has the swap
   alone, and a Mac without readings has no `hostReadings`. These are readings only
   (vocaro/queuekeeper#514, 2026-12-12): no limit, placement or admission reads them yet. The owner approved placing
   gates by room (booted simulators, swap growth) once readings from representative gates give its limits.

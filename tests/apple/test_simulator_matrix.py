@@ -2099,7 +2099,10 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertEqual(finished.returncode, 2, finished.stdout + finished.stderr)
         self.assertIn("a lane whose command runs simulator-tests ends with \"--\"",
                       (self.root / ".build/queuekeeper/unseparated/run.log").read_text())
-        self.assertFalse((self.state / "simctl.log").exists())
+        # No device was taken: the only simctl call is the read-only listing that the run's host readings make
+        # (queuekeeper.host_readings, vocaro/queuekeeper#514).
+        log = self.state / "simctl.log"
+        self.assertLessEqual(set(log.read_text().splitlines()) if log.exists() else set(), {"list devices -j"})
         records = (self.root / "slots/admissions.jsonl").read_text().splitlines()
         self.assertIn("Project unseparated", {json.loads(line)["label"] for line in records})
 
