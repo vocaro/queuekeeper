@@ -7434,14 +7434,25 @@ class Worker:
         if self.head() != head: self.reset(head)
         flakes, real = [], {}
         record = lane_wait.path_of(self.checkout, "rerun")
+        mac = offload_host.mac_name()
         for number, test in enumerate(tests, 1):
             logs = []
             for attempt in range(1, RERUNS + 1):
                 path = self.queue.logs / f"{round_name}-rerun-{number}-{attempt}.log"
                 logs.append(str(path))
+                # Persist before starting: the round drops its failure record once reruns end,
+                # and only passing reruns become flakes. All attempts must remain readable.
+                with contextlib.suppress(OSError), self.queue.locked():
+                    for entry in applied:
+                        current = self.queue.read(entry["id"])
+                        if current is None: continue
+                        reference = {"kind": "rerun-log", "lane": self.failed_lane, "path": str(path), "mac": mac}
+                        prior = [item for item in current.get("logs", []) if item.get("path") != str(path)]
+                        current["logs"] = [*prior, reference]
+                        self.queue.save(current)
                 lane_wait.remove(record)
                 self.failure_note(tests=list(tests), reruns=RERUNS, test=test, number=number, attempt=attempt,
-                                  rerunLog=str(path), began=time.time(), waitRecord=str(record))
+                                  rerunLog=str(path), mac=mac, began=time.time(), waitRecord=str(record))
                 try: status_ = processes.run(command_of(test), cwd=self.checkout, log_path=path, timeout=LANE_LIMIT,
                                              env={**self.run_environment(), lane_wait.VARIABLE: str(record)})
                 except processes.TimedOut as error: status_ = f"unmeasured, {error}"

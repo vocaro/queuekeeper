@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/python"))
-from queuekeeper import config as configuration, events, merge_queue as mq
+from queuekeeper import agent_logs, agent_results, config as configuration, events, merge_queue as mq
 import host_isolation
 
 from test_support.queue import Fixture, run
@@ -436,13 +436,36 @@ class FlakyReruns(Fixture):
         self.commit("a", "a"); self.commit("b", "b")
         ids = self.add("a", "b")
         self.enterContext(patch.object(mq, "RERUNS", self.PRODUCTION_RERUNS))
-        with self.host([self.BUSY, None]) as (slept, said):
+        queue, observed = mq.Queue(self.repo), []
+        real_run = mq.processes.run
+
+        def read_rerun(command, **kwargs):
+            result = real_run(command, **kwargs)
+            path = kwargs.get("log_path")
+            if path and "-rerun-" in Path(path).name:
+                for identifier in ids:
+                    pending = agent_results.lookup(queue, identifier)
+                    artifact = agent_logs.selected(pending["artifacts"], str(path))
+                    self.assertTrue(artifact["current"])
+                    self.assertEqual(artifact["kind"], "rerun-log")
+                    first = agent_logs.chunk(artifact, limit=4)
+                    observed.append((identifier, artifact, first))
+            return result
+
+        with self.host([self.BUSY, None]) as (slept, said), patch.object(mq.processes, "run", read_rerun):
             self.assertEqual(self.work(), 0)
         log = said.getvalue()
         entries = [self.state(identifier) for identifier in ids]
         self.assertEqual([entry["state"] for entry in entries], ["landed", "landed"])
         # One gate and its reruns, each alone, after the host settled, and no bisect.
         self.assertEqual(self.runs_of_the_test(), 1 + mq.RERUNS)
+        self.assertEqual(len(observed), len(ids) * mq.RERUNS)
+        for identifier, artifact, first in observed:
+            settled = agent_results.lookup(queue, identifier)
+            resumed = agent_logs.selected(settled["artifacts"], cursor=first["nextCursor"])
+            self.assertNotIn("current", resumed)
+            rest = agent_logs.chunk(resumed, cursor=first["nextCursor"], complete=True)
+            self.assertEqual(first["content"] + rest["content"], Path(artifact["path"]).read_text())
         self.assertEqual(slept, [mq.SETTLE_POLL])
         self.assertNotIn("fail together", log)
         self.assertIn(f"gate failed 1 test at ", log)
@@ -772,6 +795,13 @@ class FlakyReruns(Fixture):
         self.assertEqual(self.runs_of_the_test(), 3 + 2)
         self.assertEqual(self.tracked, [])
         self.assertTrue(all("flakes" not in self.state(identifier) for identifier in ids))
+        for identifier in ids:
+            found = agent_results.lookup(mq.Queue(self.repo), identifier)
+            reruns = [item for item in found["artifacts"] if item["kind"] == "rerun-log"]
+            self.assertEqual(len(reruns), 2)
+            self.assertTrue(all(item["available"] for item in reruns))
+            self.assertIn("FAILED", agent_logs.chunk(agent_logs.selected(reruns, reruns[-1]["path"]),
+                                                    complete=True)["content"])
         self.assertNotIn(f"{mq.FLAKY}:", self.main_messages())
 
     WORDS = "test_words.Words.test_spelling"
@@ -919,6 +949,11 @@ class FlakyReruns(Fixture):
         self.assertIn("2 commits fail together", log)
         self.assertNotIn("blaming", log)
         self.assertEqual([self.state(identifier)["state"] for identifier in ids], ["landed", "landed"])
+        for identifier in ids:
+            found = agent_results.lookup(mq.Queue(self.repo), identifier)
+            [rerun] = [item for item in found["artifacts"] if item["kind"] == "rerun-log"]
+            self.assertEqual(agent_logs.chunk(rerun, complete=True)["content"],
+                             "queuekeeper unittest: UNMEASURED: test timed out\n")
         self.assertEqual(self.tracked, [])
 
     def test_a_flake_beside_a_real_failure_that_points_at_one_entry_sends_it_back_and_files_the_flake(self):

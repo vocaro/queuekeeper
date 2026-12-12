@@ -13,6 +13,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - Admission request journal events now retain their origin, including `requester` (`merge-queue` or `session`), queue round and Codex session. `qk admissions now` and dashboard admission details distinguish queue work from hand runs without changing admission order.
 - A `qk land` entry whose lanes need no unlocked screen can go ahead of a screen-blocked batch when their only shared paths are changelogs. Replay still checks those edits and refuses conflicts it cannot settle.
 - `qk admit` no longer mistakes inline `python3 -c` pathlib expressions such as `root/'.build'/owner/'results'` for host-only paths. Literal host-only paths in the source and separate arguments still keep the command on this Mac (vocaro/queuekeeper#519).
+- `qk queue result` lists isolated rerun logs as `rerun-log` artifacts, and `qk queue logs --artifact PATH` reads them during reruns and after settlement, including attempts that fail again or give no verdict (#522).
 
 - `qk run` and `qk admit` read macOS process start times from the kernel when its timestamp format matches `ps`, preserving PID identity comparisons and the `ps` fallback for other locales or when the kernel cannot answer (#493).
 

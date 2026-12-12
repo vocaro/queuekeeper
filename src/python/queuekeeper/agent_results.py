@@ -67,18 +67,28 @@ def entry_artifacts(queue, entry):
         artifacts.append(artifact("setup-doctor-log", entry["setupDoctorLog"]))
     for reference in entry.get("logs", []):
         if not reference.get("path"): continue
-        item = artifact("queue-log", reference["path"], reference.get("mac"))
+        item = artifact(reference.get("kind", "queue-log"), reference["path"], reference.get("mac"))
         item["lane"] = reference.get("lane")
         item["status"] = reference.get("status")
         artifacts.append(item)
+    # Older entries keep only confirmed flakes' reruns. New workers record every attempt before
+    # it starts, including attempts that fail again or give no verdict.
+    for flake in entry.get("flakes", []):
+        for path in flake.get("rerunLogs", []):
+            artifacts.append(artifact("rerun-log", path, flake.get("mac")))
     gates = []
     if entry["state"] in WAITING and queue.working():
-        for gate in (queue.round_state() or {}).get("gates", {}).values():
+        state = queue.round_state() or {}
+        for gate in state.get("gates", {}).values():
             if entry["id"] not in gate.get("entries", []): continue
             gates.append({key: gate.get(key) for key in ("lane", "mac", "began", "waiting", "timing")})
             if gate.get("log"):
                 artifacts.append({**artifact("queue-log", gate["log"], gate.get("mac")),
                                   "current": True, "lane": gate.get("lane")})
+        failure = state.get("failure") or {}
+        if entry["id"] in failure.get("entries", []) and failure.get("rerunLog"):
+            artifacts.append({**artifact("rerun-log", failure["rerunLog"], failure.get("mac")),
+                              "current": True, "lane": failure.get("lane")})
     unique = {}
     for item in artifacts:
         unique.setdefault(item["path"], {}).update(item)
