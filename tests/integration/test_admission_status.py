@@ -818,6 +818,46 @@ class WaiterTests(Namespace):
             time.sleep(0.01)
         return thread, outcome
 
+    def test_farm_only_wait_can_be_withdrawn_between_offers_without_holding_local_work(self):
+        from queuekeeper import remote
+        from unittest.mock import Mock
+        offered = Mock(started=time.time(), whole_host=False)
+        offered.attempt.side_effect = remote.Busy("remote slots busy")
+        offered.declined.return_value = "remote slots busy"
+        offered.unreached.return_value = set()
+        def withdraw_between_offers(_seconds):
+            waiter, = self.read()["waiters"]
+            self.assertFalse(waiter["holdsBack"])
+            self.assertTrue(waiter["withdrawable"])
+            local = resources.Admission("local", whole_host=True)
+            with local:
+                self.assertEqual(resources.withdraw(waiter["request"], out=lambda _: None), 0)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "farm-wait-owner"}), \
+                patch.object(remote, "lane_offer", return_value=offered), \
+                patch.object(remote.time, "sleep", side_effect=withdraw_between_offers):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            with self.assertRaises(resources.Withdrawn):
+                remote.wait_on_farm(Path.cwd(), {}, "gate", [], None, ["fake"], "farm gate")
+        offered.attempt.assert_called_once()
+        self.assertFalse((self.directory / resources.QUEUE).exists())
+
+    def test_farm_only_offer_refuses_withdrawal_and_removes_its_sender_record_on_exit(self):
+        from queuekeeper import remote
+        from unittest.mock import Mock
+        offered = Mock(started=time.time())
+        def attempt(**_kwargs):
+            waiter, = self.read()["waiters"]
+            self.assertTrue(waiter["offered"])
+            self.assertFalse(waiter["holdsBack"])
+            self.assertEqual(resources.withdraw(waiter["request"], out=lambda _: None), 1)
+            return 0
+        offered.attempt.side_effect = attempt
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "farm-wait-owner"}), \
+                patch.object(remote, "lane_offer", return_value=offered):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            self.assertEqual(remote.wait_on_farm(Path.cwd(), {}, "gate", [], None, ["fake"], "farm gate"), 0)
+        self.assertFalse((self.directory / resources.QUEUE).exists())
+
     def test_only_its_session_can_withdraw_a_waiter_and_the_request_cannot_take_a_newly_freed_slot(self):
         from queuekeeper import cli
 

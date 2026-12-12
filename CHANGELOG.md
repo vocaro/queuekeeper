@@ -14,6 +14,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - A `qk land` entry whose lanes need no unlocked screen can go ahead of a screen-blocked batch when their only shared paths are changelogs. Replay still checks those edits and refuses conflicts it cannot settle.
 - `qk admit` no longer mistakes inline `python3 -c` pathlib expressions such as `root/'.build'/owner/'results'` for host-only paths. Literal host-only paths in the source and separate arguments still keep the command on this Mac (vocaro/queuekeeper#519).
 - `qk queue result` lists isolated rerun logs as `rerun-log` artifacts, and `qk queue logs --artifact PATH` reads them during reruns and after settlement, including attempts that fail again or give no verdict (#522).
+- `qk admissions withdraw REQUEST` can withdraw a farm-only `--offload-wait` lane between remote offers. Its sender publishes the request in `qk admissions now` without reserving local slots; an in-flight offer still refuses withdrawal.
 
 - `qk run` and `qk admit` read macOS process start times from the kernel when its timestamp format matches `ps`, preserving PID identity comparisons and the `ps` fallback for other locales or when the kernel cannot answer (#493).
 

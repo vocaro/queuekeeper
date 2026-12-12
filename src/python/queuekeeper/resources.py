@@ -1015,6 +1015,29 @@ class Place:
         # wait's), and what a withdrawn line says of the work, both set by the Admission that waits in it.
         self.request, self.profile = None, None
 
+    def register_remote_wait(self, label):
+        """Publish a sender-owned farm-only request without reserving a place on this Mac.
+
+        A zero freshness timestamp makes this an observable cancellation record only: it cannot
+        hold any local admission back. Offers use kept() to arbitrate against withdrawal.
+        """
+        directory = slot_directory()
+        directory.mkdir(parents=True, exist_ok=True)
+        owner = ({} if os.environ.get("QUEUEKEEPER_DISPATCHED_FROM") or
+                 os.environ.get("QUEUEKEEPER_QUEUE_GATE") else withdrawal_owner())
+        start = process_start(os.getpid())
+        if not start:
+            raise OSError("the farm wait's process identity cannot be read")
+        self.request = uuid.uuid4().hex
+        self.profile = {"kind": "heavy", "label": label[:LABEL_LIMIT]}
+        with (directory / "coordination.lock").open("a+") as bridge:
+            fcntl.flock(bridge, fcntl.LOCK_EX)
+            waiters = queued_requests(directory / QUEUE)
+            waiters.append({"identity": self.identity, "request": self.request, "pid": os.getpid(),
+                            "start": start, "label": label[:LABEL_LIMIT], "queuedAt": self.started,
+                            "seen": 0, "ordinary": True, "withdrawOwner": owner})
+            record_queue(directory / QUEUE, waiters)
+
     def _offered(self, offering):
         """Mark under the coordination lock that this place's work is, or no longer is, offered to another Mac, which
         `qk admissions withdraw` declines to stop (vocaro/queuekeeper#411). A withdrawal accepted before the offer
