@@ -129,6 +129,109 @@ class ConfiguredFloorTests(unittest.TestCase):
             self.assertIn("is not a number", cli.start_floors(loaded)["error"])
 
 
+class ReclaimTests(unittest.TestCase):
+    """Under QUEUEKEEPER_DISK_LOW_GB, a lane that fills the disk runs `qk disk --delete` on its Mac before it reads its
+    start floor, and a refusal says what the reclaim did (cli.space_reclaimed). It frees stale files before a
+    disk-filling lane; it is not a remedy for swap growth from booted simulators."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        patcher = patch.object(cli, "reclaimed_at", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def admit(self, readings, reclaim, low="50", start="30", seconds=0):
+        """The admission or status of a whole-host gate with the data volume reading each of readings in turn (the
+        last from then on), the reclaim faked by reclaim, and what it said."""
+        readings = list(readings)
+        def usage(path=disk.DATA_VOLUME):
+            return reading(readings.pop(0) if len(readings) > 1 else readings[0])
+        with patch.dict(os.environ, {"QUEUEKEEPER_DISK_LOW_GB": low, "QUEUEKEEPER_START_FREE_GB": start,
+                                     "HEAVY_SLOT_DIR": str(self.root / "slots"),
+                                     "QUEUEKEEPER_GATE_LOCK_FILE": str(self.root / "gate")}), \
+                patch.object(cli, "SPACE_POLL", 0.01), patch.object(disk, "volume_usage", side_effect=usage), \
+                patch.object(disk, "reclaim", reclaim), contextlib.ExitStack() as stack, \
+                patch("sys.stderr", new_callable=StringIO) as said:
+            admission = cli.admitted_here(stack, "gate", "Reclaim gate", seconds, whole_host=True,
+                                          space=(disk.DATA_VOLUME, str(self.root)))
+            return admission, said.getvalue()
+
+    def test_low_space_is_reclaimed_before_the_gate_starts(self):
+        reclaim = Mock(return_value=None)
+        admission, said = self.admit([40, 70], reclaim, seconds=stretched(30))
+        self.assertIsInstance(admission, resources.Admission, said)
+        reclaim.assert_called_once()
+        self.assertEqual(reclaim.call_args.args[0], str(self.root))
+        self.assertIn("before gate", reclaim.call_args.args[1])
+        self.assertIn("has 40.0 GiB free, below QUEUEKEEPER_DISK_LOW_GB=50 GiB (set in the environment); running "
+                      "`qk disk --delete` before it starts", said)
+        self.assertIn("`qk disk --delete` ran first and left 70.0 GiB free, from 40.0 GiB", said)
+        self.assertNotIn(lane_results.SHORT_OF_SPACE, said)
+
+    def test_enough_space_runs_no_reclaim(self):
+        reclaim = Mock(return_value=None)
+        admission, said = self.admit([60], reclaim, seconds=stretched(30))
+        self.assertIsInstance(admission, resources.Admission, said)
+        reclaim.assert_not_called()
+        self.assertNotIn("qk disk --delete", said)
+        # A low floor of 0 turns the reclaim off, however little is free; the start floor still holds the gate.
+        admission, said = self.admit([5], reclaim, low="0")
+        self.assertEqual(admission, resources.BUSY)
+        reclaim.assert_not_called()
+        self.assertIn(lane_results.SHORT_OF_SPACE, said)
+        self.assertNotIn("ran first", said)
+
+    def test_a_reclaim_that_frees_too_little_refuses_the_gate_and_says_so(self):
+        reclaim = Mock(return_value=None)
+        admission, said = self.admit([5, 8], reclaim)
+        self.assertEqual(admission, resources.BUSY)
+        reclaim.assert_called_once()
+        self.assertIn("gate not run on this Mac", said)
+        refusal = said.split("gate not run on this Mac (", 1)[1]
+        self.assertIn(lane_results.SHORT_OF_SPACE, refusal)
+        self.assertIn("has 8.0 GiB free, below QUEUEKEEPER_START_FREE_GB=30 GiB", refusal)
+        self.assertIn("`qk disk --delete` ran first and left 8.0 GiB free, from 5.0 GiB", refusal)
+
+    def test_a_reclaim_that_fails_refuses_the_gate_and_says_why(self):
+        reclaim = Mock(return_value="it exited 2: queuekeeper disk: lsof failed")
+        admission, said = self.admit([5], reclaim)
+        self.assertEqual(admission, resources.BUSY)
+        refusal = said.split("gate not run on this Mac (", 1)[1]
+        self.assertIn("`qk disk --delete` ran first and failed (it exited 2: queuekeeper disk: lsof failed), leaving "
+                      "5.0 GiB free", refusal)
+        # A failed reclaim whose space is still above the start floor lets the gate start.
+        reclaim = Mock(return_value="it exited 2: boom")
+        with patch.object(cli, "reclaimed_at", None):
+            admission, said = self.admit([40], reclaim, seconds=stretched(30))
+        self.assertIsInstance(admission, resources.Admission, said)
+
+    def test_a_reclaim_runs_at_most_once_in_its_interval(self):
+        reclaim = Mock(return_value=None)
+        self.admit([5], reclaim)
+        self.admit([5], reclaim)
+        self.assertEqual(reclaim.call_count, 1)
+        with patch.object(cli, "reclaimed_at", time.monotonic() - cli.RECLAIM_EVERY - 1):
+            self.admit([5], reclaim)
+        self.assertEqual(reclaim.call_count, 2)
+
+    def test_a_low_floor_that_is_no_number_is_refused(self):
+        with patch.dict(os.environ, {"QUEUEKEEPER_DISK_LOW_GB": "x"}):
+            with self.assertRaisesRegex(ValueError, "QUEUEKEEPER_DISK_LOW_GB=x is not a number"):
+                cli.space_reclaimed("gate", (disk.DATA_VOLUME,))
+
+    def test_the_reclaim_runs_qk_disk_delete_for_the_project_and_reports_a_failure(self):
+        run = Mock(return_value=Mock(returncode=0, stdout="Removed 3 items.\n", stderr=""))
+        self.assertIsNone(disk.reclaim(self.root, "queuekeeper, before gate", run=run))
+        command = run.call_args.args[0]
+        self.assertEqual(command[-6:], ["--project", str(self.root.resolve()), "disk", "--delete", "--yes",
+                                        "queuekeeper, before gate"])
+        run = Mock(return_value=Mock(returncode=2, stdout="Listing\n", stderr="queuekeeper disk: lsof failed\n"))
+        self.assertEqual(disk.reclaim(self.root, "who", run=run), "it exited 2: queuekeeper disk: lsof failed")
+        run = Mock(side_effect=cli.subprocess.TimeoutExpired("qk", 1))
+        self.assertIn("it could not run", disk.reclaim(self.root, "who", run=run))
+
+
 class SupervisionTests(unittest.TestCase):
     def test_a_disk_that_runs_short_stops_the_command_and_the_run_is_out_of_space(self):
         """On 2026-11-14 a gate that ran out of space hung for about 90 minutes instead of ending."""

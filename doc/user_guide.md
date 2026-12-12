@@ -1092,7 +1092,9 @@ take exclusive admission for the measurement. See [Choosing the request](#choosi
   rerun would fail the same way. If the batch's own commits break loading, that entry is found by
   bisecting and sent back instead.
 - **Running out of disk space** holds the queue at once. Free space with `qk disk --delete` and
-  resume.
+  resume. A gate or whole-host lane checks first: short of space, it reclaims with `qk disk --delete`,
+  then goes to another Mac or holds the queue with the reason
+  ([Free disk space](#free-disk-space)). Set `disk.startFreeGB` to what the gate writes.
 - **An unreachable remote** is retried for about an hour before the queue holds. A push refused
   for its key while fetches succeed is retried too, for up to an hour while GitHub reports Git
   operations as degraded.
@@ -5642,6 +5644,7 @@ GiB free on the data volume and on the checkout's volume, prevent it:
 
 | Variable | Default | Effect |
 |---|---|---|
+| `QUEUEKEEPER_DISK_LOW_GB` | 50 | Before such a lane reads its start floor, a data volume with less free than this runs `qk disk --delete` on that Mac first, at most once in 15 minutes, and a refusal for space says what the reclaim freed or why it failed (`cli.space_reclaimed`). `qk disk` also deletes more under it |
 | `QUEUEKEEPER_START_FREE_GB` | 20 | A whole-host or exclusive lane, or one with `compileFirst`, waits for this much before asking for admission, holding no slot. `qk queue status` shows `waiting: free disk space: ...`, with the floor and where it comes from. Waiting longer than the lane's admission wait exits 75 and runs nothing. A project can set its own floor (below) |
 | `QUEUEKEEPER_RUN_FREE_GB` | 2 | A running admitted command is checked every 10 seconds. Below the floor, or when a write finds the disk full, it is stopped as a timeout would stop it: unmeasured, exit 3, with a line starting `queuekeeper: out of disk space:`. The merge queue holds at once |
 

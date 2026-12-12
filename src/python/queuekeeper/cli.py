@@ -685,14 +685,16 @@ def space_wait(name, seconds, paths, floor=None):
     not, after the wait, naming the floor and where it comes from. It waits as for an unlocked screen
     (screen_wait), holding no slot, and says so on standard error and in the lane's wait record: on 2026-11-14 a gate
     that started with too little space ran out part way through and hung for about 90 minutes (vocaro/queuekeeper#162).
-    A floor that is no number raises ValueError."""
+    Before it reads the floor, a data volume under disk.LOW_FREE is reclaimed first (space_reclaimed), and a refusal
+    says what the reclaim did. A floor that is no number raises ValueError."""
     deadline, said = time.monotonic() + max(seconds, 0), None
+    reclaimed = space_reclaimed(name, paths)
     while True:
         short = disk.short_of_space(disk.START_FREE, paths, floor)
         if short is None:
             if said is not None: print(f"queuekeeper: {name} has the disk space it waited for", file=sys.stderr, flush=True)
             return None
-        refused = f"{this_mac()} {lane_results.SHORT_OF_SPACE}: {short}"
+        refused = f"{this_mac()} {lane_results.SHORT_OF_SPACE}: {short}" + (f"; {reclaimed}" if reclaimed else "")
         lane_wait.waiting(lane_wait.SPACE, refused)
         if said is None or time.monotonic() - said >= SPACE_SAID:
             print(f"queuekeeper: {name} waits: {refused}", file=sys.stderr, flush=True)
@@ -715,6 +717,40 @@ def space_reduced(name, context, paths, floor):
     lane_wait.waiting(lane_wait.SPACE, refused)
     print(f"queuekeeper: {name} gave back its admission, unstarted: {refused}", file=sys.stderr, flush=True)
     return refused
+
+
+# When this process last reclaimed space before a lane (space_reclaimed), by time.monotonic, and how long it then waits
+# before it reclaims again: a lane that another Mac may take asks this Mac for space at each of its offers
+# (remote.overflow), and each reclaim takes an inventory of the whole Mac.
+RECLAIM_EVERY = 900
+reclaimed_at = None
+
+
+def space_reclaimed(name, paths):
+    """What reclaiming the data volume before the lane name, which fills the disk, did, in words for its refusal, or
+    None when it ran nothing: with the data volume under disk.LOW_FREE (QUEUEKEEPER_DISK_LOW_GB, 0 turns it off), it
+    runs `qk disk --delete` here first (disk.reclaim), at most once in RECLAIM_EVERY, for the project whose root is
+    the first of paths that is not the data volume. It reclaims stale files before a lane that fills the disk, so the
+    lane starts with room; it does not address swap growth from booted simulators (vocaro/queuekeeper#514). A low floor that is no number
+    raises ValueError, as the start floor does."""
+    global reclaimed_at
+    low, variable, whence = disk.free_floor(disk.LOW_FREE)
+    if low <= 0: return None
+    before = disk.volume_usage(disk.DATA_VOLUME)
+    if before is None or before[2] >= low * disk.GIB: return None
+    if reclaimed_at is not None and time.monotonic() - reclaimed_at < RECLAIM_EVERY: return None
+    reclaimed_at = time.monotonic()
+    root = next((path for path in paths if path != disk.DATA_VOLUME), os.getcwd())
+    print(f"queuekeeper: {name}: {disk.DATA_VOLUME} on {this_mac()} has {disk.human(before[2])} free, below "
+          f"{disk.floor_words(low, variable, whence)}; running `qk disk --delete` before it starts",
+          file=sys.stderr, flush=True)
+    failed = disk.reclaim(root, f"queuekeeper, before {name} on {this_mac()}")
+    after = disk.volume_usage(disk.DATA_VOLUME)
+    left = f"{disk.human(after[2])} free" if after is not None else "an unread amount free"
+    words = (f"`qk disk --delete` ran first and failed ({failed}), leaving {left}" if failed else
+             f"`qk disk --delete` ran first and left {left}, from {disk.human(before[2])}")
+    print(f"queuekeeper: {name}: {words}", file=sys.stderr, flush=True)
+    return words
 
 
 def footprint_recorded(root, config, name, lane, footprint, receipt):
