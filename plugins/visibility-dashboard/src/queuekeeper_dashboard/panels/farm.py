@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from queuekeeper import plugins, farm, health, host_health, offload_host, readings, remote, resources
+from queuekeeper import plugins, farm, host_health, offload_host, readings, remote, resources, views
 from .. import admission_ids, now as words
 
 TITLE, ORDER = "Farm", 20
@@ -32,8 +32,8 @@ def read_detail():
 
 
 def read_devices():
-    """The devices' inventory, as Queuekeeper's shared store reads it (readings.read_devices)."""
-    return readings.read_devices()
+    """The devices view (queuekeeper.views.devices), which `qk view devices --json` prints."""
+    return views.devices()
 
 
 def project_of(found):
@@ -159,7 +159,7 @@ def summary(repository):
 
 
 # What the page draws, in its words. The judgments are the core's: how a Mac stands (host_health.standing), what holds
-# it back (host_health.holding_back), how a device stands (health.device_standing) and why a request waits
+# it back (host_health.holding_back), how a device stands (views.devices) and why a request waits
 # (resources.waiting_brief).
 
 KINDS = {"ordinary": "Shared", "wholeHost": "Whole host", "exclusive": "Exclusive"}
@@ -277,7 +277,8 @@ def device_words(device):
     """A recorded device as its row draws it: how the farm's Macs reach it, as `qk devices status` judges it (the
     devices provider's observations), and its reservation."""
     connection = device.get("connection") or "unknown"
-    standing = health.device_standing(device)
+    # The view's judgment (views.devices); a reading kept before the view gave one has none, so it is not known.
+    standing = device.get("standing")
     absence = device.get("absence") or {}
     gone = absence.get("state") not in (None, "reached")
     said = (ABSENT.get(absence["state"]) or ABSENT.get((absence["state"], absence.get("absent")), "Unreachable")) if gone \

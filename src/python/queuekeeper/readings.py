@@ -71,8 +71,11 @@ def read_detail():
 
 
 def read_devices():
-    """The active device provider's inventory, or an empty one without one."""
-    return plugins.DEVICES.observations()
+    """The devices view (views.devices): the active device provider's inventory with each device's standing, or an
+    empty one without one. Kept as read, so that what the dashboard and the panes draw from a kept reading is the
+    view's answer too."""
+    from . import views
+    return views.devices()
 
 
 def for_health(fleet):
