@@ -4561,6 +4561,10 @@ recorded prompt dates and leaves the macOS consent decision with the owner.
   reason, which silences the warning: `--hold-reason TEXT` for an ad hoc run, and for a lane
   `"holdReason": "TEXT"` beside its `timeout` in `queuekeeper.json`. A Mac whose Queuekeeper is older
   than this one refuses a configuration that sets `holdReason`, so update every Mac of the farm first.
+- **A long hold that opens no app is reported.** When a run releases the foreground after over an hour
+  and Queuekeeper saw no new app, and the session recorded no launched app, it prints a warning that the
+  hold probably never used the screen and records it in the release's restoration. It is a sign, not
+  proof: a run can use an app that was already running. Nothing is refused.
 - **The screen comes before the slot.** A run takes the foreground first and admission after it, so a
   run waiting for the screen holds no slot. Builds and background tests keep running beside a session.
 - **Build before the screen.** A lane holds the foreground for its whole command, so a slow build

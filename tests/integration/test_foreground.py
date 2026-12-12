@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import time
 import unittest
 from unittest.mock import patch
@@ -824,6 +825,27 @@ class OpenedAppsTests(unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertNotIn("appsQuit", entry)
         self.assertFalse([line for line in self.said if "quit" in line or "left running" in line], self.said)
+
+    def test_a_long_hold_that_opened_no_app_warns_that_it_probably_never_used_the_screen(self):
+        """vocaro/queuekeeper#498."""
+        def hold(opening, seconds):
+            self.said.clear()
+            self.listings = [[self.FINDER], [self.FINDER, *opening]]
+            # Only foreground's own clock: the quits of opened_apps wait on the real one.
+            ticks = iter([0.0, 0.0, seconds])
+            clock = types.SimpleNamespace(monotonic=lambda: next(ticks, seconds), sleep=time.sleep, time=time.time)
+            with patch.object(foreground, "time", clock):
+                return self.slot()
+        entry = hold([], foreground.MAX_HOLD + 600)
+        warning = [line for line in self.said if "probably never used the screen" in line]
+        self.assertEqual(len(warning), 1, self.said)
+        self.assertIn("held the foreground for 1 h 10 min", warning[0])
+        self.assertIn("opened no app although it held the foreground over 1 h 0 min", entry["restoration"])
+        # A short hold, or one that opened an app, says nothing of it.
+        hold([], foreground.MAX_HOLD - 1)
+        self.assertFalse([line for line in self.said if "probably never used" in line], self.said)
+        hold([self.SAFARI], foreground.MAX_HOLD + 600)
+        self.assertFalse([line for line in self.said if "probably never used" in line], self.said)
 
     def test_apps_that_cannot_be_read_are_never_quit(self):
         for listings in ([None, [self.FINDER, self.SAFARI]], [[self.FINDER], None]):
