@@ -31,7 +31,12 @@
       "timeout": 1800
     }
   },
-  "testLanes": {"selects": {"sim-key-smoke": []}},
+  "testLanes": {
+    "selects": {"sim-key-smoke": []},
+    "skip": {
+      "tests/apple/fixtures/XCTestShards/": "a Swift package the XCTest shard tests stand in for; built by hand against the real toolchain as their positive control, and FailingTests fails on purpose",
+      "tests/apple/fixtures/SimulatorSmoke/": "a Swift package kept as a fixture for simulator tests, not a suite of Queuekeeper's own",
+      "tools/settings-template-probe/": "the Settings template-copy qualification probe (vocaro/queuekeeper#55), run by hand through its run.py as a record"}},
   "queue": {
     "preflight": [],
     "unread": {"paths": {
