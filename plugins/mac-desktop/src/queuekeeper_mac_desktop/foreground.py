@@ -97,6 +97,17 @@ def long_hold(expected, reason=None):
             "queuekeeper.json) (vocaro/queuekeeper#498)")
 
 
+def unused(held):
+    """The warning for a run that held the foreground over MAX_HOLD seconds and opened no app, else None. It is a
+    sign, not proof: a run can use an app already running, but one that opened none held the screen through work
+    that probably never needed it (vocaro/queuekeeper#498)."""
+    if held <= MAX_HOLD: return None
+    return (f"queuekeeper: warning: this run held the foreground for {duration(held)}, over the {duration(MAX_HOLD)} "
+            "one hold is meant to take, and opened no app that Queuekeeper saw, so most of it probably never used the "
+            "screen. Run work such as builds outside the hold (without --foreground) and take it only for the part "
+            "that needs the screen (vocaro/queuekeeper#498)")
+
+
 def front():
     """The application in front, by LaunchServices' ASN and name, or None when it cannot be read."""
     try:
@@ -276,6 +287,7 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
         time.sleep(poll)
     entry = record.update(reservations.FOREGROUND, owner=owner, revision=entry["revision"], activeRun=True,
                           hostProcessIdentifier=os.getpid())
+    held_from = time.monotonic()
     identity = reservations.identity(entry)
     before = front()
     opened, own = opened_apps.read(), opened_apps.checkout()
@@ -316,6 +328,10 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
         apps = opened_apps.summary(settled) or \
             (f"apps the run opened: none of {', '.join(launched)} ran at the release" if launched else None)
         after = front()
+        # Apps readable at both ends, none new and none launched by the session: the screen sat unused.
+        idle = unused(time.monotonic() - held_from) if same_lease and opened is not None and settled is None \
+            and not launched and not uncertain else None
+        if idle: said(idle)
         if uncertain or not same_lease or reservations.condition(current) in ("orphan", "uncertain", "released"):
             said("queuekeeper: foreground retained: a guard's restoration or owned-process state is unverified")
         else:
@@ -324,7 +340,9 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
             record.release(reservations.FOREGROUND, owner=owner, revision=entry["revision"], outcome=outcome,
                            restoration=f"in front before the run: {before or 'unread'}; after it: {after or 'unread'}; "
                                        "the lease's guards put back what they changed, or changed nothing"
-                                       + (f"; {apps}" if apps else ""),
+                                       + (f"; {apps}" if apps else "")
+                                       + ("; it opened no app although it held the foreground over "
+                                          f"{duration(MAX_HOLD)}" if idle else ""),
                            frontmost="restored" if restored else "not-ours", apps_quit=apps)
             said(f"queuekeeper: released {offload_host.mac_name()}'s foreground; {after or 'no application'} is in front")
 
