@@ -2,7 +2,7 @@
 phones and tablets the shared device record holds (queuekeeper_mobile; android_platform)."""
 from queuekeeper import plugins
 from queuekeeper_mobile import platforms
-from . import adb, android_platform, emulator_tests
+from . import adb, android_platform, coverage, emulator_tests
 from .emulators import pool as emulator_pool
 
 
@@ -14,6 +14,7 @@ def prepare(root, config):
 
 def register():
     platforms.register(android_platform.PLATFORM)
+    coverage.register()
     if prepare not in plugins.PREPARE_LANE: plugins.PREPARE_LANE.append(prepare)
     if emulator_tests.report not in plugins.REPORT_RESULTS: plugins.REPORT_RESULTS.append(emulator_tests.report)
     # It runs tests itself, so one started outside an admission is admitted first (cli.bare_runner).
