@@ -18,12 +18,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import cli, events, plugins, merge_queue as mq, visibility
+from queuekeeper import cli, events, plugins, merge_queue as mq, views, visibility
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import farm, history, home, logs, queue
 
 READ_DEVICES = farm.read_devices
-READ_DETAIL = farm.read_detail  # the real one, which Fixture replaces so that no test asks a Mac
 from test_support import queue as test_merge_queue
 
 HOSTS = {"schemaVersion": 1, "hosts": [
@@ -48,7 +47,7 @@ class Fixture(test_merge_queue.Fixture):
         names = patch.object(admission_ids, "names_for", return_value={})
         names.start()
         self.addCleanup(names.stop)
-        for name, value in (("read", lambda: HOSTS), ("read_detail", lambda: dict(LOADS)),
+        for name, value in (("read_macs", lambda: views.macs(lambda: HOSTS, lambda: dict(LOADS))),
                             ("read_devices", lambda: {"devices": [], "deferredTo": None, "error": None})):
             reading = patch.object(farm, name, value)
             reading.start()

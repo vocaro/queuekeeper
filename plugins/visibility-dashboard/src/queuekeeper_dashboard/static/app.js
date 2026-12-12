@@ -232,9 +232,10 @@
   };
   // A half-circle gauge of a share from 0 to 100, with the part past its limit shaded and a tick at the limit: amber
   // at or past the limit. caption is the line under the share.
-  QK.gauge = function (share, limit, caption) {
+  // over is the core's judgment that the share is at or over the limit (views.macs's overLimit).
+  QK.gauge = function (share, limit, caption, over) {
     const svg = QK.svg, at = value => Math.PI + Math.max(0, Math.min(100, value)) / 100 * Math.PI * 0.9999;
-    const hasLimit = typeof limit === "number", over = hasLimit && share >= limit;
+    const hasLimit = typeof limit === "number";
     return svg("svg", { class: "gauge" + (over ? " over" : ""), viewBox: "0 0 150 92", role: "img",
       "aria-label": Math.round(share) + "% " + caption },
       svg("path", { class: "track", d: QK.arc(75, 78, 60, Math.PI, 2 * Math.PI - 0.0001) }),

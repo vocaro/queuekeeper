@@ -13,9 +13,13 @@ once called a cable-attached iPad disconnected while `qk devices status` said it
 
 Each view takes no arguments it does not need and returns a dict with "schemaVersion". A field is added, never
 renamed or removed, without raising SCHEMA."""
-from . import health, plugins
+import os
+
+from . import health, host_health, plugins, readings, resources
 
 SCHEMA = 1
+# Environment that puts a process in an admission namespace of its own, such as a test's, which is this Mac's alone.
+ISOLATED = ("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE")
 
 
 def devices():
@@ -31,8 +35,46 @@ def devices():
             "devices": [{**row, "standing": health.device_standing(row)} for row in found.get("devices") or []]}
 
 
+def macs(read=None, read_conditions=None):
+    """The farm's Macs: each one's admission reading (resources.admissions_now: name, role, state, reasons, limits,
+    slots, holders, waiters), with what the core judges of it. Each holder and waiter carries its admissionKind,
+    ordinary, wholeHost or exclusive (resources.admission_kind), and each waiter the brief of why it waits
+    (resources.waiting_brief). condition is what admission judges it by
+    (host_health.condition: CPU busy share and limit, load, memory, screen, health, shortage, hardware), or None when
+    not read; standing is good, warning or bad (host_health.standing); holdingBack lists what holds work back there,
+    each of cpu, memory, shortage and screen (host_health.holding_back); overLimit says whether its CPU is at or over
+    the busy share at which admission opens no slot (host_health.over_limit). Beside them: error, why the admission
+    reading failed; conditions, each Mac's condition by role, as the health signs read them (readings.for_health);
+    unread, the Macs admission could not read; and heldBack, {Mac: holdingBack} of each Mac something holds back.
+    read and read_conditions read the admission reading and the conditions, by default as `qk` does; a reading that
+    fails leaves the answer's read false with its error, and conditions that fail leave them None."""
+    read = read or (lambda: resources.admissions_now(here_only=any(os.environ.get(name) for name in ISOLATED)))
+    error, reading, conditions = None, None, None
+    try: reading = read()
+    except Exception as failure:  # noqa: BLE001 - a reading that fails is unknown, never idle
+        error = str(failure) or type(failure).__name__
+    try: conditions = (read_conditions or readings.read_detail)()
+    except Exception:  # noqa: BLE001 - the Macs' conditions are then not known
+        conditions = None
+    hosts = []
+    for found in (reading or {}).get("hosts") or []:
+        condition = (conditions or {}).get(found.get("role"))
+        holders = [{**one, "admissionKind": resources.admission_kind(one)} for one in found.get("holders") or []]
+        waiters = [{**one, "admissionKind": resources.admission_kind(one),
+                    "brief": resources.waiting_brief(one["reason"]) if one.get("reason") else None}
+                   for one in found.get("waiters") or []]
+        hosts.append({**found, **({"holders": holders} if "holders" in found else {}),
+                      **({"waiters": waiters} if "waiters" in found else {}),
+                      "condition": condition, "standing": host_health.standing(found.get("state"), condition),
+                      "holdingBack": host_health.holding_back(condition) if condition else [],
+                      "overLimit": host_health.over_limit(condition)})
+    return {"schemaVersion": SCHEMA, "error": error, "read": reading is not None, "hosts": hosts, "conditions": conditions,
+            "unread": [found["name"] for found in hosts if found.get("state") not in ("observed", "notConfigured")],
+            "heldBack": {found["name"]: found["holdingBack"] for found in hosts if found["holdingBack"]}}
+
+
 # Each view by the name `qk view` takes.
-VIEWS = {"devices": devices}
+VIEWS = {"devices": devices, "macs": macs}
 
 
 def lines(name, answer):
@@ -48,4 +90,16 @@ def lines(name, answer):
             found.append(f"{row['name']}: {row['connection']}{where}; {row['state']}; standing {row['standing']}{absence}")
         if answer.get("connectionError"): found.append(f"connections could not be read: {answer['connectionError']}")
         return found or ["no physical devices recorded"]
+    if name == "macs":
+        if not answer["read"]: return [f"the Macs could not be read: {answer['error']}"]
+        found = []
+        for host in answer["hosts"]:
+            slots = host.get("slots") or []
+            used = sum(1 for slot in slots if slot.get("holder"))
+            line = f"{host['name']}: {host.get('state')}; standing {host['standing']}"
+            if slots: line += f"; {used} of {(host.get('limits') or {}).get('slotsMax') or len(slots)} slots held"
+            if host["holdingBack"]: line += f"; held back by {', '.join(host['holdingBack'])}"
+            if host.get("reasons"): line += f"; {'; '.join(host['reasons'])}"
+            found.append(line)
+        return found
     raise KeyError(name)

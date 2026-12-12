@@ -4,14 +4,11 @@ judges the Mac by: its CPU's busy share, its load, its memory pressure and wheth
 Reading another Mac takes a second or more over SSH for each question, so the readings are made in a thread of
 their own and kept: a request is answered at once with the last ones, and ones older than FRESH seconds start
 others. Readings are made only while the tab is asked."""
-import json
 import math
-import os
-import subprocess
 import threading
 import time
 
-from queuekeeper import plugins, farm, host_health, offload_host, readings, remote, resources, views
+from queuekeeper import readings, views
 from .. import admission_ids, now as words
 
 TITLE, ORDER = "Farm", 20
@@ -20,15 +17,10 @@ STATE = {"reading": None, "detail": {}, "at": 0.0, "busy": False, "error": None}
 LOCK = threading.Lock()
 
 
-def read():
-    # A process in a namespace of its own, such as a test's, reads that namespace, which is this Mac's alone.
-    isolated = any(os.environ.get(name) for name in ("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE"))
-    return resources.admissions_now(here_only=isolated)
-
-
-def read_detail():
-    """The Macs' readings, as Queuekeeper's shared store reads them (readings.read_detail)."""
-    return readings.read_detail()
+def read_macs():
+    """The macs view (queuekeeper.views.macs), which `qk view macs --json` prints: each Mac's admission reading and
+    condition, with how the core judges it."""
+    return views.macs()
 
 
 def read_devices():
@@ -43,12 +35,12 @@ def project_of(found):
 
 
 def refresh():
-    try: reading, error = read(), None
-    except Exception as failure:  # noqa: BLE001
-        reading, error = None, str(failure)
-    try: detail = read_detail()
-    except Exception:  # noqa: BLE001
-        detail = None
+    macs = read_macs()
+    with LOCK: last = STATE["detail"]
+    if macs["read"] and macs["conditions"] is None and last:
+        # The Macs' conditions could not be read again: the last ones read stand, judged as the view judges them.
+        macs = views.macs(lambda: {"hosts": macs["hosts"]}, lambda: last)
+    reading, error, detail = (macs if macs["read"] else None), macs["error"], macs["conditions"]
     devices = read_devices()
     # Kept for every process, so that `qk dashboard now` has them while this server reads them.
     if detail is not None:
@@ -76,10 +68,11 @@ def host(found, names=None):
     names = names or {}
     slots = found.get("slots") or []
     limits = found.get("limits") or {}
-    with LOCK: detail = STATE["detail"].get(found.get("role"))
     projects = {holder.get("identity"): project_of(holder) for holder in found.get("holders") or []}
     return {"name": found.get("name"), "role": found.get("role"), "state": found.get("state"),
-            "reasons": found.get("reasons") or [], "load": detail,
+            "reasons": found.get("reasons") or [], "load": found.get("condition"),
+            # The core's judgments of it (views.macs).
+            "standing": found.get("standing"), "holdingBack": found.get("holdingBack") or [], "overLimit": found.get("overLimit"),
             # Each slot in order: whether it is held, the project of the work holding it, and whether it is guaranteed.
             "cells": [{"held": bool(slot.get("holder")), "project": projects.get(slot.get("holder")),
                        "guaranteed": bool(slot.get("guaranteed"))} for slot in slots],
@@ -89,7 +82,7 @@ def host(found, names=None):
                          "slots": len(holder.get("slots") or []), "wholeHost": bool(holder.get("wholeHost")),
                          "exclusive": bool(holder.get("exclusive"))} for holder in found.get("holders") or []],
             "waiters": [{"id": names.get(waiter.get("request") or waiter.get("identity"), waiter.get("request") or waiter.get("identity")), "label": waiter.get("label"), "waitedSeconds": waiter.get("waitedSeconds"), "project": project_of(waiter),
-                         "reason": waiter.get("reason")} for waiter in found.get("waiters") or []]}
+                         "reason": waiter.get("reason"), "brief": waiter.get("brief")} for waiter in found.get("waiters") or []]}
 
 
 def admission(reading, role, identifier, names=None):
@@ -100,7 +93,7 @@ def admission(reading, role, identifier, names=None):
     fields = ("identity", "request", "label", "pid", "start", "origin", "process", "kind", "model", "slots",
               "wholeHost", "exclusive", "admittedAt", "heldSeconds", "waitedSeconds", "position", "queued",
               "refusal", "reason", "sampledSeconds", "stale", "away", "lastAskedSeconds", "holdsBack",
-              "stranded", "cpuPercent", "progress")
+              "stranded", "cpuPercent", "progress", "admissionKind", "brief")
     for host_ in (reading or {}).get("hosts", []):
         if host_.get("role") != role: continue
         for collection, state in (("holders", "running"), ("waiters", "waiting")):
@@ -146,22 +139,24 @@ def summary(repository):
     if not reading: return {"title": "Farm", "text": error or "Reading the Macs…", "level": "warning" if error else "plain"}
     hosts = [host(found) for found in reading.get("hosts", [])]
     read_ = [found for found in hosts if found["state"] == "observed"]
-    unread = [found["name"] for found in hosts if found["state"] not in ("observed", "notConfigured")]
+    unread, held = reading.get("unread") or [], reading.get("heldBack") or {}
     waiting = sum(len(found["waiters"]) for found in read_)
     text = (f"{len(read_)} {'Mac' if len(read_) == 1 else 'Macs'} read, {sum(found['slots']['used'] for found in read_)} of "
             f"{sum(found['slots']['most'] for found in read_)} slots in use" + (f", {waiting} waiting" if waiting else ""))
-    locked = [found["name"] for found in hosts if (found["load"] or {}).get("screen") == "locked"]
-    if locked: text += f"; the screen of {', '.join(map(str, locked))} is locked"
-    short = [found["name"] for found in hosts if (found["load"] or {}).get("health")]
-    if short: text += f"; {', '.join(map(str, short))} {'is' if len(short) == 1 else 'are'} short of memory"
+    # What holds each Mac back (views.macs), as its card says it too.
+    for name, why in held.items():
+        text += f"; {name} " + " and ".join(HELD.get(one, one) for one in why)
     if unread: text += f"; {', '.join(map(str, unread))} could not be read"
-    return {"title": "Farm", "text": text, "level": "warning" if unread or short else "plain"}
+    return {"title": "Farm", "text": text, "level": "warning" if unread or held else "plain"}
 
 
-# What the page draws, in its words. The judgments are the core's: how a Mac stands (host_health.standing), what holds
-# it back (host_health.holding_back), how a device stands (views.devices) and why a request waits
-# (resources.waiting_brief).
+# What the page draws, in its words. The judgments are the core's: how a Mac stands and what holds it back
+# (views.macs), how a device stands (views.devices) and why a request waits
+# (views.macs).
 
+# What holds a Mac back (host_health.holding_back), said after its name.
+HELD = {"cpu": "is over its CPU limit", "memory": "is under memory pressure", "shortage": "is short of memory",
+        "screen": "has its screen locked"}
 KINDS = {"ordinary": "Shared", "wholeHost": "Whole host", "exclusive": "Exclusive"}
 CONNECTIONS = {"connected": "Connected", "disconnected": "Disconnected", "connecting": "Connecting",
                "unavailable": "Unavailable", "notDetected": "Not detected", "unknown": "Connection unknown",
@@ -201,9 +196,8 @@ def work(found, host_, repository, running):
     shown = {**found, "title": found.get("label") or "Unnamed work", "elapsed": words.span(seconds) if words.number(seconds) else "–",
              "projectTitle": found.get("project") or "No project recorded",
              "link": words.to_admission(repository, host_.get("role"), found["id"]) if found.get("id") else None}
-    reason = found.get("reason")
-    if not running and reason:
-        brief = resources.waiting_brief(reason)
+    reason, brief = found.get("reason"), found.get("brief")
+    if not running and reason and brief:
         shown["brief"] = f"Waiting: {brief[:1].upper()}{brief[1:]}"
         if brief != reason: shown["why"] = reason
     return shown
@@ -229,13 +223,13 @@ def shortage_words(found, where):
             "footnote": "Queuekeeper stops nothing itself, since that takes the owner's password."}
 
 
-def condition_words(found, where):
+def condition_words(found, where, holding=(), over=False):
     """What admission judges a Mac by (host_health.condition), as the page shows it: its CPU's busy share as a gauge
-    with its limit, the signals that hold work back as flags, and its memory shortage or health warning."""
+    with its limit, the signals that hold work back as flags, and its memory shortage or health warning. holding and
+    over are the core's judgments of it (views.macs: holdingBack, overLimit)."""
     if not found: return None
     if found.get("error"): return {"error": f"Its load could not be read: {found['error']}"}
     busy, limit = found.get("cpuBusy"), found.get("busyLimit")
-    holding = host_health.holding_back(found)
     flags = []
     if "cpu" in holding and words.number(found.get("load")): flags.append({"text": f"load {found['load']:.1f}"})
     if found.get("memory") and found["memory"] != "normal" and not found.get("shortage"):
@@ -245,7 +239,8 @@ def condition_words(found, where):
         flags.append({"text": "screen locked" if locked else "screen not read",
                       **({"title": "Lanes that need an unlocked screen wait"} if locked else {})})
     shown = {"flags": flags,
-             "gauge": {"share": busy, "limit": limit, "caption": "CPU busy" + (f" · limit {whole(limit)}%" if words.number(limit) else "")}
+             "gauge": {"share": busy, "limit": limit, "over": bool(over),
+                       "caption": "CPU busy" + (f" · limit {whole(limit)}%" if words.number(limit) else "")}
              if words.number(busy) else None, "unread": "CPU busy share not read"}
     if found.get("shortage"): shown["shortage"] = {**shortage_words(found["shortage"], where), "title": found.get("health")}
     elif found.get("health"): shown["health"] = found["health"]
@@ -256,7 +251,7 @@ def host_words(found, repository):
     """A Mac as its card draws it."""
     load = found.get("load") or {}
     hardware = load.get("hardware") or {}
-    standing = host_health.standing(found.get("state"), found.get("load"))
+    standing = found.get("standing")
     read_ = found.get("state") == "observed"
     where = "this Mac" if found.get("role") == "here" else found.get("name")
     slots = found.get("slots") or {}
@@ -267,7 +262,7 @@ def host_words(found, repository):
             "guaranteedSaid": f"{slots['guaranteed']} always open, underlined" if read_ and slots.get("guaranteed") else None,
             "cells": [{**cell, "title": (f"{cell.get('project') or 'Work with no project'} holds this slot" if cell.get("held") else "Free")
                        + (", always open" if cell.get("guaranteed") else "")} for cell in found.get("cells") or []],
-            "condition": condition_words(found.get("load"), where),
+            "condition": condition_words(found.get("load"), where, found.get("holdingBack") or (), found.get("overLimit")),
             "holders": [work(one, found, repository, True) for one in found.get("holders") or []],
             "waiters": [work(one, found, repository, False) for one in found.get("waiters") or []],
             "empty": "Nothing is running or waiting." if read_ else None}
@@ -323,7 +318,7 @@ def admission_words(found):
                                     "or moved to another Mac."}
     rows = [("Host", found.get("host")), ("Status", "Waiting" if waiting else "Running"),
             ("Elapsed", words.span(elapsed) if words.number(elapsed) else None),
-            ("Admission", KINDS.get(resources.admission_kind(found))), ("Process", found.get("process")),
+            ("Admission", KINDS.get(found.get("admissionKind"))), ("Process", found.get("process")),
             ("Process ID", found.get("pid")), ("Priority position", found.get("position")),
             ("Slots", ", ".join(map(str, found["slots"])) if isinstance(found.get("slots"), list) else None),
             ("CPU", f"{found['cpuPercent']:.1f}%" if words.number(found.get("cpuPercent")) else None),

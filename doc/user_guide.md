@@ -5299,7 +5299,7 @@ Hover over a block for its whole subject; click it for its entry.
 Where a landing time cannot be told, the lists say why in a few words, such as "time unknown: bisect
 under way", with the whole reason on hover.
 
-`qk view devices [--json]` prints the devices view every UI reads: each physical device's reservation, how the farm's Macs reach it and its standing, the same answer the Farm tab draws. The views are Queuekeeper's public read API ([the developer guide](developer_guide.md#views-the-one-way-a-ui-reads-the-core)).
+`qk view devices [--json]` prints the devices view every UI reads: each physical device's reservation, how the farm's Macs reach it and its standing, the same answer the Farm tab draws. `qk view macs [--json]` prints the macs view: each of the farm's Macs as admission reads it, with its slots, what runs and waits there, its condition, its standing and what holds work back there, the same answer the Farm tab's Mac cards and its Home line draw. The views are Queuekeeper's public read API ([the developer guide](developer_guide.md#views-the-one-way-a-ui-reads-the-core)).
 
 `qk dashboard now --json` prints what the Now tab shows, its verdict, what needs attention and the
 queue, as JSON for another program to draw, with no server running. It shows this project's queue,

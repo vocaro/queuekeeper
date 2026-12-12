@@ -150,7 +150,7 @@ QK.panel("farm", {
       if (found.error) return h("p", { class: "sub wrap" }, found.error);
       return [
         h("div", { class: "macgrid" },
-          found.gauge ? QK.gauge(found.gauge.share, found.gauge.limit, found.gauge.caption) : h("p", { class: "sub" }, found.unread),
+          found.gauge ? QK.gauge(found.gauge.share, found.gauge.limit, found.gauge.caption, found.gauge.over) : h("p", { class: "sub" }, found.unread),
           h("div", { class: "macside" }, h("div", { class: "signals" },
             found.flags.map(flag => h("span", { class: "pill flag", title: flag.title || null }, flag.text))))),
         found.shortage ? shortage(found.shortage) : found.health ? h("p", { class: "sub wrap warning" }, found.health) : null,

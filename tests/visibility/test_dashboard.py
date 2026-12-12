@@ -20,13 +20,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
-from queuekeeper import cli, events, health, host_health, lane_timing, plugins, merge_queue as mq, readings, resources, trends, visibility
+from queuekeeper import cli, events, health, host_health, lane_timing, plugins, merge_queue as mq, readings, resources, trends, views, visibility
 from queuekeeper import __version__ as queuekeeper_version
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
 
 READ_DEVICES = farm.read_devices
-READ_DETAIL = farm.read_detail  # the real one, which Fixture replaces so that no test asks a Mac
+READ_DETAIL = readings.read_detail  # the core's reading of each Mac's condition, which views.macs reads
 from test_support import queue as test_merge_queue
 
 HOSTS = {"schemaVersion": 1, "hosts": [
@@ -39,6 +39,12 @@ HOSTS = {"schemaVersion": 1, "hosts": [
 
 GB = 1024 ** 3
 LOADS = {"here": {"cpuBusy": 68.0, "busyLimit": 75.0, "load": 3.2, "memory": "normal", "screen": "locked", "error": None}}
+
+
+def failing(error):
+    """A reader for views.macs that fails with error, as a Mac that cannot be read does."""
+    def read(): raise error
+    return read
 
 
 from test_support.dashboard import Fixture
@@ -381,7 +387,7 @@ class Panels(Fixture):
         self.assertEqual(here["holders"], [{"id": "holder-1", "label": "project gate", "heldSeconds": 90.0, "project": None, "slots": 1,
                                            "wholeHost": True, "exclusive": False}])
         self.assertEqual(here["waiters"], [{"id": "request-1", "label": "other unit", "waitedSeconds": 12.5, "project": None,
-                                           "reason": "every slot is busy"}])
+                                           "reason": "every slot is busy", "brief": "every slot is busy"}])
         self.assertEqual((second["state"], second["reasons"]), ("unknown", ["ssh could not reach build"]))
         # The tab's flow map is the repository's queue, and an admission's own page has none.
         self.assertEqual([one["name"] for one in found["flow"]["queues"]], [self.one.name])
@@ -389,7 +395,7 @@ class Panels(Fixture):
         self.assertEqual((here["load"], second["load"]), (LOADS["here"], None))
         self.assertEqual(farm.summary(self.one), {
             "title": "Farm", "level": "warning",
-            "text": "1 Mac read, 2 of 7 slots in use, 1 waiting; the screen of this Mac (desk) is locked; "
+            "text": "1 Mac read, 2 of 7 slots in use, 1 waiting; this Mac (desk) has its screen locked; "
                     "build could not be read"})
 
     def test_each_slot_names_the_project_holding_it(self):
@@ -415,12 +421,16 @@ class Panels(Fixture):
                          ["ordinary", "exclusive", "wholeHost", None])
         busy = host_health.condition({"cpuBusy": 90, "busyLimit": 85, "load": 12.08, "memory": 2,
                                       "hardware": {"kind": "desktop", "model": "Mac14,13"}}, {"state": "locked"})
+        # A Mac as farm.host gives it from the macs view: its condition and the core's judgments of it.
         host = {"name": "studio", "role": "second", "state": "observed", "reasons": [], "load": busy,
+                "standing": host_health.standing("observed", busy), "holdingBack": host_health.holding_back(busy),
+                "overLimit": host_health.over_limit(busy),
                 "slots": {"used": 1, "guaranteed": 1, "most": 2},
                 "cells": [{"held": True, "project": "alpha", "guaranteed": True}, {"held": False, "project": None, "guaranteed": False}],
                 "holders": [{"id": "qk1-alpha", "label": "alpha gate", "heldSeconds": 90, "project": "alpha"}],
                 "waiters": [{"id": "qk2-beta", "label": None, "waitedSeconds": None, "project": None,
-                             "reason": "no Mac has 2 slots free (limit 2); and the CPU is busy"}]}
+                             "reason": "no Mac has 2 slots free (limit 2); and the CPU is busy",
+                             "brief": resources.waiting_brief("no Mac has 2 slots free (limit 2); and the CPU is busy")}]}
         device = {"name": "iPhone", "kind": "iphone", "model": "iPhone 17 Pro", "state": "held", "owner": "release-tests",
                   "waiting": 2, "connection": "connected", "transport": "usb", "standing": "reserved"}
         found = farm.present({"hosts": [host], "readAt": 100.0, "error": None, "flow": None,
@@ -431,7 +441,7 @@ class Panels(Fixture):
                           "1 of 2 slots", "1 always open, underlined"))
         self.assertEqual([cell["title"] for cell in mac["cells"]], ["alpha holds this slot, always open", "Free"])
         condition = mac["condition"]
-        self.assertEqual(condition["gauge"], {"share": 90, "limit": 85, "caption": "CPU busy · limit 85%"})
+        self.assertEqual(condition["gauge"], {"share": 90, "limit": 85, "over": True, "caption": "CPU busy · limit 85%"})
         self.assertEqual(condition["flags"], [{"text": "load 12.1"}, {"text": "memory warning"},
                                               {"text": "screen locked", "title": "Lanes that need an unlocked screen wait"}])
         holder, waiter = mac["holders"][0], mac["waiters"][0]
@@ -463,7 +473,7 @@ class Panels(Fixture):
         self.assertEqual(farm.present({"hosts": None, "deviceRecord": None})["devices"], {"reading": "Reading device reservations…"})
         # One admission's page: its facts, with what is not known left out, and why it waits.
         detail = farm.present({"hosts": [], "deviceRecord": None, "admission": {"id": "qk2-beta", "state": "waiting", "host": "studio",
-                               "waitedSeconds": 75, "wholeHost": True, "slots": [1, 2], "stale": True, "reason": "every slot is busy"}})["admission"]
+                               "waitedSeconds": 75, "wholeHost": True, "admissionKind": "wholeHost", "slots": [1, 2], "stale": True, "reason": "every slot is busy"}})["admission"]
         self.assertEqual([(one["label"], one["text"]) for one in detail["facts"]],
                          [("Host", "studio"), ("Status", "Waiting"), ("Elapsed", "1m 15s"), ("Admission", "Whole host"), ("Slots", "1, 2")])
         self.assertEqual((detail["title"], detail["waitingWhy"]["text"], detail["waitingWhy"]["stale"]),
@@ -594,11 +604,30 @@ class Panels(Fixture):
         self.assertIn("Closed to new entries by a session: a move. It reopens by itself at ", closed[0]["text"])
 
     def test_a_mac_short_of_memory_makes_the_farms_line_a_warning(self):
-        self.read_farm()
-        with farm.LOCK: farm.STATE["detail"] = {"here": {**LOADS["here"], "health": "this Mac is short of memory: ..."}}
+        short = {"here": {**LOADS["here"], "health": "this Mac is short of memory: ..."}}
+        with patch.object(farm, "read_macs", lambda: views.macs(lambda: HOSTS, lambda: short)):
+            self.read_farm()
         found = farm.summary(self.one)
         self.assertEqual(found["level"], "warning")
-        self.assertIn("this Mac (desk) is short of memory", found["text"])
+        self.assertIn("this Mac (desk) is short of memory and has its screen locked", found["text"])
+
+    def test_whatever_holds_a_mac_back_makes_the_farms_line_a_warning_as_its_card_does(self):
+        # The line once warned only of memory and Macs not read, while the card warned of a locked screen or a CPU over
+        # its limit too: both now say what the macs view says holds the Mac back (host_health.holding_back).
+        one = {"schemaVersion": 1, "hosts": HOSTS["hosts"][:1]}
+        for condition, said in (({**LOADS["here"], "screen": "locked"}, "has its screen locked"),
+                                ({**LOADS["here"], "screen": "unlocked", "cpuBusy": 80.0}, "is over its CPU limit")):
+            with self.subTest(said=said), patch.object(farm, "read_macs", lambda: views.macs(lambda: one, lambda: {"here": condition})):
+                farm.STATE["at"] = 0.0
+                self.read_farm()
+                found = farm.summary(self.one)
+                self.assertEqual(found["level"], "warning")
+                self.assertTrue(found["text"].endswith(f"; this Mac (desk) {said}"), found["text"])
+        calm = {**LOADS["here"], "screen": "unlocked"}
+        with patch.object(farm, "read_macs", lambda: views.macs(lambda: one, lambda: {"here": calm})):
+            farm.STATE["at"] = 0.0
+            self.read_farm()
+        self.assertEqual(farm.summary(self.one)["level"], "plain")
 
     def test_a_macs_load_is_what_its_pressure_and_screen_readings_say(self):
         self.assertEqual(host_health.condition({"cpuBusy": 91.4, "busyLimit": 75, "load": 12.08, "memory": 4}, {"state": "unlocked"}),
@@ -615,13 +644,13 @@ class Panels(Fixture):
         healthy = {"memoryBytes": 64 * GB, "swapUsedBytes": 0, "swapTotalBytes": 0, "largest": []}
         swapping = {**healthy, "swapUsedBytes": 31 * GB, "swapTotalBytes": 32 * GB,
                     "largest": [{"pid": 312, "name": "fseventsd", "residentBytes": 34 * GB, "seconds": 15 * 86400}]}
-        with patch.object(farm.offload_host, "pressure", return_value=pressure), \
-                patch.object(farm.offload_host, "host_health", return_value=healthy), \
-                patch.object(farm.offload_host, "screen", return_value={"state": "unlocked"}), \
+        with patch.object(readings.offload_host, "pressure", return_value=pressure), \
+                patch.object(readings.offload_host, "host_health", return_value=healthy), \
+                patch.object(readings.offload_host, "screen", return_value={"state": "unlocked"}), \
                 farm_fixture.only("build"), \
-                patch.object(farm.remote, "reading_there",
+                patch.object(readings.remote, "reading_there",
                              return_value=({**pressure, "cpuBusy": 80.0, "health": swapping}, 80.0)) as there, \
-                patch.object(farm.remote, "screen_there", return_value={"state": "locked"}):
+                patch.object(readings.remote, "screen_there", return_value={"state": "locked"}):
             found = READ_DETAIL()
             self.assertEqual((found["here"]["cpuBusy"], found["here"]["screen"]), (10.0, "unlocked"))
             self.assertEqual((found["build"]["cpuBusy"], found["build"]["screen"]), (80.0, "locked"))
@@ -635,7 +664,7 @@ class Panels(Fixture):
             self.assertEqual(shortage["free"], [{"name": "fseventsd", "pid": 312, "residentBytes": 34 * GB, "seconds": 15 * 86400,
                                                  "share": 34 / 64, "outsized": True, "restarted": True}])
             self.assertIsNone(found["here"]["shortage"])
-            with patch.object(farm.remote, "screen_there", side_effect=farm.remote.Unavailable("build is asleep")):
+            with patch.object(readings.remote, "screen_there", side_effect=readings.remote.Unavailable("build is asleep")):
                 self.assertEqual(READ_DETAIL()["build"]["error"], "build is asleep")
             with farm_fixture.only():
                 self.assertEqual(list(READ_DETAIL()), ["here"])
@@ -648,7 +677,7 @@ class Panels(Fixture):
     def test_a_load_that_cannot_be_read_leaves_the_slots_and_the_last_load_shown(self):
         self.read_farm()
         farm.STATE["at"] = 0.0
-        with patch.object(farm, "read_detail", side_effect=RuntimeError("no ioreg")):
+        with patch.object(farm, "read_macs", lambda: views.macs(lambda: HOSTS, failing(RuntimeError("no ioreg")))):
             self.read_farm()
         found = farm.data(self.one, {})
         self.assertIsNone(found["error"])
@@ -657,7 +686,7 @@ class Panels(Fixture):
     def test_a_farm_that_cannot_be_read_says_why_and_keeps_its_last_reading(self):
         self.read_farm()
         farm.STATE["at"] = 0.0
-        with patch.object(farm, "read", side_effect=RuntimeError("no slot directory")):
+        with patch.object(farm, "read_macs", lambda: views.macs(failing(RuntimeError("no slot directory")), lambda: dict(LOADS))):
             self.read_farm()
         found = farm.data(self.one, {})
         self.assertEqual(found["error"], "no slot directory")
@@ -665,7 +694,7 @@ class Panels(Fixture):
 
     def test_the_farm_is_read_at_most_once_while_a_reading_is_fresh(self):
         count = []
-        with patch.object(farm, "read", lambda: count.append(1) or HOSTS):
+        with patch.object(farm, "read_macs", lambda: views.macs(lambda: count.append(1) or HOSTS, lambda: dict(LOADS))):
             for _ in range(5): self.read_farm()
         self.assertEqual(len(count), 1)
 
