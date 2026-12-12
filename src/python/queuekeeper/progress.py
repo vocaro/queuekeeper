@@ -55,8 +55,15 @@ def recorded(path):
     except (OSError, ValueError): return None
 
 
-def cpu(identities, *, unavailable=None):
-    """Cumulative CPU readings only for these exact PID/start identities; None if any is unreadable."""
+def cpu(identities, *, unavailable=None, gone=None):
+    """Cumulative CPU readings for these exact PID/start identities; None if none is readable.
+
+    A process that exited, or whose PID was reused, between the census that named it and this
+    query is not evidence about the others: the tree of a gate churns short-lived children, and
+    requiring every identity dropped most samples as unobservable. Its readings are omitted
+    and `gone` is told which PIDs went. The caller sees the changed set of readings as progress,
+    never as quiet; when no identity at all can be read the sample stays unavailable.
+    """
     began = time.monotonic() if unavailable is not None else None
 
     def failed(reason, **evidence):
@@ -82,7 +89,7 @@ def cpu(identities, *, unavailable=None):
                   else "process-list-failed")
         return failed(reason, returncode=listed.returncode, stdout=diagnostic_text(listed.stdout),
                       stderr=diagnostic_text(listed.stderr))
-    found = {}
+    found, reused = {}, {}
     for line in listed.stdout.splitlines():
         parts = line.split()
         if len(parts) != 7: return failed("malformed-output", row=diagnostic_text(line))
@@ -91,7 +98,8 @@ def cpu(identities, *, unavailable=None):
             start = " ".join(parts[1:6])
             if pid not in identities: return failed("malformed-output", row=diagnostic_text(line))
             if identities[pid] != start:
-                return failed("changed-identity", pid=pid, observedStart=diagnostic_text(start))
+                reused[pid] = diagnostic_text(start)
+                continue
             # ps uses MM:SS.hh, HH:MM:SS, and optionally a leading day count.
             days, separator, clock = parts[6].partition("-")
             seconds = 0
@@ -101,8 +109,13 @@ def cpu(identities, *, unavailable=None):
             found[pid] = (start, seconds)
         except ValueError:
             return failed("malformed-output", row=diagnostic_text(line))
-    if found.keys() != identities.keys():
-        return failed("missing-identity", missingPids=sorted(identities.keys() - found.keys()))
+    missing = sorted(identities.keys() - found.keys())
+    if not found:
+        if reused:
+            pid = min(reused)
+            return failed("changed-identity", pid=pid, observedStart=reused[pid], missingPids=missing)
+        return failed("missing-identity", missingPids=missing)
+    if missing and gone is not None: gone(missing, sorted(reused))
     return found
 
 
@@ -134,6 +147,7 @@ class Monitor:
         self.sampling_gaps = 0
         self.cpu_query_timing = {"samples": 0, "totalSeconds": 0.0, "maximumSeconds": 0.0}
         self.cpu_unavailable_samples, self.last_cpu_unavailable = {}, None
+        self.cpu_gone = {"samples": 0, "identities": 0, "reused": 0, "last": None}
         self.log_unavailable_samples, self.last_log_unavailable = {}, None
         self.publication_failures, self.last_publication_failure = 0, None
         self.live_mirror_failures, self.last_live_mirror_failure = 0, None
@@ -152,7 +166,7 @@ class Monitor:
         self.next = now + INTERVAL
         work = {pid: " ".join(start.split()) for pid, start in identities.items() if pid not in excluded}
         query_began = time.monotonic()
-        readings = cpu(work, unavailable=self.record_cpu_unavailable)
+        readings = cpu(work, unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone)
         if readings is not None:
             elapsed = max(0.0, time.monotonic() - query_began)
             self.cpu_query_timing["samples"] += 1
@@ -224,6 +238,13 @@ class Monitor:
             self.warned = True
         return detail if self.last["action"] == "stop" else None
 
+    def record_cpu_gone(self, missing, reused):
+        """Identities that left the tree before the query: bounded counts, not a reason to drop the sample."""
+        self.cpu_gone["samples"] += 1
+        self.cpu_gone["identities"] += len(missing)
+        self.cpu_gone["reused"] += len(reused)
+        self.cpu_gone["last"] = {"observedAt": time.time(), "missingPids": missing[:16], "reusedPids": reused[:16]}
+
     def record_cpu_unavailable(self, reason, evidence):
         self.cpu_unavailable_samples[reason] = self.cpu_unavailable_samples.get(reason, 0) + 1
         self.last_cpu_unavailable = {"reason": reason, "observedAt": time.time(), **evidence}
@@ -245,6 +266,7 @@ class Monitor:
             retained = {**self.last, "samplingGapSamples": self.sampling_gaps,
                         "cpuQueryTiming": self.cpu_query_timing,
                         "cpuUnavailableSamples": self.cpu_unavailable_samples,
+                        "cpuGoneIdentities": self.cpu_gone,
                         "logUnavailableSamples": self.log_unavailable_samples,
                         "publicationFailures": self.publication_failures,
                         "liveMirrorFailures": self.live_mirror_failures}
