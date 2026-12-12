@@ -48,7 +48,7 @@ class FloorTests(unittest.TestCase):
     def test_each_floor_has_a_default_and_refuses_a_value_that_is_no_number(self):
         with patch.dict(os.environ):
             for variable, _default in (disk.START_FREE, disk.RUN_FREE): os.environ.pop(variable, None)
-            self.assertEqual(disk.free_floor(disk.START_FREE), (10.0, "QUEUEKEEPER_START_FREE_GB", "the default"))
+            self.assertEqual(disk.free_floor(disk.START_FREE), (20.0, "QUEUEKEEPER_START_FREE_GB", "the default"))
             self.assertEqual(disk.free_floor(disk.RUN_FREE), (2.0, "QUEUEKEEPER_RUN_FREE_GB", "the default"))
             for value in ("x", "-1", "nan"):
                 with self.subTest(value=value):
@@ -69,9 +69,10 @@ class FloorTests(unittest.TestCase):
                 short = disk.short_of_space(disk.START_FREE, (tempfile.gettempdir(),), configured)
             self.assertIn("has 11.0 GiB free, below 12 GiB (lanes.timed.disk.startFreeGB in queuekeeper.json; "
                           "QUEUEKEEPER_START_FREE_GB overrides it)", short)
-            # Negative controls: the default alone lets 11 GiB through, and so does a configured floor of 0.
-            with patch.object(disk, "volume_usage", return_value=reading(11)):
+            # Negative controls: the default alone lets 25 GiB through, and a configured floor of 0 lets 11 through.
+            with patch.object(disk, "volume_usage", return_value=reading(25)):
                 self.assertIsNone(disk.short_of_space(disk.START_FREE, (tempfile.gettempdir(),)))
+            with patch.object(disk, "volume_usage", return_value=reading(11)):
                 self.assertIsNone(disk.short_of_space(disk.START_FREE, (tempfile.gettempdir(),), (0, "zero")))
             os.environ["QUEUEKEEPER_START_FREE_GB"] = "5"
             self.assertEqual(disk.free_floor(disk.START_FREE, configured),
@@ -120,7 +121,7 @@ class ConfiguredFloorTests(unittest.TestCase):
                 "gib": 30.0, "from": "disk.startFreeGB in queuekeeper.json",
                 "lanes": {"gate": {"gib": 30.0, "from": "disk.startFreeGB in queuekeeper.json"},
                           "timed": {"gib": 12.0, "from": "lanes.timed.disk.startFreeGB in queuekeeper.json"}}})
-            self.assertEqual(cli.start_floors(self.load())["gib"], 10.0)
+            self.assertEqual(cli.start_floors(self.load())["gib"], 20.0)
             self.assertEqual(cli.start_floors(self.load())["from"], "the default")
             os.environ["QUEUEKEEPER_START_FREE_GB"] = "4"
             self.assertEqual(cli.start_floors(loaded)["lanes"]["timed"], {"gib": 4.0, "from": "QUEUEKEEPER_START_FREE_GB"})
@@ -288,8 +289,8 @@ class LaneTests(unittest.TestCase):
         self.assertIn("below 12 GiB (lanes.gate.disk.startFreeGB in queuekeeper.json; QUEUEKEEPER_START_FREE_GB "
                       "overrides it)", said.getvalue())
         self.assertIn("lanes.gate.disk.startFreeGB", lane_wait.words(lane_wait.read(self.root / "wait.json")))
-        # Negative control: the same reading under the default floor is admitted.
-        with patch.dict(os.environ), patch.object(disk, "volume_usage", return_value=reading(11)), \
+        # Negative control: a reading above the default floor is admitted.
+        with patch.dict(os.environ), patch.object(disk, "volume_usage", return_value=reading(25)), \
                 contextlib.ExitStack() as stack, patch("sys.stderr", new_callable=StringIO):
             os.environ.pop("QUEUEKEEPER_START_FREE_GB", None)
             self.assertIsInstance(cli.admitted_here(stack, "gate", "Space gate", stretched(30), whole_host=True,
