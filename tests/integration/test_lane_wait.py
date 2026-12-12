@@ -157,12 +157,12 @@ class Waits(Named):
 
     def admission(self, attempts, timeout=30):
         """An Admission that attempts as attempts says, without touching this Mac's queue."""
-        admission = resources.Admission.__new__(resources.Admission)
-        admission.waiting, admission.refusal, admission.poll, admission.timeout = None, None, 0.0, timeout
-        admission.descriptors, admission.held_model, admission.label, admission.counted = [(1, 0)], None, "gate", []
-        admission.identity, admission.exclusive, admission.model = "test", False, False
-        # Waiting behind no holder whose stated time limit it judges (#255).
-        admission.blocking_holder, admission.said_late = None, set()
+        # Use the real object's identity and cancellation state, but isolate its files:
+        # inherited admission still arbitrates withdrawal under its coordination lock.
+        with patch.dict(os.environ, {"HEAVY_SLOT_DIR": str(self.folder / "admission-slots"),
+                                     "QUEUEKEEPER_GATE_LOCK_FILE": str(self.folder / "admission-guard")}):
+            admission = resources.Admission("gate", timeout=timeout)
+        admission.poll, admission.descriptors = 0.0, [(1, 0)]
         def attempt():
             step = attempts.pop(0)
             if step is True: return True
@@ -171,7 +171,7 @@ class Waits(Named):
         admission._attempt, admission._count, admission._withdraw = attempt, lambda: None, lambda error: None
         # Nor its observation record for `qk admissions now` (#342).
         admission._observe, admission._unobserve = lambda: None, lambda: None
-        self.addCleanup(resources._held.pop, "test", None)
+        self.addCleanup(resources._held.pop, admission.identity, None)
         return admission
 
     def test_admission_records_its_wait_and_clears_it_when_admitted(self):
