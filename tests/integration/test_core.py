@@ -4389,8 +4389,10 @@ class AdmissionLogTests(unittest.TestCase):
             conditions["busy"], conditions["level"] = sequence[len(attempts)]
             attempts.append(admission.label)
             return real(admission)
-        base = {"time", "event", "identity", "pid", "kind", "label", "slots", "waited"}
-        with patch.object(resources.os, "getloadavg", return_value=(2.0, 2.0, 2.0)), \
+        base = {"time", "event", "identity", "pid", "kind", "label", "slots", "waited", "origin"}
+        origin = {"requester": "session", "session": "journal-control"}
+        with patch.object(resources, "work_origin", return_value=origin), \
+                patch.object(resources.os, "getloadavg", return_value=(2.0, 2.0, 2.0)), \
                 patch.object(resources, "cpu_busy", side_effect=lambda *args, **kwargs: (conditions["busy"], 15.0)), \
                 patch.object(resources, "memory_level", side_effect=lambda: conditions["level"]), \
                 contextlib.redirect_stderr(StringIO()), resources.Admission("beside", timeout=0), patch.dict(os.environ):
@@ -4400,13 +4402,15 @@ class AdmissionLogTests(unittest.TestCase):
             with patch.object(resources.Admission, "_attempt", attempt), resources.Admission("waited", timeout=stretched(30)) as waited:
                 self.assertEqual([slot for slot, _fd in waited.descriptors], [2])
         lines = {line["identity"]: line for line in self.lines() if line["event"] == "admitted"}
-        # Admitted at once: only the holders, the load and the busy share it saw.
+        # Admitted at once: its origin and the holders, load and busy share it saw.
         self.assertEqual(set(lines[once.identity]), base | {"holders", "load", "busy"})
         self.assertEqual((lines[once.identity]["holders"], lines[once.identity]["load"], lines[once.identity]["busy"]),
                          (1, 2.0, 10.0))
+        self.assertEqual(lines[once.identity]["origin"], origin)
         self.assertEqual(attempts, ["waited"] * 4)
         line = lines[waited.identity]
         self.assertEqual(set(line), base | {"holders", "load", "busy", "wait"})
+        self.assertEqual(line["origin"], origin)
         self.assertEqual((line["holders"], line["load"], line["busy"]), (1, 2.0, 90.0))
         self.assertEqual(line["wait"], {"refusals": {"cpu": 1, "memory": 2}, "first": "cpu", "last": "memory",
                                         "blockers": {"cpu": 1, "memory": 2},
