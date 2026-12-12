@@ -1190,13 +1190,15 @@ def screenless_first(entries, config, changed_by, blocked=(), gating=()):
     None: the oldest one queued, put first by no option of qk land, whose own commits change no path of blocked, the
     batch gating now, nor of an older entry that stays in line, and whose lanes (lanes_of) are not docs-only and none
     needs an unlocked screen, so that a Mac that can run it now does. None of the entries it waits for (waitsFor) can
-    still be in entries or gating. The same rule that keeps two entries that change a path in common in order."""
+    still be in entries or gating. Changelog overlaps alone do not hold an entry back: replay still validates
+    their merge with keep_both and refuses conflicts it cannot settle. Other shared paths keep their order."""
     held = set(blocked)
     present = {entry["id"] for entry in entries} | set(gating)
     for entry in entries:
         paths = changed_by(entry)
         if entry["state"] == QUEUED and not any(entry.get(option) for option in OPTIONS) and paths \
-                and not present & set(entry.get("waitsFor", ())) and not paths & held \
+                and not present & set(entry.get("waitsFor", ())) \
+                and not any(Path(path).name.lower() != CHANGELOG for path in paths & held) \
                 and not docs_lanes(config, sorted(paths)):
             try: lanes = lanes_of(config, sorted(paths))
             except ValueError: lanes = ()

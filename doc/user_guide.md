@@ -1042,11 +1042,13 @@ within the same attempt. If that wait expires, exit 75 means the lane ran nothin
 toward `queue.noVerdictRuns`. When a screen lock leaves a run unmeasured, the queue retries the
 lane only on a Mac whose screen reads unlocked. Five runs in a row that start unlocked and end
 locked send back the batch under a separate limit. While a batch's lane waits for an unlocked
-screen, an entry behind it whose lanes need none, and whose commits change no path of the batch or
-of an older entry, goes first instead of waiting: the gate stops, and the entry takes the next round
+screen, an entry behind it whose lanes need none, and whose commits share no path other than a changelog with the batch or
+an older entry, goes first instead of waiting: the gate stops, and the entry takes the next round
 alone, the batch gating again once it has landed. An entry whose own lanes need the screen, or that
-shares a path with the batch, still waits for the batch. See [Screen lock](#screen-lock) for how to
-tell these waits apart.
+shares any other path with the batch, still waits for the batch. An overlap only in
+`CHANGELOG.md` (including one in a subfolder, case-insensitively) does not hold it back: the
+queue still checks the changelog merge during replay and refuses edits it cannot settle. See
+[Screen lock](#screen-lock) for how to tell these waits apart.
 
 If a gate repeatedly ends unmeasured, read its lane log for the command's reason. When a
 measurement reports that other work interfered, check whether the lane uses shared admission.

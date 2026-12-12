@@ -1468,6 +1468,23 @@ class ScreenlessFirst(unittest.TestCase):
         self.assertIsNone(self.first("older", "core"))
         self.assertEqual(self.first("older", "core2"), "core2")
 
+    def test_changelog_overlap_with_the_batch_or_an_older_entry_does_not_hold_back_code(self):
+        self.PATHS = {**self.PATHS, "core": {"src/a.py", "CHANGELOG.md"},
+                      "older": {"app/view.py", "CHANGELOG.md"}}
+        self.assertEqual(self.first("core", blocked={"app/view.py", "CHANGELOG.md"}), "core")
+        self.assertEqual(self.first("older", "core"), "core")
+        self.assertIsNone(self.first("core", blocked={"src/a.py", "CHANGELOG.md"}))
+
+    def test_only_the_replay_changelog_filename_exception_applies(self):
+        for path in ("doc/Changelog.md", "CHANGELOG.json", "changes.md"):
+            with self.subTest(path=path):
+                self.PATHS = {**self.PATHS, "core": {"src/a.py", path}}
+                found = self.first("core", blocked={path})
+                if Path(path).name.lower() == mq.CHANGELOG:
+                    self.assertEqual(found, "core")
+                else:
+                    self.assertIsNone(found)
+
     def test_an_entry_put_first_testing_or_waiting_for_the_batch_stays_in_line(self):
         for fields in ({"front": True}, {"noGate": True}, {"alone": True}, {"state": "testing"},
                        {"waitsFor": ["batch"]}):
@@ -1538,6 +1555,32 @@ class ScreenWaitOvertaken(Fixture):
         self.assertTrue(any("ahead of the batch that waits for an unlocked screen" in words for words in said), said)
         self.assertEqual((self.gates(), self.app.exists()), (1, False))
         self.assertNotIn("screenAhead", {key for key, value in self.state(later["id"]).items() if value})
+
+    def test_overtaking_does_not_discard_conflicting_changelog_rewording(self):
+        start = "# Release notes\n\n## Unreleased\n\n- old\n"
+        self.commit("CHANGELOG.md", "notes", start)
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        for branch, path in (("app", "app/view.py"), ("core", "src/new.py")):
+            self.commit(path, branch)
+            self.commit("CHANGELOG.md", branch, start.replace("- old", f"- {branch}"), start=branch)
+        older, later = self.add("app", "core", checked=False)
+        queue = mq.Queue(self.repo)
+        found = mq.screenless_first([queue.read(later)], ScreenlessFirst.CONFIG,
+                                    lambda entry: {"src/new.py", "CHANGELOG.md"},
+                                    blocked={"app/view.py", "CHANGELOG.md"}, gating={older})
+        self.assertEqual(found["id"], later)
+        queue.record(found, screenAhead=[older])
+        mq.Worker(queue).round()
+        self.assertEqual(self.state(later)["state"], "landed")
+        mq.Worker(queue).round()
+        self.assertEqual(self.state(older)["state"], mq.CONFLICT)
+        self.assertIn("CHANGELOG.md", self.state(older)["why"])
+        run(self.repo, "git", "fetch", "-q", "origin")
+        self.assertEqual(run(self.repo, "git", "show", "origin/main:CHANGELOG.md").strip(),
+                         start.replace("- old", "- core").strip())
+        # The refused entry retains its original edit for the session to reconcile.
+        self.assertEqual(run(self.repo, "git", "show", "app:CHANGELOG.md").strip(),
+                         start.replace("- old", "- app").strip())
 
     def test_a_wait_for_anything_but_a_screen_lets_nothing_go_ahead(self):
         looked, _, worker = self.waiting_round({**self.WAIT, "kind": "admission"})
