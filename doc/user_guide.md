@@ -5642,7 +5642,7 @@ GiB free on the data volume and on the checkout's volume, prevent it:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `QUEUEKEEPER_START_FREE_GB` | 10 | A whole-host or exclusive lane, or one with `compileFirst`, waits for this much before asking for admission, holding no slot. `qk queue status` shows `waiting: free disk space: ...`, with the floor and where it comes from. Waiting longer than the lane's admission wait exits 75 and runs nothing. A project can set its own floor (below) |
+| `QUEUEKEEPER_START_FREE_GB` | 20 | A whole-host or exclusive lane, or one with `compileFirst`, waits for this much before asking for admission, holding no slot. `qk queue status` shows `waiting: free disk space: ...`, with the floor and where it comes from. Waiting longer than the lane's admission wait exits 75 and runs nothing. A project can set its own floor (below) |
 | `QUEUEKEEPER_RUN_FREE_GB` | 2 | A running admitted command is checked every 10 seconds. Below the floor, or when a write finds the disk full, it is stopped as a timeout would stop it: unmeasured, exit 3, with a line starting `queuekeeper: out of disk space:`. The merge queue holds at once |
 
 The lane reads the start floor again once admission gives it slots. If another run used that
@@ -5674,7 +5674,7 @@ and a lane or lane group can set its own:
 ```
 
 The floor in force is `QUEUEKEEPER_START_FREE_GB` when it is set, then the lane's
-`disk.startFreeGB`, then the project's, then the default of 10. `qk doctor` reports it under
+`disk.startFreeGB`, then the project's, then the default of 20. `qk doctor` reports it under
 `startFree`: the project's floor and that of each lane that waits for one, each with where it
 comes from.
 

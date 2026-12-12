@@ -94,10 +94,12 @@ class Process:
 # tens of GiB, so a whole-host, exclusive or building lane waits for START_FREE before admission; RUN_FREE is what a
 # command needs to go on writing at all. START_FREE was 30 GiB for every project, sized for Xcode builds and result
 # bundles, and kept a Unity lane that writes little waiting over an hour with 11 to 26 GiB free (vocaro/queuekeeper#288):
-# its default is now 10 GiB, five times RUN_FREE, which RUN_FREE still guards mid-run, and a project or lane that
+# its default became 10 GiB, five times RUN_FREE, which RUN_FREE still guards mid-run. On 2026-12-10 a whole-host gate
+# stopped unmeasured with 852 MiB free after starting with the 10 GiB floor met, so the default is now 20 GiB
+# (vocaro/queuekeeper#514); a project or lane that
 # writes more says so with "disk": {"startFreeGB": N} in queuekeeper.json (config.start_free), which the variable
 # overrides when it is set.
-START_FREE = ("QUEUEKEEPER_START_FREE_GB", 10.0)
+START_FREE = ("QUEUEKEEPER_START_FREE_GB", 20.0)
 RUN_FREE = ("QUEUEKEEPER_RUN_FREE_GB", 2.0)
 GIB = 1024 ** 3
 # The free space, in GiB, below which `qk disk` loosens the idle limits of its rules (LOW_FREE), and the free space

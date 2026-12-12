@@ -606,7 +606,7 @@
       "additionalProperties": false,
       "properties": {
         "startFreeGB": {
-          "description": "The GiB free on the data volume and the checkout's volume that each of the project's lanes that fills the disk (a whole-host or exclusive lane, or one with compileFirst) waits for before admission, unless the lane gives its own disk.startFreeGB; QUEUEKEEPER_START_FREE_GB, when set, overrides both. Without either, 10. Set it higher for a project whose builds and result bundles take tens of GiB. 0 waits for none",
+          "description": "The GiB free on the data volume and the checkout's volume that each of the project's lanes that fills the disk (a whole-host or exclusive lane, or one with compileFirst) waits for before admission, unless the lane gives its own disk.startFreeGB; QUEUEKEEPER_START_FREE_GB, when set, overrides both. Without either, 20. Set it higher for a project whose builds and result bundles take tens of GiB. 0 waits for none",
           "type": "number",
           "minimum": 0
         }
