@@ -3458,6 +3458,26 @@ each dispatch's state, never by its age or by how many there are:
 
 Each removal is named on standard error as it happens.
 
+**Preserving selected qualification runs.** Set `QUEUEKEEPER_PRESERVE_REMOTE_RESULTS=1` in the
+sending shell for each run whose receipt and returned results you need to archive:
+
+```sh
+QUEUEKEEPER_PRESERVE_REMOTE_RESULTS=1 python3 scripts/qk run settings-rendering-ipad
+```
+
+This marks that dispatch's private `.dispatches/LANE/ID/` directory with `.preserve-results`
+before publishing its results. Later dispatches, including overlapping runs, leave it alone
+even after its sender ends. The message names the preserved directory. Archive that directory,
+including `source.json`; the shorter `remote/LANE/` path still follows the latest run.
+After archiving, run `qk remote release-results LANE ID` from that worktree, using the lane and
+dispatch ID in the preservation message. This deletes no results immediately; ordinary
+state-based cleanup applies on the next dispatch of that lane. The command can be repeated.
+Unset or `0` disables preservation; other values are refused before dispatch. No other run is selected unless you set
+the variable for it too. This setting acts on returned results on the sending Mac; it does not
+change placement, a run's verdict or eligibility as a commit's pass, or retention on the other
+Mac. Raw simulator evidence remains with its owning project. Removing the worktree removes
+preserved evidence too.
+
 **Runs of a lane that overlap on this Mac.** When a second run of a lane starts from the same
 checkout while another holds `.build/queuekeeper/LANE`, it keeps its log, receipt and results in
 `.build/queuekeeper/.runs/LANE/TIME-PID/` and says so. The same rule keeps these by state, never

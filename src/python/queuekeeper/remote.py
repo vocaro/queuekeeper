@@ -85,6 +85,8 @@ CHECKOUTS = 4
 # Where each dispatch's own results stay, unique to it, under .build/queuekeeper/remote/DISPATCHES/NAME/,
 # beside NAME/, the latest. Which stay is decided by state, never by age or count (superseded).
 DISPATCHES = ".dispatches"
+PRESERVE_RESULTS = ".preserve-results"
+PRESERVE_RESULTS_VARIABLE = "QUEUEKEEPER_PRESERVE_REMOTE_RESULTS"
 DISPATCH_HOST = "dispatch-host"
 # Seconds ssh waits for each address another Mac's name resolves to before it tries the next.
 CONNECT_TIMEOUT = 10
@@ -1201,17 +1203,45 @@ def results_lock(base, name):
         os.close(descriptor)
 
 
-def file_results(base, name, dispatch, staging=None, receipt=None, latest=True):
+def preserve_results():
+    """The caller's opt-in to preserving selected dispatch results on this Mac."""
+    value = os.environ.get(PRESERVE_RESULTS_VARIABLE, "0")
+    if value not in {"0", "1"}:
+        raise ValueError(f"{PRESERVE_RESULTS_VARIABLE} must be 0 or 1, got {value!r}")
+    return value == "1"
+
+
+def release_results(root, lane, dispatch):
+    """Release a private dispatch's preservation under the same lock as filing and pruning; delete no results."""
+    if any(not part or part in {".", ".."} or Path(part).name != part for part in (lane, dispatch)):
+        raise ValueError("lane and dispatch must each name one directory")
+    base = (Path(root) / ".build/queuekeeper/remote").resolve()
+    run = base / DISPATCHES / lane / dispatch
+    with results_lock(base, lane):
+        if run.resolve() != run or not run.is_dir():
+            raise ValueError(f"no private dispatch directory {run}")
+        marker = run / PRESERVE_RESULTS
+        if not os.path.lexists(marker):
+            print(f"remote: {run} was not preserved; ordinary state-based cleanup already applies")
+            return 0
+        marker.unlink()
+        print(f"remote: released preservation of {run}; ordinary state-based cleanup applies on a later dispatch")
+    return 0
+
+
+def file_results(base, name, dispatch, staging=None, receipt=None, latest=True, preserve=None):
     """Keep a dispatch's results in a directory of their own under base/DISPATCHES/NAME/, named for
     the dispatch, and return it: staging's, moved there whole, or, for a dispatch that ran nothing,
     one that holds its receipt alone. With latest, base/NAME becomes a copy of them too, its files
     linked to the dispatch's own, in place of the previous dispatch's at once, and each earlier
     dispatch of the name that superseded says is done with goes, named as it goes: no age or count
-    decides it.
+    decides it. A caller selecting preservation marks its private directory
+    under the same lock, before another dispatch may consider pruning it.
 
     Dispatches of one name file their results in turn. Two that each removed base/NAME and renamed
     their own into its place could interleave, and the second rename then failed with "Directory not
     empty" (Errno 66) and left that dispatch's results unfiled."""
+    if preserve is None: preserve = preserve_results()
     with results_lock(base, name):
         runs = base / DISPATCHES / name
         runs.mkdir(parents=True, exist_ok=True)
@@ -1219,9 +1249,18 @@ def file_results(base, name, dispatch, staging=None, receipt=None, latest=True):
         while own.exists():
             count += 1
             own = runs / f"{dispatch}.{count}"
-        if staging is not None: staging.rename(own)
-        else: own.mkdir()
+        if staging is not None:
+            # Mark before the rename: even a sender that dies immediately afterwards leaves selected
+            # results preserved, including a passing receipt already returned in staging.
+            if preserve: (staging / PRESERVE_RESULTS).touch()
+            staging.rename(own)
+        else:
+            own.mkdir()
+            if preserve: (own / PRESERVE_RESULTS).touch()
         if receipt is not None: (own / "source.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        if preserve:
+            release = shlex.join(["qk", "remote", "release-results", name, own.name])
+            print(f"remote: preserving {own}; after archiving it, release with `{release}`", file=sys.stderr, flush=True)
         if latest:
             fresh, previous = (base / f".{name}.{os.getpid()}.{part}" for part in ("latest", "previous"))
             for path in (fresh, previous): shutil.rmtree(path, ignore_errors=True)
@@ -1243,6 +1282,7 @@ def superseded(run):
     name ends with, has ended, so that nothing still files or reads it (lane_report reads its own after filing). A
     failed, stopped or unmeasured dispatch, one that only prepared, a lost one with no receipt, and anything that
     cannot be read stay until the worktree goes: they are what a session diagnoses."""
+    if os.path.lexists(run / PRESERVE_RESULTS): return False
     process = run.name[17:].split(".")[0] if run.name[16:17] == "-" else ""
     if not process.isdigit() or lane_wait.alive(int(process)): return False
     try: receipt = json.loads((run / "source.json").read_text())
@@ -2378,6 +2418,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     fails or is stopped leaves its preparation there, with nothing in the latest.
     """
     from . import lane_timing
+    preserve = preserve_results()
     toolkit = Path(TOOLKIT_ROOT).resolve()
     dispatch = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
     name = lane if lane is not None else "admit"
@@ -2529,7 +2570,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                        **toolkit_identity(kit, commit), "lane": lane, "arguments": list(arguments),
                        "work": work, "local": local, "preparation": preparation, "stage": "preparation",
                        "outcome": "failed-or-interrupted", "error": str(error)}
-            own = file_results(base, name, dispatch, receipt=receipt, latest=False)
+            own = file_results(base, name, dispatch, receipt=receipt, latest=False, preserve=preserve)
             print(f"remote: nothing ran on {host}; the record of what was sent is {own / 'source.json'}",
                   file=sys.stderr, flush=True)
             raise
@@ -2673,7 +2714,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         # A lost dispatch has no receipt. Keep its destination beside the log for queue diagnostics.
         with contextlib.suppress(OSError):
             (staging / DISPATCH_HOST).write_text(host + "\n")
-        own = file_results(base, name, dispatch, staging)
+        own = file_results(base, name, dispatch, staging, preserve=preserve)
         kept = f"~/{ROOT}/{offload_host.JOURNALS}/{journal}" if (frames.journaled or strict_offer) else None
         raise Lost(lost(host, ended, said, started, slept, own / "output.log", journal=kept, gone=frames.gone))
     # commit is what ran there: HEAD, or a snapshot of the working tree on it. ranOn and mac say where, as
@@ -2699,7 +2740,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         nested_passes = dispatched_lanes(root, config, kept.parent, receipt, staging, returned)
         if commit == head and not serial and not members:
             held_to_history(root, lane, receipt)
-    own = file_results(base, name, dispatch, staging, receipt)
+    own = file_results(base, name, dispatch, staging, receipt, preserve=preserve)
     if sent is not None:
         sent["ran"] = {"mac": farm.named(host), "results": str(own), "checkout": result.get("checkout"), "changes": result.get("changes"),
                        "returned": CHANGES in returned}
