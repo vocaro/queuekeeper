@@ -1,5 +1,6 @@
-"""`qk queue activity` and `qk queue log`: the core's judgments of what the queue did (round_feed) and of a lane's log
-(log_index), printed for a program or a person with no dashboard running (vocaro/queuekeeper#505).
+"""`qk queue activity`, `qk queue log` and `qk queue trends`: the core's judgments of what the queue did
+(round_feed), a lane's log (log_index) and its figures over time (trends), printed for a program or a person with no
+dashboard running (vocaro/queuekeeper#505).
 
 The JSON is the core's own answer, with none of the dashboard's wording; the text is plain sentences from it."""
 import json
@@ -8,7 +9,7 @@ import stat
 import sys
 import time
 
-from . import events, log_index, round_feed
+from . import events, log_index, round_feed, trends
 
 SCHEMA = 1
 LISTED = 30  # the logs `qk queue log` lists when no log is named, newest first
@@ -175,4 +176,50 @@ def log(root, name=None, as_json=False, out=print):
     if as_json: out(json.dumps(answer, indent=2))
     else:
         for line in log_lines(answer): out(line)
+    return 0
+
+
+def trends_answer(root, journal, now, days=trends.SPANS[0]):
+    """The core's period comparison and its daily figures, today's totals, gate durations and local lane baselines.
+    Days are local calendar days, today last; the journal may hold fewer than the requested period."""
+    daily = trends.daily(journal, now)
+    seconds = trends.gate_seconds(journal)
+    return {"schemaVersion": SCHEMA, "asOf": now, "today": trends.totals(journal, now),
+            "daily": daily, "period": trends.period(daily, days), "gateSeconds": seconds,
+            "durations": trends.durations(seconds), "baselines": trends.baselines(root)}
+
+
+def trends_lines(answer):
+    """The period's measures with the previous period beside them; missing history stays unknown."""
+    period = answer["period"]
+    span = period["span"]
+    lines = [f"Last {span} days ({period['days']} days in the journal), against the {span} before:"]
+    def value(number, unit=""):
+        return "unknown" if number is None else f"{number:g}{unit}"
+    for key, label, unit in (("landed", "Landed per day", ""), ("cameBack", "Came back", "% of settled entries"),
+                             ("gateTime", "Gate time", "% of usual"), ("flaky", "Flaky tests", "")):
+        measure = period[key]
+        change = measure["change"]
+        moved = f"; {change['direction']}" if change else ""
+        lines.append(f"  {label}: {value(measure['value'], unit)}; before {value(measure['before'], unit)}{moved}")
+    today = answer["today"]
+    lines.append(f"Today: {today['landed']} landed, {today['cameBack']} came back, {today['rounds']} rounds, "
+                 f"{today['flaky']} flaky tests.")
+    duration = answer["durations"]
+    lines.append(f"Passing gate durations: {duration['count']} runs, middle {ago(duration['middle'])}." if duration
+                 else f"Passing gate durations: {len(answer['gateSeconds'])} runs; too few for a distribution.")
+    for one in answer["baselines"]:
+        baseline = one["baseline"]
+        lines.append(f"  {one['lane']} timing on this Mac: " +
+                     (f"p90 {ago(baseline['p90'])}" if baseline else "too few passing runs for a baseline"))
+    return lines
+
+
+def history(root, as_json=False, days=trends.SPANS[0], out=print):
+    """`qk queue trends`: the journal's period figures and timings, with no dashboard running."""
+    from . import merge_queue
+    answer = trends_answer(root, events.read(merge_queue.Queue(root).directory), time.time(), days)
+    if as_json: out(json.dumps(answer, indent=2))
+    else:
+        for line in trends_lines(answer): out(line)
     return 0
