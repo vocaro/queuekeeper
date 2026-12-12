@@ -217,6 +217,18 @@ class PinnedCheckoutTests(Fixture):
 
 
 class PlaceSiblingsTests(Fixture):
+    def test_a_sibling_checkout_can_live_outside_the_development_directory(self):
+        actual = self.home / "other-location" / "kit"
+        actual.parent.mkdir()
+        self.kit.rename(actual)
+        self.kit.symlink_to(actual, target_is_directory=True)
+        slot = self.home / "farm/checkouts/Example/0"
+        (slot / "Example").mkdir(parents=True)
+        with patch.object(offload_host, "say"):
+            placed = offload_host.place_siblings(slot, [{"name": "kit", "commit": self.one}], home=self.home)
+        self.assertNotIn("error", placed["kit"])
+        self.assertEqual(git(slot / "kit", "rev-parse", "HEAD"), self.one)
+
     def test_the_farm_mac_links_each_folder_at_the_commit_sent_in_place_of_its_live_checkout(self):
         slot = self.home / "build-host/checkouts/Example/0"
         (slot / "Example").mkdir(parents=True)
