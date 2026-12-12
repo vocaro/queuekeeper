@@ -2872,7 +2872,11 @@ record whether the CPU was under its limit when all guaranteed slots were requir
 was busy. Older records can leave a withdrawal's scope or a blocker's details unrecorded.
 The report counts how many requests with refusals in each group have a complete blocker breakdown.
 It also shows nearest-rank p50 and p95 waits for admitted requests. The mean and maximum for all
-requests include withdrawals.
+requests include withdrawals. A wait that is offered to other Macs between its turns here is logged
+in slices of about 30 seconds, each a request that timed out; the report joins the slices one process
+logged in turn for a label into the request that ended them, so that a gate's wait is its whole wait
+and not its last 30 seconds. Whole-host work is also listed under each label, indented, so a project's
+gate waits are read apart from another's. Without `--wait-breakdown`, each slice counts as a request.
 
 Each Mac's `checkpoints` list shows checkpoint runs recorded by compatible workflows, including those still
 preparing their first lane or waiting for a slot. An unavailable reading is unknown. A held slot

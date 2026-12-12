@@ -2273,6 +2273,57 @@ and leaves withdrawal scope unrecorded. The new windows show how the cost varied
 and day under the current rules. Isolating the effect of the November 17 change would need
 a matching workload and more detailed baseline records.
 
+On Monday, December 7, a full Pacific day with ordinary gate traffic on both Macs, the same
+readings as the November 15 baseline came from `qk admissions usage` and
+`qk admissions --wait-breakdown`, which joins a wait's slices of about 30 s into one request
+([#232](https://github.com/vocaro/queuekeeper/issues/232)).
+
+| Reading | Workstation, Nov 15 | Workstation, Dec 7 | Worker, Nov 15 | Worker, Dec 7 |
+| --- | ---: | ---: | ---: | ---: |
+| Admissions | 451 | 759 | 553 | 101 |
+| Mean jobs at once | 1.4 | 1.4 | 2.2 | 0.4 |
+| Time at three or more jobs | not kept | 20% | 48% | 3% |
+| Held by a whole-host lane | 40% | 11% | 11% | 15% |
+
+Five of the six gate labels waited on the workstation, 6h19m in all against 14h34m on
+November 15; the sixth did not run that day. Joined into whole requests, 19 gates were admitted
+after a median 13m12s and a 95th percentile of 33m42s, and 8 more did not take a slot there. The
+report's unjoined admitted percentiles, 12 s and 31 s, were only each request's last slice.
+
+| What the gates waited for | Nov 15 | Dec 7 | Dec 7 share |
+| --- | ---: | ---: | ---: |
+| Whole-host work holding the Mac | 5h39m (39%) | 41m | 11% |
+| Whole-host work queued ahead | 4h08m (28%) | 2h53m | 46% |
+| Guaranteed slots busy, nothing queued ahead | 3h21m (23%) | 1h05m | 17% |
+| One-slot work queued ahead | 1h10m (8%) | 1h07m | 18% |
+| Exclusive work | 15m (2%) | 33m | 9% |
+
+The slot waits split by the CPU reading as 25m at or over the limit and 39m below it, against
+4h22m and 19 to 53 min on November 15. The issue's overlap script, run on the same day, gave 32m
+and 41m and charged 2h10m to a whole-host holder instead of 41m: the CPU split agrees between the
+two methods and the split between a holder and a queue ahead does not. Worker's gates waited 2
+minutes in all, because a gate offered there waits on the workstation.
+
+For one-slot work (`qk run`, `qk admit` and the lanes of a gate), 737 requests were admitted on the
+workstation with a median wait of 0 s, a 95th percentile of 11m47s and a maximum of 45m03s, and 91
+on worker with 0 s, 2m06s and 26m09s. 15% of the workstation's one-slot wait time, 3h35m, was
+behind the CPU limit that D4 sets; 58 requests that waited a minute or more waited mostly for it,
+a median 2m40s and at most 10m45s. Whole-host holders (8h45m) and exclusive work queued ahead
+(7h54m, in 24 requests) cost more.
+
+What this changes: D6 holds, as most gate waiting is still behind another gate (46% queued
+ahead and 11% holding, from 67%), the whole-host share on the workstation fell from 40% to 11%,
+and worker's rose from 11% to 15%. D2 holds with a larger share, 18% of gate waiting behind older
+one-slot work against 8%. D3's claim that the Mac is nearly always at its CPU limit while slots
+keep gates out is not supported: 61% of that time by one estimate and 56% by the other had the CPU
+below its limit, so slots, not the CPU, kept the gate out, though the whole slot-waiting share is
+17%. D4's cost is the 2m40s median and 10m45s worst of the CPU-limit waits above, the worst about the
+ten minutes a session saw on November 17. D5's aim of an even load was not met on
+this day: worker held 0.4 jobs at once to the workstation's 1.4, but the work that stayed on the
+workstation was the lanes that stay (255 admissions) and `qk admit --here` (383) and, of the 108 offered
+to worker, most were declined because a gate held it or was queued ahead of the lane. This is one day, with
+a different mix of gates from November 15's, and it cannot show what any rule alone changed.
+
 ### Weighing a change
 
 A proposal to change a rule says which goal it serves, which it costs, what bounds the cost, and

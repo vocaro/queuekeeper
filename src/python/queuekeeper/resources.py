@@ -2351,6 +2351,59 @@ def wait_scope(entry):
     return "scope unrecorded"
 
 
+# A wait that places a request on other Macs is logged in slices: the request waits here for up to about 30 seconds,
+# is offered to the other Macs, and waits again as a new request (#232). Slices of one process's wait for one label
+# begin within this many seconds of the end of the one before.
+SLICE_GAP = 60
+
+
+def join_slices(entries):
+    """The entries with each wait's timed-out slices joined into the request that ended it.
+
+    The slices a process logged in turn for one label and scope, each beginning within SLICE_GAP seconds of the end of
+    the one before, become one entry: the last slice's, with the waits and refusals of all of them, so that a gate
+    that waited 12 minutes in 24 slices is one request that waited 12 minutes, not 24 requests that waited 30 seconds.
+    Blocker counts are joined only when every slice has them.
+    """
+    def merged(earlier, last):
+        entry = dict(last)
+        entry["waited"] = earlier["waited"] + last["waited"]
+        entry["slices"] = earlier.get("slices", 1) + 1
+        before, after = earlier.get("wait"), last.get("wait")
+        if before and after:
+            both = {**after, "refusals": dict(before["refusals"]), "first": before["first"]}
+            for kind, count in after["refusals"].items(): both["refusals"][kind] = both["refusals"].get(kind, 0) + count
+            blockers = (before.get("blockers"), after.get("blockers"))
+            if all(isinstance(each, dict) and each for each in blockers):
+                both["blockers"] = dict(blockers[0])
+                for kind, count in blockers[1].items(): both["blockers"][kind] = both["blockers"].get(kind, 0) + count
+            else:
+                both.pop("blockers", None)
+            for field in ("load", "busy"):
+                peaks = [each[field]["max"] for each in (before, after)
+                         if isinstance(each.get(field), dict) and each[field].get("max") is not None]
+                if peaks and isinstance(after.get(field), dict): both[field] = {**after[field], "max": max(peaks)}
+            entry["wait"] = both
+        elif before:
+            entry["wait"] = before
+        return entry
+
+    pending, out = {}, []
+    for entry in sorted(entries, key=lambda each: each["time"]):
+        if entry["event"] not in ("admitted", "withdrawn"):
+            out.append(entry)
+            continue
+        key = (entry.get("pid"), entry["label"], wait_scope(entry))
+        earlier = pending.pop(key, None)
+        if earlier:
+            began = entry["time"].timestamp() - entry["waited"]
+            if began - earlier["time"].timestamp() > SLICE_GAP: out.append(earlier)
+            else: entry = merged(earlier, entry)
+        if entry["event"] == "withdrawn" and entry.get("outcome") == "timed-out": pending[key] = entry
+        else: out.append(entry)
+    return out + list(pending.values())
+
+
 def summarize(entries, since=None, until=None, *, wait_breakdown=False):
     """Lines that summarize the requests made in the period, for each kind and each label within it.
 
@@ -2360,10 +2413,11 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
     A request that waited counts behind each kind that refused it, and its wait is divided among those
     kinds in proportion to their refusals (#49). Where the log also has requests that say what they saw,
     those an older toolkit logged count as unrecorded. With wait_breakdown, group by slot scope rather than by
-    kind or label, and show admitted wait percentiles and the coverage of the more specific blocker counts.
+    kind or label, except for each whole-host label within its scope, join a wait's slices (join_slices), and show
+    admitted wait percentiles and the coverage of the more specific blocker counts.
     """
     requests = {}
-    for entry in entries:
+    for entry in join_slices(entries) if wait_breakdown else entries:
         requests.setdefault(entry["identity"], {})[entry["event"]] = entry
     groups = {}
 
@@ -2401,7 +2455,8 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
         first, end = lines.get("admitted") or lines.get("withdrawn"), lines.get("ended")
         if first is None or (since and first["time"] < since) or (until and first["time"] >= until):
             continue
-        keys = ([(wait_scope(first), None)] if wait_breakdown
+        scope = wait_scope(first)
+        keys = ([(scope, None)] + ([(scope, first["label"])] if scope == "whole-host" else []) if wait_breakdown
                 else [(first["kind"], None), (first["kind"], first["label"])])
         for key in keys:
             group = groups.setdefault(key, {"admitted": 0, "withdrawn": Counter(), "ends": Counter(),
@@ -2486,7 +2541,8 @@ def report(paths=None, since=None, until=None, out=print, *, wait_breakdown=Fals
         out(f"Requests made {period or 'at any time the log covers'}:" if summary else
             f"No requests were made {period or 'at any time the log covers'}.")
         if summary and wait_breakdown:
-            out("Wait time by blocker is estimated from the share of refused attempts.")
+            out("Wait time by blocker is estimated from the share of refused attempts. A wait that was offered to other "
+                "Macs between slices of about 30 s counts as one request.")
         for line in summary: out(line)
     if unreadable: out(f"{unreadable} line(s) could not be read.")
     return 0
