@@ -420,7 +420,7 @@ def local_network_lost(pid=None):
     return (f"macOS holds {whose} responsible for this process (PID {pid}), a Python with no app of its own, so its "
             "Local Network privacy denies it the local network, as it does once the Claude session that started a "
             "detached process ends: other processes on this Mac may reach another Mac all the while, which need "
-            "not be away or asleep (vocaro-engineering#282)")
+            "not be away or asleep")
 
 
 def moved(host):
@@ -671,7 +671,7 @@ def following_line(kit):
     count = kit["behind"]
     return (f"sending the toolkit at origin/main's {kit['commit'][:12]}, not the shared checkout's HEAD "
             f"{kit['checkoutHead'][:12]}, which is clean, on main and {count} commit{'s' * (count != 1)} behind it "
-            "(vocaro-engineering#227); a run on this Mac reads the checkout until it follows")
+            "; a run on this Mac reads the checkout until it follows")
 
 
 def kit_snapshot(kit):

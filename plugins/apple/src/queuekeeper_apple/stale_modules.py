@@ -213,7 +213,7 @@ def main(tool, arguments):
         return status
     for folder in removed: shutil.rmtree(folder, ignore_errors=True)
     say(f"{NOTICE}: {tool} failed with \"{STALE_MODULE}\"; removed {', '.join(map(str, removed))}; running it once "
-        "more (vocaro-engineering#267)")
+        "more")
     with pinned(tool, kept): status, again = attempt(command)
     say(f"{NOTICE}: the rerun of {tool} ended with status {status}" +
         (", the same error again, so it is not run a third time" if status != 0 and again else ""))

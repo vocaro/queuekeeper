@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Local Network, shared-checkout, and stale-module diagnostics no longer refer to another project's issues.
 - The farm setup guide explains how symbolic links let Queuekeeper and sibling checkouts live outside `~/Development` while remote commands retain their expected paths.
 - `qk run` and `qk admit` read macOS process start times from the kernel when its timestamp format matches `ps`, preserving PID identity comparisons and the `ps` fallback for other locales or when the kernel cannot answer (#493).
 
