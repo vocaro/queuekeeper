@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 
-from . import lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
+from . import lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
     direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
 from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, plugins_of, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
@@ -751,6 +751,29 @@ def space_reclaimed(name, paths):
              f"`qk disk --delete` ran first and left {left}, from {disk.human(before[2])}")
     print(f"queuekeeper: {name}: {words}", file=sys.stderr, flush=True)
     return words
+
+
+def host_readings_began(receipt):
+    """Keep what this Mac holds as a lane's command starts, its swap in use and its booted simulators
+    (host_readings), in the receipt's `hostReadings.start`, and return it. A reading that cannot be taken is left out."""
+    try:
+        found = host_readings.take()
+        if found is not None: receipt["hostReadings"] = {"start": found}
+        return found
+    except Exception:  # noqa: BLE001 - a reading only: it never stops a lane
+        return None
+
+
+def host_readings_ended(receipt, began):
+    """Add the readings as the command ends to the receipt's `hostReadings.end`, and say both in one line."""
+    try:
+        found = host_readings.take()
+        if found is None and began is None: return
+        receipt["hostReadings"] = {**({"start": began} if began is not None else {}), **({"end": found} if found is not None else {})}
+        said = host_readings.words(receipt["hostReadings"])
+        if said: print(said, file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 - a reading only: it never stops a lane
+        pass
 
 
 def footprint_recorded(root, config, name, lane, footprint, receipt):
@@ -2810,7 +2833,9 @@ def perform(argv, report):
                             began = started_here(root, args.lane, receipt) if tree == root else None
                             asleep_began = remote.asleep()
                             command_began = time.time()
+                            readings = host_readings_began(receipt)
                             with lane_width.Meter() as footprint: result = execute(admission.interrupted)
+                            host_readings_ended(receipt, readings)
                             # A failed build ran no test an alert could have disturbed.
                             if alerts is not None and not compile_failed(receipt): result = alerts.judged(result)
             except processes.TimedOut as error:

@@ -60,9 +60,27 @@ class XcodeTests(unittest.TestCase):
         self.assertIsNone(host_hooks.local_environment({"DEVELOPER_DIR": "", "PATH": "/usr/bin"}))
 
 
+class BootedSimulatorTests(unittest.TestCase):
+    """The count a lane run keeps with its swap figures (vocaro/queuekeeper#514)."""
+    def test_it_counts_the_devices_simctl_lists_as_booted_across_runtimes(self):
+        listed = json.dumps({"devices": {"iOS-27-0": [{"state": "Booted"}, {"state": "Shutdown"}, {"state": "Booted"}],
+                                          "watchOS-12": [{"state": "Booted"}], "tvOS": []}})
+        with patch.object(runtime_host, "output", return_value=listed) as ran:
+            self.assertEqual(host_hooks.booted_simulators(), 3)
+        self.assertEqual(ran.call_args.args[0], ["xcrun", "simctl", "list", "devices", "booted", "-j"])
+        with patch.object(runtime_host, "output", return_value=json.dumps({"devices": {}})):
+            self.assertEqual(host_hooks.booted_simulators(), 0)
+
+    def test_it_says_nothing_when_simctl_cannot_be_read(self):
+        for listed in (None, "", "not json", "[]", json.dumps({"devices": []}), json.dumps({"other": 1})):
+            with self.subTest(listed=listed), patch.object(runtime_host, "output", return_value=listed):
+                self.assertIsNone(host_hooks.booted_simulators())
+
+
 class RegistrationTests(unittest.TestCase):
     def hooks(self):
-        return types.SimpleNamespace(SELECTED_LOCATION=[], DISPATCH_MATCH=[], LOCAL_ENVIRONMENT=[], HOST_EXTENSIONS=[])
+        return types.SimpleNamespace(SELECTED_LOCATION=[], DISPATCH_MATCH=[], LOCAL_ENVIRONMENT=[], HOST_EXTENSIONS=[],
+                                     BOOTED_SIMULATORS=[])
 
     def test_the_apple_plugin_registers_each_hook_once_when_the_core_has_it(self):
         core, reapers = self.hooks(), []
@@ -72,6 +90,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual((core.SELECTED_LOCATION, core.DISPATCH_MATCH, core.LOCAL_ENVIRONMENT, core.HOST_EXTENSIONS),
                          ([host_hooks.selected_location], [host_hooks.dispatch_match], [host_hooks.local_environment],
                           [host_hooks.reap_extension]))
+        self.assertEqual(core.BOOTED_SIMULATORS, [host_hooks.booted_simulators])
         self.assertEqual(reapers, [reap_host.reap_simulators])
 
     def test_the_apple_plugin_registers_with_a_core_that_has_none_of_them(self):
@@ -84,7 +103,7 @@ class RegistrationTests(unittest.TestCase):
         import queuekeeper_apple
         with patch.object(plugins, "SELECTED_LOCATION", []), patch.object(plugins, "DISPATCH_MATCH", []), \
                 patch.object(plugins, "LOCAL_ENVIRONMENT", []), patch.object(plugins, "HOST_EXTENSIONS", []), \
-                patch.object(offload_host, "REAPERS", []):
+                patch.object(plugins, "BOOTED_SIMULATORS", []), patch.object(offload_host, "REAPERS", []):
             for module in ("queuekeeper_mac_desktop", "queuekeeper_mobile"):
                 __import__(module)
             queuekeeper_apple.register()
