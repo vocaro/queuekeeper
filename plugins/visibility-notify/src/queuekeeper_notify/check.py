@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 import time
 
-from queuekeeper import git_state, merge_queue, visibility
+from queuekeeper import git_state, merge_queue, plugins, visibility
 from . import channels, deliver, rules
 
 STATE, LOCK, TEST = "visibility-notify-check.json", "visibility-notify-check.lock", "visibility-notify-test.json"
@@ -104,7 +104,28 @@ def send_requested_test(directory, found, now):
     return sent
 
 
-def check(root, now=None, diagnose=None):
+def doctor_errors(root):
+    """The errors `qk doctor` would report from the plugins' checks that fail it (plugins.DOCTOR_CHECKS, read as
+    `doctor --check-only` reads them, so that nothing is repaired), as findings: a device declared always reachable
+    that no Mac has reached is one (vocaro/queuekeeper#518). A check that cannot run is logged and says nothing, so
+    that it neither tells nor clears a finding by failing."""
+    found = []
+    if not plugins.DOCTOR_CHECKS: return found
+    try: config = merge_queue.config_at(root, merge_queue.MAIN)
+    except Exception: config = {}  # noqa: BLE001 - these checks read the Macs and the device record, not the config
+    for each in plugins.DOCTOR_CHECKS:
+        pure = plugins.DOCTOR_WITHOUT_REPAIRS.get(each)
+        if pure is None: continue
+        try: errors = pure(root, config)[0]
+        except Exception as error:  # noqa: BLE001
+            deliver.log(f"{getattr(each, '__name__', each)} could not run for {root}: {error}")
+            continue
+        found += [{"signal": f"doctor error: {words}", "diagnosis": words, "title": rules.DOCTOR_ERROR,
+                   "remedy": "run `qk doctor`, and restore what it names"} for words in errors]
+    return found
+
+
+def check(root, now=None, diagnose=None, errors=None):
     """Look at the queue of the repository at root, and return (its findings, how many were told of now). A
     finding that has lasted PERSIST seconds is sent through every channel that is on. It stays eligible until
     at least one channel accepts it. Channels whose outcomes are uncertain are excluded from later attempts."""
@@ -128,6 +149,8 @@ def check(root, now=None, diagnose=None):
             kept = dict(before)
         else:
             kept = {}
+        # What `qk doctor` fails on, which no queue event or diagnosis says: told by the same rule once it lasts.
+        findings += (errors or doctor_errors)(root)
         pending = {}
         for finding in findings:
             signal = finding["signal"]

@@ -8,7 +8,7 @@ RULES = {
     "held-owner": (True, "the queue stopped for a cause only its owner can fix"),
     "held-session": (False, "the queue stopped for a cause an agent fixes"),
     "came-back": (True, "an entry failed its gate, or conflicts with main"),
-    "stuck": (True, "a gate is held up, or the queue's doctor finds the queue stuck"),
+    "stuck": (True, "a gate is held up, the queue's doctor finds the queue stuck, or `qk doctor` reports an error, such as a declared device no Mac reaches"),
     "flaky": (True, "a failed test passed alone"),
     "ungated": (True, "an entry landed without the gate"),
     "landed": (False, "an entry landed"),
@@ -16,6 +16,7 @@ RULES = {
 }
 BODY_LIMIT = 300
 CHECK_FAILED = "doctor unavailable"
+DOCTOR_ERROR = "Doctor reports an error"
 
 
 def chosen(settings):
@@ -44,7 +45,8 @@ def rule_of(event, on):
 def finding_notice(finding, repository):
     """The notice of a finding of the queue's doctor (merge_queue.diagnose) that has lasted (check): what it found,
     then what would heal it."""
-    title = "Queue check failed" if finding.get("signal") == CHECK_FAILED else "Queue looks stuck"
+    title = finding.get("title") or ("Queue check failed" if finding.get("signal") == CHECK_FAILED
+                                     else "Queue looks stuck")
     return {"rule": "stuck", "level": URGENT, "title": title, "repository": repository, "event": None,
             "body": cut(f"{finding.get('diagnosis')}. Next: {finding.get('remedy')}"), "finding": finding}
 

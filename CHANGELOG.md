@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- With the notify feature on, a device declared always reachable (`--absent error`) that no Mac reaches now raises an alert through the `stuck` rule, titled "Doctor reports an error", once `qk doctor` has reported it for five minutes. Before, the error showed only in `qk doctor`, `qk devices status` and `qk queue health` (vocaro/queuekeeper#518).
 - The dashboard's Farm tab shows an idle iPhone or iPad listed by cable or network as connected, as `qk devices status` judges it, instead of disconnected while Xcode's device tunnel is closed.
 - When free space is under `QUEUEKEEPER_DISK_LOW_GB`, `qk disk` now shortens the idle limit for a pool's whole simulator kind down to 1 hour, as for other items, instead of 24 hours. An unused runtime keeps its 24-hour floor (vocaro/queuekeeper#408).
 - A shared checkout refresh no longer fails with exit 1 and no output when origin's `main` was force-pushed: it fetches `main` forcibly, and any failure now names git's own words and the revision the checkout stays at (vocaro/queuekeeper#527).
