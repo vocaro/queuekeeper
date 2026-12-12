@@ -16,10 +16,6 @@ entry or branch naming the same issue: a claim on one issue is not seen by a ses
 A coordinator that sends several subagents at once gives each a distinct file prefix or folder in the session
 scratchpad, which isolated subagents still share, and names it in the brief.
 
-These rules repeat the owner's shared rules in vocaro-engineering's `doc/agents/core.md`, which a session
-here does not load; change them there first. Rules about how sessions work across every project,
-such as when a session may land without asking, belong there and are not repeated here.
-
 Add a line under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) for a change users would notice.
 Name any setting, command, exit code or plugin behavior they need to act on.
 
@@ -32,11 +28,10 @@ python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landin
 ```
 
 Replace the example with the relevant module, class or test. Before landing, run the focused tests
-that cover the change, not the full gate: the queue runs `python3 scripts/qk run gate` on the batch,
-and a full gate by hand holds a whole Mac for as long as it runs, which holds up the queue's
-landings (vocaro-engineering's `doc/agents/core.md` says the same). Run it by hand when that is worth it: when you are asked, to reproduce a failure the queue
-reported, or after a broad change whose failures are cheaper to find first than by a bisect of the
-queue's batch. Every test or build must take admission, even a single test:
+that cover the change. The queue runs `python3 scripts/qk run gate` on the batch. Run the full gate
+by hand when asked, to reproduce a failure the queue reported, or after a broad change whose failures
+are cheaper to find first than by a bisect of the queue's batch. A manual gate holds a whole Mac
+while it runs and can delay landings. Every test or build must take admission, even a single test:
 use `python3 scripts/qk admit -- COMMAND` for other build commands. Do not run bare
 `python3 -m unittest`, `swift test` or `xcodebuild`. Use `--unadmitted` only when testing a runner
 itself, as described in [the user guide's admission section](doc/user_guide.md#admission).
@@ -44,25 +39,23 @@ When a change affects how the dashboard looks, retake the README's screenshots b
 `python3 tools/dashboard-screenshots.py` directly. The script uses local Chrome and writes to this
 checkout. See [the screenshot instructions](doc/developer_guide.md#the-readmes-screenshots).
 
-No hosted runner runs Queuekeeper's tests or builds: the merge queue's gate on the owner's Macs is its CI.
+Queuekeeper's merge queue runs its CI on the Macs configured for admission.
 Add no GitHub Actions or other hosted-runner workflow that runs them, not even for outside pull requests,
 which a maintainer lands through the queue ([why](doc/developer_guide.md#no-hosted-ci)).
 
-## Use the devices and the second Mac
+## Use the configured Macs and devices
 
-Both Macs are for work, and Queuekeeper chooses the Mac, never the session. The second Mac
-(build-host) is available around the clock. An issue that needs the second Mac or an available
-device is worked like any other: take the device with `qk devices take`,
-place the work through admission, and run the device steps yourself. Never skip such an issue,
-defer it, or hand its device steps to the owner, unless a step needs his hands, his approval of a
-system prompt, or a system change on a Mac, such as installing a JDK or Xcode or changing settings
-or LaunchAgents. Then ask for that step and do the rest. A brief that sends subagents says the same.
+Use the available Macs configured for the project and let Queuekeeper select an eligible Mac
+through admission. When work needs a device, reserve it with `qk devices take` and run the device
+steps yourself. If a step requires physical access, human approval of a system prompt, or a system
+change such as installing a toolchain or changing settings or LaunchAgents, ask the operator to
+handle that step and complete the rest yourself. Pass the same instructions to any subagents.
 
-Before reserving a physical device, read the owner's per-device declaration in `qk devices status`.
-Take a device declared `standing` whenever it is free. For a device declared `ask` or with no
-declared use, get the owner's agreement first and set `--release-by` to the agreed end time.
-These rules repeat vocaro-engineering's `doc/agents/core.md` (owner's decision, 2026-12-09).
-Change them there first.
+Before reserving a physical device, read its use declaration and which hosts can reach it in
+`qk devices status`. A `standing` grant permits taking it whenever it is free. For `ask` or a missing
+grant, get the device owner's approval and agree on a window before reserving it. Wait for the window
+to start, set `--release-by` to its end, and release the device by then. A reservation alone grants no
+permission. See [Declared devices](doc/user_guide.md#declared-devices).
 
 ## Land and recover
 
@@ -76,7 +69,7 @@ them all in order without waiting, and follow them with `python3 scripts/qk queu
 Name the issue a commit works on in its message so that GitHub acts on it when the commit lands.
 Write `Closes #N` on a line of its own when the commit meets everything the issue's "done when" asks,
 so that GitHub closes the issue as the queue pushes to `main`. Write `Refs #N` when work is left,
-and say on the issue what remains. A reference such as `(vocaro/queuekeeper#N)` in the subject
+and say on the issue what remains. A reference such as `(OWNER/REPO#N)` in the subject
 closes nothing, and the queue refuses a negated claim such as "does not fix #N", which GitHub would
 still act on.
 
