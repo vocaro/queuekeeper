@@ -9,6 +9,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - Queuekeeper's own `gate` timeout is 5100 s, and `plugin-lists`, `setup-examples` and `dashboard-screenshots` are 60 s, sized from retained passing runs (vocaro/vocaro-engineering#631).
 - Local Network, shared-checkout, and stale-module diagnostics no longer refer to another project's issues.
 - The farm setup guide explains how symbolic links let Queuekeeper and sibling checkouts live outside `~/Development` while remote commands retain their expected paths.
+- `qk queue trends [--days 7|30] [--json]` prints period figures and their changes, daily counts, passing gate durations and local lane timing baselines without a dashboard server (vocaro/queuekeeper#505).
+
 - `qk run` and `qk admit` read macOS process start times from the kernel when its timestamp format matches `ps`, preserving PID identity comparisons and the `ps` fallback for other locales or when the kernel cannot answer (#493).
 
 - A canceled or timed-out merge-queue gate now stops a journaled run left on another Mac when its local dispatcher ended before forwarding the stop, freeing the remote admission and checkout without waiting for the next dispatch or worker start (vocaro/queuekeeper#53).

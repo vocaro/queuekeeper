@@ -4809,7 +4809,7 @@ to their result.
 - **Refusals** say what did not run and the command to run next.
 - **JSON** is available from `land`, `queue add`, `queue wait`, `queue result`, `queue status`,
   `queue inbox`, `queue confirm`, `queue logs`, `queue doctor`, `queue health`, `queue placement`, `queue events`,
-  `queue estimates`, `queue activity`, `queue log`, `admissions now`, `checkpoint-hold` and `doctor`.
+  `queue estimates`, `queue activity`, `queue log`, `queue trends`, `admissions now`, `checkpoint-hold` and `doctor`.
 - **`qk queue status --idle`** answers by exit status: 0 only when nothing is queued, testing or
   passed and no worker runs, or the one that runs only waits to move the shared checkout, and 75
   otherwise.
@@ -5337,13 +5337,15 @@ qk queue events --json
 
 The [developer guide](developer_guide.md#the-event-journal) lists the event kinds and their keys.
 
-Two commands read the journal and the queue's logs as judgments, with no dashboard running:
+Three commands read the journal and the queue's logs as judgments, with no dashboard running:
 
 ```sh
 qk queue activity                     # each round, newest first: its entries and how each ended, its lanes, flaky tests, holds
 qk queue activity --rounds 200 --json
 qk queue log                          # each recent log and how its run ended
 qk queue log 20261210-101010-abcdef1-gate.log --json
+qk queue trends                       # last 7 days compared with the 7 before
+qk queue trends --days 30 --json
 ```
 
 `activity --json` prints `{schemaVersion, total, feed}`: `feed` holds a `round` row (`round`, `head`,
@@ -5353,6 +5355,17 @@ first. `log NAME --json` prints the log's `outcome` (`passed`, `unmeasured`, `fl
 `running` or `unknown`), its `failures` (each with `test`, `line`, the first line of its `reason`,
 and whether it `passedOnRerun`), its `summary` and `tests`, and its `reruns`. NAME is a file name
 in the queue's logs, as a lane's `log` in `activity` gives it; a name that is no log exits 1.
+
+`trends` compares 7 or 30 local calendar days, including today, with the same period before. It
+reports landings per recorded day, the percentage of settled entries that came back, gate time as
+a percentage of the journal's usual passing gate time, and flaky tests found. Missing comparison
+history is unknown. `--json` prints `{schemaVersion, asOf, today, daily, period, gateSeconds,
+durations, baselines}`: `period` holds each measure's `value`, `before`, `change` and `daily`
+values; `change` says `by`, `direction` and `tone`. `daily` covers at most 60 days, oldest first,
+leaving out days before the journal begins. `gateSeconds` holds the newest 60 passing gate times,
+and `durations` bins them in minutes (null with fewer than three). `baselines` holds each lane's
+timing baseline and recent passing runs on this Mac, with stale marks and the oldest counted run.
+Times are epoch seconds; days begin at local midnight. An unsupported `--days` exits 2.
 
 ## Troubleshooting
 

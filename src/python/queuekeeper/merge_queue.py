@@ -11186,6 +11186,10 @@ def add_arguments(parser):
                                         "with no NAME how each recent log's run ended")
     reading_log.add_argument("name", nargs="?", help="a log's file name, as `qk queue activity` or `qk queue logs` gives it")
     reading_log.add_argument("--json", action="store_true", help="the core's judgments as one versioned JSON object")
+    history = operations.add_parser("trends", help="print the journal's period figures and timing baselines, with no dashboard")
+    history.add_argument("--json", action="store_true", help="the core's judgments as one versioned JSON object")
+    history.add_argument("--days", type=int, choices=(7, 30), default=7, help="local calendar days to compare with the "
+                         "same period before, today included (default: 7)")
     removing = operations.add_parser("remove", help="take an entry out; a gate testing it stops within "
                                    "seconds on whichever Mac runs it, and the rest of its batch gates again")
     removing.add_argument("id")
@@ -11269,9 +11273,10 @@ def main(root, args):
         return wait(root, args.id[0], args.limit) if len(args.id) == 1 else wait_for(root, args.id, args.limit)
     if args.operation == "estimates": return estimates_report(root, args.json, args.since)
     if args.operation == "events": return journal(root, args.json, args.since, args.kind, args.follow)
-    if args.operation in ("activity", "log"):
+    if args.operation in ("activity", "log", "trends"):
         from . import queue_views
         if args.operation == "activity": return queue_views.activity(root, args.json, max(1, args.rounds))
+        if args.operation == "trends": return queue_views.history(root, args.json, args.days)
         return queue_views.log(root, args.name, args.json)
     if args.operation == "remove": return remove(Queue(root), args.id, why=args.why)
     if args.operation in ("inbox", "confirm"):
