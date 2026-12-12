@@ -236,7 +236,7 @@ def devices(record, state):
         return sign("devices", DANGER, "; ".join(f"a gate waits for {device['name']}, which is "
                                                  f"{'not detected' if device.get('connection') == 'notDetected' else device.get('connection') or 'not connected'}"
                                                  for device in missing), "A gate waits for " + named(missing))
-    recovering = [device["name"] for device in found if device.get("state") == "needs recovery"]
+    recovering = [device["name"] for device in found if device.get("state") in RECOVERING]
     if recovering:
         return sign("devices", WARNING, f"{', '.join(recovering)} needs recovery: `qk devices recover`",
                     named([{"name": name} for name in recovering], "needs recovery" if len(recovering) == 1 else "need recovery"))
@@ -244,14 +244,21 @@ def devices(record, state):
     return sign("devices", OK, f"{connected} of {len(found)} connected{offline}")
 
 
-UNREACHED = ("notDetected", "disconnected", "unavailable")
+UNREACHED = ("notDetected", "disconnected", "unavailable", "undeclaredWay")
+# A reservation's conditions (reservations.condition) that need recovery: its run ended holding it, or its
+# restoration is unproven.
+RECOVERING = ("orphan", "uncertain")
 
 
 def device_standing(device):
-    """How one recorded device stands (devices' record): warning when it needs recovery or is connecting, bad when
-    it is not reached, reserved while it is reserved, good when it is connected and free, and None when its
-    connection is not known."""
-    if device.get("state") == "needs recovery" or device.get("connection") == "connecting": return "warning"
+    """How one recorded device stands (the devices provider's observations): warning when it needs recovery, is
+    connecting, or a declared device has just gone unreached (settling); offline when its declaration allows it to be
+    away and no Mac has reached it for the settle time; bad when it is not reached otherwise; reserved while it is
+    reserved; good when it is connected and free; and None when its connection is not known."""
+    absence = device.get("absence") or {}
+    if device.get("state") in RECOVERING or device.get("connection") == "connecting" or absence.get("state") == "settling":
+        return "warning"
+    if absence.get("state") == "unreachable" and absence.get("absent") == "offline": return "offline"
     if device.get("connection") in UNREACHED: return "bad"
     if device.get("state") != "released": return "reserved"
     return "good" if device.get("connection") == "connected" else None

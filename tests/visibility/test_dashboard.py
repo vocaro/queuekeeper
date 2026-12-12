@@ -427,7 +427,8 @@ class Panels(Fixture):
                               "deviceRecord": {"devices": [device], "checkedAt": 90.0}}, "alpha")
         mac = found["macs"][0]
         self.assertEqual((mac["standing"], mac["icon"], mac["slotsSaid"], mac["guaranteedSaid"]),
-                         ("warning", {"kind": "desktop", "badge": "warning", "label": "desktop, warning"}, "1 of 2 slots", "1 always open, underlined"))
+                         ("warning", {"kind": "desktop", "badge": "warning", "glyph": "!", "faded": False, "label": "desktop, warning"},
+                          "1 of 2 slots", "1 always open, underlined"))
         self.assertEqual([cell["title"] for cell in mac["cells"]], ["alpha holds this slot, always open", "Free"])
         condition = mac["condition"]
         self.assertEqual(condition["gauge"], {"share": 90, "limit": 85, "caption": "CPU busy · limit 85%"})
@@ -441,6 +442,19 @@ class Panels(Fixture):
         self.assertEqual((phone["standing"], phone["connectionSaid"], phone["reservationSaid"], phone["sub"]),
                          ("reserved", "Connected · USB", "Reserved", "iPhone 17 Pro · Owner: release-tests · 2 recorded waiters"))
         self.assertEqual(found["devices"]["checked"], ["Checked ", {"at": 90.0, "as": "ago"}])
+        # Where the farm reaches a device, as `qk devices status` judges it: another Mac's cable is named, and a
+        # declared device away for the settle time says what its declaration makes that.
+        row = lambda **more: farm.device_words({**device, "state": "released", **more})
+        elsewhere = row(transport="wired", mac="worker", here=False)
+        self.assertEqual((elsewhere["standing"], elsewhere["connectionSaid"]), ("good", "Connected · USB · on worker"))
+        self.assertEqual(row(transport="wired", mac="here", here=True)["connectionSaid"], "Connected · USB")
+        away = row(connection="notDetected", absence={"state": "unreachable", "absent": "offline", "since": "then",
+                                                     "said": "Offline since then, which is no error"})
+        self.assertEqual((away["standing"], away["connectionSaid"], away["connectionTitle"], away["icon"]["faded"], away["icon"]["badge"]),
+                         ("offline", "Offline, allowed", "Offline since then, which is no error", True, None))
+        orphan = row(state="orphan")
+        self.assertEqual((orphan["standing"], orphan["reservationSaid"]), ("warning", "Needs recovery"))
+        self.assertIn("qk devices recover", orphan["reservationTitle"])
         self.assertEqual(found["read"], ["Every project's work on each Mac. Read ", {"at": 100.0, "as": "ago"}, "."])
         self.assertEqual(farm.present({"hosts": None, "error": "no ssh", "deviceRecord": None})["macsMissing"], "no ssh")
         self.assertEqual(farm.present({"hosts": None, "deviceRecord": None})["devices"], {"reading": "Reading device reservations…"})

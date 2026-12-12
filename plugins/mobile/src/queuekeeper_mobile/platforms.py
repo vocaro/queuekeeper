@@ -97,10 +97,6 @@ class Platform:
         """The same for the Mac at the SSH destination host."""
         return {}
 
-    def connections(self):
-        """{identifier: {"connection", "transport", "kind", "model"}} for the dashboard (observations)."""
-        return {}
-
     def pool(self, root):
         """The project's pool of this platform's simulators or emulators, or None."""
         return None

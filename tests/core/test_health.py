@@ -220,9 +220,18 @@ class Verdict(unittest.TestCase):
 class DeviceStanding(unittest.TestCase):
     def test_a_device_stands_by_its_connection_and_reservation(self):
         def standing(**device): return health.device_standing({"state": "released", "connection": "connected", **device})
-        self.assertEqual([standing(), standing(state="held"), standing(state="needs recovery"), standing(connection="connecting"),
-                          standing(connection="notDetected"), standing(state="held", connection="disconnected"),
-                          standing(connection="unknown")], ["good", "reserved", "warning", "warning", "bad", "bad", None])
+        self.assertEqual([standing(), standing(state="held"), standing(state="orphan"), standing(state="uncertain"),
+                          standing(connection="connecting"), standing(connection="notDetected"),
+                          standing(state="held", connection="disconnected"), standing(connection="undeclaredWay"),
+                          standing(connection="unknown")], ["good", "reserved", "warning", "warning", "warning", "bad", "bad", "bad", None])
+
+    def test_a_declared_device_stands_by_what_its_declaration_makes_its_absence(self):
+        def standing(state, absent):
+            return health.device_standing({"state": "released", "connection": "notDetected",
+                                           "absence": {"state": state, "absent": absent}})
+        # Away for the settle time: offline, which the owner allowed, or bad when declared always reachable.
+        self.assertEqual([standing("unreachable", "offline"), standing("unreachable", "error"), standing("settling", "error")],
+                         ["offline", "bad", "warning"])
 
 
 class CameBack(unittest.TestCase):
