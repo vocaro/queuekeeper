@@ -342,7 +342,7 @@ class DevicePass(Fixture):
         self.assertNotIn("run", iphone)
 
     def test_on_a_mac_whose_record_defers_devices_the_pass_refuses_naming_here(self):
-        self.record.defer("Trevors-MacBook-Pro")
+        self.record.defer("Workstation-MacBook")
         with self.assertRaisesRegex(device_pass.Misplaced, r'give the lane "here"'):
             self.run_pass(["iPad"], self.command())
         self.assertEqual(self.ran(), [])

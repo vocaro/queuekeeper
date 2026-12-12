@@ -242,7 +242,7 @@ class DeviceRecordTests(unittest.TestCase):
         self.assertEqual(asked, [])
 
     def test_recovery_refuses_the_old_name_of_offload_unchecked_with_the_new_one_and_hides_it_from_help(self):
-        refused = ("devices: --build-host-unchecked was --offload-unchecked's name until vocaro-engineering#58, and "
+        refused = ("devices: --build-host-unchecked was --offload-unchecked's former name, and "
                    "is no longer read: use --offload-unchecked\n")
         entry = self.reserve(device=PHONE)
         entry = self.record.update("iPhone", owner="session-a", revision=entry["revision"], uncertain=True,
@@ -1545,6 +1545,26 @@ class NotificationTests(unittest.TestCase):
         self.assertIn("(exit 1): ERROR: The device has not been unlocked recently", said)
         self.device.answers.append((None, "no answer within 150s"))
         self.assertIn("it did not finish", device_notifications.trigger(TABLET, device_notifications.SILENCE)[1])
+
+    def test_custom_shortcuts_are_kept_with_the_pending_restore(self):
+        self.first()
+        before = self.path.read_bytes()
+        code, _, _ = self.cli("notifications", "setup", "iPad", "--by", "owner", "--at", later(-1),
+                              "--silence-shortcut", "Silence Testing")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.path.read_bytes(), before)
+        code, output, error = self.cli("notifications", "setup", "iPad", "--by", "owner", "--at", later(-1),
+                                       "--silence-shortcut", "Silence Testing", "--restore-shortcut", "Restore Testing")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["setup"]["restore"], "Restore Testing")
+        entry, _ = self.take()
+        self.assertEqual(self.device.shortcuts()[-1][1], device_notifications.url("Silence Testing"))
+        self.assertEqual(entry["notifications"]["restoreShortcut"], "Restore Testing")
+        self.setup()  # A later setup must not change a restore already pending.
+        code, _, error = self.cli("release", "iPad", "--owner", "session-a", "--revision", str(entry["revision"]),
+                                  "--outcome", "exit 0", "--restoration", "verified", "--apps-quit", "terminated")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(self.device.shortcuts()[-1][1], device_notifications.url("Restore Testing"))
 
     def test_a_take_silences_the_device_and_its_release_puts_it_back(self):
         self.first()

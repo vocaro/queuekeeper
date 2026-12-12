@@ -682,7 +682,7 @@ class Panels(Fixture):
         (queue_.logs / "other.log").write_text("x")
         events.emit(queue_.directory, "gate.began", lane="gate", round=round_)
         events.emit(queue_.directory, "gate.ended", lane="gate", round=round_, status=1, seconds=1488,
-                    log=str(queue_.logs / f"{round_}-gate.log"), mac="this Mac (Trevors-MacBook-Pro)")
+                    log=str(queue_.logs / f"{round_}-gate.log"), mac="this Mac (Workstation-MacBook)")
         events.emit(queue_.directory, "gate.began", lane="docs", round=round_)
         found = {log["name"]: log for log in logs.data(self.one, {})["logs"]}
         gate = found[f"{round_}-gate.log"]

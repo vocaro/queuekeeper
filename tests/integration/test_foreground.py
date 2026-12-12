@@ -37,7 +37,7 @@ class Later(datetime):
         return datetime.now(tz) + timedelta(seconds=foreground.EXPECTED + 3600)
 
 
-SECOND = "Trevors-MacBook-Pro-715"
+SECOND = "Workstation-MacBook-Pro"
 
 
 class SlotTests(unittest.TestCase):
@@ -1075,12 +1075,12 @@ class DeadlineTests(unittest.TestCase):
 
 
 class ReadinessTests(unittest.TestCase):
-    def problems(self, console="trevor", trusted=True, capture=True, settings=None, system_events=True):
+    def problems(self, console="user", trusted=True, capture=True, settings=None, system_events=True):
         settings = {"lsappinfo front": "ASN:0x0-0x2:", "lsappinfo info -only name ASN:0x0-0x2:": '"Safari" ASN',
                     "automationmodetool": "This device DOES NOT REQUIRE user authentication",
                     "defaults read com.apple.VoiceOverTraining doNotShowSplashScreen": "1",
                     "defaults read com.apple.HIToolbox AppleDictationAutoEnable": "0", **(settings or {})}
-        user = type("User", (), {"pw_name": "trevor"})
+        user = type("User", (), {"pw_name": "user"})
         with patch.object(offload_host, "console_user", return_value=console), \
              patch.object(offload_host, "accessibility_trusted", return_value=trusted), \
              patch.object(offload_host, "system_events_accessibility", return_value=system_events), \

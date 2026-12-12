@@ -21,7 +21,7 @@ Everything lives in the account's Application Support directory, found as the de
 session and the queue share one store, outside every checkout and outside Xcode's DerivedData:
 
     apps/NAME/source/          a detached worktree of the project, locked, where each build checks out its commit
-    apps/NAME/vocaro-engineering   a link to the shared toolkit checkout, where toolkit.path finds it from source
+    apps/NAME/LINK             a configured app.links checkout used by the build
     apps/NAME/derived/PLATFORM DerivedData for each platform, kept between builds so that each is incremental
     apps/NAME/kept/PLATFORM/SHORT/Name.app    the kept builds, the newest KEPT of each platform
     apps/NAME/kept.json        what each kept build is: its commit, bundle identifier, product and when it built
@@ -704,11 +704,12 @@ def add_arguments(parser):
     target.add_argument("--iphone", action="store_true", help="install and launch on the paired iPhone, taken in "
                         "turn; ask the owner first, since it is his personal phone")
     target.add_argument("--ipad", action="store_true", help="install and launch on the paired iPad, taken in turn")
+    target.add_argument("--device", metavar="KEY", help="install and launch on the registered device KEY, taken in turn")
     which = running.add_mutually_exclusive_group()
     which.add_argument("--no-build", action="store_true", help="run the newest kept build as it is, building "
                        "nothing")
     which.add_argument("--app", metavar="PATH", help="run this .app instead, a probe build that never lands: a device "
-                       "build for --iphone or --ipad, whose bundle identifier is the project's")
+                       "build for --device, --iphone or --ipad, whose bundle identifier is the project's")
     which.add_argument("--here", action="store_true", help="build this checkout's working tree as it stands, as "
                        "`qk app build` does, and run that probe build")
     running.add_argument("--replace", action="store_true", help="on this Mac, quit another copy of the app that runs "
@@ -795,7 +796,8 @@ def execute(root, args, config=None):
             with processes.forwarding_signals():
                 print(build_probe(root, store, config, platform)["app"])
             return 0
-        key = DEVICES["iphone"] if args.iphone else DEVICES["ipad"] if args.ipad else None
+        key = args.device if args.device is not None else DEVICES["iphone"] if args.iphone else DEVICES["ipad"] if args.ipad else None
+        if key is not None and not key.strip(): raise Failed("--device needs a nonempty device key")
         platform = "ios" if key else "mac"
         if platform not in config["app"]:
             raise Failed(f"queuekeeper.json's app builds no {platform} app")

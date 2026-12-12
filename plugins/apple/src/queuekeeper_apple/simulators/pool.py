@@ -308,7 +308,7 @@ def template_current(template, entry, builds):
     if (entry or {}).get("device") != template.udid or details.get("udid") != template.udid:
         return False, "it was never warmed to the end"
     if "voices" not in details:
-        return False, "it was warmed before templates settled the system's voices (vocaro-engineering#172)"
+        return False, "it was warmed before templates settled the system's voices"
     # VoiceOver's setting is in the data container: a clone of a template it was left on in boots with it
     # on, and speaks through the Mac's output once the volume comes back. A record from before
     # voiceOverOff was written says so in its voiceOver.

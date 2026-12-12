@@ -20,7 +20,7 @@ from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import crash_alerts, foreground
 from queuekeeper_apple.voiceover import state as voiceover_state
 
-SECOND = "Trevors-MacBook-Pro-715"
+SECOND = "Workstation-MacBook-Pro"
 CRASH = {"app": "UserNotificationCenter", "frame": [734, 201, 260, 250],
          "texts": ["ColorPickerUIService quit unexpectedly.", "Click Reopen to open the application again."],
          "buttons": ["Ignore", "Report…", "Reopen"]}
@@ -749,7 +749,7 @@ class LaneTests(HostTest):
 
 class ReportTests(unittest.TestCase):
     def report(self, crash, entry=None):
-        found = {"mac": "Medias-MacBook-Pro-4", "problems": [], "entry": entry, "crashDialogs": crash}
+        found = {"mac": "Worker-MacBook-Air", "problems": [], "entry": entry, "crashDialogs": crash}
         with patch.object(remote, "ask", return_value=found), contextlib.redirect_stdout(StringIO()) as output:
             self.assertEqual(remote.foreground_report("build-host"), 0)
         return output.getvalue()
@@ -776,7 +776,7 @@ class ReportTests(unittest.TestCase):
         said = self.report({"value": "none", "record": {"before": "basic"}, "alerts": []})
         self.assertIn("puts back com.apple.CrashReporter DialogType basic", said)
         # While a run holds the foreground, dialogs off are that run's.
-        held = {"state": "held", "ownerChatID": "queuekeeper 5 on Medias-MacBook-Pro-4", "purpose": "ui-mac"}
+        held = {"state": "held", "ownerChatID": "queuekeeper 5 on Worker-MacBook-Air", "purpose": "ui-mac"}
         self.assertNotIn("crash-report", self.report({"value": "none", "record": {"before": "basic"}, "alerts": []},
                                                      held))
         self.assertIn("cannot be read", self.report({"value": "basic", "record": None, "alerts": None}))

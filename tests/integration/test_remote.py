@@ -3988,7 +3988,7 @@ class RemoteTests(unittest.TestCase):
     def test_buildhost_on_a_lane_or_group_is_refused_before_anything_runs_on_either_mac(self):
         # vocaro-engineering#58 removed it. A checkout that still gives it, true to send a lane there or
         # false to keep it here, is refused, rather than having its work go where it did not say.
-        refused = ("queuekeeper: queuekeeper.json gives {} \"buildHost\", which vocaro-engineering#58 removed: every heavy or "
+        refused = ("queuekeeper: queuekeeper.json gives {} \"buildHost\", which has been removed: every heavy or "
                    "exclusive lane goes to another Mac unless it says why it stays, with \"here\": \"REASON\", so "
                    "delete {}, and rebase a checkout older than that change onto main\n")
         original = (self.project / "queuekeeper.json").read_text()
@@ -6824,7 +6824,7 @@ exec {shlex.quote(real)} "$@"
         places.return_value.leave.assert_called_once()
 
     def test_the_old_name_of_offload_only_is_refused_with_the_new_one_and_hidden_from_help(self):
-        refused = ("queuekeeper: --build-host-only was --offload-only's name until vocaro-engineering#58, and is no longer "
+        refused = ("queuekeeper: --build-host-only was --offload-only's former name, and is no longer "
                    "read: use --offload-only\n")
         # Refused whatever the lane and beside any other flag, before anything runs on any Mac.
         for arguments in (["gate"], ["failing"], ["build"], ["fail"], ["pair"], ["--here", "gate"],
@@ -7101,7 +7101,7 @@ exec {shlex.quote(real)} "$@"
     def test_configuration_refuses_buildhost_on_any_lane_or_group_whatever_its_value(self):
         # vocaro-engineering#58 removed it. True, which sent a lane to another Mac, and false, which no longer
         # kept one here, are refused alike, on a lane of any kind and on a group, before any other check.
-        refused = ("queuekeeper.json gives {} \"buildHost\", which vocaro-engineering#58 removed: every heavy or "
+        refused = ("queuekeeper.json gives {} \"buildHost\", which has been removed: every heavy or "
                    "exclusive lane goes to another Mac unless it says why it stays, with \"here\": \"REASON\", so "
                    "delete {}, and rebase a checkout older than that change onto main")
         heavy = {"command": ["true"], "resource": "heavy"}
@@ -11913,17 +11913,15 @@ class EarlierNameTests(unittest.TestCase):
             "config.py": [
                 '"""Refuse "buildHost", true or false, on any lane or group. It once sent a lane to another Mac, and',
                 'marked = [name for name, lane in lanes.items() if isinstance(lane, dict) and "buildHost" in lane]',
-                'raise ValueError(f"queuekeeper.json gives {named} \\"buildHost\\", which vocaro-engineering#58 '
-                'removed: every heavy "'],
+                'raise ValueError(f"queuekeeper.json gives {named} \\"buildHost\\", which has been removed: every heavy "'],
             "cli.py": [
                 'run.add_argument("--build-host-only", action="store_true", help=argparse.SUPPRESS)',
                 "if args.build_host_only:",
-                'raise ValueError("--build-host-only was --offload-only\'s name until vocaro-engineering#58, and is no "'],
+                'raise ValueError("--build-host-only was --offload-only\'s former name, and is no "'],
             "reservations.py": [
                 'recover.add_argument("--build-host-unchecked", metavar="REASON", help=argparse.SUPPRESS)',
                 "if args.build_host_unchecked is not None:",
-                'raise ValueError("--build-host-unchecked was --offload-unchecked\'s name until '
-                'vocaro-engineering#58, "']})
+                'raise ValueError("--build-host-unchecked was --offload-unchecked\'s former name, "']})
         # The negative control: the pattern finds reads such as those the refusals replaced.
         for read in ['if lane.get("buildHost"):', 'os.environ.get("VOCARO_BUILD_HOST")', "if args.build_host_only:",
                      "unchecked = args.build_host_unchecked"]:

@@ -18,7 +18,7 @@ from queuekeeper_mac_desktop import reservations
 from queuekeeper_mac_desktop import foreground, notification_center
 from queuekeeper_apple.voiceover import state as voiceover_state
 
-SECOND = "Trevors-MacBook-Pro-715"
+SECOND = "Workstation-MacBook-Pro"
 CENTER, OTHER = 754, 12136
 # The window macOS 27.2's Notification Center shows a notification in: the whole screen, at layer 23.
 WINDOW = {"number": 29, "pid": CENTER, "layer": 23, "alpha": 1, "frame": [0, 0, 1728, 1117]}

@@ -227,8 +227,8 @@ class ThisMac(Folder):
     def setUp(self):
         super().setUp()
         # This Mac as the issue saw it: its LocalHostName, and a kernel host name that changed across a sleep.
-        self.enterContext(patch.object(run_progress, "this_mac", return_value="Trevors-MacBook-Pro-715"))
-        self.enterContext(patch.object(run_progress.socket, "gethostname", return_value="Trevors-MacBook-Pro-715"))
+        self.enterContext(patch.object(run_progress, "this_mac", return_value="Workstation-MacBook-Pro"))
+        self.enterContext(patch.object(run_progress.socket, "gethostname", return_value="Workstation-MacBook-Pro"))
 
     def run_recorded(self, **record):
         # A base of its own for each, since one process's folders made in one second share a name.
@@ -238,7 +238,7 @@ class ThisMac(Folder):
         return folder
 
     def test_a_live_run_here_is_running_whichever_of_this_macs_names_it_recorded(self):
-        for host in ("Trevors-MacBook-Pro-715.local", "Trevors-MacBook-Pro-715", "trevors-macbook-pro-715.local.", None):
+        for host in ("Workstation-MacBook-Pro.local", "Workstation-MacBook-Pro", "workstation-macbook-pro.local.", None):
             with self.subTest(host=host):
                 folder = self.run_recorded(host=host)
                 self.assertTrue(run_progress.running(folder))
@@ -252,7 +252,7 @@ class ThisMac(Folder):
     def test_a_run_here_that_ended_without_a_status_is_still_said_to_have(self):
         ended = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
         pid = int(ended.stdout)
-        for host in ("Trevors-MacBook-Pro-715.local", "Trevors-MacBook-Pro-715"):
+        for host in ("Workstation-MacBook-Pro.local", "Workstation-MacBook-Pro"):
             with self.subTest(host=host):
                 folder = self.run_recorded(host=host, pid=pid)
                 self.assertFalse(run_progress.running(folder))
@@ -268,11 +268,11 @@ class ThisMac(Folder):
     def test_a_record_names_this_mac_by_its_local_host_name_and_reads_both_clocks(self):
         with patch.object(run_progress, "awake", return_value=42.0):
             record = run_progress.started_record(["qk"])
-        self.assertEqual((record["host"], record["startedAwake"]), ("Trevors-MacBook-Pro-715", 42.0))
+        self.assertEqual((record["host"], record["startedAwake"]), ("Workstation-MacBook-Pro", 42.0))
 
     def test_a_running_run_says_how_long_this_mac_slept_during_it_and_since_it_last_moved(self):
         # Started at wall 1000 with the awake clock at 500; an hour later on the wall, this Mac has slept 12 minutes.
-        folder = self.run_recorded(host="Trevors-MacBook-Pro-715.local", startedAwake=500.0)
+        folder = self.run_recorded(host="Workstation-MacBook-Pro.local", startedAwake=500.0)
         run_progress.write(folder / run_progress.STATE, {"started": 1000.0, "updated": 3000.0, "updatedAwake": 2500.0})
         said = run_progress.describe(folder, now=4600.0, awake_now=500.0 + 3600 - 720)
         self.assertIn(f"  running for 1h00m (48m00s awake: this Mac slept 12m00s of it), process {os.getpid()}", said)
@@ -281,7 +281,7 @@ class ThisMac(Folder):
                             for line in said), said)
 
     def test_an_ended_run_says_how_long_this_mac_slept_during_it(self):
-        folder = self.run_recorded(host="Trevors-MacBook-Pro-715", startedAwake=500.0, ended=4600.0,
+        folder = self.run_recorded(host="Workstation-MacBook-Pro", startedAwake=500.0, ended=4600.0,
                                    endedAwake=500.0 + 3600 - 720, status=0)
         self.assertTrue(any(line.endswith("with status 0, after 1h00m (48m00s awake: this Mac slept 12m00s of it)")
                             for line in run_progress.describe(folder)))

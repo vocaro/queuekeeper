@@ -1210,7 +1210,7 @@ class OriginTests(Namespace):
     """Where each holder's and waiter's work comes from: repository, branch, worktree, session and Mac (#342)."""
     hold_slots, records, waiting = WaiterTests.hold_slots, WaiterTests.records, WaiterTests.waiting
     SENT = {"repository": "BreezEPUB", "branch": "codex/issue-6", "worktree": "/Users/x/.codex/worktrees/ab/BreezEPUB",
-            "session": "local_1234", "mac": "Trevors-MacBook-Pro-715"}
+            "session": "local_1234", "mac": "Workstation-MacBook-Pro"}
 
     def test_a_holder_and_a_waiter_say_where_their_work_comes_from(self):
         with patch.dict(os.environ, {"CLAUDE_CODE_HOST_SESSION_ID": "local_here"}):
@@ -1262,7 +1262,7 @@ class OriginTests(Namespace):
         with patch.dict(os.environ, {"HEAVY_SLOT_DIR": "", "QUEUEKEEPER_GATE_LOCK_FILE": ""}):
             resources.now_main([], out=lines.append, read=lambda here_only: {"hosts": [{**reading, "name": "this Mac"}]})
         self.assertIn("      from repository BreezEPUB, branch codex/issue-6, worktree /Users/x/.codex/worktrees/ab/BreezEPUB, "
-                      "session local_1234, mac Trevors-MacBook-Pro-715", lines)
+                      "session local_1234, mac Workstation-MacBook-Pro", lines)
         self.assertFalse([line for line in lines if "other slots" in line], lines)
 
 

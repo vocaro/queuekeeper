@@ -24,25 +24,25 @@ SCREENS = Path(__file__).resolve().parents[1] / "mac_desktop/fixtures/ScreenStat
 READ = offload_host.screen
 
 
-def recorded(name, mac="Medias-MacBook-Pro-5"):
+def recorded(name, mac="Worker-MacBook-Pro"):
     return READ((SCREENS / f"{name}.plist").read_bytes(), mac=mac, at="03:18:00")
 
 
-def reading(state, mac="Trevors-MacBook-Pro-715"):
+def reading(state, mac="Workstation-MacBook-Pro"):
     return {"unlocked": recorded("this-mac-unlocked", mac), "locked": recorded("this-mac-locked-idle", mac),
             "unknown": recorded("second-mac-no-console-session", mac)}[state]
 
 
 class ScreenReadingTests(unittest.TestCase):
     def test_both_macs_recorded_unlocked_read_unlocked(self):
-        here = recorded("this-mac-unlocked", "Trevors-MacBook-Pro-715")
+        here = recorded("this-mac-unlocked", "Workstation-MacBook-Pro")
         self.assertEqual((here["state"], here["user"], here["CGSSessionScreenIsLocked"], here["IOConsoleLocked"]),
                          ("unlocked", "owner", None, False))
         there = recorded("second-mac-unlocked")
         self.assertEqual((there["state"], there["user"]), ("unlocked", "owner"))
         self.assertEqual(offload_host.screen_line(there),
                          "screen: unlocked (console user owner, CGSSessionScreenIsLocked absent, IOConsoleLocked "
-                         "no) on Medias-MacBook-Pro-5 at 03:18:00")
+                         "no) on Worker-MacBook-Pro at 03:18:00")
 
     def test_an_idle_time_lock_reads_locked_though_ioconsolelocked_says_no(self):
         # The lock of 2026-10-28: CGSSessionScreenIsLocked yes, IOConsoleLocked no. IOConsoleLocked alone would
@@ -70,7 +70,7 @@ class ScreenReadingTests(unittest.TestCase):
         found = recorded("second-mac-no-console-session")
         self.assertEqual((found["state"], found["reason"]), ("unknown", "no login session is on the console"))
         self.assertEqual(offload_host.screen_line(found), "screen: unknown (no login session is on the console) on "
-                                                          "Medias-MacBook-Pro-5 at 03:18:00")
+                                                          "Worker-MacBook-Pro at 03:18:00")
         self.assertEqual(offload_host.screen(b"not a property list", mac="m")["state"], "unknown")
         failed = Namespace(returncode=1, stdout=b"", stderr=b"ioreg: no such entry\n")
         with patch.dict(os.environ, {offload_host.SCREEN_RECORDING: ""}), \
@@ -250,7 +250,7 @@ class PlacementTests(unittest.TestCase):
         refused = remote.spare(self.capacity("locked"), "another Mac", screen=True)
         self.assertTrue(refused.startswith("the lane needs an unlocked screen, and another Mac's is locked (screen: "
                                            "locked (console user owner, CGSSessionScreenIsLocked yes, "
-                                           "IOConsoleLocked no) on Trevors-MacBook-Pro-715"), refused)
+                                           "IOConsoleLocked no) on Workstation-MacBook-Pro"), refused)
         self.assertIsNone(remote.spare(self.capacity("unlocked"), "another Mac", screen=True))
         unknown = remote.spare(self.capacity("unknown"), "this Mac", screen=True)
         self.assertIn("this Mac's is unknown (screen: unknown (no login session is on the console)", unknown)
@@ -290,7 +290,7 @@ class PlacementTests(unittest.TestCase):
         self.assertTrue(refused.exception.busy)
         self.assertTrue(str(refused.exception).startswith(
             "its screen is locked, and the lane needs it unlocked (screen: locked (console user owner, "
-            "CGSSessionScreenIsLocked yes, IOConsoleLocked no) on Medias-MacBook-Pro-5 at 03:18:00)"))
+            "CGSSessionScreenIsLocked yes, IOConsoleLocked no) on Worker-MacBook-Pro at 03:18:00)"))
         with self.assertRaises(offload_host.Refusal):
             offload_host.screen_declined(plan, lambda: recorded("second-mac-no-console-session"))
         # The negative controls: unlocked, an undeclared lane, and a run that may not be declined go ahead.
@@ -322,7 +322,7 @@ class AdmissionTests(unittest.TestCase):
         patch_admission = patch.object(resources, "Admission", side_effect=admission)
         patch_admission.start()
         self.addCleanup(patch_admission.stop)
-        names = patch.object(offload_host, "mac_name", return_value="Trevors-MacBook-Pro-715")
+        names = patch.object(offload_host, "mac_name", return_value="Workstation-MacBook-Pro")
         names.start()
         self.addCleanup(names.stop)
         dispatcher = patch.dict(os.environ)
@@ -340,9 +340,9 @@ class AdmissionTests(unittest.TestCase):
         status, error = self.admit(True)
         self.assertEqual(status, resources.BUSY)
         self.assertEqual(self.admitted, [])
-        self.assertIn("queuekeeper: gate waits: the lane needs an unlocked screen, and this Mac (Trevors-MacBook-Pro-715)'s is "
+        self.assertIn("queuekeeper: gate waits: the lane needs an unlocked screen, and this Mac (Workstation-MacBook-Pro)'s is "
                       "locked", error)
-        self.assertIn("queuekeeper: gate not run on this Mac (Trevors-MacBook-Pro-715): the lane needs an unlocked screen", error)
+        self.assertIn("queuekeeper: gate not run on this Mac (Workstation-MacBook-Pro): the lane needs an unlocked screen", error)
         # Without --if-free it waits out its time for an unlocked screen, then declines, still running nothing.
         status, error = self.admit(True, once=False, timeout=0.05)
         self.assertEqual((status, self.admitted), (resources.BUSY, []))
@@ -367,7 +367,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual([type(error) for error in self.released], [cli.processes.NotStarted])
         self.assertEqual(self.places[0], self.places[1])
         self.assertIn("queuekeeper: gate gave back its admission, unstarted, and waits: the lane needs an unlocked "
-                      "screen, and this Mac (Trevors-MacBook-Pro-715)'s is locked", error)
+                      "screen, and this Mac (Workstation-MacBook-Pro)'s is locked", error)
         # The lock is said once, by the reading that gave the slots back, not again by the wait that follows.
         self.assertEqual(error.count("the lane needs an unlocked screen"), 1, error)
 
@@ -377,7 +377,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(status, resources.BUSY)
         self.assertEqual(self.admitted, ["Example gate"])
         self.assertEqual(len(self.released), 1)
-        self.assertIn("queuekeeper: gate not run on this Mac (Trevors-MacBook-Pro-715): the lane needs an unlocked screen",
+        self.assertIn("queuekeeper: gate not run on this Mac (Workstation-MacBook-Pro): the lane needs an unlocked screen",
                       error)
 
     def test_a_screen_still_unlocked_once_admitted_keeps_the_slots(self):
@@ -391,11 +391,11 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.admit(False, once=False)[0], "admission")
 
     def test_the_farm_mac_names_itself(self):
-        self.screen.return_value = reading("locked", "Medias-MacBook-Pro-5")
-        with patch.dict(os.environ, {remote.DISPATCHER: "Trevors-MacBook-Pro-715"}):
+        self.screen.return_value = reading("locked", "Worker-MacBook-Pro")
+        with patch.dict(os.environ, {remote.DISPATCHER: "Workstation-MacBook-Pro"}):
             status, error = self.admit(True)
         self.assertEqual(status, resources.BUSY)
-        self.assertIn("queuekeeper: gate not run on Trevors-MacBook-Pro-715", error)
+        self.assertIn("queuekeeper: gate not run on Workstation-MacBook-Pro", error)
 
 
 class InheritedAdmissionTests(unittest.TestCase):
@@ -581,7 +581,7 @@ class RunningScreenTests(unittest.TestCase):
 
 class MessageTests(unittest.TestCase):
     def setUp(self):
-        names = patch.object(offload_host, "mac_name", return_value="Trevors-MacBook-Pro-715")
+        names = patch.object(offload_host, "mac_name", return_value="Workstation-MacBook-Pro")
         names.start()
         self.addCleanup(names.stop)
 
@@ -592,7 +592,7 @@ class MessageTests(unittest.TestCase):
         with patch.dict(os.environ), patch("sys.stderr", new_callable=StringIO) as error:
             os.environ.pop(remote.DISPATCHER, None)
             cli.fell_back("gate", offered)
-        self.assertEqual(error.getvalue(), "queuekeeper: gate runs on this Mac (Trevors-MacBook-Pro-715), not another Mac: "
+        self.assertEqual(error.getvalue(), "queuekeeper: gate runs on this Mac (Workstation-MacBook-Pro), not another Mac: "
                          "build-host is busy: build-host did not take it: its heavy-work queue cannot take the lane now; "
                          "another Mac's lines above are from the offer it did not take\n")
 
@@ -603,27 +603,27 @@ class MessageTests(unittest.TestCase):
             os.environ.pop(remote.DISPATCHER, None)
             cli.unmeasured_screen("gate", receipt)
         self.assertEqual(error.getvalue().splitlines(), [
-            "queuekeeper: gate unmeasured on this Mac (Trevors-MacBook-Pro-715)",
+            "queuekeeper: gate unmeasured on this Mac (Workstation-MacBook-Pro)",
             "queuekeeper: screen: locked (console user owner, CGSSessionScreenIsLocked yes, IOConsoleLocked no) on this "
-            "Mac (Trevors-MacBook-Pro-715) at 03:18:00"])
+            "Mac (Workstation-MacBook-Pro) at 03:18:00"])
         self.assertEqual(receipt["screenAfter"]["state"], "locked")
 
     def test_a_hold_for_an_unmeasured_run_quotes_the_last_screen_reading(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "gate.log"
             log.write_text("queuekeeper: screen: unlocked (console user owner, CGSSessionScreenIsLocked absent, "
-                           "IOConsoleLocked no) on this Mac (Trevors-MacBook-Pro-715) at 01:39:20\n"
+                           "IOConsoleLocked no) on this Mac (Workstation-MacBook-Pro) at 01:39:20\n"
                            "Test case 'ReaderTests/scroll()' Unmeasured: the screen is locked; the accessibility "
                            "service hides the test window\n"
                            "queuekeeper: screen: locked (console user owner, CGSSessionScreenIsLocked yes, "
-                           "IOConsoleLocked no) on this Mac (Trevors-MacBook-Pro-715) at 01:58:02\n")
+                           "IOConsoleLocked no) on this Mac (Workstation-MacBook-Pro) at 01:58:02\n")
             worker = Namespace(timed_out=None)
             with patch.object(mq.lane_results, "unmeasured_tests", return_value=["Test case 'ReaderTests/scroll()' "
                               "Unmeasured: the screen is locked"]):
                 said = mq.Worker.no_verdict_cause(worker, 3, log)
         self.assertTrue(said.endswith("; the last reading screen: locked (console user owner, "
                                       "CGSSessionScreenIsLocked yes, IOConsoleLocked no) on this Mac "
-                                      "(Trevors-MacBook-Pro-715) at 01:58:02"), said)
+                                      "(Workstation-MacBook-Pro) at 01:58:02"), said)
 
 
 class CommandTests(unittest.TestCase):
@@ -631,7 +631,7 @@ class CommandTests(unittest.TestCase):
 
     def run_command(self, *arguments):
         with patch("sys.stdout", new_callable=StringIO) as out, patch.object(offload_host, "mac_name",
-                                                                             return_value="Trevors-MacBook-Pro-715"), \
+                                                                             return_value="Workstation-MacBook-Pro"), \
                 patch.dict(os.environ):
             os.environ.pop(remote.DISPATCHER, None)
             return cli.main(["host", "screen", *arguments]), out.getvalue()
@@ -642,7 +642,7 @@ class CommandTests(unittest.TestCase):
                 said = self.run_command()
                 self.assertEqual(said[0], status)
                 self.assertTrue(said[1].startswith(f"screen: {state} ("), said[1])
-                self.assertIn("on this Mac (Trevors-MacBook-Pro-715)", said[1])
+                self.assertIn("on this Mac (Workstation-MacBook-Pro)", said[1])
 
     def test_remote_reads_the_farm_mac(self):
         with farm_fixture.only("build-host"), \
@@ -650,7 +650,7 @@ class CommandTests(unittest.TestCase):
             status, said = self.run_command("--remote")
         there.assert_called_once_with("build-host")
         self.assertEqual(status, 1)
-        self.assertIn("on build-host (Medias-MacBook-Pro-5)", said)
+        self.assertIn("on build-host (Worker-MacBook-Pro)", said)
         with farm_fixture.only("build-host"), \
                 patch.object(remote, "screen_there", side_effect=remote.Unavailable("it answered None")):
             status, said = self.run_command("--remote", "--json")

@@ -489,7 +489,7 @@ class Record(reservations.Record):
             return entry
         return self._change(key, revision, change)
 
-    def notification_setup(self, key, *, by, at, words=None):
+    def notification_setup(self, key, *, by, at, words=None, silence_shortcut=None, restore_shortcut=None):
         """Record the owner's word that he made the notification setup its platform needs on key's device, such as
         an iPhone's shortcuts, which the entry names; the setup recorded. A later device under the key needs his word
         again. A platform that needs none refuses (Platform.setup)."""
@@ -503,8 +503,17 @@ class Record(reservations.Record):
             if not physical(entry.get("device")):
                 raise Refused(f"{key} records no physical device, so there is none to have the setup. "
                               "Nothing was changed")
+            names = platforms.of(entry["device"]).setup(key, entry)
+            if (silence_shortcut is None) != (restore_shortcut is None):
+                raise ValueError("provide both shortcut names")
+            if silence_shortcut is not None:
+                if not all(isinstance(x, str) and x.strip() for x in (silence_shortcut, restore_shortcut)):
+                    raise ValueError("shortcut names must not be empty")
+                if not {"silence", "restore"} <= names.keys():
+                    raise ValueError("this device does not use notification shortcuts")
+                names = {**names, "silence": silence_shortcut, "restore": restore_shortcut}
             setup = {"device": canonical(entry["device"]), "by": by, "at": at,
-                     **platforms.of(entry["device"]).setup(key, entry), **({"words": words} if words else {})}
+                     **names, **({"words": words} if words else {})}
             record.setdefault(SETUP, {})[key] = setup
             self._replace(record)
             return setup
@@ -1223,6 +1232,8 @@ def main(argv=None):
     setup.add_argument("--by", required=True, help="who made them: the owner")
     setup.add_argument("--at", required=True, help="when, ISO 8601 with a time zone")
     setup.add_argument("--words", help="the owner's words, quoted")
+    setup.add_argument("--silence-shortcut", help="name of the device's silencing shortcut")
+    setup.add_argument("--restore-shortcut", help="name of the device's restoring shortcut")
     for name, text in (("silence", "silence the notifications on your held device, as its platform can"),
                        ("restore", "put them back, when your run silenced the device"),
                        ("by-owner", "record that the owner turned Do Not Disturb on himself for your run")):
@@ -1319,7 +1330,9 @@ def main(argv=None):
                       f"{record.path}: physical devices are reserved in {args.mac}'s device record from now on")
         elif args.action == "notifications":
             if args.notifications == "setup":
-                setup = record.notification_setup(args.key, by=args.by, at=args.at, words=args.words)
+                setup = record.notification_setup(args.key, by=args.by, at=args.at, words=args.words,
+                                                  silence_shortcut=args.silence_shortcut,
+                                                  restore_shortcut=args.restore_shortcut)
                 print(json.dumps({"key": args.key, "setup": setup}, indent=2))
                 return 0
             if not args.owner:

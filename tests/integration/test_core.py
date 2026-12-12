@@ -6061,7 +6061,7 @@ class LaneLabelTests(unittest.TestCase):
         ready = patch.object(foreground, "problems", return_value=[])
         ready.start()
         self.addCleanup(ready.stop)
-        devices.Record().defer("Trevors-MacBook-Pro-715")
+        devices.Record().defer("Workstation-MacBook-Pro")
         farm_fixture.takes_foreground(self)
         return beta, ran
 
