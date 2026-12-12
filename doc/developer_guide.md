@@ -668,8 +668,8 @@ unlocked screen or a Mac.
 (vocaro/queuekeeper#383). While the ordinary batch's lane waits with a `screen` wait record,
 `Worker.first_ungated` also asks `screenless_first` for the oldest queued entry behind it with no
 option of `qk land`, no unsettled `waitsFor`, no path in common with the batch or an older entry that
-stays in line, and lanes (`lanes_of`) that are not docs-only and none of which says
-`unlockedScreen`. It marks that entry `screenAhead` with the batch's IDs and stops the gate as a
+stays in line (except paths whose filename is `changelog.md`, case-insensitively), and lanes
+(`lanes_of`) that are not docs-only and none of which says `unlockedScreen`. It marks that entry `screenAhead` with the batch's IDs and stops the gate as a
 withdrawal, so the batch goes back to `queued` with no verdict counted. `choose` then takes the
 marked entry alone, ahead of everything but a batch that passed, a `--front` entry and a
 `--front --no-gate` one (`round_order` ranks it with `--front`); the round clears the mark at once and
@@ -677,7 +677,9 @@ records the batch as what the entry `jumped`, so one that fails waits for it (`b
 docs entry does). The batch gates again after it lands, and waits again if the screen still reads
 locked. It stops for an entry only while it waits for a screen: a wait for admission or a Mac is not
 overtaken, a bisect's halves and a stacked gate never are, and the stack, `docs_beside` and a stack's
-`stale` all treat a marked entry as put first.
+`stale` all treat a marked entry as put first. The changelog exception uses the same filename
+rule as `keep_conflicts`; replay still requires `keep_both` to settle the actual edits. Configured
+add-only JSON paths remain order-sensitive here because their merge depends on the keys changed.
 
 **A lane that changes its tree.** After each lane that passes, `Worker.unaltered` compares the
 checkout with the commit the gate tests (`altered`: `git diff --name-only` against it, and `HEAD`).
