@@ -20,12 +20,7 @@
       "queuekeeper.trends"
     ],
     "queuekeeper_dashboard.panels.farm": [
-      "queuekeeper.farm",
-      "queuekeeper.host_health",
-      "queuekeeper.offload_host",
-      "queuekeeper.readings",
-      "queuekeeper.remote",
-      "queuekeeper.resources"
+      "queuekeeper.readings"
     ],
     "queuekeeper_dashboard.panels.history": [
       "queuekeeper.lane_timing",
