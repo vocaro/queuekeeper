@@ -538,11 +538,18 @@ class LaneTests(unittest.TestCase):
     def test_report_only_quiet_work_and_work_with_output_complete_normally(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            settings = {"seconds": 1}
-            # Both run past the one-second behavior under test. The second emits output repeatedly;
+            # The quiet bound is stretched by the host's load, as a stall bound is (#128). The second script must
+            # print again within it, and the monitor counts quiet from its first sample, so a child that a
+            # loaded host starts slowly (the gate once saw 3.2 s without output) must not outrun a fixed
+            # one-second bound (#529). The scripts run to a multiple of the bound, so each still outlasts it
+            # whatever the stretch, and the second prints every 0.4 s, which only a shorter bound would outpace.
+            bound = stretched(1)
+            settings = {"seconds": bound}
+            laps = int(bound / 0.4) + 6
+            # Both run past the bound under test. The second emits output repeatedly;
             # explicit stop would expose an output probe that accidentally watched another file.
-            scripts = [("import time; time.sleep(2); print('done')", settings),
-                       ("import time\nfor i in range(5): print(i, flush=True); time.sleep(.4)",
+            scripts = [(f"import time; time.sleep({bound * 2}); print('done')", settings),
+                       (f"import time\nfor i in range({laps}): print(i, flush=True); time.sleep(.4)",
                         {**settings, "action": "stop"})]
             readings = lambda ids, **_: {pid: (start, 0) for pid, start in ids.items()} if ids else None
             with patch.object(progress, "cpu", side_effect=readings), contextlib.redirect_stderr(StringIO()):
