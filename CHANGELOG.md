@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The farm setup guide explains how symbolic links let Queuekeeper and sibling checkouts live outside `~/Development` while remote commands retain their expected paths.
 - `qk run` and `qk admit` read macOS process start times from the kernel when its timestamp format matches `ps`, preserving PID identity comparisons and the `ps` fallback for other locales or when the kernel cannot answer (#493).
 
 - A canceled or timed-out merge-queue gate now stops a journaled run left on another Mac when its local dispatcher ended before forwarding the stop, freeing the remote admission and checkout without waiting for the next dispatch or worker start (vocaro/queuekeeper#53).

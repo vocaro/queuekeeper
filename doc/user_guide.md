@@ -3043,6 +3043,14 @@ The owner prepares each added Mac once:
 
 Then run `qk doctor` and a short lane there, such as `qk remote run LANE --host NAME`.
 
+Queuekeeper's remote commands look for its checkout at `~/Development/queuekeeper` and sibling
+checkouts at `~/Development/NAME`. The checkouts themselves can live elsewhere: on each farm Mac,
+create symbolic links at those paths pointing to the actual Git checkouts. For example, after creating
+`~/Development`, `ln -s /path/to/queuekeeper ~/Development/queuekeeper` makes the remote launcher use
+that checkout. Use the same pattern for each sibling, with its declared name. Do not replace an existing
+folder without first inspecting what it holds. The farm's own working and pinned checkouts remain under
+`~/Development/queuekeeper-farm` and `~/Development/queuekeeper-pins`.
+
 #### Tools
 
 ```sh
