@@ -1234,6 +1234,32 @@ class OriginTests(Namespace):
             self.assertEqual(holder["origin"], admission.origin)
             self.assertEqual(json.loads(self.guard.read_text())["owners"][admission.identity]["origin"], admission.origin)
 
+    def test_requester_and_codex_session_survive_dispatch_and_reach_the_journal(self):
+        with patch.dict(os.environ, {resources.ORIGIN: "", resources.QUEUE_ROUND: "", "CODEX_THREAD_ID": "codex-521",
+                                    "CLAUDE_CODE_SESSION_ID": "", "CLAUDE_CODE_HOST_SESSION_ID": ""}):
+            origin = resources.work_origin()
+            self.assertEqual((origin["requester"], origin["session"]), ("session", "codex-521"))
+            with patch.dict(os.environ, {resources.QUEUE_ROUND: "round 521"}):
+                queued = resources.work_origin()
+            self.assertEqual(queued["requester"], "merge-queue")
+            with patch.dict(os.environ, {resources.ORIGIN: json.dumps(queued)}):
+                self.assertEqual(offload_host.origin_of(resources.work_origin()), queued)
+                admission = resources.Admission("queuekeeper gate", timeout=0)
+                with patch.object(resources, "append_log") as logged:
+                    admission._log("admitted")
+                self.assertEqual(logged.call_args.args[0]["origin"], queued)
+            place = resources.Place()
+            admission = resources.Admission("queuekeeper gate", timeout=0, place=place)
+            self.assertEqual(place.profile["origin"]["requester"], "session")
+            with patch.object(resources, "append_log") as logged:
+                admission._log("withdrawn")
+            self.assertEqual(logged.call_args.args[0]["origin"]["requester"], "session")
+
+    def test_a_new_queue_worker_drops_the_launchers_dispatched_origin(self):
+        from queuekeeper import merge_queue
+        with patch.dict(os.environ, {resources.ORIGIN: json.dumps({"requester": "session", "session": "launcher"})}):
+            self.assertNotIn(resources.ORIGIN, merge_queue.environment())
+
     def test_the_coding_agent_is_the_session_its_environment_names(self):
         self.assertEqual(resources.coding_agent({"CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_HOST_SESSION_ID": "local_h"}),
                          {"agent": "claude", "agentSession": "local_h"})

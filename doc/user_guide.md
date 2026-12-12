@@ -2814,6 +2814,11 @@ shown as unknown, never idle. A holder whose process has ended is shown as ended
 it at its next attempt. A live whole-host queue place held while its lane waits elsewhere names
 the sending Mac in the waiting list and as `heldFor` in JSON.
 
+Admission origins in `qk admissions now --json` include `requester` (`merge-queue` or `session`).
+The admission journal retains the same origin on lifecycle events, including the queue round
+for worker lanes and the coding session for hand runs. Remote work retains the sender’s origin;
+older records can omit it. Dashboard admission details show the requester and queue round.
+
 Each running holder also says when it last made progress. A lane with `stall` reports its own
 quiet interval ([Quiet lanes](#time-limits-and-the-gates-budget)). For every other holder,
 `qk admissions now` reads when the files its work writes last changed, since it was admitted:

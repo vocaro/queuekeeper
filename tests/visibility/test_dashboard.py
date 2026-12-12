@@ -96,7 +96,8 @@ class AdmissionDetails(unittest.TestCase):
     def test_detail_preserves_recorded_wait_reason_and_origin_while_list_shows_ids(self):
         reading = json.loads(json.dumps(HOSTS))
         waiter = reading["hosts"][0]["waiters"][0]
-        waiter.update(pid=42, origin={"repository": "project", "branch": "codex/fix"},
+        waiter.update(pid=42, origin={"repository": "project", "branch": "codex/fix",
+                                    "requester": "merge-queue", "queue": "round 521"},
                       reason="it waits behind a whole-host lane holding the host: another gate", secret="not a detail field")
         with patch.object(farm, "current", return_value=(reading, 123.0, None)):
             found = farm.data(None, {"host": "here", "admission": "request-1"})
@@ -108,6 +109,9 @@ class AdmissionDetails(unittest.TestCase):
         self.assertEqual(detail["reason"], waiter["reason"])
         self.assertEqual(detail["origin"]["branch"], "codex/fix")
         self.assertEqual(detail["pid"], 42)
+        shown = farm.admission_words(detail)
+        self.assertIn("merge-queue", str(shown["facts"]))
+        self.assertIn("round 521", str(shown["facts"]))
         self.assertNotIn("secret", detail)
 
     def test_a_request_link_keeps_working_when_it_moves_from_waiting_to_running(self):
