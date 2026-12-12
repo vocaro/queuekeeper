@@ -4544,6 +4544,33 @@ class AdmissionLogTests(unittest.TestCase):
         self.assertIn("detailed blockers for 1 of 3 requests with refusals", summary)
         self.assertTrue(all("p95" not in line for line in resources.summarize(entries)))
 
+    def test_wait_breakdown_joins_the_slices_of_one_wait_and_shows_each_whole_host_label(self):
+        # A gate that waits while placed on other Macs logs each slice of about 30 s as a request that timed out (#232).
+        base = {"kind": "heavy", "pid": 7, "wholeHost": True, "holders": 1, "load": 1.0}
+
+        def slice_(minutes, event, seconds, blockers, **more):
+            wait = {"refusals": dict(blockers), "blockers": dict(blockers), "first": "slots", "last": "slots",
+                    "load": {"last": 1.0, "max": 2.0 * seconds}}
+            return {**base, "time": f"2026-12-07T10:{minutes:02d}:00+00:00", "event": event, "waited": seconds,
+                    "identity": f"s{minutes}", "label": "Alpha gate", "wait": wait,
+                    **({"outcome": "timed-out"} if event == "withdrawn" else {}), **more}
+        lines = [slice_(1, "withdrawn", 30, {"wholeHostAhead": 2}), slice_(2, "withdrawn", 30, {"wholeHostAhead": 1, "ordinaryAhead": 1}),
+                 slice_(3, "admitted", 20, {"guaranteedSlotsCpuAtLimit": 1}),
+                 # Another process's slice of the same label, and a slice that began long after the one before it: neither joins.
+                 {**slice_(4, "withdrawn", 30, {"wholeHostAhead": 1}), "pid": 8, "identity": "other"},
+                 slice_(30, "withdrawn", 30, {"wholeHostAhead": 1}, identity="late")]
+        entries = [resources.read_entry(json.dumps(line)) for line in lines]
+        self.assertNotIn(None, entries)
+        whole, label = resources.summarize(entries, wait_breakdown=True)[:2]
+        self.assertTrue(whole.startswith("whole-host: 1 admitted, 2 withdrawn (timed-out 2); waited mean 47s, max 1m20s; "), whole)
+        self.assertIn("whole-host work queued ahead 3 (1m48s)", whole)
+        self.assertIn("one-slot work queued ahead 1 (16s)", whole)
+        self.assertIn("guaranteed slots busy (CPU at or over limit) 1 (16s)", whole)
+        self.assertIn("admitted waits p50 1m20s, p95 1m20s, max 1m20s; detailed blockers for 3 of 3 requests with refusals", whole)
+        self.assertEqual(label.split(": ", 1)[0], "  Alpha gate")
+        # Without the breakdown each slice counts as the request it was logged as.
+        self.assertIn("1 admitted, 4 withdrawn (timed-out 4)", resources.summarize(entries)[0])
+
 
 class UsageTests(unittest.TestCase):
     """qk admissions usage: whether another Mac is used and why work is on this Mac, from fake readings and logs."""
