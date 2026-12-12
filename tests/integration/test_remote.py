@@ -7513,6 +7513,39 @@ exec {shlex.quote(real)} "$@"
         status, output, error = self.admit_in(self.project, "--", *probe, "/usr/bin/true", "pkg/README.md")
         self.assertEqual((status, self.ran_in()), (0, self.checkout(0).resolve()), output + error)
 
+    def test_admit_distinguishes_inline_python_source_from_its_path_literals(self):
+        # Python's division operator is also pathlib's join operator, not an absolute path (#519).
+        probe = self.probe()
+        expression = ("from pathlib import Path; root = Path.cwd(); owner = 'qualification'; "
+                      "out = root/'.build'/owner/'reproduction'; ")
+        command = [*probe[:2], expression + probe[2]]
+        top = self.project.resolve()
+        self.assertIsNone(remote.local_paths(command, top))
+        for options in (["-I", "-W", "ignore", "-X", "utf8", "-c", expression], ["-c" + expression],
+                        ["-Ic", expression], ["-Ic" + expression], ["-IW", "ignore", "-c", expression]):
+            with self.subTest(options):
+                self.assertIsNone(remote.local_paths([sys.executable, *options], top))
+        for source in ("open('/tmp/qualification')", "open(b'/tmp/qualification')",
+                       "open(f'/tmp/qualification/{owner}')", "open('/tmp/qualification'", "print(~/notes)",
+                       r"print('/tmp/\0')", r"print(b'/tmp/\0')", r"print('/tmp/\ud800')"):
+            with self.subTest(source):
+                self.assertIsNotNone(remote.local_paths([sys.executable, "-c", source], top))
+        # -c after a script or module is an ordinary argument, not Python's source option.
+        for prefix in ([sys.executable, "script.py"], [sys.executable, "-m", "module"],
+                       [sys.executable, "-Immodule"], [sys.executable, "-IW"], ["another-runner"]):
+            with self.subTest(prefix):
+                self.assertIsNotNone(remote.local_paths([*prefix, "-c", expression], top))
+        status, output, error = self.admit_in(self.project, "--", *command)
+        self.assertEqual((status, self.ran_in()), (0, self.checkout(0).resolve()), output + error)
+        self.assertNotIn("it names /owner/", error)
+        # A real path in the source still keeps the command here, as does a separate argv path.
+        for actual in ([*probe[:2], "from pathlib import Path; out = Path('/tmp/qualification'); " + probe[2]],
+                       [*command, "/tmp/qualification"]):
+            with self.subTest(actual):
+                status, output, error = self.admit_in(self.project, "--", *actual)
+                self.assertEqual((status, self.ran_in()), (0, top), output + error)
+                self.assertIn("it names /tmp/qualification, a path outside the checkout", error)
+
     def test_admit_keeps_here_a_command_that_names_an_existing_file_git_ignores(self):
         # A session's scratch script under .build, which the commit sent lacks, runs here (#390).
         probe = self.probe()

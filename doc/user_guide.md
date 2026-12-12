@@ -3281,7 +3281,9 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
   simulator); or the environment sets a `TEST_RUNNER_` variable, or, with the Apple plugin, `DEVELOPER_DIR`. System paths
   such as `/usr` and `/opt/homebrew` do not count. Bare runners such as `qk unittest` in a
   project without `scripts/qk` use the dispatched toolkit on the receiving Mac. Their own
-  arguments still follow the same path rules.
+  arguments still follow the same path rules. For a direct `python3 -c` command, path checks read
+  the source's string and bytes literals; pathlib's `/` operators and variable names are not paths.
+  A literal host-only path in the source or a separate argument still keeps the command here.
 - **A runner started by hand takes the placement of the lanes that select its tests.** When
   `qk unittest` or another bare runner reads which tests its discovery reaches (the way `qk doctor`
   reads a lane's selection, from each lane's command and `testLanes.selects`), it gives the admission
