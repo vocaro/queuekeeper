@@ -5587,8 +5587,9 @@ these idle limits so that it can delete more, aiming for **100 GiB** free:
   category they are in. If no limit reaches the goal, it uses the shortest limits allowed.
 - **Only idle limits shorten.** Nothing that is in use, booted, reserved, named by a device record,
   pinned, an owner item or kept for any other reason becomes a candidate.
-- **Each limit has a floor.** A pool's whole kind and an unused runtime go after at least a day
-  idle; idle caches, DerivedData and disposable simulators go after at least an hour. Under pressure a
+- **Each limit has a floor.** An unused runtime, a large download to restore, goes after at least a day
+  idle; idle caches, DerivedData, disposable simulators and a pool's whole kind, which can always be
+  remade, go after at least an hour. Under pressure a
   pool's template goes with its kind once every member of the kind is a candidate. Kept lane results
   and pinned checkouts keep their own rules.
 - **It says so.** The report starts with a `Short of space:` line giving the free space, the trigger

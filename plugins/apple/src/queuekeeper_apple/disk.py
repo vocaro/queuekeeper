@@ -40,10 +40,11 @@ CATEGORIES = {"simulator": "Simulators", "runtime": "Simulator runtimes", "deriv
 # lane may make its devices on it next.
 RUNTIME_IDLE_DAYS = 14
 # The shortest idle limits the loosened rules give, when the volume is short of space (disk.loosen): a runtime no
-# device uses, and a pool's whole kind, whose last member keeps the simulator tool's approval of its UDID and
-# whose template saves the next member a warm-up. A kind used today is in a lane's rotation.
+# device uses, and a pool's whole kind. A runtime is a large download to restore, so it keeps a day; a pool's
+# simulators can always be remade, so a kind goes after an hour like other items. A kind used today is in a
+# lane's rotation only when the volume is not short of space.
 RUNTIME_IDLE_FLOOR = 86400.0
-KIND_IDLE_FLOOR = 86400.0
+KIND_IDLE_FLOOR = disk.IDLE_FLOOR
 UUID = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}", re.IGNORECASE)
 # Xcode names a workspace's DerivedData folder NAME-<28 letters>; other folders are shared caches.
 WORKSPACE_FOLDER = re.compile(r".+-[a-z]{28}")

@@ -198,12 +198,18 @@ class SimulatorTests(Fixture):
         # Templates come last, so --delete reaches the members first.
         order = [item.path.split(" ")[0] for item in found]
         self.assertGreater(order.index(template["udid"]), order.index(left["udid"]))
-        # A kind with a member in use keeps its template, and the loosened limit stops at a day.
+        # A kind with a member in use keeps its template, and the loosened limit stops at an hour: a pool's
+        # simulators can always be remade, unlike a runtime, which keeps a day.
         self.assertEqual(items[held["udid"]].status, disk.KEPT)
+        recent = of("Project Mini 1", "mini", 0.5)
+        host.simulators["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-0"].append(recent)
         host.cutoff = 0
         items = {item.path.split(" ")[0]: item for item in disk.inventory(host, disk.Sizes(measure=False), ["simulator"])}
-        self.assertEqual(items[today["udid"]].status, disk.KEPT, items[today["udid"]].reason)
-        self.assertIn("within 24 hours", items[today["udid"]].reason)
+        self.assertEqual(items[today["udid"]].status, disk.CANDIDATE, items[today["udid"]].reason)
+        self.assertEqual(items[today["udid"]].command[-4:], ["prune", "--kind-idle-hours", "1.00", today["udid"]])
+        self.assertEqual(items[recent["udid"]].status, disk.KEPT, items[recent["udid"]].reason)
+        self.assertEqual(apple_disk.KIND_IDLE_FLOOR, disk.IDLE_FLOOR)
+        self.assertEqual(apple_disk.RUNTIME_IDLE_FLOOR, 86400.0)
 
     def test_the_pools_are_those_the_main_checkouts_name(self):
         (self.main / "queuekeeper.json").write_text(json.dumps({"simulatorPool": "Project"}))
