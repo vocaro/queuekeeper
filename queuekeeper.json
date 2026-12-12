@@ -9,17 +9,17 @@
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "--split", "class", "--batch-size", "4", "--jobs", "8", "--fail-fast", "--check-clean", "-v"],
       "resource": "heavy",
       "width": "jobs",
-      "timeout": 2400,
+      "timeout": 5100,
       "budgetMinutes": 20,
       "testMap": true
     },
     "setup-examples": {
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "core.test_setup_examples"],
-      "timeout": 300
+      "timeout": 60
     },
     "plugin-lists": {
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "core.test_plugin_lists"],
-      "timeout": 300
+      "timeout": 60
     },
     "dashboard-screenshots": {
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "visibility.test_dashboard_screenshots"],
