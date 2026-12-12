@@ -45,6 +45,8 @@ RUNTIME_IDLE_DAYS = 14
 # lane's rotation only when the volume is not short of space.
 RUNTIME_IDLE_FLOOR = 86400.0
 KIND_IDLE_FLOOR = disk.IDLE_FLOOR
+# The Item.rank of a pool member whose template stays: it shares the template's blocks, so removing it frees little.
+LONE_MEMBER_RANK = 1
 UUID = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}", re.IGNORECASE)
 # Xcode names a workspace's DerivedData folder NAME-<28 letters>; other folders are shared caches.
 WORKSPACE_FOLDER = re.compile(r".+-[a-z]{28}")
@@ -295,6 +297,17 @@ def simulators(host, usage, sizes):
         kept.reason = (f"the {pool} pool's warmed template of its kind, every member of which is a candidate, so it "
                        f"goes with the last: {why.replace('its kind has no member left and it is', 'it is')}; the "
                        "next new member of the kind warms another")
+    # A pool member is an APFS clone of its template, so removing it frees little while the template stays: a kind
+    # whose template goes too (every member a candidate) is removed whole, and early; a lone member goes after the
+    # items that free real space (vocaro/queuekeeper#386).
+    whole = {(pool, template.kind) for udid, (pool, template) in templated.items()
+             if udid in by_udid and by_udid[udid].status == CANDIDATE}
+    for udid, (pool, template) in templated.items():
+        if udid in by_udid: by_udid[udid].group = f"{pool}/{template.kind}"
+    for udid, (pool, member, every) in pooled.items():
+        if udid not in by_udid: continue
+        by_udid[udid].group = f"{pool}/{member.kind}"
+        if (pool, member.kind) not in whole: by_udid[udid].rank = LONE_MEMBER_RANK
     last = {id(by_udid[udid]) for udid in templated if udid in by_udid}
     items.sort(key=lambda found: id(found) in last)
     return items

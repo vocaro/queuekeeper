@@ -209,6 +209,31 @@ class SimulatorTests(Fixture):
         self.assertEqual(items[today["udid"]].command[-4:], ["prune", "--kind-idle-hours", "1.00", today["udid"]])
         self.assertEqual(items[recent["udid"]].status, disk.KEPT, items[recent["udid"]].reason)
         self.assertEqual(apple_disk.KIND_IDLE_FLOOR, disk.IDLE_FLOOR)
+
+    def test_a_whole_kind_goes_before_a_lone_member_whose_template_stays(self):
+        stamp = lambda hours: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - hours * 3600))
+        of = lambda name, kind, hours: device(name, used=stamp(hours), deviceTypeIdentifier=kind)
+        whole, whole_template = of("Project Duo 1", "duo", 10), of("Project Duo template (iOS-27-0)", "duo", 10)
+        lone, lone_template = of("Project Max 1", "max", 40), of("Project Max template (iOS-27-0)", "max", 40)
+        other, busy = of("Project Max 2", "max", 40), of("Project Max 3", "max", 40)
+        busy["state"] = "Booted"
+        listing = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-0":
+                               [lone, whole_template, lone_template, whole, other, busy]}}
+        host = self.host(simulators=listing, pools=frozenset({"Project"}))
+        host.cutoff = 0
+        found = disk.inventory(host, disk.Sizes(measure=False), ["simulator"])
+        items = {item.path.split(" ")[0]: item for item in found}
+        for device_ in (whole, whole_template, lone, other, lone_template): self.assertIn(device_["udid"], items)
+        self.assertEqual(items[whole["udid"]].status, disk.CANDIDATE)
+        self.assertEqual(items[whole_template["udid"]].status, disk.CANDIDATE)
+        self.assertEqual(items[other["udid"]].status, disk.CANDIDATE)  # idle past the floor, though a sibling is booted
+        self.assertEqual(items[lone_template["udid"]].status, disk.KEPT)
+        self.assertEqual((items[whole["udid"]].rank, items[whole_template["udid"]].rank), (0, 0))
+        self.assertEqual(items[other["udid"]].rank, apple_disk.LONE_MEMBER_RANK)
+        self.assertEqual(items[whole["udid"]].group, items[whole_template["udid"]].group)
+        order = [item.path.split(" ")[0] for item in disk.deletion_order(found)]
+        # The whole kind, though idle for less, before the older lone member; its template after its member.
+        self.assertEqual(order.index(whole["udid"]) < order.index(whole_template["udid"]) < order.index(other["udid"]), True)
         self.assertEqual(apple_disk.RUNTIME_IDLE_FLOOR, 86400.0)
 
     def test_the_pools_are_those_the_main_checkouts_name(self):

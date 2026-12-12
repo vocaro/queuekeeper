@@ -5588,10 +5588,16 @@ The standard limits suit a disk with room: a pool keeps a kind for a week after 
 unused runtime for two weeks. When the data volume has less than **50 GiB** free, `qk disk` shortens
 these idle limits so that it can delete more, aiming for **100 GiB** free:
 
-- **Least recently used first.** It finds the longest idle limit at which the candidates' allocated
-  size would bring the volume to the goal. Clones share blocks, so the space actually freed can fall
-  well short of the goal; `--delete` reports what it freed, and does not loosen further. Items that have been idle longest become candidates first, whichever
-  category they are in. If no limit reaches the goal, it uses the shortest limits allowed.
+- **Everything up to the floors is a candidate.** Allocated size overstates what deleting a pool
+  simulator frees, because clones share blocks with their template, so no sum of allocated sizes says
+  when enough is listed. Under pressure every item past its floor (below) is a candidate, and the
+  plan lists them all.
+- **The likeliest to free space go first.** `--delete` removes DerivedData, caches, runtimes and a
+  pool's whole kind (its members, then its template) before a lone pool member whose template stays,
+  the longest idle first within each group.
+- **`--delete` stops at the goal, measured.** After each removal it reads the volume's free space and
+  stops once that reaches the goal, however much of the plan is left. If every candidate is gone and
+  free space is still short, it says so with the measured numbers; free the rest by hand.
 - **Only idle limits shorten.** Nothing that is in use, booted, reserved, named by a device record,
   pinned, an owner item or kept for any other reason becomes a candidate.
 - **Each limit has a floor.** An unused runtime, a large download to restore, goes after at least a day
@@ -5600,16 +5606,17 @@ these idle limits so that it can delete more, aiming for **100 GiB** free:
   pool's template goes with its kind once every member of the kind is a candidate. Kept lane results
   and pinned checkouts keep their own rules.
 - **It says so.** The report starts with a `Short of space:` line giving the free space, the trigger
-  and the limit chosen. It then gives the candidates' allocated size and any remaining shortfall by
-  that measure. The freeable size is unknown before removal. Each new candidate says `loosened:`.
+  and that limits shorten to their floors. It then gives the candidates' allocated size, says the plan
+  lists everything up to the floors and that deletion stops when measured free space reaches the goal.
+  The freeable size is unknown before removal. Each new candidate says `loosened:`.
   In `--json`, the `pressure` object's `basis` is `allocated`, and its sizes are in bytes.
-- **`--delete` checks again at the same limit,** and skips a template already deleted with its kind's
+- **`--delete` checks again at the same floors,** and skips a template already deleted with its kind's
   last member.
 
 | Setting | Default | Effect |
 |---|---|---|
 | `--low-free-gb`, `QUEUEKEEPER_DISK_LOW_GB` | 50 | Shorten the idle limits below this much free space. 0 keeps the standard limits |
-| `--goal-free-gb`, `QUEUEKEEPER_DISK_GOAL_GB` | 100 | The free space the shortened limits aim for. Never less than the trigger |
+| `--goal-free-gb`, `QUEUEKEEPER_DISK_GOAL_GB` | 100 | The free space `--delete` stops at, as measured. Never less than the trigger |
 
 The goal is above the trigger so that one run under pressure leaves the volume clear of the trigger,
 rather than just under it again after the next build.
