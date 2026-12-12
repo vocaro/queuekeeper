@@ -1135,7 +1135,11 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   backward or advancing by more than three sampling intervals, even if the sample was also unreadable.
   The receipt also counts unavailable CPU readings by cause under `cpuUnavailableSamples` and
   keeps the latest failure under `lastCpuUnavailable`, with the requested identities, elapsed time
-  and bounded process-list evidence. `cpuQueryTiming` keeps the count, total elapsed seconds,
+  and bounded process-list evidence. A requested identity that exited or whose PID was reused before the
+  query is omitted, not a failure while another identity is readable: `cpuGoneIdentities` counts those
+  samples, identities and reused PIDs, with the latest bounded PID list, and the changed reading set counts
+  as progress. Only a sample with no readable identity is `missing-identity` or `changed-identity`.
+  `cpuQueryTiming` keeps the count, total elapsed seconds,
   and longest elapsed time for CPU queries that returned every requested identity. This measures
   the query and identity checks within a sample separately from the interval between samples.
   `logUnavailableSamples` distinguishes a missing log from other errors reading its metadata.

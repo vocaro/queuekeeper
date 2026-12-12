@@ -107,7 +107,8 @@ class CpuTests(unittest.TestCase):
                 subprocess.CompletedProcess([], 0, rows, "") for rows in output]) as run:
             left_identities = {left: first, child: first}
             self.assertEqual(progress.cpu(left_identities), {left: (first, 1.25), child: (first, 0.25)})
-            self.assertIsNone(progress.cpu(left_identities))
+            # The replacement child is a gone identity, not a reading for the left tree.
+            self.assertEqual(progress.cpu(left_identities), {left: (first, 2.25)})
             self.assertEqual(progress.cpu({right: first, child: later}),
                              {right: (first, 3.25), child: (later, 0.5)})
         self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["120,140", "120,140", "130,140"])
@@ -119,7 +120,7 @@ class CpuTests(unittest.TestCase):
             with self.subTest(clock=clock), patch.object(progress.subprocess, "run", return_value=result):
                 self.assertEqual(progress.cpu({123: birth}), {123: (birth, seconds)})
                 self.assertIsNone(progress.cpu({123: "another birth"}))
-                self.assertIsNone(progress.cpu({123: birth, 124: birth}))
+                self.assertIsNone(progress.cpu({124: birth}))
 
     def test_a_busy_mac_that_answers_late_does_not_make_a_live_process_look_gone(self):
         # vocaro/queuekeeper#516: `ps` took over a second under a gate's load, and the answer was dropped.
@@ -145,7 +146,7 @@ class CpuTests(unittest.TestCase):
         cases = (
             ({}, None, "no-identities"),
             ({123: birth}, subprocess.CompletedProcess([], 1, "", ""), "missing-identity"),
-            ({123: birth, 124: birth}, subprocess.CompletedProcess([], 0, row, ""), "missing-identity"),
+            ({123: birth, 124: birth}, subprocess.CompletedProcess([], 0, "", ""), "missing-identity"),
             ({123: "old birth"}, subprocess.CompletedProcess([], 0, row, ""), "changed-identity"),
             ({123: birth}, subprocess.CompletedProcess([], 0, row.replace("00:01.25", "bad"), ""), "malformed-output"),
             ({123: birth}, subprocess.CompletedProcess([], 1, "", "denied"), "process-list-failed"),
@@ -159,6 +160,53 @@ class CpuTests(unittest.TestCase):
                 self.assertIsNone(progress.cpu(identities, unavailable=lambda reason, _evidence: reasons.append(reason)))
                 self.assertEqual(reasons, [expected])
                 self.assertEqual(run.call_count, bool(identities))
+
+    def test_a_child_that_exited_before_the_query_does_not_hide_the_survivors(self):
+        # vocaro/queuekeeper#75: a gate churns short-lived children, and one exited PID
+        # made every sample "missing-identity" while the tree's other work was readable.
+        birth, other = "Tue Nov 10 12:30:00 2026", "Tue Nov 10 12:31:00 2026"
+        rows = f"123 {birth} 00:01.25\n125 {other} 00:00.10\n"
+        identities = {123: birth, 124: birth, 125: birth}
+        left, reasons = [], []
+        with patch.object(progress.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0, rows, "")):
+            found = progress.cpu(identities, gone=lambda *args: left.append(args),
+                                 unavailable=lambda reason, _evidence: reasons.append(reason))
+        self.assertEqual(found, {123: (birth, 1.25)})
+        self.assertEqual(left, [([124, 125], [125])])
+        self.assertEqual(reasons, [])
+
+    def test_real_ps_observes_a_tree_that_loses_a_child_mid_census(self):
+        birth = " ".join(processes.snapshot()[os.getpid()][2].split())
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        gone = []
+        found = progress.cpu({os.getpid(): birth, child.pid: birth}, gone=lambda *args: gone.append(args))
+        self.assertEqual(set(found), {os.getpid()})
+        self.assertEqual(gone, [([child.pid], [])])
+
+    def test_the_monitor_counts_gone_identities_and_treats_the_loss_as_progress_not_quiet(self):
+        birth = "Tue Nov 10 12:30:00 2026"
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "run.log"
+            log.touch()
+            monitor = progress.Monitor({"seconds": 2, "action": "stop"}, log, None)
+            monitor.live_paths = []
+            readings = [{1: (birth, 1.0)}] * 3
+            def fake(identities, unavailable=None, gone=None):
+                if len(identities) > 1 and gone is not None: gone([2], [])
+                return {1: (birth, 1.0)}
+            with patch.object(progress, "cpu", side_effect=fake):
+                for moment in range(4):
+                    with patch.object(progress.time, "monotonic", return_value=moment), \
+                            patch.object(progress.time, "time", return_value=moment):
+                        monitor.observe({1: birth, 2: birth})
+            self.assertEqual(monitor.unobservable, 0)
+            self.assertEqual(monitor.cpu_gone["samples"], 4)
+            retained = json.loads(monitor.status.read_text())
+            self.assertEqual(retained["cpuGoneIdentities"]["identities"], 4)
+            self.assertEqual(retained["cpuGoneIdentities"]["last"]["missingPids"], [2])
+            self.assertEqual(retained["cpuUnavailableSamples"], {})
 
     def test_real_ps_has_an_independent_positive_control(self):
         birth = processes.snapshot()[os.getpid()][2]
@@ -197,7 +245,7 @@ class MonitorTests(unittest.TestCase):
                 monitor = progress.Monitor({"seconds": 1200, "action": "stop", "primaryControl": True},
                                            log, Path(directory) / "progress.json")
                 used = [0]
-                def readings(identities, *, unavailable=None):
+                def readings(identities, *, unavailable=None, **_options):
                     self.assertEqual(identities, {2: "worker-start"})
                     return {2: ("worker-start", used[0])}
                 with patch.object(progress, "cpu", side_effect=readings), \
@@ -276,7 +324,7 @@ class MonitorTests(unittest.TestCase):
             log = Path(directory) / "run.log"
             log.touch()
             live = Path(directory) / "live.json"
-            monitor = progress.Monitor({"seconds": 1, "action": "stop"}, log, None)
+            monitor = progress.Monitor({"seconds": 100, "action": "stop"}, log, None)
             monitor.live_paths = [live]
             with patch.object(progress.subprocess, "run", side_effect=query), \
                     patch.object(progress.time, "monotonic", side_effect=lambda: clock[0]), \
@@ -292,11 +340,12 @@ class MonitorTests(unittest.TestCase):
                     self.assertNotIn("cpuUnavailableSamples", args.args[0])
                     self.assertNotIn("lastCpuUnavailable", args.args[0])
             retained = json.loads(monitor.status.read_text())
-            self.assertEqual(retained["cpuQueryTiming"], {"samples": 2, "totalSeconds": 0.375, "maximumSeconds": 0.25})
-            self.assertEqual(retained["cpuUnavailableSamples"], {"missing-identity": 1, "process-list-timeout": 1})
+            self.assertEqual(retained["cpuQueryTiming"], {"samples": 3, "totalSeconds": 0.4375, "maximumSeconds": 0.25})
+            self.assertEqual(retained["cpuUnavailableSamples"], {"process-list-timeout": 1})
+            self.assertEqual(retained["cpuGoneIdentities"]["samples"], 1)
             self.assertEqual(retained["samplingGapSamples"], 0)
-            self.assertEqual(retained["unobservableSamples"], 2)
-            self.assertEqual(retained["observedSeconds"], 0)
+            self.assertEqual(retained["unobservableSamples"], 1)
+            self.assertEqual(retained["observedSeconds"], 1)
             evidence = retained["lastCpuUnavailable"]
             self.assertEqual(evidence["reason"], "process-list-timeout")
             self.assertEqual(evidence["elapsedSeconds"], 0.75)
