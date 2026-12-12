@@ -7,6 +7,7 @@ answers to another Mac in the dispatch plan, and keeps a command that selects an
 (simulators/reap_host.py) is registered with the host program here (`offload_host.REAPERS`) and added to the program
 sent to another Mac (`plugins.HOST_EXTENSIONS`). An older core does all of this itself, so each is registered only
 when the core has the hook."""
+import json
 import os
 from pathlib import Path
 
@@ -50,6 +51,17 @@ def local_environment(environment):
     return None
 
 
+def booted_simulators():
+    """How many simulators `simctl` lists as booted on this Mac, or None when it cannot be read: the count that a lane
+    run keeps with its swap figures (plugins.BOOTED_SIMULATORS, vocaro/queuekeeper#514). It only reads."""
+    listed = runtime_host.output(["xcrun", "simctl", "list", "devices", "booted", "-j"], timeout=20)
+    try: devices = json.loads(listed)["devices"] if listed else None
+    except (ValueError, KeyError, TypeError): return None
+    if not isinstance(devices, dict): return None
+    return sum(1 for group in devices.values() if isinstance(group, list)
+               for device in group if isinstance(device, dict) and device.get("state") == "Booted")
+
+
 def reap_extension():
     """The reaper's code, which another Mac's host program runs as part of itself (plugins.HOST_EXTENSIONS)."""
     return "simulator reap", Path(reap_host.__file__).read_text()
@@ -59,7 +71,8 @@ def register(plugins):
     """Register what the core's hooks ask, each only when this core has it: an older core selects the Xcode and
     reaps simulators itself."""
     for name, function in (("SELECTED_LOCATION", selected_location), ("DISPATCH_MATCH", dispatch_match),
-                           ("LOCAL_ENVIRONMENT", local_environment), ("HOST_EXTENSIONS", reap_extension)):
+                           ("LOCAL_ENVIRONMENT", local_environment), ("HOST_EXTENSIONS", reap_extension),
+                           ("BOOTED_SIMULATORS", booted_simulators)):
         hook = getattr(plugins, name, None)
         if hook is not None and function not in hook: hook.append(function)
     reapers = getattr(reap_host.host, "REAPERS", None)

@@ -260,6 +260,10 @@ COMMAND_KEPT_HERE = []
 # on, opaque to the core, as the selected_location of HOST_INVENTORY_CHECKS (selected_location). The Apple plugin
 # answers with DEVELOPER_DIR or `xcode-select -p`, when that names a folder.
 SELECTED_LOCATION = []
+# Each () -> how many simulators are booted on this Mac, or None when it cannot say: a reading that a lane run keeps with
+# its swap figures (host_readings, vocaro/queuekeeper#514). Nothing here limits or places work. The Apple plugin counts
+# the simulators `simctl` lists as booted; without it the run records no count.
+BOOTED_SIMULATORS = []
 # Each (location) -> what another Mac must match for work sent from this one, or None (dispatch_matches), where
 # location is what SELECTED_LOCATION gave. A dict, each key optional: "environment" {NAME: value}, the work's
 # environment there; "reads" {name: {"command": argv, "environment": {NAME: value}, "requires": a folder that must

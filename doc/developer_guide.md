@@ -1397,6 +1397,15 @@ without a hook keeps working as before, each side registering or asking only wha
   `offload_host.reap` asks each reaper and never raises. The Apple plugin's `queuekeeper_apple/simulators/reap_host.py`
   shuts down stale pool simulators and releases the reservations of dead or deleted ones, with the same rules and logs
   as before (`simulator-reaps.jsonl`, `simulator-holds.jsonl`).
+- `plugins.BOOTED_SIMULATORS` answers how many simulators are booted on this Mac, or None. `host_readings.take`
+  sums the answers with the swap in use (`vm.swapusage`), and `qk run` keeps the reading as its command starts and as it
+  ends in the lane receipt's `hostReadings` (`start`, `end`: `swapUsedBytes`, `swapTotalBytes`, `bootedSimulators`),
+  and says both in one line starting `queuekeeper host:`, which the lane's log and `qk queue result` carry. Swap is
+  not sampled during the run, so there are no samples to put the count beside. The Apple plugin counts the devices
+  `xcrun simctl list devices booted -j` lists. Without the plugin, or when it cannot read, the receipt has the swap
+  alone, and a Mac without readings has no `hostReadings`. These are readings only
+  (vocaro/queuekeeper#514, 2026-12-12): no limit, placement or admission reads them yet. The owner approved placing
+  gates by room (booted simulators, swap growth) once readings from representative gates give its limits.
 
 A core with these hooks needs the matching Apple plugin to select and match the Xcode, and to reap simulators: an
 older Apple plugin registers none of them, so a dispatch then matches no Xcode and a reap stops nothing, though
