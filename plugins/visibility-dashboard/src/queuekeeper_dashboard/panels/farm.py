@@ -306,6 +306,7 @@ def admission_words(found):
             ("Process ID", found.get("pid")), ("Priority position", found.get("position")),
             ("Slots", ", ".join(map(str, found["slots"])) if isinstance(found.get("slots"), list) else None),
             ("CPU", f"{found['cpuPercent']:.1f}%" if words.number(found.get("cpuPercent")) else None),
+            ("Requested by", origin.get("requester")), ("Queue round", origin.get("queue")),
             ("Repository", origin.get("repository")), ("Branch", origin.get("branch")), ("Worktree", origin.get("worktree")),
             ("Session", origin.get("session")), ("Origin Mac", origin.get("mac"))]
     shown.update(title=found.get("label") or "Unnamed work", facts=words.facts([(label, text, None) for label, text in rows]))

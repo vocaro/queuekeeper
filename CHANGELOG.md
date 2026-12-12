@@ -10,6 +10,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - Local Network, shared-checkout, and stale-module diagnostics no longer refer to another project's issues.
 - The farm setup guide explains how symbolic links let Queuekeeper and sibling checkouts live outside `~/Development` while remote commands retain their expected paths.
 - `qk queue trends [--days 7|30] [--json]` prints period figures and their changes, daily counts, passing gate durations and local lane timing baselines without a dashboard server (vocaro/queuekeeper#505).
+- Admission request journal events now retain their origin, including `requester` (`merge-queue` or `session`), queue round and Codex session. `qk admissions now` and dashboard admission details distinguish queue work from hand runs without changing admission order.
 
 - `qk run` and `qk admit` read macOS process start times from the kernel when its timestamp format matches `ps`, preserving PID identity comparisons and the `ps` fallback for other locales or when the kernel cannot answer (#493).
 

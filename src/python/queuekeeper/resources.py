@@ -197,7 +197,7 @@ FIELDS, LATER = {"pid": int, "start": str, "label": str, "exclusive": bool}, {"m
 # sent them (remote.dispatch), since their own checkout is a copy that names no session (work_origin).
 ORIGIN = "QUEUEKEEPER_ADMISSION_ORIGIN"
 # The fields of an origin, each a string, and the longest each keeps.
-ORIGIN_FIELDS, ORIGIN_LIMIT = ("queue", "repository", "branch", "worktree", "session", "mac"), 300
+ORIGIN_FIELDS, ORIGIN_LIMIT = ("queue", "repository", "branch", "worktree", "session", "mac", "requester"), 300
 # The round the merge queue's worker is running, as "round NAME (entries A, B)", in the environment of every lane it
 # starts: work_origin records it as the origin's queue, so `qk admissions now` says a worker's lane is the queue's
 # (vocaro/queuekeeper#459).
@@ -220,8 +220,10 @@ def work_origin(directory=None):
         sent = clean_origin(json.loads(os.environ[ORIGIN])) if os.environ.get(ORIGIN) else None
     except ValueError: sent = None
     if sent: return sent
-    found = {"queue": os.environ.get(QUEUE_ROUND),
-             "session": os.environ.get("CLAUDE_CODE_HOST_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"),
+    found = {"requester": "merge-queue" if os.environ.get(QUEUE_ROUND) else "session",
+             "queue": os.environ.get(QUEUE_ROUND),
+             "session": os.environ.get("CLAUDE_CODE_HOST_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+                        or os.environ.get("CODEX_THREAD_ID"),
              "mac": os.uname().nodename.split(".")[0]}
     try:
         read = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
@@ -1203,6 +1205,7 @@ class Admission:
         if place is not None:
             if place.request is None: place.request = self.identity
             place.profile = {"kind": self.kind, "label": self.label[:LABEL_LIMIT], "wholeHost": self.whole_host,
+                             **({"origin": self.origin} if self.origin else {}),
                              **({"width": self.wide} if self.wide else {})}
         self.request = place.request if place is not None else self.identity
         # The place its sender holds for it in this queue while it waited on that Mac (PLACE), if it was sent here
@@ -1424,7 +1427,7 @@ class Admission:
     def _log(self, event, **fields):
         """Append this request's line to the admission log. The caller holds the coordination lock."""
         append_log({"event": event, "identity": self.identity, "pid": os.getpid(), "kind": self.kind,
-                    "label": self.label[:LABEL_LIMIT], **fields})
+                    "label": self.label[:LABEL_LIMIT], **({"origin": self.origin} if self.origin else {}), **fields})
 
     def _seen(self):
         """What the request saw, for its admitted or withdrawn line (#49): the holders and the one-minute load
