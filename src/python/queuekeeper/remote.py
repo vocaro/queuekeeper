@@ -4872,7 +4872,7 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     it needs, and foreground says it takes a Mac's foreground. width says the lane declares a width: it needs that many
     guaranteed slots free, and one that reaches this Mac's guaranteed slots is a whole-host lane here, as its admission
     rules (resources.Admission._widen, vocaro/queuekeeper#494)."""
-    slots_there = reading.get("slots")
+    slots_there = reading.get("slotsMax")
     if width and not (whole_host or exclusive) and type(slots_there) is int and width >= slots_there:
         whole_host, width = True, 0
     declined = unfit(reading, mac, whole_host, exclusive, model, labels, foreground)
@@ -4908,9 +4908,13 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     if whole_host and taken:
         return (f"a whole-host lane needs every guaranteed slot of {mac} (HEAVY_SLOTS={slots}) free, and {len(taken)} "
                 f"{'is' if len(taken) == 1 else 'are'} busy")
-    if width and slots - len(taken) < width:
-        return (f"a lane {width} slots wide needs {width} of the guaranteed slots of {mac} (HEAVY_SLOTS={slots}) free, "
-                f"and {len(taken)} {'is' if len(taken) == 1 else 'are'} busy")
+    if width and slots - len(taken) < min(width, slots):
+        return (f"a lane {width} slots wide needs {min(width, slots)} of the guaranteed slots of {mac} "
+                f"(HEAVY_SLOTS={slots}) free, and {len(taken)} {'is' if len(taken) == 1 else 'are'} busy")
+    beyond = len(busy) - len(taken)
+    if width > slots and maximum - slots - beyond < width - slots:
+        return (f"a lane {width} slots wide needs {width - slots} slots of {mac} beyond the guaranteed ones free, "
+                f"and {beyond} of those up to {said('slotsMax', maximum)} {'is' if beyond == 1 else 'are'} busy")
     # Whether the work needs a slot beyond the guaranteed ones because they are all busy, which its reason then says.
     crowded = ""
     if not exclusive and not whole_host and not width and kept is None and len(taken) >= slots:

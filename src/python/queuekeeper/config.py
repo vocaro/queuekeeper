@@ -1454,7 +1454,7 @@ def unittest_jobs(command):
 
 
 def lane_width(lane):
-    """The width a lane or group declares, as a whole number of guaranteed slots: "width": N, or "jobs", which reads
+    """The width a lane or group declares, as a whole number of slots: "width": N, or "jobs", which reads
     the processes at a time of the lane's own `qk unittest` command, or of a group's `jobs` (its lanes at a time, else
     all of them). None for a lane that declares none, and for a whole-host lane, which takes every guaranteed slot
     (vocaro/queuekeeper#494)."""
@@ -1466,10 +1466,10 @@ def lane_width(lane):
 
 
 def width(name, lane):
-    """A lane's or group's "width": N, the guaranteed slots it counts as, for a gate that runs N processes side by side
-    without needing the whole Mac: admission waits until N guaranteed slots are free, takes them, and leaves the rest of
+    """A lane's or group's "width": N, the slots it counts as, for a gate that runs N processes side by side
+    without needing the whole Mac: admission waits until N slots are free, takes them, and leaves the rest of
     the Mac open to one-slot work. "jobs" reads N from the lane's own `qk unittest --jobs`, or a group's `jobs`.
-    A width that reaches a Mac's guaranteed slots is "wholeHost": true there. Wide lanes need a heavy lane, as
+    A width that reaches a Mac's slotsMax is "wholeHost": true there. Wide lanes need a heavy lane, as
     "wholeHost" does, and say one or the other (vocaro/queuekeeper#494)."""
     if "width" not in lane: return
     value = lane["width"]

@@ -1693,7 +1693,7 @@ The most useful settings:
 | `failFast` | Ends a group at its first failed member ([Lane groups](#lane-groups)) |
 | `resource` | `"exclusive"` for timing measurements that need the Mac to themselves; `"self"` for a script that admits its own parts |
 | `wholeHost` | The lane starts its own parallel jobs and needs the whole Mac |
-| `width` | The lane starts N parallel jobs and needs N guaranteed slots, not the whole Mac: a number, or `"jobs"` to read it from the lane's own `qk unittest --jobs` or a group's `jobs` ([Choosing the request](#choosing-the-request)) |
+| `width` | The lane starts N parallel jobs and needs N of the Mac's slots, not the whole Mac: a number, or `"jobs"` to read it from the lane's own `qk unittest --jobs` or a group's `jobs` ([Choosing the request](#choosing-the-request)) |
 | `here` | Why the lane runs only on this Mac, such as a physical device |
 | `unlockedScreen` | Runs only on a Mac whose screen is unlocked ([Screen lock](#screen-lock)) |
 | `holdReason` | A foreground lane's reason, in words, for a `timeout` over an hour; without one, admission warns of the long hold on every run |
@@ -2649,18 +2649,21 @@ for a slot and chooses the Mac.
 | Self | `"resource": "self"` | A script that admits each of its own parts |
 
 - **A lane declares its width.** Admission counts a gate that starts N processes itself as one job, so
-  a Mac can be overpacked with several of them. `"width": N` makes admission count it as N guaranteed
-  slots: it waits until N are free, takes them, and one-slot work uses the rest of the guaranteed
-  slots beside it. `"width": "jobs"` reads N from the lane's own `qk unittest --jobs` (`-j`; the
+  a Mac can be overpacked with several of them. `"width": N` makes admission count it as N slots:
+  it waits until N are free, takes them (the guaranteed slots first, then slots beyond them), and
+  one-slot work uses the rest of the slots beside it, up to `slotsMax`. On a Mac with `slots` 3 and
+  `slotsMax` 7, a width of 5 leaves two slots to one-slot work; `wholeHost` leaves none. `"width": "jobs"` reads N from the lane's own `qk unittest --jobs` (`-j`; the
   runner's default of 4 when it has none) or from a group's `jobs` (else its lane count). A lane
-  never takes its width silently from `--jobs`: say `"width": "jobs"`. A width that reaches the
-  guaranteed slots of the Mac the lane runs on, or goes past them, is `wholeHost` on that Mac, so
-  raise `slots` before expecting room beside a wide lane. `wholeHost` stays as the shorthand for
-  every guaranteed slot, and a lane says one or the other. A waiting wide lane keeps the guaranteed
-  slots from later work as a whole-host lane does, so it cannot starve; while it runs, one-slot work
-  is admitted only into the guaranteed slots it leaves, never beyond them, since its load dips
-  between phases. Placement offers it to a Mac with N guaranteed slots free; it takes no waiting
-  place on other Macs, as a whole-host lane does. Every Mac that may run it needs a Queuekeeper that
+  never takes its width silently from `--jobs`: say `"width": "jobs"`. A width that reaches
+  every slot of the Mac the lane runs on (`slotsMax`), or goes past them, is `wholeHost` on that
+  Mac. `wholeHost` stays as the whole Mac, and a lane says one or the other. To move a gate off
+  `wholeHost`, run it a few times and read the `queuekeeper width:` line, which says `width N would do,
+  in place of wholeHost: set "width": N on the lane`; then set `"width": N` in place of `"wholeHost": true`.
+  Queuekeeper counts the width you declare and trusts it: it does not read the gate's load to decide what
+  fits beside it, because a gate's load dips between its phases. A width too narrow lets a Mac be overpacked;
+  the line and `qk queue doctor` say so. A waiting wide lane keeps the guaranteed slots from later work as
+  a whole-host lane does, so it cannot starve. Placement offers it to a Mac with its N slots free; it
+  takes no waiting place on other Macs, as a whole-host lane does. Every Mac that may run it needs a Queuekeeper that
   knows `width`: an older one refuses the project's configuration as unknown. `qk admissions now`
   names a wide holder or waiter with its slots, and `qk admissions --wait-breakdown` counts wide
   requests as their own kind, between whole-host and one-slot.

@@ -1,6 +1,6 @@
 """How wide a lane really is, and feedback to the person who declared its width (vocaro/queuekeeper#494).
 
-A lane declares how many guaranteed slots it counts as (`width`, or `wholeHost` for all of them), and what it says is
+A lane declares how many of a Mac's slots (up to HEAVY_SLOTS_MAX) it counts as (`width`, or `wholeHost` for all of them), and what it says is
 a guess. Each passing whole run of an admitted lane is measured over its process tree: the average cores it used (the
 CPU time its tree used, user and system, over the wall time of its command), the cores it used in each sample (the
 tree's CPU time between samples, over their wall time), whose 95th percentile by nearest rank is the run's peak, and the
@@ -13,7 +13,7 @@ has changed.
 
 From the newest RECENT counted runs since that mark, once there are FEWEST of them, the suggested width covers the highest
 peak of them in cores, rounded up, and in memory the share of this Mac's memory they held against the share of its
-guaranteed slots the width takes. `qk run` says it in one line at its end (PREFIX, which `qk queue result` shows among
+slots the width takes. `qk run` says it in one line at its end (PREFIX, which `qk queue result` shows among
 a gate's timing lines), and `qk queue doctor` notes a lane whose declared width is well off it (notes). Nothing here
 changes a lane, its admission or its width, and nothing may stop or slow a lane: a measurement that cannot be read or
 written is left out."""
@@ -170,8 +170,8 @@ def counted(found):
 
 
 def declared(lane, slots):
-    """What the lane declares on a Mac of `slots` guaranteed slots: {"kind": "whole-host" | "wide" | "one-slot",
-    "slots": the guaranteed slots it counts as there, "asked": its width as written, None for whole-host}."""
+    """What the lane declares on a Mac of `slots` slots in all (its HEAVY_SLOTS_MAX): {"kind": "whole-host" | "wide" |
+    "one-slot", "slots": the slots it counts as there, "asked": its width as written, None for whole-host}."""
     from .config import lane_width
     if lane.get("wholeHost"): return {"kind": "whole-host", "slots": slots, "asked": None}
     asked = lane_width(lane)
@@ -238,7 +238,7 @@ def words(found, declaration):
     if found["width"] == declaration["slots"]:
         return f"{shown}; width {found['width']} is about right{why}"
     if kind == "whole-host" and found["width"] < declaration["slots"]:
-        return f"{shown}; width {found['width']} would do, in place of wholeHost{why}"
+        return f"{shown}; width {found['width']} would do, in place of wholeHost: set \"width\": {found['width']} on the lane{why}"
     return f"{shown}; width {found['width']} would do{why}"
 
 

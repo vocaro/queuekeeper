@@ -724,7 +724,7 @@ def footprint_recorded(root, config, name, lane, footprint, receipt):
     try:
         found = footprint.summary() if footprint is not None else None
         if found is None: return
-        slots = resources.limits()["slots"][0]
+        slots = resources.limits()["slotsMax"][0]
         declaration = lane_width.declared(lane, slots)
         _written, counts, why = lane_width.record(project_name(root, config), name, found, declaration)
         receipt["footprint"] = {**found, "declared": declaration, "counted": counts, **({"excluded": why} if why else {})}

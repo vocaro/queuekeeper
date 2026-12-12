@@ -4174,7 +4174,7 @@ def width_hints(root, config=None):
     (lane_width, vocaro/queuekeeper#494). A suggestion only: nothing here changes a lane."""
     try:
         config = config if config is not None else configuration.load(root)
-        return lane_width.notes(config["name"], config.get("lanes", {}), resources.limits()["slots"][0])
+        return lane_width.notes(config["name"], config.get("lanes", {}), resources.limits()["slotsMax"][0])
     except Exception: return []  # noqa: BLE001 - a note never fails the doctor
 
 
