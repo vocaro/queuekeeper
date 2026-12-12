@@ -75,6 +75,12 @@ class Item:
     # The working tree a folder a tool generates lies in, such as a Unity project's Library: --delete removes it
     # there only while git ignores it and tracks nothing in it (generated_in_worktree).
     worktree: str = None
+    # How early under pressure --delete reaches the item (deletion_order): 0 for what frees the space du counts, higher
+    # for what frees less, such as a clone of a template that stays. A plugin sets these, as it knows what its items share.
+    rank: int = 0
+    # Items that must go together, such as a pool's kind (its members, then its template); they take the longest idle
+    # of the group in the order.
+    group: str = None
 
 
 @dataclass(frozen=True)
@@ -105,7 +111,8 @@ GIB = 1024 ** 3
 # keep a week of a pool's kinds and two weeks of an unused runtime, sized for a disk with room; on 2026-11-26 the
 # first Mac had 46 GiB free and 157 GiB of simulators, nearly all kept by those limits, so `qk disk` offered 5 GiB
 # (owner's decision, 2026-11-26: when space is at a premium, say under 50 GiB, delete more). Under LOW_FREE the
-# limits shorten only as far as freeing GOAL_FREE needs, the least recently used items first (loosen); aiming above
+# limits shorten to their floors (loosen), and --delete removes the likeliest to free space first and stops when
+# measured free space reaches GOAL_FREE (vocaro/queuekeeper#386); aiming above
 # the trigger keeps one loosened run from leaving the volume just under it again. No rule that keeps an item for
 # a use, a process, a reservation or an owner's decision loosens, and no limit falls below its floor (IDLE_FLOOR,
 # or the floor a rule names).
@@ -768,20 +775,17 @@ class Pressure:
         """The reason for the idle limit, for the report and each item it made a candidate."""
         short = f"{human(self.free)} free is under {human(self.low)}"
         if self.cutoff is None:
-            return f"{short}, but the standard rules stay in force based on allocated size" if not self.needed \
-                else f"{short}, but no rule's idle limit can shorten further"
-        return (f"{short}, so idle limits shorten to {age(self.cutoff)}, the least recently used first, "
-                f"toward {human(self.goal)} free based on allocated size")
+            return f"{short}, but no rule's idle limit can shorten further"
+        return f"{short}, so every idle limit shortens to its floor, toward {human(self.goal)} free"
 
     def report(self, out):
-        """Name the basis of the plan and any shortfall in its allocated-size comparison."""
+        """Name the basis of the plan: it lists everything up to the floors, and --delete stops on measured space."""
         allocated = self.standard if self.cutoff is None else self.reached
-        gap = max(0, self.goal - self.free - allocated)
         out(f"Short of space: {self.words()}.")
-        out(f"The candidates occupy {human(allocated)} of allocated space. "
-            + (f"The plan falls {human(gap)} short of the {human(self.goal)} free-space goal by allocated size. "
-               if gap else f"That covers the {human(self.goal - self.free)} shortfall by allocated size. ")
-            + "How much space the removals can free is unknown.")
+        out(f"The plan lists every candidate down to the floors, {human(allocated)} of allocated space; "
+            f"{human(max(0, self.goal - self.free))} must be freed to reach the {human(self.goal)} goal. "
+            "--delete removes the items most likely to free space first and stops as soon as measured free space "
+            "reaches the goal, not when allocated sizes add up to it. How much space the removals can free is unknown.")
 
 
 def candidate_size(items):
@@ -789,39 +793,42 @@ def candidate_size(items):
 
 
 def loosen(host, sizes, items, free, low, goal, categories=None):
-    """When free is under low, the inventory again with each idle limit shortened (Host.window) as little as
-    freeing goal needs, and the Pressure; else items as they are. Each limit tried is the idle time of an item
-    only a loosened rule makes a candidate, so each step adds the next least recently used; looser limits only
-    add candidates, so a bisection finds the longest that is enough, or the loosest when none is."""
+    """When free is under low, the inventory again with each idle limit shortened to its floor (Host.window), and the
+    Pressure; else items as they are. Allocated size overstates what APFS clones free, so no sum of it says when
+    enough is listed: every item past its floor is a candidate, and --delete stops when measured free space reaches
+    goal (vocaro/queuekeeper#386). When no rule's limit can shorten, the items as they are."""
     pressure = Pressure(free, low, goal, candidate_size(items))
     pressure.needed = max(0, goal - free - pressure.standard)
-    if free >= low or not pressure.needed: return items, pressure
+    if free >= low: return items, pressure
     progress, sizes.progress = sizes.progress, quiet
     try:
-        def at(cutoff):
-            host.cutoff = cutoff
-            return inventory(host, sizes, categories)
         known = {(item.category, item.path) for item in items if item.status == CANDIDATE}
-        limits = sorted({item.idle for item in at(0.0) if item.status == CANDIDATE and item.idle
-                         and (item.category, item.path) not in known}, reverse=True)
-        if not limits:
-            host.cutoff = None
-            return items, pressure
-        chosen, lowest, highest = len(limits) - 1, 0, len(limits) - 1
-        while lowest <= highest:
-            middle = (lowest + highest) // 2
-            if candidate_size(at(limits[middle] - 1)) - pressure.standard >= pressure.needed:
-                chosen, highest = middle, middle - 1
-            else:
-                lowest = middle + 1
-        loosened = at(limits[chosen] - 1)
+        host.cutoff = 0.0
+        loosened = inventory(host, sizes, categories)
     finally:
         sizes.progress = progress
+    if not any(item.status == CANDIDATE and (item.category, item.path) not in known for item in loosened):
+        host.cutoff = None
+        return items, pressure
     pressure.cutoff, pressure.reached = host.cutoff, candidate_size(loosened)
     for item in loosened:
         if item.status == CANDIDATE and (item.category, item.path) not in known:
             item.reason = f"{item.reason}; loosened: {pressure.words()}"
     return loosened, pressure
+
+
+def deletion_order(items):
+    """The candidates in the order --delete removes them under pressure: those most likely to free real space first,
+    by Item.rank, then the longest idle first. A group (Item.group) goes together, in the inventory's order, at
+    the idle of its longest-idle item."""
+    chosen = [item for item in items if item.status == CANDIDATE]
+    longest = {}
+    for item in chosen:
+        if item.group: longest[item.group] = max(longest.get(item.group, 0), item.idle or 0)
+    def key(pair):
+        index, item = pair
+        return item.rank, -(longest[item.group] if item.group else item.idle or 0), item.group or "", index
+    return [item for _, item in sorted(enumerate(chosen), key=key)]
 
 
 def pressure_limits(args):
@@ -874,11 +881,15 @@ def report(items, volume, unreadable, min_size, out=print, pressure=None):
         out(f"{label}: {len(chosen)} items, {human(sum(item.size for item in chosen))}.")
 
 
-def plan(items, out=print):
+def plan(items, out=print, goal=None):
     """What --delete would remove, category by category: every candidate and its command."""
     chosen = [item for item in items if item.status == CANDIDATE]
     out("Dry run: nothing was removed. Each item is checked again before removal. "
-        "Sizes are allocated sizes from du.\n")
+        "Sizes are allocated sizes from du.")
+    if goal is not None:
+        out(f"The plan lists everything up to the floors. --delete removes the likeliest to free space first and "
+            f"stops when measured free space reaches {human(goal)}, so it may remove only the first of these.")
+    out("")
     for category, title in CATEGORIES.items():
         group = sorted((item for item in chosen if item.category == category), key=lambda item: -item.size)
         if not group: continue
@@ -954,7 +965,8 @@ def free_space(path=DATA_VOLUME):
     return usage[2] if usage else None
 
 
-def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, progress=quiet, free=free_space):
+def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, progress=quiet, free=free_space,
+           goal=None):
     """Remove the candidates category by category, each checked again first, without asking: a
     candidate is what the rules prove nobody owns (the owner's decision, 2026-11-05). approval, the
     text given to --yes ("" when given bare), names in each ledger entry who asked for the run.
@@ -964,38 +976,65 @@ def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, p
     removal, which its ledger entry records, and around the whole run, which the last lines report beside the
     allocated size removed. On 2026-11-27 a run removed 46.8 GiB of allocated size and the volume's usage fell
     about 6 GiB: the simulators it removed were APFS clones of their templates, sharing most of their blocks,
-    and a gate wrote meanwhile (vocaro/queuekeeper#377)."""
+    and a gate wrote meanwhile (vocaro/queuekeeper#377).
+
+    With goal, the free bytes the volume is short of (the low-space trigger's), the candidates go in deletion_order,
+    not by category, and the run stops once the measured free space reaches goal; if every candidate is gone and it
+    has not, the last lines say so with the measured numbers (vocaro/queuekeeper#386)."""
     removed, allocated = 0, 0
     answered = None if approval is None else "--yes" + (f": {approval}" if approval else "")
-    started = free()
-    for category, title in CATEGORIES.items():
-        group = [item for item in items if item.category == category and item.status == CANDIDATE]
-        if not group: continue
-        out(f"Removing {len(group)} {title.lower()} candidates, {human(sum(item.size for item in group))}"
-            + (f", on the approval {answered}." if answered else "."))
-        progress(f"Checking the {category} candidates again.", force=True)
-        current = {item.path: item for item in fresh(category)}
-        for place, item in enumerate(group, 1):
-            progress(f"Removing {place} of {len(group)} {category} candidates: {item.path}", force=True)
-            now = current.get(item.path)
-            entry = removal_entry(item, answered)
-            if item.location and not os.path.lexists(item.location):
-                # Removed with an earlier item, as a pool's template goes with its kind's last member.
-                entry["outcome"] = "skipped: already removed with an earlier item"
-            elif now is None or now.status != CANDIDATE or now.command != item.command or now.worktree != item.worktree:
-                entry["outcome"] = "skipped: " + (now.reason if now else "no longer present")
-            elif refused := removal_refused(item, run):
-                entry["outcome"] = "skipped: " + refused
-            else:
-                before = free()
-                result = run(item.command, capture_output=True, text=True, timeout=3600, env=git_environment())
-                after = free()
-                entry["outcome"] = "removed" if result.returncode == 0 else f"failed ({result.returncode}): {result.stderr.strip()[:300]}"
-                entry["freeBefore"], entry["freeAfter"] = before, after
-                entry["freed"] = None if before is None or after is None else after - before
-                removed += result.returncode == 0
-                allocated += item.size if result.returncode == 0 else 0
-            record_removal(ledger, entry, out)
+    started = last = free()
+    current = {}  # each category's items as the rules find them now
+    def checked(category):
+        if category not in current:
+            progress(f"Checking the {category} candidates again.", force=True)
+            current[category] = {found.path: found for found in fresh(category)}
+        return current[category]
+    def attempt(item):
+        nonlocal removed, allocated, last
+        now = current[item.category].get(item.path)
+        entry = removal_entry(item, answered)
+        if item.location and not os.path.lexists(item.location):
+            # Removed with an earlier item, as a pool's template goes with its kind's last member.
+            entry["outcome"] = "skipped: already removed with an earlier item"
+        elif now is None or now.status != CANDIDATE or now.command != item.command or now.worktree != item.worktree:
+            entry["outcome"] = "skipped: " + (now.reason if now else "no longer present")
+        elif refused := removal_refused(item, run):
+            entry["outcome"] = "skipped: " + refused
+        else:
+            before = free()
+            result = run(item.command, capture_output=True, text=True, timeout=3600, env=git_environment())
+            after = free()
+            entry["outcome"] = "removed" if result.returncode == 0 else f"failed ({result.returncode}): {result.stderr.strip()[:300]}"
+            entry["freeBefore"], entry["freeAfter"] = before, after
+            entry["freed"] = None if before is None or after is None else after - before
+            removed += result.returncode == 0
+            allocated += item.size if result.returncode == 0 else 0
+            if after is not None: last = after
+        record_removal(ledger, entry, out)
+    reached, left = False, 0
+    if goal is None:
+        for category, title in CATEGORIES.items():
+            group = [item for item in items if item.category == category and item.status == CANDIDATE]
+            if not group: continue
+            out(f"Removing {len(group)} {title.lower()} candidates, {human(sum(item.size for item in group))}"
+                + (f", on the approval {answered}." if answered else "."))
+            checked(category)
+            for place, item in enumerate(group, 1):
+                progress(f"Removing {place} of {len(group)} {item.category} candidates: {item.path}", force=True)
+                attempt(item)
+    else:
+        order = deletion_order(items)
+        out(f"Removing up to {len(order)} candidates, {human(sum(item.size for item in order))} allocated, "
+            "the likeliest to free space first, until measured free space reaches "
+            f"{human(goal)}" + (f", on the approval {answered}." if answered else "."))
+        for place, item in enumerate(order, 1):
+            checked(item.category)
+            progress(f"Removing {place} of {len(order)} candidates: {item.path}", force=True)
+            attempt(item)
+            if last is not None and last >= goal:
+                reached, left = True, len(order) - place
+                break
     out(f"Removed {removed} items; the record of every decision is in {ledger}.")
     ended = free()
     if started is not None and ended is not None:
@@ -1007,6 +1046,18 @@ def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, p
     else:
         out(f"The volume's free space could not be read, so only the removed items' allocated size is known: "
             f"{human(allocated)}.")
+    if goal is not None:
+        if reached:
+            out(f"Stopped at the goal: measured free space {human(last)} reached {human(goal)}; "
+                f"{left} further candidates were left in place.")
+        elif ended is None:
+            out(f"Every candidate was tried and the free space could not be read, so whether the {human(goal)} goal "
+                "was reached is unknown.")
+        elif ended >= goal:
+            out(f"Every candidate was tried and measured free space is {human(ended)}, at the {human(goal)} goal.")
+        else:
+            out(f"Every candidate was tried and measured free space is {human(ended)}, still {human(goal - ended)} short "
+                f"of the {human(goal)} goal. Nothing more can be removed under the rules; free the rest by hand.")
     return removed
 
 
@@ -1064,20 +1115,22 @@ def execute(args, run=subprocess.run, out=print):
                                                   f"{human(pressure.low)}; finding how far to shorten idle limits.",
                                                   force=True)
         items, pressure = loosen(host, sizes, items, pressure.free, pressure.low, pressure.goal)
+    goal = pressure.goal if pressure and pressure.free < pressure.low else None
     if args.dry_run: items = [item for item in items if item.status == CANDIDATE]
     if args.json:
         out(json.dumps({"volume": volume, "pressure": pressure and {"basis": "allocated", **asdict(pressure)},
                         "items": [asdict(item) for item in items]}, indent=2))
     elif args.dry_run:
         if pressure and pressure.free < pressure.low: pressure.report(out)
-        plan(items, out)
+        plan(items, out, goal)
     else:
         report(items, volume, sizes.unreadable, args.min_size_mb * 1024 * 1024, out, pressure)
     if args.delete:
         ledger = ledger_path(host.home)
         cutoff = host.cutoff
         delete(items, lambda category: collect([category], measure=False, cutoff=cutoff)[2], ledger, out=out, run=run,
-               approval=args.yes, progress=progress)
+               approval=args.yes, progress=progress,
+               goal=goal)
     return 0
 
 

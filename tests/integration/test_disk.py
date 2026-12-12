@@ -535,8 +535,8 @@ class CommandTests(Extended):
 
 
 class PressureTests(Extended):
-    """Under the low-space trigger the idle limits shorten as little as the goal needs, the least recently used
-    first (owner's decision, 2026-11-26)."""
+    """Under the low-space trigger every idle limit shortens to its floor, the likeliest to free space go first and
+    deletion stops at the measured goal (owner's decisions, 2026-11-26 and 2026-12-12)."""
     GIB = disk.GIB
 
     def aged(self, idles):
@@ -557,52 +557,99 @@ class PressureTests(Extended):
                                           int(goal * self.GIB))
         return {item.path: item for item in found}, pressure, host
 
-    def test_the_limits_shorten_only_as_far_as_the_goal_needs_the_least_recently_used_first(self):
+    def test_every_item_past_its_floor_is_a_candidate_whatever_the_goal_needs(self):
         days = 86400
         idles = [("old", 8 * days, 5), ("week", 6 * days, 20), ("days", 3 * days, 20), ("hours", 5 * 3600, 20),
                  ("now", 600, 20)]
         items, pressure, host = self.loosened(idles, free=40, goal=80)
-        # 5 GiB at the standard limit; 35 more reach 80 GiB free, which "week" and "days" give.
-        self.assertEqual({path for path, item in items.items() if item.status == disk.CANDIDATE}, {"old", "week", "days"})
+        # Allocated size overstates what clones free, so the plan does not stop where its sum reaches the goal.
+        self.assertEqual({path for path, item in items.items() if item.status == disk.CANDIDATE},
+                         {"old", "week", "days", "hours"})
+        self.assertEqual(items["now"].status, disk.KEPT)  # within IDLE_FLOOR
         self.assertEqual(pressure.standard, 5 * self.GIB)
-        self.assertEqual(pressure.needed, 35 * self.GIB)
-        self.assertEqual(pressure.reached, 45 * self.GIB)
-        self.assertLess(pressure.cutoff, 3 * days)
-        self.assertGreater(pressure.cutoff, 5 * 3600)
-        self.assertEqual(host.cutoff, pressure.cutoff)
-        self.assertIn("loosened: 40.0 GiB free is under 50.0 GiB, so idle limits shorten", items["days"].reason)
+        self.assertEqual(pressure.reached, 65 * self.GIB)
+        self.assertEqual(pressure.cutoff, 0.0)
+        self.assertEqual(host.cutoff, 0.0)
+        self.assertIn("loosened: 40.0 GiB free is under 50.0 GiB, so every idle limit shortens to its floor",
+                      items["days"].reason)
         self.assertNotIn("loosened", items["old"].reason)  # a candidate under the standard rules
         lines = []
         pressure.report(lines.append)
-        self.assertIn("45.0 GiB of allocated space", lines[1])
-        self.assertIn("covers the 40.0 GiB shortfall by allocated size", lines[1])
-
-    def test_an_unreachable_goal_shortens_to_the_floor_and_no_further(self):
-        items, pressure, _ = self.loosened([("hours", 5 * 3600, 1), ("now", 600, 1)], free=10)
-        self.assertEqual(items["hours"].status, disk.CANDIDATE)
-        self.assertEqual(items["now"].status, disk.KEPT)  # within IDLE_FLOOR
-        self.assertLess(pressure.reached, pressure.needed)
-        lines = []
-        pressure.report(lines.append)
-        self.assertIn("1.0 GiB of allocated space", lines[1])
-        self.assertIn("falls 89.0 GiB short", lines[1])
+        self.assertIn("lists every candidate down to the floors, 65.0 GiB of allocated space", lines[1])
+        self.assertIn("40.0 GiB must be freed to reach the 80.0 GiB goal", lines[1])
+        self.assertIn("stops as soon as measured free space reaches the goal", lines[1])
         self.assertIn("How much space the removals can free is unknown", lines[1])
 
-    def test_enough_free_space_or_enough_standard_candidates_keep_the_standard_limits(self):
+    def test_enough_free_space_or_no_trigger_keeps_the_standard_limits(self):
         idles = [("old", 8 * 86400, 60), ("days", 3 * 86400, 20)]
-        for free in (50, 45):
-            items, pressure, host = self.loosened(idles, free=free)
-            self.assertEqual(items["days"].status, disk.KEPT, free)
-            self.assertIsNone(pressure.cutoff)
-            self.assertIsNone(host.cutoff)
-        lines = []
-        pressure.report(lines.append)
-        self.assertIn("the standard rules stay in force based on allocated size", lines[0])
-        self.assertIn("60.0 GiB of allocated space", lines[1])
-        self.assertIn("How much space the removals can free is unknown", lines[1])
+        items, pressure, host = self.loosened(idles, free=50)
+        self.assertEqual(items["days"].status, disk.KEPT)
+        self.assertIsNone(host.cutoff)
+        # Under the trigger the standard candidates no longer end the search: everything up to the floors is listed.
+        items, pressure, _ = self.loosened(idles, free=45)
+        self.assertEqual(items["days"].status, disk.CANDIDATE)
         # The trigger at 0 keeps the standard limits however little is free.
         items, pressure, _ = self.loosened(idles[1:], free=1, low=0)
         self.assertEqual(items["days"].status, disk.KEPT)
+        self.assertIsNone(pressure.cutoff)
+        # With nothing past a floor, the standard rules stay.
+        items, pressure, host = self.loosened([("now", 600, 1)], free=10)
+        self.assertIsNone(host.cutoff)
+        lines = []
+        pressure.report(lines.append)
+        self.assertIn("no rule's idle limit can shorten further", lines[0])
+
+    def test_pressure_deletes_the_items_that_free_real_space_first_and_a_group_together(self):
+        def item(name, idle, rank=0, group=None, status=disk.CANDIDATE):
+            return disk.Item("scratch", name, status, "test", 1, ["true"], idle, rank=rank, group=group)
+        found = [item("lone-old", 900, rank=1), item("cache", 100), item("kind-a", 500, rank=0, group="a"),
+                 item("kind-a-template", 100, rank=0, group="a"), item("old-cache", 800),
+                 item("lone-new", 50, rank=1), item("kept", 1000, status=disk.KEPT)]
+        self.assertEqual([found.path for found in disk.deletion_order(found)],
+                         ["old-cache", "kind-a", "kind-a-template", "cache", "lone-old", "lone-new"])
+
+    def test_pressure_deletion_stops_when_measured_free_space_reaches_the_goal(self):
+        names = ["a", "b", "c"]
+        made = [disk.Item("scratch", name, disk.CANDIDATE, "test", 50, ["true"], idle)
+                for name, idle in zip(names, (3, 2, 1))]
+        readings = iter([10, 10, 14, 14, 16, 16, 19, 19, 19])
+        lines, ran = [], []
+        def run(command, **options):
+            ran.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+        disk.delete(made, lambda category: made, self.ledger, out=lines.append, run=run, free=lambda: next(readings),
+                    goal=15)
+        entries = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+        self.assertEqual([entry["path"] for entry in entries], ["a", "b"])  # 14 < 15, then 16 reaches it
+        self.assertEqual(len(ran), 2)
+        self.assertIn("Stopped at the goal: measured free space 16 B reached 15 B; 1 further candidates", lines[-1])
+
+    def test_pressure_deletion_that_runs_out_of_candidates_says_it_is_still_short(self):
+        made = [disk.Item("scratch", "a", disk.CANDIDATE, "test", 50, ["true"], 1)]
+        readings = iter([10, 10, 12, 12])
+        lines = []
+        run = lambda command, **options: subprocess.CompletedProcess(command, 0, "", "")
+        disk.delete(made, lambda category: made, self.ledger, out=lines.append, run=run, free=lambda: next(readings),
+                    goal=100)
+        self.assertIn("Every candidate was tried and measured free space is 12 B, still 88 B short of the 100 B goal",
+                      lines[-1])
+
+    def test_without_the_trigger_delete_goes_by_category_and_never_stops_early(self):
+        readings = iter([1000] * 20)
+        lines = []
+        disk.delete(self.collect(), lambda category: self.collect(categories=[category]), self.ledger,
+                    out=lines.append, free=lambda: next(readings))
+        self.assertEqual(sum(line.startswith("removed:") for line in lines), 2)
+        self.assertNotIn("goal", " ".join(lines))
+
+    def test_the_plan_says_it_lists_everything_up_to_the_floors(self):
+        lines = []
+        disk.plan(self.collect(), lines.append, goal=100 * self.GIB)
+        self.assertIn("lists everything up to the floors", lines[1])
+        self.assertIn("stops when measured free space reaches 100.0 GiB", lines[1])
+        lines.clear()
+        disk.plan(self.collect(), lines.append)
+        self.assertNotIn("floors", " ".join(lines))
 
     def test_the_window_never_lengthens_a_limit_or_shortens_it_below_its_floor(self):
         host = self.host()

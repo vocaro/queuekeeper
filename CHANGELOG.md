@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- When free space is under `QUEUEKEEPER_DISK_LOW_GB`, `qk disk --dry-run` and `--delete` now plan every item down to its idle floor, not only as many as the allocated sizes need to reach `QUEUEKEEPER_DISK_GOAL_GB`, and `--delete` removes the items most likely to free space first (DerivedData, caches, runtimes and a pool's whole simulator kind before a lone pool member), then stops as soon as the measured free space reaches the goal. If every candidate is removed and free space is still short, it says so with the measured numbers. Above the trigger nothing changes (vocaro/queuekeeper#386).
 - With the notify feature on, a device declared always reachable (`--absent error`) that no Mac reaches now raises an alert through the `stuck` rule, titled "Doctor reports an error", once `qk doctor` has reported it for five minutes. Before, the error showed only in `qk doctor`, `qk devices status` and `qk queue health` (vocaro/queuekeeper#518).
 - The dashboard's Farm tab shows an idle iPhone or iPad listed by cable or network as connected, as `qk devices status` judges it, instead of disconnected while Xcode's device tunnel is closed.
 - When free space is under `QUEUEKEEPER_DISK_LOW_GB`, `qk disk` now shortens the idle limit for a pool's whole simulator kind down to 1 hour, as for other items, instead of 24 hours. An unused runtime keeps its 24-hour floor (vocaro/queuekeeper#408).
