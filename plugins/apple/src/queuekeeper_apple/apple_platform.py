@@ -111,10 +111,6 @@ class Apple(platforms.Platform):
     def listing_there(self, host):
         return device_listing.read_there(host)[0]
 
-    def connections(self):
-        from .observations import read_connections
-        return read_connections()
-
     def pool(self, root):
         from .simulators import pool
         return pool.configured(root)

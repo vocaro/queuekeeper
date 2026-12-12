@@ -164,9 +164,20 @@ def summary(repository):
 
 KINDS = {"ordinary": "Shared", "wholeHost": "Whole host", "exclusive": "Exclusive"}
 CONNECTIONS = {"connected": "Connected", "disconnected": "Disconnected", "connecting": "Connecting",
-               "unavailable": "Unavailable", "notDetected": "Not detected", "unknown": "Connection unknown"}
+               "unavailable": "Unavailable", "notDetected": "Not detected", "unknown": "Connection unknown",
+               "undeclaredWay": "Not by a declared way"}
+# A declared device no Mac reaches, by its absence's state (reach.absence) and, once unreachable, what its declaration
+# makes that.
+ABSENT = {"settling": "Just lost", "unknown": "Not known", ("unreachable", "offline"): "Offline, allowed",
+          ("unreachable", "error"): "Unreachable"}
 TRANSPORTS = {"localNetwork": "Network", "network": "Network", "wired": "USB", "usb": "USB"}
-RESERVATIONS = {"released": "Unreserved", "held": "Reserved", "reserved": "Reserved"}
+RESERVATIONS = {"released": "Unreserved", "held": "Reserved", "reserved": "Reserved", "active": "Reserved · running",
+                "orphan": "Needs recovery", "uncertain": "Needs recovery"}
+RECOVERY = {"orphan": "Its run ended while holding it: `qk devices recover` puts it right",
+            "uncertain": "What its last run changed is not yet proven put back: `qk devices recover`"}
+# The badge each standing draws, and the standings drawn faded, not reached.
+BADGES = {"good": "✓", "bad": "✕", "warning": "!", "reserved": ""}
+FADED = ("bad", "offline")
 ICONS = ("laptop", "desktop", "iphone", "ipad")
 MOST_CELLS = 12  # the most slots the flow map draws a cell for
 
@@ -177,7 +188,10 @@ def whole(value):
 
 
 def icon(kind, standing, label):
-    return {"kind": kind if kind in ICONS else "other", "badge": standing, "label": label}
+    """A Mac's or device's icon: its kind, the badge its standing draws (none for one without), whether it is drawn
+    faded, and its label."""
+    return {"kind": kind if kind in ICONS else "other", "badge": standing if standing in BADGES else None,
+            "glyph": BADGES.get(standing, ""), "faded": standing in FADED, "label": label}
 
 
 def work(found, host_, repository, running):
@@ -260,20 +274,26 @@ def host_words(found, repository):
 
 
 def device_words(device):
-    """A recorded device as its row draws it."""
+    """A recorded device as its row draws it: how the farm's Macs reach it, as `qk devices status` judges it (the
+    devices provider's observations), and its reservation."""
     connection = device.get("connection") or "unknown"
     standing = health.device_standing(device)
-    said = CONNECTIONS.get(connection, "Connection unknown")
-    over = TRANSPORTS.get(device.get("transport")) if connection == "connected" else None
+    absence = device.get("absence") or {}
+    gone = absence.get("state") not in (None, "reached")
+    said = (ABSENT.get(absence["state"]) or ABSENT.get((absence["state"], absence.get("absent")), "Unreachable")) if gone \
+        else CONNECTIONS.get(connection, "Connection unknown")
+    over = TRANSPORTS.get(device.get("transport")) if connection == "connected" and not gone else None
+    elsewhere = f"on {device['mac']}" if over and device.get("mac") and not device.get("here") else None
     return {**device, "standing": standing,
-            "icon": icon(device.get("kind"), standing, f"{device.get('model') or device.get('kind') or 'device'}, "
-                                                       f"{CONNECTIONS.get(device.get('connection'), 'connection unknown')}"),
+            "icon": icon(device.get("kind"), standing, f"{device.get('model') or device.get('kind') or 'device'}, {said.lower()}"),
             "sub": " · ".join(part for part in (device.get("model"), device.get("purpose"),
                                                 f"Owner: {device['owner']}" if device.get("owner") else None,
                                                 f"Expected release: {device['releaseBy']}" if device.get("releaseBy") else None,
                                                 words.plural(device["waiting"], "recorded waiter") if device.get("waiting") else None) if part),
-            "connectionSaid": said + (f" · {over}" if over else ""), "connectionTone": connection,
-            "reservationSaid": RESERVATIONS.get(device.get("state"), device.get("state"))}
+            "connectionSaid": " · ".join(filter(None, (said, over, elsewhere))), "connectionTone": connection,
+            "connectionTitle": absence.get("said") or "How the farm's Macs reach it, as `qk devices status` reads them",
+            "reservationSaid": RESERVATIONS.get(device.get("state"), device.get("state")),
+            "reservationTitle": RECOVERY.get(device.get("state"), "Reservation status")}
 
 
 def devices_words(record):
@@ -282,7 +302,7 @@ def devices_words(record):
     shown = {"devices": [device_words(one) for one in record.get("devices") or []],
              "checked": ["Checked ", words.at(record["checkedAt"], "ago")] if record.get("checkedAt") else None}
     if record.get("error"): shown["error"] = record["error"]
-    if record.get("connectionError"): shown["connectionError"] = f"Connection status could not be checked: {record['connectionError']}"
+    if record.get("connectionError"): shown["connectionError"] = f"No Mac's devices could be read: {record['connectionError']}"
     if record.get("deferredTo"):
         shown["deferred"] = (f"Physical-device reservations are managed on {record['deferredTo']}. "
                              "Open its dashboard to see those reservations.")

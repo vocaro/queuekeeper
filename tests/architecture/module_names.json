@@ -86,7 +86,6 @@
     "queuekeeper_apple.doctor",
     "queuekeeper_apple.flakes",
     "queuekeeper_apple.lane",
-    "queuekeeper_apple.observations",
     "queuekeeper_apple.run_results",
     "queuekeeper_apple.settings",
     "queuekeeper_apple.shims",

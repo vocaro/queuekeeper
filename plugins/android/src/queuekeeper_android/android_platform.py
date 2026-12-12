@@ -159,13 +159,6 @@ class Android(platforms.Platform):
             raise RuntimeError(f"its adb listing exited {done.returncode}" + (f": {said[-1][-300:]}" if said else ""))
         return reached(done.stdout)
 
-    def connections(self):
-        states = {"device": "connected", "unauthorized": "unavailable", "offline": "disconnected",
-                  "connecting": "connecting", "authorizing": "connecting"}
-        return {serial: {"connection": states.get(device["state"], "unknown"), "transport": device["transport"],
-                         "kind": "other", "model": device["model"]}
-                for serial, device in self.listing_here().items()}
-
 
 PLATFORM = Android()
 # Whatever imports this module names Android devices as the plugin does, so the platform is switched on here.

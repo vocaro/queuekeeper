@@ -173,12 +173,11 @@ QK.panel("farm", {
             h("span", { class: "tnum" }, one.size), h("span", { class: "sub tnum" }, one.uptime)))),
           h("p", { class: "sub" }, found.footnote)) : null);
     }
-    // A Mac's or device's icon, by its kind, with a badge for how it stands: good, bad (faded), warning or reserved.
-    const BADGES = { good: "✓", bad: "✕", warning: "!", reserved: "" };
+    // A Mac's or device's icon, by its kind, with the badge, glyph and fading farm.py's icon gives it.
     function icon(found) {
-      return h("span", { class: "device-icon" + (found.badge === "bad" ? " off" : ""), role: "img", "aria-label": found.label },
+      return h("span", { class: "device-icon" + (found.faded ? " off" : ""), role: "img", "aria-label": found.label },
         h("img", { src: "/static/device-" + found.kind + ".svg", alt: "" }),
-        found.badge ? h("span", { class: "badge " + found.badge, "aria-hidden": "true" }, BADGES[found.badge]) : null);
+        found.badge ? h("span", { class: "badge " + found.badge, "aria-hidden": "true" }, found.glyph) : null);
     }
     // Each slot as a cell, filled in its project's hue when held and underlined when guaranteed.
     function cells(found) {
@@ -213,8 +212,8 @@ QK.panel("farm", {
             icon(device.icon),
             h("span", null, h("b", null, device.name), h("div", { class: "sub wrap" }, device.sub)),
             h("span", { class: "device-status" },
-              h("span", { class: "pill " + device.connectionTone, title: "Connection status reported by Xcode" }, device.connectionSaid),
-              h("span", { class: "pill", title: "Reservation status" }, device.reservationSaid))))) : record.empty ? h("p", { class: "sub" }, record.empty) : null,
+              h("span", { class: "pill " + device.connectionTone, title: device.connectionTitle }, device.connectionSaid),
+              h("span", { class: "pill", title: device.reservationTitle }, device.reservationSaid))))) : record.empty ? h("p", { class: "sub" }, record.empty) : null,
         ]),
       data.read ? h("p", { class: "sub" }, QK.said(data.read)) : null);
   },

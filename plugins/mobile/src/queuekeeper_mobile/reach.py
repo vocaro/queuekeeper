@@ -187,7 +187,9 @@ def seen_on(udid, reading, declaration=None):
     if "error" in reading: return {**base, "state": "unread", "detail": reading["error"]}
     device = reading["devices"].get(udid)
     if device is None: return {**base, "state": "unlisted", "detail": "not listed"}
-    found = {**base, "way": device["way"], "transport": device["transport"]}
+    found = {**base, "way": device["way"], "transport": device["transport"],
+             # The platform's own state, where its listing gives one, such as adb's unauthorized.
+             **({"listed": device["state"]} if device.get("state") else {})}
     if device["way"] is None:
         return {**found, "state": "other", "detail": f"listed, by no way a Mac may reach it ({device['transport'] or 'no transport'})"}
     if declaration is not None and device["way"] not in (declaration.get("reach") or []):

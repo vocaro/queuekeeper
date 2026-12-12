@@ -14,7 +14,7 @@ from unittest.mock import patch
 import host_isolation  # noqa: F401
 from queuekeeper import remote
 from queuekeeper_android import adb, android_platform, device_notifications, sdk, settings
-from queuekeeper_mobile import devices, platforms
+from queuekeeper_mobile import devices, observations, platforms, reach
 
 PIXEL = "33041FDH2000QK"
 LISTING = """List of devices attached
@@ -132,7 +132,12 @@ class Names(unittest.TestCase):
             listing.flush()
             with patch.dict(os.environ, {android_platform.LISTING: listing.name}):
                 self.assertIn(PIXEL, android_platform.PLATFORM.listing_here())
-                self.assertEqual(android_platform.PLATFORM.connections()["R3CT40ABCDE"]["connection"], "unavailable")
+                # Reach takes an unauthorized device as reached, by the way adb lists it, and the Farm tab's row
+                # (queuekeeper_mobile.observations) says it is unavailable from adb's own state.
+                reading = {"mac": "here", "devices": android_platform.PLATFORM.listing_here()}
+                seen = reach.seen_on("R3CT40ABCDE", reading)
+                self.assertEqual((seen["state"], seen["listed"]), ("reached", "unauthorized"))
+                self.assertEqual(observations.connection([seen])[0], "unavailable")
 
     def test_a_farm_mac_lists_devices_using_its_sdk_root_or_intel_homebrew_sdk(self):
         with tempfile.TemporaryDirectory() as folder:
