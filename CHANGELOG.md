@@ -17,6 +17,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - An accepted `qk admissions withdraw REQUEST` is retained in a process-bound receipt, so rebuilding or pruning a waiting queue entry cannot forget the cancellation and admit the command later.
 
 - `qk admissions withdraw REQUEST` can withdraw a farm-only `--offload-wait` lane between remote offers. Its sender publishes the request in `qk admissions now` without reserving local slots; an in-flight offer still refuses withdrawal.
+- `qk agents pane setup` installs the Claude pane from the current pinned copy (or release checkout), migrates an older local marketplace, and records only its changes for `qk agents pane remove` to undo. `qk agents pane check` and `qk agents check` report its installation and source; an absent `claude` command changes nothing.
 
 - `qk run` and `qk admit` read macOS process start times from the kernel when its timestamp format matches `ps`, preserving PID identity comparisons and the `ps` fallback for other locales or when the kernel cannot answer (#493).
 

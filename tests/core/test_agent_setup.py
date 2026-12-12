@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class Agents(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("queuekeeper.agent_pane.main", return_value=0))
         self.root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
         without = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}

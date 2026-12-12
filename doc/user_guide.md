@@ -5279,8 +5279,25 @@ In Claude Code and the Claude desktop app's Code tab, a pane beside the chat sho
 without leaving the session: the queue's verdict and when it should clear, what needs attention,
 this session's own entries with each one's place in line and when it may land, the round being
 tested, and the line of entries waiting. It draws the dashboard's data and makes no model calls. If
-your installed `qk` follows Queuekeeper's `main`, run it once to prepare the current copy, then
-install the pane from the link that follows that copy:
+you have the `claude` command, install it once for your user with:
+
+```sh
+qk agents pane setup
+```
+
+This prepares the current pinned copy and installs the pane from its moving link, or from the
+release checkout when Queuekeeper is installed at a release tag. Run it again to move a marketplace
+previously added from the shared checkout. `qk agents pane check` and `qk agents check` say whether it
+is installed, enabled, and which copy it reads. If `claude` is absent, these commands say so and
+change nothing. `qk agents pane remove` uses a user-level receipt to undo only setup's additions,
+restoring an earlier local marketplace and disabled state. It keeps plugin data and refuses to
+undo a marketplace someone changed afterwards. Project-level `qk agents remove` leaves this shared
+user installation alone. A failed or interrupted Claude command leaves its intent in the receipt;
+removal refuses unconfirmed ownership and keeps the data for review. Setup retries a failed step
+only when the inventory still shows that step did not happen.
+
+As a manual fallback, if your installed `qk` follows Queuekeeper's `main`, run it once to prepare
+the current copy, then install the pane from the link that follows that copy:
 
 ```sh
 claude plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/claude-pane

@@ -442,6 +442,8 @@ def check(root, args):
                 print(f"{path}: the {EVENTS[name][0]} hook `{command}` runs its launcher by a path relative to the "
                       "session's directory, so it fails once a session leaves the project root; `qk agents setup` "
                       "anchors it on $CLAUDE_PROJECT_DIR")
+    from . import agent_pane
+    agent_pane.main("check")  # Informational: the pane is a separate, user-level setup.
     return 0 if rule and hooked[SESSION_START] and not broken and not wrong else 1
 
 
@@ -487,7 +489,12 @@ def main(argv, project=None):
                                 "(default qk; for example python3 scripts/qk). A path in it relative to the project is anchored "
                                 "on $CLAUDE_PROJECT_DIR, so that the hooks run wherever the session has gone")
             action.add_argument("--force", action="store_true", help="replace a block edited since it was written")
+    pane = actions.add_parser("pane", help="install, check or undo the user-level Claude pane")
+    pane.add_argument("operation", choices=("setup", "check", "remove"))
     args = parser.parse_args(argv)
+    if args.action == "pane":
+        from . import agent_pane
+        return agent_pane.main(args.operation)
     if getattr(args, "launcher", "qk") and not shlex.split(getattr(args, "launcher", "qk")):
         parser.error("--launcher names no command")
     root = toplevel(Path(project or ".").resolve())

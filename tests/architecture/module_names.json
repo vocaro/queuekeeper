@@ -3,6 +3,7 @@
     "queuekeeper",
     "queuekeeper.agent_cli",
     "queuekeeper.agent_logs",
+    "queuekeeper.agent_pane",
     "queuekeeper.agent_results",
     "queuekeeper.budgets",
     "queuekeeper.checkout",
