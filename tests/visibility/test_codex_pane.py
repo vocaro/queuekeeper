@@ -63,3 +63,24 @@ class CodexPane(unittest.TestCase):
         self.assertEqual(unbound["waiting"], [])
         self.assertEqual(claude["waiting"][0], {**other, "yours": False, "linePlace": 1})
         self.assertEqual(claude["waitingRemainder"], "and 2 more")
+
+    def test_the_verdict_keeps_the_reason_apart_from_the_queue_activity(self):
+        verdict = {"kind": "verdict", "label": "Stuck", "level": "danger",
+                   "text": "iPad can't be reached.", "summary": "Testing 1 entry."}
+        pane = command.pane_sections([verdict], [], MINE, own_only=True)
+        self.assertEqual(pane["verdictReason"], "iPad can't be reached.")
+        self.assertEqual(pane["verdict"]["summary"], "Testing 1 entry.")
+        self.assertIsNone(command.pane_sections([{**verdict, "level": "ok"}], [], MINE)["verdictReason"])
+
+    def test_the_round_is_queue_wide_even_without_entries_from_this_chat(self):
+        gate = {"title": "Current batch", "state": "waiting", "entries": ["other"], "shows": ["other"]}
+        testing = {"id": "testing", "rows": [{"id": "other", "title": "Another entry", "session": OTHER}],
+                   "gates": [gate]}
+        sections = [{"kind": "lists", "groups": [testing]}]
+        for session in (MINE, ""):
+            pane = command.pane_sections(sections, [], session, own_only=True)
+            self.assertEqual(pane["roundSummary"], "1 gate · 1 testing")
+            self.assertEqual(pane["gates"], [{"title": "Current batch", "state": "waiting"}])
+            self.assertEqual(pane["mine"], [])
+        pane = command.pane_sections([{"kind": "lists", "groups": [{**testing, "gates": []}]}], [], MINE, own_only=True)
+        self.assertEqual(pane["roundSummary"], "1 testing")

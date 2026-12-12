@@ -2795,9 +2795,9 @@ Both conversation panes use `command.pane` and `pane_sections` for a single snap
 fold, the round summary and the waiting list. Claude calls `qk dashboard pane`; the Codex plugin
 starts `qk dashboard codex-mcp`, a local stdio server that advertises a thread entry point and serves
 the HTML in `static/codex-pane.html`. The Codex pane asks the MCP Apps bridge for fresh readings
-while visible and scopes its entries and gates to the chat. The server uses the host's thread ID
-when present, then an explicit chat link; without either it returns only the verdict and general
-queue notices. Both panes read locally without the web server.
+while visible. It shows the selected queue's verdict and its reason, with queue-wide gate progress
+and entries scoped to the chat. The server uses the host's thread ID when present, then an explicit
+chat link. Without either it returns the verdict, current round, and general queue notices. Both panes read locally without the web server.
 
 Sections are plain JSON, with no markup, style names or addresses. **Draw every text as text, never
 as markup**, since subjects and reasons are whatever was committed or logged. A key with nothing to

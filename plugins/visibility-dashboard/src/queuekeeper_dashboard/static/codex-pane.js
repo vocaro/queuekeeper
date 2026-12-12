@@ -168,7 +168,9 @@ function render(data) {
   if (data.verdict) {
     const verdict = data.verdict;
     const node = card(verdict.label ? `● ${verdict.label}` : verdict.heading, verdict.level);
-    node.append(element("div", said(verdict.summary ?? verdict.text, now), "muted"));
+    if (data.verdictReason) node.append(element("div", data.verdictReason));
+    if (verdict.summary) node.append(element("div", said(verdict.summary, now), "muted"));
+    else if (!data.verdictReason && verdict.text) node.append(element("div", verdict.text, "muted"));
     if (verdict.forecast?.bar) {
       const {from, to, late} = verdict.forecast.bar;
       const forecast = said(verdict.forecast.text, now);
@@ -181,19 +183,19 @@ function render(data) {
   if (data.notices.length) content.push(folded("notices", data.noticeLine, "", data.notices.map(need => attention(need, now, true)), false));
   if (data.chatBinding) {
     content.push(folded("mine", "This session", said(data.mineSummary, now), data.mine.map(row => entry(row, now))));
-    const round = [...data.notes.map(note => element("div", said(note, now), "muted")), ...data.gates.map(one => gate(one, now))];
-    content.push(folded("round", "Current round", data.roundSummary, round));
-    if (data.waiting.length) {
-      const list = data.waiting.map(row => {
-        const line = element("div", "", "waiting");
-        const subject = element("span", `${row.linePlace}  ${row.title}`);
-        subject.title = row.title;
-        line.append(subject, element("span", row.yours ? "yours" : (row.tag?.repository ?? ""), row.yours ? "yours" : "muted"));
-        return line;
-      });
-      if (data.waitingRemainder) list.push(element("div", data.waitingRemainder, "muted"));
-      content.push(folded("waiting", "Waiting", data.waitingSummary, list));
-    }
+  }
+  const round = [...data.notes.map(note => element("div", said(note, now), "muted")), ...data.gates.map(one => gate(one, now))];
+  content.push(folded("round", "Current round", data.roundSummary, round));
+  if (data.chatBinding && data.waiting.length) {
+    const list = data.waiting.map(row => {
+      const line = element("div", "", "waiting");
+      const subject = element("span", `${row.linePlace}  ${row.title}`);
+      subject.title = row.title;
+      line.append(subject, element("span", row.yours ? "yours" : (row.tag?.repository ?? ""), row.yours ? "yours" : "muted"));
+      return line;
+    });
+    if (data.waitingRemainder) list.push(element("div", data.waitingRemainder, "muted"));
+    content.push(folded("waiting", "Waiting", data.waitingSummary, list));
   }
   queue.replaceChildren(...content);
   status.textContent = `Read at ${clock(new Date(data.at))} · every 10s`;
