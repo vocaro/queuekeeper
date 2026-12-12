@@ -2197,7 +2197,7 @@ at the 95th percentile. From 20:28 to midnight Pacific, the detailed records cha
 the workstation's whole-host wait time to one-slot work queued ahead, 7m58s to busy guaranteed
 slots with CPU below the limit, and 5m10s to busy guaranteed slots at or above the CPU limit.
 Use this interval as an additional reading for D2 and D3. It covers detailed refusals for
-BreezEPUB and EPUBLib gates. Detailed blocker records began around 20:27 on both Macs and cover
+two project gates. Detailed blocker records began around 20:27 on both Macs and cover
 about 24% and 22% of Friday requests with recorded refusals.
 
 On Monday, November 30, from 09:00 to 17:00 Pacific, both journals covered the same working day
@@ -2217,7 +2217,7 @@ and 18m06s on build-host. Another 40 and 13 one-slot requests timed out, respect
 requests spent most of their estimated wait behind a whole-host holder, 44m45s on the workstation
 and 35m26s on build-host.
 
-Use the November 30 window when weighing D2 through D6. EPUBLib was its only whole-host
+Use the November 30 window when weighing D2 through D6. One project was its only whole-host
 gate label. The November 15 baseline covers 24 hours and six gate labels. A comparison of
 the same gate cohort remains open.
 [November 30 measurements in #232](https://github.com/vocaro/queuekeeper/issues/232#issuecomment-7327220862)
@@ -2243,7 +2243,7 @@ whole-host request on December 2 waited 7m15s, of which an estimated 7m10s was b
 one-slot work. All 266 requests with recorded refusals across these six host windows had
 detailed blocker counts.
 
-EPUBLib and BreezEPUB were the only whole-host gate labels from the original six in these
+Two projects were the only whole-host gate labels from the original six in these
 windows. The workstation's two retained journal generations start on November 20, after
 the November 15 baseline. The surviving build-host baseline uses the older wait categories
 and leaves withdrawal scope unrecorded. The new windows show how the cost varied by Mac
@@ -2664,8 +2664,8 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
 `queuekeeper_apple/app_builds.py`. After a gated push, `keep_app` (an `plugins.AFTER_LANDING` hook)
 spawns `qk app keep --after-landing`. Each build runs through `qk admit --here` on this Mac. The store's
 `source/` is a detached worktree locked with the reason "qk app's source checkout for kept app builds"
-(so `qk disk` keeps it); `vocaro-engineering` beside it links to the shared toolkit, and `app.links`
-links other checkouts the build names by relative path. `kept/PLATFORM/SHORT/` holds the newest two
+(so `qk disk` keeps it); `app.links`
+links checkouts the build names by relative path. `kept/PLATFORM/SHORT/` holds the newest two
 builds with `kept.json` (commit, bundle identifier, build time). A keep holds `lock` while it builds, and
 `qk app run` waits on it rather than building alongside. `prepare_steps` accepts one argument list or a
 list of them, as `settings.app` and the schema's `oneOf` for `app.prepare` do; a test checks that the schema and the parser agree.
@@ -2970,8 +2970,7 @@ check either: a maintainer lands its commits through the queue, whose gate tests
 
 Write American English. Queuekeeper itself has no spelling check: a project that wants one lists a
 check of its own as a preflight lane ([preflight lanes](user_guide.md#preflight-lanes),
-[#69](https://github.com/vocaro/queuekeeper/issues/69)). The American English check and its rules
-belong to vocaro-engineering, as `eng spelling`.
+[#69](https://github.com/vocaro/queuekeeper/issues/69)).
 
 ### Docs check
 
@@ -3148,7 +3147,6 @@ project sees.
 ### Copies in each project
 
 Some projects copy `scripts/qk` so their commands can find Queuekeeper without relying on PATH.
-Projects that use the vocaro-engineering toolkit may also carry its `scripts/_engineering.py`.
 A project can use the [installed `qk`](user_guide.md#install) and drop its `scripts/qk` copy.
 Without that file, the worker uses the Queuekeeper checkout's `bin/qk` for its own lane dispatch.
 Explicit commands in the project still run as written. To remove a copy:
@@ -3167,15 +3165,13 @@ Explicit commands in the project still run as written. To remove a copy:
    The project's pre-push hook needs the same fallback when it calls Queuekeeper. The worker runs
    the hook itself, through `git hook run pre-push` with the round's environment (`pre_push`),
    and then pushes with `--no-verify`, so `QUEUEKEEPER_ROOT` names the worker's copy. A hook that
-   loads `~/Development/queuekeeper` by its path does not follow it, and a pinned plugin such as
-   vocaro-engineering's refuses because Queuekeeper "was already loaded from another checkout"
+   loads `~/Development/queuekeeper` by its path does not follow it, and a pinned plugin can refuse
+   because Queuekeeper "was already loaded from another checkout"
    (exit 70). That happens after the gate has passed, so the landing fails at the push. Hooks that
    only a developer runs, such as post-checkout or a SessionStart hook, can use the installed `qk`.
 2. Remove the copy on the project branch. From that checkout, run `qk doctor`, verify the
    affected lanes through admission and land the migration through the project's queue.
    Check the landing to confirm the worker ran the expected lanes without the copy.
-
-Review callers of the vocaro-engineering toolkit's `scripts/_engineering.py` separately.
 
 When `qk doctor` loads Queuekeeper from a checkout, its `notes` flag a differing `scripts/qk`
 copy with Queuekeeper's launcher header and name the source it compared. A project can keep that

@@ -2252,7 +2252,7 @@ class PoolTests(unittest.TestCase):
         del value["devices"][template]["template"]["voices"]
         self.path.write_text(json.dumps(value))
         self.assertEqual([(current, why) for _, current, why in pool.templates()],
-                         [(False, "it was warmed before templates settled the system's voices (vocaro-engineering#172)")])
+                         [(False, "it was warmed before templates settled the system's voices")])
         lease = pool.take(DUO, RUNTIME, purpose="Tests")
         self.assertEqual(self.simctl.deleted(), [old])
         new = devices.Record(self.path).entry(template)["device"]

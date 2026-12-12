@@ -102,8 +102,8 @@ def alive(pid):
 @functools.cache
 def this_mac():
     """This Mac's name as a run records it: its LocalHostName (offload_host.mac_name), which stays as it is while the
-    kernel's host name, socket.gethostname(), follows the network and can change during a run, as it did from
-    Trevors-MacBook-Pro-715.local to another name across a sleep (vocaro/queuekeeper#347)."""
+    kernel's host name, socket.gethostname(), follows the network and can change during a run, including across a
+    sleep (vocaro/queuekeeper#347)."""
     return offload_host.mac_name()
 
 

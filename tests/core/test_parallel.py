@@ -1441,14 +1441,14 @@ class LaneGroupTests(unittest.TestCase):
             with self.subTest(group):
                 self.configure({**lanes, "inner": {"parallel": ["one"]}, "group": group})
                 self.assertEqual(self.run_lane("group")[0], 2)
-        # A group that gives buildHost, which vocaro-engineering#58 removed, is refused for it, true or false.
+        # A group that gives buildHost, which has been removed, is refused for it, true or false.
         for value in [True, False]:
             with self.subTest(buildHost=value):
                 self.configure({**lanes, "group": {"parallel": ["heavy", "one"], "resource": "exclusive",
                                                    "buildHost": value}})
                 status, said = self.run_lane("group")
                 self.assertEqual(status, 2, said)
-                self.assertIn("queuekeeper.json gives group \"buildHost\", which vocaro-engineering#58 removed", said)
+                self.assertIn("queuekeeper.json gives group \"buildHost\", which has been removed", said)
         # The positive controls, the second the group above without buildHost.
         # A group that gives no resource is heavy, as its lanes are (the owner's decision, 2026-11-07).
         for group in ({"parallel": ["one", "two"], "jobs": 1}, {"parallel": ["heavy", "one"], "resource": "exclusive"},

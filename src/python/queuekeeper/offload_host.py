@@ -591,6 +591,8 @@ def adopt_root(root, earlier=EARLIER_ROOT, home=None):
         # Moved already, by a toolkit that left no link: its checkouts' build state still names the old path.
         if not old.exists() and (new / "checkouts").is_dir() and link(old, new): return {"moved": False, "linked": str(old)}
         return {"moved": False}
+    if not (old / "checkouts").is_dir() or not any((old / "repositories").glob("*.git")):
+        return {"moved": False, "left": f"{old} stays: it does not have a recognizable earlier farm layout"}
     if new.exists(): return {"moved": False, "left": f"{old} stays, since {new} exists already: merge or remove it"}
     running = [pid for pid, start in dispatchers(old / "checkouts")
                if start is None or alive({"pid": pid, "start": start})]

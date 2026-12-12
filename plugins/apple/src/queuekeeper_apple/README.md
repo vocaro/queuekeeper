@@ -159,8 +159,9 @@ hand bypasses it. It currently tracks one iPhone and one iPad.
 
 ## Kept and probe app builds
 
-`qk app` keeps the last good build of a project's app and runs it: on this Mac, or with `--iphone`
-or `--ipad` installed and launched on that device as a device pass. The pass takes the device in
+`qk app` keeps the last good build of a project's app and runs it: on this Mac, or with `--device KEY`
+installed and launched on a registered device as a device pass. `--iphone` and `--ipad` select the
+device keys `iPhone` and `iPad` respectively. The pass takes the device in
 turn, silences its notifications, records the launched app, and releases the device afterward.
 
 A diagnostic sometimes needs a build that never lands, such as the app with one more logging line.

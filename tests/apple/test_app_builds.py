@@ -555,6 +555,23 @@ class Devices(unittest.TestCase):
         done = subprocess.run(command[:6] + ["-h"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_the_command_line_runs_on_a_named_device_and_keeps_the_old_flags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "queuekeeper.json").write_text(json.dumps(project()))
+            kept = {"app": "/store/Demo.app", "bundle": BUNDLE}
+            with patch.object(app_builds, "current", return_value=kept), \
+                    patch.object(app_builds, "run_on_device", return_value=0) as run:
+                for flag, value, key in [("--device", "Lab phone", "Lab phone"),
+                                         ("--iphone", None, "iPhone"), ("--ipad", None, "iPad")]:
+                    args = ["--project", str(root), "app", "run", flag]
+                    if value is not None: args.append(value)
+                    self.assertEqual(cli.main(args), 0)
+                    self.assertEqual(run.call_args.args[:2], (kept, key))
+                self.assertEqual(cli.main(["--project", str(root), "app", "run", "--device", " "]), 2)
+                with contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    cli.main(["--project", str(root), "app", "run", "--device", "Lab phone", "--ipad"])
+
     def test_the_command_line_refuses_an_approval_and_an_app_it_does_not_build(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -717,7 +734,7 @@ class Probe(Fixture):
                 contextlib.redirect_stdout(printed):
             self.assertEqual(app_builds.execute(self.root, SimpleNamespace(operation="build", platform=None),
                                                 project()), 0, self.said)
-            run = SimpleNamespace(operation="run", iphone=False, ipad=True, app=None, here=True, no_build=False,
+            run = SimpleNamespace(operation="run", iphone=False, ipad=True, device=None, app=None, here=True, no_build=False,
                                   owner="s", wait=1, replace=False)
             self.assertEqual(app_builds.execute(self.root, run, project()), 0, self.said)
         built = printed.getvalue().strip()

@@ -532,7 +532,7 @@ the full checklist, including Xcode, simulator runtimes, private sources and sig
 
 ### Keep the queue running
 
-Keep the Mac that runs the queue's worker and its lanes on power and awake, as the second Mac's
+Keep the Mac that runs the queue's worker and its lanes on power and awake, as the
 [Power step](#setting-up-a-mac) asks. A sleeping Mac stops the gate it runs, whose lanes measure the sleep as
 run time. Idle sleep is the only sleep a session or a "keep awake" preference can prevent: a closed
 lid still sleeps the Mac, whatever holds it awake. When a run did span a sleep, `qk queue status`,
@@ -828,7 +828,7 @@ mode. The project names them, in order, in `queue.preflight` on `main`:
 
 ```json
 "lanes": {
-  "spelling": {"command": ["python3", "scripts/eng", "spelling"], "timeout": 120},
+  "spelling": {"command": ["python3", "scripts/check-spelling.py"], "timeout": 120},
   "pyflakes": {"command": ["python3", "-m", "pyflakes", "src/python"]},
   "gate": {"command": ["..."]}
 },
@@ -854,7 +854,7 @@ A lane's command finds the project's main checkout in `QUEUEKEEPER_PROJECT_CHECK
 runs, so a launcher can find tools that sit beside the project.
 
 Queuekeeper has no spelling check of its own, and runs no lane first because of its name. A
-project that wants one brings its own, such as vocaro-engineering's `eng spelling` above
+project that wants one brings its own, such as the spelling script above
 ([vocaro/queuekeeper#69](https://github.com/vocaro/queuekeeper/issues/69)).
 
 ### Quick checks
@@ -1508,7 +1508,7 @@ qk queue close --why "moving the queue's state" --for 2h && {  # refuse new entr
   uncommitted changes it names the paths and what to do:
 
   ```text
-  the shared checkout /Users/me/Development/vocaro-engineering is 7 commits behind origin/main, left as it is for 2843m10s over 6 landings: it has 1 uncommitted changed or untracked path: policies/apple-engineering-private-terms.txt
+  the shared checkout /Users/me/Development/project is 7 commits behind origin/main, left as it is for 2843m10s over 6 landings: it has 1 uncommitted changed or untracked path: docs/terms.txt
     next: commit the changes on a branch in a worktree and land them through the queue, or restore them (`git -C … restore -- PATH`, and delete untracked files); then the next landing fast-forwards it, and `git -C … merge --ff-only origin/main` does now
   ```
 
@@ -2226,7 +2226,7 @@ pytest-rerunfailures' `rerun`, leaves a line Queuekeeper cannot read.
 One passing run does not show that a test that failed under load is fixed. Run it as a series:
 
 ```sh
-qk run tests --repeat 10 --erase --only BreezEPUBTests/QuickLookTests
+qk run tests --repeat 10 --erase --only ExampleTests/QuickLookTests
 ```
 
 `--repeat N` runs the lane's `qk simulator-tests` tests N times on one build, each on a pool member
@@ -2528,7 +2528,7 @@ is 95% or more busy, and then stretches the bound 24 times; the standard-library
 Keep `# wall-clock: REASON` for bounds that are the behavior under test or a cleanup's grace
 period, not for hang guards.
 
-In [BreezEPUB's purchase preparation test](https://github.com/vocaro/BreezEPUB/issues/67), the
+In a purchase preparation test, the
 fake lane normally took about 2 seconds. The same admitted runs alternated a `ps`-based
 progress wait with `subprocess.run(..., timeout=30)`.
 
@@ -3204,12 +3204,9 @@ labels it needs. No lane names a Mac, and no Mac names a lane. The settings are
 
   For a project toolchain, put the label on every lane that needs the tools. Explicit
   `qk remote run LANE --host NAME` runs let you qualify the Mac before it carries the label.
-  FlexolioLib required `flexoliolib-toolchain` on every lane that needed its toolchain, so its
-  gate inherited the requirement from its members. The workstation already carried the label.
-  After the lanes passed on the second Mac, the owner approved adding the label there.
-  [FlexolioLib decision 0099](https://github.com/vocaro/FlexolioLib/blob/main/doc/decisions/0099-the-lanes-run-only-on-a-mac-that-carries-the-toolchain-label.md) and
-  [decision 0107](https://github.com/vocaro/FlexolioLib/blob/main/doc/decisions/0107-the-second-mac-carries-the-toolchain-label.md)
-  record the setup.
+  For example, a project can require `project-toolchain` on each lane that needs its toolchain;
+  its gate then inherits that requirement from its members. After qualifying another Mac, add
+  the label there so that it can run those lanes too.
 - **Foreground.** A Mac marked `"foreground": true` lends its screen to foreground lanes without
   a window agreed beforehand. `qk farm foreground NAME` writes the mark, `--off` removes it, and
   `qk farm foreground here` marks this Mac. While no reachable Mac takes it, a foreground lane is
@@ -4000,6 +3997,13 @@ once per device:
 qk devices notifications setup iPad --by owner --at 2026-11-04T09:00:00Z --words "the shortcuts are on the iPad"
 ```
 
+To use different names, add both `--silence-shortcut NAME` and `--restore-shortcut NAME`. Queuekeeper
+records the restore name with each pending restoration, so later setup changes do not change it. Older
+Queuekeeper versions always use the legacy names shown above, even for a reservation made by a newer
+version. Keep working shortcuts under both legacy names until every Mac and session that can recover
+the device uses a version that understands the recorded names. Both pairs must operate on the same
+marker file and implement the same actions.
+
 **What a run does.**
 
 - Reserving or taking the device runs Silence and records each step in the entry's `notifications`.
@@ -4165,7 +4169,7 @@ queue sends the batch back. Move that check to a lane the queue does not gate on
 
 Scripts that pick a simulator by name, or use `booted`, end up on Xcode's default simulators or on one
 another agent is using. A project's pool gives each run its own: simulators named `POOL LABEL N`, such
-as `Pagepour iPhone 17 Pro 2`, where `simulatorPool` in `queuekeeper.json` names the pool. A member's
+as `Example iPhone 17 Pro 2`, where `simulatorPool` in `queuekeeper.json` names the pool. A member's
 *kind* is its device type and runtime. Each Mac has its own pool and record, so a lane on another Mac
 takes members there.
 
@@ -4650,6 +4654,7 @@ build that fails keeps nothing, and a docs-only or ungated landing keeps no buil
 
 ```sh
 qk app run              # open the newest kept Mac build, building origin/main first if it is newer
+qk app run --device KEY # install and launch on a registered device
 qk app run --ipad       # install and launch the device build on the paired iPad (or --iphone)
 qk app keep [--commit SHA] [--platform mac]   # or ios
 qk app status           # the kept builds, and how far each is behind origin/main
@@ -4658,7 +4663,8 @@ qk app status           # the kept builds, and how far each is behind origin/mai
 - `qk app run` refuses while another copy of the app runs from somewhere else, such as a gate's test
   host, and names it; `--replace` quits it, which fails that gate's run. `--no-build` runs the kept build
   as it is. It uses the owner's screen, so run it only when asked.
-- `--ipad` and `--iphone` run as a device pass. When the command takes the device, it does not silence its
+- `--device KEY`, `--ipad` and `--iphone` run as a device pass. The latter two select the keys `iPad` and
+  `iPhone`; use `--device KEY` for another registered key. When the command takes the device, it does not silence its
   notifications, so no notification shortcut runs around the install and launch, and the launch leaves the app in
   front. When it uses your reservation, it leaves your reservation held, with whatever notification state it has. The app is left running in front for the owner. Use `--iphone` only when the owner has
   asked or agreed.

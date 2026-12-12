@@ -61,14 +61,17 @@ class Apple(platforms.Platform):
             said(f"devices: {key}'s notifications are not silenced: {why}. A notification can reach a session's "
                  f"transcript and move VoiceOver's cursor: {self.ask(key)}")
             return entry
+        silence = setup.get("silence") or device_notifications.SILENCE
+        restore = setup.get("restore") or device_notifications.RESTORE
         entry = record.notifications(key, owner=owner, revision=revision, launched=[device_notifications.APP],
-                                     value={"silence": "requesting", "restore": "pending", "at": devices.now()})
-        opened, detail = device_notifications.trigger(entry["device"], device_notifications.SILENCE)
+                                     value={"silence": "requesting", "restore": "pending", "restoreShortcut": restore,
+                                            "at": devices.now()})
+        opened, detail = device_notifications.trigger(entry["device"], silence)
         entry = record.notifications(key, owner=owner, revision=entry["revision"],
                                      value={"silence": "requested" if opened else "failed", "detail": detail,
                                             "confirmed": False})
         if opened:
-            said(f"devices: ran the owner's {device_notifications.SILENCE!r} shortcut on {key}, which turns on Do Not "
+            said(f"devices: ran the owner's {silence!r} shortcut on {key}, which turns on Do Not "
                  f"Disturb unless a Focus is already on; the Mac cannot read a device's Focus, so it is not confirmed")
         else:
             said(f"devices: {key}'s notifications are not silenced: {detail}. Retry with `devices notifications "
@@ -76,13 +79,14 @@ class Apple(platforms.Platform):
         return entry
 
     def restore(self, key, entry, said):
-        opened, detail = device_notifications.trigger(entry["device"], device_notifications.RESTORE)
+        restore = (entry.get("notifications") or {}).get("restoreShortcut") or device_notifications.RESTORE
+        opened, detail = device_notifications.trigger(entry["device"], restore)
         if opened:
-            said(f"devices: ran the owner's {device_notifications.RESTORE!r} shortcut on {key}, which turns Do Not "
+            said(f"devices: ran the owner's {restore!r} shortcut on {key}, which turns Do Not "
                  "Disturb off only if the run's silencing turned it on")
         else:
             said(f"devices: could not put back the owner's notifications on {key}: {detail}. Do Not Disturb may still "
-                 f"be on there: tell the owner, who can run {device_notifications.RESTORE!r} or turn it off himself")
+                 f"be on there: tell the owner, who can run {restore!r} or turn it off himself")
         return {"restore": "done" if opened else "failed", "restoreDetail": detail}
 
     def silenced_words(self, notifications):

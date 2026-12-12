@@ -15,7 +15,7 @@ been tried.
 
 ```json
 "plugins": ["queuekeeper_android"],
-"emulatorPool": "Pagepour",
+"emulatorPool": "Example",
 "android": {"directory": "android", "module": "app", "variant": "debug"}
 ```
 
@@ -48,7 +48,7 @@ emulator another agent is using. The pool gives each run its own.
   its record holds an unreleased member, is unchecked; only a Mac whose inventory was read reports no members. To act on a report, run `qk emulator-pool reap` on the Mac
   that owns the emulator, where it checks ownership again before attempting a stop.
 
-Members are AVDs named `POOL_LABEL_N`, such as `Pagepour_Pixel_8_API_36_2`. Each is keyed by that name in the
+Members are AVDs named `POOL_LABEL_N`, such as `Example_Pixel_8_API_36_2`. Each is keyed by that name in the
 [device record](../../../../doc/user_guide.md#taking-a-device). Each Mac has its own pool.
 `qk emulator-pool list` names the emulators that adb can identify. If adb is unavailable or a listed
 emulator does not identify itself, other members show an unknown emulator state. A member absent from
@@ -233,7 +233,7 @@ USB and USB debugging (Security settings) on and no SIM card in it (vocaro/queue
 - `./gradlew connectedDebugAndroidTest` under `devices run` ran its tests. A notification posted during the first
   attempt made it unmeasured, and the rerun saw none and returned 0. Other attempts were unmeasured by notifications
   from `com.xiaomi.finddevice` and `com.xiaomi.discover`.
-- Moved to a second Mac, it was listed by `qk devices status` on the first as reached by that Mac, `by cable`, once
+- Moved to another Mac, it was listed by `qk devices status` on the first as reached by that Mac, `by cable`, once
   macOS there was allowed to connect it.
 
 #### What a Xiaomi phone needs

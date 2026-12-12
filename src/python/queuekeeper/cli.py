@@ -2256,7 +2256,7 @@ def perform(argv, report):
             # worker's checkout alike (vocaro/queuekeeper#69).
             os.environ[PROJECT_CHECKOUT_VARIABLE] = project_checkout(root)
             if args.build_host_only:
-                raise ValueError("--build-host-only was --offload-only's name until vocaro-engineering#58, and is no "
+                raise ValueError("--build-host-only was --offload-only's former name, and is no "
                                  "longer read: use --offload-only")
             lane = lane_to_run(config, args.lane, root)
             if lane is None: raise ValueError(f"No configured lane: {args.lane}")

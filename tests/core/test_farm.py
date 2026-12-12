@@ -667,6 +667,15 @@ class AdoptRootTests(unittest.TestCase):
         self.assertEqual(offload_host.adopt_root(remote.ROOT, home=self.home), {"moved": False})
         self.assertFalse(self.old.is_symlink())
 
+    def test_an_unrelated_earlier_directory_is_not_moved(self):
+        self.old.mkdir(parents=True)
+        (self.old / "notes.txt").write_text("keep")
+        found = offload_host.adopt_root(remote.ROOT, home=self.home)
+        self.assertFalse(found["moved"])
+        self.assertIn("does not have a recognizable earlier farm layout", found["left"])
+        self.assertEqual((self.old / "notes.txt").read_text(), "keep")
+        self.assertFalse(self.new.exists())
+
     def test_nothing_moves_onto_a_directory_that_exists_or_from_under_a_run(self):
         self.warm()
         self.new.mkdir(parents=True)

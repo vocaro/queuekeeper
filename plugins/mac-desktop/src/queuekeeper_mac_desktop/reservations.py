@@ -944,7 +944,7 @@ def act(args, record, *, restore=None, said=None):
               f"{entry.get('expectedReleaseBy')}")
     elif args.action == "recover":
         if args.build_host_unchecked is not None:
-            raise ValueError("--build-host-unchecked was --offload-unchecked's name until vocaro-engineering#58, "
+            raise ValueError("--build-host-unchecked was --offload-unchecked's former name, "
                              "and is no longer read: use --offload-unchecked")
         if args.host: return recover_there(args)
         entry = record.entry(args.key) or {}
