@@ -42,9 +42,9 @@
   </g>
   <g fill="#c4ccdb" font-size="17">
     <text x="50" y="183">Admission starts the run</text>
-    <text x="369" y="183">Reuse a released member</text>
-    <text x="369" y="203">and reset it from the template</text>
-    <text x="688" y="183">Return the member to the pool</text>
+    <text x="369" y="183">Reuse a released one</text>
+    <text x="369" y="203">reset from the template</text>
+    <text x="688" y="183">Return it to the pool</text>
   </g>
   <rect x="507" y="272" width="266" height="28" rx="14" fill="#10151f"/>
   <text x="640" y="292" fill="#7dea8a" font-size="17" font-weight="600" text-anchor="middle">Available to a later run</text>
