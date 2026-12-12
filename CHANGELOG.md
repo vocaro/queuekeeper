@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk view devices [--json]` prints the devices view, the same answer the dashboard's Farm tab draws: each physical device's reservation, how the farm's Macs reach it, and its standing. Views are Queuekeeper's public read API, which every UI now reads through.
 - With the notify feature on, a device declared always reachable (`--absent error`) that no Mac reaches now raises an alert through the `stuck` rule, titled "Doctor reports an error", once `qk doctor` has reported it for five minutes. Before, the error showed only in `qk doctor`, `qk devices status` and `qk queue health` (vocaro/queuekeeper#518).
 - The Farm tab's device rows and the `devices` sign of `qk queue health` read the farm's devices as `qk devices status` does: a device on another Mac's cable or network is connected there, a device declared `--absent offline` that no Mac reaches shows as allowed offline, not as bad, and a run that ended holding a device shows as needing recovery with `qk devices recover`, not as reserved.
 - The dashboard's Farm tab shows an idle iPhone or iPad listed by cable or network as connected, as `qk devices status` judges it, instead of disconnected while Xcode's device tunnel is closed.

@@ -1,0 +1,76 @@
+{
+  "why": "Each UI module's reads of the core other than through queuekeeper.views (src/python/queuekeeper/views.py), frozen on 2026-12-12 when the rule began. Move a read to a view and take it out here; never add one: add the view instead. tests/architecture/test_queuekeeper_imports.py checks both ways.",
+  "debt": {
+    "queuekeeper_dashboard.admission_ids": [
+      "queuekeeper.merge_queue"
+    ],
+    "queuekeeper_dashboard.command": [
+      "queuekeeper.git_state",
+      "queuekeeper.readings"
+    ],
+    "queuekeeper_dashboard.now": [
+      "queuekeeper.landing_estimate",
+      "queuekeeper.lane_timing"
+    ],
+    "queuekeeper_dashboard.panels.about": [
+      "queuekeeper.restartable"
+    ],
+    "queuekeeper_dashboard.panels.activity": [
+      "queuekeeper.round_feed",
+      "queuekeeper.trends"
+    ],
+    "queuekeeper_dashboard.panels.farm": [
+      "queuekeeper.farm",
+      "queuekeeper.host_health",
+      "queuekeeper.offload_host",
+      "queuekeeper.readings",
+      "queuekeeper.remote",
+      "queuekeeper.resources"
+    ],
+    "queuekeeper_dashboard.panels.history": [
+      "queuekeeper.lane_timing",
+      "queuekeeper.trends"
+    ],
+    "queuekeeper_dashboard.panels.logs": [
+      "queuekeeper.farm",
+      "queuekeeper.lane_results",
+      "queuekeeper.log_index",
+      "queuekeeper.trends"
+    ],
+    "queuekeeper_dashboard.panels.queue": [
+      "queuekeeper.health",
+      "queuekeeper.landing_estimate",
+      "queuekeeper.lane_wait",
+      "queuekeeper.merge_queue",
+      "queuekeeper.readings",
+      "queuekeeper.remote",
+      "queuekeeper.trends"
+    ],
+    "queuekeeper_dashboard.repository": [
+      "queuekeeper.events",
+      "queuekeeper.merge_queue"
+    ],
+    "queuekeeper_dashboard.server": [
+      "queuekeeper.git_state",
+      "queuekeeper.restartable"
+    ],
+    "queuekeeper_notify.check": [
+      "queuekeeper.git_state",
+      "queuekeeper.merge_queue",
+      "queuekeeper.plugins.DOCTOR_CHECKS",
+      "queuekeeper.plugins.DOCTOR_WITHOUT_REPAIRS"
+    ],
+    "queuekeeper_notify.commands": [
+      "queuekeeper.git_state",
+      "queuekeeper.merge_queue"
+    ],
+    "queuekeeper_notify.deliver": [
+      "queuekeeper.cli",
+      "queuekeeper.events"
+    ],
+    "queuekeeper_watch": [
+      "queuekeeper.events",
+      "queuekeeper.merge_queue"
+    ]
+  }
+}

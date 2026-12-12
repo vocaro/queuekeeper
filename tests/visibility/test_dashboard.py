@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
-from queuekeeper import cli, events, host_health, lane_timing, plugins, merge_queue as mq, readings, resources, trends, visibility
+from queuekeeper import cli, events, health, host_health, lane_timing, plugins, merge_queue as mq, readings, resources, trends, visibility
 from queuekeeper import __version__ as queuekeeper_version
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
@@ -422,7 +422,7 @@ class Panels(Fixture):
                 "waiters": [{"id": "qk2-beta", "label": None, "waitedSeconds": None, "project": None,
                              "reason": "no Mac has 2 slots free (limit 2); and the CPU is busy"}]}
         device = {"name": "iPhone", "kind": "iphone", "model": "iPhone 17 Pro", "state": "held", "owner": "release-tests",
-                  "waiting": 2, "connection": "connected", "transport": "usb"}
+                  "waiting": 2, "connection": "connected", "transport": "usb", "standing": "reserved"}
         found = farm.present({"hosts": [host], "readAt": 100.0, "error": None, "flow": None,
                               "deviceRecord": {"devices": [device], "checkedAt": 90.0}}, "alpha")
         mac = found["macs"][0]
@@ -444,7 +444,10 @@ class Panels(Fixture):
         self.assertEqual(found["devices"]["checked"], ["Checked ", {"at": 90.0, "as": "ago"}])
         # Where the farm reaches a device, as `qk devices status` judges it: another Mac's cable is named, and a
         # declared device away for the settle time says what its declaration makes that.
-        row = lambda **more: farm.device_words({**device, "state": "released", **more})
+        # Each row as the devices view gives it, its standing the core's (views.devices).
+        def row(**more):
+            found = {**device, "state": "released", **more}
+            return farm.device_words({**found, "standing": health.device_standing(found)})
         elsewhere = row(transport="wired", mac="worker", here=False)
         self.assertEqual((elsewhere["standing"], elsewhere["connectionSaid"]), ("good", "Connected · USB · on worker"))
         self.assertEqual(row(transport="wired", mac="here", here=True)["connectionSaid"], "Connected · USB")

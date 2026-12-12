@@ -23,7 +23,7 @@ from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJEC
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
-from . import visibility
+from . import views, visibility
 
 # The commands that reach the hosts, before each of which plugins.HOST_COMMAND runs.
 HOST_COMMANDS = {"run", "admit", "remote", "land", "queue", "disk"}
@@ -1719,6 +1719,15 @@ def every_feature_command():
         return set()
 
 
+def view(name, as_json):
+    """Print the view name: its answer as JSON, exactly as every UI reads it, or as plain lines."""
+    answer = views.VIEWS[name]()
+    if as_json: print(json.dumps(answer, indent=2))
+    else:
+        for line in views.lines(name, answer): print(line)
+    return 0
+
+
 def load_plugins(argv):
     """Load the plugins of the project argv names: its folder is --project's when that comes first, as a launcher
     gives it, else the current one, and a linked worktree's plugins are found from its main checkout."""
@@ -2036,6 +2045,10 @@ def perform(argv, report):
                         "recover PROJECT --attempt ID [--unchecked REASON]")
     commands.add_parser("visibility", help="turn the features that show the queue to its owner on and off: "
                         "status, enable FEATURE, disable FEATURE")
+    viewed = commands.add_parser("view", help="print one of the views every UI reads (queuekeeper.views): the core's "
+                                 "answer as JSON with --json, the same answer the dashboard draws")
+    viewed.add_argument("name", choices=sorted(views.VIEWS))
+    viewed.add_argument("--json", action="store_true")
     hosts = commands.add_parser("host", help="read a Mac's state as queuekeeper reads it")
     reads = hosts.add_subparsers(dest="operation", required=True)
     screen = reads.add_parser("screen", help="say whether a Mac's console screen is locked, from both keys the "
@@ -2120,6 +2133,8 @@ def perform(argv, report):
         if args.action == "host" and args.operation in plugins.HOST_READS:
             return plugins.HOST_READS[args.operation][2](args)
         if args.action == "host": return host_screen(args)
+        # A view is the host's and the farm's, read with no project configuration (queuekeeper.views).
+        if args.action == "view": return view(args.name, args.json)
         if args.action == "admissions":
             return resources.report(args.logs or None, args.since, args.until, wait_breakdown=args.wait_breakdown)
         # The queue reads a project's settings from its commits, and never from this working tree,

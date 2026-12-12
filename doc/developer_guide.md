@@ -2766,6 +2766,30 @@ Test the logic in the Python suites. Every panel follows this rule: `trends`, `h
 `health`, `resources`, `round_feed`, `log_index` and `landing_estimate` judge, and each panel's
 `present` step, or the Queue panel's `tower`, says it. A change adds no logic to a script.
 
+### Views: the one way a UI reads the core
+
+`src/python/queuekeeper/views.py` is Queuekeeper's public read API. Each view answers one question a UI asks,
+such as `views.devices()`, with the core's judgments as versioned JSON (`schemaVersion`). `qk view NAME --json`
+prints exactly what the view returns, so the command and every UI give one answer by construction. The dashboard,
+the Claude and Codex panes, notify and watch draw what a view says; none judges the core's data itself.
+
+- **A UI in Queuekeeper's Python** (`queuekeeper_dashboard`, `queuekeeper_notify`, `queuekeeper_watch`,
+  `queuekeeper_mcp`) imports `queuekeeper.views` and no other core module, except the version, its own
+  `queuekeeper.visibility` settings, and the plugin hooks it registers in (`plugins.COMMANDS`,
+  `plugins.AFTER_EVENT`, `plugins.HOST_COMMAND`). `test_a_ui_reads_the_core_through_its_views_alone` in
+  `tests/architecture/test_queuekeeper_imports.py` refuses anything else.
+- **A UI in another process** reads `qk view NAME --json`, or another `qk ... --json` command, as the Claude pane
+  and the MCP server do.
+- **The reads that came before the rule** are listed in `tests/architecture/view_debt.json`, by UI module. The list
+  only shrinks: move a read to a view and take it out. The test fails both on a read the list lacks and on an entry
+  no module reads any more.
+
+A UI that needs a judgment no view gives gets a new view, or a new field in one, in the core, with its test in
+`tests/core/test_views.py`. A field is added, never renamed or removed, without raising `views.SCHEMA`. A plugin that
+contributes to a view, as a device provider does through `plugins.DEVICES.observations`, builds on the same core
+judgment as its `qk` command: the Farm tab once took the iPad for disconnected because the Apple plugin read
+`devicectl` a second way for it, while `qk devices status` judged reach from every Mac.
+
 `qk queue activity` and `qk queue log` print two of these judgments with no dashboard, from
 `queue_views.py` in the core: the feed `round_feed.feed` builds (`{schemaVersion, total, feed}`), and a
 log's `log_index.outcome`, failures, summary and reruns (`{schemaVersion, name, outcome, failures, ...}`).

@@ -55,6 +55,7 @@
     "queuekeeper.stopped_lane",
     "queuekeeper.trends",
     "queuekeeper.trial",
+    "queuekeeper.views",
     "queuekeeper.visibility",
     "queuekeeper.wait_history",
     "queuekeeper.waiting",
