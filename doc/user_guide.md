@@ -5293,9 +5293,10 @@ codex plugin add queuekeeper-pane@queuekeeper
 
 For a checkout at a release tag, use that checkout's `plugins/visibility-dashboard/codex-pane` folder.
 In a local Codex chat, open the right-hand panel's **+** menu and choose **Queuekeeper**. The pane
-shows the selected queue's verdict and your chat's entries, with their gate, place in line and landing
-estimate when available. If Codex supplies no chat ID, use the chat's **Copy link** action and paste
-the link into **Connect this chat**. The pane refreshes every ten seconds while visible. It reads
+shows the selected queue's verdict, why it reports a problem, and the current round's gates.
+**This session** shows only your chat's entries, with their place in line and landing estimate when
+available. If Codex supplies no chat ID, use the chat's **Copy link** action and paste the link into
+**Connect this chat**. The pane refreshes every ten seconds while visible. It reads
 the local queue with no dashboard server running and makes no model calls.
 
 ### The event journal

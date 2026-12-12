@@ -82,11 +82,20 @@ def pane_sections(all_sections, mine, session, *, own_only=False):
 
     listed = first(mine, "lists")
     needs = first(mine, "needs") if session else first(all_sections, "needs")
-    groups = {group["id"]: group for group in first(mine if own_only else all_sections, "lists").get("groups", [])}
-    testing = groups.get("testing", {})
+    groups = first(all_sections, "lists").get("groups", [])
+    testing = next((group for group in groups if group["id"] == "testing"), {})
     gates, notes = testing.get("gates", []), testing.get("notes", [])
     testing_count = len(testing.get("rows", []))
-    waiting = groups.get("next", {}).get("rows", [])
+    waiting_groups = listed.get("groups", []) if own_only else groups
+    waiting = next((group.get("rows", []) for group in waiting_groups if group["id"] == "next"), [])
+    if own_only:
+        # Gate progress is queue-wide. Only the chat's own entry records go to Codex.
+        gates = [{key: value for key, value in gate.items() if key not in ("entries", "shows")} for gate in gates]
+
+    verdict = first(all_sections, "verdict")
+    reason = verdict.get("text") if verdict.get("level") in ("danger", "warning", "unknown") else None
+    if reason == verdict.get("summary"):
+        reason = None
     notice_line = needs.get("quiet")
     attention = [row for row in needs.get("rows", []) if session or not row.get("entry")]
     notices = [row for row in attention if row.get("quiet") and notice_line]
@@ -95,7 +104,7 @@ def pane_sections(all_sections, mine, session, *, own_only=False):
         from .now import quiet
         notice_line = quiet(notices)
     return {
-        "verdict": first(all_sections, "verdict") or None,
+        "verdict": verdict or None, "verdictReason": reason,
         "needs": needs_rows, "notices": notices, "noticeLine": notice_line,
         "mine": [pane_entry(row) for group in listed.get("groups", []) for row in group.get("rows", [])],
         "mineSummary": listed.get("brief", listed.get("summary", "")),
