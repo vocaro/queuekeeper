@@ -3,8 +3,8 @@
 `qk disk` measures what Queuekeeper leaves: each repository's lane results kept by commit, the merge queue's
 checkouts, and what a plugin
 adds (the Apple plugin: simulators and runtimes, Xcode's DerivedData, the SwiftPM cache and kept app builds).
-What sessions and the owner's workflow leave (worktrees, scratch folders, failure records, evidence archives) is
-the toolkit's `eng disk` (decision E of vocaro/vocaro-engineering#403). It classifies each item:
+What sessions and other workflows leave (worktrees, scratch folders, failure records, evidence archives) is
+outside this inventory. It classifies each item:
 
 - candidate: the rules prove that no session's live work is in it. `--delete` removes it, checking
   it again first, without asking and on a terminal or not: any session runs it when the volume
@@ -55,7 +55,7 @@ DATA_VOLUME = "/System/Volumes/Data"
 RETIRED = "retired by the merge queue"
 # How long a checkout of a project's merge queue goes unchanged before `qk disk` lists it as the owner's to judge:
 # its project is still there, so only the owner can say whether the room is worth a cold rebuild (queue_workers).
-# StudyWright's newer-half checkout held 2.5 GiB unchanged for 12 days on 2026-11-27 (vocaro/queuekeeper#407).
+# ExampleProject's newer-half checkout held 2.5 GiB unchanged for 12 days on 2026-11-27 (vocaro/queuekeeper#407).
 WORKER_IDLE = 7 * 86400
 # What git ls-remote prints when the repository a remote names no longer exists, as against a dropped connection
 # or a refused key, which prove nothing (remote_gone).
@@ -89,7 +89,7 @@ class Process:
 
 # The free space, in GiB, below which work that fills the disk does not start (START_FREE) and a command running in
 # an admission is stopped as unmeasured (RUN_FREE): each its environment variable and its default. On 2026-11-14 an
-# EPUBLib gate ran out of space part way through and then hung for about 90 minutes, holding the queue and the whole
+# ExampleLibrary gate ran out of space part way through and then hung for about 90 minutes, holding the queue and the whole
 # host, with nothing checking free space before it started (vocaro/queuekeeper#162). Builds and result bundles take
 # tens of GiB, so a whole-host, exclusive or building lane waits for START_FREE before admission; RUN_FREE is what a
 # command needs to go on writing at all. START_FREE was 30 GiB for every project, sized for Xcode builds and result
@@ -268,7 +268,7 @@ def runners(processes, root, apart=(), placed=lambda process: True):
     file or an argument is below root, not at root itself and not below any of apart, where an argument relative to
     its working directory counts when it names a file there, or a folder by a path with a slash. A process whose only tie is root itself, a
     session's project root passed as an argument or a helper it started there, runs nothing from the tree; a run
-    from root, such as `python3 scripts/qk`, names a file below it (vocaro-engineering#182). A working directory
+    from root, such as `python3 scripts/qk`, names a file below it. A working directory
     counts only for a process placed says may load code from it; its relative arguments still resolve there."""
     top = canonical(root)
     def below(value):
@@ -296,7 +296,7 @@ def described(use):
 
 class Progress:
     """Progress lines on stderr while `qk disk` works, at most one each interval apart from the forced ones, which
-    mark the start of a pass or a removal. On 2026-11-17 `eng disk --delete`, the toolkit's copy of this inventory,
+    mark the start of a pass or a removal. On 2026-11-17 a separate cleanup command,
     ran for over half an hour with three lines in its log, and only its ledger showed how far it had got
     (vocaro/queuekeeper#212)."""
     INTERVAL = 10.0
@@ -494,7 +494,7 @@ def kept_results(host, usage, sizes):
     """Each repository's lane results kept by commit beside its receipts, .git/queuekeeper/remote/COMMIT/
     LANE.results/ and earlier attempts' LANE.attempts/ (remote.keep), counted, with those past their rule
     (remote.KEPT_RESULTS_RULE) as one candidate, which `qk remote prune-results` removes, leaving every receipt
-    (vocaro-engineering#218)."""
+    (historical issue 218)."""
     from . import remote  # remote imports this module
     items = []
     for main in main_checkouts(host):

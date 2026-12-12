@@ -1,19 +1,17 @@
 """Whether a commit's work is in a base branch, and whether a commit message denies a closing claim: the
 proofs the merge queue uses.
 
-The vocaro-engineering toolkit holds the same proofs in its landing.py, for Closeout and `qk disk`, and the two
-must agree: a commit the queue lands past a conflict, by keeping both sides, reads as landed by the `resolved`
-method in the toolkit's landed.sh (vocaro/vocaro-engineering#403)."""
+The `resolved` proof recognizes a commit landed past a conflict by keeping both sides."""
 import re
 
 ANCESTOR, PATCH_EQUIVALENT, CONTENT_MERGED, RESOLVED = "ancestor", "patch-equivalent", "content-merged", "resolved"
 # An issue here (#N), one qualified by repository (owner/name#N), or its GitHub URL. A #N glued to a word, as in
-# vocaro-engineering#67, names another repository's issue, so it is neither, as GitHub links it to none (#384).
+# historical issue 67, names another repository's issue, so it is neither, as GitHub links it to none (#384).
 ISSUE_REFERENCE = re.compile(
     r"(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)#|(?<![\w./-])#)(\d+)\b", re.I)
 # A closing keyword GitHub acts on when a commit reaches the default branch: close, fix or resolve, in any tense.
 CLAIM = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+" + ISSUE_REFERENCE.pattern, re.I)
-# A claim GitHub acts on although its sentence denies it (vocaro-engineering#286): one of these within NEGATED_WITHIN
+# A claim GitHub acts on although its sentence denies it: one of these within NEGATED_WITHIN
 # words before the keyword, in the same clause. "not only fixes #N" asserts the fix, so it is no negation.
 NEGATION = re.compile(r"\b(?:(?:can)?not\b(?!\s+(?:only|just|merely|simply)\b)|never\b|without\b|no\s+longer\b)"
                       r"|(?<=[a-z])n['\u2019]t\b", re.I)

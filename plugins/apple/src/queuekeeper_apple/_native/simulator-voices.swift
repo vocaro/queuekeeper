@@ -1,7 +1,6 @@
 // The system's voices' first use in an iOS simulator, made and timed by a program `xcrun simctl spawn` runs
-// there, as a test process makes it: the voices' list, then each language's own voice (vocaro/EPUBLib#946,
-// vocaro-engineering#172). The pool's template warm-up builds it and runs it twice, with a reboot between
-// (vocaro_engineering.simulators.template). Each line is the seconds since the program started and what it
+// there, as a test process makes it: the voices' list, then each language's own voice. The pool's template
+// warm-up builds it and runs it twice, with a reboot between (simulators.template). Each line is the seconds since the program started and what it
 // did; it exits 1 when the system lists no voice.
 import AVFAudio
 import Foundation

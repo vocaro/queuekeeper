@@ -1,7 +1,7 @@
 """A simulator's SpringBoard or backboardd that crashed under a test is the Mac's fault, not the commits', once a crash
 report corroborates it.
 
-On 2026-11-12 a BreezEPUB gate's smoke-iphone lane failed one UI test with "Critical process SpringBoard crashed in
+On 2026-11-12 a ExampleApp gate's smoke-iphone lane failed one UI test with "Critical process SpringBoard crashed in
 (null)" while the Mac ran far over its busy limit, and sent back a test-only change that had nothing to do with it; the
 same entry, added again unchanged, landed (vocaro/queuekeeper#12). The owner chose to give such a lane no verdict, gate
 it again once the Mac settles, and hold the queue the second time it happens to the same lane at the same commit.

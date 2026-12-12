@@ -708,13 +708,13 @@ class ShownTests(unittest.TestCase):
             for seconds in [55, 60, 65, 70, 90]: lane_timing.record("P", "gate", seconds)
             lane_timing.Pace("gate", {}, "P", live=Path(str(there) + lane_timing.LIVE))
             with patch.dict(os.environ, {lane_wait.VARIABLE: str(here)}):
-                lane_wait.relayed(json.dumps({"timing": offload_host.timing_state(there)}), "build-host")
+                lane_wait.relayed(json.dumps({"timing": offload_host.timing_state(there)}), "worker")
             found = lane_timing.live(here, lane="gate")
             self.assertNotIn("startedMonotonic", found, "another Mac's monotonic clock has no meaning here")
             self.assertIsNone(lane_timing.live(here, lane="another-lane"), "provisioning can share the wait path")
             self.assertEqual((found["state"], found["usualLowSeconds"], found["usualHighSeconds"], found["samples"]),
                              ("baseline", 65, 90, 5))
-            gate = {"lane": "gate", "began": 1, "entries": ["e1"], "mac": "build-host", "timing": found}
+            gate = {"lane": "gate", "began": 1, "entries": ["e1"], "mac": "worker", "timing": found}
             state = {"round": "r1", "entries": ["e1"], "gates": {"batch": gate}}
             expected = "timing: gate: usually 1m over 5 passing runs on that Mac"
             self.assertIn(expected, "\n".join(merge_queue.round_lines(state, at=2)))
@@ -739,7 +739,7 @@ class ShownTests(unittest.TestCase):
                 self.assertIn("roughly 1m of lane work left", "\n".join(merge_queue.round_lines(state, at=1000)))
                 key, said = merge_queue.situation(None, entry, state, at=1000)
                 self.assertIn("roughly 1m of lane work left", said)
-                for unavailable in ({"mac": None}, {"mac": "build-host"}, {"waiting": "admission"}, {"lane": "other"},
+                for unavailable in ({"mac": None}, {"mac": "worker"}, {"waiting": "admission"}, {"lane": "other"},
                                     {"timing": None}, {"timing": {**gate["timing"], "lanes": {}}}):
                     self.assertIsNone(merge_queue.remaining_work({**gate, **unavailable}))
                 clock.now = 170
@@ -817,7 +817,7 @@ class EveryMacTests(unittest.TestCase):
                 self.assertEqual(macs["Second-Mac"]["longestSeconds"], 1560)
                 self.assertEqual(macs[offload_host.mac_name()]["longestSeconds"], 1350)
                 self.assertEqual(len(macs["Second-Mac"]["runs"]), 6, "another project's run is not listed")
-                # Marked stale on this Mac, the mark applies to the second Mac's runs too, as doctor applies it.
+                # Marked stale on this Mac, the mark applies to the other Mac's runs too, as doctor applies it.
                 lane_timing.mark_stale("timed", [self.lane], "moved the tests", at=3.5)
                 status, out = self.run_cli(directory, "runs", self.lane, "--all-macs", "--json")
                 macs = {mac["mac"]: mac for mac in json.loads(out)["macs"]}

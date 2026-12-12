@@ -85,23 +85,23 @@ class Recorded(Named):
 
     def test_a_relayed_wait_names_the_farm_mac_and_keeps_no_offer(self):
         lane_wait.waiting(lane_wait.OVERFLOW, "another Mac is busy")
-        lane_wait.relayed(json.dumps({"kind": "admission", "reason": "busy", "stranded": True}).encode(), "build-host")
+        lane_wait.relayed(json.dumps({"kind": "admission", "reason": "busy", "stranded": True}).encode(), "worker")
         record = lane_wait.current(self.path)
-        self.assertEqual(record["mac"], "build-host")
+        self.assertEqual(record["mac"], "worker")
         self.assertIs(record["stranded"], True)
-        self.assertEqual(self.said(), "admission on build-host: busy")
-        lane_wait.relayed(b"null", "build-host")
+        self.assertEqual(self.said(), "admission on worker: busy")
+        lane_wait.relayed(b"null", "worker")
         self.assertIsNone(self.said())
-        self.assertEqual(lane_wait.current(self.path)["mac"], "build-host")
+        self.assertEqual(lane_wait.current(self.path)["mac"], "worker")
         # Garbled frames change nothing.
-        lane_wait.relayed(b"{oops", "build-host")
-        self.assertEqual(lane_wait.current(self.path)["mac"], "build-host")
+        lane_wait.relayed(b"{oops", "worker")
+        self.assertEqual(lane_wait.current(self.path)["mac"], "worker")
 
     def test_a_send_keeps_a_wait_going_but_says_where_a_lane_with_none_went(self):
-        lane_wait.sent("build-host")
-        self.assertEqual(lane_wait.current(self.path)["mac"], "build-host")
+        lane_wait.sent("worker")
+        self.assertEqual(lane_wait.current(self.path)["mac"], "worker")
         lane_wait.waiting(lane_wait.ADMISSION, "busy")
-        lane_wait.sent("build-host")
+        lane_wait.sent("worker")
         self.assertEqual(lane_wait.current(self.path)["kind"], lane_wait.ADMISSION)
 
     def test_a_record_is_no_change_to_the_checkouts_tree(self):
@@ -123,7 +123,7 @@ class Recorded(Named):
         os.environ.pop(lane_wait.VARIABLE)
         lane_wait.waiting(lane_wait.ADMISSION, "busy")
         lane_wait.running()
-        lane_wait.sent("build-host")
+        lane_wait.sent("worker")
         self.assertFalse(self.path.exists())
         self.assertFalse(self.path.parent.exists())
 
@@ -276,7 +276,7 @@ class Waits(Named):
                                       "be reached: it is asleep")
 
     def test_one_slow_probe_keeps_the_farm_mac_in_rotation_and_two_say_how_many_and_how_long_ago(self):
-        """vocaro/queuekeeper#25: one `ssh build-host true` that did not finish in 30 s, while another Mac answered a
+        """vocaro/queuekeeper#25: one `ssh worker true` that did not finish in 30 s, while another Mac answered a
         shell in 0.2 s, made status say it could not be reached for about six minutes, until the next offer."""
         slow = remote.Unreachable("fake cannot be reached: `ssh fake true` did not finish in 30s", "see whether fake is "
                                   "overloaded")
@@ -579,7 +579,7 @@ class History(Named):
 
     def test_each_kind_of_wait_is_kept_as_it_ends_with_its_lane_and_mac(self):
         os.environ.pop(lane_wait.VARIABLE)
-        lane_wait.begin(self.folder, "gate", "EPUBLib", True)
+        lane_wait.begin(self.folder, "gate", "ExampleLibrary", True)
         self.at(1000.0, lane_wait.waiting, lane_wait.SCREEN, "this Mac's screen is locked")
         # New words for the same wait keep its start.
         self.at(1300.0, lane_wait.waiting, lane_wait.SCREEN, "this Mac's screen shows the login window")
@@ -587,14 +587,14 @@ class History(Named):
         self.assertEqual(len(self.kept()), 1)
         self.at(1690.0, lane_wait.running)
         # A nested run's admission reports into the outer lane's record, and is kept as that lane's.
-        lane_wait.begin(self.folder, "swift-tests", "EPUBLib", False)
+        lane_wait.begin(self.folder, "swift-tests", "ExampleLibrary", False)
         self.at(1700.0, lane_wait.waiting, lane_wait.ADMISSION, "busy")
         self.at(1710.0, lane_wait.running)
         lane_wait.finish()
         screen, admission, nested = self.kept()
         self.assertEqual({key: screen[key] for key in ("project", "lane", "kind", "mac", "seconds", "wholeHost",
                                                         "reason", "ended")},
-                         {"project": "EPUBLib", "lane": "gate", "kind": "screen", "mac": "Here", "seconds": 600.0,
+                         {"project": "ExampleLibrary", "lane": "gate", "kind": "screen", "mac": "Here", "seconds": 600.0,
                           "wholeHost": True, "reason": "this Mac's screen shows the login window",
                           "ended": "became a wait for admission"})
         self.assertEqual((screen["start"].timestamp(), screen["end"].timestamp()), (1000.0, 1600.0))
@@ -604,7 +604,7 @@ class History(Named):
 
     def test_a_wait_the_run_leaves_ends_with_the_run(self):
         # As a lane that waited out its limit for an unlocked screen does, exiting 75.
-        lane_wait.begin(self.folder, "gate", "Pagepour", True)
+        lane_wait.begin(self.folder, "gate", "ExampleProject", True)
         self.at(2000.0, lane_wait.waiting, lane_wait.SCREEN, "locked")
         self.at(2500.0, lane_wait.finish)
         [entry] = self.kept()
@@ -614,8 +614,8 @@ class History(Named):
 
     def test_a_wait_on_another_mac_is_left_to_that_macs_history(self):
         self.at(3000.0, lane_wait.waiting, lane_wait.OVERFLOW, "another Mac is busy")
-        self.at(3030.0, lane_wait.relayed, json.dumps({"kind": "screen", "reason": "locked"}).encode(), "build-host")
-        self.at(3500.0, lane_wait.relayed, b"null", "build-host")
+        self.at(3030.0, lane_wait.relayed, json.dumps({"kind": "screen", "reason": "locked"}).encode(), "worker")
+        self.at(3500.0, lane_wait.relayed, b"null", "worker")
         [entry] = self.kept()
         self.assertEqual((entry["kind"], entry["seconds"], entry["lane"], entry["project"], entry["wholeHost"]),
                          ("overflow", 30.0, "gate", None, None))
@@ -661,7 +661,7 @@ class WaitReport(unittest.TestCase):
     SINCE = datetime(2026, 11, 18, 8, tzinfo=timezone.utc)
     UNTIL = SINCE + timedelta(hours=8)
 
-    def entry(self, lane, kind, start, minutes, whole=True, project="EPUBLib"):
+    def entry(self, lane, kind, start, minutes, whole=True, project="ExampleLibrary"):
         begun = self.SINCE + timedelta(minutes=start)
         line = {"time": (begun + timedelta(minutes=minutes)).isoformat(), "event": "wait", "project": project,
                 "lane": lane, "kind": kind, "mac": "Here", "start": begun.isoformat(),
@@ -680,19 +680,19 @@ class WaitReport(unittest.TestCase):
             self.entry("gate", "screen", 30, 40),
             # Begun before the period: only its minutes inside it count.
             self.entry("gate", "screen", -30, 40),
-            self.entry("mac-tests", "screen", 100, 5, whole=False, project="Pagepour"),
+            self.entry("mac-tests", "screen", 100, 5, whole=False, project="ExampleProject"),
             # Wholly outside the period.
             self.entry("gate", "screen", 600, 10)]]
         self.assertNotIn(None, here)
-        found = self.lines([("this Mac (Here)", here), ("build-host", "it did not answer in 30s"), ("other", [])])
+        found = self.lines([("this Mac (Here)", here), ("worker", "it did not answer in 30s"), ("other", [])])
         self.assertEqual(found[1:], [
             "  this Mac (Here):",
             "    an unlocked screen (screen): 3 waits, 55m00s in all, longest 40m00s",
-            "      EPUBLib gate (whole-host): 2, 50m00s, longest 40m00s",
-            "      Pagepour mac-tests: 1, 5m00s, longest 5m00s",
+            "      ExampleLibrary gate (whole-host): 2, 50m00s, longest 40m00s",
+            "      ExampleProject mac-tests: 1, 5m00s, longest 5m00s",
             "    admission (admission): 1 wait, 20m00s in all, longest 20m00s",
-            "      EPUBLib gate (whole-host): 1, 20m00s, longest 20m00s",
-            "  build-host: history unavailable: it did not answer in 30s",
+            "      ExampleLibrary gate (whole-host): 1, 20m00s, longest 20m00s",
+            "  worker: history unavailable: it did not answer in 30s",
             "  other: no wait ended in the period",
             "  A wait still going on is not counted until it ends; qk queue status shows it. A wait counts once for "
             "each kind it went through."])
@@ -705,12 +705,12 @@ class WaitReport(unittest.TestCase):
         copy.write_text(self.entry("gate", "screen", 30, 40) + "\n{garbled\n")
         found = []
         with patch.dict(os.environ, {"HEAVY_SLOT_DIR": str(folder / "slots")}), \
-                patch.object(cli.farm, "active", return_value=[{"name": "build-host", "ssh": "build-host"}]), \
+                patch.object(cli.farm, "active", return_value=[{"name": "worker", "ssh": "worker"}]), \
                 patch.object(offload_host, "mac_name", return_value="Here"), \
                 patch.object(remote, "wait_log_there", side_effect=AssertionError("asked over ssh")):
             self.assertEqual(wait_history.main(["--since", self.SINCE.isoformat(), "--until", self.UNTIL.isoformat(),
                                                 "--kind", "screen", "--there", str(copy)], found.append), 0)
-        self.assertEqual(found[1:4], ["  this Mac (Here): no wait ended in the period", "  build-host:",
+        self.assertEqual(found[1:4], ["  this Mac (Here): no wait ended in the period", "  worker:",
                                       "    an unlocked screen (screen): 1 wait, 40m00s in all, longest 40m00s"])
 
 

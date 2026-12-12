@@ -221,8 +221,8 @@ class Keeping(Fixture):
         self.assertTrue(any("exited 65" in line and good[:12] in line for line in self.said), self.said)
 
     def test_a_target_that_signs_manually_is_named_as_the_cause_and_another_failure_is_not(self):
-        # xcodebuild's words for BreezEPUB's Quick Look extensions, which signed manually (vocaro-engineering#206).
-        self.broken.write_text('BreezEPUB.xcodeproj: error: "BreezEPUBThumbnail" requires a provisioning profile. '
+        # xcodebuild's words for ExampleApp's Quick Look extensions, which signed manually.
+        self.broken.write_text('ExampleApp.xcodeproj: error: "ExampleAppThumbnail" requires a provisioning profile. '
                                "Select a provisioning profile in the Signing & Capabilities editor.")
         self.assertEqual(self.keep(chosen=["ios"]), 1)
         [failure] = [line for line in self.said if "exited 65" in line]
@@ -338,7 +338,7 @@ class Configured(Fixture):
         return app_builds.execute(self.root, SimpleNamespace(operation="status"))
 
     def test_a_checkout_behind_an_origin_main_that_configures_app_says_so(self):
-        # The owner's shared Pagepour checkout was behind the commit that added `app` (vocaro-engineering#206).
+        # The owner's shared ExampleProject checkout was behind the commit that added `app` (historical issue 206).
         (self.root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Demo"}))
         git(self.root, "commit", "-q", "-am", "no app")
         git(self.root, "push", "-q", "origin", "HEAD:main")
@@ -362,7 +362,7 @@ class OldSource(Fixture):
     """The locked source registrations the store's place before Queuekeeper had its own names left, their folders
     gone, which `git worktree prune` does not take while locked (vocaro/queuekeeper#138)."""
     def old(self, reason=app_builds.OLD_SOURCE_REASONS[1]):
-        old_root = self.temp / "vocaro-engineering-apps"
+        old_root = self.temp / "old-app-store"
         old = old_root / "Demo" / "source"
         git(self.root, "worktree", "add", "-q", "--detach", "--lock", "--reason", reason, str(old), "HEAD")
         return old_root, old

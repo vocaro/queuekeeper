@@ -100,7 +100,7 @@ GIT_ALONE = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ALLOW_PROTOCOL": "file",
 def local_toolkit():
     """A copy of this toolkit, once per process, whose origin is a bare repository beside it, for a Fixture's lanes to
     run: each lane's cli.refresh_policy fetches the toolkit's origin/main, which from the real checkout needed GitHub
-    and wrote that checkout's refs (vocaro-engineering#298). Lanes only read it, so that the tests can share it, and
+    and wrote that checkout's refs. Lanes only read it, so that the tests can share it, and
     git ignores the bytecode they leave, so that it stays clean. Returns the checkout and the origin."""
     base = Path(tempfile.mkdtemp()).resolve()
     atexit.register(shutil.rmtree, base, ignore_errors=True)

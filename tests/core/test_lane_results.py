@@ -75,7 +75,7 @@ class LaneResultTests(unittest.TestCase):
 
     def test_a_simulator_matrix_line_counts_the_skips_it_names_beside_its_count(self):
         # qk simulator-tests's line for a device leaves its skips out of N and names them after it
-        # (BreezEPUB's gate on the second Mac, 2026-11-18, vocaro/queuekeeper#250).
+        # (ExampleApp's gate on the other Mac, 2026-11-18, vocaro/queuekeeper#250).
         cases = [("PASS iPhone-17-Pro: Executed 57 tests, 5 skipped in 106s; log: /x/iPhone-17-Pro.log\n", (62, 5)),
                  ("PASS iPhone-17-Pro: Executed 57 tests, 0 skipped in 106s\n", (57, 0)),
                  ("PASS iPhone-17-Pro: Executed 57 tests in 106s\n", (57, 0)),
@@ -145,7 +145,7 @@ class LaneResultTests(unittest.TestCase):
         self.assertEqual(lane_results.unmeasured_tests("\n".join(measured)), [])
 
     def test_a_line_that_begins_unmeasured_is_the_projects_own_reason(self):
-        # As mpm's gate said on 2026-11-12, had it begun its line so (vocaro/queuekeeper#30).
+        # As example-project's gate said on 2026-11-12, had it begun its line so (vocaro/queuekeeper#30).
         voided = ("Unmeasured: RunGroupAwareFractureComponentUnionChecks voided its own measurement (gate exit 3) - 15 "
                   "row(s) pass, none fail, but a timing it depends on could not be trusted. Rerun on an idle machine.")
         others = ["NON-RUN: a line of another prefix", "queuekeeper: unmeasured: Owned command timed out after 2s",

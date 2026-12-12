@@ -351,7 +351,7 @@ class HoldersTests(Namespace):
         now = time.time()
         (folder / f"{name}.json").write_text(json.dumps({
             "run": name, "phase": "running", "observedAt": now, "startedAt": now - 900, "reporter": os.getpid(),
-            "reporterStart": self.start, "lane": name, "host": "build-host", "state": "observing", "action": "report",
+            "reporterStart": self.start, "lane": name, "host": "worker", "state": "observing", "action": "report",
             "quietSeconds": 120.0, "thresholdSeconds": 600, "maximumQuietSeconds": 150.0, "lastProgressAt": now - 120,
             "samples": 900, "unobservableSamples": 3, "processes": [{"pid": 1, "start": "x" * 200}] * 50, **changes}))
 
@@ -381,9 +381,9 @@ class HoldersTests(Namespace):
         self.assertEqual(found["Beta unittest"]["progress"], [])
         self.assertIsNone(found["Gone"]["progress"])
         lines = resources.now_lines({"hosts": [{"name": "this Mac", **reading}]})
-        self.assertIn("      progress: pytest on build-host: quiet 700s, past its 600s bound (report); last progress 700s "
+        self.assertIn("      progress: pytest on worker: quiet 700s, past its 600s bound (report); last progress 700s "
                       "ago; longest quiet 150s; 900 samples, 3 unobservable", lines)
-        self.assertIn("      progress: swift on build-host: quiet 120s of its 600s bound; last progress 120s ago; "
+        self.assertIn("      progress: swift on worker: quiet 120s of its 600s bound; last progress 120s ago; "
                       "longest quiet 150s; 900 samples, 3 unobservable", lines)
         self.assertIn(UNOBSERVED, lines)
         self.assertEqual(sum("progress:" in line for line in lines), 3)
@@ -727,7 +727,7 @@ class ReclaimedTests(Namespace):
         """A `reclaimed` line in the namespace's admission log, as resources.free_holder writes it, minutes ago."""
         when = datetime.fromtimestamp(time.time() - minutes * 60, timezone.utc).isoformat(timespec="seconds")
         line = {"time": when, "event": "reclaimed", "identity": "gone", "pid": 18597, "kind": "heavy",
-                "label": "EPUBLib bash -c TEST_FILE=Tests/EPUBViewingTests", "uncertain": False, "process": "ended",
+                "label": "ExampleLibrary bash -c TEST_FILE=Tests/EPUBViewingTests", "uncertain": False, "process": "ended",
                 "why": "its PID 18597 is gone", "slots": [1], "model": False, "replaced": [],
                 "signaled": [{"pid": 18610, "start": "Thu Nov 12 15:46:00 2026", "signals": ["SIGTERM", "SIGKILL"]}],
                 "survived": [], **changes}
@@ -759,8 +759,8 @@ class ReclaimedTests(Namespace):
         lines = resources.now_lines({"hosts": [{"name": "this Mac", **reading}]})
         self.assertIn("  slots: 1 of 2 guaranteed and 0 of 1 beyond them held; the model free", lines)
         self.assertIn("  reclaimed:", lines)
-        (said,) = [line for line in lines if line.startswith("    EPUBLib bash")]
-        self.assertRegex(said, r"^    EPUBLib bash -c TEST_FILE=Tests/EPUBViewingTests: heavy, slot 1 freed, PID 18597, "
+        (said,) = [line for line in lines if line.startswith("    ExampleLibrary bash")]
+        self.assertRegex(said, r"^    ExampleLibrary bash -c TEST_FILE=Tests/EPUBViewingTests: heavy, slot 1 freed, PID 18597, "
                                r"reclaimed 2m0\ds ago, at \d\d:\d\d:\d\d: its process had ended \(its PID 18597 is gone\); "
                                r"signaled PID 18610 \(SIGTERM then SIGKILL\)$")
         # The JSON says the same.
@@ -776,7 +776,7 @@ class ReclaimedTests(Namespace):
                        unsignaled="its start could not be read, so its PID is not proven its holder's: neither it nor "
                                   "anything under it was signaled")
         lines = resources.now_lines({"hosts": [{"name": "this Mac", **self.read()}]})
-        (said,) = [line for line in lines if line.startswith("    EPUBLib bash")]
+        (said,) = [line for line in lines if line.startswith("    ExampleLibrary bash")]
         self.assertIn("its process could not be checked (ps took more than 5s, and the kernel could not say: no); its "
                       "start could not be read, so its PID is not proven its holder's", said)
 
@@ -787,7 +787,7 @@ class ReclaimedTests(Namespace):
         holders, why, reclaimed = merge_queue.holders_on(None)
         self.assertEqual(([holder["label"] for holder in holders], why), (["Alpha"], None))
         self.assertRegex(merge_queue.reclaimed_words(reclaimed[0]),
-                         r"^EPUBLib bash -c TEST_FILE=Tests/EPUBViewingTests \(PID 18597, slot 1, reclaimed 2m0\ds ago: "
+                         r"^ExampleLibrary bash -c TEST_FILE=Tests/EPUBViewingTests \(PID 18597, slot 1, reclaimed 2m0\ds ago: "
                          r"its process had ended, its PID 18597 is gone\)$")
 
 
@@ -1209,7 +1209,7 @@ class WaiterTests(Namespace):
 class OriginTests(Namespace):
     """Where each holder's and waiter's work comes from: repository, branch, worktree, session and Mac (#342)."""
     hold_slots, records, waiting = WaiterTests.hold_slots, WaiterTests.records, WaiterTests.waiting
-    SENT = {"repository": "BreezEPUB", "branch": "codex/issue-6", "worktree": "/Users/x/.codex/worktrees/ab/BreezEPUB",
+    SENT = {"repository": "ExampleApp", "branch": "codex/issue-6", "worktree": "/Users/x/.codex/worktrees/ab/ExampleApp",
             "session": "local_1234", "mac": "Workstation-MacBook-Pro"}
 
     def test_a_holder_and_a_waiter_say_where_their_work_comes_from(self):
@@ -1261,7 +1261,7 @@ class OriginTests(Namespace):
         lines = []
         with patch.dict(os.environ, {"HEAVY_SLOT_DIR": "", "QUEUEKEEPER_GATE_LOCK_FILE": ""}):
             resources.now_main([], out=lines.append, read=lambda here_only: {"hosts": [{**reading, "name": "this Mac"}]})
-        self.assertIn("      from repository BreezEPUB, branch codex/issue-6, worktree /Users/x/.codex/worktrees/ab/BreezEPUB, "
+        self.assertIn("      from repository ExampleApp, branch codex/issue-6, worktree /Users/x/.codex/worktrees/ab/ExampleApp, "
                       "session local_1234, mac Workstation-MacBook-Pro", lines)
         self.assertFalse([line for line in lines if "other slots" in line], lines)
 
@@ -1378,16 +1378,16 @@ class CommandTests(unittest.TestCase):
         def unreachable(host, budget):
             self.assertLessEqual(budget, remote.ADMISSIONS_BUDGET)
             raise remote.Unreachable(f"{host} did not answer in {budget:g}s", "wake it")
-        found = resources.admissions_now(read_here=self.reading, read_there=unreachable, macs=lambda: [farm_fixture.mac("build-host")])
+        found = resources.admissions_now(read_here=self.reading, read_there=unreachable, macs=lambda: [farm_fixture.mac("worker")])
         here, there = found["hosts"]
         self.assertEqual((here["state"], here["holders"]), ("observed", []))
         self.assertEqual((there["state"], there["holders"], there["waiters"]), ("unknown", None, None))
-        self.assertIn("build-host did not answer", there["reasons"][0])
+        self.assertIn("worker did not answer", there["reasons"][0])
         lines = []
         with patch.dict(os.environ, {"HEAVY_SLOT_DIR": "", "QUEUEKEEPER_GATE_LOCK_FILE": ""}):
             status = resources.now_main([], out=lines.append, read=lambda here_only: found)
         self.assertEqual(status, 1)
-        self.assertTrue(any(line.startswith("build-host: unknown: build-host did not answer") for line in lines))
+        self.assertTrue(any(line.startswith("worker: unknown: worker did not answer") for line in lines))
         self.assertIn("  holders: none", lines)
 
     def test_a_timed_out_farm_mac_is_read_concurrently_with_two_macs_of_the_same_model(self):

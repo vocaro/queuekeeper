@@ -115,13 +115,13 @@ class SummaryFacts(Fixture):
     with, and compares the Swift or Python files they failed in with the entry's (vocaro/queuekeeper#83)."""
     CELLS = '"testCellsTheReaderGoesToHaveTheirHighlightAndSelection"'
     RANGES = '"testHighlightsOnCellRangesReachOnlyTheirCells"'
-    # Swift Testing's lines for two failed tests, as EPUBLib's gate printed them on 2026-11-11.
+    # Swift Testing's lines for two failed tests, as ExampleLibrary's gate printed them on 2026-11-11.
     SWIFT = (f"✘ Test {CELLS} recorded an issue at TableScrolledCellTests.swift:298:9: Expectation failed: cells\n"
              f"✘ Test {CELLS} failed after 0.200 seconds with 1 issue.\n"
              f"✘ Test {RANGES} recorded an issue at TableCoverageInteractionTests.swift:749:9: Expectation failed\n"
              f"✘ Test {RANGES} failed after 0.100 seconds with 1 issue.\n"
              "✘ Test run with 30 tests in 4 suites failed after 1.000 seconds with 2 issues.\n")
-    CELLS_FILE = "Tests/EPUBLibTests/TableScrolledCellTests.swift"
+    CELLS_FILE = "Tests/ExampleLibraryTests/TableScrolledCellTests.swift"
     NAMED = (f"{CELLS} at TableScrolledCellTests.swift:298, {RANGES} at TableCoverageInteractionTests.swift:749")
     PYTEST_FILE = "pipeline/tests/test_warm_push.py"
     PYTEST_NAME = "test_a_push_is_one_heavy_job_beside_other_admitted_work"
@@ -133,7 +133,7 @@ class SummaryFacts(Fixture):
 
     def setUp(self):
         super().setUp()
-        for path in (self.CELLS_FILE, "Tests/EPUBLibTests/TableCoverageInteractionTests.swift", self.PYTEST_FILE):
+        for path in (self.CELLS_FILE, "Tests/ExampleLibraryTests/TableCoverageInteractionTests.swift", self.PYTEST_FILE):
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / path).write_text("import Testing\n" if path.endswith(".swift") else "# pytest fixture\n")
         run(self.repo, "git", "add", ".")
@@ -248,7 +248,7 @@ class SummaryFacts(Fixture):
                       "tests/helpers.py:90", why)
 
     def test_a_failed_lane_whose_summary_names_no_test_says_so(self):
-        # As in vocaro/vocaro-engineering#406: devices failed, yet the counts the gate read say none did.
+        # As in historical issue 406: devices failed, yet the counts the gate read say none did.
         printed = "Executed 9831 tests, with 0 failures (0 unexpected) in 100.0 (100.1) seconds\n"
         why = self.rejected(printed, "Sources/Reader.swift", "let reader = 1\n", status=65)
         self.assertIn("Which tests failed could not be determined (gate's summary names no failed test; its tests: "
@@ -277,7 +277,7 @@ class SummaryFacts(Fixture):
         files = {"Tests/A/Cells.swift", "Tests/B/Ranges.swift", "Tests/B/Twice.swift", "Tests/C/Twice.swift"}
         for path, expected in (("Cells.swift", "Tests/A/Cells.swift"), ("A/Cells.swift", "Tests/A/Cells.swift"),
                                ("./Tests/A/Cells.swift", "Tests/A/Cells.swift"),
-                               ("/Users/someone/EPUBLib/Tests/B/Ranges.swift", "Tests/B/Ranges.swift"),
+                               ("/Users/someone/ExampleLibrary/Tests/B/Ranges.swift", "Tests/B/Ranges.swift"),
                                ("Twice.swift", None), ("Missing.swift", None), ("ells.swift", None)):
             with self.subTest(path=path):
                 self.assertEqual(mq.placed_file(path, files), expected)
@@ -355,22 +355,22 @@ class LoadReadings(unittest.TestCase):
     def test_the_sampler_reads_the_farm_mac_its_wait_record_names_before_the_dispatch_is_filed(self):
         """vocaro/queuekeeper#132: a dispatch's record is filed only when it ends, so the lane's wait record names the
         Mac while the lane runs there, and a failed gate there keeps more than its one reading at the end."""
-        readings = {None: (70.0, 99.0, 70.0), "build-host": (12.0, 40.0, 90.0)}
-        records = iter([{"kind": "admission", "mac": "build-host"},
-                        {"kind": None, "mac": "build-host"},
-                        {"kind": None, "mac": "build-host"}])
+        readings = {None: (70.0, 99.0, 70.0), "worker": (12.0, 40.0, 90.0)}
+        records = iter([{"kind": "admission", "mac": "worker"},
+                        {"kind": None, "mac": "worker"},
+                        {"kind": None, "mac": "worker"}])
         with patch.object(mq, "load_of", side_effect=readings.get), \
                 patch.object(mq.remote, "dispatched", return_value=None), \
                 patch.object(mq.lane_wait, "current", side_effect=lambda path, since: next(records)):
             sampler = mq.LoadSampler("/nowhere", "gate", 0).start()
             for _ in range(3): sampler.read()
-            said = sampler.finish("build-host")
-        self.assertIn("on build-host, the one-minute load was highest 12, last 12 over 3 readings", said)
+            said = sampler.finish("worker")
+        self.assertIn("on worker, the one-minute load was highest 12, last 12 over 3 readings", said)
         self.assertIn("While it waited to start, before any of its own work, the load was highest 12 over 1 reading", said)
         self.assertNotIn("70", said)
         # The negative control: a record that names this Mac is read here.
         with patch.object(mq, "load_of", side_effect=readings.get) as load_of, \
-                patch.object(mq.remote, "dispatched", return_value="build-host"), \
+                patch.object(mq.remote, "dispatched", return_value="worker"), \
                 patch.object(mq.lane_wait, "current", return_value={"kind": None, "mac": mq.lane_wait.HERE}):
             mq.LoadSampler("/nowhere", "gate", 0).read()
         load_of.assert_called_once_with(None)
@@ -1587,7 +1587,7 @@ class FlakyParts(unittest.TestCase):
         self.assertEqual(calls[1][2], "230")
         body = calls[1][calls[1].index("--body") + 1]
         for said in ("`test_b.B.test_one`", "passed alone 2 of 2 times", "The batch landed.", "`/logs/gate.log`",
-                     "`/logs/rerun-2.log`", "fixture-mac", "vocaro/vocaro-engineering#231"):
+                     "`/logs/rerun-2.log`", "fixture-mac", "Recorded by the merge queue"):
             self.assertIn(said, body)
 
     def test_the_tracker_files_a_hardening_issue_when_none_names_the_test(self):

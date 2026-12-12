@@ -482,7 +482,7 @@
             "minLength": 1
           },
           "apps": {
-            "description": "A foreground lane's app under test, each name as a crash-report alert names the process that quit, such as EPUBLib. A failed run during which queuekeeper cleared a crash-report alert for another process, one that stood longer than one look, is unmeasured; one for these, or for a process queuekeeper cannot name, stays failed",
+            "description": "A foreground lane's app under test, each name as a crash-report alert names the process that quit, such as ExampleLibrary. A failed run during which queuekeeper cleared a crash-report alert for another process, one that stood longer than one look, is unmeasured; one for these, or for a process queuekeeper cannot name, stays failed",
             "type": "array",
             "minItems": 1,
             "items": {

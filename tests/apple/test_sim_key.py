@@ -93,7 +93,7 @@ class SimKeyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         base = Path(self.temp.name).resolve()
-        self.kit = base / "vocaro-engineering"
+        self.kit = base / "example-project"
         (self.kit / "scripts").mkdir(parents=True)
         shutil.copy2(ROOT / "scripts/sim-key", self.kit / "scripts/sim-key")
         shutil.copytree(ROOT / "src/python/queuekeeper", self.kit / "src/python/queuekeeper",

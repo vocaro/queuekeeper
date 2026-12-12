@@ -16,7 +16,7 @@ python3 scripts/qk admit -- python3 tools/settings-template-probe/run.py
 For qualification of the originally affected consumer pool on another Mac:
 
 ```sh
-python3 scripts/qk remote admit -- python3 tools/settings-template-probe/run.py --pool BreezEPUB
+python3 scripts/qk remote admit -- python3 tools/settings-template-probe/run.py --pool ExampleApp
 ```
 
 The defaults are iPad Pro 11-inch (M5), iOS 27.0, three fresh takes. Override

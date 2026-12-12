@@ -288,7 +288,7 @@ def current(path, since=None):
 
 def admission_warnings(root, at=None):
     """qk doctor's pointer for each lane of this checkout waiting for admission now: to `qk admissions now`, which
-    shows who holds and who waits on each Mac (vocaro-engineering#342). Doctor neither runs that report nor fails on it."""
+    shows who holds and who waits on each Mac. Doctor neither runs that report nor fails on it."""
     from .config import qk_said
     found = []
     try: paths = sorted((Path(root) / ".build/queuekeeper" / WAITS).glob("*.json"))

@@ -38,7 +38,7 @@ class NoVerdict(Fixture):
         with patch.object(mq.Worker, "gate", gate): yield
 
     def test_a_lane_that_merely_exits_as_a_lost_local_network_does_counts_and_ends_no_worker(self):
-        """The negative control of vocaro-engineering#300: only the worker's own answer ends it, or a lane exiting 69
+        """The negative control of historical issue 300: only the worker's own answer ends it, or a lane exiting 69
         would end worker after worker with nothing to bound them. The lane exits so under a real qk run."""
         self.commit("a", "a")
         [identifier] = self.add("a")
@@ -213,7 +213,7 @@ class NoVerdict(Fixture):
         return [command for command in ran if command[:3] == ["python3", "scripts/qk", "run"]]
 
     def test_a_run_a_locked_screen_voided_does_not_count_and_the_next_goes_only_to_an_unlocked_mac(self):
-        """vocaro-engineering#293, the owner's decision of 2026-11-08: more runs than the bound, each unmeasured behind
+        """historical issue 293, the owner's decision of 2026-11-08: more runs than the bound, each unmeasured behind
         a locked screen, hold nothing; each run after one goes to qk run --unlocked-screen. The first, undeclared,
         is judged by its log's last screen reading; each later one, which queuekeeper reads the screen for, by its receipt's
         screenAfter, from a recording that reads unlocked as the run starts and locked once the lane has run."""
@@ -496,7 +496,7 @@ class NoVerdict(Fixture):
             yield gated
 
     def test_the_fifth_locked_run_in_a_row_sends_back_the_batch(self):
-        """vocaro-engineering#293, the owner's decision of 2026-11-09: the cap on the runs queue.noVerdictRuns does
+        """historical issue 293, the owner's decision of 2026-11-09: the cap on the runs queue.noVerdictRuns does
         not count. The send-back names the lane, the screen reading and the Mac."""
         self.assertEqual(mq.LOCKED_SCREEN_RUNS, 5)
         self.commit("a", "a")
@@ -954,11 +954,11 @@ class NoVerdict(Fixture):
     def test_the_cause_of_a_run_on_the_farm_mac_is_in_the_receipt_that_came_back(self):
         # As remote files it: the lane's own receipt under result, as offload_host read it on another Mac.
         worker, log, _ = self.stopped_worker()
-        run = self.dispatch_of(worker, json.dumps({"host": "build-host", "result": {
+        run = self.dispatch_of(worker, json.dumps({"host": "worker", "result": {
             "exitStatus": 3, "receipt": {"outcome": "unmeasured", "error": self.TIMED_OUT}}}))
         self.assertEqual(worker.no_verdict_cause(3, log), f"unmeasured: {self.TIMED_OUT}")
         # What stopped the run there, where the lane wrote no receipt.
-        (run / "source.json").write_text(json.dumps({"host": "build-host", "result": {"error": "the checkout is gone"}}))
+        (run / "source.json").write_text(json.dumps({"host": "worker", "result": {"error": "the checkout is gone"}}))
         self.assertEqual(worker.no_verdict_cause(3, log), "unmeasured: the checkout is gone")
 
     def test_with_no_receipt_of_this_run_that_says_why_the_cause_is_the_fixed_text(self):
@@ -984,7 +984,7 @@ class NoVerdict(Fixture):
         self.assertEqual(worker.no_verdict_cause(3, log), self.NOTHING)
 
     def test_a_run_on_the_farm_mac_with_an_absent_or_malformed_receipt_gets_the_fixed_text(self):
-        for said in (None, "{not json", "[1]", json.dumps({"host": "build-host", "result": {"exitStatus": 3}})):
+        for said in (None, "{not json", "[1]", json.dumps({"host": "worker", "result": {"exitStatus": 3}})):
             with self.subTest(said=said):
                 worker, log, _ = self.stopped_worker()
                 self.dispatch_of(worker, said)
@@ -1005,7 +1005,7 @@ class NoVerdict(Fixture):
               "row(s) pass, none fail, but a timing it depends on could not be trusted. Rerun on an idle machine.")
 
     def test_a_log_that_names_no_test_gives_the_projects_own_reason(self):
-        """mpm's gate of 2026-11-12, which said in a line of its own what it could not measure (vocaro/queuekeeper#30)."""
+        """example-project's gate of 2026-11-12, which said in a line of its own what it could not measure (vocaro/queuekeeper#30)."""
         worker, log, receipt = self.stopped_worker()
         log.write_text("test_last (m.Passed) ... ok\n" + self.VOIDED + "\n" + "done\n")
         self.assertEqual(worker.no_verdict_cause(3, log), f"unmeasured, and its log says: {self.VOIDED}")
@@ -1347,7 +1347,7 @@ class FarmMacSettle(Fixture):
         self.assertIn(f"the lanes run again once {self.HOST} settles", log)
 
     def test_a_loaded_this_mac_the_retry_would_use_is_waited_for_though_the_farm_mac_voided_the_run(self):
-        """2026-11-07's shape: the wait settled build-host, and the retry went to this Mac."""
+        """2026-11-07's shape: the wait settled worker, and the retry went to this Mac."""
         self.status.write_text("3")
         self.ran_there()
         self.commit("a", "a")
@@ -1479,7 +1479,7 @@ class FarmMacReading(unittest.TestCase):
     NO_MORE = " and admitted work runs there, so it takes no more"
 
     def test_a_macs_capacity_is_judged_by_its_slots_its_cpu_and_what_runs_there(self):
-        """remote.spare, which qk run judges the Macs by before it chooses one (vocaro-engineering#168)."""
+        """remote.spare, which qk run judges the Macs by before it chooses one."""
         idle = {"slots": 3, "slotsMax": 5, "busy": [], "load": 2.0, "cpuBusy": 20.0, "busyLimit": 75.0, "wholeHost": [],
                 "exclusive": []}
         cases = [
@@ -1512,12 +1512,12 @@ class FarmMacReading(unittest.TestCase):
              "another Mac is busy (CPU 80% busy, at or above its HEAVY_BUSY_LIMIT=75%)" + self.NO_MORE),
             ({**idle, "busy": [0, 1, 2], "cpuBusy": 99.6}, {},
              "another Mac is busy (CPU 100% busy, at or above its HEAVY_BUSY_LIMIT=75%)" + self.NO_MORE),
-            # The case of vocaro-engineering#200: a load of 40 against the old limit of 7.5, with the CPU half idle.
+            # The case of historical issue 200: a load of 40 against the old limit of 7.5, with the CPU half idle.
             ({**idle, "load": 40.0, "cpuBusy": 52.0}, {}, None),
-            ({**idle, "busy": [0, 1, 2], "wholeHost": ["EPUBLib gate"]}, {},
-             "another Mac is running a whole-host lane: EPUBLib gate"),
-            ({**idle, "busy": [0, 1, 2, 3, 4], "exclusive": ["Pagepour timed"]}, {},
-             "exclusive work holds another Mac: Pagepour timed"),
+            ({**idle, "busy": [0, 1, 2], "wholeHost": ["ExampleLibrary gate"]}, {},
+             "another Mac is running a whole-host lane: ExampleLibrary gate"),
+            ({**idle, "busy": [0, 1, 2, 3, 4], "exclusive": ["ExampleProject timed"]}, {},
+             "exclusive work holds another Mac: ExampleProject timed"),
             # A whole-host lane needs every guaranteed slot; an exclusive one every slot.
             ({**idle, "busy": [0]}, {"whole_host": True},
              "a whole-host lane needs every guaranteed slot of another Mac (HEAVY_SLOTS=3) free, and 1 is busy"),
@@ -1536,16 +1536,16 @@ class FarmMacReading(unittest.TestCase):
                 self.assertEqual(mq.remote.spare(reading, "another Mac", **need), expected)
         self.assertIsNone(mq.remote.spare({**idle, "cpuBusy": 90.0}, "this Mac"))
         # Beyond the guaranteed slots, the CPU's busy share still bounds the work (KeptSlotsTests).
-        self.assertEqual(mq.remote.spare({**idle, "cpuBusy": 90.0, "kept": "EPUBLib gate"}, "this Mac"),
+        self.assertEqual(mq.remote.spare({**idle, "cpuBusy": 90.0, "kept": "ExampleLibrary gate"}, "this Mac"),
                          "this Mac is busy (CPU 90% busy, at or above its HEAVY_BUSY_LIMIT=75%)")
         # A reading that says where the Mac sets its limits has the reason say it too (vocaro/queuekeeper#29).
         sourced = {**idle, "limitsFile": "/Users/x/limits.json",
                    "limitsFrom": {"slotsMax": "/Users/x/limits.json", "busyLimit": "HEAVY_BUSY_LIMIT"}}
-        self.assertEqual(mq.remote.spare({**sourced, "cpuBusy": 90.0, "kept": "EPUBLib gate"}, "build-host"),
-                         "build-host is busy (CPU 90% busy, at or above its HEAVY_BUSY_LIMIT=75%, set in the "
+        self.assertEqual(mq.remote.spare({**sourced, "cpuBusy": 90.0, "kept": "ExampleLibrary gate"}, "worker"),
+                         "worker is busy (CPU 90% busy, at or above its HEAVY_BUSY_LIMIT=75%, set in the "
                          "environment)")
-        self.assertEqual(mq.remote.spare({**sourced, "busy": [3]}, "build-host", exclusive=True),
-                         "exclusive work needs every slot of build-host up to HEAVY_SLOTS_MAX=5 (build-host's limit, set "
+        self.assertEqual(mq.remote.spare({**sourced, "busy": [3]}, "worker", exclusive=True),
+                         "exclusive work needs every slot of worker up to HEAVY_SLOTS_MAX=5 (worker's limit, set "
                          "in /Users/x/limits.json) free, and 1 is busy")
         # Another Mac's reading comes from offload_host, which must answer with one; an error there is its
         # owner's to fix, as a limits file admission cannot read refuses every request on that host.
@@ -1627,7 +1627,7 @@ class FarmMacReading(unittest.TestCase):
         # A later dispatch that only prepared ran nothing there; the one before it did.
         dispatch("20270115T080100Z-3", {"host": "other", "stage": "preparation"})
         self.assertEqual(mq.remote.dispatched(root, "gate", since), "fake-mac")
-        # One lost, with no receipt, ran on the configured second Mac.
+        # One lost, with no receipt, ran on the configured other Mac.
         dispatch("20270115T080200Z-4", None)
         with farm_fixture.only("configured-mac"):
             self.assertEqual(mq.remote.dispatched(root, "gate", since), "configured-mac")

@@ -186,7 +186,7 @@ class UnprovisionedWhereTheGateRuns(Fixture):
 
 
 class PinnedFolders(Fixture):
-    """vocaro-engineering#497: a round pins each folder beside the project that its plugins load from at its
+    """historical issue 497: a round pins each folder beside the project that its plugins load from at its
     origin/main, so that every lane of the round, and each qk command nested in one, loads one commit of it, whatever
     lands in the shared checkout or a session edits there meanwhile."""
     KIT = ("import os\n"
@@ -606,7 +606,7 @@ class QueuekeeperThatCannotStart(Fixture):
         self.assertFalse(asked(None))
         self.assertEqual(worker.probed, "")
         # The lane ran on another Mac: a batch that starts here is not why, and main is not asked.
-        worker.ran_on = "build-host"
+        worker.ran_on = "worker"
         self.assertFalse(asked(True))
         self.assertEqual(resets, [])
         self.assertIn("so the fault is in what that Mac holds", worker.probed)
@@ -676,7 +676,7 @@ class QueuekeeperThatCannotStart(Fixture):
         # On another Mac: the work stage's own exit, with no receipt of the lane come back.
         ran = self.base / "dispatch"
         ran.mkdir()
-        def there(**result): (ran / "source.json").write_text(json.dumps({"host": "build-host", "result": result}))
+        def there(**result): (ran / "source.json").write_text(json.dumps({"host": "worker", "result": result}))
         there(stage="work", exitStatus=70, stopped=False)
         self.assertEqual(worker.tool_unstarted("gate", began, 70, ran, log),
                          f"Queuekeeper itself did not start there, {said}")
@@ -795,7 +795,7 @@ else:
 
 class PreflightBeforeQueued(Fixture):
     """qk land and `qk queue add` run main's queue.preflight lanes, in order, on the entry's commits replayed onto
-    origin/main, and refuse it on the first finding (vocaro-engineering#283); a project that lists none has none, a
+    origin/main, and refuse it on the first finding; a project that lists none has none, a
     lane named spelling among them (vocaro/queuekeeper#69)."""
     def setUp(self):
         super().setUp()
@@ -987,7 +987,7 @@ class PreflightBeforeQueued(Fixture):
 
 
 class LaggingCheckout(Fixture):
-    """The main checkout's queuekeeper.json is behind origin/main, as Pagepour's was (#96)."""
+    """The main checkout's queuekeeper.json is behind origin/main, as ExampleProject's was (#96)."""
     def session(self, lagging, published=None):
         """Leave the main checkout on a commit with the configuration lagging, and in a session's worktree
         on branch fix a commit on top of origin/main, which holds the configuration published."""
@@ -1060,7 +1060,7 @@ class LaggingCheckout(Fixture):
 
     def test_a_checkout_behind_the_commit_that_added_its_configuration_is_still_the_project(self):
         """--repo names the project when only origin/main holds queuekeeper.json, the main checkout being on a
-        commit from before it, as StudyWright's was (#188)."""
+        commit from before it, as ExampleProject's was (#188)."""
         worktree = self.base / "session"
         run(self.repo, "git", "worktree", "add", "-q", "-b", "fix", str(worktree), "origin/main")
         (worktree / "fix").write_text("x")
@@ -1146,7 +1146,7 @@ class Changelogs(Fixture):
     def outcome(self, *contents, name="CHANGELOG.md"):
         """Land each content of name, on a branch of its own from the same commit, oldest first. Each is queued
         unchecked, so that the round decides, and qk land's trial of each against those ahead of it must agree
-        with the round: refused just where the round sends it back (vocaro-engineering#178)."""
+        with the round: refused just where the round sends it back."""
         for number, content in enumerate(contents): self.commit(name, f"b{number}", content)
         ids = self.add(*(f"b{number}" for number in range(len(contents))), checked=False)
         queue = mq.Queue(self.repo)
@@ -1198,7 +1198,7 @@ class Changelogs(Fixture):
         self.assertEqual(self.changelog(), self.START.replace("- old\n", "- c\n- b\n- a\n- old\n", 1))
 
     def test_a_branch_that_rewords_its_own_line_lands_once(self):
-        """EPUBLib's #938: its second commit changed the line its first added, which commit by commit read as
+        """ExampleLibrary's #938: its second commit changed the line its first added, which commit by commit read as
         a change to a line ahead of it (#130)."""
         self.commit("CHANGELOG.md", "b0", self.top("- a"))
         self.commit("CHANGELOG.md", "b1", self.top("- b"))
@@ -1244,7 +1244,7 @@ class Changelogs(Fixture):
         self.assertEqual(self.changelog(), ahead)
 
     def test_entries_added_below_an_entry_land_with_the_new_first(self):
-        """EPUBLib's #706: the entry ahead had put its line second, and so had the branch (#130)."""
+        """ExampleLibrary's #706: the entry ahead had put its line second, and so had the branch (#130)."""
         start = self.START.replace("- old\n", "- old\n- older\n", 1)
         self.commit("CHANGELOG.md", "longer", start)
         run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
@@ -1361,7 +1361,7 @@ class ToolkitCopy(Fixture):
         run(self.kit, "git", "add", ".")
         run(self.kit, "git", "commit", "-qm", "Toolkit")
         run(self.kit, "git", "push", "-q", "origin", "HEAD:main")
-        # This Mac's queue folder, laid out as another Mac's checkouts are (vocaro-engineering#104).
+        # This Mac's queue folder, laid out as another Mac's checkouts are.
         self.checkout = self.base / "queuekeeper-workers/project/project"
         self.copy = self.base / "queuekeeper-workers/project/toolkit"
         variables = patch.dict(os.environ)
@@ -1434,7 +1434,7 @@ class ToolkitCopy(Fixture):
         cache = self.bytecode / self.copy.relative_to(self.copy.anchor) / "src/python/queuekeeper"
         self.assertTrue(any(cache.glob("cli.*.pyc")))
         self.assertEqual(run(self.kit, "git", "rev-parse", "HEAD"), behind)
-        # And so does the worker itself, once, from the copy (vocaro-engineering#173).
+        # And so does the worker itself, once, from the copy.
         self.assertEqual(len(self.moves), 1)
         self.assertIn(f"moving to the toolkit at {landed[:12]}, origin/main, from {behind[:12]}, which this worker was "
                       "started from: the next worker is started from the copy", said.getvalue())
@@ -1444,7 +1444,7 @@ class ToolkitCopy(Fixture):
     def test_the_lock_is_never_free_between_the_worker_and_the_one_that_replaces_it(self):
         """A session that looked for a worker while the moved one's Python started found none, started its own from
         the shared checkout, and that one took the lock: the moved worker exited without a word, and the other read
-        the move as one that had stopped (EPUBLib's and Pagepour's, 2026-11-15, vocaro/queuekeeper#158)."""
+        the move as one that had stopped (ExampleLibrary's and ExampleProject's, 2026-11-15, vocaro/queuekeeper#158)."""
         self.advance_origin("landed")
         self.commit("a", "a")
         [identifier] = self.add("a")
@@ -1577,7 +1577,7 @@ class ToolkitCopy(Fixture):
         return run(other, "git", "rev-parse", "HEAD")
 
     def set_on_main(self, key):
-        """main's gate lane with the key set, published after the entry was added, as EPUBLib's 41f46e94 landed it."""
+        """main's gate lane with the key set, published after the entry was added, as ExampleLibrary's 41f46e94 landed it."""
         config = json.loads((self.repo / "queuekeeper.json").read_text())
         config["lanes"]["gate"][key] = True
         run(self.repo, "git", "checkout", "-q", "-B", "start", "origin/main")
@@ -1585,8 +1585,8 @@ class ToolkitCopy(Fixture):
         return config
 
     def test_the_worker_judges_main_with_the_toolkit_at_origin_not_its_own_older_code(self):
-        """EPUBLib's hold of 2026-11-04: main's gate lane set a key the copy accepted and the worker's own config
-        module, from an older checkout, refused (vocaro-engineering#173)."""
+        """ExampleLibrary's hold of 2026-11-04: main's gate lane set a key the copy accepted and the worker's own config
+        module, from an older checkout, refused."""
         self.commit("a", "a")
         [identifier] = self.add("a")
         config = self.set_on_main("newKey")
@@ -1707,7 +1707,7 @@ class ToolkitCopy(Fixture):
         self.assertEqual(self.locks(self.kit), {str(self.copy): mq.TOOLKIT_REASON})
 
     def test_the_checkouts_relative_path_to_the_toolkit_finds_the_queues_copy(self):
-        # Pagepour's and studywright's ../vocaro-engineering, here ../toolkit, as a lane reads it.
+        # A project's relative sibling checkout, here ../toolkit, as a lane reads it.
         config = json.loads((self.repo / "queuekeeper.json").read_text())
         config["lanes"]["gate"]["command"] = ["python3", "-c", "import os, pathlib, sys; "
                                               "pathlib.Path(sys.argv[1]).write_text(os.path.realpath('../toolkit'))",
@@ -1763,7 +1763,7 @@ class ToolkitCopy(Fixture):
         run(self.copy, "git", "status", "--porcelain")
 
     def test_a_moved_checkout_forgets_the_package_state_that_names_its_old_path(self):
-        # As studywright's suite-root failed on 2026-11-02: its moved .build named ~/Development/studywright-queue (#114).
+        # As example-project's suite-root failed on 2026-11-02: its moved .build named ~/Development/example-project-queue (#114).
         old, _old_kit = self.old_layout()
         info = Path(run(old, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info/exclude"
         info.write_text(info.read_text() + ".build/\n")
@@ -1921,7 +1921,7 @@ class ToolkitCopy(Fixture):
 
 class ToolkitsOwnWorker(Fixture):
     """The toolkit's own queue judging its main with the toolkit at origin/main, not the code its worker was started
-    from (vocaro-engineering#177). The fixture's project is the toolkit: it holds the toolkit's Python, and the
+    from. The fixture's project is the toolkit: it holds the toolkit's Python, and the
     worker starts from a checkout of it at the first commit, as from the shared checkout before follow moves it."""
 
     def setUp(self):
@@ -2075,7 +2075,7 @@ class ToolkitsOwnWorker(Fixture):
         self.assertFalse((mq.Queue(self.repo).directory / mq.MOVED).exists())
 
     def test_a_worker_under_its_launcher_follows_after_moving_to_a_newer_toolkit(self):
-        """vocaro-engineering#374, as the production worker ran on 2026-11-10: the signed launcher started the worker
+        """historical issue 374, as the production worker ran on 2026-11-10: the signed launcher started the worker
         from the shared checkout, the worker moved to a toolkit copy, and the launcher, still its parent with the
         original arguments, held back the checkout the worker then meant to follow. Another queue's launcher runs
         nothing from it either (#384)."""

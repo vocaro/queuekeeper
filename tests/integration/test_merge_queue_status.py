@@ -103,13 +103,13 @@ class IdleStatus(Fixture):
             queue.note(lambda state: state.update(
                 waiting="the shared checkout to follow origin/main once nothing runs from it",
                 waitingSince=now - 60, catchingUp=True,
-                holders=[{"pid": 26815, "what": "the queue worker for mpm", "since": now - 120}]))
+                holders=[{"pid": 26815, "what": "the queue worker for example-project", "since": now - 120}]))
             self.assertEqual(self.asked(), 0)
             # Read at the moment the account says it was written, so that the holder has run exactly 2m00s however
             # slowly the reads before came (vocaro/queuekeeper#305).
             with patch.object(mq.time, "time", return_value=now): lines = self.said("--idle")[1].splitlines()
             self.assertEqual(lines[0], "worker: running")
-            self.assertIn("    held by the queue worker for mpm, PID 26815, running 2m00s", lines)
+            self.assertIn("    held by the queue worker for example-project, PID 26815, running 2m00s", lines)
             self.assertIn(f"    {mq.CATCHING_UP_WORDS}", lines)
             # The negative controls: an entry that arrives meanwhile is not idle, whatever the account says...
             self.commit("a.txt", "one")
@@ -480,8 +480,8 @@ class RoundAccount(Fixture):
     to read worker.log to learn why entries wait: a bisect's halves, each gate's lane, Mac and time, and what it waits
     for."""
     UNREACHABLE = ("queuekeeper: gate waits for this Mac, and asks another Mac again within 60s, after 2 offers in a row "
-                   "could not reach it: build-host cannot be reached: ssh: connect to host build-host port 22: No route to host")
-    WHOLE_HOST = ("heavy: waiting (0s): it waits behind a whole-host lane holding the host: StudyWright gate")
+                   "could not reach it: worker cannot be reached: ssh: connect to host worker port 22: No route to host")
+    WHOLE_HOST = ("heavy: waiting (0s): it waits behind a whole-host lane holding the host: ExampleProject gate")
 
     def setUp(self):
         super().setUp()
@@ -569,13 +569,13 @@ class RoundAccount(Fixture):
 
     def test_a_gate_record_follows_the_lanes_wait_record(self):
         queue, watch = self.watch()
-        mq.lane_wait.waiting(mq.lane_wait.UNREACHABLE, "ssh: connect to host build-host port 22: No route to host",
+        mq.lane_wait.waiting(mq.lane_wait.UNREACHABLE, "ssh: connect to host worker port 22: No route to host",
                              probes={"failed": 2, "last": time.time() - 40})
         gate = self.gate_after_look(queue, watch)
         self.assertEqual((gate["lane"], gate["entries"], gate["mac"]), ("gate", ["e1"], None))
         # The verdict's count and age, read as the gate is looked at (vocaro/queuekeeper#25).
         self.assertRegex(gate["waiting"], r"^another Mac cannot be reached \(2 probes failed, the last 4\d s ago\), "
-                                          r"and is asked again within a minute: ssh: connect to host build-host port 22: "
+                                          r"and is asked again within a minute: ssh: connect to host worker port 22: "
                                           r"No route to host$")
         self.assertIsInstance(gate["waitingSince"], float)
         # What it waits for by kind, which qk queue doctor's pointer to `qk admissions now` reads (#342).
@@ -584,48 +584,48 @@ class RoundAccount(Fixture):
         self.assertEqual(self.gate_after_look(queue, watch)["waitingKind"], mq.lane_wait.ADMISSION)
         # The Mac it waits for, which qk queue doctor reads that Mac's busy share and holders by (#89).
         self.assertEqual(queue.round_state()["gates"]["batch"]["waitingOn"], "this Mac")
-        mq.lane_wait.relayed(json.dumps({"kind": mq.lane_wait.ADMISSION, "reason": "all slots are busy"}), "build-host")
+        mq.lane_wait.relayed(json.dumps({"kind": mq.lane_wait.ADMISSION, "reason": "all slots are busy"}), "worker")
         gate = self.gate_after_look(queue, watch)
-        self.assertEqual(gate["waitingOn"], "build-host")
-        self.assertEqual(mq.lane_wait.host_of(gate["waitingOn"]), "build-host")
+        self.assertEqual(gate["waitingOn"], "worker")
+        self.assertEqual(mq.lane_wait.host_of(gate["waitingOn"]), "worker")
         self.assertIsNone(mq.lane_wait.host_of("this Mac"))
         mq.lane_wait.running()
         gate = self.gate_after_look(queue, watch)
         self.assertEqual((gate["mac"], gate["waiting"], gate["waitingSince"], gate["waitingKind"]),
                          ("this Mac", None, None, None))
         # A lane that a dispatch sent to another Mac runs there.
-        with patch.object(mq.remote, "dispatched", return_value="build-host"): watch.look()
-        self.assertEqual(queue.round_state()["gates"]["batch"]["mac"], "build-host")
+        with patch.object(mq.remote, "dispatched", return_value="worker"): watch.look()
+        self.assertEqual(queue.round_state()["gates"]["batch"]["mac"], "worker")
         # While its run goes on, its dispatch's folder has no name yet (remote.file_results): the record says where.
-        mq.lane_wait.sent("build-host")
-        self.assertEqual(self.gate_after_look(queue, watch)["mac"], "build-host")
+        mq.lane_wait.sent("worker")
+        self.assertEqual(self.gate_after_look(queue, watch)["mac"], "worker")
         watch.finish()
         self.assertEqual(queue.round_state()["gates"], {})
 
     def test_a_wait_on_the_farm_mac_is_shown_and_names_the_mac(self):
         """The issue's first acceptance: its wait comes back as a record, and no log line says it."""
         queue, watch = self.watch()
-        mq.lane_wait.sent("build-host")
+        mq.lane_wait.sent("worker")
         mq.lane_wait.relayed(json.dumps({"kind": mq.lane_wait.ADMISSION, "reason": "all 3 guaranteed slots are busy"}),
-                             "build-host")
+                             "worker")
         gate = self.gate_after_look(queue, watch)
         self.assertEqual((gate["mac"], gate["waiting"]),
-                         ("build-host", "admission on build-host: all 3 guaranteed "
+                         ("worker", "admission on worker: all 3 guaranteed "
                                                          "slots are busy"))
         said = self.shown()
-        self.assertIn("gate lane on build-host, running", said)
-        self.assertRegex(said, r"waiting: admission on build-host: all 3 guaranteed slots are busy, "
+        self.assertIn("gate lane on worker, running", said)
+        self.assertRegex(said, r"waiting: admission on worker: all 3 guaranteed slots are busy, "
                                r"for \d+s")
-        mq.lane_wait.relayed(b"null", "build-host")
+        mq.lane_wait.relayed(b"null", "worker")
         gate = self.gate_after_look(queue, watch)
-        self.assertEqual((gate["mac"], gate["waiting"]), ("build-host", None))
+        self.assertEqual((gate["mac"], gate["waiting"]), ("worker", None))
         self.assertNotIn("waiting:", self.shown())
 
     def test_status_reads_the_record_and_no_printed_line(self):
         """The issue's second acceptance: what qk run prints may be reworded, or not printed at all."""
         queue, watch = self.watch()
         watch.log.write_text("\n".join((self.WHOLE_HOST, self.UNREACHABLE, "queuekeeper: trying gate on this Mac: busy",
-                                        "remote: sending 0123456789ab to build-host")) + "\n")
+                                        "remote: sending 0123456789ab to worker")) + "\n")
         gate = self.gate_after_look(queue, watch)
         self.assertEqual((gate["mac"], gate["waiting"]), (None, None))
         mq.lane_wait.waiting(mq.lane_wait.ADMISSION, "it waits behind a whole-host lane holding the host: X")
@@ -675,11 +675,11 @@ class RoundAccount(Fixture):
         self.assertEqual(queue.round_state()["gates"], {})
 
     DEAD = ("admission on this Mac: a whole-host lane needs every guaranteed slot (HEAVY_SLOTS=3) free, and 3 are busy; "
-            "the guard entry of BreezEPUB ways-in, PID 8645, is dead and requires inspection (it has no process record), "
+            "the guard entry of ExampleApp ways-in, PID 8645, is dead and requires inspection (it has no process record), "
             "and is counted as slot 1; `python3 scripts/qk admissions recover` lists it")
 
     def test_a_gate_held_up_by_dead_entries_past_the_threshold_is_stuck(self):
-        # BreezEPUB's gate waited 86 min behind three dead entries while status said only "waiting" (#315).
+        # ExampleApp's gate waited 86 min behind three dead entries while status said only "waiting" (#315).
         at = time.time()
         late, early = at - mq.STUCK_SECONDS - 60, at - mq.STUCK_SECONDS + 60
         said = mq.stuck({"waitingSince": late, "stranded": True}, at)
@@ -736,9 +736,9 @@ class RoundAccount(Fixture):
             round="20261107-120000-abcdef12", entries=["e1"], bisect={"suspects": 6, "older": 1, "newer": 2},
             gates={"older half": {"lane": "gate", "began": began, "entries": ["e1"], "mac": None, "log": "/l/o.log",
                                   "waiting": "admission on this Mac: it waits behind a whole-host lane holding the "
-                                             "host: StudyWright gate"},
+                                             "host: ExampleProject gate"},
                    "newer half": {"lane": "gate", "began": began, "entries": ["e2", "e3"],
-                                  "mac": "build-host", "waiting": None, "log": "/l/n.log"},
+                                  "mac": "worker", "waiting": None, "log": "/l/n.log"},
                    "stacked": {"lane": "gate", "began": time.time() - 5, "entries": ["e4"], "mac": None,
                                "waiting": "waits for this Mac: No route to host", "log": "/l/s.log"}}))
         said = self.shown()
@@ -746,8 +746,8 @@ class RoundAccount(Fixture):
                       said)
         self.assertIn("  older half (e1): gate lane on no Mac yet, running 27m", said)
         self.assertIn("    waiting: admission on this Mac: it waits behind a whole-host lane holding the host: "
-                      "StudyWright gate", said)
-        self.assertIn("  newer half (e2, e3): gate lane on build-host, running 27m", said)
+                      "ExampleProject gate", said)
+        self.assertIn("  newer half (e2, e3): gate lane on worker, running 27m", said)
         self.assertIn("  stacked gate (e4): gate lane on no Mac yet, running ", said)
         self.assertIn("    waiting: waits for this Mac: No route to host", said)
         self.assertLess(said.index("older half (e1)"), said.index("newer half (e2"))
@@ -1042,14 +1042,14 @@ class FailedGateEvidence(Fixture):
         self.assertNotIn("passing member fixture", waited)
 
     def test_a_group_gate_that_fails_only_in_a_simulator_lane_is_named_and_counted_by_its_summary(self):
-        # vocaro/queuekeeper#193: BreezEPUB's gate, a group, failed only in smoke-ipad, while its qk unittest lanes
+        # vocaro/queuekeeper#193: ExampleApp's gate, a group, failed only in smoke-ipad, while its qk unittest lanes
         # passed. The record counted the qk unittest lanes' 250 tests alone, named no failed test, and its message
         # said qk unittest's verdict was OK.
         dispatch = self.base / ".dispatches/gate/group"
         members = dispatch / "lanes"
         members.mkdir(parents=True)
         test = "ReadingPositionAcceptanceTests/testContinuousScrollRestoresAfterClosingAndRelaunching()"
-        place = "/p/BreezEPUBUITests/ReadingPositionAcceptanceTests.swift:127"
+        place = "/p/ExampleAppUITests/ReadingPositionAcceptanceTests.swift:127"
         unittests = ("queuekeeper unittest: 250 tests (0 skipped) in 4 processes, 2 at a time, 1.0s: OK\n"
                      "Ran 250 tests in 1.000s\n\nOK\n")
         output = (f"{unittests}FAIL smoke-ipad (262s, status 1): {members / 'smoke-ipad.log'}\n"

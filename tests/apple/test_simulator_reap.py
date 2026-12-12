@@ -25,12 +25,12 @@ from queuekeeper_apple.simulators import pool as simulator_pool, reap_host
 
 UDID = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
 OTHER = "11111111-2222-4333-8444-555555555555"
-NAME = "Pagepour Duo 1"
+NAME = "ExampleProject Duo 1"
 # The pool's warmed template of the kind, on its own runtime, as simulators/pool.py names and lists one.
-TEMPLATE = "Pagepour Duo template (iOS-27-2)"
+TEMPLATE = "ExampleProject Duo template (iOS-27-2)"
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 # Every fake PID lies above macOS's highest, 99998, so that none is this test's own: the reap leaves out its own
-# process and its ancestors, and the gate failed when the test ran as PID 7000 (vocaro-engineering#352).
+# process and its ancestors, and the gate failed when the test ran as PID 7000.
 LAUNCHD = 107000
 HOLDER = 106000
 
@@ -123,7 +123,7 @@ class ReapTests(unittest.TestCase):
 
     def reap(self, **options):
         options.setdefault("scan", False)
-        return reap_host.reap_simulators(remote.ROOT, ["Pagepour"], listed=self.listed, begin=self.begin, **options)
+        return reap_host.reap_simulators(remote.ROOT, ["ExampleProject"], listed=self.listed, begin=self.begin, **options)
 
     def reserve(self, key=NAME, **entry):
         self.record.write_text(json.dumps({"vocaroDeviceHandoff": 1, "revision": 1, "devices": {key: {
@@ -152,7 +152,7 @@ class ReapTests(unittest.TestCase):
 
     def assertNamed(self, report, key=NAME, hold=None):
         """The entry stays held, and is named with why and its recover command, which on another Mac runs
-        there (vocaro-engineering#156)."""
+        there."""
         self.assertEqual([item["key"] for item in report["recoverable"]], [key], report)
         self.assertEqual(report["released"], [], report)
         if hold: self.assertRegex(report["recoverable"][0]["hold"], hold)
@@ -164,13 +164,13 @@ class ReapTests(unittest.TestCase):
         self.assertIn(f"due {self.DUE}", line)
         if hold: self.assertRegex(line, "reap did not release it: .*" + hold)
         self.assertIn(f"recovers it: {command}", line)
-        there = next(line for line in remote.reap_lines("build-host", report) if "stays held" in line)
-        self.assertIn("recovers it: " + command.replace(" recover ", " recover --host build-host "), there)
+        there = next(line for line in remote.reap_lines("worker", report) if "stays held" in line)
+        self.assertIn("recovers it: " + command.replace(" recover ", " recover --host worker "), there)
         return line, there
 
     def assertReleased(self, key=NAME, condition="held", pids=(HOLDER,)):
         """The entry released as `devices recover --by reap` records a recovery, at the next revision, and
-        logged, with what reap checked (vocaro-engineering#156)."""
+        logged, with what reap checked."""
         entry = devices.Record(self.record).entry(key)
         self.assertEqual(devices.condition(entry), "released", entry)
         self.assertEqual((entry["revision"], entry["ownerChatID"], entry["lastOwnerChatID"], entry["state"]),
@@ -187,7 +187,7 @@ class ReapTests(unittest.TestCase):
         return entry
 
     def test_reap_releases_a_held_entry_whose_process_is_gone_and_whose_release_has_passed(self):
-        # The regression test of vocaro-engineering#156: before it, reap stopped the simulator and left the
+        # The regression test of historical issue 156: before it, reap stopped the simulator and left the
         # entry held for a session to recover by hand.
         self.reserve(**self.held_entry())
         report = self.reap()
@@ -205,13 +205,13 @@ class ReapTests(unittest.TestCase):
 
     def test_a_reaped_take_is_logged_in_the_hold_log_and_a_runs_own_is_not(self):
         holds = self.slots / offload_host.HOLD_LOG
-        self.reserve(**self.held_entry(takenFromPool="Pagepour", reservedAt="2025-12-31T23:00:00+00:00"))
+        self.reserve(**self.held_entry(takenFromPool="ExampleProject", reservedAt="2025-12-31T23:00:00+00:00"))
         self.reap()
         self.assertReleased()
         [line] = [json.loads(line) for line in holds.read_text().splitlines()]
         self.assertEqual({key: line[key] for key in ("event", "pool", "key", "udid", "owner", "reservedAt",
                                                      "expectedReleaseBefore", "expectedReleaseAfter")},
-                         {"event": "reap", "pool": "Pagepour", "key": NAME, "udid": UDID, "owner": "session",
+                         {"event": "reap", "pool": "ExampleProject", "key": NAME, "udid": UDID, "owner": "session",
                           "reservedAt": "2025-12-31T23:00:00+00:00", "expectedReleaseBefore": self.DUE,
                           "expectedReleaseAfter": None})
         self.assertEqual(line["ended"], "Released by reap: its release passed")
@@ -227,10 +227,10 @@ class ReapTests(unittest.TestCase):
         self.assertFalse(holds.exists())
 
     def test_an_entry_that_records_no_process_is_released_once_its_release_has_passed(self):
-        # Pagepour members stayed held for weeks by takes that recorded no holder (owner's decision, 2026-11-27):
+        # ExampleProject members stayed held for weeks by takes that recorded no holder (owner's decision, 2026-11-27):
         # a pool simulator is remade at once if this is wrong.
         self.states[UDID] = "Shutdown"
-        self.reserve(expectedReleaseBy=self.DUE, revision=7, takenFromPool="Pagepour")
+        self.reserve(expectedReleaseBy=self.DUE, revision=7, takenFromPool="ExampleProject")
         report = self.reap()
         self.assertEqual(([item["key"] for item in report["released"]], report["recoverable"]), ([NAME], []), report)
         recovery = self.assertReleased(pids=())["recovery"]
@@ -328,7 +328,7 @@ class ReapTests(unittest.TestCase):
 
     def test_what_reap_cannot_prove_dead_here_is_named_with_why_and_left(self):
         def unlisted(): self.names.pop(UDID)
-        def renamed(): self.names[UDID] = "Pagepour Duo 2"
+        def renamed(): self.names[UDID] = "ExampleProject Duo 2"
         def outside(): self.names[UDID] = "Elsewhere Duo 1"
         def unlisting(): self.listed_self = False
         def booted():
@@ -339,10 +339,10 @@ class ReapTests(unittest.TestCase):
         cases = [
             ("still booted, as a process names it", booted, {}, "simctl shows it Booted, not Shutdown"),
             ("not listed by simctl here", unlisted, {}, f"simctl here does not list {UDID}"),
-            ("listed under another name", renamed, {}, "simctl lists .* as 'Pagepour Duo 2'"),
+            ("listed under another name", renamed, {}, "simctl lists .* as 'ExampleProject Duo 2'"),
             ("no pool's", outside, {"key": "Elsewhere Duo 1"}, "neither a member nor a warmed template"),
-            ("its run went to another Mac", None, {"run": {"host": "build-host", "startedAt": self.DUE}},
-             "its run went to build-host, whose processes this Mac cannot check"),
+            ("its run went to another Mac", None, {"run": {"host": "worker", "startedAt": self.DUE}},
+             "its run went to worker, whose processes this Mac cannot check"),
             ("a physical device", None, {"device": "00008110-0011223344556677"}, "records no simulator"),
             ("a listing without this reap", unlisting, {}, "does not show this reap's own process"),
         ]
@@ -386,7 +386,7 @@ class ReapTests(unittest.TestCase):
         self.assertIn(f"released {key} ({UDID})", "\n".join(remote.reap_lines("fake", report, listing=False)))
 
     def test_a_held_entry_whose_simulator_no_longer_exists_is_released(self):
-        # vocaro/queuekeeper#195: BreezEPUB iPhone 17 Pro 3 stayed held after its process went and its release
+        # vocaro/queuekeeper#195: ExampleApp iPhone 17 Pro 3 stayed held after its process went and its release
         # passed, because simctl no longer listed its simulator, and only a hand recovery released it.
         self.deleted()
         self.reserve(**self.held_entry())
@@ -440,8 +440,8 @@ class ReapTests(unittest.TestCase):
              "its release is not due until"),
             ("a listing without this reap", unlisting, {}, "does not show this reap's own process"),
             ("another entry holds it", held_too, {}, "its device is also held as another key"),
-            ("its run went to another Mac", None, {"run": {"host": "build-host", "startedAt": self.DUE}},
-             "its run went to build-host"),
+            ("its run went to another Mac", None, {"run": {"host": "worker", "startedAt": self.DUE}},
+             "its run went to worker"),
         ]
         for name, arrange, more, hold in cases:
             with self.subTest(name):
@@ -496,7 +496,7 @@ class ReapTests(unittest.TestCase):
         self.assertEqual(ran.returncode, 2, ran.stdout + ran.stderr)
         self.assertIn(f"devices: {NAME} is at revision 0, not 7; read it again. Nothing was changed", ran.stderr)
         # The same words handed to ssh, as the line gave them before, do not start there.
-        ran = run_printed(f"ssh build-host {shlex.quote(here)}")
+        ran = run_printed(f"ssh worker {shlex.quote(here)}")
         self.assertIn("older than qk needs", ran.stderr)
         self.assertNotIn("read it again", ran.stderr)
 
@@ -560,7 +560,7 @@ class ReapTests(unittest.TestCase):
         self.assertEqual(remote.reap_lines("fake", report, listing=False), [])
         self.assertIn("stays held", "\n".join(remote.reap_lines("fake", report, listing=False, held=True)))
 
-    # Before its expected release (vocaro-engineering#156, the owner's decision of 2026-11-04 in chat).
+    # Before its expected release (historical issue 156, the owner's decision of 2026-11-04 in chat).
 
     OWNER = "5f9a6753-0000-4000-8000-000000000001"
 
@@ -689,7 +689,7 @@ class ReapTests(unittest.TestCase):
             report = self.reap()
         self.assertHeldEarly(report, "its owner could not be checked: the admission log broke", before)
 
-    # Booted, before its expected release (the owner's decision, 2026-11-05, vocaro-engineering#156).
+    # Booted, before its expected release (the owner's decision, 2026-11-05, historical issue 156).
 
     def booted_early(self, age=3 * 3600, **more):
         """early's member booted again, its launchd_sim and app running for age seconds, by default 3 hours."""
@@ -792,16 +792,16 @@ class ReapTests(unittest.TestCase):
         future = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 3600))
         for alone in (True, False):
             with self.subTest(alone=alone):
-                pool = simulator_pool.Pool("Pagepour", owner=self.OWNER, record=devices.Record(self.record),
+                pool = simulator_pool.Pool("ExampleProject", owner=self.OWNER, record=devices.Record(self.record),
                                            alone=alone)
-                key = f"Pagepour Duo {2 if alone else 3}"
+                key = f"ExampleProject Duo {2 if alone else 3}"
                 with patch.object(simulator_pool.Pool, "_release_by", staticmethod(lambda: future)):
                     pool._reserve(key, "tests", taken=True)
                 entry = devices.Record(self.record).entry(key)
                 self.assertIn(devices.HOLDER, entry)
                 self.assertEqual(entry.get(devices.ALONE), True if alone else None)
                 # Only a session's take is marked as one, for the hold log.
-                self.assertEqual(entry.get(offload_host.TAKEN), None if alone else "Pagepour")
+                self.assertEqual(entry.get(offload_host.TAKEN), None if alone else "ExampleProject")
         made = []
 
         class Recording:
@@ -812,7 +812,7 @@ class ReapTests(unittest.TestCase):
 
         with patch.object(simulator_pool, "Pool", Recording), patch.object(simulator_pool, "boot", return_value=None), \
                 redirect_stdout(StringIO()):
-            simulator_pool.main(["--pool", "Pagepour", "--owner", self.OWNER, "take", "--device", "iPhone-17-Pro",
+            simulator_pool.main(["--pool", "ExampleProject", "--owner", self.OWNER, "take", "--device", "iPhone-17-Pro",
                                  "--runtime", "iOS-27-2"])
         self.assertEqual(made, [False])
 
@@ -831,7 +831,7 @@ class ReapTests(unittest.TestCase):
         for line in lines:
             self.assertEqual((line["udid"], line["name"], line["pid"]), (UDID, NAME, LAUNCHD))
             self.assertGreaterEqual(line["seconds"], 3 * 3600 - 5)
-            self.assertTrue(line["reason"].startswith("member of pool Pagepour, left over"), line)
+            self.assertTrue(line["reason"].startswith("member of pool ExampleProject, left over"), line)
         said = "\n".join(remote.reap_lines("fake", report, listing=False))
         self.assertIn(f"on fake, stopped {NAME} ({UDID})", said)
         self.assertIn("has run 3.0 h", said)
@@ -847,7 +847,7 @@ class ReapTests(unittest.TestCase):
     # Condition 1: a member of a pool.
 
     def test_a_simulator_outside_every_pool_is_never_stopped(self):
-        for name in ("iPhone 17 Pro", "Pagepour", "Pagepour Duo", "PagepourX Duo 1", "Pagepour Duo 0"):
+        for name in ("iPhone 17 Pro", "ExampleProject", "ExampleProject Duo", "ExampleProjectX Duo 1", "ExampleProject Duo 0"):
             with self.subTest(name):
                 self.names[UDID] = name
                 self.assertKept(self.reap(), "neither a member of a simulator pool nor a pool's warmed template")
@@ -862,15 +862,15 @@ class ReapTests(unittest.TestCase):
         self.assertEqual([(line["event"], line["udid"], line["name"]) for line in lines],
                          [("stopping", UDID, TEMPLATE), ("stopped", UDID, TEMPLATE)])
         for line in lines:
-            self.assertTrue(line["reason"].startswith("warmed template of pool Pagepour, left over"), line)
+            self.assertTrue(line["reason"].startswith("warmed template of pool ExampleProject, left over"), line)
         said = "\n".join(remote.reap_lines("fake", report, listing=False))
-        self.assertIn(f"on fake, stopped {TEMPLATE} ({UDID}), PID {LAUNCHD}: warmed template of pool Pagepour", said)
+        self.assertIn(f"on fake, stopped {TEMPLATE} ({UDID}), PID {LAUNCHD}: warmed template of pool ExampleProject", said)
 
     def test_a_name_like_a_templates_that_the_pool_does_not_list_as_one_is_never_stopped(self):
         for name, runtime in ((TEMPLATE, "com.apple.CoreSimulator.SimRuntime.iOS-27-1"), (TEMPLATE, "iOS"),
-                              ("Pagepour template (iOS-27-2)", RUNTIME), ("Pagepour Duo template", RUNTIME),
-                              ("Pagepour Duo template ()", RUNTIME), ("PagepourX Duo template (iOS-27-2)", RUNTIME),
-                              ("Pagepour Duo template (iOS-27-2) copy", RUNTIME)):
+                              ("ExampleProject template (iOS-27-2)", RUNTIME), ("ExampleProject Duo template", RUNTIME),
+                              ("ExampleProject Duo template ()", RUNTIME), ("ExampleProjectX Duo template (iOS-27-2)", RUNTIME),
+                              ("ExampleProject Duo template (iOS-27-2) copy", RUNTIME)):
             with self.subTest(name=name, runtime=runtime):
                 self.names[UDID], self.runtimes[UDID] = name, runtime
                 self.assertKept(self.reap(), "neither a member of a simulator pool nor a pool's warmed template")
@@ -878,11 +878,11 @@ class ReapTests(unittest.TestCase):
     def test_it_reads_a_template_as_the_pool_does(self):
         self.assertEqual(reap_host.TEMPLATE.pattern, simulator_pool.TEMPLATE.pattern)
         for name, runtime in ((TEMPLATE, RUNTIME), (TEMPLATE, "com.apple.CoreSimulator.SimRuntime.iOS-27-1"),
-                              ("Pagepour Duo 3", RUNTIME), ("Pagepour template (iOS-27-2)", RUNTIME)):
+                              ("ExampleProject Duo 3", RUNTIME), ("ExampleProject template (iOS-27-2)", RUNTIME)):
             with self.subTest(name=name, runtime=runtime):
                 listing = {"devices": {runtime: [{"udid": UDID, "name": name, "deviceTypeIdentifier": "Duo"}]}}
-                listed = bool(simulator_pool.templates("Pagepour", listing))
-                self.assertEqual(reap_host.pool_of(name, ["Pagepour"], runtime)[1] == "template", listed)
+                listed = bool(simulator_pool.templates("ExampleProject", listing))
+                self.assertEqual(reap_host.pool_of(name, ["ExampleProject"], runtime)[1] == "template", listed)
 
     def test_a_template_under_2_hours_is_kept(self):
         self.template()
@@ -967,9 +967,9 @@ class ReapTests(unittest.TestCase):
         self.assertEqual((report["pools"], report["kept"], report["problem"], self.looks), ([], [], None, 0))
 
     def test_a_scan_finds_the_pool_a_checkout_names(self):
-        checkout = self.home / remote.ROOT / "checkouts/pagepour/0/pagepour"
+        checkout = self.home / remote.ROOT / "checkouts/exampleproject/0/exampleproject"
         checkout.mkdir(parents=True)
-        (checkout / "queuekeeper.json").write_text(json.dumps({"simulatorPool": "Pagepour"}))
+        (checkout / "queuekeeper.json").write_text(json.dumps({"simulatorPool": "ExampleProject"}))
         report = reap_host.reap_simulators(remote.ROOT, [], listed=self.listed, begin=self.begin)
         self.assertStopped(report)
 
@@ -1154,7 +1154,7 @@ class ReapTests(unittest.TestCase):
     def test_a_census_that_cannot_list_its_processes_or_their_directories_stops_nothing(self):
         for missing in ("ps", "lsof"):
             with self.subTest(missing):
-                report = reap_host.reap_simulators(remote.ROOT, ["Pagepour"], scan=False, begin=self.begin,
+                report = reap_host.reap_simulators(remote.ROOT, ["ExampleProject"], scan=False, begin=self.begin,
                                            listed=lambda command: None if command[0] == missing else self.listed(command))
                 self.assertEqual(self.stops, [])
                 self.assertTrue(report["problem"], report)
@@ -1170,7 +1170,7 @@ class ReapTests(unittest.TestCase):
             self.assertEqual(self.reap()["problem"], "OSError: broken")
 
     def test_time_used_up_leaves_the_rest_for_later(self):
-        self.names[OTHER] = "Pagepour Duo 2"
+        self.names[OTHER] = "ExampleProject Duo 2"
         self.simulator(OTHER, 107100)
         moments = iter([0, *[offload_host.REAP_SECONDS - offload_host.REAP_STOP_SECONDS + 1] * 20])
         report = self.reap(clock=lambda: next(moments))
@@ -1180,7 +1180,7 @@ class ReapTests(unittest.TestCase):
 
     def test_reading_is_bounded_by_what_the_reap_has_left(self):
         with patch.object(offload_host, "listing", return_value=None) as listing:
-            report = reap_host.reap_simulators(remote.ROOT, ["Pagepour"], scan=False, begin=self.begin)
+            report = reap_host.reap_simulators(remote.ROOT, ["ExampleProject"], scan=False, begin=self.begin)
         self.assertLessEqual(listing.call_args[0][1], 60)
         self.assertIn("ps listed no processes", report["problem"])
 
@@ -1190,9 +1190,9 @@ class ReapTests(unittest.TestCase):
         with patch.object(offload_host, "reap", return_value={"problem": "broken"}) as reap, \
                 patch.object(offload_host, "stop_leftovers", return_value={"stopped": []}) as stopping, \
                 patch.object(offload_host, "leftovers", return_value={"leftovers": []}):
-            found = offload_host.answer({"leftovers": remote.ROOT, "reap": {"pools": ["Pagepour"]}})
-        reap.assert_called_once_with(remote.ROOT, pools=["Pagepour"])
-        # The cleanup also stops what it proves an ended run left, before the census (vocaro-engineering#353).
+            found = offload_host.answer({"leftovers": remote.ROOT, "reap": {"pools": ["ExampleProject"]}})
+        reap.assert_called_once_with(remote.ROOT, pools=["ExampleProject"])
+        # The cleanup also stops what it proves an ended run left, before the census.
         stopping.assert_called_once_with(remote.ROOT, dry_run=False)
         self.assertEqual(found, {"leftovers": [], "reap": {"problem": "broken", "processes": {"stopped": []}}})
         with patch.object(offload_host, "reap") as reap, patch.object(offload_host, "stop_leftovers") as stopping, \
@@ -1213,7 +1213,7 @@ class ReapTests(unittest.TestCase):
     def test_the_farm_macs_report_comes_back(self):
         answer = subprocess.CompletedProcess([], 0, json.dumps({"leftovers": [], "reap": {"stopped": [], "problem": None}}) + "\n", "")
         with patch.object(remote, "ssh", return_value=answer) as ssh:
-            self.assertEqual(remote.reap_there("fake", {"pools": ["Pagepour"], "dry_run": True}),
+            self.assertEqual(remote.reap_there("fake", {"pools": ["ExampleProject"], "dry_run": True}),
                              {"stopped": [], "problem": None})
         self.assertIn('"dry_run": true', ssh.call_args[0][1])
 
@@ -1229,7 +1229,7 @@ class ReapCommandTests(unittest.TestCase):
             with patch.object(offload_host, "reap", return_value=here or self.EMPTY) as local, \
                     patch.object(remote, "reap_there", return_value=there or self.EMPTY) as far, \
                     farm_fixture.only(*filter(None, [host])), \
-                    patch("queuekeeper_apple.disk.pools", return_value=frozenset({"Pagepour"})), \
+                    patch("queuekeeper_apple.disk.pools", return_value=frozenset({"ExampleProject"})), \
                     patch("queuekeeper_apple.disk.logged_pools", return_value=frozenset({"Logged"})), redirect_stdout(output):
                 status = simulator_pool.main(["reap", *arguments], project)
         return status, output.getvalue(), local, far
@@ -1237,7 +1237,7 @@ class ReapCommandTests(unittest.TestCase):
     def test_with_no_options_it_acts_on_both_macs_for_every_pool(self):
         status, output, local, far = self.run_command()
         # A pool the hold log names counts though no checkout here names it.
-        request = {"pools": ["Example", "Logged", "Pagepour"], "dry_run": False, "scan": True}
+        request = {"pools": ["Example", "ExampleProject", "Logged"], "dry_run": False, "scan": True}
         local.assert_called_once_with(remote.ROOT, **request)
         # `qk simulator-pool reap` also stops the leftovers it proves an ended run's; doctor only lists them.
         far.assert_called_once_with("fake", request, True)
@@ -1274,7 +1274,7 @@ class ReapCommandTests(unittest.TestCase):
 
 class ReapBeforeRunTests(unittest.TestCase):
     """cli.reap_here: heavy work that runs on this Mac reaps it first, as a dispatch reaps another Mac before it
-    sends work there (vocaro-engineering#156), over a fake offload_host.reap."""
+    sends work there, over a fake offload_host.reap."""
     RELEASED = {**ReapCommandTests.EMPTY, "recoverable": [], "released": [{
         "key": NAME, "device": UDID, "owner": "session-gone", "verified": "PID 106000 gone; Shutdown", "dryRun": False}]}
 

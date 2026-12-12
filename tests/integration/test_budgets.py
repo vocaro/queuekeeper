@@ -1,4 +1,4 @@
-"""The warnings that keep the split between the landing and the release gate (vocaro-engineering#135): the gate
+"""The warnings that keep the split between the landing and the release gate: the gate
 over its time budget, main past its release commit limit, and qk doctor's gate without a budget or with a device."""
 import argparse
 import contextlib
@@ -50,7 +50,7 @@ class Parts(unittest.TestCase):
             "== test_core.Tests.test_fast: OK (1 tests, 0.4s)",
             "ok",
             "== test_remote.Tests.test_slow: FAILED (failures=1) (2 tests, 312.5s)",
-            "== EPUBLibTests.ParserTests: PASS (40 tests, 2 skipped, 75.0s)",
+            "== ExampleLibraryTests.ParserTests: PASS (40 tests, 2 skipped, 75.0s)",
             "Lane times (wall-clock 900s, 2 at a time):",
             "  mac-tests     610s  PASS",
             "  ios-tests     880s  FAIL",
@@ -61,7 +61,7 @@ class Parts(unittest.TestCase):
             "Ran 3 tests in 1.2s"])
         self.assertEqual(budgets.parts(log), [["ios-tests", 880.0], ["mac-tests", 610.0],
                                               ["test_remote.Tests.test_slow", 312.5],
-                                              ["EPUBLibTests.ParserTests", 75.0], ["test_core.Tests.test_fast", 0.4]])
+                                              ["ExampleLibraryTests.ParserTests", 75.0], ["test_core.Tests.test_fast", 0.4]])
         self.assertEqual(budgets.parts("bad: []\n"), [])
 
 
@@ -159,7 +159,7 @@ class GateBudget(unittest.TestCase):
         self.assertEqual(budgets.busy_words({}), "the CPU busy share of the Mac it ran on could not be read")
 
     def test_the_budget_judges_the_gates_own_work_and_gives_its_wait_for_admission_apart(self):
-        """vocaro/queuekeeper#112: on 2026-11-12 three BreezEPUB gates of 4.7 to 6.7 min of their own work waited 2.6 to
+        """vocaro/queuekeeper#112: on 2026-11-12 three ExampleApp gates of 4.7 to 6.7 min of their own work waited 2.6 to
         15.8 min for admission, and the wall time put them over a 15-minute budget."""
         waited = [landed(1, 399, wait=157), landed(2, 290, wait=947), landed(3, 283, wait=604)]
         self.assertEqual(budgets.gate_warnings(self.config(budgetMinutes=10), waited), [])
@@ -276,10 +276,10 @@ class AdmittedSpan(unittest.TestCase):
         self.assertEqual(admission.finish(), written)
         # Sent to another Mac and not yet admitted there, it has not been admitted.
         relayed = mq.Admission(self.checkout, "gate", time.time() - 1)
-        mq.lane_wait.sent("build-host")
+        mq.lane_wait.sent("worker")
         relayed.look()
         self.assertIsNone(relayed.at)
-        mq.lane_wait.relayed(json.dumps({"kind": None, "admitted": True}), "build-host")
+        mq.lane_wait.relayed(json.dumps({"kind": None, "admitted": True}), "worker")
         relayed.look()
         self.assertIsNotNone(relayed.at)
         # A record written before the lane began is an earlier run's.
@@ -320,19 +320,19 @@ class AdmittedSpan(unittest.TestCase):
         began = time.time() - 1
         with patch.object(mq, "busy_of", side_effect=lambda host: (60.0, 90.0, host or "this Mac")) as busy_of:
             sampler = mq.BusySampler(self.checkout, "gate", began, argparse.Namespace(at=began)).start()
-            mq.lane_wait.sent("build-host")
-            mq.lane_wait.relayed(json.dumps({"kind": None, "admitted": True}), "build-host")
+            mq.lane_wait.sent("worker")
+            mq.lane_wait.relayed(json.dumps({"kind": None, "admitted": True}), "worker")
             # The real dispatch record: none filed yet, as for a dispatch still running.
             self.assertIsNone(mq.remote.dispatched(self.checkout, "gate", began))
             sampler.read()
             sampler.read()
             # Waiting for admission there, it is still that Mac.
-            mq.lane_wait.relayed(json.dumps({"kind": "admission", "reason": "a nested wait"}), "build-host")
+            mq.lane_wait.relayed(json.dumps({"kind": "admission", "reason": "a nested wait"}), "worker")
             sampler.read()
             mq.lane_wait.remove(self.record)
             found = sampler.finish()
-        self.assertEqual([call.args[0] for call in busy_of.call_args_list], ["build-host"] * 3)
-        self.assertEqual((found["busyOn"], found["busyLimit"], found["busyReadings"]), ("build-host", 90.0, 3))
+        self.assertEqual([call.args[0] for call in busy_of.call_args_list], ["worker"] * 3)
+        self.assertEqual((found["busyOn"], found["busyLimit"], found["busyReadings"]), ("worker", 90.0, 3))
         # The negative control: a lane that runs here is read here.
         mq.lane_wait.running()
         with patch.object(mq, "busy_of", return_value=(20.0, 70.0, "this Mac")) as here:
@@ -342,10 +342,10 @@ class AdmittedSpan(unittest.TestCase):
 
     def test_once_the_record_is_gone_the_dispatch_names_the_mac(self):
         began = time.time() - 1
-        with patch.object(mq, "busy_of", return_value=(60.0, 90.0, "build-host")) as busy_of, \
-                patch.object(mq.remote, "dispatched", return_value="build-host"):
+        with patch.object(mq, "busy_of", return_value=(60.0, 90.0, "worker")) as busy_of, \
+                patch.object(mq.remote, "dispatched", return_value="worker"):
             mq.BusySampler(self.checkout, "gate", began).read()
-        busy_of.assert_called_once_with("build-host")
+        busy_of.assert_called_once_with("worker")
 
 
 class DoctorChecks(unittest.TestCase):

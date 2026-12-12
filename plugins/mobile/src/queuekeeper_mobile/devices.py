@@ -20,12 +20,12 @@ stays with its holder, and keeps attended recovery for what it cannot prove (upk
 it records gone and its simulator shut down, which reap releases as a recovery by reap: once its
 expected release has passed, or before then when only its holder held it (ALONE) and nothing accounts
 for its owner, no live admission or other process naming the owner or the device (offload_host.release_dead;
-vocaro-engineering#156). `qk emulator-pool reap` can release an expired pool member's reservation when its recorded
+historical issue 156). `qk emulator-pool reap` can release an expired pool member's reservation when its recorded
 processes are gone and its emulator is confirmed stopped.
 
 The mac-foreground entry reserves a Mac's screen, keyboard, pointer, focus and speech. It names no
 device and, like a physical device's, records no approval (owner's decision, 2026-11-06,
-vocaro-engineering#207): the record schedules it, one holder at a time, and its expected release
+historical issue 207): the record schedules it, one holder at a time, and its expected release
 is its window. On this Mac, the owner's workstation, a session agrees the window with the owner
 first and reserves it for that window; foreground actions are refused once the expected release
 has passed. Another Mac is not a workstation: queuekeeper reserves its entry for each run without
@@ -58,7 +58,7 @@ gone drops out. While anyone waits, only the first in line may reserve the entry
 launches on its device (`update --launched BUNDLE`), and releasing an entry that records any says how
 they were quit.
 
-A physical device's run keeps the owner's notifications out (vocaro-engineering#144): reserving or taking one
+A physical device's run keeps the owner's notifications out: reserving or taking one
 silences them, as its platform can (Platform.silence: on an iPhone the owner's shortcut, once he has recorded making
 it there with `devices notifications setup`; on an Android phone Do Not Disturb over adb), and releasing or recovering
 the entry puts them back. The entry's `notifications` records each step, and a run without them silenced says so.
@@ -147,7 +147,7 @@ SILENCED = ("requested", "owner")
 HOLDER = "holderProcess"
 # Set beside HOLDER when that process alone holds the reservation, as a run's pool records it and
 # `qk simulator-pool take` never does: reap may release such an entry before its expected release once
-# its processes are gone and nothing accounts for its owner (offload_host.ALONE; vocaro-engineering#156).
+# its processes are gone and nothing accounts for its owner (offload_host.ALONE; historical issue 156).
 ALONE = offload_host.ALONE
 TIMES = ("leaseRevision", "releasedAt", "reservedAt", "leasedAt", "updatedAt")
 EPOCH = datetime.min.replace(tzinfo=timezone.utc)
@@ -476,7 +476,7 @@ class Record(reservations.Record):
     def notifications(self, key, *, owner, revision, value, launched=()):
         """Record in the caller's own entry what was done to the owner's notifications on its device: value's
         fields join the entry's notifications. launched adds apps queuekeeper opened there, as update's does, and notes them
-        as queuekeeper's, which a release does not ask the session about (vocaro-engineering#292)."""
+        as queuekeeper's, which a release does not ask the session about."""
         json.dumps(value)
 
         def change(current, _record):

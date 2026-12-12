@@ -1,4 +1,4 @@
-"""The owner's notifications during a run on his iPhone or iPad (vocaro-engineering#144).
+"""The owner's notifications during a run on his iPhone or iPad.
 
 The paired iPhone is the owner's personal phone and the iPad gets his notifications too. A notification that
 arrives mid-session moves VoiceOver's cursor and puts the owner's words in the transcript, so the session is
@@ -23,7 +23,7 @@ lines are scanned for SpringBoard presenting a banner and deleted unread otherwi
 or recorded except how many presentations there were and the device's clock at the first, because what they
 say is the owner's. A run that saw one is unmeasured, and devices.py runs it once more. A run sent to the second
 Mac with `qk remote --device` is watched the same way from the Mac that sends it, which holds its reservation
-(remote.Lease, vocaro-engineering#192), every leased device at once (Together).
+(remote.Lease, historical issue 192), every leased device at once (Together).
 """
 import os
 import re
@@ -106,7 +106,7 @@ LINE = re.compile(r"^(?P<month>[A-Z][a-z]{2}) +\d{1,2} (?P<clock>\d\d:\d\d:\d\d)
                   r"(?P<process>[^\s(\[]+)(?:\([^)]*\))?\[\d+\] <\w+>: ", re.M)
 # SpringBoard showing a notification as a banner, which it logs once per banner, after the banner appears:
 # `Destination BulletinDestinationBanner presentable did appear as banner: <SBNotificationPresentableViewController
-# …>`. Observed on the owner's iPhone (iOS 27.2) on 2026-11-05 (vocaro-engineering#144). Posting a notification to
+# …>`. Observed on the owner's iPhone (iOS 27.2) on 2026-11-05. Posting a notification to
 # SBNotificationBannerDestination is not one: a notification Do Not Disturb holds back is posted there too and
 # then logged as `Banner for notification ID was dropped. suppressed: 1 … do not disturb: 1`.
 PRESENTED = re.compile(r"\bpresentable did appear as banner\b")
@@ -190,7 +190,7 @@ class Watch:
                 os.close(descriptor)
             self.relays.append((path, process))
         # Wait for every relay still running, not the first: over USB the owner's iPhone answered at once and over the
-        # network 0.42 s later (2026-11-06, vocaro-engineering#194), and a relay that is waited for reads the whole
+        # network 0.42 s later (2026-11-06, historical issue 194), and a relay that is waited for reads the whole
         # run. One that cannot reach the device costs the whole of READY.
         deadline = time.monotonic() + READY
         while self.relays and time.monotonic() < deadline and not all(
@@ -212,10 +212,10 @@ class Watch:
 
         The run is watched only through a relay that had reached the device before the command started, relayed its
         log, and was still relaying it when the command ended: one that lost the device, or ended, during the run,
-        or reached it only after the run had started, leaves part of the run unread (vocaro-engineering#194)."""
+        or reached it only after the run had started, leaves part of the run unread."""
         ended = {path for path, process in self.relays if process.poll() is not None}
         # Whether each lost the device is read before ending it: idevicesyslog prints `[disconnected:UDID]` when
-        # SIGTERM ends it too (libimobiledevice 1.4.0, 2026-11-06, vocaro-engineering#194).
+        # SIGTERM ends it too (libimobiledevice 1.4.0, 2026-11-06, historical issue 194).
         lost_before = {path for path, _ in self.relays if DISCONNECTED.format(self.udid) in self._read(path)}
         for _path, process in self.relays:
             if process.poll() is None: process.terminate()

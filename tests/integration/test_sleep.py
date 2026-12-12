@@ -73,7 +73,7 @@ class LaneTests(unittest.TestCase):
         return json.loads((self.root / ".build/queuekeeper" / name / "source.json").read_text())
 
     def test_a_lane_that_fails_through_a_sleep_is_unmeasured_and_names_the_sleep(self):
-        """On 2026-11-16 a Pagepour gate sent back a configuration change on two Swift tests that timed out across
+        """On 2026-11-16 a ExampleProject gate sent back a configuration change on two Swift tests that timed out across
         this Mac's clamshell sleep."""
         self.project(tests={"command": FAIL})
         status, said = self.run_lane("tests", 600)

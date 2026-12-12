@@ -205,7 +205,7 @@ class AlertTests(HostTest):
 WARN = {"app": "universalAccessAuthWarn", "frame": [633, 238, 461, 181],
         "texts": ["“System Events” would like to control this Mac."], "buttons": ["Deny", "Allow"]}
 # The screen's windows front to back: the menu bar and the Dock's full-screen window, which hide nothing, then
-# five app windows that between them cover the alert, as on build-host on 2026-11-12 (#14).
+# five app windows that between them cover the alert, as on worker on 2026-11-12 (#14).
 COVERED = [{"app": "Window Server", "layer": 24, "frame": [0, 0, 1728, 33]},
            {"app": "Dock", "layer": 20, "frame": [0, 0, 1728, 1117]},
            {"app": "Xcode", "layer": 0, "frame": [0, 33, 900, 1084]},
@@ -398,7 +398,7 @@ class WatchTests(HostTest):
 
     def test_looks_that_keep_failing_are_said_once_and_a_failure_stands_saying_none_could_read(self):
         self.host = Host("basic", alerts=[CRASH], readable=False)
-        run = crash_alerts.Run(self.said.append, None, ("EPUBLib",))
+        run = crash_alerts.Run(self.said.append, None, ("ExampleLibrary",))
         self.assertIsNone(run.look(full=True))
         for _ in range(3): self.assertIsNone(run.look())
         self.assertEqual(sum("cannot be read" in line for line in self.said), 1)
@@ -409,7 +409,7 @@ class WatchTests(HostTest):
                       error.getvalue())
         # A run whose looks read the screen says nothing of it.
         self.host = Host("basic")
-        run = crash_alerts.Run(self.said.append, None, ("EPUBLib",))
+        run = crash_alerts.Run(self.said.append, None, ("ExampleLibrary",))
         run.look(full=True)
         with contextlib.redirect_stderr(StringIO()) as error: self.assertEqual(run.judged(5), 5)
         self.assertEqual(error.getvalue(), "")
@@ -465,16 +465,16 @@ class WatchTests(HostTest):
 
 
 OTHER = {**CRASH, "texts": ["Crasher944 quit unexpectedly.", "Click Reopen to open the application again."]}
-UNDER_TEST = {**CRASH, "texts": ["EPUBLib quit unexpectedly.", "Click Reopen to open the application again."]}
+UNDER_TEST = {**CRASH, "texts": ["ExampleLibrary quit unexpectedly.", "Click Reopen to open the application again."]}
 NAMELESS = {**CRASH, "texts": ["An application crashed."]}
-# 2026-11-07 04:46:44 UTC, when vocaro/EPUBLib#944's alert came (#226).
+# 2026-11-07 04:46:44 UTC, when historical issue 944's alert came (#226).
 START = 1794026804.0
 
 
 class ClearedAlertTests(HostTest):
     """A failed run during which queuekeeper cleared a crash-report alert (owner's decision, 2026-11-07, #226)."""
 
-    def judged(self, alert, stood, apps=("EPUBLib",), status=65, during=True):
+    def judged(self, alert, stood, apps=("ExampleLibrary",), status=65, during=True):
         """The status a run judges after one look cleared alert, whose press took stood seconds; the error
         printed and the run's summary."""
         now = [START]
@@ -505,24 +505,24 @@ class ClearedAlertTests(HostTest):
         status, error, summary = self.judged(OTHER, 17)
         self.assertEqual(status, lane_results.UNMEASURED)
         self.assertIn("queuekeeper: unmeasured: the run ended with status 65 after queuekeeper cleared a crash-report alert during it "
-                      "that was for Crasher944, not the app under test (EPUBLib), and stood 17.0 s from "
+                      "that was for Crasher944, not the app under test (ExampleLibrary), and stood 17.0 s from "
                       "2026-11-07T04:46:44+00:00, longer than one look (2 s)", error)
         self.assertIn("UserNotificationCenter's window at x 734, y 201, 260×250", error)
         self.assertEqual(summary["cleared"], [{"alert": crash_alerts.describe(OTHER), "process": "Crasher944",
                                                "start": "2026-11-07T04:46:44+00:00", "stoodSeconds": 17.0,
                                                "duringRun": True}])
-        self.assertEqual(summary["appsUnderTest"], ["EPUBLib"])
+        self.assertEqual(summary["appsUnderTest"], ["ExampleLibrary"])
         # The app under test is matched as the alert names it, in any case.
-        self.assertEqual(self.judged(OTHER, 17, apps=("epublib",))[0], lane_results.UNMEASURED)
+        self.assertEqual(self.judged(OTHER, 17, apps=("examplelibrary",))[0], lane_results.UNMEASURED)
 
     def test_a_failure_stands_under_a_short_alert_one_for_the_app_under_test_or_one_eng_cannot_name(self):
         for alert, stood, apps, why in (
-                (OTHER, 0.5, ("EPUBLib",), "was for Crasher944 and stood 0.5 s from 2026-11-07T04:46:44+00:00, "
+                (OTHER, 0.5, ("ExampleLibrary",), "was for Crasher944 and stood 0.5 s from 2026-11-07T04:46:44+00:00, "
                                            "within one look (2 s)"),
-                (OTHER, crash_alerts.ONE_LOOK, ("EPUBLib",), "within one look"),
-                (UNDER_TEST, 30, ("EPUBLib",), "was for EPUBLib, the app under test, whose crash is the run's failure"),
-                (UNDER_TEST, 30, ("epublib",), "the app under test"),
-                (NAMELESS, 30, ("EPUBLib",), "names no process queuekeeper can read, so queuekeeper counts it as the app under test's"),
+                (OTHER, crash_alerts.ONE_LOOK, ("ExampleLibrary",), "within one look"),
+                (UNDER_TEST, 30, ("ExampleLibrary",), "was for ExampleLibrary, the app under test, whose crash is the run's failure"),
+                (UNDER_TEST, 30, ("examplelibrary",), "the app under test"),
+                (NAMELESS, 30, ("ExampleLibrary",), "names no process queuekeeper can read, so queuekeeper counts it as the app under test's"),
                 (OTHER, 30, (), "the run names no app under test")):
             with self.subTest(alert=alert["texts"][0], stood=stood, apps=apps):
                 status, error, summary = self.judged(alert, stood, apps)
@@ -536,11 +536,11 @@ class ClearedAlertTests(HostTest):
     def test_an_app_under_test_crash_keeps_the_failure_when_another_alert_also_stood(self):
         for alerts in ((UNDER_TEST, OTHER), (OTHER, UNDER_TEST)):
             with self.subTest(alerts=alerts), contextlib.redirect_stderr(StringIO()) as error:
-                run = crash_alerts.Run(self.said.append, lambda: [], ("epublib",))
+                run = crash_alerts.Run(self.said.append, lambda: [], ("examplelibrary",))
                 run.cleared = [{"alert": alert, "since": START, "at": START + 17, "during": True}
                                for alert in alerts]
                 self.assertEqual(run.judged(65), 65)
-                self.assertIn("was for EPUBLib, the app under test", error.getvalue())
+                self.assertIn("was for ExampleLibrary, the app under test", error.getvalue())
 
     def test_a_passing_run_passed_and_an_alert_cleared_before_the_run_changes_nothing(self):
         status, error, summary = self.judged(OTHER, 30, status=0)
@@ -555,7 +555,7 @@ class ClearedAlertTests(HostTest):
     def test_an_alert_stands_from_the_first_look_that_listed_it_and_afresh_once_it_has_gone(self):
         now = [START]
         with patch.object(crash_alerts, "clock", lambda: now[0]):
-            run = crash_alerts.Run(self.said.append, None, ("EPUBLib",))
+            run = crash_alerts.Run(self.said.append, None, ("ExampleLibrary",))
             run.running = True
             # One System Events could not press at the first look stands from it.
             self.host = Host(alerts=[OTHER], pressable=False)
@@ -584,7 +584,7 @@ class LaneTests(HostTest):
                                            f"print('Ran 1 tests'); raise SystemExit({status})"],
                                "resource": "heavy", "foreground": True}
         (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project", "lanes": {
-            "ui-mac": lane(0), "broken-mac": lane(1), "tested-mac": {**lane(1), "apps": ["EPUBLib"]}}}))
+            "ui-mac": lane(0), "broken-mac": lane(1), "tested-mac": {**lane(1), "apps": ["ExampleLibrary"]}}}))
         for patcher in (patch.dict(os.environ, {devices.OVERRIDE: str(self.device_record.path),
                                                 "HEAVY_SLOT_DIR": str(self.root / "slots"), "HEAVY_POLL_SECONDS": "0.01",
                                                 "QUEUEKEEPER_GATE_LOCK_FILE": str(self.root / "gate")}),
@@ -687,7 +687,7 @@ class LaneTests(HostTest):
                 cleared = receipt["crashAlerts"]["cleared"]
                 self.assertEqual([(entry["process"], entry["stoodSeconds"], entry["duringRun"]) for entry in cleared],
                                  [(crash_alerts.crashed(alert), 17.0, True)])
-                self.assertEqual(receipt["crashAlerts"]["appsUnderTest"], ["EPUBLib"] if lane == "tested-mac" else [])
+                self.assertEqual(receipt["crashAlerts"]["appsUnderTest"], ["ExampleLibrary"] if lane == "tested-mac" else [])
                 if outcome == lane_results.UNMEASURED:
                     self.assertIn("after queuekeeper cleared a crash-report alert during it that was for Crasher944", error)
                     self.assertEqual(receipt["outcome"], "unmeasured")
@@ -698,17 +698,17 @@ class LaneTests(HostTest):
         from queuekeeper import config
         command = {"command": ["true"], "resource": "heavy", "foreground": True}
         for lane, words in (({**command, "apps": []}, "apps names the app under test"),
-                            ({**command, "apps": ["EPUBLib", ""]}, "apps names the app under test"),
-                            ({**command, "apps": "EPUBLib"}, "apps names the app under test"),
-                            ({**command, "apps": [" EPUBLib"]}, "apps names the app under test"),
-                            ({**command, "foreground": False, "apps": ["EPUBLib"]}, "apps needs a foreground lane")):
+                            ({**command, "apps": ["ExampleLibrary", ""]}, "apps names the app under test"),
+                            ({**command, "apps": "ExampleLibrary"}, "apps names the app under test"),
+                            ({**command, "apps": [" ExampleLibrary"]}, "apps names the app under test"),
+                            ({**command, "foreground": False, "apps": ["ExampleLibrary"]}, "apps needs a foreground lane")):
             with self.subTest(lane):
                 (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project",
                                                                            "lanes": {"ui": lane}}))
                 with self.assertRaisesRegex(ValueError, words): config.load(self.project)
         (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project",
-                                                                   "lanes": {"ui": {**command, "apps": ["EPUBLib"]}}}))
-        self.assertEqual(config.load(self.project)["lanes"]["ui"]["apps"], ["EPUBLib"])
+                                                                   "lanes": {"ui": {**command, "apps": ["ExampleLibrary"]}}}))
+        self.assertEqual(config.load(self.project)["lanes"]["ui"]["apps"], ["ExampleLibrary"])
         schema = json.loads((config.TOOLKIT_ROOT / "schemas/queuekeeper.schema.json").read_text())
         self.assertEqual(schema["properties"]["lanes"]["additionalProperties"]["properties"]["apps"]["type"], "array")
 
@@ -726,9 +726,9 @@ class LaneTests(HostTest):
         failing = [sys.executable, "-c", "raise SystemExit(4)"]
         with patch.object(crash_alerts, "clock", lambda: now[0]), patch.object(crash_alerts, "press", press), \
                 patch.object(crash_alerts.Run, "look", look):
-            status, error = self.qk("admit", "--foreground", "--app", "EPUBLib", "--", *failing)
+            status, error = self.qk("admit", "--foreground", "--app", "ExampleLibrary", "--", *failing)
             self.assertEqual(status, lane_results.UNMEASURED, error)
-            self.assertIn("not the app under test (EPUBLib)", error)
+            self.assertIn("not the app under test (ExampleLibrary)", error)
             receipt = json.loads((self.project / ".build/queuekeeper/admit/source.json").read_text())
             self.assertEqual(receipt["crashAlerts"]["cleared"], [{
                 "alert": crash_alerts.describe(OTHER), "process": "Crasher944",
@@ -737,21 +737,21 @@ class LaneTests(HostTest):
             self.assertTrue(receipt["crashAlerts"]["restored"])
             status, error = self.qk("admit", "--foreground", "--app", "Crasher944", "--", *failing)
             self.assertEqual(status, 4, error)
-        self.assertEqual(self.qk("admit", "--app", "EPUBLib", "--", "true")[0], 2)
+        self.assertEqual(self.qk("admit", "--app", "ExampleLibrary", "--", "true")[0], 2)
         sent = []
         with patch.object(remote, "execute", side_effect=lambda root, config, host, work, **options:
                           sent.append(work) or 0), \
                 patch.object(remote, "offering_here", side_effect=lambda here, send: send()):
-            self.assertEqual(self.qk("remote", "admit", "--host", "studio", "--foreground", "--app", "EPUBLib", "--app", "EPUBLibUITests",
+            self.assertEqual(self.qk("remote", "admit", "--host", "studio", "--foreground", "--app", "ExampleLibrary", "--app", "ExampleLibraryUITests",
                                       "--", "true")[0], 0)
-        self.assertEqual(sent, [["admit", "--foreground", "--app", "EPUBLib", "--app", "EPUBLibUITests", "--", "true"]])
+        self.assertEqual(sent, [["admit", "--foreground", "--app", "ExampleLibrary", "--app", "ExampleLibraryUITests", "--", "true"]])
 
 
 class ReportTests(unittest.TestCase):
     def report(self, crash, entry=None):
         found = {"mac": "Worker-MacBook-Air", "problems": [], "entry": entry, "crashDialogs": crash}
         with patch.object(remote, "ask", return_value=found), contextlib.redirect_stdout(StringIO()) as output:
-            self.assertEqual(remote.foreground_report("build-host"), 0)
+            self.assertEqual(remote.foreground_report("worker"), 0)
         return output.getvalue()
 
     def test_a_local_network_consent_prompt_blocks_foreground_work_even_when_ssh_is_ready(self):
@@ -759,7 +759,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("ColorPickerUIService quit unexpectedly.", said)
         self.assertIn(LOCAL_NETWORK["texts"][0], said)
         self.assertIn("SSH setup is ready. A Local Network consent prompt blocks foreground work.", said)
-        self.assertIn("Have the owner review it on build-host before trying again.", said)
+        self.assertIn("Have the owner review it on worker before trying again.", said)
         self.assertNotIn("Ready for foreground work started over SSH.", said)
         self.assertNotIn("Local Network consent", self.report({"alerts": [CRASH, ACCESS]}))
 

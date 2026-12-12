@@ -19,7 +19,7 @@ def preserved_voiceover(owner, *, record, said, voiceover=None):
     child driver may have died between a failed toggle and its own restoration, and nothing tells this process so.
     The foreground is released only once the original state has held (#137). The original is recorded in the entry
     as voiceOverOriginal, with the lease it was read under, for the run's own runner to restore over a session's
-    unverified restoration (voiceover_state.recover_restoration; vocaro/EPUBLib#416). A passive driver opts into
+    unverified restoration (voiceover_state.recover_restoration; historical issue 416). A passive driver opts into
     voiceover.state.preserved(target=False) inside the lease itself."""
     with voiceover_state.preserved(owner, record=record, read_state=voiceover, said=said, settle=True) as original:
         current = record.entry(reservations.FOREGROUND)

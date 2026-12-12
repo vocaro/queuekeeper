@@ -21,7 +21,7 @@ class LogChunks(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / "run.log"
         self.artifact = {"kind": "run-log", "path": str(self.path), "location": "local",
-                         "producedOn": "build-host", "available": True}
+                         "producedOn": "worker", "available": True}
 
     def test_from_beginning_and_resume_returns_every_byte_even_after_append(self):
         text = "FAIL: first test\n" + "later output\n" * 3000
@@ -165,7 +165,7 @@ class LogCommand(unittest.TestCase):
             queue = SimpleNamespace(read=lambda identifier: {"id": identifier, "state": "testing"},
                                     working=lambda: True,
                                     round_state=lambda: {"gates": {"gate": {
-                                        "entries": ["entry-1"], "log": str(path), "mac": "build-host", "lane": "gate"}}})
+                                        "entries": ["entry-1"], "log": str(path), "mac": "worker", "lane": "gate"}}})
             args = SimpleNamespace(id="entry-1", json=True, offset=0, limit=32, artifact=None, cursor=None)
             with patch.object(merge_queue, "Queue", return_value=queue):
                 output = StringIO()
@@ -176,7 +176,7 @@ class LogCommand(unittest.TestCase):
                 self.assertEqual(found["id"], "entry-1")
                 self.assertTrue(found["content"].startswith("FAIL: earliest failure\n"))
                 self.assertEqual(found["artifact"]["path"], str(path))
-                self.assertEqual(found["artifact"]["producedOn"], "build-host")
+                self.assertEqual(found["artifact"]["producedOn"], "worker")
                 path.unlink()
                 output = StringIO()
                 with contextlib.redirect_stdout(output): status = agent_logs.main(Path(directory), args)

@@ -1,5 +1,5 @@
 """The Apple plugin's disk items for `qk disk`: simulators and their runtimes, Xcode's DerivedData and device
-support, the SwiftPM cache, kept app builds (decision E of vocaro/vocaro-engineering#403) and the system Python's
+support, the SwiftPM cache, kept app builds (decision E of historical issue 403) and the system Python's
 bytecode for Queuekeeper's projects (vocaro/queuekeeper#292, #388). The core lists and removes them with its own
 (queuekeeper.disk); `register` adds them."""
 from dataclasses import dataclass, field
@@ -51,7 +51,7 @@ WORKSPACE_FOLDER = re.compile(r".+-[a-z]{28}")
 # without building: logs, resolved package checkouts and test results, and no build products to lose.
 UNBUILT = frozenset({"Logs", "SourcePackages", "TestResults"})
 # A Build folder that holds nothing but ProfileData holds a test run's coverage data, not build products:
-# xcodebuild test-without-building without -derivedDataPath leaves one per run (vocaro-engineering#158).
+# xcodebuild test-without-building without -derivedDataPath leaves one per run.
 COVERAGE_ONLY = frozenset({"ProfileData"})
 # Nor does one that holds, besides coverage data, only Intermediates.noindex: the build system's planning cache
 # (XCBuildData) and compiler output, which the next build writes again, with no Products to run. Xcode leaves
@@ -319,7 +319,7 @@ def runtimes_there(second):
 
 def across(host, item, build):
     """A runtime candidate as another Mac's copy of it leaves it. The Macs keep the same runtimes
-    (vocaro-engineering#123): `qk remote setup --runtimes` deletes a runtime only one Mac lists from that Mac
+    (historical issue 123): `qk remote setup --runtimes` deletes a runtime only one Mac lists from that Mac
     when no simulator on its identifier uses it there, and copies it to another Mac otherwise. So a build
     removed here while another Mac's copy counts as used would only be copied back."""
     macs = host.offload_hosts or tuple(filter(None, [host.offload_host]))
@@ -455,7 +455,7 @@ def listed_runtimes(host):
         idle = idle_since(stamp, host.now)
         if identifier in chosen and chosen[identifier][0] != build:
             # A superseded build: CoreSimulator resolves the identifier's devices to another build, so none runs
-            # on this one (vocaro-engineering#188), unless the toolkit or a reservation names it.
+            # on this one, unless the toolkit or a reservation names it.
             other, how = chosen[identifier]
             superseded = f"superseded by {other}, the build of {identifier.rsplit('.', 1)[-1]} {how}"
             record = next((path for path, text in host.records.items() if text and build in recorded_builds(text)), None)

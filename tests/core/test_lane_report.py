@@ -1,4 +1,4 @@
-"""The summary that ends every `qk run` (vocaro-engineering#274): what it reads from a run's own log and records,
+"""The summary that ends every `qk run` (historical issue 274): what it reads from a run's own log and records,
 that passed, failed, skipped and unmeasured stay apart, and that it is the last thing the run says."""
 import contextlib
 from io import StringIO
@@ -60,7 +60,7 @@ Test Case '-[Mod.ReaderTests testPage]' failed (0.1 seconds).
 Test Suite 'All tests' failed at 2026-11-07 10:00:00.000.
 \t Executed 5 tests, with 1 test skipped and 2 failures (2 unexpected) in 0.1 (0.2) seconds
 """
-SETUP_FAILED = """Generating BreezEPUB.xcodeproj from project.yml
+SETUP_FAILED = """Generating ExampleApp.xcodeproj from project.yml
 Spec validation error: Invalid local package "EngineeringTestSupport"
 Failed: project generation or canonical package-lock seeding failed
 """
@@ -190,10 +190,10 @@ class Parsing(unittest.TestCase):
         self.assertEqual((counts["ran"], counts["passed"], counts["failed"]), (8, None, None))
 
     def test_a_device_logs_tail_quoted_under_its_fail_line_counts_no_more_tests_and_names_the_failure(self):
-        # An unsharded `qk simulator-tests` run quotes the last lines of the device's log under its line. BreezEPUB's
+        # An unsharded `qk simulator-tests` run quotes the last lines of the device's log under its line. ExampleApp's
         # one filtered Swift Testing test read `2 ran, and the log does not say how many of them failed` and named
         # no test, from the quoted run line (vocaro/queuekeeper#81).
-        tail = """Test Suite 'BreezEPUBTests.xctest' passed at 2026-11-13 10:00:00.001.
+        tail = """Test Suite 'ExampleAppTests.xctest' passed at 2026-11-13 10:00:00.001.
 \t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
 ✘ Test siriOpensTheBrowserAndOpenBookKeepsItsTile() recorded an issue at BookReaderTests.swift:90:9: Expectation failed: ...
 ✘ Test siriOpensTheBrowserAndOpenBookKeepsItsTile() failed after 0.005 seconds with 2 issues.
@@ -259,7 +259,7 @@ Failing tests:
 
 
 class BeforeTests(unittest.TestCase):
-    """A failed run whose log shows no test started, as when its project could not be generated (vocaro-engineering#393),
+    """A failed run whose log shows no test started, as when its project could not be generated,
     and the logs of runs whose tests may have run, crashed or not, which stay failures."""
 
     def test_a_setup_that_failed_quotes_its_last_error_line(self):
@@ -297,7 +297,7 @@ class BeforeTests(unittest.TestCase):
 
 
     def test_a_summary_from_before_the_rename_reads_with_its_names_places_and_a_why_over_lines(self):
-        # EPUBLib's gate log of 2026-11-11 (vocaro/queuekeeper#83), with a why of two lines and a summary of SHOWN.
+        # ExampleLibrary's gate log of 2026-11-11 (vocaro/queuekeeper#83), with a why of two lines and a summary of SHOWN.
         log = ("Test run with 4737 tests failed\n"
                "eng run gate: failed (exit 1), on this Mac\n"
                "  tests: 4705 passed, 2 failed, 30 skipped, 0 unmeasured\n"
@@ -387,10 +387,10 @@ class Summary(unittest.TestCase):
         report.begin(self.root, "gate")
         dispatched = {"toolkit": sender, "toolkitHead": sender, "result": {"receipt": {
             "toolkit": {"revision": execution, "workingChangesSHA256": lane_report.remote.CLEAN}}}}
-        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "build-host")):
+        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "worker")):
             receipt.write_text(json.dumps(dispatched))
             lines = report.lines(1, None)
-            self.assertIn("qk run gate: failed (exit 1), on build-host", lines)
+            self.assertIn("qk run gate: failed (exit 1), on worker", lines)
             self.assertIn(f"  Queuekeeper: {execution}", lines)
             self.assertFalse(any(sender in line for line in lines))
             receipt.unlink()
@@ -459,7 +459,8 @@ class Summary(unittest.TestCase):
         limit = round(stretched(10))
         (suite / "test_b.py").write_text("import time, unittest\nclass Hung(unittest.TestCase):\n"
                                          f"    def test_hung(self): time.sleep({10 * limit + 600})\n")
-        self.configure(lane={"command": [*launcher, "unittest", "-s", str(suite), "-j", "1"], "timeout": limit})
+        self.configure(lane={"command": [*launcher, "unittest", "-s", str(suite), "-j", "1"], "timeout": limit,
+                             "stall": {"seconds": limit * 2, "action": "report"}})
         status, lines = self.qk("lane")
         self.assertEqual(status, lane_results.UNMEASURED, lines)
         log = (self.lane_dir / "run.log").read_text()
@@ -489,14 +490,14 @@ class Summary(unittest.TestCase):
         timed_out = "Owned command timed out after 2400s: python3; it and its observed descendants ended"
         command = ["python3", "scripts/qk", "unittest", "-s", "tests", "--split", "class"]
         def receipt(arguments):
-            (ran / "source.json").write_text(json.dumps({"host": "build-host", "arguments": arguments, "result": {
+            (ran / "source.json").write_text(json.dumps({"host": "worker", "arguments": arguments, "result": {
                 "exitStatus": 3, "receipt": {"outcome": "unmeasured", "error": timed_out, "command": [*command, *arguments],
                                              "arguments": arguments}}}))
         report = lane_report.Report()
         report.root, report.lane, report.began = self.root, "gate", 1_800_000_000  # 2027-01-15T08:00:00Z
         receipt([])
         lines = report.lines(lane_results.UNMEASURED, None)
-        self.assertEqual(lines[0], "qk run gate: unmeasured (exit 3), on build-host")
+        self.assertEqual(lines[0], "qk run gate: unmeasured (exit 3), on worker")
         self.assertIn(f"  why: {timed_out}", lines)
         listing = ran / "results/unittest/unreached.txt"
         self.assertEqual(lines[-3:-1], [f"  unreached: 2 tests did not finish (stopped by SIGTERM); the list is in {listing}",
@@ -506,7 +507,7 @@ class Summary(unittest.TestCase):
         self.assertEqual(report.lines(lane_results.UNMEASURED, None)[-2],
                          "  run them: python3 scripts/qk unittest -s tests test_b test_c.C")
         # The control: a dispatch that ended otherwise has no why of its own, and a passed one names nothing unreached.
-        (ran / "source.json").write_text(json.dumps({"host": "build-host", "result": {"exitStatus": 3, "receipt": {}}}))
+        (ran / "source.json").write_text(json.dumps({"host": "worker", "result": {"exitStatus": 3, "receipt": {}}}))
         self.assertFalse(any(line.startswith("  why: ") for line in report.lines(lane_results.UNMEASURED, None)))
         self.assertFalse(any(line.startswith("  unreached: ") for line in report.lines(0, None)))
 
@@ -537,9 +538,9 @@ class Summary(unittest.TestCase):
         (directory / "run.log").write_text("FAIL iPhone-17-Pro: Executed 1 tests, 1 failed in 2 shards\n")
         report = lane_report.Report()
         report.root, report.lane = self.root, "ios-tests"
-        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "build-host")):
+        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "worker")):
             lines = report.lines(1, None)
-        self.assertEqual(lines[:2], ["qk run ios-tests: failed (exit 1), on build-host",
+        self.assertEqual(lines[:2], ["qk run ios-tests: failed (exit 1), on worker",
                                     "  tests: 0 passed, 1 failed, 0 skipped, 0 unmeasured"])
         self.assertIn("  failed: Pages/testTurn() at PageTests.swift:42", lines)
         self.assertIn(f"  details: {detail}", lines)
@@ -559,7 +560,7 @@ class Summary(unittest.TestCase):
             (lanes / f"{name}.json").write_text(json.dumps({"outcome": outcome}))
         report = lane_report.Report()
         report.root, report.lane, report.group = self.root, "gate", ["ios", "mac", "other"]
-        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "build-host")):
+        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "worker")):
             lines = report.lines(1, None)
         self.assertIn("  failed: Pages/testTurn()", lines)
         self.assertIn("  failed: page() at PageTests.swift:9", lines)
@@ -579,19 +580,19 @@ class Summary(unittest.TestCase):
                                       f"  receipt: {self.lane_dir / 'source.json'}"])
 
     def test_a_lane_sent_to_the_farm_mac_whose_command_refused_its_arguments_says_what_the_command_said(self):
-        """BreezEPUB's ways-in on 2026-11-13: the dispatch's run.log held the lane script's one line, and the summary
+        """ExampleApp's ways-in on 2026-11-13: the dispatch's run.log held the lane script's one line, and the summary
         said only that the log had no test counts and named no failing test (vocaro/queuekeeper#137)."""
         runs = self.root / ".build/queuekeeper/remote" / lane_report.remote.DISPATCHES / "ways-in"
         ran = runs / f"20270115T080000Z-{os.getpid()}"
         ran.mkdir(parents=True)
         refusal = "ways-in-native selects its own tests for each run and takes no arguments"
         (ran / "run.log").write_text(refusal + "\n")
-        (ran / "source.json").write_text(json.dumps({"host": "build-host", "result": {"exitStatus": 2, "receipt": {
+        (ran / "source.json").write_text(json.dumps({"host": "worker", "result": {"exitStatus": 2, "receipt": {
             "outcome": "failed", "load": {"readings": [[12.5, 40.0, 75.0]], "every": 60}}}}))
         report = lane_report.Report()
         report.root, report.lane, report.began = self.root, "ways-in", 1_800_000_000  # 2027-01-15T08:00:00Z
         lines = report.lines(2, None)
-        self.assertEqual(lines, ["qk run ways-in: failed (exit 2), on build-host", "  tests: no test counts in its log", LOAD,
+        self.assertEqual(lines, ["qk run ways-in: failed (exit 2), on worker", "  tests: no test counts in its log", LOAD,
                                  f"  no failing test is named; the log is {ran / 'run.log'}",
                                  "  the last of its output:", f"    {refusal}",
                                  f"  receipt: {ran / 'source.json'}"])
@@ -928,7 +929,7 @@ class Summary(unittest.TestCase):
 
 class RunLoads(unittest.TestCase):
     """The load of the Mac a lane ran on, in its receipt and its summary (vocaro/queuekeeper#133): a lane that failed on
-    another Mac on 2026-11-13 left it to be read by hand with `ssh build-host uptime`."""
+    another Mac on 2026-11-13 left it to be read by hand with `ssh worker uptime`."""
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -963,13 +964,13 @@ class RunLoads(unittest.TestCase):
         ran.mkdir(parents=True)
         (ran / "run.log").write_text(UNITTEST_FAILED)
         def receipt(**fields):
-            (ran / "source.json").write_text(json.dumps({"host": "build-host", "result": {
-                "exitStatus": 1, "receipt": {"outcome": "failed", "ranOn": "second Mac", "mac": "build-host", **fields}}}))
+            (ran / "source.json").write_text(json.dumps({"host": "worker", "result": {
+                "exitStatus": 1, "receipt": {"outcome": "failed", "ranOn": "second Mac", "mac": "worker", **fields}}}))
         report = lane_report.Report()
         report.root, report.lane, report.began = self.root, "voiceover", 1_800_000_000  # 2027-01-15T08:00:00Z
         receipt(load={"readings": [[605.76, 100.0, 90.0], None, [21.72, 64.5, 90.0]], "every": 60})
         lines = report.lines(1, None)
-        self.assertEqual(lines[:3], ["qk run voiceover: failed (exit 1), on build-host",
+        self.assertEqual(lines[:3], ["qk run voiceover: failed (exit 1), on worker",
                                      "  tests: 3 passed, 2 failed, 1 skipped, 0 unmeasured",
                                      "  load: the one-minute load was highest 605.76, last 21.72 over 2 of 3 readings, "
                                      "and the CPU was at most 100% busy"])
@@ -991,15 +992,15 @@ class RunLoads(unittest.TestCase):
         ran.mkdir(parents=True)
         (ran / "run.log").write_text("Ran 3 tests in 0.1s\n\nOK\n")
         warning = "script-tests passed in 100.4s, using more than half of its 117s timeout"
-        (ran / "source.json").write_text(json.dumps({"host": "build-host", "timeoutWarning": "sender's warning",
+        (ran / "source.json").write_text(json.dumps({"host": "worker", "timeoutWarning": "sender's warning",
             "result": {"exitStatus": 0, "receipt": {"outcome": "passed", "timeoutWarning": warning}}}))
         report = lane_report.Report()
         report.root, report.lane, report.began = self.root, "script-tests", 1_800_000_000
         lines = report.lines(0, None)
-        self.assertEqual(lines[0], "qk run script-tests: passed, on build-host")
+        self.assertEqual(lines[0], "qk run script-tests: passed, on worker")
         self.assertEqual([line for line in lines if line.startswith("  warning: ")], [f"  warning: {warning}"])
         self.assertNotIn(f"  warning: {warning}", report.lines(lane_results.UNMEASURED, None))
-        (ran / "source.json").write_text(json.dumps({"host": "build-host", "result": {"exitStatus": 0, "receipt": {}}}))
+        (ran / "source.json").write_text(json.dumps({"host": "worker", "result": {"exitStatus": 0, "receipt": {}}}))
         self.assertFalse(any(line.startswith("  warning: ") for line in report.lines(0, None)))
 
     def test_a_failed_lanes_receipt_keeps_the_load_of_this_mac_over_its_run(self):

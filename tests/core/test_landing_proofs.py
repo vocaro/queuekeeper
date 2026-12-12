@@ -120,7 +120,7 @@ def changelog(*entries):
 class ResolvedTests(Fixture):
     """The merge queue rebases an entry past those ahead of it and settles a changelog conflict by
     keeping both sides, so the commit it lands adds the branch's very lines beside other neighbors
-    and its patch is not the branch's (vocaro/vocaro-engineering#164). Each branch commit then counts
+    and its patch is not the branch's. Each branch commit then counts
     as landed when a commit on main with its subject and author adds and removes exactly its lines,
     and differs only in the lines around them; anything a resolution dropped or changed proves nothing."""
 
@@ -198,7 +198,7 @@ class ResolvedTests(Fixture):
         self.assertIsNone(self.contained("origin/main", tip))
 
     def test_stacked_commits_landed_apart_stay_landed_after_main_rewrites_their_lines(self):
-        """EPUBLib's five branches of 2026-11-04 (vocaro/vocaro-engineering#164): two commits on a stack,
+        """ExampleLibrary's five branches of 2026-11-04: two commits on a stack,
         each landed with a changelog kept both sides and the guide's context changed ahead of it, and then
         main rewrote the guide's line both of them wrote. Neither added line is in main's tree any more,
         and each commit is still landed, since its own landed commit adds it."""

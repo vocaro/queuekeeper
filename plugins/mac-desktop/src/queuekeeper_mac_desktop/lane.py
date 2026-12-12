@@ -31,7 +31,7 @@ class Foreground(plugins.Foreground):
 
     def foreground_held(self, stack, name, label, timeout, expected=None, again=None, why=None):
         """None once another Mac's foreground is held for the work label names, entered in stack; or BUSY, after
-        saying so, when the wait for it ran out, as admission's does (vocaro-engineering#297). Nothing ran, and the
+        saying so, when the wait for it ran out, as admission's does. Nothing ran, and the
         TimeoutError raised, an OSError, would be queuekeeper's own error, exit 2, which the merge queue counts as a
         failure. Only entering is caught: a release that fails once the work has run does not make the work not run.
         A wait that gives up on a holder whose expected release falls after its deadline names again, the command

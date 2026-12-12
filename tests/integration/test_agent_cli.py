@@ -93,7 +93,7 @@ class AgentCli(Fixture):
         original = queue.read(identifier)
         flake = {"test": "test_example.Example.test_a", "commit": original["tip"],
                  "gateLog": "/pruned/gate.log", "rerunLogs": [f"/pruned/rerun-{n}.log" for n in range(3)],
-                 "trackerError": "tracker unavailable", "mac": "build-host"}
+                 "trackerError": "tracker unavailable", "mac": "worker"}
 
         def settle(seconds):
             self.assertEqual(seconds, mq.POLL)

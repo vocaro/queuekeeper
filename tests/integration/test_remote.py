@@ -335,7 +335,7 @@ exec "$FAKE_SSH_REAL" "$@"
 # each 0.2 s, as a slow link would, after writing its PID and receive-pack's to FAKE_THROTTLED.
 # receive-pack runs in a session of its own, as on another Mac, where a push that ends here closes
 # its input and sends it no signal. A bounded push stops it by SIGTERM, so it starts with the stop signals at
-# their defaults, whatever the suite's runner ignores (vocaro-engineering#385).
+# their defaults, whatever the suite's runner ignores.
 RELAY = """import os, signal, subprocess, sys, time
 for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP): signal.signal(number, signal.SIG_DFL)
 arguments = sys.argv[1:]
@@ -363,7 +363,7 @@ status = child.wait()
 with open(os.environ["FAKE_PASSED"], "a") as counted: counted.write(f"{passed}\\n")
 sys.exit(status)
 """
-# Runs queuekeeper with the publication of results as the code before vocaro-engineering#67 made it, in two
+# Runs queuekeeper with the publication of results as the code before historical issue 67 made it, in two
 # steps, held between them: once a dispatch has removed .build/queuekeeper/remote/admit, it waits for
 # the other to have done so too, up to 10 s, before it renames its own into place.
 BARRIER_DRIVER = """import os, sys, time
@@ -551,7 +551,7 @@ class HostCommandTests(unittest.TestCase):
 
 
 class ChannelWriterTests(unittest.TestCase):
-    """The dispatcher's writer on a connection that has ended (vocaro-engineering#380)."""
+    """The dispatcher's writer on a connection that has ended."""
 
     def ended(self):
         channel = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.PIPE)
@@ -963,7 +963,7 @@ class RemoteTests(unittest.TestCase):
         git_environment = patch.dict(os.environ, {"PATH": git_path})
         git_environment.start()
         self.addCleanup(git_environment.stop)
-        self.toolkit = self.make_toolkit(base / "vocaro-engineering")
+        self.toolkit = self.make_toolkit(base / "example-project")
         self.project = base / "example"
         self.project.mkdir()
         python = sys.executable
@@ -1174,7 +1174,7 @@ class RemoteTests(unittest.TestCase):
         self.free_wait = free_wait(root, FARM_FREE_WAIT)
         # Its .gitignore keeps out the bytecode that running it writes beside its source.
         shutil.copyfile(config.TOOLKIT_ROOT / ".gitignore", root / ".gitignore")
-        (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "vocaro-engineering", "plugins": ["queuekeeper_apple"]}))
+        (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "example-project", "plugins": ["queuekeeper_apple"]}))
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
         # The fixture can be removed as soon as its first commit returns. A detached repack can race that cleanup.
         git(root, "config", "maintenance.auto", "false")
@@ -1194,10 +1194,10 @@ class RemoteTests(unittest.TestCase):
         (self.toolkit / "queuekeeper.json").write_text(json.dumps(settings))
         commit_all(self.toolkit)
         # A clone of a checkout here, as QUEUEKEEPER_ROOT may name: its origin is that checkout's path.
-        clone = Path(self.temp.name) / "clone/vocaro-engineering"
+        clone = Path(self.temp.name) / "clone/example-project"
         subprocess.run(["git", "clone", "-q", str(self.toolkit), str(clone)], check=True)
         for url, upstream in [(str(self.toolkit), remote.UPSTREAM), (f"file://{self.toolkit}", remote.UPSTREAM),
-                              ("../../vocaro-engineering", remote.UPSTREAM)]:
+                              ("../../example-project", remote.UPSTREAM)]:
             with self.subTest(url=url):
                 git(clone, "remote", "set-url", "origin", url)
                 with patch.object(remote, "TOOLKIT_ROOT", clone), contextlib.redirect_stdout(StringIO()), \
@@ -1216,14 +1216,14 @@ class RemoteTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, f"set-url origin {re.escape(remote.UPSTREAM)}`"):
             remote.origin(clone)
         # The positive control: a checkout's network origin is named in the fix, and URLs pass.
-        git(bare, "config", "remote.origin.url", "https://example.com/fork/vocaro-engineering.git")
-        with self.assertRaisesRegex(RuntimeError, "set-url origin https://example.com/fork/vocaro-engineering.git`"):
+        git(bare, "config", "remote.origin.url", "https://example.com/fork/example-project.git")
+        with self.assertRaisesRegex(RuntimeError, "set-url origin https://example.com/fork/example-project.git`"):
             remote.origin(clone)
         for url, sent in [(remote.UPSTREAM, remote.UPSTREAM),
                           ("git@github.com:vocaro/queuekeeper.git", remote.UPSTREAM),
                           ("ssh://git@github.com/vocaro/queuekeeper.git",
                            "ssh://git@github.com/vocaro/queuekeeper.git"),
-                          ("build-host:repositories/vocaro-engineering.git", "build-host:repositories/vocaro-engineering.git")]:
+                          ("worker:repositories/example-project.git", "worker:repositories/example-project.git")]:
             git(clone, "remote", "set-url", "origin", url)
             self.assertEqual(remote.origin(clone), sent)
 
@@ -1248,7 +1248,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(self.slot_receipt()["result"]["requestStarted"], arrivals[0])
 
     def test_a_busy_decline_with_the_heartbeat_running_leaves_no_writer_to_finalize(self):
-        # vocaro-engineering#380: the heartbeat's last word falls after the decline's connection ended, and its writer
+        # historical issue 380: the heartbeat's last word falls after the decline's connection ended, and its writer
         # was finalized with the failed word still buffered, which printed a BrokenPipeError as an ignored exception.
         release = self.hold_slot(1)
         settings = json.loads((self.project / "queuekeeper.json").read_text())
@@ -1447,7 +1447,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(receipt["result"]["receipt"]["project"]["revision"], self.commit)
         self.assertIn(f"check at {self.commit[:12]}", error)
         # The toolkit checkout sits beside the project's, at the dispatched commit.
-        kit = self.checkout(0).parent / "vocaro-engineering"
+        kit = self.checkout(0).parent / "example-project"
         self.assertEqual(git(kit, "rev-parse", "HEAD"), git(self.toolkit, "rev-parse", "HEAD"))
         # The pushed refs only carried the commits; the checkouts keep them, and refs name what they hold.
         self.assertEqual(git(self.home / remote.ROOT / "repositories/example.git", "for-each-ref", "--format=%(refname)"),
@@ -1642,7 +1642,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(self.qk("remote", "passed", "check", "--commit", self.commit)[0], 0)
 
     def test_a_toolkit_with_uncommitted_changes_goes_as_a_snapshot_and_counts_for_no_commit(self):
-        # vocaro-engineering#104: the toolkit's working tree goes as the project's does, where it used to
+        # historical issue 104: the toolkit's working tree goes as the project's does, where it used to
         # be refused and the work kept on this Mac, which reads that same tree.
         head = git(self.toolkit, "rev-parse", "HEAD")
         settings = self.toolkit / "queuekeeper.json"
@@ -1657,7 +1657,7 @@ class RemoteTests(unittest.TestCase):
         self.assertIn(f"with the toolkit at {receipt['toolkit'][:12]}, a snapshot of its working tree on {head[:12]}",
                       error)
         # Another Mac ran the snapshot, untracked file included.
-        kit = self.checkout(0).parent / "vocaro-engineering"
+        kit = self.checkout(0).parent / "example-project"
         self.assertEqual(git(kit, "rev-parse", "HEAD"), receipt["toolkit"])
         self.assertEqual((kit / "queuekeeper.json").read_text(), settings.read_text())
         self.assertTrue((kit / "untracked.txt").is_file())
@@ -1691,18 +1691,18 @@ class RemoteTests(unittest.TestCase):
         status, output, error = self.qk("remote", "run", "check")
         self.assertEqual(status, 0, output + error)
         receipt = json.loads((self.project / ".build/queuekeeper/remote/check/source.json").read_text())
-        kit = self.checkout(0).parent / "vocaro-engineering"
+        kit = self.checkout(0).parent / "example-project"
         self.assertEqual(git(kit, "rev-parse", "HEAD"), receipt["toolkit"])
         return receipt, error
 
     def test_a_clean_toolkit_checkout_on_main_only_behind_sends_origin_main(self):
-        # vocaro-engineering#227: a dispatch sends origin/main's toolkit, and says so, rather than the HEAD of a
+        # historical issue 227: a dispatch sends origin/main's toolkit, and says so, rather than the HEAD of a
         # shared checkout left behind while a process ran from it.
         upstream, head = self.landed_ahead()
         receipt, error = self.sent_toolkit()
         self.assertEqual((receipt["toolkit"], receipt["toolkitHead"], receipt["toolkitCheckoutHead"],
                           receipt["toolkitSnapshot"]), (upstream, upstream, head, False))
-        self.assertTrue((self.checkout(0).parent / "vocaro-engineering/landed.txt").is_file())
+        self.assertTrue((self.checkout(0).parent / "example-project/landed.txt").is_file())
         said = " ".join(error.split())
         self.assertIn(f"sending the toolkit at origin/main's {upstream[:12]}, not the shared checkout's HEAD "
                       f"{head[:12]}, which is clean, on main and 1 commit behind it", said)
@@ -1818,8 +1818,8 @@ class RemoteTests(unittest.TestCase):
         self.assertNotIn("work ran", output)
 
     def test_admit_json_reports_an_exhausted_farm_wait(self):
-        offered = remote.Offer("the command", "run here", None, hosts=("build-host",))
-        offered.status = offered.busy = "build-host is busy"
+        offered = remote.Offer("the command", "run here", None, hosts=("worker",))
+        offered.status = offered.busy = "worker is busy"
         with self.busy_mac("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "--whole-host"), \
                 patch.object(cli, "redirected_stdin", return_value=False), \
                 patch.object(remote, "first_command", return_value=offered):
@@ -1828,7 +1828,7 @@ class RemoteTests(unittest.TestCase):
         result = json.loads(output)
         self.assertEqual((result["outcome"], result["commandRan"], result["timeoutSeconds"]),
                          ("timed-out", False, 0))
-        self.assertIn("build-host is busy", result["reason"])
+        self.assertIn("worker is busy", result["reason"])
         self.assertIn("whole-host lane holding the host:", result["reason"])
         self.assertIn(result["reason"], error)
 
@@ -2243,7 +2243,7 @@ class RemoteTests(unittest.TestCase):
                              "00008020-0011223344556677"),
                             (["run", "check", "--", f"platform=iOS,id={older}"], older.upper()),
                             (["admit", "--", "git", "show", elsewhere], elsewhere.upper()),
-                            # Declared, but inside a shell string, as vocaro/BreezEPUB#67's checkout was (#91).
+                            # Declared, but inside a shell string, as historical issue 67's checkout was (#91).
                             (["admit", "--git-commit", f"{self.toolkit}={elsewhere}", "--", "bash", "-c",
                               f"git -C dependency checkout -q --detach {elsewhere}"], elsewhere.upper()),
                             # A signing identity's setting covers only the digits it takes (#86).
@@ -2341,7 +2341,7 @@ class RemoteTests(unittest.TestCase):
                               hostProcessIdentifier=dispatcher.pid, run={"host": "fake", "startedAt": devices.now()})
         dispatcher.kill()
         dispatcher.wait()
-        # The fake second Mac is this Mac: a process there that names the device keeps it, so it lists this Mac's
+        # The fake other Mac is this Mac: a process there that names the device keeps it, so it lists this Mac's
         # real processes here, not the census setUp gave it.
         for name in ("ps", "lsof"): (self.tools / name).unlink()
         user =subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", f"platform=iOS,id={udid}"])
@@ -2625,7 +2625,7 @@ class RemoteTests(unittest.TestCase):
                          "its last tree could not be compared with the commit's")
 
     def test_a_decline_says_which_checkouts_are_passed_over_and_what_a_run_changed_in_them(self):
-        # As on build-host (vocaro/queuekeeper#44): two checkouts a run left with a changed sample.epub, two busy.
+        # As on worker (vocaro/queuekeeper#44): two checkouts a run left with a changed sample.epub, two busy.
         base = Path(self.temp.name) / "slots"
         repository = base / "repository"
         (repository / "Resources").mkdir(parents=True)
@@ -2897,7 +2897,7 @@ class RemoteTests(unittest.TestCase):
         commit_all(self.toolkit)
         record = devices.Record(self.record_there)
         record.defer(offload_host.mac_name())
-        # The second Mac takes foreground work, by its own settings (vocaro/queuekeeper#211).
+        # The other Mac takes foreground work, by its own settings (vocaro/queuekeeper#211).
         self.mac_settings("FAKE_SLOTS", takes={"foreground": True})
         return record
 
@@ -3781,7 +3781,7 @@ class RemoteTests(unittest.TestCase):
         # The run's keychain line says "unlocked PATH for this run's session"; the policy it prints speaks of
         # unlocked screens, so the check is for that line.
         self.assertNotIn("for this run's session", output + error)
-        # A kept password for a login keychain this second Mac does not have: the run does not start. The desktop
+        # A kept password for a login keychain this other Mac does not have: the run does not start. The desktop
         # plugin unlocks before the first lane there, the provision lane, whose output says why and how to fix it.
         kept = self.home / remote.ROOT / offload_host.KEYCHAIN_PASSWORD
         kept.write_text("not a real password\n")
@@ -3808,7 +3808,7 @@ class RemoteTests(unittest.TestCase):
         return str(path)
 
     def test_a_lanes_record_says_which_scroll_bar_kind_the_mac_that_ran_it_gives(self):
-        """vocaro-engineering#229: a dispatched lane's record and log carry another Mac's reading, with this Mac's
+        """historical issue 229: a dispatched lane's record and log carry another Mac's reading, with this Mac's
         beside it as the sender's, and a lane run here carries this Mac's, each said once in the log."""
         here, there = self.scroll_bars_recording("here", "Automatic"), self.scroll_bars_recording("there", "Automatic", "USB Mouse")
         with patch.dict(os.environ, {offload_host.SCROLL_BARS_RECORDING: here, "FAKE_SCROLL_BARS": there}):
@@ -3839,7 +3839,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(error.count("queuekeeper: displays: "), 1, error)
 
     def test_a_reading_that_cannot_be_taken_says_so_in_the_record_and_the_log(self):
-        """vocaro-engineering#229: the lane still runs, and nothing unread is recorded as a value."""
+        """historical issue 229: the lane still runs, and nothing unread is recorded as a value."""
         missing = str(self.project.parent / "no-scroll-bars-recording.json")
         with patch.dict(os.environ, {offload_host.SCROLL_BARS_RECORDING: missing}):
             status, output, error = self.run_here("--here", "gate")
@@ -3856,7 +3856,7 @@ class RemoteTests(unittest.TestCase):
         self.assertFalse((self.project / ".build/queuekeeper/gate").exists())
         self.assertEqual(self.qk("remote", "passed", "gate")[0], 0)
         # A lane with no buildHost runs without a refusal.
-        self.assertNotIn("vocaro-engineering#58", error)
+        self.assertNotIn("example-project#58", error)
 
     def test_every_heavy_lane_goes_to_the_farm_mac_unless_it_says_why_and_each_receipt_says_where_it_ran(self):
         # check is heavy and says nothing of another Mac: it goes there, where its provision lane runs first.
@@ -3986,7 +3986,7 @@ class RemoteTests(unittest.TestCase):
                               said.getvalue())
 
     def test_buildhost_on_a_lane_or_group_is_refused_before_anything_runs_on_either_mac(self):
-        # vocaro-engineering#58 removed it. A checkout that still gives it, true to send a lane there or
+        # historical issue 58 removed it. A checkout that still gives it, true to send a lane there or
         # false to keep it here, is refused, rather than having its work go where it did not say.
         refused = ("queuekeeper: queuekeeper.json gives {} \"buildHost\", which has been removed: every heavy or "
                    "exclusive lane goes to another Mac unless it says why it stays, with \"here\": \"REASON\", so "
@@ -4173,7 +4173,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(historical.read_bytes(), original)
 
     def test_a_receipt_from_before_the_rename_counts_as_one_of_now(self):
-        # Receipts written before vocaro-engineering#58 say another Mac's run ran on the build host.
+        # Receipts written before historical issue 58 say another Mac's run ran on the build host.
         self.assertEqual(self.run_here("gate")[0], 0)
         kept = remote.store(self.project) / self.commit / "gate.json"
         receipt = json.loads(kept.read_text())
@@ -4657,7 +4657,7 @@ class RemoteTests(unittest.TestCase):
             holder.stdout.close()
 
     def farm_mac_waits_until_released(self):
-        """Give the toolkit the fake second Mac receives an --if-free wait no test outlasts, so that the wait ends when
+        """Give the toolkit the fake other Mac receives an --if-free wait no test outlasts, so that the wait ends when
         the test ends what holds that Mac, not at FREE_WAIT (#335). The fake gets the text, so nothing patched in this
         process reaches it. A limit no longer found fails the test here, rather than leaving it fixed unnoticed."""
         free_wait(self.toolkit, 3600, self.free_wait)
@@ -4715,8 +4715,8 @@ class RemoteTests(unittest.TestCase):
         return receipt
 
     def test_a_filtered_run_whose_tests_cancel_for_a_corpus_its_lane_does_not_set_is_unmeasured_on_the_farm_mac(self):
-        # vocaro-engineering#285. The same tests on the same second Mac, as a plain lane and as a gate that exports the
-        # corpus's variable itself, as EPUBLib's check-all.sh sources what its corpus fetch printed.
+        # historical issue 285. The same tests on the same other Mac, as a plain lane and as a gate that exports the
+        # corpus's variable itself, as ExampleLibrary's check-all.sh sources what its corpus fetch printed.
         tests = ("import os\nfor name in 'ab':\n"
                  "    print('-> Test %s()' % name + (' passed after 0.001 seconds.' if os.environ.get('FAKE_CORPUS') else\n"
                  "        ' was cancelled after 0.001 seconds: \"Set FAKE_CORPUS for the admitted corpus.\"'))\n"
@@ -4742,7 +4742,7 @@ class RemoteTests(unittest.TestCase):
                     self.assertIn("Set FAKE_CORPUS for the admitted corpus.", cause[1])
 
     def test_every_lane_is_admitted_and_offered_to_the_farm_mac_first_light_ones_included(self):
-        # The owner's decision, 2026-11-07 (vocaro-engineering#200): first come, first served, another Mac first,
+        # The owner's decision, 2026-11-07: first come, first served, another Mac first,
         # and no light exception. fail says "light" and fails with 3; an unmarked lane is heavy work too.
         lanes = json.loads((self.project / "queuekeeper.json").read_text())
         lanes["lanes"]["unmarked"] = {"command": [sys.executable, "-c", "print('Ran 1 tests')"]}
@@ -4775,7 +4775,7 @@ class RemoteTests(unittest.TestCase):
         self.assertNotIn("queueSeconds", receipt)
 
     def test_a_wait_for_admission_on_the_farm_mac_comes_back_to_the_lanes_record_here(self):
-        """vocaro-engineering#309: no Mac has spare capacity, so the lane is offered to another Mac, whose
+        """historical issue 309: no Mac has spare capacity, so the lane is offered to another Mac, whose
         admission keeps it waiting behind exclusive work; meanwhile this Mac's record says so and names the Mac. The
         record is gone once the lane has run. The wait lasts until this test has seen it and ends the exclusive work
         (#335): at the real FREE_WAIT another Mac would decline after 5 s, whether or not the record had been read."""
@@ -4818,7 +4818,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_a_busy_farm_mac_sends_the_lane_to_this_mac_when_this_mac_admits_it(self):
         # Exclusive work holds another Mac, which its capacity reading shows before anything is offered: the
-        # lane runs here at once, and the receipt says what held another Mac (vocaro-engineering#168).
+        # lane runs here at once, and the receipt says what held another Mac.
         with self.busy_farm_mac():
             status, output, error = self.run_here("gate")
         self.assertEqual(status, 0, output + error)
@@ -4915,7 +4915,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(self.ran_here()["ranOn"], "this Mac")
 
     def test_a_lane_that_needs_an_unlocked_screen_runs_only_where_the_screen_reads_unlocked(self):
-        """vocaro-engineering#185: a lane that says "unlockedScreen": true goes to a Mac whose screen queuekeeper reads as
+        """historical issue 185: a lane that says "unlockedScreen": true goes to a Mac whose screen queuekeeper reads as
         unlocked, says where it fell back and what the screen read, and waits rather than run on a locked one. Each
         Mac's screen comes from a recording: another Mac's from FAKE_SCREEN_IOREG, this Mac's from its own."""
         original = (self.project / "queuekeeper.json").read_text()
@@ -4953,7 +4953,7 @@ class RemoteTests(unittest.TestCase):
                       "its screen is locked", error)
         self.assertFalse((self.project / ".build/queuekeeper/gate").exists())
         self.assertFalse((self.project / ".build/queuekeeper/remote/gate").exists())
-        # The negative control: the lane without the declaration goes to the locked second Mac, as before.
+        # The negative control: the lane without the declaration goes to the locked other Mac, as before.
         (self.project / "queuekeeper.json").write_text(original)
         with patch.dict(os.environ, {"FAKE_SCREEN_IOREG": str(SCREENS / "second-mac-locked-by-hand.plist")}):
             status, output, error = self.run_here("gate")
@@ -4963,10 +4963,10 @@ class RemoteTests(unittest.TestCase):
                          "fake")
 
     def test_unlocked_screen_places_an_undeclared_lane_as_the_declaration_does(self):
-        """vocaro-engineering#293: the merge queue runs a lane a locked screen left without a verdict as
+        """historical issue 293: the merge queue runs a lane a locked screen left without a verdict as
         `qk run --unlocked-screen LANE`, which places it as "unlockedScreen": true does, though the lane does not
-        say so: away from a locked second Mac, and nowhere while the Macs are locked. Without it the lane goes to
-        the locked second Mac, as the declaration's own test's negative control shows."""
+        say so: away from a locked other Mac, and nowhere while the Macs are locked. Without it the lane goes to
+        the locked other Mac, as the declaration's own test's negative control shows."""
         with patch.dict(os.environ, {"FAKE_SCREEN_IOREG": str(SCREENS / "second-mac-locked-idle.plist")}):
             status, output, error = self.run_here("--unlocked-screen", "gate")
         self.assertEqual(status, 0, output + error)
@@ -4984,7 +4984,7 @@ class RemoteTests(unittest.TestCase):
         self.assertIn("its screen is locked, and the lane needs it unlocked", error)
         self.assertFalse((self.project / ".build/queuekeeper/gate").exists())
         self.assertFalse((self.project / ".build/queuekeeper/remote/gate").exists())
-        # The control: the same Macs, without the option, and the lane goes to the locked second Mac.
+        # The control: the same Macs, without the option, and the lane goes to the locked other Mac.
         with patch.dict(os.environ, {"FAKE_SCREEN_IOREG": str(SCREENS / "second-mac-locked-by-hand.plist")}):
             status, output, error = self.run_here("gate")
         self.assertEqual(status, 0, output + error)
@@ -5029,7 +5029,7 @@ class RemoteTests(unittest.TestCase):
 
     def test_a_whole_host_lane_goes_to_the_mac_whose_guaranteed_slots_are_all_free(self):
         """A gate marked wholeHost is a Mac's work: two never run on one Mac at once, while a lighter heavy lane
-        still shares the Mac (vocaro-engineering#168)."""
+        still shares the Mac."""
         remote_receipt = lambda lane: json.loads((self.project / ".build/queuekeeper/remote" / lane / "source.json").read_text())
         with self.subTest("another Mac runs a whole-host lane"), self.busy_mac(kind="--whole-host"):
             # Any heavy lane then goes to this Mac, the whole-host lane and a lighter one alike.
@@ -5235,7 +5235,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(self.places_there(), [])
 
     def mac_settings(self, where, **settings):
-        """Write a Mac's own settings, or with none take them away: this Mac's ("HEAVY_SLOT_DIR") or the second Mac's
+        """Write a Mac's own settings, or with none take them away: this Mac's ("HEAVY_SLOT_DIR") or the other Mac's
         ("FAKE_SLOTS"), beside each one's limits file (offload_host.mac_settings)."""
         path = Path(os.environ[where]) / offload_host.MAC_SETTINGS
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -5255,7 +5255,7 @@ class RemoteTests(unittest.TestCase):
         """The owner's decision, 2026-11-17 (vocaro/queuekeeper#211): a Mac's settings say which kinds of work it
         takes, and placement keeps to them on every Mac, the one a command starts on included."""
         remote_receipt = lambda lane: json.loads((self.project / ".build/queuekeeper/remote" / lane / "source.json").read_text())
-        # The second Mac takes no whole-host gates: the gate runs here, and says why; ordinary work still goes there.
+        # The other Mac takes no whole-host gates: the gate runs here, and says why; ordinary work still goes there.
         there = self.mac_settings("FAKE_SLOTS", takes={"wholeHost": False})
         status, output, error = self.run_here("suites")
         self.assertEqual(status, 0, output + error)
@@ -5266,7 +5266,7 @@ class RemoteTests(unittest.TestCase):
         status, output, error = self.run_here("gate")
         self.assertEqual((status, remote_receipt("gate")["ranOn"]), (0, "fake"), output + error)
         shutil.rmtree(self.project / ".build/queuekeeper/suites")
-        # This Mac takes none and the second Mac does: the gate runs only there, however free this Mac is.
+        # This Mac takes none and the other Mac does: the gate runs only there, however free this Mac is.
         self.mac_settings("FAKE_SLOTS")
         here = self.mac_settings("HEAVY_SLOT_DIR", takes={"wholeHost": False})
         status, output, error = self.run_here("suites")
@@ -5401,7 +5401,7 @@ class RemoteTests(unittest.TestCase):
         settings["lanes"]["gate"]["labels"] = ["unity-license"]
         (self.project / "queuekeeper.json").write_text(json.dumps(settings, indent=2))
         remote_receipt = lambda: json.loads((self.project / ".build/queuekeeper/remote/gate/source.json").read_text())
-        # Only the second Mac has the label: the lane runs there and never here.
+        # Only the other Mac has the label: the lane runs there and never here.
         self.mac_settings("FAKE_SLOTS", labels=["unity-license", "gpu"])
         status, output, error = self.run_here("gate")
         self.assertEqual(status, 0, output + error)
@@ -5593,7 +5593,7 @@ class RemoteTests(unittest.TestCase):
             self.assertFalse((self.project / ".build/queuekeeper/remote/gate").exists())
 
     def test_a_lane_this_mac_takes_after_sending_a_snapshot_runs_only_the_tree_it_sent(self):
-        # vocaro-engineering#79: a session removed a file after the snapshot went, and this Mac then ran
+        # historical issue 79: a session removed a file after the snapshot went, and this Mac then ran
         # the lane over the tree without it.
         # Both holders stay busy until the dispatcher says both Macs declined. Make one real admission
         # attempt on each Mac before releasing the local holder.
@@ -5657,7 +5657,7 @@ class RemoteTests(unittest.TestCase):
         (self.project / "edited.txt").write_text("edited\n")
         shutil.rmtree(lane)
         (self.project / "new.txt").write_text("new\n")
-        # A change to the toolkit's snapshot (vocaro-engineering#104) does not stop the lane, which runs with the
+        # A change to the toolkit's snapshot does not stop the lane, which runs with the
         # toolkit that was sent: a session editing Queuekeeper's checkout voided the gate it ran (vocaro/queuekeeper#33).
         settings = self.toolkit / "queuekeeper.json"
         settings.write_text(settings.read_text() + "\n")
@@ -5940,7 +5940,7 @@ class RemoteTests(unittest.TestCase):
     AWAY = remote.Unreachable("fake cannot be reached: 10.0.0.89: No route to host", "wake it")
 
     def test_a_queue_gate_that_lost_the_local_network_runs_nothing_on_either_mac(self):
-        """vocaro-engineering#300: the lane of a gate whose worker lost access since its last round."""
+        """historical issue 300: the lane of a gate whose worker lost access since its last round."""
         with patch.dict(os.environ, {remote.QUEUE_GATE: "1"}), patch.object(remote, "reachable", side_effect=self.LOST):
             status, output, error = self.run_here("gate")
             self.assertNotIn(remote.QUEUE_GATE, os.environ)
@@ -5952,7 +5952,7 @@ class RemoteTests(unittest.TestCase):
         self.assertFalse((self.home / remote.ROOT / "checkouts").exists())
 
     def test_a_lost_local_network_or_an_away_farm_mac_otherwise_keeps_the_fallback(self):
-        """The negative controls of vocaro-engineering#300: a queue gate whose second Mac is only away, and a session's
+        """The negative controls of historical issue 300: a queue gate whose other Mac is only away, and a session's
         own qk run, which has its session's access and so is not stopped by what its reach check says."""
         local = self.project / ".build/queuekeeper/gate"
         for name, environment, reason in (("away in a gate", {remote.QUEUE_GATE: "1"}, self.AWAY),
@@ -5967,7 +5967,7 @@ class RemoteTests(unittest.TestCase):
                 self.assertEqual(json.loads((local / "source.json").read_text())["hereBecause"], reason.problem)
 
     def test_a_lane_that_stays_here_in_a_queue_gate_does_not_pass_the_gate_on(self):
-        """What a lane run here starts is no queue worker's own qk run, and keeps its fallback (vocaro-engineering#300)."""
+        """What a lane run here starts is no queue worker's own qk run, and keeps its fallback."""
         with patch.dict(os.environ, {remote.QUEUE_GATE: "1"}):
             status, output, error = self.run_here("own")
             self.assertEqual(status, 0, output + error)
@@ -6050,7 +6050,7 @@ class RemoteTests(unittest.TestCase):
                                                  sent=True), remote.Unreachable)
 
     def test_a_process_denied_the_local_network_says_so_not_that_the_farm_mac_is_away(self):
-        """vocaro-engineering#282: a worker whose session ended got No route to host from another Mac that others
+        """historical issue 282: a worker whose session ended got No route to host from another Mac that others
         reached; its check says its own process lost Local Network access, and searches for no rename."""
         refused = {"hostname": "fake.local", "port": 22, "addressFamily": "any",
                    "addresses": [{"address": "10.0.0.89", "seconds": 0.001, "outcome": "No route to host"}]}
@@ -6124,7 +6124,7 @@ class RemoteTests(unittest.TestCase):
         self.assertIsNotNone(found)
         held, path = found
         # Alive, though it may be another user's, such as sshd's on another Mac, which a signal may not reach
-        # (vocaro-engineering#296).
+        # (historical issue 296).
         try: os.kill(held, 0)
         except PermissionError: pass
         self.assertTrue(Path(path).is_file(), path)
@@ -6240,7 +6240,7 @@ exec {shlex.quote(real)} "$@"
         self.racing_git()
         self.qk("remote", "run", "gate")  # the repositories there, and a commit with a parent there
         ran = self.project / ".build/queuekeeper/remote/gate"
-        for mode, only in [("race", ""), ("cached", ""), ("placed", ""), ("placed", "vocaro-engineering.git")]:
+        for mode, only in [("race", ""), ("cached", ""), ("placed", ""), ("placed", "example-project.git")]:
             with self.subTest(mode=mode, only=only):
                 commit, status, said = self.raced(mode, only=only)
                 self.assertEqual(status, 0, said)
@@ -6259,9 +6259,9 @@ exec {shlex.quote(real)} "$@"
                     if again:
                         self.assertEqual(sent["status"], 0)
                         self.assertTrue(any("reference already exists" in line for line in sent["raced"][0]), sent)
-        # The regression, vocaro-engineering#152: with one push, as before, the toolkit's commit placed by the
+        # The regression, historical issue 152: with one push, as before, the toolkit's commit placed by the
         # winning dispatch stopped the lane with exit 78, advising a repair.
-        commit, status, said = self.raced("placed", only="vocaro-engineering.git", pushes=1)
+        commit, status, said = self.raced("placed", only="example-project.git", pushes=1)
         self.assertEqual(status, remote.MISCONFIGURED, said)
         self.assertIn("lost the race for the commit's ref", said)
         # Each push losing the race and landing nothing names the race, not a repair, and nothing runs.
@@ -6344,7 +6344,7 @@ exec {shlex.quote(real)} "$@"
         # Never here, and no result of another Mac's either.
         self.assertFalse((self.project / ".build/queuekeeper/gate").exists())
         self.assertFalse((self.project / ".build/queuekeeper/remote/gate").exists())
-        # A toolkit checkout with changes no longer declines: it goes as a snapshot (vocaro-engineering#104).
+        # A toolkit checkout with changes no longer declines: it goes as a snapshot.
         (self.toolkit / "queuekeeper.json").write_text((self.toolkit / "queuekeeper.json").read_text() + "\n")
         status, output, error = self.run_here("--offload-only", "gate")
         self.assertEqual(status, 0, output + error)
@@ -6846,7 +6846,7 @@ exec {shlex.quote(real)} "$@"
         self.assertEqual(status, 0, output + error)
         self.assertEqual(json.loads((self.project / ".build/queuekeeper/remote/gate/source.json").read_text())["ranOn"],
                          "fake")
-        self.assertNotIn("vocaro-engineering#58", error)
+        self.assertNotIn("example-project#58", error)
 
     def test_a_lane_stays_here_when_asked_or_when_it_says_why_or_without_a_farm_mac(self):
         # Uncommitted work would go as a snapshot, so none of these stays here for want of a commit.
@@ -6863,7 +6863,7 @@ exec {shlex.quote(real)} "$@"
                 self.assertEqual(receipt()["hereBecause"], "the farm has no other Mac that takes work now")
         self.assertFalse((self.home / remote.ROOT).exists())
         # A toolkit checkout with changes no longer keeps the lane here: its tree goes as a snapshot
-        # (vocaro-engineering#104).
+        # (historical issue 104).
         (self.project / ".build/queuekeeper/gate/source.json").unlink()
         (self.toolkit / "queuekeeper.json").write_text((self.toolkit / "queuekeeper.json").read_text() + "\n")
         status, output, error = self.run_here("gate")
@@ -6942,7 +6942,7 @@ exec {shlex.quote(real)} "$@"
         status, _output, error = self.run_here("gate")
         self.assertEqual(status, 0)
         # It says so as it sends the snapshot, naming what made one, and no ignored file
-        # (vocaro-engineering#197).
+        # (historical issue 197).
         self.assertIn("remote: gate runs the working tree's uncommitted changes (deleted.txt, edited.txt, new.txt), "
                       "so its result is no commit's pass", error)
         receipt = self.project / ".build/queuekeeper/remote/gate/source.json"
@@ -7099,7 +7099,7 @@ exec {shlex.quote(real)} "$@"
         self.assertFalse((self.home / remote.ROOT).exists())
 
     def test_configuration_refuses_buildhost_on_any_lane_or_group_whatever_its_value(self):
-        # vocaro-engineering#58 removed it. True, which sent a lane to another Mac, and false, which no longer
+        # historical issue 58 removed it. True, which sent a lane to another Mac, and false, which no longer
         # kept one here, are refused alike, on a lane of any kind and on a group, before any other check.
         refused = ("queuekeeper.json gives {} \"buildHost\", which has been removed: every heavy or "
                    "exclusive lane goes to another Mac unless it says why it stays, with \"here\": \"REASON\", so "
@@ -7178,7 +7178,7 @@ exec {shlex.quote(real)} "$@"
     def probe(self):
         """A command that appends the directory it runs in to a file outside the checkout, which the Macs
         reach: a command run here writes to this terminal, not to the output queuekeeper captures. The file is named in the
-        environment, which the fake second Mac shares, since a path outside the checkout in the command's words keeps
+        environment, which the fake other Mac shares, since a path outside the checkout in the command's words keeps
         it here (remote.local_paths)."""
         self.ran = Path(self.temp.name) / "ran-in.txt"
         os.environ["PROBE_FILE"] = str(self.ran)
@@ -7203,7 +7203,7 @@ exec {shlex.quote(real)} "$@"
         self.assertEqual(status, 0, output + error)
         self.assertEqual(self.ran_in(), self.checkout(0).resolve())
         # Another Mac that exclusive work holds has no spare capacity by its reading, so this Mac takes the
-        # command at once, as it takes a lane (vocaro-engineering#168).
+        # command at once, as it takes a lane.
         with self.busy_farm_mac():
             status, output, error = self.admit_in(self.project / "pkg", "--verify", "--", *probe)
         self.assertEqual(status, 0, output + error)
@@ -7796,7 +7796,7 @@ exec {shlex.quote(real)} "$@"
                 if line.startswith("worktree ")]
 
     def test_a_command_this_mac_takes_after_waiting_runs_in_place_when_the_tree_is_unchanged(self):
-        # vocaro-engineering#276: a command sent to a declining second Mac waited here behind a gate, then refused over
+        # historical issue 276: a command sent to a declining other Mac waited here behind a gate, then refused over
         # a documentation edit the session made meanwhile, with nothing run.
         self.work_in_progress()
         reader, receipt_file = self.reader(), self.project / ".build/queuekeeper/admit/source.json"
@@ -7835,7 +7835,7 @@ exec {shlex.quote(real)} "$@"
             self.assertTrue(ran.parent.parent.name.startswith(remote.SENT_TREE_PREFIX), ran)
             self.assertEqual((read["new"], read["edited"], read["provisioned"]), ("new\n", "edited\n", False))
             # The toolkit beside it is the toolkit's checkout, whose tree is still the one sent.
-            self.assertEqual(Path(read["toolkit"]), ran.parent.parent / "vocaro-engineering")
+            self.assertEqual(Path(read["toolkit"]), ran.parent.parent / "example-project")
             self.assertEqual(Path(read["real"]), self.toolkit.resolve())
             # The session's edits stay, and the worktree and its directory are gone.
             self.assertFalse((self.project / "new.txt").exists())
@@ -7918,11 +7918,11 @@ exec {shlex.quote(real)} "$@"
         commit = commit_all(self.toolkit)
         with contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as error:
             self.assertEqual(cli.main(["--project", str(self.toolkit), "remote", "run", "check"]), 0, error.getvalue())
-        slot = self.home / remote.ROOT / "checkouts/vocaro-engineering/0"
-        self.assertEqual([path.name for path in slot.iterdir()], ["vocaro-engineering"])
-        self.assertEqual(git(slot / "vocaro-engineering", "rev-parse", "HEAD"), commit)
+        slot = self.home / remote.ROOT / "checkouts/example-project/0"
+        self.assertEqual([path.name for path in slot.iterdir()], ["example-project"])
+        self.assertEqual(git(slot / "example-project", "rev-parse", "HEAD"), commit)
         self.assertEqual([path.name for path in (self.home / remote.ROOT / "repositories").iterdir()],
-                         ["vocaro-engineering.git"])
+                         ["example-project.git"])
 
     def relaying(self, **variables):
         """RELAYING_SSH in front of the stand-in ssh while the block runs, with these variables."""
@@ -7996,9 +7996,9 @@ exec {shlex.quote(real)} "$@"
             self.assertLessEqual(sent["objects"], 3)
             self.assertLess(sent["bytes"], 4 << 10)
             self.assertEqual(git(self.checkout(0), "rev-parse", "HEAD"), second)
-            self.assertEqual(git(self.checkout(0).parent / "vocaro-engineering", "rev-parse", "HEAD"), kit)
+            self.assertEqual(git(self.checkout(0).parent / "example-project", "rev-parse", "HEAD"), kit)
             # A repository whose checkouts hold its commits only as detached worktrees, as one prepared before
-            # vocaro-engineering#67 does. The negative control: pushed as queuekeeper pushed then, without the refs,
+            # historical issue 67 does. The negative control: pushed as queuekeeper pushed then, without the refs,
             # the next change takes its whole history along.
             for ref in cached(): git(self.bare(), "update-ref", "-d", ref)
             (self.project / "README.md").write_text("another change\n")
@@ -8161,7 +8161,7 @@ exec {shlex.quote(real)} "$@"
 
     def test_concurrent_dispatches_of_one_commit_each_keep_their_own_results(self):
         # Two `qk remote admit` dispatches at once send one commit and file their results under one name,
-        # the second held as the code before vocaro-engineering#67 could be (BARRIER_DRIVER): first to another
+        # the second held as the code before historical issue 67 could be (BARRIER_DRIVER): first to another
         # Mac that has no repository yet, then with a new commit to one that has.
         base, barrier = self.project / ".build/queuekeeper/remote", Path(self.temp.name) / "barrier"
         commit, filed = self.commit, set()
@@ -8219,10 +8219,10 @@ class KeptSlotsTests(unittest.TestCase):
     admission does, so that queuekeeper offers no work there that would be held back or compete with it (#186)."""
     IDLE = {"slots": 3, "slotsMax": 5, "busy": [], "load": 2.0, "cpuBusy": 20.0, "busyLimit": 75.0, "wholeHost": [],
             "exclusive": []}
-    HELD = "the guaranteed slots of another Mac are kept for a whole-host lane queued ahead: EPUBLib gate"
+    HELD = "the guaranteed slots of another Mac are kept for a whole-host lane queued ahead: ExampleLibrary gate"
 
     def test_kept_guaranteed_slots_leave_only_the_slots_beyond_them(self):
-        kept = {**self.IDLE, "kept": "EPUBLib gate"}
+        kept = {**self.IDLE, "kept": "ExampleLibrary gate"}
         cases = [
             # A lighter lane still goes beyond the guaranteed slots, as admission admits it, while one is free.
             (kept, {}, None),
@@ -8253,8 +8253,8 @@ class KeptSlotsTests(unittest.TestCase):
             with self.subTest(reading=reading, need=need):
                 self.assertEqual(remote.spare(reading, "another Mac", **need), expected)
         # A whole-host lane running there, or exclusive work, still says so first.
-        self.assertEqual(remote.spare({**kept, "wholeHost": ["Pagepour gate"]}, "another Mac"),
-                         "another Mac is running a whole-host lane: Pagepour gate")
+        self.assertEqual(remote.spare({**kept, "wholeHost": ["ExampleProject gate"]}, "another Mac"),
+                         "another Mac is running a whole-host lane: ExampleProject gate")
 
     def test_exclusive_work_queued_ahead_leaves_no_spare_capacity_for_any_lane(self):
         """Admission holds every later request behind a live exclusive request queued ahead, so a Mac whose reading
@@ -8282,7 +8282,7 @@ class KeptSlotsTests(unittest.TestCase):
         """Beyond the guaranteed slots kept for a whole-host lane queued ahead, a lighter lane has spare capacity only
         once the Mac has settled for HEAVY_SETTLE_SECONDS since its last admission and while its memory pressure is
         normal, as admission takes such a slot (resources.Admission._extra_refusal, #201)."""
-        kept = {**self.IDLE, "kept": "EPUBLib gate", "sinceAdmission": 120.0, "settle": 30.0, "memory": 1}
+        kept = {**self.IDLE, "kept": "ExampleLibrary gate", "sinceAdmission": 120.0, "settle": 30.0, "memory": 1}
         cases = [
             (kept, None),
             ({**kept, "sinceAdmission": None}, None),
@@ -8343,7 +8343,7 @@ class KeptSlotsTests(unittest.TestCase):
 
 class KeptResultsPruneTests(unittest.TestCase):
     """The rule by which qk disk reclaims the lane results kept by commit beside the receipts (#218), by state alone
-    (vocaro-engineering#571)."""
+    (historical issue 571)."""
     PASSED = {"exitStatus": 0, "outcome": "passed", "stopped": False}
 
     def setUp(self):
@@ -8463,6 +8463,19 @@ class KeptResultsPruneTests(unittest.TestCase):
 class AdmissionRecoveryThereTests(unittest.TestCase):
     """Recovery reaches the remote launcher through the existing login-shell transport (#145)."""
 
+    def test_remote_launcher_uses_a_configured_path_with_spaces(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "shared checkouts"
+            launcher = root / "queuekeeper/bin/qk"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text('import json, sys\nprint(json.dumps(sys.argv[1:]))\n')
+            def run(_host, script, **_options):
+                return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True,
+                                      env={**os.environ, offload_host.CHECKOUTS_VARIABLE: str(root)})
+            with patch.object(remote, "ssh", side_effect=run), contextlib.redirect_stdout(StringIO()) as output:
+                self.assertEqual(remote.toolkit_qk("worker", ["devices", "status"], project=True), 0)
+            self.assertEqual(json.loads(output.getvalue()), ["--project", str(root / "queuekeeper"), "devices", "status"])
+
     def test_listing_and_recovery_use_the_remote_login_shell_and_preserve_the_verdict(self):
         for owner, status in [(None, 0), ("56766", 1), ("a" * 32, 0), ("value; echo unsafe", 2)]:
             with self.subTest(owner=owner), \
@@ -8470,14 +8483,16 @@ class AdmissionRecoveryThereTests(unittest.TestCase):
                         [], status, stdout="remote listing or refusal\n", stderr="remote diagnostic\n")) as run, \
                     contextlib.redirect_stdout(StringIO()) as output, contextlib.redirect_stderr(StringIO()) as error, \
                     patch.object(resources, "recover", side_effect=AssertionError("local recovery")):
-                arguments = ["admissions", "recover", "--host", "build-host"] + ([] if owner is None else [owner])
+                arguments = ["admissions", "recover", "--host", "worker"] + ([] if owner is None else [owner])
                 self.assertEqual(cli.main(arguments), status)
                 self.assertEqual(output.getvalue(), "remote listing or refusal\n")
                 self.assertEqual(error.getvalue(), "remote diagnostic\n")
                 command = run.call_args.args[0]
                 self.assertIn("BatchMode=yes", command)
-                self.assertEqual(command[-2], "build-host")
-                script = 'python3 "$HOME"/Development/queuekeeper/bin/qk admissions recover'
+                self.assertEqual(command[-2], "worker")
+                script = ('case "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}" in /*) ;; '
+                          '*) echo "QUEUEKEEPER_CHECKOUTS_DIR must be absolute" >&2; exit 1 ;; esac; '
+                          'python3 "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}/queuekeeper"/bin/qk admissions recover')
                 if owner is not None: script += " " + shlex.quote(owner)
                 self.assertEqual(command[-1], remote.login(script))
                 options = run.call_args.kwargs
@@ -8489,7 +8504,7 @@ class AdmissionRecoveryThereTests(unittest.TestCase):
             with self.subTest(failure=failure), patch.object(remote, "ssh", side_effect=failure), \
                     patch.object(resources, "recover", side_effect=AssertionError("local recovery")), \
                     contextlib.redirect_stderr(StringIO()) as error:
-                self.assertEqual(cli.main(["admissions", "recover", "--host", "build-host"]), 2)
+                self.assertEqual(cli.main(["admissions", "recover", "--host", "worker"]), 2)
                 self.assertIn("queuekeeper:", error.getvalue())
 
     def test_without_a_host_recovery_stays_local(self):
@@ -8516,14 +8531,14 @@ class AdmissionLogThereTests(unittest.TestCase):
         self.assertEqual([json.loads(each)["identity"] if each != "not json" else each for each in sent["lines"]],
                          ["a", "b", "not json"])
         with patch.object(remote, "ask", return_value=sent) as asked:
-            entries = remote.admission_log_there("build-host", since)
-        self.assertEqual(asked.call_args.args, ("build-host", {"admissionLog": since.timestamp()}))
+            entries = remote.admission_log_there("worker", since)
+        self.assertEqual(asked.call_args.args, ("worker", {"admissionLog": since.timestamp()}))
         self.assertEqual([entry["identity"] for entry in entries], ["a", "b"])
         # The negative control: an answer without lines, from an older toolkit or a failure there, is unavailable.
         for answer in [{"error": "no log"}, None, {"lines": "x"}]:
             with self.subTest(answer=answer), patch.object(remote, "ask", return_value=answer), \
-                    self.assertRaisesRegex(remote.Unavailable, "build-host did not send its admission log"):
-                remote.admission_log_there("build-host", since)
+                    self.assertRaisesRegex(remote.Unavailable, "worker did not send its admission log"):
+                remote.admission_log_there("worker", since)
 
 
 class AdmissionsThereTests(unittest.TestCase):
@@ -8536,7 +8551,7 @@ class AdmissionsThereTests(unittest.TestCase):
             if isinstance(outcome, BaseException): raise outcome
             return outcome(command) if callable(outcome) else outcome
         with patch.object(remote.subprocess, "run", side_effect=run), patch.object(remote, "rediscover") as searched:
-            try: return remote.admissions_there("build-host", budget=7), calls
+            try: return remote.admissions_there("worker", budget=7), calls
             finally: searched.assert_not_called()
 
     def test_a_valid_reading_comes_back_from_one_bounded_request(self):
@@ -8554,13 +8569,13 @@ class AdmissionsThereTests(unittest.TestCase):
         self.assertIn("ConnectTimeout=7", command)
         self.assertNotIn(f"ConnectTimeout={remote.CONNECT_TIMEOUT}", command)
         self.assertIn("BatchMode=yes", command)
-        self.assertIn("build-host", command)
+        self.assertIn("worker", command)
         self.assertEqual(options["stdin"], subprocess.DEVNULL)
 
     def test_unreachable_slow_and_malformed_farm_macs_raise_unavailable(self):
         reply = lambda code, out="", err="": lambda command: subprocess.CompletedProcess(command, code, stdout=out, stderr=err)
         cases = [(subprocess.TimeoutExpired("ssh", 7), remote.Unreachable, "did not answer in 7s"),
-                 (reply(255, err="ssh: connect to host build-host port 22: Host is down"), remote.Unreachable, "Host is down"),
+                 (reply(255, err="ssh: connect to host worker port 22: Host is down"), remote.Unreachable, "Host is down"),
                  (reply(0, out="not json"), remote.Unavailable, "did not report its admissions"),
                  (reply(0, out=json.dumps({"schemaVersion": 2, "state": "observed", "reasons": []})), remote.Unavailable,
                   "did not report"),
@@ -8576,11 +8591,11 @@ class AdmissionsThereTests(unittest.TestCase):
     def test_this_macs_reading_stands_when_the_farm_mac_is_unreachable(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"HEAVY_SLOT_DIR": directory}), \
                 patch.object(remote.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh", 7)):
-            found = resources.admissions_now(macs=lambda: [farm_fixture.mac("build-host")])
+            found = resources.admissions_now(macs=lambda: [farm_fixture.mac("worker")])
         here, there = found["hosts"]
         self.assertEqual((here["role"], here["state"], here["waiters"]), ("here", "observed", []))
         self.assertEqual((there["name"], there["state"], there["holders"], there["waiters"]),
-                         ("build-host", "unknown", None, None))
+                         ("worker", "unknown", None, None))
 
 
 class DispatchResultsTests(unittest.TestCase):
@@ -8987,9 +9002,9 @@ class RemoteSetupTests(unittest.TestCase):
         self.patches[-1].start()
         status, output, error = self.qk()
         self.assertEqual(status, 1, output + error)
-        self.assertIn("ok      ~/Development/tools", output)
-        self.assertIn("MISSING ~/Development/kit, the checkout the project's plugin loads from there, which "
-                      f"queuekeeper does not create: make it there with git clone {url} ~/Development/kit", output)
+        self.assertIn("ok      checkout tools", output)
+        self.assertIn("MISSING checkout kit, which the project's plugin loads from there and which "
+                      f"queuekeeper does not create: make it there with git clone {url}", output)
         self.assertIn("fake is not ready", output)
         self.assertFalse((self.home / "Development/kit").exists())
         # A folder that holds only moved evidence is no checkout either, and it says how to make one (#461).
@@ -8997,7 +9012,7 @@ class RemoteSetupTests(unittest.TestCase):
         (self.home / "Development/kit/evidence.txt").write_text("keep")
         status, output, error = self.qk("--check")
         self.assertEqual(status, 1, output + error)
-        self.assertIn("MISSING ~/Development/kit has no .git, so it is no checkout", output)
+        self.assertIn("MISSING checkout kit has no .git", output)
         self.assertIn(f"git init -b main; git remote add origin {url}; git fetch origin; git checkout main", output)
         self.assertIn("git remote set-head origin -a", output)
         self.assertIn("`git clone` refuses a folder that is not empty and `git clean -x` would delete", output)
@@ -9006,7 +9021,20 @@ class RemoteSetupTests(unittest.TestCase):
         (self.home / "Development/kit/.git").mkdir()
         status, output, error = self.qk("--check")
         self.assertEqual(status, 0, output + error)
-        self.assertIn("ok      ~/Development/kit", output)
+        self.assertIn("ok      checkout kit", output)
+
+    def test_setup_checks_the_configured_checkout_directory(self):
+        self.setup_version_checks()
+        (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example", "plugins": [
+            {"module": "kit.plugin", "path": "../kit/src"}]}))
+        directory = self.home / "shared checkouts"
+        (directory / "kit/.git").mkdir(parents=True)
+        (self.home / ".zprofile").write_text(f'eval "$({self.brew} shellenv)"\n'
+                                             f'export {offload_host.CHECKOUTS_VARIABLE}={shlex.quote(str(directory))}\n')
+        with patch.object(cli, "load_plugins"):
+            status, output, error = self.qk("--check")
+        self.assertEqual(status, 0, output + error)
+        self.assertIn("ok      checkout kit", output)
 
     def test_names_that_are_not_formulae_or_modules_are_refused_before_anything_runs(self):
         self.install_homebrew()
@@ -9036,13 +9064,13 @@ DOCTOR_SSH = FAKE_SSH.replace('HOME="$FAKE_HOME"', 'FAKE_MAC=there HOME="$FAKE_H
 RELEASE = "Xcode 27.1\nBuild version 27A9275"
 BETA = "Xcode 27.2\nBuild version 27B5028f"
 RUNTIMES = [("iOS 27.1", "24B5070a"), ("macOS 27.1", "26B5091g")]
-# offload_host.py itself, which FarmMacDoctorTests replaces as the text that ssh sends the fake second Mac.
+# offload_host.py itself, which FarmMacDoctorTests replaces as the text that ssh sends the fake other Mac.
 OFFLOAD_HOST = Path(offload_host.__file__)
 
 
 def stretched_host(path, clock="", limit=None):
     """Write offload_host.py to path, and return path's name, with its clocks, time.monotonic and subprocess's own,
-    made waiting.stretched_clock's: then every limit that only catches a hang in what the fake second Mac runs of it
+    made waiting.stretched_clock's: then every limit that only catches a hang in what the fake other Mac runs of it
     for `qk doctor`, its commands' 60 s, ps and lsof among them, and the toolkit update's deadline and fetch,
     lengthens while the load during it lasts. The real file's limits are another Mac's own, for work on a Mac the
     gate does not load; the fake does that work here, and it gets the text, so nothing patched in this process
@@ -9104,7 +9132,7 @@ class FarmMacDoctorTests(unittest.TestCase):
         # The Macs select the same Xcode 27.1, with the same runtimes.
         self.release = self.xcode("Xcode.app", here=(RELEASE, RUNTIMES), there=(RELEASE, RUNTIMES))
         self.select(here=self.release, there=self.release)
-        # The fake second Mac is no address; ConnectionTests measure real ones.
+        # The fake other Mac is no address; ConnectionTests measure real ones.
         self.reached = {"hostname": "fake.local", "port": 22, "addressFamily": "any",
                         "addresses": [{"address": "192.0.2.7", "seconds": 0.004, "outcome": "connected"}]}
         self.connection = patch.object(remote, "connection", side_effect=lambda host: self.reached)
@@ -9144,7 +9172,7 @@ class FarmMacDoctorTests(unittest.TestCase):
             status = cli.main(["--project", str(self.project), "doctor"])
         report = json.loads(output.getvalue())
         self.assertEqual(report["project"], "Example")
-        # Its section was buildHost until vocaro-engineering#58, and no script reads the report.
+        # Its section was buildHost until historical issue 58, and no script reads the report.
         self.assertNotIn("buildHost", report)
         # One comparison for each of the farm's Macs: these tests have one, or none.
         self.assertEqual(len(report["farm"]), 1)
@@ -9368,7 +9396,7 @@ class FarmMacDoctorTests(unittest.TestCase):
                              (0, [], ["how ssh connects to fake, which it reaches through jump"]), found)
 
     def test_the_limits_doctor_runs_under_here_stretch_with_load_and_still_end(self):
-        # A ps that outlasted the fake second Mac's limit gave the failures of #265: no census, so no leftovers.
+        # A ps that outlasted the fake other Mac's limit gave the failures of #265: no census, so no leftovers.
         temp = Path(self.temp.name)
         ps = temp / "bin/ps"
         ps.write_text('#!/bin/sh\nsleep 1\nexec /bin/ps "$@"\n')
@@ -9443,7 +9471,7 @@ class ConnectionTests(unittest.TestCase):
 
     def test_addresses_are_connected_to_in_order_until_one_answers_as_ssh_does(self):
         with self.resolving(self.closed, self.port, self.port):
-            found = remote.connection("build-host")
+            found = remote.connection("worker")
         self.assertEqual(self.asked, [("fake.local", self.port, socket.AF_UNSPEC, socket.SOCK_STREAM)])
         self.assertEqual((found["hostname"], found["port"], found["addressFamily"]), ("fake.local", self.port, "any"))
         outcomes = [(entry["address"], entry["outcome"]) for entry in found["addresses"]]
@@ -9451,7 +9479,7 @@ class ConnectionTests(unittest.TestCase):
                                     ("127.0.0.1", "not tried: ssh connects to the one before it")])
         self.assertNotIn("seconds", found["addresses"][2])
         # A refusal costs ssh nothing, so it is no error.
-        self.assertIsNone(remote.slow_connection("build-host", found))
+        self.assertIsNone(remote.slow_connection("worker", found))
 
     def test_an_address_that_does_not_answer_keeps_ssh_waiting_for_its_connect_timeout(self):
         real = remote.reach
@@ -9461,10 +9489,10 @@ class ConnectionTests(unittest.TestCase):
             if address[1] == self.closed: return timeout, f"no answer in {timeout} s"
             return real(address, family, timeout)
         with self.resolving(self.closed, self.port), patch.object(remote, "reach", side_effect=reach):
-            found = remote.connection("build-host")
+            found = remote.connection("worker")
         self.assertEqual([entry["outcome"] for entry in found["addresses"]], ["no answer in 10 s", "connected"])
         self.assertIn("ssh tries 1 address of fake.local that does not answer before 127.0.0.1",
-                      remote.slow_connection("build-host", found))
+                      remote.slow_connection("worker", found))
 
     def test_reach_times_a_connection_and_names_a_refusal_or_silence(self):
         seconds, failure = remote.reach(("127.0.0.1", self.port), socket.AF_INET, stretched(5))
@@ -9478,23 +9506,23 @@ class ConnectionTests(unittest.TestCase):
         with self.subTest("AddressFamily inet"):
             with patch.dict(os.environ, {"FAKE_SETTINGS": f"hostname fake.local\\nport {self.port}\\naddressfamily inet\\n"}), \
                     self.resolving(self.port):
-                found = remote.connection("build-host")
+                found = remote.connection("worker")
             self.assertEqual(self.asked[-1][2], socket.AF_INET)
             self.assertEqual(found["addresses"][0]["outcome"], "connected")
         with self.subTest("a proxy"):
             with patch.dict(os.environ, {"FAKE_SETTINGS": "hostname fake.local\\nproxyjump gateway\\n"}), \
                     self.resolving(self.port):
                 asked = len(self.asked)
-                found = remote.connection("build-host")
-            self.assertEqual(found["unchecked"], "how ssh connects to build-host, which it reaches through gateway")
+                found = remote.connection("worker")
+            self.assertEqual(found["unchecked"], "how ssh connects to worker, which it reaches through gateway")
             self.assertNotIn("addresses", found)
             self.assertEqual(len(self.asked), asked)
         with self.subTest("unresolved"):
             with patch.dict(os.environ, {"FAKE_SETTINGS": "hostname gone.local\\n"}), self.resolving(self.port):
-                found = remote.connection("build-host")
+                found = remote.connection("worker")
             self.assertEqual((found["hostname"], found["port"]), ("gone.local", 22))
             self.assertIn("nodename nor servname provided", found["unresolved"])
-            self.assertIsNone(remote.slow_connection("build-host", found))
+            self.assertIsNone(remote.slow_connection("worker", found))
         with self.subTest("no settings"):
             # ssh that says nothing leaves the host's own name.
             with patch.dict(os.environ, {"FAKE_SETTINGS": ""}), self.resolving(self.port):
@@ -9502,19 +9530,19 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual((found["hostname"], found["port"], found["addressFamily"]), ("fake.local", 22, "any"))
 
     def test_an_unresolved_local_name_is_named_as_multicast_dns(self):
-        local = remote.unreachable("build-host", "ssh: Could not resolve hostname mac.local: nodename nor servname "
+        local = remote.unreachable("worker", "ssh: Could not resolve hostname mac.local: nodename nor servname "
                                                  "provided, or not known")
-        self.assertIn("build-host cannot be reached: ssh: Could not resolve hostname mac.local", local.problem)
+        self.assertIn("worker cannot be reached: ssh: Could not resolve hostname mac.local", local.problem)
         self.assertIn("mac.local is a multicast DNS name, which resolves only while the Macs are awake on one network",
                       local.fix)
         self.assertIn("`dscacheutil -q host -a name mac.local`", local.fix)
-        self.assertIn("until `ssh build-host true` succeeds without a prompt", local.fix)
+        self.assertIn("until `ssh worker true` succeeds without a prompt", local.fix)
         for detail in ["ssh: Could not resolve hostname mac.example.com: nodename nor servname provided, or not known",
                        "ssh: connect to host mac.local port 22: Operation timed out", None]:
             with self.subTest(detail):
-                other = remote.unreachable("build-host", detail)
+                other = remote.unreachable("worker", detail)
                 self.assertNotIn("multicast", other.fix)
-                self.assertIn("wake build-host and connect it to the network", other.fix)
+                self.assertIn("wake worker and connect it to the network", other.fix)
 
     def test_a_timeout_says_whether_the_address_answered_and_whether_this_mac_slept_meanwhile(self):
         # ssh's lines for each phase, as OpenSSH 10.3p1 said them against a listener on 127.0.0.1.
@@ -9522,18 +9550,18 @@ class ConnectionTests(unittest.TestCase):
         made = "ssh's TCP connection was made, so the address answered, and then"
         cases = [
             ("no answer", "ssh: connect to host 192.0.2.7 port 22: Operation timed out", 1000.0, 1000.0,
-             ["nothing answered ssh's TCP connection in ConnectTimeout's 10 s"], ["wake build-host and connect it"],
+             ["nothing answered ssh's TCP connection in ConnectTimeout's 10 s"], ["wake worker and connect it"],
              made),
             ("no banner", f"{remote.NO_BANNER}\n{silent}", 1000.0, 1000.0,
              [f"{silent}; {made} no SSH banner came in ConnectTimeout's 10 s"],
-             ["see whether build-host is overloaded or its sshd is stuck"], "wake build-host"),
+             ["see whether worker is overloaded or its sshd is stuck"], "wake worker"),
             ("silent", silent, 1000.0, 1000.0 + remote.SLEEP_NOTED - 0.5, [f"{made} the SSH exchange timed out"],
-             ["see whether build-host is overloaded", "until `ssh build-host true` succeeds"], "slept"),
+             ["see whether worker is overloaded", "until `ssh worker true` succeeds"], "slept"),
             ("slept", silent, 1000.0, 1210.0,
              [f"{made} the SSH exchange timed out; this Mac slept for 210 s while ssh waited, and a Mac asleep "
-              "answers nothing, so the timeout says nothing of build-host"],
-             ["keep this Mac awake while queuekeeper connects to build-host", "`ssh build-host true` shows whether"],
-             "wake build-host"),
+              "answers nothing, so the timeout says nothing of worker"],
+             ["keep this Mac awake while queuekeeper connects to worker", "`ssh worker true` shows whether"],
+             "wake worker"),
             ("slept resolving", "ssh: Could not resolve hostname mac.local: nodename nor servname provided, or not "
              "known", 1000.0, 1300.0, ["this Mac slept for 300 s while ssh waited"], ["keep this Mac awake"],
              "multicast"),
@@ -9542,8 +9570,8 @@ class ConnectionTests(unittest.TestCase):
         ]
         for name, detail, before, after, problem, fix, absent in cases:
             with self.subTest(name), patch.object(remote, "asleep", return_value=after) as clock:
-                found = remote.unreachable("build-host", detail, before)
-            self.assertTrue(found.problem.startswith("build-host cannot be reached: "), found.problem)
+                found = remote.unreachable("worker", detail, before)
+            self.assertTrue(found.problem.startswith("worker cannot be reached: "), found.problem)
             for text in problem: self.assertIn(text, found.problem)
             for text in fix: self.assertIn(text, found.fix)
             self.assertNotIn(absent, found.problem + found.fix)
@@ -9630,7 +9658,7 @@ class LeftoverCensusTests(unittest.TestCase):
         """An ios-tests lane's run in the checkout, admitted at LATER, as another Mac runs one: qk
         simulator-tests names its devices by their kind, and CoreSimulator starts the reserved member's
         launchd_sim under launchd, with the simulator's processes below it."""
-        self.process(5000, 900, f"/usr/bin/python3 {self.checkout.parent}/vocaro-engineering/bin/qk --project "
+        self.process(5000, 900, f"/usr/bin/python3 {self.checkout.parent}/example-project/bin/qk --project "
                      f"{self.checkout} run ios-tests", cwd=str(self.checkout), start=LATER)
         self.process(5010, 5000, "/usr/bin/python3 scripts/qk simulator-tests --scheme Example --runtime "
                      "com.apple.CoreSimulator.SimRuntime.iOS-27-0 --device iPhone-17-Pro", cwd=str(self.checkout), start=LATER)
@@ -9671,7 +9699,7 @@ class LeftoverCensusTests(unittest.TestCase):
         self.assertEqual(list(self.census()), [4242])
 
     def test_an_admitted_runs_processes_are_not_listed_until_its_admission_ends(self):
-        self.process(5000, 1, f"/usr/bin/python3 {self.checkout.parent}/vocaro-engineering/bin/qk admit -- swift build",
+        self.process(5000, 1, f"/usr/bin/python3 {self.checkout.parent}/example-project/bin/qk admit -- swift build",
                      cwd=str(self.checkout), start=PADDED)
         self.process(5001, 5000, f"swift-build --package-path {self.checkout}", start=PADDED, written=5 << 30)
         with self.subTest("guard"):
@@ -9796,8 +9824,8 @@ class LeftoverCensusTests(unittest.TestCase):
                          ("checkout", str(self.checkout), 4 << 10))
 
     def test_an_app_a_ui_test_launched_from_a_checkout_during_a_live_admission_there_is_not_listed_until_it_ends(self):
-        # A Pagepour Mac test run's app and its converter service, which launchd starts for the UI test, were
-        # listed as left over while their run went on (2026-11-03, vocaro-engineering#129).
+        # A ExampleProject Mac test run's app and its converter service, which launchd starts for the UI test, were
+        # listed as left over while their run went on (2026-11-03, historical issue 129).
         self.ios_tests()
         del self.table[7000], self.table[7001], self.table[7002], self.table[7003]
         products = self.checkout / ".build/DerivedData/mac-tests/Build/Products/Debug/Example.app/Contents"
@@ -10031,28 +10059,28 @@ class DoctorFixTests(unittest.TestCase):
         self.assertEqual(self.siblings, [[]])
 
     def test_a_plugin_folder_the_farm_mac_has_no_checkout_of_is_an_error_naming_the_clone(self):
-        # As on 2026-11-13 (#117): plugins load from ../apple-engineering, which another Mac lacked.
+        # As on 2026-11-13 (#117): plugins load from ../example-tools, which another Mac lacked.
         base = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, base, True)
-        project, kit, other = base / "Example", base / "apple-engineering", base / "local-only"
+        project, kit, other = base / "Example", base / "example-tools", base / "local-only"
         project.mkdir()
         (project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Example", "plugins": [
-            {"module": "apple_engineering.queuekeeper_plugin", "path": "../apple-engineering/src/python"},
+            {"module": "example_tools.queuekeeper_plugin", "path": "../example-tools/src/python"},
             {"module": "local_only.plugin", "path": "../local-only/src"}]}))
-        url = "https://github.com/example/apple-engineering.git"
+        url = "https://github.com/example/example-tools.git"
         for checkout, origin in [(kit, url), (other, str(base / "elsewhere"))]:
             checkout.mkdir()
             git(checkout, "init", "--quiet")
             git(checkout, "remote", "add", "origin", origin)
         first = lambda: {"host": "fake", "remote": {}, "errors": [], "unchecked": []}
-        fixed, _, _, _, _, _ = self.fix(first(), root=project, missing=["apple-engineering", "local-only"])
-        self.assertEqual(self.siblings, [["apple-engineering", "local-only"]])
+        fixed, _, _, _, _, _ = self.fix(first(), root=project, missing=["example-tools", "local-only"])
+        self.assertEqual(self.siblings, [["example-tools", "local-only"]])
         self.assertEqual(len(fixed["errors"]), 2, fixed)
-        self.assertIn("fake has no ~/Development/apple-engineering", fixed["errors"][0])
-        self.assertIn(f"git clone {url} ~/Development/apple-engineering", fixed["errors"][0])
+        self.assertIn("fake has no checkout of example-tools in its configured checkout directory", fixed["errors"][0])
+        self.assertIn(f'git clone {url} "${{QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}}/"example-tools', fixed["errors"][0])
         self.assertIn("so every lane sent there fails to load it", fixed["errors"][0])
         # An origin that is a path on this Mac names nothing there, so the clone is described, not given.
-        self.assertIn(f"git clone of the repository this Mac's {other} comes from, into ~/Development/local-only",
+        self.assertIn(f'git clone of the repository this Mac\'s {other} comes from, into "${{QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}}/"local-only',
                       fixed["errors"][1])
         # Every checkout there: nothing is said.
         fixed, _, _, _, _, _ = self.fix(first(), root=project, missing=[])
@@ -10060,13 +10088,13 @@ class DoctorFixTests(unittest.TestCase):
         # Another Mac that did not say is unchecked, as is one not reached or not configured: never an error.
         fixed, _, _, _, _, _ = self.fix(first(), root=project, update={"state": "unchecked", "reason": "no answer"})
         self.assertEqual(fixed["errors"], [])
-        self.assertIn("whether fake has its own checkout of apple-engineering, local-only", fixed["unchecked"][0])
+        self.assertIn("whether fake has its own checkout of example-tools, local-only", fixed["unchecked"][0])
         for host, why in [("fake", "fake did not answer the comparison"), (None, "none is configured")]:
             with self.subTest(host=host):
                 fixed, _, _, _, _, _ = self.fix({"host": host, "errors": [], "unchecked": []}, root=project)
                 self.assertEqual((fixed["errors"], self.updates), ([], []))
                 self.assertEqual(fixed["unchecked"], [
-                    "whether another Mac has its own checkout of apple-engineering, local-only, beside the "
+                    "whether another Mac has its own checkout of example-tools, local-only, beside the "
                     f"project's checkout for its plugins to load from, which was not asked since {why}"])
 
     def test_every_test_gets_a_doctor_that_changes_neither_mac(self):
@@ -10266,7 +10294,7 @@ class RemoteRuntimeTests(unittest.TestCase):
         with open(sets / "device_set.plist", "wb") as handle: plistlib.dump({"DefaultDevices": chosen}, handle)
 
     def test_a_runtime_nothing_but_xcodes_defaults_uses_is_deleted_from_the_mac_that_has_it(self):
-        # As on 2026-11-03 (vocaro-engineering#123): only another Mac had iOS 26.5, with no pool member on it.
+        # As on 2026-11-03: only another Mac had iOS 26.5, with no pool member on it.
         self.give("here", [("iOS 27.0", "24A434")])
         self.give("there", [("iOS 26.5", "23F73"), ("iOS 27.0", "24A434")])
         self.devices("here", {"iOS 27.0": ["Example iPhone 1"]})
@@ -10348,7 +10376,7 @@ class RemoteRuntimeTests(unittest.TestCase):
         self.assertEqual(status, 0, output + error)
         self.assertEqual(self.logged("there", "deletes.log"), ["simctl runtime delete 23F73"])
 
-    # vocaro-engineering#190: builds no real record or pin names, since another Mac's side reads this Mac's
+    # historical issue 190: builds no real record or pin names, since another Mac's side reads this Mac's
     # account record and legacy records as they are.
     CHOSEN, OLD = ("iOS 27.0", "24Z434"), ("iOS 27.0", "24Z5423a")
 
@@ -10364,7 +10392,7 @@ class RemoteRuntimeTests(unittest.TestCase):
             {f"iphoneos27.{index}": {"chosenRuntimeBuild": build} for index, build in enumerate(builds)}))
 
     def test_a_superseded_build_has_no_users_and_the_build_simctl_chooses_keeps_them(self):
-        # As on 2026-11-05: build-host's 30 simulators on iOS-27-0 ran 24A434, and 24A5423a counted as used.
+        # As on 2026-11-05: worker's 30 simulators on iOS-27-0 ran 24A434, and 24A5423a counted as used.
         self.give("here", [self.CHOSEN, self.OLD])
         self.devices("here", {"iOS 27.0": ["Example iPhone 1", "Example iPhone 2"]})
         users = ["Example iPhone 1", "Example iPhone 2"]
@@ -10450,7 +10478,7 @@ class RemoteRuntimeTests(unittest.TestCase):
             self.assertIsNone(runtime_host.recorded_builds())
 
     def test_a_superseded_build_only_one_mac_lists_is_deleted_there_unless_the_toolkit_pins_it(self):
-        # vocaro-engineering#190: another Mac's copy of a superseded build goes, as qk disk's does here, and
+        # historical issue 190: another Mac's copy of a superseded build goes, as qk disk's does here, and
         # the pins this Mac's toolkit names reach another Mac in the request.
         for pinned in (False, True):
             with self.subTest(pinned=pinned):
@@ -10691,11 +10719,11 @@ class RenamedFarmMacTests(unittest.TestCase):
             self.assertEqual(remote.connection("fake")["hostname"], "mac-4.local")
 
     def test_a_key_set_by_host_key_alias_is_the_one_asked_for(self):
-        self.settings["hostkeyalias"] = "build-host"
+        self.settings["hostkeyalias"] = "worker"
         with patch.object(remote, "advertised", return_value=[("mac-4.local", "22")]), \
                 patch.object(remote, "presents", return_value=True) as asked:
             self.assertEqual(remote.rediscover("fake"), "mac-4.local")
-        self.assertEqual(asked.call_args.args, ("fake", "mac-4.local", "build-host"))
+        self.assertEqual(asked.call_args.args, ("fake", "mac-4.local", "worker"))
 
     def test_none_or_several_macs_presenting_the_key_leave_the_name_as_it_is(self):
         names = [("a.local", "22"), ("b.local", "22")]
@@ -10817,7 +10845,7 @@ class RenamedFarmMacTests(unittest.TestCase):
 
     def test_every_connection_finds_a_renamed_farm_mac_not_only_the_check_before_a_dispatch(self):
         # A foreground lane's preparing connection and `qk remote foreground` reach another Mac by ssh(),
-        # which on 2026-11-03 said "wake build-host" of a Mac renamed from -4 to -5 (vocaro-engineering#129).
+        # which on 2026-11-03 said "wake worker" of a Mac renamed from -4 to -5.
         unresolved = subprocess.CompletedProcess([], 255, "", "ssh: Could not resolve hostname mac-3.local: "
                                                               "nodename nor servname provided, or not known\n")
         other_key = subprocess.CompletedProcess([], 255, "", "Host key verification failed.\n")
@@ -10899,14 +10927,14 @@ class RenamedFarmMacTests(unittest.TestCase):
 
 
 class SharedOriginTests(unittest.TestCase):
-    """Placement preserves a usable shared origin across checkout slots (vocaro-engineering#78, #345)."""
+    """Placement preserves a usable shared origin across checkout slots (historical issue 78, #345)."""
 
     def test_a_local_url_is_told_from_a_network_one(self):
-        for url in ["/Users/someone/Development/queuekeeper", "../vocaro-engineering", "vocaro-engineering",
+        for url in ["/Users/someone/Development/queuekeeper", "../example-project", "example-project",
                     "file:///Users/someone/Development/queuekeeper", "FILE:///tmp/kit", "./a:b"]:
             self.assertTrue(offload_host.local_url(url), url)
         for url in [remote.UPSTREAM, "http://example.com/kit.git", "ssh://git@github.com/vocaro/queuekeeper.git",
-                    "git://example.com/kit.git", "git@github.com:vocaro/queuekeeper.git", "build-host:kit.git"]:
+                    "git://example.com/kit.git", "git@github.com:vocaro/queuekeeper.git", "worker:kit.git"]:
             self.assertFalse(offload_host.local_url(url), url)
 
     def test_place_refuses_a_path_origin_and_leaves_the_shared_one(self):
@@ -10916,33 +10944,33 @@ class SharedOriginTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
             (source / "README.md").write_text("kit\n")
             commit = commit_all(source)
-            repository = base / "vocaro-engineering.git"
+            repository = base / "example-project.git"
             subprocess.run(["git", "clone", "-q", "--bare", str(source), str(repository)], check=True)
             git(repository, "config", "remote.origin.url", remote.UPSTREAM)
             with self.assertRaises(offload_host.Refusal) as refused:
-                offload_host.place(repository, base / "0/vocaro-engineering", commit, "refs/heads/main",
+                offload_host.place(repository, base / "0/example-project", commit, "refs/heads/main",
                                    "/Users/someone/Development/queuekeeper")
             self.assertIn("a path on the sending Mac", str(refused.exception))
             self.assertIn(remote.UPSTREAM, refused.exception.fix)
             self.assertEqual(git(repository, "config", "--get", "remote.origin.url"), remote.UPSTREAM)
             self.assertFalse((base / "0").exists())
             # The positive control: a URL is written, and the commit placed.
-            fork = "https://example.com/fork/vocaro-engineering.git"
-            offload_host.place(repository, base / "0/vocaro-engineering", commit, "refs/heads/main", fork)
+            fork = "https://example.com/fork/example-project.git"
+            offload_host.place(repository, base / "0/example-project", commit, "refs/heads/main", fork)
             self.assertEqual(git(repository, "config", "--get", "remote.origin.url"), fork)
-            self.assertEqual(git(base / "0/vocaro-engineering", "rev-parse", "HEAD"), commit)
+            self.assertEqual(git(base / "0/example-project", "rev-parse", "HEAD"), commit)
 
 
     def test_concurrent_placements_set_the_same_shared_origin_once(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
-            source, repository = base / "source", base / "vocaro-engineering.git"
+            source, repository = base / "source", base / "example-project.git"
             subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
             (source / "README.md").write_text("kit\n")
             commit = commit_all(source)
             subprocess.run(["git", "clone", "-q", "--bare", str(source), str(repository)], check=True)
             git(repository, "config", "--remove-section", "remote.origin")
-            checkouts = [base / str(index) / "vocaro-engineering" for index in range(2)]
+            checkouts = [base / str(index) / "example-project" for index in range(2)]
             refs = [f"refs/dispatch/{index}" for index in range(2)]
             for ref in refs:
                 git(repository, "update-ref", ref, commit)
@@ -11014,7 +11042,7 @@ def land(seed, name="change.txt", text="change\n"):
 
 class ToolkitUpdateTests(unittest.TestCase):
     """offload_host.update_toolkit, which keeps another Mac's own toolkit checkout at origin/main when it can
-    and leaves it otherwise, saying why (vocaro-engineering#203), over a home that is a temporary directory."""
+    and leaves it otherwise, saying why, over a home that is a temporary directory."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -11035,6 +11063,21 @@ class ToolkitUpdateTests(unittest.TestCase):
 
     def head(self):
         return git(self.checkout, "rev-parse", "HEAD")
+
+    def test_configured_checkout_directory_is_used_for_policy_refresh(self):
+        directory = self.home / "shared checkouts"
+        directory.mkdir()
+        moved = directory / "queuekeeper"
+        self.checkout.rename(moved)
+        with patch.dict(os.environ, {offload_host.CHECKOUTS_VARIABLE: str(directory)}):
+            found = self.update()
+        self.assertEqual(found["checkout"], str(moved))
+        self.assertNotEqual(found["state"], "missing")
+
+    def test_relative_checkout_directory_is_refused(self):
+        with patch.dict(os.environ, {offload_host.CHECKOUTS_VARIABLE: "relative"}):
+            with self.assertRaisesRegex(ValueError, "must be an absolute path"):
+                offload_host.checkout_directory(self.home)
 
     def test_a_clean_checkout_on_main_behind_origin_is_fast_forwarded_and_then_current(self):
         land(self.seed, "one.txt")
@@ -11319,7 +11362,7 @@ class GateHostPoolTests(unittest.TestCase):
             return 5  # a real failing verdict must stop placement
 
         offer = remote.Offer("gate", "run here", send, whole_host=True, queue_gate=True,
-                             hosts=("build-host", "gate-03", "gate-04", "unused"))
+                             hosts=("worker", "gate-03", "gate-04", "unused"))
         free = {"slots": 1, "slotsMax": 1, "busy": [], "busyLimit": 70}
         busy = {**free, "wholeHost": ["another gate"]}
         with patch.object(remote, "reachable") as reachable, \
@@ -11328,7 +11371,7 @@ class GateHostPoolTests(unittest.TestCase):
                 contextlib.redirect_stderr(StringIO()):
             # Every Mac is read before one is chosen. No reading gives a busy share, so the farm's order decides
             # among the Macs with room, and this Mac, which has room too, comes after the Macs the farm lists.
-            self.assertEqual(offer.make(), "build-host is running a whole-host lane: another gate; "
+            self.assertEqual(offer.make(), "worker is running a whole-host lane: another gate; "
                              "gate-04 is running a whole-host lane: another gate; "
                              "unused is running a whole-host lane: another gate; another gate took the slot")
             self.assertEqual(offer.again(), 5)
@@ -11847,7 +11890,7 @@ class OfferAgainTests(unittest.TestCase):
             self.assertEqual((offered.away, offered.failed, offered.failed_at), (None, 0, None))
 
     def test_a_queue_gate_that_loses_the_local_network_while_it_waits_stops_there(self):
-        """vocaro-engineering#300: a worker whose session ends while its lane waits for any Mac."""
+        """historical issue 300: a worker whose session ends while its lane waits for any Mac."""
         lost = remote.NoLocalNetwork("fake cannot be reached: macOS holds itself responsible", remote.LOST_FIX)
         offered = self.offer()
         offered.queue_gate = True
@@ -11868,7 +11911,7 @@ class OfferAgainTests(unittest.TestCase):
                 self.assertEqual((offered.busy, offered.away), ("every checkout is in use", reason.problem))
 
     def test_a_farm_mac_that_can_no_longer_take_the_work_is_not_asked_again(self):
-        # The negative control: what is no unreachable second Mac still ends the offers.
+        # The negative control: what is no unreachable other Mac still ends the offers.
         offered = self.offer()
         with patch.object(remote, "reachable", side_effect=[remote.Unavailable("the lane names a physical device")]), \
                 patch("sys.stderr", new_callable=StringIO) as error:
@@ -11901,7 +11944,7 @@ class OfferAgainTests(unittest.TestCase):
 
 class EarlierNameTests(unittest.TestCase):
     def test_the_source_names_each_old_name_only_where_it_refuses_it(self):
-        # vocaro-engineering#58 removed these, and nothing reads one as it did: every line of the toolkit's
+        # historical issue 58 removed these, and nothing reads one as it did: every line of the toolkit's
         # source that names one is part of its refusal. The directory Development/build-host, which `qk farm
         # add` moves, is not among them.
         old = re.compile(r"buildHost|BUILD_HOST|OLD_HOST_VARIABLE|build_host|build-host-only|build-host-unchecked")

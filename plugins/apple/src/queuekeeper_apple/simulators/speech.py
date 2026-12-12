@@ -24,7 +24,7 @@ CUE_DOMAIN, CUE_KEY = "com.apple.VoiceOverTouch", "VoiceOverUseSoundEffects"
 # Where a simulator keeps that domain, under its data folder.
 CUE_PREFERENCES = Path("Library/Preferences") / f"{CUE_DOMAIN}.plist"
 # Tries of each spawned command in silence_cues, 30 s each: a host that gave no answer in 30 s on one take
-# answered in 4 to 5 s on another at a higher load (vocaro-engineering#310), so a limit taken from the load
+# answered in 4 to 5 s on another at a higher load, so a limit taken from the load
 # would not help. How often a second try answers is unmeasured.
 CUE_ATTEMPTS = 3
 
@@ -78,7 +78,7 @@ def silence_cues(udid, run_command=None):
 def silence_cues_at_rest(data):
     """Switch VoiceOver's sound cues off in the data folder of a shut-down simulator, for it to read when it
     boots. Unlike silence_cues it waits on no simulator, so a loaded host cannot time it out
-    (vocaro-engineering#310). The domain's other settings stay, and a file that already holds it off is not
+    (historical issue 310). The domain's other settings stay, and a file that already holds it off is not
     touched: a reset or a clone shares its blocks with its template. OSError or ValueError when it cannot
     be written or the file is not a dictionary property list."""
     path = Path(data) / CUE_PREFERENCES
@@ -100,7 +100,7 @@ def silence_cues_at_rest(data):
 
 
 # Readings of volume 0 in a row, one a second, before VoiceOver may speak on a member: 20 of 24 kept or
-# cloned members put their volume back to 60 3 to 17 s after the mute (vocaro-engineering#146), so the
+# cloned members put their volume back to 60 3 to 17 s after the mute, so the
 # mute is held as the pool's template warm-up holds it (template.MUTE_HELD and MUTE_LIMIT).
 MUTE_HELD = 20
 MUTE_LIMIT = 90

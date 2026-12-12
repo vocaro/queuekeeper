@@ -1,4 +1,4 @@
-"""A slow listing is logged with what it could have waited on (vocaro-engineering#386)."""
+"""A slow listing is logged with what it could have waited on."""
 import host_isolation  # noqa: F401 -- first, as every test module
 
 import json

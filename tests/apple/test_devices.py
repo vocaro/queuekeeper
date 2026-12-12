@@ -95,7 +95,7 @@ class DeviceRecordTests(unittest.TestCase):
             self.assertNotIn(directory, chosen.resolve().parents)
 
     def test_locations_a_restart_empties_are_refused(self):
-        for path in ["/private/tmp/shared-device-handoff.json", "/tmp/pagepour-studywright-device-handoff.json"]:
+        for path in ["/private/tmp/shared-device-handoff.json", "/tmp/exampleproject-example-project-device-handoff.json"]:
             with self.subTest(path):
                 with self.assertRaisesRegex(ValueError, "emptied by a restart"):
                     devices.Record(path)
@@ -196,7 +196,7 @@ class DeviceRecordTests(unittest.TestCase):
         entry = self.reserve(device=PHONE)
         started = devices.now()
         entry = self.record.update("iPhone", owner="session-a", revision=entry["revision"], activeRun=True,
-                                   hostProcessIdentifier=child.pid, run={"host": "build-host", "startedAt": started})
+                                   hostProcessIdentifier=child.pid, run={"host": "worker", "startedAt": started})
         child.kill()
         child.wait()
         self.assertEqual(devices.condition(entry), "orphan")
@@ -214,22 +214,22 @@ class DeviceRecordTests(unittest.TestCase):
         before = self.path.read_bytes()
         with self.assertRaisesRegex(devices.Refused, "where these may still use its device.*\n  PID 7, names it"):
             recover(users(["PID 7, names it"]))
-        with self.assertRaisesRegex(devices.Refused, "could not be checked: build-host cannot be reached"):
-            recover(users(RuntimeError("build-host cannot be reached")))
+        with self.assertRaisesRegex(devices.Refused, "could not be checked: worker cannot be reached"):
+            recover(users(RuntimeError("worker cannot be reached")))
         self.assertEqual(self.path.read_bytes(), before)
-        self.assertEqual(asked[0], ("build-host", PHONE, devices.moment(started).timestamp()))
+        self.assertEqual(asked[0], ("worker", PHONE, devices.moment(started).timestamp()))
         recovered = recover(users([]))
-        self.assertEqual(recovered["recovery"]["offload"]["host"], "build-host")
+        self.assertEqual(recovered["recovery"]["offload"]["host"], "worker")
         self.assertIn("checkedAt", recovered["recovery"]["offload"])
         # The owner can recover without another Mac, recording why.
         entry = self.reserve(owner="session-b", revision=recovered["revision"])
         entry = self.record.update("iPhone", owner="session-b", revision=entry["revision"], state="uncertain-run",
-                                   uncertain=True, run={"host": "build-host", "startedAt": started})
+                                   uncertain=True, run={"host": "worker", "startedAt": started})
         asked.clear()
         code, output, error = self.cli("recover", "iPhone", "--by", "owner", "--revision", str(entry["revision"]),
                                        "--verified", "checked by hand", "--offload-unchecked", "it is gone")
         self.assertEqual(code, 0, error)
-        self.assertEqual(json.loads(output)["entry"]["recovery"]["offload"], {"host": "build-host",
+        self.assertEqual(json.loads(output)["entry"]["recovery"]["offload"], {"host": "worker",
                                                                               "unchecked": "it is gone"})
         self.assertEqual((error, asked), ("", []))
         # A run that stayed on this Mac asks no other Mac.
@@ -246,7 +246,7 @@ class DeviceRecordTests(unittest.TestCase):
                    "is no longer read: use --offload-unchecked\n")
         entry = self.reserve(device=PHONE)
         entry = self.record.update("iPhone", owner="session-a", revision=entry["revision"], uncertain=True,
-                                   run={"host": "build-host", "startedAt": devices.now()})
+                                   run={"host": "worker", "startedAt": devices.now()})
         before = self.path.read_bytes()
         recover = ["recover", "iPhone", "--by", "owner", "--revision", str(entry["revision"]), "--verified",
                    "checked by hand"]
@@ -263,7 +263,7 @@ class DeviceRecordTests(unittest.TestCase):
         # The positive control: the new name recovers the entry, recording the owner's reason.
         code, output, error = self.cli(*recover, "--offload-unchecked", "it is gone")
         self.assertEqual((code, error), (0, ""), error)
-        self.assertEqual(json.loads(output)["entry"]["recovery"]["offload"], {"host": "build-host",
+        self.assertEqual(json.loads(output)["entry"]["recovery"]["offload"], {"host": "worker",
                                                                               "unchecked": "it is gone"})
 
     def test_explicit_uncertainty_without_a_known_pid_cannot_be_auto_released(self):
@@ -543,16 +543,19 @@ class DeviceRecordTests(unittest.TestCase):
         from queuekeeper import remote
         entry = self.reserve("Pool iPhone 1")
         before = self.path.read_bytes()
-        arguments = ("recover", "--host", "build-host", "Pool iPhone 1", "--by", "session-b", "--revision",
+        arguments = ("recover", "--host", "worker", "Pool iPhone 1", "--by", "session-b", "--revision",
                      str(entry["revision"]), "--verified", "its simulator; is shut down")
         for status in (0, 2):
             with self.subTest(status=status), patch.object(remote.subprocess, "run", return_value=subprocess.CompletedProcess(
                     [], status, stdout="the entry there\n", stderr="devices: said there\n")) as run:
                 self.assertEqual(self.cli(*arguments), (status, "the entry there\n", "devices: said there\n"))
                 command = run.call_args.args[0]
-                self.assertEqual(command[-2], "build-host")
+                self.assertEqual(command[-2], "worker")
                 self.assertEqual(command[-1], remote.login(
-                    'python3 "$HOME"/Development/queuekeeper/bin/qk --project "$HOME"/Development/queuekeeper devices '
+                    'case "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}" in /*) ;; '
+                    '*) echo "QUEUEKEEPER_CHECKOUTS_DIR must be absolute" >&2; exit 1 ;; esac; '
+                    'python3 "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}/queuekeeper"/bin/qk '
+                    '--project "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}/queuekeeper" devices '
                     f"recover 'Pool iPhone 1' --by session-b --revision {entry['revision']} "
                     "--verified 'its simulator; is shut down'"))
                 self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
@@ -588,7 +591,7 @@ class DeviceRecordTests(unittest.TestCase):
             assert_recovery_arguments(act.call_args.args[0])
 
         def receive(host, words, **_options):
-            self.assertEqual((host, words[0]), ("build-host", "devices"))
+            self.assertEqual((host, words[0]), ("worker", "devices"))
             with patch.object(reservations, "act", return_value=0) as act:
                 status, _output, error = self.cli(*(str(word) for word in words[1:]))
                 self.assertEqual(status, 0, error)
@@ -596,7 +599,7 @@ class DeviceRecordTests(unittest.TestCase):
             return status
 
         with patch.object(remote, "toolkit_qk", side_effect=receive) as send:
-            code, _output, error = self.cli(*arguments("build-host"))
+            code, _output, error = self.cli(*arguments("worker"))
             self.assertEqual(code, 0, error)
             send.assert_called_once()
         self.assertEqual(self.path.read_bytes(), before)
@@ -608,7 +611,7 @@ class DeviceRecordTests(unittest.TestCase):
         by = "-owner"
         verified = "- owner verified shutdown; device is offline"
         unchecked = "- Mac's connection is gone"
-        command = devices.offload_host.recover_command(key, 7, shlex.quote(verified), host="build-host",
+        command = devices.offload_host.recover_command(key, 7, shlex.quote(verified), host="worker",
                                                        toolkit=config.TOOLKIT_ROOT)
         words = shlex.split(command)
         arguments = words[words.index("devices") + 1:]
@@ -617,7 +620,7 @@ class DeviceRecordTests(unittest.TestCase):
         arguments.insert(arguments.index("--"), f"--offload-unchecked={unchecked}")
 
         def receive(host, script, **_options):
-            self.assertEqual(host, "build-host")
+            self.assertEqual(host, "worker")
             words = shlex.split(script)
             with patch.object(reservations, "act", return_value=0) as act:
                 status, output, error = self.cli(*words[words.index("devices") + 1:])
@@ -1590,7 +1593,7 @@ class NotificationTests(unittest.TestCase):
         self.assertNotIn("notifications", self.cli("status")[1].split("iPad: released")[1].split("\n")[0])
 
     def test_the_release_does_not_ask_the_session_about_the_shortcuts_app_its_take_opened(self):
-        """vocaro-engineering#292: the session had launched nothing, and its release was refused for Shortcuts."""
+        """historical issue 292: the session had launched nothing, and its release was refused for Shortcuts."""
         self.first()
         self.setup()
         entry, _error = self.take()

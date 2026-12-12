@@ -96,20 +96,20 @@ class CountHistoryTests(unittest.TestCase):
 
     def test_a_mac_with_no_pass_of_its_own_is_held_to_the_tests_another_macs_pass_selected(self):
         """On 2026-11-19 a bisect's half that deleted 15 tests passed on the workstation, which had no count of its
-        own, while build-host's last pass on main had executed 3200 and skipped 1 (vocaro/queuekeeper#300)."""
+        own, while worker's last pass on main had executed 3200 and skipped 1 (vocaro/queuekeeper#300)."""
         base = self.commit()
-        self.keep(base, 3200, mac="build-host", skipped=1)
+        self.keep(base, 3200, mac="worker", skipped=1)
         head = self.commit()
         why, _ = self.run_at(head, 3186, mac="workstation")
         self.assertIn(f"gate executed 3186 tests, 15 fewer than the 3201 its last passing whole run on main on any Mac "
                       f"selected, less the 0 this run skipped: workstation has no passing whole run on main with a "
-                      f"count, so it is held to build-host's at {base[:12]}, which executed 3200 and skipped 1 "
+                      f"count, so it is held to worker's at {base[:12]}, which executed 3200 and skipped 1 "
                       f"({self.store / base / 'gate.json'})", why)
         self.assertIn(f"add the trailer `Tests-Removed: gate` to a commit after {base[:12]}", why)
         # The merge queue reads the fall as a gate that ran too few (Worker.weigh_passed).
         from queuekeeper import merge_queue
         self.assertTrue(merge_queue.COUNT_SHORT.search(why))
-        # The negative control: a test that skips on build-host and runs here, or skips here and runs there, is no fall.
+        # The negative control: a test that skips on worker and runs here, or skips here and runs there, is no fall.
         self.assertEqual(self.run_at(head, 3201, mac="workstation"), (None, []))
         self.assertEqual(self.run_at(head, 3199, mac="workstation", skipped=2), (None, []))
         self.assertIsNotNone(self.run_at(head, 3198, mac="workstation", skipped=2)[0])
@@ -117,7 +117,7 @@ class CountHistoryTests(unittest.TestCase):
         trailer = self.commit("Remove the hardware tests\n\nTests-Removed: gate")
         why, said = self.run_at(trailer, 3186, mac="workstation")
         self.assertIsNone(why)
-        self.assertIn("held to build-host's", said[0])
+        self.assertIn("held to worker's", said[0])
         self.assertIn("which a commit since says with Tests-Removed: gate", said[0])
 
     def test_a_macs_own_pass_is_its_baseline_however_old_or_short_beside_another_macs(self):

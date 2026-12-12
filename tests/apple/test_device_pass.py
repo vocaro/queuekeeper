@@ -1,4 +1,4 @@
-"""The release's device pass as a lane, `qk device-pass` (vocaro-engineering#148)."""
+"""The release's device pass as a lane, `qk device-pass` (historical issue 148)."""
 import contextlib
 from io import StringIO
 import json
@@ -395,7 +395,7 @@ LANE = ("import sys; sys.path.insert(0, {source!r}); from queuekeeper_apple impo
 
 
 class ReleaseLane(Fixture):
-    """A lane whose command is a device pass records a pass at the commit that eng release counts."""
+    """A lane whose command is a device pass records a pass at the commit that a release workflow counts."""
 
     def project(self, *keys):
         root = self.root / "project"

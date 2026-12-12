@@ -1492,7 +1492,7 @@ qk queue close --why "moving the queue's state" --for 2h && {  # refuse new entr
   ```text
   worker: running
     waiting for the shared checkout to follow origin/main once nothing runs from it, for 40m41s
-      held by the queue worker for mpm, PID 26815, running 84m49s
+      held by the queue worker for example-project, PID 26815, running 84m49s
       this waiting does not block maintenance: no entry waits or tests and no push is pending, so `qk queue status --idle` exits 0
   ```
 
@@ -2273,7 +2273,7 @@ dispatch, including when the command calls a configured lane inside an admitted 
 
 ```sh
 QUEUEKEEPER_TIMEOUT_CALIBRATION_EXCLUDE='Paused the test worker on purpose' \
-  qk remote admit --host build-host -- ./scripts/run-diagnostic
+  qk remote admit --host worker -- ./scripts/run-diagnostic
 ```
 
 Use the same prefix with `qk admit` or `qk run`. These runs keep their measured duration, verdict
@@ -2760,7 +2760,7 @@ the request it waits behind. The reasons are:
 
 Arrival order holds across kinds: an older one-slot request runs before a later whole-host or
 exclusive one. A lane offered to other Macs keeps its place here meanwhile. A lane run's label in
-these messages is its project and lane, such as `EPUBLib gate`; a `qk admit` request's is its
+these messages is its project and lane, such as `ExampleLibrary gate`; a `qk admit` request's is its
 command line.
 
 To give up a request still waiting on this Mac, get its request id from `qk admissions now --here`
@@ -2857,7 +2857,7 @@ The report counts how many requests with refusals in each group have a complete 
 It also shows nearest-rank p50 and p95 waits for admitted requests. The mean and maximum for all
 requests include withdrawals.
 
-Each Mac's `checkpoints` list shows observed `eng checkpoint` runs, including those still
+Each Mac's `checkpoints` list shows checkpoint runs recorded by compatible workflows, including those still
 preparing their first lane or waiting for a slot. An unavailable reading is unknown. A held slot
 also names its checkpoint when the report can match the slot to the checkpoint's dedicated
 worktree, including a lane sent to another Mac when both Macs answer. The list is a snapshot.
@@ -2870,7 +2870,7 @@ its own log in `~/Library/Application Support/queuekeeper/admissions.jsonl`; to 
 Mac's, pass a copy, the older generation first:
 
 ```sh
-qk admissions <(ssh build-host \
+qk admissions <(ssh worker \
   'cd "Library/Application Support/queuekeeper" && cat admissions.1.jsonl admissions.jsonl 2>/dev/null')
 ```
 
@@ -2949,7 +2949,7 @@ minute. Until then it counts as the slots it held, and other work admitted besid
 ```sh
 qk admissions recover                       # list dead or uncertain entries
 qk admissions recover PID                   # recover one, by owner PID or identity
-qk admissions recover --host build-host PID # one on another Mac
+qk admissions recover --host worker PID # one on another Mac
 qk admissions remove PID --why "WHAT YOU CHECKED"
 ```
 
@@ -3044,7 +3044,16 @@ The owner prepares each added Mac once:
 Then run `qk doctor` and a short lane there, such as `qk remote run LANE --host NAME`.
 
 Queuekeeper's remote commands look for its checkout at `~/Development/queuekeeper` and sibling
-checkouts at `~/Development/NAME`. The checkouts themselves can live elsewhere: on each farm Mac,
+checkouts at `~/Development/NAME` by default. To use another directory on a farm Mac, set
+`QUEUEKEEPER_CHECKOUTS_DIR` to its absolute path in that Mac's login-shell environment, for example
+`export QUEUEKEEPER_CHECKOUTS_DIR="$HOME/Work Trees"` in `~/.zprofile`. Put Queuekeeper in its
+`queuekeeper` subdirectory and each sibling in the subdirectory named by the project. The remote
+launcher, setup checks, policy refresh and sibling pinning use that directory. Set it on each Mac
+independently, and update every Queuekeeper that may send work to that Mac before relying on it:
+older versions still use `~/Development`. The farm's working and pinned checkouts stay in their
+own directories under `~/Development`.
+
+Alternatively, the checkouts themselves can live elsewhere: on each farm Mac,
 create symbolic links at those paths pointing to the actual Git checkouts. For example, after creating
 `~/Development`, `ln -s /path/to/queuekeeper ~/Development/queuekeeper` makes the remote launcher use
 that checkout. Use the same pattern for each sibling, with its declared name. Do not replace an existing
@@ -3528,9 +3537,9 @@ another machine claims, and a check written for the old name then fails without 
 
 ### One checkpoint of a project at a time
 
-A checkpoint hold keeps a second `eng checkpoint` of a project from starting on any Mac of the farm
-while one runs. The toolkit takes the hold before a checkpoint starts and releases it when the
-checkpoint ends:
+A checkpoint hold keeps a second workflow that takes the same project's hold from starting on any Mac
+of the farm while one runs. The workflow takes the hold before a checkpoint starts and releases it
+when the checkpoint ends:
 
 ```sh
 qk checkpoint-hold take PROJECT --commit SHA --attempt ID --json   # before the checkpoint starts
@@ -3715,8 +3724,8 @@ checkout. `qk run` names the commit as it starts and the receipt records its com
   ```json
   {
     "siblings": {
-      "AXVerify": {
-        "variable": "AXVERIFY_ROOT",
+      "ExampleDriver": {
+        "variable": "EXAMPLE_DRIVER_ROOT",
         "revision": "3834e3cb3de74164e86710e7bb4318e1de62ddb3"
       }
     }
@@ -3724,11 +3733,11 @@ checkout. `qk run` names the commit as it starts and the receipt records its com
   ```
 
 - **Following a sibling's main.** Use a variable name alone, for example
-  `"siblings": {"apple-engineering": "APPLE_ENGINEERING_ROOT"}`. Siblings can also declare
+  `"siblings": {"example-tools": "APPLE_ENGINEERING_ROOT"}`. Siblings can also declare
   folders they load from. Commands outside a run, such as `qk doctor`, can still load from the
   shared checkout.
 - **Reading a sibling by a relative path.** A build that names the sibling by a fixed relative
-  path cannot read a variable: a SwiftPM `.package(path: "../mpm")`, an npm `file:../mpm` or a
+  path cannot read a variable: a SwiftPM `.package(path: "../example-project")`, an npm `file:../example-project` or a
   Unity manifest's `file:` path. On your Mac the clone sits beside the main checkout, but the
   merge queue's checkout is `~/Development/queuekeeper-workers/PROJECT/PROJECT`, a session's
   worktree sits elsewhere, and neither has the sibling beside it. Add `"link"`, one folder beside
@@ -3737,16 +3746,16 @@ checkout. `qk run` names the commit as it starts and the receipt records its com
   ```json
   {
     "siblings": {
-      "mpm": {"variable": "MPM_ROOT", "link": "../mpm"}
+      "example-project": {"variable": "EXAMPLE_PROJECT_ROOT", "link": "../example-project"}
     }
   }
   ```
 
-  Before each lane, on whichever Mac runs it, Queuekeeper makes `../mpm` a link to the run's
-  checkout of the sibling, the one `MPM_ROOT` names. It replaces only a missing path, a link
+  Before each lane, on whichever Mac runs it, Queuekeeper makes `../example-project` a link to the run's
+  checkout of the sibling, the one `EXAMPLE_PROJECT_ROOT` names. It replaces only a missing path, a link
   whose target is gone, such as one to a checkout `qk disk --prune-pins` removed, or a link into
   `queuekeeper-pins/` an earlier run made. It leaves a folder, a file or a link you made as it
-  is and says so; your main checkout's `../mpm` is the clone itself and stays quiet. `link` takes
+  is and says so; your main checkout's `../example-project` is the clone itself and stays quiet. `link` takes
   only `../FOLDER`, never an absolute path or one further out. Checkouts in one folder share the
   link: the queue's checkout and the one beside it for a bisect's newer half, or your worktrees
   side by side, where a run at another commit of the sibling points the link there. Each
@@ -5462,9 +5471,9 @@ python3 scripts/qk disk --json
   it. `--min-size-mb` lists small items only as totals.
 - **Progress.** Stderr names each pass and removal as it starts. Stdout is written line by line,
   so output saved to a file shows how far it got.
-- **What sessions leave** (linked worktrees, scratch builds in `/private/tmp`, evidence) is the
-  engineering toolkit's `eng disk` to remove. When short of space run both, then `qk disk` again,
-  since removed worktrees make their DerivedData a candidate.
+- **What sessions leave** (linked worktrees, scratch builds in `/private/tmp`, evidence) is outside
+  this inventory. Use the project's own cleanup process, then run `qk disk` again, since removed
+  worktrees can make their DerivedData a candidate.
 
 ### What may be deleted
 

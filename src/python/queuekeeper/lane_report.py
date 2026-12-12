@@ -1,4 +1,4 @@
-"""The summary that ends every `qk run` (vocaro-engineering#274).
+"""The summary that ends every `qk run` (historical issue 274).
 
 A lane's outcome used to be one `remote:` line in the middle of its output, and its counts and failing tests lay only
 in a file. Each run now ends with its verdict, its passed, failed, skipped and unmeasured tests, each failing test
@@ -195,7 +195,7 @@ def before_tests(text):
     """The last line of a failed run's log that says what failed, when the log shows that no test started: it counts
     no test, names no failing or unmeasured test, and has no line in which a test, suite or session started or a
     process crashed (STARTED). None when a test may have run, or when no line says what failed, as a run whose tests
-    crashed before printing counts can leave neither (vocaro-engineering#393). queuekeeper's own lines are not quoted."""
+    crashed before printing counts can leave neither. queuekeeper's own lines are not quoted."""
     if lane_results.counted(text) is not None or lane_results.unmeasured_tests(text) or failing(text) or STARTED.search(text):
         return None
     errors = [line.strip() for line in ERROR_LINE.findall(text) if not line.startswith("queuekeeper:")]

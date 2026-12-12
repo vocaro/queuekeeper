@@ -7,7 +7,7 @@ worktree runs the hook, so each worktree runs its own branch's copy. Two things 
   the main checkout's older copy.
 - A linked worktree can carry a value of its own (extensions.worktreeConfig), which beats the repository's. Claude
   Code writes one when it creates a worktree: the repository's relative value, made absolute against the main
-  checkout (vocaro/mpm, audited 2026-08-22).
+  checkout (an example project, audited 2026-08-22).
 
 And Git skips a hooks folder that does not exist without a word, and the push succeeds: an ungated push that looks
 like a gated one. So `doctor` puts the path back to the relative one, in this worktree and in the repository, and
@@ -19,7 +19,7 @@ gitHooks, and `doctor` then sets the path where it is unset. Without that key, a
 folder that runs `qk pre-push` is the project's own, and `doctor` says that the path is unset, changing nothing
 (vocaro/queuekeeper#131).
 
-Moved from vocaro/mpm's tools/repository/install-hooks.sh (vocaro/queuekeeper#6)."""
+Moved from an example project's tools/repository/install-hooks.sh (vocaro/queuekeeper#6)."""
 from pathlib import Path
 import re
 

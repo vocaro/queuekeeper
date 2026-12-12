@@ -1,9 +1,9 @@
-"""A release's physical-device pass as a lane: `qk device-pass --device KEY ... -- COMMAND` (vocaro-engineering#148).
+"""A release's physical-device pass as a lane: `qk device-pass --device KEY ... -- COMMAND` (historical issue 148).
 
 The release gate's device pass is a lane of its own, named in
 queuekeeper.json's `release.lanes`, whose command is this one, or a project script that builds first and
-then calls run() from Python. `qk run LANE` admits it and writes its receipt, so `eng release` finds a pass
-of it at the commit as it finds any other lane's (release.lane_passed). The lane is heavy and says
+then calls run() from Python. `qk run LANE` admits it and writes its receipt, so a release workflow can find a pass
+of it at the commit as it finds any other lane's. The lane is heavy and says
 `"here"`: physical devices are reserved in this Mac's device record only, and another Mac's defers them.
 
 For each device named, in the order named, the pass:

@@ -46,7 +46,7 @@ def view(destination=None, hostname=None, deferred=None):
     return {"destination": destination, "hostname": hostname, "deferredTo": deferred}
 
 
-WORKSTATION_VIEW = view("build-host", f"{SECOND}.local")
+WORKSTATION_VIEW = view("worker", f"{SECOND}.local")
 SECOND_VIEW = view(deferred=WORKSTATION)
 
 
@@ -94,7 +94,7 @@ class SessionTests(unittest.TestCase):
     def test_the_farm_mac_is_the_canonical_resolver_s(self):
         cases = [
             # The workstation: the alias its ~/.ssh/config defines resolves to another Mac's name.
-            ("build-host", {"hostname": f"{SECOND}.local"}, {}, view("build-host", f"{SECOND}.local")),
+            ("worker", {"hostname": f"{SECOND}.local"}, {}, view("worker", f"{SECOND}.local")),
             # A destination that is a host name of its own.
             ("mac.example", {"hostname": "mac.example"}, {}, view("mac.example", "mac.example")),
             (None, {}, {"deferredTo": WORKSTATION}, view(deferred=WORKSTATION)),
@@ -110,7 +110,7 @@ class SessionTests(unittest.TestCase):
 class LocateTests(unittest.TestCase):
     def test_from_the_workstation_the_target_is_the_farm_mac_its_alias_reaches(self):
         found = host_context.locate(WORKSTATION, WORKSTATION_VIEW, there=SECOND)
-        self.assertEqual((found.where, found.mac, found.destination, found.refusal), ("farm Mac", SECOND, "build-host", None))
+        self.assertEqual((found.where, found.mac, found.destination, found.refusal), ("farm Mac", SECOND, "worker", None))
         named = host_context.locate(WORKSTATION, WORKSTATION_VIEW, SECOND, there=SECOND)
         self.assertEqual((named.where, named.mac), ("farm Mac", SECOND))
         # The workstation's own keychain is the target only when the owner names this Mac.
@@ -123,7 +123,7 @@ class LocateTests(unittest.TestCase):
         self.assertIn("already on the target", found.note)
         self.assertEqual(host_context.locate(SECOND, SECOND_VIEW, SECOND).where, "here")
         # An alias that resolves to this Mac itself names this Mac too.
-        self.assertEqual(host_context.locate(SECOND, view("build-host", f"{SECOND.upper()}.local")).where, "here")
+        self.assertEqual(host_context.locate(SECOND, view("worker", f"{SECOND.upper()}.local")).where, "here")
         self.assertEqual(host_context.locate(SECOND, WORKSTATION_VIEW, there=SECOND).where, "here")
 
     def test_a_wrong_host_is_refused_with_what_to_do(self):
@@ -145,7 +145,7 @@ class LocateTests(unittest.TestCase):
         self.assertEqual(host_context.locate(THIRD, view(), THIRD).where, "here")
 
     def test_a_farm_mac_that_could_not_be_reached_is_refused_with_why(self):
-        found = host_context.locate(WORKSTATION, WORKSTATION_VIEW, unreached="build-host cannot be reached: timed out")
+        found = host_context.locate(WORKSTATION, WORKSTATION_VIEW, unreached="worker cannot be reached: timed out")
         self.assertIsNone(found.where)
         self.assertIn("timed out", found.refusal)
 
@@ -211,9 +211,9 @@ class CommandTests(unittest.TestCase):
         # The control: the commands #65's owner was given run wherever they are pasted.
         found, called = self.run_on(WORKSTATION, shlex.join(["security", "unlock-keychain", LOGIN]))
         self.assertEqual((found.returncode, called), (0, ["security", "unlock-keychain", LOGIN]))
-        found, called = self.run_on(SECOND, shlex.join(["ssh", "build-host", "security unlock-keychain " + LOGIN]),
+        found, called = self.run_on(SECOND, shlex.join(["ssh", "worker", "security unlock-keychain " + LOGIN]),
                                     remote_mac=SECOND)
-        self.assertEqual(called[:2], ["ssh", "build-host"])
+        self.assertEqual(called[:2], ["ssh", "worker"])
 
     def test_the_local_command_unlocks_only_on_its_own_mac_and_passes_no_password(self):
         local = self.commands(SECOND, "here")[SECOND]
@@ -234,18 +234,18 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(list(commands), [WORKSTATION, SECOND])
         found, called = self.run_on(WORKSTATION, commands[WORKSTATION], remote_mac=SECOND)
         self.assertEqual(found.returncode, 0, found.stderr)
-        self.assertEqual(called[:3], ["ssh", "-t", "build-host"])
+        self.assertEqual(called[:3], ["ssh", "-t", "worker"])
         self.assertEqual(called[4:], ["security", "unlock-keychain", LOGIN])
         # Pasted into a shell already on another Mac, it reaches for no alias and says what to use.
         found, called = self.run_on(SECOND, commands[WORKSTATION])
         self.assertNotEqual(found.returncode, 0)
         self.assertEqual(called, [])
-        self.assertIn(f"build-host is an alias of {WORKSTATION}'s ~/.ssh/config", found.stderr)
+        self.assertIn(f"worker is an alias of {WORKSTATION}'s ~/.ssh/config", found.stderr)
         self.assertIn(f"use the command for {SECOND} instead", found.stderr)
         # An alias that reaches another Mac than the one checked unlocks nothing there.
         found, called = self.run_on(WORKSTATION, commands[WORKSTATION], remote_mac=THIRD)
         self.assertNotEqual(found.returncode, 0)
-        self.assertEqual(called[:3], ["ssh", "-t", "build-host"])
+        self.assertEqual(called[:3], ["ssh", "-t", "worker"])
         self.assertNotIn("security", called)
         self.assertIn(f"This is {THIRD}, not {SECOND}.", found.stderr)
         # Another Mac's own command, run there, is the local one.
@@ -292,36 +292,36 @@ class RecoverTests(unittest.TestCase):
 
     def test_among_several_macs_the_target_is_the_one_of_that_name_in_the_farm_or_that_gives_it_when_asked(self):
         lines, asked = [], []
-        names = {"build-host": SECOND, "rented": THIRD}
+        names = {"worker": SECOND, "rented": THIRD}
 
         def ask(destination, request):
             asked.append(destination)
             return self.present(names[destination])
         def recover(target):
             lines.clear(), asked.clear()
-            with farm_fixture.only("build-host", farm_fixture.mac("rented", "Loft")), \
+            with farm_fixture.only("worker", farm_fixture.mac("rented", "Loft")), \
                     patch.object(host_context, "this_mac", return_value=WORKSTATION), \
                     patch.object(host_context, "farm_mac", side_effect=lambda destination=None: view(destination, f"{destination}.local")), \
                     patch.object(host_context, "session", return_value=GUI), patch.object(remote, "reachable"):
                 return keychain.recover(keychain.DEFAULT, target, None, lines.append, ask)
         # By the name it gives of itself: each Mac is asked, in the farm's order, until one is it.
-        self.assertEqual((recover(THIRD), asked), (0, ["build-host", "rented"]))
+        self.assertEqual((recover(THIRD), asked), (0, ["worker", "rented"]))
         self.assertIn(f"Target: {THIRD}", "\n".join(lines))
         self.assertIn("ssh -t rented", "\n".join(lines))
         # By its name in the farm, whatever its case: that Mac alone is asked.
         self.assertEqual((recover("loft"), asked), (0, ["rented"]))
         self.assertIn(f"Target: {THIRD}", "\n".join(lines))
         # With no target, the first; and a name no Mac has is refused after each was asked.
-        self.assertEqual((recover(None), asked), (0, ["build-host"]))
-        self.assertEqual((recover("nowhere"), asked), (2, ["build-host", "rented"]))
+        self.assertEqual((recover(None), asked), (0, ["worker"]))
+        self.assertEqual((recover("nowhere"), asked), (2, ["worker", "rented"]))
 
     def test_from_the_workstation_it_checks_the_farm_mac_s_keychain_and_prints_both_commands(self):
         status, said, asked, checked, read_here = self.recover(
             WORKSTATION, WORKSTATION_VIEW, answer=self.present(SECOND), identity=NAME)
         self.assertEqual(status, 0, said)
-        self.assertEqual((asked, checked, read_here), ([("build-host", {"keychain": keychain.DEFAULT})], 1, 0))
+        self.assertEqual((asked, checked, read_here), ([("worker", {"keychain": keychain.DEFAULT})], 1, 0))
         for words in [f"This Mac: {WORKSTATION}", f"Target: {SECOND}", f"Keychain: {LOGIN}, present on {SECOND}",
-                      f"On {WORKSTATION}, this Mac:", f"On {SECOND}:", "ssh -t build-host",
+                      f"On {WORKSTATION}, this Mac:", f"On {SECOND}:", "ssh -t worker",
                       shlex.join(["python3", "scripts/qk", "remote", "admit", "--", "python3", "scripts/qk", "keychain",
                                   "check", "--keychain", LOGIN, "--identity", NAME]),
                       # An unlock in a Terminal does not reach a run, so it says what does.
@@ -336,7 +336,7 @@ class RecoverTests(unittest.TestCase):
         self.assertIn("already on the target", said)
         self.assertIn(f"This Mac: {SECOND}, in a session of kind ssh", said)
         self.assertNotIn("ssh -t", said)
-        self.assertNotIn("build-host", said)
+        self.assertNotIn("worker", said)
         self.assertIn(f"from {WORKSTATION}, as qk remote runs work on {SECOND}", said)
 
     def test_a_wrong_host_is_refused_before_anything_is_asked(self):
@@ -367,7 +367,7 @@ class RecoverTests(unittest.TestCase):
         self.assertIn("It has no keychain files", said)
 
     def test_a_farm_mac_that_cannot_be_reached_is_refused_with_why(self):
-        offline = remote.Unreachable("build-host cannot be reached: ssh: Could not resolve hostname", "wake it")
+        offline = remote.Unreachable("worker cannot be reached: ssh: Could not resolve hostname", "wake it")
         status, said, asked, *_ = self.recover(WORKSTATION, WORKSTATION_VIEW, reachable=offline)
         self.assertEqual((status, asked), (2, []))
         self.assertIn("Could not resolve hostname", said)
@@ -686,7 +686,7 @@ class KeepUnlockedTests(unittest.TestCase):
         self.assertEqual((status, requests, len(commands)), (0, [], 1), said)
         command = commands[0]
         # A terminal for another Mac's prompt, the alias, and another Mac's login shell, as a run has.
-        self.assertEqual((command[:2], command[-2]), (["ssh", "-t"], "build-host"))
+        self.assertEqual((command[:2], command[-2]), (["ssh", "-t"], "worker"))
         self.assertIn("BatchMode=yes", command)
         script = shlex.split(shlex.split(command[-1])[-1])
         self.assertEqual(script[:2], ["python3", "-c"])
@@ -705,14 +705,14 @@ class KeepUnlockedTests(unittest.TestCase):
         self.assertIn(f"from {WORKSTATION}, as qk remote runs work on {SECOND}", said)
 
     def test_among_several_macs_it_keeps_the_password_of_the_one_the_target_names(self):
-        names = {"build-host": SECOND, "rented": THIRD}
+        names = {"worker": SECOND, "rented": THIRD}
 
         def present(mac):
             return {"mac": mac, "home": HOME, "path": LOGIN, "exists": True, "keychains": [LOGIN]}
 
         def keep(target):
             lines, commands = [], []
-            with farm_fixture.only("build-host", farm_fixture.mac("rented", "Loft")), \
+            with farm_fixture.only("worker", farm_fixture.mac("rented", "Loft")), \
                     patch.object(host_context, "this_mac", return_value=WORKSTATION), \
                     patch.object(host_context, "farm_mac", side_effect=lambda destination=None: view(destination, f"{destination}.local")), \
                     patch.object(host_context, "session", return_value=GUI), patch.object(remote, "reachable"):
@@ -720,7 +720,7 @@ class KeepUnlockedTests(unittest.TestCase):
                     None, lines.append, lambda destination, request: present(names[destination]),
                     lambda command: commands.append(command) or 0, target=target)
             return status, commands, "\n".join(lines)
-        for target, alias, mac in [("Loft", "rented", THIRD), (THIRD, "rented", THIRD), (None, "build-host", SECOND)]:
+        for target, alias, mac in [("Loft", "rented", THIRD), (THIRD, "rented", THIRD), (None, "worker", SECOND)]:
             with self.subTest(target):
                 status, commands, said = keep(target)
                 self.assertEqual((status, len(commands)), (0, 1), said)
@@ -734,7 +734,7 @@ class KeepUnlockedTests(unittest.TestCase):
     def test_a_wrong_host_is_refused_before_anything_is_asked(self):
         # The last: an alias that reaches the workstation itself, which is no other Mac.
         present = {"mac": WORKSTATION, "home": HOME, "path": LOGIN, "exists": True, "keychains": [LOGIN]}
-        for here, seen in [(THIRD, view()), (WORKSTATION, view("build-host", f"{WORKSTATION}.local"))]:
+        for here, seen in [(THIRD, view()), (WORKSTATION, view("worker", f"{WORKSTATION}.local"))]:
             with self.subTest(here):
                 status, said, commands, requests = self.from_mac(here, seen, local=present)
                 self.assertEqual((status, commands, requests), (2, [], []))

@@ -23,7 +23,7 @@ pass. QUEUEKEEPER_PREPUSH=skip runs nothing and says so, as `git push --no-verif
 The merge queue runs the lanes itself before it pushes, so under its worker the hook runs nothing (QUEUE_VARIABLE).
 A project need not list queue.hookCoveredBy for it.
 
-Moved from the tier choice in vocaro/mpm's tools/repository/hooks/pre-push (vocaro/queuekeeper#6)."""
+Moved from the tier choice in an example project's tools/repository/hooks/pre-push (vocaro/queuekeeper#6)."""
 import os
 from pathlib import Path
 import subprocess

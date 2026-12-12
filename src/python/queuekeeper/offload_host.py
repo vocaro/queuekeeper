@@ -15,8 +15,8 @@ that it has the result. A plan with `detach` keeps every frame in a journal here
 the run goes on, for at most `detach`'s seconds more, and `{"reattach": ...}`, on a later connection, sends the
 journal from its start and follows it; with `"stop"`, it stops that one run instead, for a dispatcher proven dead
 (remote.stop_dead_dispatches). Without a journal, or before `attached`, that end stops the run, whether a stop,
-the dispatcher's death or a dropped connection sent it (vocaro-engineering#321), and so does the plan's `silence`
-seconds with no heartbeat, which is all that a Mac that crashed sends (vocaro-engineering#287). A journaled run the
+the dispatcher's death or a dropped connection sent it, and so does the plan's `silence`
+seconds with no heartbeat, which is all that a Mac that crashed sends. A journaled run the
 dispatcher has heard start is never stopped by silence: a sleeping Mac is silent too. Given `{"toolchain": DEVELOPER_DIR}`
 instead of a plan, it prints the Mac's identity (with the Xcode there), device record and local diagnostics for
 `qk doctor`; given `{"images": ...}`, `{"receive": ...}` or `{"deleteRuntime": ...}`, which the Apple plugin's
@@ -99,7 +99,7 @@ ADMISSION_LIMITS = "admission-limits.json"
 SLOTS = "queuekeeper-heavy-slots"
 # The queue of exclusive and whole-host requests in the slot directory, and HEAVY_PLACE_SECONDS's default, how
 # long a whole-host request that last asked then keeps the guaranteed slots, as resources.QUEUE and
-# resources.PLACE_SECONDS have them (vocaro-engineering#174, #186).
+# resources.PLACE_SECONDS have them (historical issue 174, #186).
 QUEUE, PLACE_SECONDS = "exclusive-queue.json", 180
 # Each admission limit the capacity reading needs, by its key in the limits file: its environment variable,
 # whether it counts slots, and its default given the cores and the guaranteed slots, as resources.LIMIT_KEYS
@@ -155,7 +155,7 @@ HOLDER = "holderProcess"
 # Set on a reservation that holds its member only while its holderProcess runs, as a run's own pool does
 # (simulators/pool.py, Pool(alone=True)), and never on `qk simulator-pool take`'s, whose session holds the
 # member by its word once that command has ended. Only such a reservation may be released before its expected
-# release (release_dead; vocaro-engineering#156).
+# release (release_dead; historical issue 156).
 ALONE = "heldOnlyWhileHolderRuns"
 # What ps lists for an early release's census: each process's environment after its command line, which
 # carries the session a command runs for (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, QUEUEKEEPER_DEVICE_OWNER).
@@ -164,8 +164,8 @@ ENVIRONMENTS = ("ps", "-axwwE", "-o", "pid=,ppid=,uid=,lstart=,args=")
 # which launchd adopts once xcodebuild has ended.
 XCODE = re.compile(r"[^\s'\"]*/Xcode[^/\s'\"]*\.app/Contents/")
 # The executable of an app, an XPC service or an app extension, which launchd starts when a UI test launches
-# the app a run built in its checkout, as a Pagepour Mac test run's app and its converter service were on
-# 2026-11-03, which the census listed as left over (vocaro-engineering#129).
+# the app a run built in its checkout, as a ExampleProject Mac test run's app and its converter service were on
+# 2026-11-03, which the census listed as left over.
 BUNDLE = re.compile(r"[^\s'\"]*\.(?:app|xpc|appex)/Contents/MacOS/[^/\s'\"]+(?=\s|$)")
 # The account's default adb server (vocaro/queuekeeper#419), as ps prints the daemon that launchd adopted.
 DEFAULT_ADB_SERVER = re.compile(r"(?:[^\s'\"]*/)?adb -L tcp:5037 fork-server server --reply-fd [0-9]+")
@@ -191,7 +191,7 @@ def bytecode_aside(environment):
     return environment
 # The refs under which a repository here names each commit a checkout of it holds. A push learns what
 # another Mac has from its refs alone, and a detached checkout's HEAD is none of them, so without
-# these a push sends the commit's whole history (vocaro-engineering#67).
+# these a push sends the commit's whole history.
 CACHE = "refs/queuekeeper/checkouts/"
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
@@ -203,7 +203,7 @@ REAP_AFTER = 2 * 60 * 60
 REAP_SECONDS, REAP_STOP_SECONDS, REAP_CHECK_SECONDS, REAP_LOCK_SECONDS = 60, 20, 20, 5
 # The durable log of its stops, beside the admission log, whose audit reads only admissions.
 REAP_LOG = "simulator-reaps.jsonl"
-# Leftovers queuekeeper stops itself (vocaro-engineering#353, stop_leftovers): the record beside each checkout slot's lock,
+# Leftovers queuekeeper stops itself (historical issue 353, stop_leftovers): the record beside each checkout slot's lock,
 # SLOT.LAUNCHED, of what launchd started or adopted from the slot's build products while a run held it, and how many
 # of its lines a claim keeps; how often a run samples them; the log of stops, beside REAP_LOG; the seconds a stop
 # waits for a process to end after SIGTERM, and that all of one cleanup's stops may take.
@@ -211,14 +211,14 @@ LAUNCHED, LAUNCHED_KEPT, LAUNCH_SAMPLE_SECONDS = "launched.jsonl", 1000, 5
 STOP_LOG, STOP_WAIT_SECONDS, STOP_SECONDS = "leftover-stops.jsonl", 5, 30
 # The log of how long sessions hold the members `qk simulator-pool take` hands them, beside the reap log: a
 # line for each take, extend, release and reap release of one, so that TAKE_HOLD (simulators/pool.py) is sized
-# from measurement (vocaro-engineering#179). A line that would take it past HOLD_LOG_LIMIT bytes first makes it
+# from measurement. A line that would take it past HOLD_LOG_LIMIT bytes first makes it
 # the previous generation, as the admission log does, so the two stay within twice it.
 HOLD_LOG, PREVIOUS_HOLD_LOG, HOLD_LOG_LIMIT = "simulator-holds.jsonl", "simulator-holds.1.jsonl", 4 << 20
 # The log of listings (`listing`) that took SLOW_LISTING_SECONDS or more, beside the reap log, kept as HOLD_LOG is,
 # and how many processes one line names at most in each of its lists. A `ps -axww ... args=` listing of every
 # process took over a minute beside the Swift lanes at a gate's start on 2026-11-10, where it normally takes under
 # a second, and was not reproduced by load alone; each line records what it could have waited on
-# (vocaro-engineering#386).
+# (historical issue 386).
 SLOW_LISTING_SECONDS, SLOW_LISTING_KEPT = 5, 40
 SLOW_LISTING_LOG, PREVIOUS_SLOW_LISTING_LOG, SLOW_LISTING_LIMIT = "slow-listings.jsonl", "slow-listings.1.jsonl", 1 << 20
 # Set on the reservation `qk simulator-pool take` makes, never a run's own (ALONE), naming the pool, so that
@@ -229,12 +229,23 @@ TAKEN = "takenFromPool"
 # the plugin's code added to it before the request (plugins.HOST_EXTENSIONS, remote.host_program).
 REAPERS = []
 # The toolkit's own checkout on each Mac, relative to its home, which update_toolkit keeps at origin/main
-# there (vocaro-engineering#203); and the shell words that run the Apple plugin's `qk devices` from any folder
+# there; and the shell words that run the Apple plugin's `qk devices` from any folder
 # on any Mac: that checkout's own launcher, which puts its plugins on the import path, with that checkout as the
 # project, which declares the plugin. `python3 -m queuekeeper_mobile.devices` finds no such module outside a
 # process qk started, since the plugins left src/python (vocaro/queuekeeper#167).
 TOOLKIT_CHECKOUT = "Development/queuekeeper"
 QK_DEVICES = f"python3 ~/{TOOLKIT_CHECKOUT}/bin/qk --project ~/{TOOLKIT_CHECKOUT} devices"
+CHECKOUTS_VARIABLE = "QUEUEKEEPER_CHECKOUTS_DIR"
+
+
+def checkout_directory(home=None):
+    """The shared checkout directory on this Mac, defaulting to Development under its home."""
+    home = Path.home() if home is None else Path(home)
+    named = os.environ.get(CHECKOUTS_VARIABLE)
+    if not named: return home / "Development"
+    path = Path(named)
+    if not path.is_absolute(): raise ValueError(f"{CHECKOUTS_VARIABLE} must be an absolute path")
+    return path
 # Where a Mac keeps the checkouts runs are pinned to, under the home: NAME/COMMIT/NAME for each folder a project's
 # plugins load from and each commit a run pinned it at, with NAME/COMMIT.ready beside one that is whole
 # (pinned_checkout); the days one stays unused before it is pruned; and the variable that carries a run's pin set to
@@ -247,7 +258,7 @@ PINS_DIRECTORY = "QUEUEKEEPER_PINS_DIR"
 # and at most for its fetch; and its lock beside another Mac's repositories, under ROOT.
 UPDATE_SECONDS, UPDATE_FETCH_SECONDS = 40, 25
 # Seconds its ps and its lsof each have at least, whatever is left of that bound: under load, the git steps
-# before them used nearly all of it, and a ps given the last second listed nothing (vocaro-engineering#221).
+# before them used nearly all of it, and a ps given the last second listed nothing.
 UPDATE_LISTING_SECONDS = 10
 UPDATE_LOCK = "toolkit-update.lock"
 
@@ -368,7 +379,7 @@ class Journal:
 
     The run writes frames here alone, so its output never waits on the network: a connection whose far end has
     gone to sleep takes bytes until its buffers fill and then blocks, which would stop the lane at its next print
-    (vocaro-engineering#321). A thread sends the journal on to standard output. An exclusive flock on it, held
+    (historical issue 321). A thread sends the journal on to standard output. An exclusive flock on it, held
     while this process lives and released however it ends, tells a later connection that the run is over."""
 
     def __init__(self, directory, limit):
@@ -581,7 +592,7 @@ def adopt_root(root, earlier=EARLIER_ROOT, home=None):
     False} when there is nothing to move, and with "left", why earlier stays where it is. Each checkout is a worktree
     of a bare repository, and each records the other's path, so Git repairs both after the move. A build's own
     state holds the old path too, as Xcode's record of a package's binary artifacts does, and nothing repairs that:
-    every BreezEPUB build on a moved Mac failed for a framework it looked for under the old path (2026-11-16). So
+    every ExampleApp build on a moved Mac failed for a framework it looked for under the old path (2026-11-16). So
     the old path stays as a link to the new one, "linked" in what is returned, and a Mac moved before the link was
     made is given it when it is added again. Nothing moves while a run there holds a checkout."""
     home = Path.home() if home is None else Path(home)
@@ -639,7 +650,7 @@ SCREEN_RECORDING = "QUEUEKEEPER_SCREEN_IOREG"
 
 def screen(found=None, mac=None, at=None, *, timeout=30):
     """Whether this Mac's console screen is locked now, read from the IORegistry root where the tests' own
-    check reads it (vocaro-engineering#185): state is `unlocked`, `locked` or `unknown`. found is the bytes of
+    check reads it: state is `unlocked`, `locked` or `unknown`. found is the bytes of
     `ioreg -n Root -d1 -a`, read now when None. Only the login session on the console counts: its
     CGSSessionScreenIsLocked, which CGSessionCopyCurrentDictionary() returns, and the root's IOConsoleLocked.
     Either one set is locked, since a lock from idle time sets only the first and a hand lock was once seen
@@ -693,7 +704,7 @@ def screen_line(reading, where=None):
 def screen_declined(plan, read=None):
     """Decline, as busy, a lane that needs an unlocked screen while this Mac's does not read unlocked, when the
     plan may be declined, before it takes a checkout: it then waits for a Mac that can measure it instead of
-    running unmeasured (vocaro-engineering#185). read is screen, which a test replaces."""
+    running unmeasured. read is screen, which a test replaces."""
     if not (plan.get("unlockedScreen") and plan.get("decline")): return
     found = (read or screen)()
     if found["state"] != "unlocked":
@@ -760,7 +771,7 @@ def pointing_devices(listed):
 
 
 def scroll_bars(mac=None, at=None):
-    """Which scroll-bar kind this Mac gives its processes now, read and never changed (vocaro-engineering#229): kind
+    """Which scroll-bar kind this Mac gives its processes now, read and never changed: kind
     is `legacy`, `overlay` or `unknown`. setting is the global AppleShowScrollBars, or `unset`, and pointingDevices
     the names of the pointing devices attached other than the built-in trackpad: under the automatic setting, which
     an unset key is, any of them means legacy. Always and WhenScrolling settle the kind by themselves. A value that
@@ -1480,7 +1491,7 @@ def elapsed(text):
 
 def log_slow_listing(command, took, outcome, timeout, directory=None):
     """Append a line on one slow listing to SLOW_LISTING_LOG; True once written. Beside the command and how long
-    it took, it records what a slow `ps ... args=` could have waited on (vocaro-engineering#386): the load, the
+    it took, it records what a slow `ps ... args=` could have waited on: the load, the
     memory pressure and swap, and from a listing that reads no process's arguments, how many processes there are,
     those in uninterruptible wait (U), and the youngest by command name. It never raises: the listing's caller
     goes on whatever happens here."""
@@ -1862,7 +1873,7 @@ def stranded_slots(directory, maximum, owners):
 def queued_ahead(directory, slots, maximum, owners, own=None, before=None):
     """The request queued ahead that holds this Mac's later heavy work back now, as ("wholeHost", WAITER), for
     which admission keeps the guaranteed slots, or ("exclusive", WAITER), behind which every later request waits;
-    or None. It applies the rule resources.Admission._attempt applies (vocaro-engineering#174, #186, #191): the
+    or None. It applies the rule resources.Admission._attempt applies (historical issue 174, #186, #191): the
     first queued request that holds later work back, an exclusive one whose process runs or a whole-host one
     whose process runs and last asked within HEAVY_PLACE_SECONDS, unless a dead or uncertain guard entry is
     counted as a slot it would wait for, any slot for an exclusive request and a guaranteed one for a whole-host
@@ -1905,16 +1916,16 @@ def width_of(entry):
 
 def capacity(own=None, *, diagnostic=False, before=None):
     """This Mac's spare capacity for heavy work, which `qk run` reads on the Macs before it chooses one
-    (remote.spare; vocaro-engineering#168): its guaranteed slots and their maximum; the slots busy among those
+    (remote.spare; historical issue 168): its guaranteed slots and their maximum; the slots busy among those
     up to the maximum; its CPU's busy share in percent, None when unavailable (cpuBusy), and the limit at or above
     which its admission finds no spare capacity (busyLimit), with its one-minute load beside them, which no longer
-    judges (load, vocaro-engineering#200); and the labels of the whole-host lanes and the exclusive work its guard records as
+    judges (load, historical issue 200); and the labels of the whole-host lanes and the exclusive work its guard records as
     running; the label of the whole-host request queued ahead for which admission keeps the guaranteed slots, or
-    None (kept; own is the asking work's own place, vocaro-engineering#186); the label of the exclusive request
-    queued ahead that holds every later request back, or None (queuedExclusive, vocaro-engineering#191), both
+    None (kept; own is the asking work's own place, historical issue 186); the label of the exclusive request
+    queued ahead that holds every later request back, or None (queuedExclusive, historical issue 191), both
     read by queued_ahead; the seconds since admission last took a slot, None when it never has (sinceAdmission),
     HEAVY_SETTLE_SECONDS (settle) and its memory pressure level, None when unread (memory), by which its admission
-    withholds a slot beyond the guaranteed ones (resources.Admission._extra_refusal, vocaro-engineering#201); and
+    withholds a slot beyond the guaranteed ones (resources.Admission._extra_refusal, historical issue 201); and
     its console screen (screen), which a lane that needs it unlocked reads; and the kinds of work it takes, its
     labels, where its settings are and the keys of them it passes over (takes, takesSet, labels, settingsFile,
     settingsIgnored; mac_settings), by which placement
@@ -2016,7 +2027,7 @@ def timing_history(directory, project=None):
     return found
 
 
-# `qk admissions now` (vocaro-engineering#342): the folder beside the slot files where each waiting request keeps its
+# `qk admissions now` (historical issue 342): the folder beside the slot files where each waiting request keeps its
 # observation record, as resources.WAITS has it; the schema both write and read; how many records and how many bytes a
 # snapshot reads and sends at most; and how old a live waiter's sample may be before it is shown as stale.
 WAITS, NOW_SCHEMA, NOW_RECORDS, NOW_BYTES, NOW_STALE = "admission-waits", 1, 512, 512 << 10, 30
@@ -2493,7 +2504,7 @@ def checkpoint_hold(request, directory=None):
 
 def admissions_now(at=None):
     """Who holds and who waits for heavy-work admission on this Mac now, for `qk admissions now` here and on the second
-    Mac (vocaro-engineering#342). It changes nothing: it reads the guard, the queue, the slot files' names and the
+    Mac. It changes nothing: it reads the guard, the queue, the slot files' names and the
     waiters' observation records as they stand, without any of admission's locks, and checks the processes they name
     with one ps, or the kernel PID by PID when ps fails (census). What it cannot read is null with a reason and makes
     the reading partial, never empty: a host that cannot be observed is never reported idle. state is observed,
@@ -3187,7 +3198,7 @@ def log_stop(event, item, **more):
 
 def stop_leftovers(root, dry_run=False, listed=None, kill=os.kill, clock=time.monotonic, sleep=time.sleep):
     """Stop each leftover that proofs proves an ended run's, in the routine cleanup before a dispatch to the second
-    Mac and in `qk simulator-pool reap` there (vocaro-engineering#353). Immediately before the signal it runs the
+    Mac and in `qk simulator-pool reap` there. Immediately before the signal it runs the
     census and every check again from fresh listings, and signals only a process with the same PID, start, command
     line and run; it logs the stop before SIGTERM and how it ended after, and sends nothing more: one still running
     STOP_WAIT_SECONDS later is reported. Whatever is uncertain it keeps running and reports with the evidence that is
@@ -3354,7 +3365,7 @@ def recoverable(entries, table, early=False):
     """The record's held entries that nothing keeps: each records a process, known to be gone, and an
     expected release that has passed (reservation_hold says the rest). Reap releases each that it proves
     dead (release_dead) and names the rest, with why it left each and the command that recovers it
-    (vocaro-engineering#97, #156). With early, instead the entries like these whose expected release has
+    (historical issue 97, #156). With early, instead the entries like these whose expected release has
     not yet passed, each marked early."""
     found = []
     for key, entry in entries.items():
@@ -3379,6 +3390,9 @@ def recover_command(key, revision, verified="'WHAT YOU CHECKED'", host=None, *, 
     the system's python3, which is too old to start qk (vocaro/queuekeeper#167)."""
     there = f"--host {shlex.quote(host)} " if host else ""
     launcher = QK_DEVICES
+    if os.environ.get(CHECKOUTS_VARIABLE):
+        checkout = checkout_directory() / "queuekeeper"
+        launcher = f"python3 {shlex.quote(str(checkout / 'bin/qk'))} --project {shlex.quote(str(checkout))} devices"
     if toolkit is not None and (Path(toolkit) / "bin/qk").is_file():
         launcher = f"python3 {shlex.quote(str(Path(toolkit) / 'bin/qk'))} --project {shlex.quote(str(toolkit))} devices"
     options = f"--by SESSION --revision {revision} --verified {verified}"
@@ -3397,7 +3411,7 @@ def recoverable_line(item, host=None, *, toolkit=None):
     """What is said of one entry recoverable found and reap left, with why it left it when it says. For an
     entry in another Mac's record, host, the command names it with --host and so runs there, through its toolkit checkout
     (recover_command), since a recovery here would read this Mac's record and refuse its revision
-    (vocaro-engineering#156)."""
+    (historical issue 156)."""
     command = (recover_command(item["key"], item.get("revision", 0), host=host, toolkit=toolkit)
                if toolkit is not None or host else item["command"])
     left = f"; reap did not release it: {item['hold']}" if item.get("hold") else ""
@@ -3601,7 +3615,7 @@ def hardware(model=None, battery=None):
 
 def guarded_update(request):
     """update_toolkit's answer, or what kept it from answering: it rides on a dispatch's preparing connection,
-    which nothing of it may end (vocaro-engineering#203)."""
+    which nothing of it may end."""
     try: return update_toolkit(request)
     except Exception as error:
         return {"state": "failed", "path": request.get("path", TOOLKIT_CHECKOUT),
@@ -3736,7 +3750,7 @@ def gather_changes(checkout, path):
 def distance(checkout, commit):
     """How many files differ between the tree a checkout last held and commit's, or None when that is
     unknown: no checkout yet, or a commit it cannot compare. The files that differ are what its builds
-    redo (vocaro-engineering#183). It compares two trees, so it reads a checkout another run holds
+    redo. It compares two trees, so it reads a checkout another run holds
     without touching its index or files."""
     if not commit or not checkout.exists():
         return None
@@ -3805,7 +3819,7 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
     that a census of leftover processes knows a live run's processes from those a lost run left
     (leftovers).
 
-    With slot, only that slot will do (vocaro-engineering#223): another that is free does not answer the request.
+    With slot, only that slot will do: another that is free does not answer the request.
     It waits for that slot under the same lock, and changes in it are a refusal, since no other slot may stand in.
     """
     base.mkdir(parents=True, exist_ok=True)
@@ -3867,7 +3881,7 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
 def local_url(url):
     """Whether a Git remote URL names files on its own Mac, as a path or file:// does, and so names
     another checkout, or nothing, on another Mac. Git reads a URL with no scheme as a path unless a
-    colon comes before any slash, as in scp's host:path (vocaro-engineering#78)."""
+    colon comes before any slash, as in scp's host:path."""
     if "://" in url: return url.lower().startswith("file://")
     return ":" not in url.split("/", 1)[0]
 
@@ -3911,7 +3925,7 @@ def pin_git(clone, *arguments, environment=None, timeout=120):
 def pin_path(name, commit, home=None):
     """Where the checkout of name at commit is: NAME/COMMIT/NAME under pins_root. It ends in the folder's own name,
     since tools name a folder by its last component: SwiftPM calls a local package by it, and Xcode then sought
-    apple-engineering's products under a commit's name and found none (vocaro-engineering#497)."""
+    example-tools's products under a commit's name and found none."""
     return pins_root(home) / name / commit / name
 
 
@@ -3922,7 +3936,7 @@ class PinFetchUnavailable(RuntimeError):
 def pinned_checkout(clone, name, commit, home=None, fetch=True, environment=None):
     """The one checkout of name at commit that every run on this Mac pinned to it loads from, made when it is not
     there yet: ~/Development/queuekeeper-pins/NAME/COMMIT/NAME (pin_path), a detached worktree of clone, this Mac's
-    own checkout of name, with its files read-only (vocaro-engineering#497). Nothing is sent: a commit the clone lacks is fetched
+    own checkout of name, with its files read-only. Nothing is sent: a commit the clone lacks is fetched
     from its origin, all of it first and then the commit by name, when fetch allows.
 
     A run loads from it while others make, use and prune checkouts of other commits beside it, and nothing ever
@@ -4032,13 +4046,13 @@ def remove_pin(checkout, ready, clone, days=PIN_DAYS, now=None):
 def place_siblings(slot, siblings, environment=None, home=None):
     """Put beside a dispatched checkout, in its slot, the folders its project's plugins load from, each at the
     commit the sending Mac pinned for the run ({"name", "commit"}; pins.dispatched): a link to this Mac's one
-    checkout of that folder at that commit (pinned_checkout), made from this Mac's own ~/Development/NAME, which is
+    checkout of that folder at that commit (pinned_checkout), made from this Mac's configured shared checkout, which is
     not sent. It is no longer a link to that folder itself, which every connection fast-forwards and which a landing
-    mid-run therefore changed under a lane's later commands (vocaro-engineering#497). Whatever an earlier layout
+    mid-run therefore changed under a lane's later commands. Whatever an earlier layout
     left under the name goes first.
 
     A folder sent with no commit, which the sending Mac could not pin, is a link to this Mac's own
-    ~/Development/NAME as it stands, and is in no pin set.
+    shared checkout as it stands, and is in no pin set.
 
     Returns the run's pin set here, for QUEUEKEEPER_SIBLINGS: {NAME: {"commit", "root"}}, with the "variable" the
     sending Mac names for a folder that code finds by one. A folder this Mac has no
@@ -4047,7 +4061,7 @@ def place_siblings(slot, siblings, environment=None, home=None):
     pins = {}
     for sibling in siblings:
         name, commit = sibling["name"], sibling.get("commit")
-        clone, link = (Path.home() if home is None else Path(home)) / "Development" / name, Path(slot) / name
+        clone, link = checkout_directory(home) / name, Path(slot) / name
         if commit is None:
             # A folder the sending Mac had no commit to pin, as one that is no Git checkout there: this Mac's own,
             # as it stands.
@@ -4080,19 +4094,19 @@ def place_siblings(slot, siblings, environment=None, home=None):
 
 def missing_siblings(names, home=None):
     """Those of names, the folders a project's plugins load from (config.sibling_folders), that this Mac has no
-    ~/Development/NAME of for place_siblings to take a pinned checkout from, which `qk doctor` asks before any dispatch finds it
+    shared checkout of for place_siblings to take a pinned checkout from, which `qk doctor` asks before any dispatch finds it
     (vocaro/queuekeeper#117). It only looks: nothing is fetched or created."""
     home = Path.home() if home is None else Path(home)
-    return [name for name in names if not (home / "Development" / name).is_dir()]
+    return [name for name in names if not (checkout_directory(home) / name).is_dir()]
 
 
 def bare_siblings(names, home=None):
-    """Those of names that this Mac has a ~/Development/NAME folder for that holds no `.git`, so no checkout: what
+    """Those of names that this Mac has a shared folder for that holds no `.git`, so no checkout: what
     remains when evidence moved to a Mac made the folder before any clone did (vocaro/queuekeeper#461). Pinning
     such a folder fails as git's "not a git repository". It only looks."""
     home = Path.home() if home is None else Path(home)
-    return [name for name in names if (home / "Development" / name).is_dir()
-            and not (home / "Development" / name / ".git").exists()]
+    return [name for name in names if (checkout_directory(home) / name).is_dir()
+            and not (checkout_directory(home) / name / ".git").exists()]
 
 
 def bare_folder_advice(folder, origin=None):
@@ -4159,13 +4173,13 @@ GIT_LOCATION = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECT
 
 def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
     """Fast-forward this Mac's own toolkit checkout, request["path"] under the home, to its origin's main
-    (vocaro-engineering#203), and return what became of it.
+    (historical issue 203), and return what became of it.
 
     Work dispatched here runs from the dispatched toolkit checkouts under ROOT, at the commit sent, and never
     from this one; but whatever runs `queuekeeper` straight from it, such as a recovery recoverable_line names, runs
     its code, which nothing else here updates (owner's decision, 2026-11-05: "it should be auto-updated by
     the queuekeeper scripts"). It is fast-forwarded, without hooks, only as this Mac's shared checkout follows a
-    landing (merge_queue's follow, vocaro-engineering#104): when it is on main, has no changed or untracked
+    landing (merge_queue's follow, historical issue 104): when it is on main, has no changed or untracked
     path, holds no commit origin/main lacks, is behind, and no process of this account runs from it (its
     working directory or an argument lies in it; running_from). Otherwise it is left as it is, with the
     reason, which is its owner's to decide: state "release" (detached at a release tag, named by "tag", where an
@@ -4180,8 +4194,9 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
     connection updates the checkout, this one leaves it to that one ("busy"). Nothing here raises for the
     checkout's sake: whatever went wrong is the answer's reason."""
     home = Path.home() if home is None else Path(home)
-    checkout = home / request.get("path", TOOLKIT_CHECKOUT)
-    found = {"checkout": str(checkout), "path": request.get("path", TOOLKIT_CHECKOUT)}
+    path = Path(request.get("path", TOOLKIT_CHECKOUT))
+    checkout = checkout_directory(home).joinpath(*path.parts[1:]) if path.parts and path.parts[0] == "Development" else home / path
+    found = {"checkout": str(checkout), "path": str(checkout) if os.environ.get(CHECKOUTS_VARIABLE) else str(path)}
     deadline = time.monotonic() + seconds
     environment = {key: value for key, value in os.environ.items() if key not in GIT_LOCATION}
     environment.update(GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=environment.get("GIT_SSH_COMMAND") or
@@ -4219,10 +4234,10 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
         return found
 
     if not (checkout / ".git").exists():
+        shown = found['path'] if os.path.isabs(found['path']) else f"~/{found['path']}"
         if checkout.is_dir():
-            return ended("missing", f"there is no git checkout at ~/{found['path']}: "
-                         + bare_folder_advice(f"~/{found['path']}"))
-        return ended("missing", f"there is no git checkout at ~/{found['path']}")
+            return ended("missing", f"there is no git checkout at {shown}: " + bare_folder_advice(shown))
+        return ended("missing", f"there is no git checkout at {shown}")
     try:
         root.mkdir(parents=True, exist_ok=True)
         lock = open(root / UPDATE_LOCK, "a")
@@ -4248,7 +4263,7 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
             return ended("left", f"its HEAD is detached at {head[:12]}, not on main")
         if branch != "main": return ended("left", f"it is on branch {branch}, not main", branch=branch)
         # Staged or not, against HEAD, and untracked files that no .gitignore names: clean, as this Mac's
-        # shared checkout must be to follow a landing (merge_queue's follow, vocaro-engineering#104).
+        # shared checkout must be to follow a landing (merge_queue's follow, historical issue 104).
         changed, why = run("diff", "--name-only", "HEAD")
         untracked, why_untracked = run("ls-files", "--others", "--exclude-standard")
         if changed is None or untracked is None: return ended("failed", why or why_untracked)
@@ -4292,7 +4307,7 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
 
 def listing_budget(deadline, now=None):
     """Seconds update_toolkit's process listing has: what is left before deadline, a time.monotonic() value, and
-    never under UPDATE_LISTING_SECONDS (vocaro-engineering#221)."""
+    never under UPDATE_LISTING_SECONDS."""
     return max(UPDATE_LISTING_SECONDS, deadline - (time.monotonic() if now is None else now))
 
 
@@ -4301,7 +4316,7 @@ def running_from(checkout, seconds, listed=listing, apart=()):
     lines naming each process: its working directory, as lsof lists it, or an argument is below checkout, not at
     checkout itself and not below any of apart, where an argument relative to its working directory counts when
     it names a file there, or a folder by a path with a slash. This is disk.runners' rule, which this file cannot
-    import, without open files (vocaro-engineering#182). ps and lsof each have at most seconds. Returned with
+    import, without open files. ps and lsof each have at most seconds. Returned with
     None, or with why there are none: ps that did not finish or could not run, or that listed no processes."""
     output = listed(["ps", "-axww", "-o", "pid=,ppid=,uid=,lstart=,args="], timeout=seconds)
     if output is None: return None, f"ps did not finish within {seconds:.0f} s, or could not run"
@@ -4672,7 +4687,7 @@ def words():
 def watch(silence=None):
     """The dispatcher's words, the end of its connection (connection_ended), and, when silence is given, that many
     seconds with nothing read: the dispatcher writes a heartbeat (remote.heartbeat), and a Mac that crashed or lost
-    power closes nothing, so sshd here could hold the connection open for hours (vocaro-engineering#287). A journaled
+    power closes nothing, so sshd here could hold the connection open for hours. A journaled
     run its dispatcher has heard start is exempt, since a Mac that sleeps is silent too (#321).
 
     The silence is measured on a clock that stops while this Mac sleeps, so this Mac's own sleep is not counted."""

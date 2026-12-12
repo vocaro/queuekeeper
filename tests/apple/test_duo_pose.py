@@ -60,7 +60,7 @@ class DuoPoseTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         base = Path(self.temp.name).resolve()
-        self.kit = base / "vocaro-engineering"
+        self.kit = base / "example-project"
         (self.kit / "scripts").mkdir(parents=True)
         shutil.copy2(ROOT / "scripts/duo-pose", self.kit / "scripts/duo-pose")
         shutil.copytree(ROOT / "src/python/queuekeeper", self.kit / "src/python/queuekeeper",

@@ -186,7 +186,7 @@ test('flaky tests fold under one line, closed, and open to each one\'s repositor
 
 test('a long reason wraps whole, and a long waiting subject is cut, not whose it is', async ($, on) => {
   const reason = 'The queue is held for the owner, since nobody else can fix it: the push of b2306baa failed. fatal: unable to access the remote'
-  const held = { id: 'h', level: 'danger', title: 'Held', text: reason, repository: 'PDFReflowLib', links: [] }
+  const held = { id: 'h', level: 'danger', title: 'Held', text: reason, repository: 'ExamplePDF', links: [] }
   const needs = { id: 'attention', kind: 'needs', heading: 'Needs attention', summary: '1 item', rows: [held] }
   const long = { ...other, title: 'A subject much too long for the pane to hold on one row beside whose entry it is', tag: { repository: 'queuekeeper' } }
   const clock = engine(on, { run: answered(() => [...of([long, row], []), needs] as unknown as Section[]) })
@@ -230,16 +230,16 @@ test('the command answers, and a section folds', async ($, on) => {
 
 test('the dropdown lists qk\'s repositories and reads the one chosen', async ($, on) => {
   const runs: string[] = []
-  const listed = [{ name: 'queuekeeper', level: 'idle', headline: 'Idle', waiting: 0 }, { name: 'mpm', level: 'active', headline: 'Testing 1 entry', waiting: 1 }]
+  const listed = [{ name: 'queuekeeper', level: 'idle', headline: 'Idle', waiting: 0 }, { name: 'example-project', level: 'active', headline: 'Testing 1 entry', waiting: 1 }]
   const clock = engine(on, { run: answered(() => of([row], [gate]), listed, runs) })
   await opened($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const picker = JSON.stringify(await ui.find({ key: 'scope' }))
   expect(picker).toMatch(/This repository \(queuekeeper\)/)
   expect(picker).toMatch(/All repositories/)
-  expect(picker).toMatch(/mpm · Testing 1 entry/)
-  await ui.select({ key: 'scope', value: 'mpm' })
-  expect(runs).toContain('qk dashboard pane --session local_me --scope mpm')
+  expect(picker).toMatch(/example-project · Testing 1 entry/)
+  await ui.select({ key: 'scope', value: 'example-project' })
+  expect(runs).toContain('qk dashboard pane --session local_me --scope example-project')
   await ui.select({ key: 'scope', value: 'all' })
   expect(runs).toContain('qk dashboard pane --session local_me --scope all')
   await ui.unmount()

@@ -208,7 +208,7 @@ class Doctor(unittest.TestCase):
 
     def warnings(self, lanes, here=None, there=None):
         with patch.object(sandbox, "check_here", return_value=here), \
-                patch("queuekeeper.farm.destinations", return_value=["build-host"]):
+                patch("queuekeeper.farm.destinations", return_value=["worker"]):
             return sandbox.doctor_warnings({"lanes": lanes}, read_there=lambda host: there or {"problem": None}, limit=5)
 
     def test_a_mac_that_cannot_apply_one_is_warned_of(self):
@@ -217,7 +217,7 @@ class Doctor(unittest.TestCase):
                               there={"problem": "/usr/bin/sandbox-exec applies no profile: exit 71"})
         self.assertEqual(len(found), 2)
         self.assertIn("this Mac cannot run a sandboxed lane", found[0])
-        self.assertIn("build-host cannot run a sandboxed lane", found[1])
+        self.assertIn("worker cannot run a sandboxed lane", found[1])
 
     def test_no_mac_is_read_without_a_sandboxed_lane_or_inside_one(self):
         with patch.object(sandbox, "check_here", side_effect=AssertionError("read")):

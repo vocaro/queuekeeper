@@ -33,7 +33,7 @@ def fix_hosts(root, hosts):
     """What `doctor` fixes of remote.compare_hosts' report itself, the owner's no longer (the owner's decision,
     2026-11-03): what each plugin fixes (plugins.HOST_FIXES), and another Mac's own toolkit checkout,
     which it fast-forwards to origin/main when it can and reports in toolkitCheckout, an error when it cannot
-    (remote.update_there, vocaro-engineering#203). On the same connection it asks which folder beside the project
+    (remote.update_there, historical issue 203). On the same connection it asks which folder beside the project
     that its plugins load from another Mac has no checkout of, each an error naming the clone that makes it,
     which it leaves to the owner; unchecked when another Mac is not reached (vocaro/queuekeeper#117).
     tests/host_isolation.py replaces it, so that no test changes any Mac. A trial fixes nothing, and says so
@@ -44,7 +44,7 @@ def fix_hosts(root, hosts):
     for fix in plugins.HOST_FIXES: hosts = fix(root, hosts)
     siblings = sibling_folders(root)
     # Another Mac's own toolkit checkout, which it fast-forwards to origin/main when it can; one it must
-    # leave as it is is an error, the owner's to decide (vocaro-engineering#203).
+    # leave as it is is an error, the owner's to decide.
     if "remote" in hosts:
         found, missing = remote.update_there(hosts["host"], siblings)
         hosts["toolkitCheckout"] = found
@@ -56,12 +56,12 @@ def fix_hosts(root, hosts):
                 "for its plugins to load from, which it did not report")
         for name in missing or []:
             hosts.setdefault("errors", []).append(
-                f"{hosts['host']} has no ~/Development/{name}, which the project's plugin loads from there, so "
+                f"{hosts['host']} has no checkout of {name} in its configured checkout directory, which the project's plugin loads from there, so "
                 f"every lane sent there fails to load it; make it there with {remote.sibling_clone(root, name)}")
         for name in found.pop("bareSiblings", []):
             hosts.setdefault("errors", []).append(
                 f"{hosts['host']}: "
-                + offload_host.bare_folder_advice(f"~/Development/{name}", remote.sibling_origin(root, name)))
+                + offload_host.bare_folder_advice(f"{name} in its configured checkout directory", remote.sibling_origin(root, name)))
         if found.get("state") == "unchecked":
             hosts.setdefault("unchecked", []).append(f"{hosts['host']}'s own toolkit checkout, which it did not "
                                                      f"report: {found.get('reason')}")
@@ -168,7 +168,7 @@ def slept_failure(status, receipt):
 def slept_through(lane, slept):
     """Say that lane's run failed across slept seconds of this Mac's sleep, and so is unmeasured, the host's fault and
     not the commits' (vocaro/queuekeeper#198), and return the words, which the run's receipt records as its error, the
-    cause the merge queue's hold gives. On 2026-11-16 a Pagepour gate run on a Mac whose lid closed on battery sent back
+    cause the merge queue's hold gives. On 2026-11-16 a ExampleProject gate run on a Mac whose lid closed on battery sent back
     a change to its configuration on two Swift tests that timed out across the sleep."""
     words = (f"{this_mac()} slept for {slept:.0f} s while {lane} ran, and a test's time limit runs on through a sleep "
              "while nothing runs, so its failures say nothing of the commits it ran")
@@ -276,7 +276,7 @@ def system_crashed(lane, status, receipt, results, log, began):
     """What shows that a run of lane that ended with status, which began at began, an epoch time, failed only because
     a simulator's system process crashed, as a plugin corroborated it, or None, after saying so
     (plugins.SYSTEM_CRASHES).
-    On 2026-11-12 a SpringBoard crash under a BreezEPUB gate sent back a change that had nothing to do with it
+    On 2026-11-12 a SpringBoard crash under a ExampleApp gate sent back a change that had nothing to do with it
     (vocaro/queuekeeper#12)."""
     if began is None or status in (0, lane_results.UNMEASURED, USAGE) or status in merge_queue.NO_VERDICT \
             or receipt.get("notStarted") or compile_failed(receipt):
@@ -337,7 +337,7 @@ def compile_first(lane, root, directory, receipt, limit, env, on_stop, kill_afte
 
 def unstartable(command, cwd):
     """Why command cannot start in cwd, or None. An interpreter SCRIPT_RUNNERS names, whose first argument is no option
-    and names nothing in cwd, has no file to run, as python3 had no scripts/qk in apple-engineering's checkout on
+    and names nothing in cwd, has no file to run, as python3 had no scripts/qk in example-tools's checkout on
     2026-11-13 and exited 2, the status of a failure (vocaro/queuekeeper#108). The check reads the file system, not
     what the interpreter prints. A command the system cannot start at all raises processes.NotStarted instead."""
     if len(command) < 2 or not SCRIPT_RUNNERS.fullmatch(Path(command[0]).name): return None
@@ -370,7 +370,7 @@ def conclude(directory, receipt, status, **fields):
 def expect_mismatch(error, log, asked, repeats=None):
     """error, a count that differs from --expect's, with how it differs and the rule that --expect counts executed
     tests, skipped and canceled ones excluded, so that a count can be corrected from one run's output. On 2026-11-15
-    three of ten EPUBLib subagents counted a filter's skipping tests in their --expect, and each run ended unmeasured
+    three of ten ExampleLibrary subagents counted a filter's skipping tests in their --expect, and each run ended unmeasured
     or failed with no word of which count --expect meant, so each was run again (vocaro/queuekeeper#181). asked is the
     N given, and repeats the runs of a series, whose log adds up all of its runs."""
     executed = lane_results.executed_tests(log) or 0
@@ -421,7 +421,7 @@ def judge(lane, result, log, extra=(), expect=None):
             lane_results.require_tests(log, minimum, expected=minimum if exact else expect)
         except lane_results.NotRun as error:
             # Such as a corpus test canceled for a variable this lane's command does not set on its Mac
-            # (vocaro-engineering#285). The lines give each test's reason: the cause an unmeasured run records.
+            # (historical issue 285). The lines give each test's reason: the cause an unmeasured run records.
             if expect: error = expect_mismatch(error, log, asked, repeats)
             not_run = [str(error), *lane_results.canceled_tests(log)]
             print("queuekeeper: unmeasured:", *not_run, sep="\n", file=sys.stderr)
@@ -528,7 +528,7 @@ def correct_test_count(root, args):
 
 
 def lane_label(root, config, lane):
-    """A lane run's admission label: its project's name, a space and the lane, such as `EPUBLib gate`,
+    """A lane run's admission label: its project's name, a space and the lane, such as `ExampleLibrary gate`,
     so that two projects' lanes of one name stay apart in waiting messages, the guard and the admission
     log (#51). A space, as in the labels callers pass, such as `warm push REV`, and in an `qk admit`
     command line; no configured project name or lane has one, and a colon would read as one more field
@@ -565,7 +565,7 @@ def admission_placement(offered, reason):
 def this_mac():
     """The Mac this queuekeeper runs on, as messages name it: `this Mac (NAME)`, or NAME alone for work it runs
     for the Mac that sent it (remote.DISPATCHER), where `this Mac` is the sender, so that a log never leaves the Mac
-    to be guessed (vocaro-engineering#185)."""
+    to be guessed."""
     return offload_host.mac_name() if os.environ.get(remote.DISPATCHER) else f"this Mac ({offload_host.mac_name()})"
 
 
@@ -573,7 +573,7 @@ def this_mac():
 SCREEN_POLL = 30
 # Limit a reading made while the supervisor is also responsible for a running command.
 SCREEN_RUN_READ_LIMIT = 2
-# A test's own report that a lock left it unmeasured, such as Pagepour's `Unmeasured: the screen is locked`.
+# A test's own report that a lock left it unmeasured, such as ExampleProject's `Unmeasured: the screen is locked`.
 SCREEN_LOCKED = re.compile(r"(?i)\bscreen is locked\b")
 
 
@@ -619,7 +619,7 @@ def drawing_recorded(receipt, lane, inherited):
 def screen_wait(name, seconds, said):
     """None once this Mac's screen reads unlocked, within seconds, for a lane that needs it unlocked; otherwise why
     not, after the wait. Each new reading that refuses is said once (said keeps the last); the lane waits instead
-    of running unmeasured (vocaro-engineering#185)."""
+    of running unmeasured."""
     deadline = time.monotonic() + max(seconds, 0)
     while True:
         found = offload_host.screen()
@@ -638,7 +638,7 @@ def screen_relocked(name, context, said):
     """None when this Mac's screen still reads unlocked once admission (context, entered) has given a lane that needs
     it its slots; otherwise why not, after giving the slots back, which started nothing, and saying so once for that
     reading (said keeps it, as screen_wait does). A slot wait can be long, and a screen that locked during it had
-    admitted EPUBLib's gate to a Mac it could not run on: it held the Mac whole for 10 minutes and gave no verdict
+    admitted ExampleLibrary's gate to a Mac it could not run on: it held the Mac whole for 10 minutes and gave no verdict
     (vocaro/queuekeeper#217)."""
     try:
         found = offload_host.screen()
@@ -881,7 +881,7 @@ def record_admission_decline(reason):
 
 def fell_back(name, offered):
     """Say in one line, before the run starts, that work offered to another Mac runs on this Mac, and why, so
-    that another Mac's lines a declined offer left above are not read as the run's (vocaro-engineering#185)."""
+    that another Mac's lines a declined offer left above are not read as the run's."""
     above = "; another Mac's lines above are from the offer it did not take" if offered.sent else ""
     print(f"queuekeeper: {name} runs on {this_mac()}, not another Mac: {offered.status}{above}", file=sys.stderr, flush=True)
 
@@ -926,7 +926,7 @@ def host_screen(args):
 # run a test makes, in its process or a child, stops a simulator or releases a reservation of this Mac.
 REAP_SWITCH = "QUEUEKEEPER_REAP_BEFORE_RUN"
 # The status of a command that refused how it was called, as argparse's does: lane_report.before_tests leaves it as it
-# is, since it already tells a refusal apart from a test's failure (vocaro-engineering#393).
+# is, since it already tells a refusal apart from a test's failure.
 USAGE = 2
 # The interpreters whose first argument, when it is no option, is the file they run (unstartable).
 SCRIPT_RUNNERS = re.compile(r"(python|pypy)(\d+(\.\d+)*)?|(ba|z|da|k)?sh")
@@ -934,7 +934,7 @@ SCRIPT_RUNNERS = re.compile(r"(python|pypy)(\d+(\.\d+)*)?|(ba|z|da|k)?sh")
 
 # Where a run of a lane on this Mac keeps its log, receipt and results while another run of that lane from the same
 # checkout holds .build/queuekeeper/LANE: .build/queuekeeper/RUNS/LANE/TIME-PID/, as each dispatch keeps its own
-# (remote.DISPATCHES). Which stay is decided by state, never by age or count (superseded, vocaro-engineering#559).
+# (remote.DISPATCHES). Which stay is decided by state, never by age or count (superseded, historical issue 559).
 RUNS = ".runs"
 
 
@@ -983,7 +983,7 @@ def superseded(run, later):
     ended, so that nothing still writes or reads it (a run's summary reads its own), and a run of the lane after it, one
     of later, has finished too. A run that failed, was unmeasured, never started or was lost with no receipt, and any
     whose receipt cannot be read, stay until the worktree goes: they are what a session diagnoses
-    (vocaro-engineering#559)."""
+    (historical issue 559)."""
     receipt = run_ended(run)
     if receipt is None or receipt.get("outcome") != "passed" or receipt.get("exitStatus") != 0: return False
     return any(run_ended(path) is not None for path in later)
@@ -995,7 +995,7 @@ def reap_here(root, inherited):
     reservations reap proves dead released (offload_host.reap, remote.reap_request), within REAP_SECONDS. Each stop,
     failure, release and problem goes to standard error as a dispatch says them (remote.reap_lines), and the work
     runs all the same; the lines are returned. Work a dispatch sent here was reaped by that dispatch, and work that
-    inherited an admission (inherited) by the run it is nested in, so neither reaps again (vocaro-engineering#156)."""
+    inherited an admission (inherited) by the run it is nested in, so neither reaps again."""
     if os.environ.get(REAP_SWITCH, "").strip().lower() == "off": return []
     if inherited or os.environ.get(remote.DISPATCHER): return []
     # offload_host.reap never raises; it says what it could not read or do in its report's problem.
@@ -1050,7 +1050,7 @@ def from_sent(stack, root, sent, moved, receipt, name="the command"):
     after sending another Mac a commit runs from that commit once the tree here is no longer that commit's
     (remote.moved_trees), in a temporary worktree at it, as another Mac runs it, rather than from the changed
     tree or not at all: the session may go on editing meanwhile, and the result is that of what was sent
-    (vocaro-engineering#276, whose command waited behind a gate here and then refused over an unrelated
+    (historical issue 276, whose command waited behind a gate here and then refused over an unrelated
     documentation edit; vocaro/queuekeeper#136, the same for a lane). The worktrees go when the work ends, however
     it ends (remote.sent_tree)."""
     why = "; ".join(f"the {what} changed after {commit[:12]} was sent to another Mac:\n{changes}"
@@ -1400,7 +1400,7 @@ RUN_AGAIN = None
 def here_command(command, root=None):
     """command as this Mac runs it. Work another Mac sent here (remote.DISPATCHER), whose command starts with the bare
     word qk, runs that word as the toolkit sent with it, as a lane's bare qk does (config.launched), in the project at
-    root: a farm Mac need not have `qk` on its PATH, and on 2026-12-07 `qk remote admit --host build-host -- qk timing
+    root: a farm Mac need not have `qk` on its PATH, and on 2026-12-07 `qk remote admit --host worker -- qk timing
     ...` did not start there for want of it (vocaro/queuekeeper#480). A runner's command to run it again (runner_command) names python3 for the second
     Mac, whose PATH finds a supported one. On this Mac that name can find an older one: on 2026-11-14 Python 3.14,
     started by its path, ran `scripts/qk unittest`, whose admitted child was Xcode's Python 3.9 and exited before it
@@ -1608,7 +1608,7 @@ def compose_checkout():
     it starts (checkout.activate), when Queuekeeper runs from a source checkout: one whose root has the workspace
     manifest. A launcher that composed it already changes nothing here; one that put only src/python on the path, as
     every project's scripts/qk did before the plugins moved out of the core, would otherwise find no
-    queuekeeper_apple to load (vocaro-engineering#497). An installed package has no manifest beside it, and its
+    queuekeeper_apple to load. An installed package has no manifest beside it, and its
     plugins come from distribution metadata."""
     if (checkout.ROOT / checkout.MANIFEST).is_file(): checkout.activate(checkout.ROOT)
 
@@ -1620,7 +1620,7 @@ def pin_run(argv):
     """Pin, for a lane or an admitted command in a project with exact revisions, the folders beside the project
     before its plugins load. Use exact declarations, origin/main, or a developer's `--sibling NAME=WHERE`, in
     QUEUEKEEPER_SIBLINGS for this process and every command the lane starts (pins). A run of hours otherwise loaded
-    whatever landed in such a folder meanwhile, in its later lanes' nested qk commands (vocaro-engineering#497).
+    whatever landed in such a folder meanwhile, in its later lanes' nested qk commands.
 
     A command already under a pin set keeps it and makes none: a lane of the merge queue's round, of a checkpoint, of
     a dispatch on another Mac, or nested in another lane. Under one, --sibling is refused, so that no lane of the
@@ -1776,7 +1776,7 @@ def perform(argv, report):
         f"never run it here: exit {BUSY} when no other Mac can "
         f"be reached or none is configured, {remote.MISCONFIGURED} when it is misconfigured, else the lane's status "
         "there; for a stacked gate or newer bisect half whose companion gates on this Mac")
-    # Its name until vocaro-engineering#58, which main refuses, naming the new one, beside --here too.
+    # Its name until historical issue 58, which main refuses, naming the new one, beside --here too.
     run.add_argument("--build-host-only", action="store_true", help=argparse.SUPPRESS)
     run.add_argument(remote.GATE_OFFER_HOSTS, help=argparse.SUPPRESS)
     run.add_argument("--if-free", action="store_true", help=f"run only if another Mac's heavy-work admission, or "
@@ -2263,7 +2263,7 @@ def perform(argv, report):
             if args.expect is not None and args.expect < 1: raise ValueError("--expect needs at least 1 test")
             if args.unlocked_screen:
                 # Placed from here on as a lane that says "unlockedScreen": true is, on whichever Mac runs it
-                # (vocaro-engineering#293). A self lane runs where it starts, and its script places its parts.
+                # (historical issue 293). A self lane runs where it starts, and its script places its parts.
                 if unadmitted(lane):
                     print(f"queuekeeper: {args.lane} runs where it starts, as a self lane, so --unlocked-screen does not place "
                           "it", file=sys.stderr, flush=True)
@@ -2431,7 +2431,7 @@ def perform(argv, report):
             # Every lane is admitted, a light one as heavy work, except a self lane, whose script admits its parts.
             resource = admission_of(lane)
             # A lane whose result depends on the screen has it read on the Mac that runs it, at its start and again
-            # when it ends unmeasured (vocaro-engineering#185). A nested lane rechecks its own requirement:
+            # when it ends unmeasured. A nested lane rechecks its own requirement:
             # the outer admission may not have placed work for an unlocked screen (#366).
             needs = unlocked_screen(config["lanes"], args.lane)
             reads_screen = needs or any(plugins.reads_screen(config["lanes"][name]) for name in (group or [args.lane]))
@@ -2468,11 +2468,11 @@ def perform(argv, report):
             # receipt, logs and results stay in this checkout's directory either way.
             tree = root
             if whole and receipt["project"].get("workingChangesSHA256") != remote.CLEAN:
-                # vocaro-engineering#197: nothing said so until eng release stopped for it.
+                # historical issue 197: nothing said so until a release workflow stopped for it.
                 why = remote.uncounted(root, args.lane)
                 if why: print(f"queuekeeper: {why}", file=sys.stderr, flush=True)
             def concluded(status, **fields):
-                # The verdict in this checkout, and kept by commit for every worktree (vocaro-engineering#198).
+                # The verdict in this checkout, and kept by commit for every worktree.
                 conclude(directory, receipt, status, **fields)
                 report.recorded_here(receipt)
                 # A worktree of a snapshot is clean at a commit no branch holds, which is no commit's run to keep.
@@ -2866,7 +2866,7 @@ def perform(argv, report):
             if status == lane_results.UNMEASURED and (reads_screen or SCREEN_LOCKED.search(log)):
                 unmeasured_screen(args.lane, receipt)
             # A failure whose log shows no test started, such as a project that could not be generated, exits apart
-            # from a test's failure, and stays a failure (vocaro-engineering#393). A compileFirst build that failed
+            # from a test's failure, and stays a failure. A compileFirst build that failed
             # is already told apart, a status that gives no verdict keeps its meaning, and a failure record in its
             # results is a test's. A command that refused its usage, status 2, already says so apart from a test.
             before = lane_report.before_tests(log) if status > 0 and status != USAGE and status not in merge_queue.NO_VERDICT \

@@ -227,7 +227,7 @@ class SharedHookTests(unittest.TestCase):
 
     def test_the_core_reaps_through_each_registered_reaper_and_survives_one_that_fails(self):
         def reaper(root, pools, dry_run, scan, listed, begin, clock):
-            return {"stopped": [{"udid": "A"}], "pools": ["Pagepour"], "problem": "first", "released": [{"key": "k"}]}
+            return {"stopped": [{"udid": "A"}], "pools": ["ExampleProject"], "problem": "first", "released": [{"key": "k"}]}
 
         def failing(*arguments):
             raise ValueError("broken")
@@ -235,7 +235,7 @@ class SharedHookTests(unittest.TestCase):
         with patch.object(offload_host, "REAPERS", [reaper, failing]):
             report = offload_host.reap("root", ["Other"])
         self.assertEqual(([item["udid"] for item in report["stopped"]], report["pools"], report["problem"],
-                          [item["key"] for item in report["released"]]), (["A"], ["Other", "Pagepour"], "first", ["k"]))
+                          [item["key"] for item in report["released"]]), (["A"], ["Other", "ExampleProject"], "first", ["k"]))
         with patch.object(offload_host, "REAPERS", [failing]):
             self.assertEqual(offload_host.reap("root", [])["problem"], "ValueError: broken")
         with patch.object(offload_host, "REAPERS", []):

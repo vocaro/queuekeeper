@@ -209,9 +209,8 @@ failed. `closed` and `run` otherwise exit with their command's own status.
 - **Hub sign-in is advisory.** Over SSH, Unity's command may not read the keychain that holds
   the Hub session. Use an admitted batch run to verify editor licensing. If `qk unity test` gets a
   licensing initialization error in place of test results, it ends unmeasured.
-- **Running many gates in one editor** is not here. vocaro/mpm's shared gate runner needs a Unity
-  package for its C# half, and stays there until a second Unity project needs it
-  ([issue 6](https://github.com/vocaro/queuekeeper/issues/6)).
+- **Running many gates in one editor** is not here. A shared gate runner needs a Unity package for
+  its C# half ([issue 6](https://github.com/vocaro/queuekeeper/issues/6)).
 - **Whether a batch run with a graphics device works over SSH** on another Mac, or needs an
   unlocked screen, is not tested.
 

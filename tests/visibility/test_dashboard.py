@@ -75,7 +75,7 @@ class PublicAdmissionIDs(unittest.TestCase):
 
     def test_command_names_use_repository_and_action_when_the_branch_is_generic(self):
         self.assertEqual(admission_ids.slug({"label": "/Applications/Xcode.app/bin/xcodebuild build -project App.xcodeproj",
-            "origin": {"repository": "Pagepour", "branch": "main"}}), "pagepour-xcodebuild-build")
+            "origin": {"repository": "ExampleProject", "branch": "main"}}), "exampleproject-xcodebuild-build")
         self.assertEqual(admission_ids.slug({"label": "Fix layout (vocaro/queuekeeper#91)",
             "origin": {"branch": "worktree-agent-abc123"}}), "issue-91-fix-layout-vocaro-queuekeeper-91")
 
@@ -393,15 +393,15 @@ class Panels(Fixture):
             {"name": "this Mac", "role": "here", "state": "observed", "limits": {"slots": 2, "slotsMax": 3},
              "slots": [{"slot": 0, "guaranteed": True, "holder": "a"}, {"slot": 1, "guaranteed": True, "holder": "b"},
                        {"slot": 2, "guaranteed": False, "holder": None}],
-             "holders": [{"identity": "a", "slots": [0], "origin": {"repository": "EPUBLib"}},
+             "holders": [{"identity": "a", "slots": [0], "origin": {"repository": "ExampleLibrary"}},
                          {"identity": "b", "slots": [1], "origin": None}],
              "waiters": [{"identity": "w", "origin": {"repository": "queuekeeper"}}]},
             {"name": "build", "role": "build", "state": "unknown", "slots": [{"slot": 0, "holder": "z"}]}]}
         here = farm.host(reading["hosts"][0])
-        self.assertEqual(here["cells"], [{"held": True, "project": "EPUBLib", "guaranteed": True},
+        self.assertEqual(here["cells"], [{"held": True, "project": "ExampleLibrary", "guaranteed": True},
                                          {"held": True, "project": None, "guaranteed": True},
                                          {"held": False, "project": None, "guaranteed": False}])
-        self.assertEqual(([one["project"] for one in here["holders"]], here["waiters"][0]["project"]), (["EPUBLib", None], "queuekeeper"))
+        self.assertEqual(([one["project"] for one in here["holders"]], here["waiters"][0]["project"]), (["ExampleLibrary", None], "queuekeeper"))
 
     def test_the_farm_says_in_its_own_words_what_the_page_draws(self):
         # The page's script decides nothing: how each Mac and device stands and every word it draws are in the answer.
@@ -525,12 +525,12 @@ class Panels(Fixture):
                    {"kind": "gate.ended", "lane": "gate", "status": 0, "seconds": 600, "time": yesterday + 7200},
                    {"kind": "entry.landed", "time": today + 9 * 3600 + 60},
                    {"kind": "gate.ended", "lane": "gate", "status": 0, "seconds": 900, "time": today + 3600, "round": "r1",
-                    "mac": "the second Mac (build-host)", "log": "/x/logs/r1-gate.log"},
+                    "mac": "the second Mac (worker)", "log": "/x/logs/r1-gate.log"},
                    {"kind": "gate.ended", "lane": "gate", "status": 3, "seconds": 300, "time": today + 7200, "mac": "this Mac (desk)"},
                    {"kind": "gate.ended", "lane": "spelling", "status": 0, "time": today + 7300}]
         self.assertEqual((trends.totals(journal, now)["landed"], trends.totals(journal, now - 86400)["landed"],
                           trends.totals(journal, now - 86400)["flaky"]), (1, 1, 1))
-        with patch.object(trends.farm, "read", return_value=[{"ssh": "build-host", "name": "studio"}]):
+        with patch.object(trends.farm, "read", return_value=[{"ssh": "worker", "name": "studio"}]):
             runs = trends.gate_runs(journal, now)
         self.assertEqual(runs, [
             {"began": today + 2700, "ended": today + 3600, "lane": "gate", "status": 0, "mac": "studio", "round": "r1", "log": "r1-gate.log"},
@@ -540,8 +540,8 @@ class Panels(Fixture):
         self.assertEqual([day["day"] for day in days], [trends.midnight(today - back * 86400 + 3600) for back in (3, 2, 1, 0)])
         self.assertEqual((days[-2]["hours"][2], days[-2]["hours"][21], days[-1]["hours"][9], sum(days[0]["hours"])), (1, 1, 1, 0))
         self.assertEqual(trends.gate_seconds(journal), [600, 900])
-        self.assertEqual([trends.mac_name(said, {"build-host": "studio"}) for said in
-                          ("this Mac (desk)", "the second Mac (build-host)", "studio", "", None)], [None, "studio", "studio", None, None])
+        self.assertEqual([trends.mac_name(said, {"worker": "studio"}) for said in
+                          ("this Mac (desk)", "the second Mac (worker)", "studio", "", None)], [None, "studio", "studio", None, None])
         self.assertEqual(set(history.data(self.one, {})) >= {"today", "yesterday", "gates", "landings", "gateSeconds"}, True)
 
     def test_the_queue_says_what_is_open_and_needs_someone_most_pressing_first(self):
@@ -705,7 +705,7 @@ class Panels(Fixture):
 
     def test_a_logs_index_says_where_its_failures_suites_heartbeats_and_summary_are(self):
         lines = ["progress: here", "== core.test_a.A[1]: OK (2 tests, 0.1s)", "test_one (core.test_a.A.test_one) ... ok",
-                 "remote: heartbeat 2026-11-17T06:57:51Z: gate on build-host, 5m 00s in",
+                 "remote: heartbeat 2026-11-17T06:57:51Z: gate on worker, 5m 00s in",
                  "== core.test_b.B[1]: FAILED (failures=1) (3 tests, 31.1s)",
                  "FAIL: test_two (core.test_b.B.test_two)", "-" * 70, "Traceback (most recent call last):",
                  '  File "x.py", line 3, in test_two', "AssertionError: Lists differ: [] != [1]", "",

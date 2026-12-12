@@ -54,7 +54,7 @@ LANE_VARIABLE = "QUEUEKEEPER_LANE"
 # unittest`, which takes no slot (tests/host_isolation.py, vocaro/queuekeeper#36).
 SHARD_VARIABLE = "QUEUEKEEPER_UNITTEST_PROCESS"
 # What qk unittest repeats after its summary, so that output cut by `tail` still says why each test failed
-# (vocaro-engineering#264): at most this many failures, each name and reason at most this many characters. Together
+# (historical issue 264): at most this many failures, each name and reason at most this many characters. Together
 # they stay well under the TAIL lines a failed lane shows, and that lane's summary stays among them.
 REASONS_SHOWN = 20
 REASON_WIDTH = 300
@@ -123,7 +123,7 @@ def hand_up(results, lane, environment=None):
     names in environment (os.environ), and return that folder, or None when there is nothing to copy or
     no lane outside it. A gate whose script runs `qk run --here suites` then brings the suites' lanes'
     results, such as each iOS shard's per-test lines, back with its own dispatch from another Mac and
-    keeps them by commit with its receipt (vocaro-engineering#218)."""
+    keeps them by commit with its receipt."""
     outer = (os.environ if environment is None else environment).get(RESULTS_VARIABLE)
     if not outer: return None
     results, outer = Path(results).resolve(), Path(outer).resolve()
@@ -470,7 +470,7 @@ CHAINED = ("During handling of the above exception, another exception occurred:"
 # -k, a pattern is used as it is, so an escaped test id selects that test alone. It first puts SIGINT
 # and SIGQUIT back to Python's defaults, which a background job's shell ignores, so that a test run
 # behaves the same however queuekeeper was started; qk admit and qk run still pass on their caller's
-# (the owner's decision, 2026-11-11, vocaro-engineering#385). It sets SHARD_VARIABLE before any test module loads.
+# (the owner's decision, 2026-11-11, historical issue 385). It sets SHARD_VARIABLE before any test module loads.
 SHARD = f"import json, os, signal, sys, unittest; os.environ[{SHARD_VARIABLE!r}] = '1'; " \
     "signal.signal(signal.SIGINT, signal.default_int_handler); " \
     "signal.signal(signal.SIGQUIT, signal.SIG_DFL); " \
@@ -650,7 +650,7 @@ def unittest_parser(add_help=True):
         "would run it. --unadmitted, after `unittest`, runs it with no admission, on this Mac.")
     parser.add_argument("-s", "--start-directory", default=".")
     # Repeatable: each -p adds the modules it matches. A second -p once replaced the first without a word, so a run
-    # meant for three modules ran one and reported its count as the whole (vocaro-engineering, 2026-11-06).
+    # meant for three modules ran one and reported its count as the whole.
     parser.add_argument("-p", "--pattern", action="append", metavar="PATTERN",
                         help="a module file pattern, as unittest discover takes; repeat it for several (default test*.py)")
     parser.add_argument("-t", "--top-level-directory")
@@ -1174,7 +1174,7 @@ def refusals(start, patterns=None):
     ran`, or none. In a suite that keeps its tests off the real hosts in host_isolation.py, a module patterns match
     that does not parse, or that does not import host_isolation at its top level, refuses the run. qk land and `qk
     queue add` run these on an entry's tree before queuing it, as they take seconds and a refusal costs a whole gate
-    (merge_queue.prerun, vocaro-engineering#290)."""
+    (merge_queue.prerun, historical issue 290)."""
     start = Path(start).resolve()
     isolated = isolation_root(start)
     if isolated is None: return []

@@ -33,7 +33,7 @@ CROWDED = {**ROOMY, "busy": [0], "cpuBusy": 98}
 
 
 class BothHalves(Fixture):
-    """A bisect's two halves gate at once, the newer beside the older, one on each Mac (vocaro-engineering#241).
+    """A bisect's two halves gate at once, the newer beside the older, one on each Mac.
     Here both run on this Mac, as the fixture has no other Mac: the newer half is not kept off the older half's Mac
     (BOTH_HERE), and every lane may go to another Mac (offerable)."""
     def setUp(self):
@@ -352,10 +352,10 @@ class BothHalves(Fixture):
         worker = mq.Worker(queue)
         for mac, where, excluded, result in [
             (mq.HERE_MAC, ("--offload-wait",), mq.remote.HERE, 1),
-            (mq.lane_wait.farm_mac("build-host"), (), "build-host", 0),
-            (mq.lane_wait.farm_mac("build-host"), (), "build-host", mq.lane_results.UNMEASURED),
+            (mq.lane_wait.farm_mac("worker"), (), "worker", 0),
+            (mq.lane_wait.farm_mac("worker"), (), "worker", mq.lane_results.UNMEASURED),
         ]:
-            with self.subTest(mac=mac, result=result), farm_fixture.only("build-host", "gate-03"), \
+            with self.subTest(mac=mac, result=result), farm_fixture.only("worker", "gate-03"), \
                     patch.object(mq, "apart", APART):
                 newer = mq.Beside(worker)
                 newer.tip = "newer-tip"
@@ -415,22 +415,22 @@ class BothHalves(Fixture):
         the older half ran with --here and the newer ran remotely, and a stacked gate ran here whenever the
         farm had one other Mac and the batch gated there."""
         self.assertFalse(hasattr(mq, "HERE") or hasattr(mq, "BESIDE"))
-        near, far = mq.lane_wait.farm_mac("build-host"), mq.lane_wait.farm_mac("gate-03")
-        for hosts in ((), ("build-host",), ("build-host", "gate-03")):
+        near, far = mq.lane_wait.farm_mac("worker"), mq.lane_wait.farm_mac("gate-03")
+        for hosts in ((), ("worker",), ("worker", "gate-03")):
             # The first gate is on this Mac. Its companion waits elsewhere or makes an immediate offer.
             self.assertEqual(APART(mq.HERE_MAC, hosts, True),
                              (("--offload-wait",), None, "on another Mac, waiting there for one to admit them"))
             self.assertEqual(APART(mq.HERE_MAC, hosts, False),
                              (("--offload-only",), None, "on another Mac if it can start them now"))
-        for hosts in (("build-host",), ("build-host", "gate-03")):
+        for hosts in (("worker",), ("worker", "gate-03")):
             # The first gate is on another Mac. Its companion can use any Mac but that one.
             self.assertEqual(APART(near, hosts, True),
-                             ((), "build-host", f"on a Mac other than {near}, which gates the batch below them"))
+                             ((), "worker", f"on a Mac other than {near}, which gates the batch below them"))
             self.assertEqual(APART(near, hosts, False),
-                             (("--if-free",), "build-host", f"on a Mac other than {near} if one can start them now"))
-        self.assertEqual(APART(far, ("build-host", "gate-03"), False)[:2], (("--if-free",), "gate-03"))
+                             (("--if-free",), "worker", f"on a Mac other than {near} if one can start them now"))
+        self.assertEqual(APART(far, ("worker", "gate-03"), False)[:2], (("--if-free",), "gate-03"))
         # A Mac the farm does not list is none to keep away from, so nothing is placed by it.
-        self.assertIsNone(APART(far, ("build-host",), True))
+        self.assertIsNone(APART(far, ("worker",), True))
         self.assertIsNone(APART("somewhere", (), False))
         self.assertEqual(OFFERABLE({"lanes": {"gate": {"command": ["x"], "resource": "heavy"}}}, ["gate"]), None)
         # A light gate, such as the toolkit's was, or one with no resource, is admitted and offered as every lane is
@@ -523,7 +523,7 @@ class PooledStack(Fixture):
             (mq.lane_wait.farm_mac("gate-03"), (), "gate-03"),
         ]:
             record = {"mac": mac, "kind": None, "pid": os.getpid(), "admitted": False}
-            with self.subTest(mac=mac), farm_fixture.only("build-host", "gate-03", "gate-04"), patch.object(worker.queue, "waiting", return_value=waiting), \
+            with self.subTest(mac=mac), farm_fixture.only("worker", "gate-03", "gate-04"), patch.object(worker.queue, "waiting", return_value=waiting), \
                     patch.object(mq.lane_wait, "current", return_value=record), \
                     patch.object(mq.remote, "capacity_there", return_value=ROOMY), \
                     patch.object(mq, "Stack") as stack:
@@ -553,10 +553,10 @@ class PooledStack(Fixture):
         config = {"lanes": {"gate": {"resource": "heavy"}}}
         for mac, where, excluded in [
             (mq.lane_wait.HERE, ("--offload-only",), None),
-            (mq.lane_wait.farm_mac("build-host"), ("--if-free",), "build-host"),
+            (mq.lane_wait.farm_mac("worker"), ("--if-free",), "worker"),
         ]:
             record = {"mac": mac, "kind": None, "pid": os.getpid(), "admitted": True}
-            with self.subTest(mac=mac), farm_fixture.only("build-host"), \
+            with self.subTest(mac=mac), farm_fixture.only("worker"), \
                     patch.object(worker.queue, "waiting", return_value=waiting), \
                     patch.object(mq.lane_wait, "current", return_value=record), \
                     patch.object(mq.remote, "capacity_there", return_value=ROOMY), \
@@ -785,7 +785,7 @@ class PooledStack(Fixture):
 
     def stacked(self, mac, busy, said=None, clock=100):
         """(Stack's mock, the worker's log, its stack_retry_after) of one look at a stack, the batch admitted on mac,
-        the farm build-host, gate-03 and gate-04, and busy the farm Macs and this Mac (None) that have no room."""
+        the farm worker, gate-03 and gate-04, and busy the farm Macs and this Mac (None) that have no room."""
         worker = mq.Worker(mq.Queue(self.repo))
         worker.lane_now = ("gate", time.time(), ())
         worker.environment = {}
@@ -795,7 +795,7 @@ class PooledStack(Fixture):
             read.append(host)
             if host == "gate-04" and "gate-04" in busy: raise mq.remote.Unavailable("gate-04 did not answer")
             return CROWDED if host in busy else ROOMY
-        with farm_fixture.only("build-host", "gate-03", "gate-04"), \
+        with farm_fixture.only("worker", "gate-03", "gate-04"), \
                 patch.object(worker.queue, "waiting", return_value=[{"id": "new", "state": mq.QUEUED}]), \
                 patch.object(mq.lane_wait, "current", return_value=record), \
                 patch.object(mq.remote, "capacity_there", side_effect=there), \
@@ -810,30 +810,30 @@ class PooledStack(Fixture):
         """Most stacked gates used to integrate, wait and be declined (exit 75) while the farm was busy: none starts
         now unless a Mac it may go to has room, and the next look waits STACK_ADMISSION_BACKOFF, as after a decline."""
         said = set()
-        stack, log, after, read = self.stacked(mq.lane_wait.farm_mac("gate-03"), {"build-host", "gate-04", None}, said)
+        stack, log, after, read = self.stacked(mq.lane_wait.farm_mac("gate-03"), {"worker", "gate-04", None}, said)
         stack.assert_not_called()
         self.assertEqual(after, 100 + mq.STACK_ADMISSION_BACKOFF)
         # The batch's Mac is never read; this Mac is, as the stack may go there.
-        self.assertEqual(read, ["build-host", "gate-04"])
+        self.assertEqual(read, ["worker", "gate-04"])
         self.assertIn("the entries behind the batch wait, since no Mac that may take them has spare capacity now", log)
         # Admitted work runs on each, over its CPU limit, which the old test of the CPU alone could miss.
-        self.assertIn("build-host is busy (CPU 98% busy, at or above its HEAVY_BUSY_LIMIT=90%) and admitted work runs "
+        self.assertIn("worker is busy (CPU 98% busy, at or above its HEAVY_BUSY_LIMIT=90%) and admitted work runs "
                       "there, so it takes no more", log)
         self.assertIn("gate-04's capacity cannot be read: gate-04 did not answer", log)
         self.assertIn("this Mac is busy (CPU 98% busy", log)
         # Said once while it lasts.
-        _, again, _, _ = self.stacked(mq.lane_wait.farm_mac("gate-03"), {"build-host", "gate-04", None}, said)
+        _, again, _, _ = self.stacked(mq.lane_wait.farm_mac("gate-03"), {"worker", "gate-04", None}, said)
         self.assertEqual(again, "")
 
     def test_a_stack_kept_off_this_mac_ignores_this_macs_room(self):
-        stack, _, after, read = self.stacked(mq.lane_wait.HERE, {"build-host", "gate-03", "gate-04"})
+        stack, _, after, read = self.stacked(mq.lane_wait.HERE, {"worker", "gate-03", "gate-04"})
         stack.assert_not_called()
-        self.assertEqual(read, ["build-host", "gate-03", "gate-04"])
+        self.assertEqual(read, ["worker", "gate-03", "gate-04"])
         self.assertEqual(after, 100 + mq.STACK_ADMISSION_BACKOFF)
 
     def test_a_stack_starts_when_one_mac_it_may_go_to_has_room(self):
         """Negative control: one Mac with room, here this Mac or gate-04, is enough."""
-        for busy in ({"build-host", "gate-04"}, {"build-host", None}):
+        for busy in ({"worker", "gate-04"}, {"worker", None}):
             with self.subTest(busy=busy):
                 said = {mq.STACK_ROOMLESS}
                 stack, _, after, _ = self.stacked(mq.lane_wait.farm_mac("gate-03"), busy, said)
@@ -845,7 +845,7 @@ class PooledStack(Fixture):
 
 class Stacked(Fixture):
     """Entries that arrive while a batch gates gate stacked on its tip, on another Mac, and land once it has,
-    without a gate of their own; a batch that does not land throws that gate away (vocaro-engineering#241). Both
+    without a gate of their own; a batch that does not land throws that gate away. Both
     run on this Mac here, as in BothHalves."""
     PATIENCE = 600  # seconds a step may take before the test gives up on it, which only a regression uses
     EVERY_RUN = range(1, 6)  # more gates than any of these rounds starts
@@ -869,7 +869,7 @@ class Stacked(Fixture):
         """The log of a worker whose gate numbered after holds until branch has arrived, as a session's qk land adds
         it, unchecked with no trial integration, as when the batch ahead changes after it (Fixture.add), and then(log)
         is true: only then may the gates numbered in ends finish. No wall-clock wait decides what the round sees, so
-        a stalled host only makes it slower (vocaro-engineering#250); PATIENCE ends what a regression would hold."""
+        a stalled host only makes it slower; PATIENCE ends what a regression would hold."""
         failures, finished = [], threading.Event()
         def until(happened, what):
             deadline = time.monotonic() + stretched(self.PATIENCE)
@@ -915,7 +915,7 @@ class Stacked(Fixture):
         waits = mq.lane_wait
         check = waits.path_of(worker.checkout, "check")
         gate = waits.path_of(worker.checkout, "gate")
-        with (patch.object(mq, "apart", APART), farm_fixture.only("build-host"),
+        with (patch.object(mq, "apart", APART), farm_fixture.only("worker"),
               patch.object(mq, "Stack") as stack,
               patch.dict(os.environ, {waits.VARIABLE: str(check)})):
             worker.stack(*args)
@@ -927,24 +927,24 @@ class Stacked(Fixture):
 
             worker.lane_now = ("gate", time.time(), ())
             os.environ[waits.VARIABLE] = str(gate)
-            waits.sent("build-host")
+            waits.sent("worker")
             worker.stack(*args)
             stack.assert_not_called()
-            waits.relayed(b'{"kind":"admission","reason":"busy"}', "build-host")
+            waits.relayed(b'{"kind":"admission","reason":"busy"}', "worker")
             worker.stack(*args)
             stack.assert_not_called()
-            waits.relayed(b"null", "build-host")
+            waits.relayed(b"null", "worker")
             worker.stack(*args)
             stack.assert_not_called()
-            waits.relayed(b'{"kind":null,"admitted":true}', "build-host")
+            waits.relayed(b'{"kind":null,"admitted":true}', "worker")
             worker.stack(*args)
             stack.assert_called_once()
             # The batch gates on the farm's one other Mac: the stacked gate is offered to every Mac but that one,
             # which leaves this Mac, where it waits as any gate does. Until vocaro/queuekeeper#211 it ran with --here.
             self.assertEqual(stack.call_args.args[-1], ())
-            self.assertEqual(stack.call_args.args[1].environment.get(mq.remote.QUEUE_GATE_EXCLUDE), "build-host")
+            self.assertEqual(stack.call_args.args[1].environment.get(mq.remote.QUEUE_GATE_EXCLUDE), "worker")
             self.assertEqual(stack.call_args.kwargs["said_where"],
-                             f"on a Mac other than {waits.farm_mac('build-host')}, which gates the batch below them")
+                             f"on a Mac other than {waits.farm_mac('worker')}, which gates the batch below them")
             self.assertEqual([entry["id"] for entry in stack.call_args.args[2]], [second])
 
             worker.pending = None
@@ -1048,7 +1048,7 @@ class Stacked(Fixture):
         self.assertTrue(queue.closed())
 
     def test_a_docs_entry_that_arrives_during_a_code_gate_lands_beside_it_on_the_docs_lanes(self):
-        """vocaro-engineering#394: a docs-only entry that arrives while a code batch gates lands beside the gate, on the
+        """historical issue 394: a docs-only entry that arrives while a code batch gates lands beside the gate, on the
         docs lanes, and the batch's pass carries over the document main gained. The old worker stacked it on the
         batch's tip and gated it with every lane."""
         self.commit("hold", "a"); self.commit("doc/guide.md", "guide", "# Guide\n")
@@ -1428,7 +1428,7 @@ class RemovedWhileTesting(Fixture):
         nothing, is told it conflicts with the removed entry rather than origin/main, and lands once that entry's gate
         has stopped."""
         # a is removed once the stacker has looked at c and said it conflicts with a, while a's gate still runs: a
-        # condition observed, not a time guessed (vocaro-engineering#381). The stacker looks only once a's final lane
+        # condition observed, not a time guessed. The stacker looks only once a's final lane
         # runs admitted (Worker.admitted_mac), and then makes its checkout and integrates c there, so the look comes
         # as late as the Mac's load makes it: on another Mac on 2026-11-12, 94 s after c arrived. a's gate
         # therefore holds (hold, in LANE) until the removal stops it, rather than sleeping a fixed time the look could

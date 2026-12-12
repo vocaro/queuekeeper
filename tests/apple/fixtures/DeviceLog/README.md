@@ -1,8 +1,8 @@
 # Device log lines for the notification watch
 
 SpringBoard's lines as `idevicesyslog -u UDID --no-colors -p SpringBoard` printed them from an
-iPhone (iOS 27.2) over USB on 2026-11-05, for `device_notifications.presentations`
-(vocaro-engineering#144). They are recordings, kept to the lines about two test notifications, and
+iPhone (iOS 27.2) over USB on 2026-11-05, for `device_notifications.presentations`.
+They are recordings, kept to the lines about two test notifications, and
 they hold identifiers only: no app, person or message from the device.
 
 - `springboard-banner.log`: Shortcuts' test notification `8E7B-02D4`, shown as a banner. It is

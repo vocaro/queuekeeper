@@ -5,11 +5,11 @@ QUEUEKEEPER_TRIAL names a folder, an absolute path, that the run keeps all of it
 `qk` points every namespace its commands and lanes read and write at that folder before it reads a command, and the
 processes it starts inherit them: its admission (slots, admission log, limits and farm.json), the admission guard,
 the device record, the store of kept app builds, its pinned checkouts and the crash-dialog record. A trial's farm
-has no Mac (farm.read), so no lane, comparison or fix reaches a second Mac, and `qk farm` changes none. A heavy run
+has no Mac (farm.read), so no lane, comparison or fix reaches another Mac, and `qk farm` changes none. A heavy run
 reaps nothing first, and `qk doctor` applies none of its fixes to this Mac's simulators or devices or to another
 Mac's checkout (cli.fix_hosts), and says so. A queue's state is its repository's own, in its Git directory, so a
 trial lands in a throwaway clone. Before this switch a trial had to set HEAVY_SLOT_DIR, the device record and the
-second Mac by hand, and forgetting any one of them reached the live system.
+other Mac by hand, and forgetting any one of them reached the live system.
 """
 
 import os

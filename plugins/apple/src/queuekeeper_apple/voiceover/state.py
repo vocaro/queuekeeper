@@ -64,7 +64,7 @@ class TransitionFailed(RuntimeError):
 def stretch_reading():
     """The reading this module's bounds stretch by now, as waiting.stretch_reading gives it, its factor at most
     STRETCH_LIMIT and the limit itself when the load cannot be read or reads under one per core beside a saturated
-    CPU: on 2026-11-12 build-host's load read 10 or less on 10 cores, with the CPU 100% busy and the loads around
+    CPU: on 2026-11-12 worker's load read 10 or less on 10 cores, with the CPU 100% busy and the loads around
     it 490 to 630, and a 5 s Command-F5 bound ended KEY_LATE (vocaro/queuekeeper#43)."""
     reading = waiting.stretch_reading()
     factor = STRETCH_LIMIT if reading["load"] is None else min(STRETCH_LIMIT, reading["factor"])
@@ -115,7 +115,7 @@ def _keep_measurement(path, desired, seconds, reading):
 def verification_bound(desired, reading, path=None):
     """(seconds, words): how long a transition to desired is watched for after its key, the larger of WAIT stretched
     by reading and MEASURED_MARGIN times the slowest measured transition to desired on this Mac, at most WAIT stretched
-    to the limit; and what the bound was, for a failure to say. On build-host on 2026-12-10 a restoration to off
+    to the limit; and what the bound was, for a failure to say. On worker on 2026-12-10 a restoration to off
     under a load of 19 to 35 was given 9.6 s from one load reading and the lease was left uncertain (#496)."""
     stretched_wait = stretched(WAIT, reading)
     words = waiting.stretch_words(reading)
@@ -244,7 +244,7 @@ class _Lease:
     def adopt_restoration(self):
         """Adopt, for this lease's own restoration, the uncertainty a session of the same live run left when it could
         not verify its own VoiceOver restoration, and nothing else (devices.unrecoverable_restoration): the entry's
-        revision, or None. On build-host on 2026-12-10 the run's guard met that marker, refused to restore over it
+        revision, or None. On worker on 2026-12-10 the run's guard met that marker, refused to restore over it
         and left the lease uncertain with VoiceOver on, though its run was alive and held the lease (#496)."""
         if self.uncertainty_revision is not None: return None
         try: entry = self.record.entry(reservations.FOREGROUND)
@@ -416,7 +416,7 @@ def set_enabled(desired, owner=None, *, record=None):
 def recover_restoration(owner=None, *, record=None, by=None, read_state=None, toggle=None):
     """Set VoiceOver back to the original the run's foreground guard recorded, over the uncertainty a session's own
     unverified restoration left, so that the run's next session can start (owner's decision, 2026-11-12,
-    vocaro/EPUBLib#416). Returns that original, True for on.
+    historical issue 416). Returns that original, True for on.
 
     Only the run that holds the lease may, and only once: it refuses with devices.Refused, changing nothing, unless
     owner holds mac-foreground and devices.unrecoverable_restoration finds nothing against it, which needs the run's

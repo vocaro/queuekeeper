@@ -327,7 +327,7 @@ class SlotTests(unittest.TestCase):
         self.assertEqual((entry["state"], entry["run"]), ("released", "ended by an exception"))
 
     def test_a_session_that_leaves_voiceover_on_is_recovered_by_its_run_which_then_releases(self):
-        # vocaro/EPUBLib#416, owner's decision 2026-11-12: a session whose own restoration could not be verified
+        # historical issue 416, owner's decision 2026-11-12: a session whose own restoration could not be verified
         # leaves the lease uncertain; the run's runner sets the original back and its next session starts.
         self.farm_mac()
         enabled = [False]
@@ -449,7 +449,7 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(self.record.entry(devices.FOREGROUND)["ownerChatID"], "other run")
 
     def test_the_runs_guard_restores_over_its_sessions_unverified_restoration_and_releases(self):
-        # build-host, 2026-12-10 (#496): a session's restoration to off was not seen within 9.6 s under load, so it
+        # worker, 2026-12-10 (#496): a session's restoration to off was not seen within 9.6 s under load, so it
         # marked the lease uncertain; the run's own guard then refused to restore ("The original foreground lease no
         # longer permits VoiceOver restoration") and left VoiceOver on behind an uncertain lease, its run alive.
         self.farm_mac()
@@ -514,12 +514,12 @@ class AbandonedRunTests(unittest.TestCase):
         self.enabled[0] = not self.enabled[0]
 
     def left_by_a_dead_run(self, *, uncertain=True):
-        """The entry build-host's run left on 2026-12-10, revision 2585: its process gone, VoiceOver recorded off at
+        """The entry worker's run left on 2026-12-10, revision 2585: its process gone, VoiceOver recorded off at
         its start and on now, and the session's unverified restoration marking it uncertain. Returns the run's
         process, which has ended."""
         run = self.sleeper()
         owner = f"queuekeeper {run.pid} on {self.MAC}"
-        entry = self.record.reserve(devices.FOREGROUND, owner=owner, revision=0, purpose="BreezEPUB mac-menu-voiceover",
+        entry = self.record.reserve(devices.FOREGROUND, owner=owner, revision=0, purpose="ExampleApp mac-menu-voiceover",
                                     release_by=(datetime.now(timezone.utc) + timedelta(minutes=25)).isoformat())
         entry = self.record.update(devices.FOREGROUND, owner=owner, revision=entry["revision"], activeRun=True,
                                    hostProcessIdentifier=run.pid)
@@ -1156,7 +1156,7 @@ class ReadinessTests(unittest.TestCase):
                                           "Configured for foreground work started over SSH. New runs wait"]):
             with self.subTest(status), patch.object(remote, "ask", return_value=answer), \
                  contextlib.redirect_stdout(StringIO()) as output:
-                self.assertEqual(remote.foreground_report("build-host"), status)
+                self.assertEqual(remote.foreground_report("worker"), status)
             self.assertIn(words, output.getvalue())
 
     def test_remote_foreground_refuses_when_healthy_ssh_and_screen_have_a_lease_needing_recovery(self):
@@ -1187,14 +1187,14 @@ class ReadinessTests(unittest.TestCase):
                      patch.object(offload_host, "census", return_value=processes) as census, \
                      patch.object(remote, "ask", side_effect=lambda _host, request: offload_host.answer(request)), \
                      contextlib.redirect_stdout(StringIO()) as output:
-                    self.assertEqual(remote.foreground_report("build-host"), status)
+                    self.assertEqual(remote.foreground_report("worker"), status)
                 said = output.getvalue()
                 self.assertIn(words, said)
                 self.assertEqual(path.read_text(), record)
                 if condition in ("orphan", "uncertain"):
                     self.assertIn("the next foreground run there recovers it by itself", said)
                     self.assertIn("only if it cannot, after checking what the run left", said)
-                    self.assertIn("devices recover --host build-host mac-foreground --by SESSION --revision 19", said)
+                    self.assertIn("devices recover --host worker mac-foreground --by SESSION --revision 19", said)
                     self.assertNotIn("Ready for foreground", said)
                 if condition == "uncertain":
                     census.assert_not_called()
@@ -1252,12 +1252,12 @@ class RoutingTests(unittest.TestCase):
         self.lanes["plain"] = {"command": [sys.executable, "-c", "print('Ran 1 tests')"], "resource": "heavy"}
         (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project",
                                                                    "lanes": self.lanes}))
-        away = remote.Unreachable("build-host cannot be reached: ssh: connect to host mac.local port 22: Host is down",
-                                  "wake build-host and connect it to the network")
-        # build-host's settings take foreground work: say so, rather than read the real Mac of that name, which only
+        away = remote.Unreachable("worker cannot be reached: ssh: connect to host mac.local port 22: Host is down",
+                                  "wake worker and connect it to the network")
+        # worker's settings take foreground work: say so, rather than read the real Mac of that name, which only
         # some Macs that run this suite reach.
-        with farm_fixture.only("build-host"), \
-                patch.object(remote, "foreground_hosts", lambda away=None: ("build-host",)), \
+        with farm_fixture.only("worker"), \
+                patch.object(remote, "foreground_hosts", lambda away=None: ("worker",)), \
                 patch.object(remote, "execute", side_effect=away):
             ran = {"lane": self.qk("run", "voiceover-mac"), "remote lane": self.qk("remote", "run", "voiceover-mac"),
                    "admit": self.qk("remote", "admit", "--foreground", "--", "true")}
@@ -1267,7 +1267,7 @@ class RoutingTests(unittest.TestCase):
             with self.subTest(name):
                 status, error = ran[name]
                 self.assertEqual(status, 2)
-                self.assertIn("Host is down; to fix it, wake build-host", error)
+                self.assertIn("Host is down; to fix it, wake worker", error)
                 self.assertIn("ask the owner for a window on this Mac's foreground", error)
                 self.assertIn(f"`{here}`", error)
         # Work that does not take the screen is told nothing of a window.
@@ -1279,9 +1279,9 @@ class RoutingTests(unittest.TestCase):
         self.assertFalse(self.during.exists())
 
     def test_a_misconfigured_farm_mac_offers_no_window_here(self):
-        stop = remote.Misconfigured("build-host could not run the toolkit", "give it a python3")
-        with farm_fixture.only("build-host"), \
-                patch.object(remote, "foreground_hosts", lambda away=None: ("build-host",)), \
+        stop = remote.Misconfigured("worker could not run the toolkit", "give it a python3")
+        with farm_fixture.only("worker"), \
+                patch.object(remote, "foreground_hosts", lambda away=None: ("worker",)), \
                 patch.object(remote, "execute", side_effect=stop):
             status, error = self.qk("remote", "admit", "--foreground", "--", "true")
         self.assertEqual(status, 2)

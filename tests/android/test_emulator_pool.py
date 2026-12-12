@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 from subprocess import CompletedProcess
+import sys
 import tempfile
 from threading import Thread
 import time
@@ -35,6 +37,26 @@ def make_avd(folder, name, image="system-images/android-36/google_apis/arm64-v8a
 
 
 class FarmReap(unittest.TestCase):
+    def test_remote_probe_loads_checkout_from_configured_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "work trees" / "queuekeeper" / "src/python"
+            core = root / "queuekeeper"
+            android = root / "queuekeeper_android/emulators"
+            core.mkdir(parents=True)
+            android.mkdir(parents=True)
+            (core / "__init__.py").write_text("")
+            (android.parent / "__init__.py").write_text("")
+            (android / "__init__.py").write_text("")
+            (core / "checkout.py").write_text("def activate(root): pass\n")
+            (android / "reap_report.py").write_text(
+                'def receive(pool, unused_days=14): return {"pool": pool, "inventory": "verified", "results": []}\n')
+            request = json.dumps({"checkout": "Development/queuekeeper", "pool": "Demo", "unusedDays": 14})
+            env = {**os.environ, "QUEUEKEEPER_CHECKOUTS_DIR": str(root.parent.parent.parent)}
+            result = subprocess.run([sys.executable, "-c", reap_report.PROBE, request], env=env,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), {"pool": "Demo", "inventory": "verified", "results": []})
+
     def test_farm_requires_dry_run_before_reading_any_mac(self):
         with patch.object(emulator_pool, "Pool") as pool, patch.object(reap_report.farm, "active") as active:
             with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit) as raised:

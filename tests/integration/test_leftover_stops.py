@@ -1,4 +1,4 @@
-"""offload_host.stop_leftovers and the Launches record behind it (vocaro-engineering#353), over fake ps and lsof
+"""offload_host.stop_leftovers and the Launches record behind it, over fake ps and lsof
 listings of another Mac whose home is a temporary directory, with its own admission guard and log. No test signals
 a process: every stop goes to a fake kill, and every fake PID lies above macOS's highest, 99998."""
 import json
@@ -96,8 +96,8 @@ class Fixture(unittest.TestCase):
         self.assertEqual([item["pid"] for item in report["kept"]], [LEFTOVER])
         self.assertRegex(report["kept"][0]["hold"], why)
         # A kept leftover is said with the evidence that is missing.
-        said = "\n".join(remote.reap_lines("build-host", {"processes": report}, listing=False))
-        self.assertIn(f"on build-host, did not stop PID {LEFTOVER}", said)
+        said = "\n".join(remote.reap_lines("worker", {"processes": report}, listing=False))
+        self.assertIn(f"on worker, did not stop PID {LEFTOVER}", said)
 
 
 class StopTests(Fixture):
@@ -113,15 +113,15 @@ class StopTests(Fixture):
         # Logged before the signal and once it ended, with why it qualified.
         self.assertEqual([line["event"] for line in self.stops()], ["stopping", "stopped"])
         self.assertTrue(all(line["pid"] == LEFTOVER and line["reason"] == item["reason"] for line in self.stops()))
-        said = "\n".join(remote.reap_lines("build-host", {"processes": report}, listing=False))
-        self.assertIn(f"on build-host, stopped PID {LEFTOVER}, started {self.started} ({self.appex})", said)
+        said = "\n".join(remote.reap_lines("worker", {"processes": report}, listing=False))
+        self.assertIn(f"on worker, stopped PID {LEFTOVER}, started {self.started} ({self.appex})", said)
         self.assertIn(offload_host.STOP_LOG, said)
 
     def test_a_dry_run_names_what_it_would_stop_and_signals_nothing(self):
         report = self.stop(dry_run=True)
         self.assertEqual(self.killed, [])
         self.assertEqual([item["pid"] for item in report["eligible"]], [LEFTOVER])
-        self.assertIn(f"would stop PID {LEFTOVER}", "\n".join(remote.reap_lines("build-host", {"processes": report})))
+        self.assertIn(f"would stop PID {LEFTOVER}", "\n".join(remote.reap_lines("worker", {"processes": report})))
 
     def test_dispatch_omits_the_shared_adb_server_and_keeps_other_unexplained_processes(self):
         adb = "adb -L tcp:5037 fork-server server --reply-fd 4"
@@ -143,8 +143,8 @@ class StopTests(Fixture):
         self.assertEqual([item["pid"] for item in report["kept"]], other_pids)
         census = offload_host.leftovers(remote.ROOT, listed=self.listed, written=lambda _: 0)
         self.assertEqual([row["pid"] for row in census["leftovers"]], other_pids)
-        said = "\n".join([*remote.reap_lines("build-host", {"processes": report}, listing=False),
-                          *remote.leftover_lines("build-host", census, None)])
+        said = "\n".join([*remote.reap_lines("worker", {"processes": report}, listing=False),
+                          *remote.leftover_lines("worker", census, None)])
         for pid in default_servers: self.assertNotIn(f"PID {pid}", said)
         for pid in other_pids: self.assertIn(f"did not stop PID {pid}", said)
 
@@ -211,7 +211,7 @@ class StopTests(Fixture):
         self.assertKept(self.stop(), "no run's record names this process with its start")
 
     def test_a_reused_process_group_ties_nothing_to_the_run(self):
-        # As in vocaro-engineering#240: after the run ended, a launcher took a recorded process's PID, led a
+        # As in historical issue 240: after the run ended, a launcher took a recorded process's PID, led a
         # group of that ID, and exited, leaving its child, which the owner opened, in the slot. Neither the
         # child nor anything sharing that ID is recorded, so the shared ID proves nothing.
         del self.table[LEFTOVER]
@@ -258,7 +258,7 @@ class StopTests(Fixture):
         report = offload_host.stop_leftovers(remote.ROOT, listed=listed, kill=self.kill)
         self.assertEqual((self.killed, report["stopped"]), ([], []))
         self.assertIn("the census could not check the processes' working directories", report["problem"])
-        self.assertIn("stopped no leftover process", "\n".join(remote.reap_lines("build-host", {"processes": report})))
+        self.assertIn("stopped no leftover process", "\n".join(remote.reap_lines("worker", {"processes": report})))
 
     def test_a_change_before_the_second_check_keeps_it(self):
         proofs, calls = offload_host.proofs, []
@@ -290,7 +290,7 @@ class StopTests(Fixture):
         self.assertEqual(self.killed, [(LEFTOVER, signal.SIGTERM)])
         self.assertIn("still ran", report["failed"][0]["error"])
         self.assertEqual([line["event"] for line in self.stops()], ["stopping", "failed"])
-        said = "\n".join(remote.reap_lines("build-host", {"processes": report}, listing=False))
+        said = "\n".join(remote.reap_lines("worker", {"processes": report}, listing=False))
         self.assertIn(f"failed to stop PID {LEFTOVER}", said)
 
 
@@ -306,14 +306,14 @@ class RequestTests(Fixture):
             sent.append(request)
             return subprocess.CompletedProcess([], 0, json.dumps(offload_host.answer(request)) + "\n", "")
 
-        with farm_fixture.only("build-host"), patch.object(remote, "ssh", answered), \
+        with farm_fixture.only("worker"), patch.object(remote, "ssh", answered), \
                 patch.object(offload_host, "reap", return_value={"stopped": [], "problem": None}), \
                 patch.object(offload_host, "leftovers", side_effect=lambda root, listed=None, written=None:
                              real_census(root, self.listed, written or (lambda pid: None))), \
                 patch.object(offload_host, "stop_leftovers", side_effect=lambda root, dry_run=False: real_stop(
                     root, dry_run=dry_run, listed=self.listed, kill=self.kill, sleep=lambda _: None)):
             reports = simulator_pool.reap_reports("Example", None, dry_run=False, here=False, **options)
-        return sent, dict(reports)["build-host"]["processes"]
+        return sent, dict(reports)["worker"]["processes"]
 
     def test_doctor_lists_what_reap_would_stop_and_signals_nothing(self):
         # As cli.fix_hosts asks.
@@ -321,8 +321,8 @@ class RequestTests(Fixture):
         self.assertEqual(sent[0]["leftoverStops"], "list")
         self.assertEqual((self.killed, report["stopped"], self.stops()), ([], [], []))
         self.assertEqual([item["pid"] for item in report["eligible"]], [LEFTOVER])
-        said = "\n".join(remote.reap_lines("build-host", {"processes": report}, listing=False, held=True))
-        self.assertIn(f"on build-host, would stop PID {LEFTOVER}", said)
+        said = "\n".join(remote.reap_lines("worker", {"processes": report}, listing=False, held=True))
+        self.assertIn(f"on worker, would stop PID {LEFTOVER}", said)
         # The same fixture under reap is stopped.
         sent, report = self.reap_reports()
         self.assertNotIn("leftoverStops", sent[0])

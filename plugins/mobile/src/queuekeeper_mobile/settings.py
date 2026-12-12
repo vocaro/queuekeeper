@@ -15,7 +15,7 @@ def device_keys(name, lane):
 
 
 def lane_devices(lane):
-    """The device-record entries a lane's run uses (vocaro-engineering#292): its "devices", for a project's script
+    """The device-record entries a lane's run uses: its "devices", for a project's script
     that calls device_pass.run, or each --device of an `qk device-pass` command, up to that command's own --, which
     the words of the command it runs follow. Any other lane uses none."""
     if lane.get("devices"): return list(lane["devices"])

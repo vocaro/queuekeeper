@@ -12,7 +12,7 @@ from host_isolation import stretched
 
 KIT = Path(__file__).resolve().parents[2] / "tools/stop-signals"
 
-# Recorded on vocaro-engineering#19 (trial 3, a subagent's TaskStop) and #17 (the second interrupt, whose child in
+# Recorded on historical issue 19 (trial 3, a subagent's TaskStop) and #17 (the second interrupt, whose child in
 # its own session was missed), as siglog.py and watch.py wrote them.
 TASK_STOP = ("""1793155041.564 child 25439 started pgid 25438 sid 25438 ppid 25438
 1793155041.581 session-child 25444 started pgid 25444 sid 25444 ppid 25439

@@ -23,7 +23,7 @@ class LiveProgress(unittest.TestCase):
 
     def record(self, **changes):
         return {"run": "run-1", "phase": "running", "observedAt": time.time(), "reporter": os.getpid(),
-                "reporterStart": "born", "startedAt": time.time(), "lane": "pytest", "host": "build-host", "quietSeconds": 7.0,
+                "reporterStart": "born", "startedAt": time.time(), "lane": "pytest", "host": "worker", "quietSeconds": 7.0,
                 "thresholdSeconds": 30, "state": "observing", "samples": 12, "unobservableSamples": 2,
                 "maximumQuietSeconds": 9, "wait": "unknown", **changes}
 
@@ -177,7 +177,7 @@ class LiveProgress(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {lane_wait.VARIABLE: str(self.wait(folder)), lane_progress.VARIABLE: "a" * 32}), \
                 patch.object(lane_progress, "starts", return_value={os.getpid(): "born"}):
             lane_wait.waiting(lane_wait.ADMISSION, "all slots busy")
-            frames = remote.Frames(Path(folder), BytesIO(), BytesIO(), [], "build-host")
+            frames = remote.Frames(Path(folder), BytesIO(), BytesIO(), [], "worker")
             frames.take(b"W " + json.dumps({"progress": [self.record()]}).encode() + b"\n")
             self.assertEqual(len(lane_progress.current(os.environ[lane_wait.VARIABLE])), 1)
             self.assertIn("all slots busy", lane_wait.words(lane_wait.current(os.environ[lane_wait.VARIABLE])))
@@ -190,7 +190,7 @@ class LiveProgress(unittest.TestCase):
         state = {"gates": {"batch": {"lane": "gate", "began": now - 2, "waiting": "admission", "progress": [self.record(observedAt=now, startedAt=now)]}}}
         said = "\n".join(merge_queue.round_lines(state, now))
         self.assertIn("waiting: admission", said)
-        self.assertIn("progress: pytest on build-host", said)
+        self.assertIn("progress: pytest on worker", said)
         self.assertIn("wait unknown", said)
         self.assertIn("2 unobservable", said)
         self.assertIn("last progress unknown", said)
@@ -270,9 +270,9 @@ class LiveProgress(unittest.TestCase):
         with patch.dict(os.environ, {lane_wait.VARIABLE: str(self.wait(folder))}), \
                 patch.object(lane_progress, "starts", return_value={os.getpid(): "born"}), \
                 direct_status.tracking(folder, "pair"), contextlib.redirect_stderr(StringIO()):
-            progress = remote.Progress("pair", "build-host", members, "its clock", clock=lambda: 0.0)
-            frames = remote.Frames(Path(folder), BytesIO(), BytesIO(), (), "build-host", progress)
-            direct_status.observe(host="build-host", state="offered", stage=None)
+            progress = remote.Progress("pair", "worker", members, "its clock", clock=lambda: 0.0)
+            frames = remote.Frames(Path(folder), BytesIO(), BytesIO(), (), "worker", progress)
+            direct_status.observe(host="worker", state="offered", stage=None)
             states = []
             for frame in frames_in_order:
                 frames.take(frame)
@@ -282,7 +282,7 @@ class LiveProgress(unittest.TestCase):
 
     def test_a_late_admission_frame_keeps_the_verified_progress_it_arrived_after(self):
         admitted = b'W {"kind":null,"admitted":true}\n'
-        progress_state = ("build-host", "receiver reported progress")
+        progress_state = ("worker", "receiver reported progress")
         for members, reports, stage in (
                 (("narrated",), (b"O RUN narrated\n", b'M {"member":"narrated","stage":"Testing","device":"iPad-Pro-11"}\n'),
                  "narrated: Testing: iPad-Pro-11"),
@@ -294,7 +294,7 @@ class LiveProgress(unittest.TestCase):
                 self.assertNotIn("(DEF)", json.dumps(late))
             with self.subTest(members=members, order="admission first"), tempfile.TemporaryDirectory() as folder:
                 prompt = self.remote_status(folder, members, (admitted, *reports))
-                self.assertEqual(prompt[0], ("build-host", "receiver reported admission", None))
+                self.assertEqual(prompt[0], ("worker", "receiver reported admission", None))
                 self.assertEqual(prompt[-1], (*progress_state, stage))
 
     def test_explicit_waits_and_fresh_dispatches_still_replace_verified_progress(self):
@@ -308,10 +308,10 @@ class LiveProgress(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(lane_progress, "starts", return_value={os.getpid(): "born"}), \
                 direct_status.tracking(folder, "pair"):
-            direct_status.observe(host="build-host", state=direct_status.PROGRESS, stage="Testing: iPad-Pro-11")
+            direct_status.observe(host="worker", state=direct_status.PROGRESS, stage="Testing: iPad-Pro-11")
             # A fresh dispatch attempt reports its own state, and its admission is no longer masked.
-            direct_status.observe(host="build-host", state="offered", stage=None)
-            direct_status.observe(host="build-host", state="admitted")
+            direct_status.observe(host="worker", state="offered", stage=None)
+            direct_status.observe(host="worker", state="admitted")
             self.assertEqual(direct_status.records(folder, "pair")[0]["state"], "admitted")
 
     def test_optional_publication_failure_and_ended_cleanup_preserve_retained_status(self):

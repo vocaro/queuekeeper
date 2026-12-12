@@ -49,7 +49,7 @@ def plugins_of(root, base=None):
     or PLUGINS when it names none or there is no readable project. A folder is resolved against base, the
     project's main checkout when root is a linked worktree of it, else against root; but a folder beside the project
     that the run this process belongs to pinned (pins.held) is that run's checkout of it, so that every command of
-    a run loads what the run started with (vocaro-engineering#497). A pin set that is not what it says is
+    a run loads what the run started with. A pin set that is not what it says is
     pins.Unpinned."""
     try: declared = plugins(json.loads((Path(root) / FILE).read_text()).get("plugins", list(PLUGINS)))
     except (OSError, ValueError, AttributeError): declared = list(PLUGINS)
@@ -196,7 +196,7 @@ def load(root):
 
 
 # The keys a lane and a lane group take, which parse checks and schemas/queuekeeper.schema.json lists (a test
-# compares them, vocaro-engineering#248).
+# compares them, historical issue 248).
 LANE_KEYS = frozenset({"command", "resource", "minimumTests", "timeout", "foreground", "here", "model", "display",
                        "budgetMinutes", "wholeHost", "width", "apps", "unlockedScreen", "devices", "compileFirst",
                        "deviceRunMinutes", "stall", "unity", "arguments", "idioms", "dimensions", "exactTests",
@@ -496,7 +496,7 @@ def compile_first(name, lane):
 
 
 # What a lane takes of its Mac. Every lane is admitted, first come, first served, and offered to another Mac
-# first (the owner's decision, 2026-11-07, vocaro-engineering#200): heavy, one slot of heavy-work admission, which a
+# first (the owner's decision, 2026-11-07, historical issue 200): heavy, one slot of heavy-work admission, which a
 # lane that gives no resource takes too; light, which once ran unadmitted where it started, now means heavy, so
 # that the queuekeeper.json files that give it keep loading; exclusive, the host to itself; and self, a lane whose
 # script admits each of its parts itself, such as a calibration that builds under `qk admit` and then times under
@@ -522,7 +522,7 @@ ADMIT_CALL = re.compile(r"""\b(?:qk|queuekeeper)\b["' ,\])]*admit\b|["']admit["'
 def self_lane_warnings(root, config):
     """qk doctor's warning for each self lane whose command neither calls qk admit in its own words nor runs
     a file of the checkout that does: a self lane runs unadmitted, trusted to admit each of its parts, and one
-    that admits none runs its work outside admission (owner's decision, 2026-11-07, vocaro-engineering#200).
+    that admits none runs its work outside admission (owner's decision, 2026-11-07, historical issue 200).
     The check reads the text and cannot prove that every part is admitted; it catches a lane that admits nothing."""
     warnings, root = [], Path(root)
     for name, lane in sorted(config.get("lanes", {}).items()):
@@ -625,11 +625,11 @@ DOCS_FILES = {"README.md", "CONTRIBUTING.md", "CHANGELOG.md"}
 DOCS_FOLDERS = ("doc/", "docs/")
 # The root agent instruction files, which the toolkit's docs check reads as it reads every root Markdown file, and
 # whose AGENTS.md it holds under 32 KiB: documentation by the defaults while the docs lanes run that check
-# (agent_doc). On 2026-11-23 removing MathMLLayout's CLAUDE.md, checked by its docs lane alone, waited for the full
+# (agent_doc). On 2026-11-23 removing ExampleLayout's CLAUDE.md, checked by its docs lane alone, waited for the full
 # gate (vocaro/queuekeeper#255).
 AGENT_FILES = ("AGENTS.md", "CLAUDE.md")
 # Seconds a preflight lane may run before qk land queues an entry, and its timeout when its lane gives none
-# (vocaro-engineering#283, vocaro/queuekeeper#69). A preflight lane is a cheap check, never a build.
+# (historical issue 283, vocaro/queuekeeper#69). A preflight lane is a cheap check, never a build.
 PREFLIGHT_LIMIT = 300
 # What a lane's command reads for the project's main checkout on the Mac that runs it, from which a launcher finds the
 # tools beside it: a preflight lane runs in a scratch worktree, and a queue's lanes in its worker's checkout, neither of
@@ -640,7 +640,7 @@ PROJECT_CHECKOUT_VARIABLE = "QUEUEKEEPER_PROJECT_CHECKOUT"
 NOT_PREFLIGHT = ("parallel", "foreground", "unlockedScreen", "wholeHost", "width", "model", "compileFirst")
 # The longest timeout, in seconds, of a lane the merge queue's worker may run unadmitted as a quick check
 # (quick_check): the minute a preflight lane or `qk docs check` may run so (merge_queue.DOCS_CHECK_LIMIT). On
-# 2026-11-23 MathMLLayout's docs lane, `python3 scripts/eng docs check` with a 10 s timeout, waited 25m29s for
+# 2026-11-23 ExampleLayout's docs lane, `python3 scripts/eng docs check` with a 10 s timeout, waited 25m29s for
 # admission behind whole-host work (vocaro/queuekeeper#255).
 QUICK_LIMIT = 60
 
@@ -841,7 +841,7 @@ def unread_retired(queue):
     """Refuse queue.docsOnly and queue.carryOver, the older settings queue.unread replaced (vocaro/queuekeeper#189).
     docsOnly named the paths a batch could change and skip the gate, and carryOver the paths main could change under a
     passed result; both said a path no code lane reads, in two lists that could disagree. One release read them as
-    queue.unread, and vocaro/vocaro-engineering#504 moved every project, so a checkout that still gives one is older
+    queue.unread, and historical issue 504 moved every project, so a checkout that still gives one is older
     than its project's main. The refusal says the queue.unread that reads the same, or the choice where none does."""
     given = [key for key in ("docsOnly", "carryOver") if key in queue]
     if not given: return
@@ -944,7 +944,7 @@ def landing_lanes(lanes, queue):
 
 
 def release(declared, lanes=None, queue=None):
-    """The release gate's settings: lanes, the release checks each a lane of its own, which eng release
+    """The release gate's settings: lanes, the release checks each a lane of its own, which a release workflow
     requires a pass of at the release commit; maxCommits and maxDays, the code commits and days since a lane's
     last pass on main after which the toolkit's checkpoint calls it due; and limits, a release lane's own
     maxCommits or maxDays in place of those. Queuekeeper applies no default to either: one left out is the
@@ -956,7 +956,7 @@ def release(declared, lanes=None, queue=None):
     named = declared.get("lanes", [])
     if not isinstance(named, list) or any(not isinstance(name, str) or not name.strip() for name in named) \
             or len(set(named)) != len(named) or "gate" in named:
-        raise ValueError("release.lanes must list distinct lane names, never gate, which eng release checks first")
+        raise ValueError("release.lanes must list distinct lane names, never gate, which is checked separately")
     for key in ("maxCommits", "maxDays"):
         if key in declared and (type(declared[key]) is not int or declared[key] <= 0):
             raise ValueError(f"release.{key} must be a positive integer")
@@ -1199,7 +1199,7 @@ def carry_over_check(check):
 
 def retired(lanes):
     """Refuse "buildHost", true or false, on any lane or group. It once sent a lane to another Mac, and
-    vocaro-engineering#58 removed it: every heavy or exclusive lane goes there unless it says why it stays,
+    historical issue 58 removed it: every heavy or exclusive lane goes there unless it says why it stays,
     so a checkout that still has it is older than its project's change, and reading it as nothing could
     move that checkout's work without a word."""
     marked = [name for name, lane in lanes.items() if isinstance(lane, dict) and "buildHost" in lane]
@@ -1269,8 +1269,8 @@ def whole_host_lane(lanes, name):
 
 def apps(name, lane):
     """A foreground lane's "apps" names the app under test, as a crash-report alert names the process that quit,
-    such as "EPUBLib": a failed run during which queuekeeper cleared an alert for any other process, one that stood longer
-    than one look, is unmeasured, while one for these stays failed (crash_alerts.py, vocaro-engineering#226)."""
+    such as "ExampleLibrary": a failed run during which queuekeeper cleared an alert for any other process, one that stood longer
+    than one look, is unmeasured, while one for these stays failed (crash_alerts.py, historical issue 226)."""
     if "apps" not in lane: return
     names = lane["apps"]
     if not isinstance(names, list) or not names or any(not isinstance(app, str) or not app.strip() or app != app.strip()
@@ -1285,7 +1285,7 @@ def screen(name, lane):
     """A lane that needs an unlocked console screen, "unlockedScreen": true, such as a Mac suite whose tests read
     their own window through the accessibility API, which a lock hides, runs only on a Mac whose screen queuekeeper reads
     as unlocked when it places the lane, and otherwise waits for one, instead of running unmeasured
-    (vocaro-engineering#185). A self lane is not placed."""
+    (historical issue 185). A self lane is not placed."""
     if lane.get("unlockedScreen") and unadmitted(lane):
         raise ValueError(f"{name}.unlockedScreen needs an admitted lane: queuekeeper places only an admitted lane on a Mac, "
                          "and a self lane runs where it starts")
@@ -1302,7 +1302,7 @@ def toolkit_command(root, words, toolkit=None):
     has one, which finds the toolkit itself; otherwise the toolkit's own bin/qk, with the Python that runs this
     Queuekeeper, and the project named. The toolkit is toolkit, else the one QUEUEKEEPER_ROOT names, as a launcher
     reads it, else this one. A project need not hold a launcher for what the queue runs in it: on 2026-11-13
-    apple-engineering's first landing failed in the implicit spelling lane, as python3 could not open the
+    example-tools's first landing failed in the implicit spelling lane, as python3 could not open the
     scripts/qk that getting started never asked it for (vocaro/queuekeeper#108)."""
     root = Path(root)
     if (root / LAUNCHER).is_file(): return ["python3", LAUNCHER, *words]
@@ -1383,7 +1383,7 @@ def lane_to_run(config, name, root):
     """The lane qk run runs as name in the project at root, or None when there is no such lane: the one config has,
     or, for docs in a project with no such lane, the toolkit's check (implicit_command), added to config's lanes so
     that the run treats it as any other, which is how the merge queue's gate runs it (owner's decision, 2026-11-09,
-    vocaro-engineering#305)."""
+    historical issue 305)."""
     lanes = config.setdefault("lanes", {})
     if name in IMPLICIT_WORDS and name not in lanes:
         lanes[name] = {"command": implicit_command(root, name), "timeout": PREFLIGHT_LIMIT}
@@ -1422,7 +1422,7 @@ def whole_host(name, lane):
     """A whole-host lane, "wholeHost": true, is a Mac's work: a gate that runs the project's suites side by
     side. It takes every guaranteed slot of the Mac it runs on, so that a second such lane never runs
     beside it there, and queuekeeper sends it to the Mac that has them all free, while a lighter heavy lane still
-    shares (vocaro-engineering#168). A self lane is not
+    shares. A self lane is not
     admitted, and exclusive admission holds the host already."""
     if lane.get("wholeHost") and admission(lane) != "heavy":
         raise ValueError(f"{name}.wholeHost needs a heavy lane: a self lane is not admitted, and exclusive "

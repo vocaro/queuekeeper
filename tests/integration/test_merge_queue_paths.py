@@ -1151,7 +1151,7 @@ class DocsOnly(Fixture):
         return sorted(ids, key=lambda identifier: history.index(self.state(identifier)["landedAs"]))
 
     def test_a_docs_only_entry_queued_with_code_never_rides_the_code_gate(self):
-        """vocaro-engineering#394: queued behind and beside code entries, a docs-only entry lands first, on the docs
+        """historical issue 394: queued behind and beside code entries, a docs-only entry lands first, on the docs
         lanes alone, and the code entries gate without it. The old worker gated all three together, every lane."""
         self.commit("code", "code"); self.commit("doc/guide.md", "guide"); self.commit("more", "more")
         code, guide, more = self.add("code", "guide", "more")
@@ -1219,7 +1219,7 @@ class DocsOnly(Fixture):
         self.assertIn("lands alone on the preflight lanes, without the gate", said)
 
     def test_an_entry_that_changes_code_and_a_document_its_docs_lane_fails_is_sent_back(self):
-        """vocaro/queuekeeper#122: on 2026-11-12 vocaro/mpm's gate passed a commit that changed tooling and took
+        """vocaro/queuekeeper#122: on 2026-11-12 an example project's gate passed a commit that changed tooling and took
         AGENTS.md, a queue.docsOnly path, past what its docs lane allows, three times, as no gate lane held that check. The
         docs lanes run ahead of the gate, so such an entry is sent back before the gate starts."""
         self.docs_status.write_text("1")
@@ -1395,7 +1395,7 @@ class DocsOnly(Fixture):
 
 class DocsFirst(unittest.TestCase):
     """Which waiting entries go ahead on the docs lanes (mq.docs_first), and what a code batch keeps (mq.without_docs),
-    by each entry's own paths (vocaro-engineering#394)."""
+    by each entry's own paths."""
     PATHS = {"code": {"src/a.py"}, "guide": {"doc/guide.md"}, "readme": {"README.md"}, "both": {"doc/guide.md", "src/b.py"},
              "shared": {"doc/shared.md"}, "pdf": {"doc/paper.pdf"}}
 
@@ -1664,7 +1664,7 @@ class Unread(unittest.TestCase):
                     self.assertEqual(mq.docs_lanes(config, [path]) is not None, mq.carried_over(path, config, set()))
 
     def test_the_older_settings_are_refused_with_the_unread_to_give(self):
-        """vocaro/vocaro-engineering#504 moved every project to queue.unread, so queue.docsOnly and queue.carryOver are
+        """historical issue 504 moved every project to queue.unread, so queue.docsOnly and queue.carryOver are
         refused, as retired() refuses buildHost, each saying the queue.unread that reads the same, or the choice to
         make where none does (vocaro/queuekeeper#189)."""
         self.assertEqual(configuration.unread_declared({}), {})
@@ -1744,7 +1744,7 @@ class Unread(unittest.TestCase):
 
     def test_doctor_warns_of_a_carry_over_check_that_can_never_run(self):
         """A queue.carryOverChecks entry limited to paths queue.unread.paths names lanes for never runs: such a path
-        never carries over, so main gaining it gates again, and a batch of it runs those lanes. PDFReflowLib dropped
+        never carries over, so main gaining it gates again, and a batch of it runs those lanes. ExamplePDF dropped
         two such entries by hand (vocaro/queuekeeper#189); qk doctor now names them."""
         laned = {"why": "the measurement check reads it", "lanes": ["notes"]}
         check = {"command": ["python3", "check.py", "--base", "{base}"], "paths": ["measurements/"]}
@@ -1808,7 +1808,7 @@ class DefaultDocsOnly(Fixture):
         self.assertEqual(self.gates(), 1)
 
     def test_a_docs_only_batch_does_not_wait_behind_a_whole_host_lane(self):
-        """vocaro-engineering#394: a docs-only batch's preflight lane and the toolkit's docs check run unadmitted under
+        """historical issue 394: a docs-only batch's preflight lane and the toolkit's docs check run unadmitted under
         DOCS_CHECK_LIMIT, so a whole-host lane holding this Mac does not hold them back. The old worker ran them through
         qk run's admission, which waited until the holder let go: here, after PATIENCE, which fails the test."""
         from queuekeeper import resources
@@ -1963,7 +1963,7 @@ class DefaultDocsOnly(Fixture):
             self.assertIsNone(worker.quick("gate", self.base / "gate.log"))
         run_.assert_not_called()
 
-    # MathMLLayout's docs lane: its own command, light, with a timeout of 10 s (vocaro/queuekeeper#255).
+    # ExampleLayout's docs lane: its own command, light, with a timeout of 10 s (vocaro/queuekeeper#255).
     ENG_DOCS = {"command": ["python3", "scripts/eng", "docs", "check"], "resource": "light", "timeout": 10}
     LINKS = {"command": ["python3", "links.py"], "resource": "light", "timeout": 30}
 
@@ -2028,7 +2028,7 @@ class DefaultDocsOnly(Fixture):
             self.assertIn(f"{lane} exited 0 in the queue's checkout, unadmitted, as a check that takes seconds", said)
 
     def test_a_projects_light_docs_lane_runs_beside_a_whole_host_lane(self):
-        """vocaro/queuekeeper#255: on 2026-11-23 MathMLLayout's docs lane, `python3 scripts/eng docs check`, light with
+        """vocaro/queuekeeper#255: on 2026-11-23 ExampleLayout's docs lane, `python3 scripts/eng docs check`, light with
         a timeout of 10 s, waited 25m29s for admission behind whole-host work, since only `qk docs check` ran
         unadmitted. A project's own docs lane that is a quick check needs no listing in queue.quick."""
         self.quick_project(listed=False)
@@ -2120,7 +2120,7 @@ class DefaultDocsOnly(Fixture):
         self.assertNotIn("docs", self.main_files())
 
     def test_an_agent_file_only_change_lands_on_the_docs_check_without_the_gate(self):
-        """vocaro/queuekeeper#255: on 2026-11-23 removing MathMLLayout's CLAUDE.md, which only its docs lane checks,
+        """vocaro/queuekeeper#255: on 2026-11-23 removing ExampleLayout's CLAUDE.md, which only its docs lane checks,
         waited for the full gate. The root agent instructions count as documentation while the toolkit's docs check
         is the docs lane, so removing CLAUDE.md and editing AGENTS.md lands on that check alone, and a broken link in
         AGENTS.md comes back from it, never reaching the gate."""
@@ -2260,8 +2260,8 @@ class DefaultDocsOnly(Fixture):
 
 
 class ImplicitDocsLane(Fixture):
-    """`qk run docs` in a project with no docs lane runs the toolkit's docs check as a lane: offered to the second Mac
-    and admitted like any other (owner's decision, 2026-11-09, vocaro-engineering#305). Queuekeeper has no spelling
+    """`qk run docs` in a project with no docs lane runs the toolkit's docs check as a lane: offered to the other Mac
+    and admitted like any other (owner's decision, 2026-11-09, historical issue 305). Queuekeeper has no spelling
     check, so spelling is a lane like any other, which a project has only when it configures one (vocaro/queuekeeper#69)."""
     OFFERED = SimpleNamespace(status=0)
 
@@ -2317,7 +2317,7 @@ class ImplicitDocsLane(Fixture):
 
 class AheadOfTheQueue(Fixture):
     """qk land's emergency options --front and --no-gate, in every repository with no setting (owner's decision,
-    2026-11-04, vocaro-engineering#163); --no-gate needs a written reason."""
+    2026-11-04, historical issue 163); --no-gate needs a written reason."""
     WHY = "a flaky voice test unrelated to the fix fails the gate"
 
     def setUp(self):

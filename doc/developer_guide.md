@@ -2183,7 +2183,7 @@ The rules above cite these by their labels.
   by a declared way.
 
 The November 19 follow-up ([#232](https://github.com/vocaro/queuekeeper/issues/232)) measured 8%
-whole-host occupancy on the workstation and 15% on build-host, against 40% and 11% on November 15.
+whole-host occupancy on the workstation and 15% on worker, against 40% and 11% on November 15.
 Mean concurrent admissions were 1.7 and 1.4, against 1.4 and 2.2. One-slot admissions had 95th
 percentile waits of 120 s and 5 s on November 19, and 1,571 s and 621 s on November 18. Use both
 days when weighing D4 through D6. Workloads and gate configurations also changed over this period.
@@ -2191,7 +2191,7 @@ For D2 and D3, older records combine ordinary work queued ahead with requests sh
 `qk admissions --wait-breakdown` distinguishes the two on new records and shows the CPU readings
 when guaranteed slots kept a whole-host request out.
 
-On Friday, November 20, whole-host occupancy was 17% on the workstation and 25% on build-host.
+On Friday, November 20, whole-host occupancy was 17% on the workstation and 25% on worker.
 Mean concurrent admissions were 0.7 and 0.8, and admitted one-slot waits reached 179 s and 206 s
 at the 95th percentile. From 20:28 to midnight Pacific, the detailed records charged 9m25s of
 the workstation's whole-host wait time to one-slot work queued ahead, 7m58s to busy guaranteed
@@ -2201,21 +2201,21 @@ two project gates. Detailed blocker records began around 20:27 on both Macs and 
 about 24% and 22% of Friday requests with recorded refusals.
 
 On Monday, November 30, from 09:00 to 17:00 Pacific, both journals covered the same working day
-after build-host returned. `qk admissions usage` counted the following admissions and held time.
+after worker returned. `qk admissions usage` counted the following admissions and held time.
 
 | Mac | Admissions | Time at 0 / 1 / 2 / 3 jobs | Mean jobs | Whole-host occupancy |
 | --- | ---: | --- | ---: | ---: |
 | Workstation | 341 | 52.8% / 40.3% / 6.4% / 0.5% | 0.55 | 6.6% |
-| Build-host | 85 | 63.5% / 32.0% / 4.5% / 0.01% | 0.41 | 26.6% |
+| Worker | 85 | 63.5% / 32.0% / 4.5% / 0.01% | 0.41 | 26.6% |
 
 The wait report had detailed blockers for all 24 whole-host and 77 one-slot requests with
 refusals. On the workstation, whole-host requests waited an estimated 4m57s for guaranteed
-slots with CPU below its limit and 2m41s with CPU at or above it. On build-host, the same
+slots with CPU below its limit and 2m41s with CPU at or above it. On worker, the same
 blockers accounted for 1m54s and 2m21s, with another 5s behind older one-slot work. The
 admitted one-slot p50, p95 and maximum were 0s, 4s and 1m48s on the workstation and 0s, 15s
-and 18m06s on build-host. Another 40 and 13 one-slot requests timed out, respectively. One-slot
+and 18m06s on worker. Another 40 and 13 one-slot requests timed out, respectively. One-slot
 requests spent most of their estimated wait behind a whole-host holder, 44m45s on the workstation
-and 35m26s on build-host.
+and 35m26s on worker.
 
 Use the November 30 window when weighing D2 through D6. One project was its only whole-host
 gate label. The November 15 baseline covers 24 hours and six gate labels. A comparison of
@@ -2229,23 +2229,23 @@ counts withdrawals with a timeout, and the blocker estimates use refused attempt
 | Date | Mac | Mean jobs | Whole-host occupancy | Admitted one-slot requests | One-slot wait p95 | One-slot timeouts |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | Dec 1 | Workstation | 0.39 | 8.4% | 37 | 15m19s | 58 |
-| Dec 1 | Build-host | 0.71 | 16.4% | 80 | 5s | 67 |
+| Dec 1 | Worker | 0.71 | 16.4% | 80 | 5s | 67 |
 | Dec 2 | Workstation | 0.08 | 4.0% | 12 | 12s | 0 |
-| Dec 2 | Build-host | 0.34 | 9.1% | 59 | 7m14s | 0 |
+| Dec 2 | Worker | 0.34 | 9.1% | 59 | 7m14s | 0 |
 | Dec 3 | Workstation | 0.60 | 8.1% | 157 | 5m31s | 11 |
-| Dec 3 | Build-host | 0.32 | 4.5% | 31 | 0s | 8 |
+| Dec 3 | Worker | 0.32 | 4.5% | 31 | 0s | 8 |
 
 On December 1, the largest estimate for one-slot wait on each Mac came from refusals at
-its CPU limit, about 1h41m on the workstation and 13m34s on build-host. On December 2 the
-build-host's largest estimate was also from CPU refusals (33m07s). On December 3 the
-workstation's largest was behind a whole-host holder (about 1h08m). One build-host
+its CPU limit, about 1h41m on the workstation and 13m34s on worker. On December 2 the
+worker's largest estimate was also from CPU refusals (33m07s). On December 3 the
+workstation's largest was behind a whole-host holder (about 1h08m). One worker
 whole-host request on December 2 waited 7m15s, of which an estimated 7m10s was behind older
 one-slot work. All 266 requests with recorded refusals across these six host windows had
 detailed blocker counts.
 
 Two projects were the only whole-host gate labels from the original six in these
 windows. The workstation's two retained journal generations start on November 20, after
-the November 15 baseline. The surviving build-host baseline uses the older wait categories
+the November 15 baseline. The surviving worker baseline uses the older wait categories
 and leaves withdrawal scope unrecorded. The new windows show how the cost varied by Mac
 and day under the current rules. Isolating the effect of the November 17 change would need
 a matching workload and more detailed baseline records.

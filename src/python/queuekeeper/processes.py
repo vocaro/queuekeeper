@@ -23,7 +23,7 @@ LINGER, KILL_AFTER = 60, 10
 # DTServiceHub that xcodebuild starts for a test run, or the ibtoold a build starts. Once launchd has
 # adopted every descendant still running and each is such a program, they are stopped without LINGER:
 # on 2026-11-04 every one of 44 such stops in the queue's lane logs had waited it out, each holding its
-# lane and heavy slot about 70 s after the work ended (vocaro-engineering#154).
+# lane and heavy slot about 70 s after the work ended.
 XCODE_PROGRAM = re.compile(r"[^\s'\"]*/Xcode[^/\s'\"]*\.app/Contents/(?!Developer/usr/bin/xcodebuild(?:\s|$))\S")
 # Seconds a foreground run has between SIGTERM and SIGKILL instead: it restores what it changed on a Mac
 # that keeps its state, VoiceOver first, then collects what it heard.
@@ -33,9 +33,9 @@ FOREGROUND_KILL_AFTER = 120
 # Seconds a stopped command's processes have after SIGKILL before the run is uncertain.
 KILL_WAIT = 5
 # Seconds queuekeeper lets a lane or an `qk admit` command run that declares no limit of its own, so that no run
-# waits forever on a hang: BreezEPUB's tests waited on a thumbnail request from 08:13 on 2026-10-31 with
+# waits forever on a hang: ExampleApp's tests waited on a thumbnail request from 08:13 on 2026-10-31 with
 # none. More than twice the longest admission the log held from 2026-10-27 to 2026-10-31, 53 min of
-# Pagepour's tests; a lane that runs longer says so with its own timeout.
+# ExampleProject's tests; a lane that runs longer says so with its own timeout.
 DEFAULT_LIMIT = 7200
 # Seconds beyond KILL_AFTER that SIGKILL waits while a live admission owner is among the processes,
 # as a nested qk admit in a self lane's script is: it stops its own command, with a KILL_AFTER
@@ -50,7 +50,7 @@ PACE_POLL = 1
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 _stops = []
 # The signals a POSIX shell starts a `cmd &` job with ignored when it has no job control, as a non-interactive
-# zsh or sh does. Every process inherits an ignored signal through exec (vocaro/BreezEPUB#47).
+# zsh or sh does. Every process inherits an ignored signal through exec (historical issue 47).
 BACKGROUND_IGNORED = (signal.SIGINT, signal.SIGQUIT)
 # Seconds supervise waits for a held command's exec once on_start has released it, which covers an
 # interpreter start on a busy host; not measured. Past it the run goes on, and a failed exec then shows
@@ -815,7 +815,7 @@ def _bounded_wait(child, timeout, kill_after, stopping):
 
 def end_tree(child, kill_after=KILL_AFTER):
     """Stop a timed-out root, its process group and every descendant listed below it by parent in its own group
-    or session, as swiftpm-testing-helper runs below `swift test` (vocaro-engineering#387): SIGTERM, then SIGKILL
+    or session, as swiftpm-testing-helper runs below `swift test` (historical issue 387): SIGTERM, then SIGKILL
     after kill_after seconds, or as soon as each has ended. The descendants are listed before the first signal,
     so that one the root's end leaves to launchd is still known, and again at each poll, so that one born
     since is found below a live one. Each is known by PID and start, and a PID that names another process

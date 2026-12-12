@@ -26,7 +26,7 @@ leaves out (vocaro/queuekeeper#504), is retired by an audit record (retirement_p
 baseline, nor evidence for one, and the history lookup passes over it to the run below. The kept run is not changed.
 
 Between 2026-10-01 and 2026-11-18 the projects committed about 100 edits to their lanes' minimumTests, 30 of them
-Pagepour's, the number following the tests rather than guarding them.
+ExampleProject's, the number following the tests rather than guarding them.
 """
 from datetime import datetime, timezone
 import hashlib

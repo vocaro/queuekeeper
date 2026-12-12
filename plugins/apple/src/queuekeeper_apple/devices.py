@@ -15,7 +15,7 @@ def unrecoverable_restoration(entry):
     It may only when the uncertainty is a VoiceOver restoration a session could not verify and nothing else: the
     entry is uncertain with no other reason, its voiceOverRestoration says unverified and was the last thing written
     to it, no earlier recovery of it failed, the run that holds it is still alive, and the original VoiceOver state
-    was recorded under this same lease (owner's decision, 2026-11-12, vocaro/EPUBLib#416)."""
+    was recorded under this same lease (owner's decision, 2026-11-12, historical issue 416)."""
     if not entry.get("uncertain"):
         return "it is not uncertain"
     if entry.get("uncertainReason") or entry.get("state") == "restoration-unverified":

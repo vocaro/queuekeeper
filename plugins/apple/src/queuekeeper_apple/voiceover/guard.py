@@ -21,7 +21,7 @@ BANNER = "Automation Running"
 BANNER_STOP = 123
 # How many times a session runs while the banner stops it. On another Mac, whose System Integrity Protection
 # keeps the banner loaded, the kernel ended it for its 15 MB memory limit and launchd started it again about every
-# 10 s, and VoiceOver moved to a new one in two of EPUBLib's seven sessions there, two of the three at 600 points
+# 10 s, and VoiceOver moved to a new one in two of ExampleLibrary's seven sessions there, two of the three at 600 points
 # (2026-10-30). The owner keeps SIP there and has such sessions run again (owner's decision, 2026-10-30).
 BANNER_ATTEMPTS = 3
 # The signals a stop sends: queuekeeper's, when the dispatching Mac's connection ends or the session asks, is SIGTERM,
