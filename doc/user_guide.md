@@ -2771,7 +2771,9 @@ session. The request stops on its next admission check and exits 75. If its slot
 Queuekeeper reports that the request was already admitted and lets the command continue.
 
 The command applies while the request is waiting for a slot here and while its place is kept here
-between waits and offers to other Macs; the request id is the same throughout. A withdrawal
+between waits and offers to other Macs; the request id is the same throughout. A farm-only
+`--offload-wait` lane also publishes a request on its sender, without holding back local work,
+and can be withdrawn between offers. A withdrawal
 accepted before the next offer ends the request, and nothing runs. Once the work is offered to
 another Mac, or waits or runs there, the command changes nothing, says that withdrawing it there is
 not supported yet (vocaro/queuekeeper#411) and exits 1; `qk admissions now` marks such a request

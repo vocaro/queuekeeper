@@ -4312,10 +4312,12 @@ def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OV
     offered.place.started = offered.started
     deadline, window, said = time.monotonic() + timeout, OVERFLOW_WAIT, None
     places = None
+    offered.place.register_remote_wait(label)
     try:
         while True:
             try:
-                with places.offering() if places else contextlib.nullcontext():
+                with offered.place.kept(lambda: False, every=0), \
+                        (places.offering() if places else contextlib.nullcontext()):
                     return offered.attempt(skip_busy=places is not None)
             except Busy as error:
                 left = deadline - time.monotonic()
@@ -4335,6 +4337,7 @@ def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OV
             window = min(2 * window, OVERFLOW_WAIT_MAX)
     finally:
         if places is not None: places.leave()
+        offered.place.leave()
 
 
 def wait_beside(offered, admit, timeout, companion, release):
