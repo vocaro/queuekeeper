@@ -60,24 +60,26 @@ class AgentResults(unittest.TestCase):
         self.assertFalse(missing["available"])
 
     def test_old_landing_retains_flakes_without_inventing_missing_gate_evidence(self):
-        flake = {"test": "test_example.Example.test_a", "commit": "c" * 40,
-                 "gateLog": "/pruned/gate.log", "rerunLogs": ["/pruned/rerun-1.log", "/pruned/rerun-2.log"],
-                 "mac": "worker", "issue": "https://github.com/vocaro/queuekeeper/issues/142",
-                 "outcome": "The batch landed."}
-        self.entry["flakes"] = [flake]
-        output = io.StringIO()
-        with mock.patch.object(merge_queue, "Queue", return_value=self.queue), contextlib.redirect_stdout(output):
-            self.assertEqual(agent_results.result(self.root, "old-entry", True), 0)
-        found = json.loads(output.getvalue())
-        self.assertEqual(found["flakes"], [{**flake, "reruns": {"status": "passed", "count": 2}}])
-        self.assertEqual(self.entry["flakes"], [flake])
-        self.assertEqual(found["state"], "landed")
-        self.assertIsNone(found["failure"])
-        self.assertIsNone(found["tests"])
-        self.assertIsNone(found["resultsSummary"])
-        self.assertEqual([item["path"] for item in found["artifacts"]], flake["rerunLogs"])
-        self.assertTrue(all(item["kind"] == "rerun-log" and not item["available"]
-                            and item["producedOn"] == "build-host" for item in found["artifacts"]))
+        for producer in ("worker", "build-host"):
+            with self.subTest(producer=producer):
+                flake = {"test": "test_example.Example.test_a", "commit": "c" * 40,
+                         "gateLog": "/pruned/gate.log", "rerunLogs": ["/pruned/rerun-1.log", "/pruned/rerun-2.log"],
+                         "mac": producer, "issue": "https://github.com/vocaro/queuekeeper/issues/142",
+                         "outcome": "The batch landed."}
+                self.entry["flakes"] = [flake]
+                output = io.StringIO()
+                with mock.patch.object(merge_queue, "Queue", return_value=self.queue), contextlib.redirect_stdout(output):
+                    self.assertEqual(agent_results.result(self.root, "old-entry", True), 0)
+                found = json.loads(output.getvalue())
+                self.assertEqual(found["flakes"], [{**flake, "reruns": {"status": "passed", "count": 2}}])
+                self.assertEqual(self.entry["flakes"], [flake])
+                self.assertEqual(found["state"], "landed")
+                self.assertIsNone(found["failure"])
+                self.assertIsNone(found["tests"])
+                self.assertIsNone(found["resultsSummary"])
+                self.assertEqual([item["path"] for item in found["artifacts"]], flake["rerunLogs"])
+                self.assertTrue(all(item["kind"] == "rerun-log" and not item["available"]
+                                    and item["producedOn"] == producer for item in found["artifacts"]))
 
     def test_current_rerun_is_readable_only_for_its_entries_without_changing_gate_counts(self):
         rerun = self.root / "rerun.log"
