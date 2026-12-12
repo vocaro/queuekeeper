@@ -574,6 +574,14 @@ A map from before ranges has no `ranges`, and older code that reads a map with t
   whole lane, as does a file of a path `queue.unread` does not take. There is no parser: a blank line or a comment
   inside a function reaches it.
 
+The Android plugin's recorder (`queuekeeper_android.coverage.Recorder`, vocaro/queuekeeper#492) is one: it records a
+lane that runs `qk emulator-tests`, adds `--record-coverage FOLDER`, and in `read` runs JaCoCo's command line
+(`QUEUEKEEPER_JACOCO_CLI`) on each class's execution file. The report names the covered methods but not where they
+end, so each method's lines come from its class file's `LineNumberTable` (`parse_class`) and, for inlined Kotlin, its
+SMAP (`Smap`). Files are found by package folder and name among `git ls-files`; a file found twice or a class file that
+cannot be read makes the class opaque. Resources, the manifest and Gradle files need no code: no class reads them, so
+`Reach.data` raises `Whole`.
+
 Choosing the test names a narrowed run passes to the lane (Python's `qk run LANE -- NAME...`) is the lane's own
 and is not part of this hook yet; `Worker.narrow` still narrows only `qk unittest` lanes.
 

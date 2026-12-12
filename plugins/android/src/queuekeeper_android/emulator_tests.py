@@ -10,6 +10,10 @@ there and runs `am instrument -r -w`, reading each test's outcome as it streams 
   (queuekeeper_mobile.shards). The classes are listed once, on the first emulator, with the runner's `log` option,
   which lists the tests without running them.
 - `--repeat N` runs the whole set N times on fresh emulators, from the one build.
+- `--record-coverage FOLDER` records which functions each test class enters, for a lane's function map (coverage.py,
+  vocaro/queuekeeper#492): the build has JaCoCo coverage on, and the first kind runs each class in an instrumentation
+  of its own, whose execution file goes into FOLDER. The other kinds run as they do without it. It takes no `--shards`,
+  `--repeat` or `--class`.
 - Each kind's outcome is reported separately, on a line lane_results counts: `Executed N tests, with K tests skipped`.
   The run fails when any kind failed, and is unmeasured when any was: a boot past its limit, an instrumentation that
   died with a test running, or a run that ran no test measures nothing.
@@ -34,7 +38,7 @@ from queuekeeper import lane_results, processes
 from queuekeeper.parallel import RESULTS_VARIABLE, combined, outcome
 from queuekeeper_mobile import devices as device_record, shards
 from queuekeeper_mobile.runner import RunBase
-from . import adb, android_platform, instrumentation, sdk, settings  # noqa: F401 -- switches the platform on
+from . import adb, android_platform, coverage, instrumentation, sdk, settings  # noqa: F401 -- switches the platform on
 from .emulators import pool as emulator_pool
 
 KEPT = "emulator-tests"
@@ -50,6 +54,8 @@ class Run(RunBase):
     def __init__(self, args, root):
         super().__init__(args.logs.resolve())
         self.args, self.root = args, root
+        self.targets = {}      # serial -> the package the tests instrument, the app
+        self.recorded = None   # the recording of coverage this run made, or None
 
     @property
     def statuses(self):
@@ -70,6 +76,11 @@ class Run(RunBase):
         # No daemon: one left running is the run's leftover process, which its supervision stops a minute later.
         command = [str(wrapper), "-p", str(directory), "--no-daemon", f"{module}:assemble{capital}",
                    f"{module}:assemble{capital}AndroidTest", *android["gradleArguments"]]
+        if args.record_coverage:
+            # JaCoCo on in the app the tests run against, from an init script that is not in the project's own files.
+            script = self.logs / "coverage.init.gradle"
+            script.write_text(coverage_script())
+            command += ["--init-script", str(script)]
         log = self.logs / "build.log"
         self.say(f"BUILD {module} {variant} and its instrumented tests; log: {log}")
         started = time.time()
@@ -111,6 +122,7 @@ class Run(RunBase):
         if not own:
             self.finish(kind, 1, f"no instrumentation of {test.name} is listed on {serial}")
             return None
+        self.targets[serial] = own[0].group("target")
         return own[0].group("package"), own[0].group("runner")
 
     def package(self, test, found):
@@ -127,10 +139,10 @@ class Run(RunBase):
         tested = [match.group("package") for match in found if match.group("package").endswith(".test")]
         return tested[0] if len(tested) == 1 else None
 
-    def instrument(self, kind, serial, package, runner, *, tests=(), log):
+    def instrument(self, kind, serial, package, runner, *, tests=(), log, extra=None):
         """Run the instrumentation, keeping its output in log as it streams; the run (instrumentation.Run) and the
         exit status of adb, or None when it passed its limit."""
-        words = instrumentation.command(package, runner, tests=tests, arguments=self.args.arguments)
+        words = instrumentation.command(package, runner, tests=tests, arguments={**self.args.arguments, **(extra or {})})
         command = [sdk.tool("adb"), "-s", serial, "shell", *words]
         run = instrumentation.Run()
         with log.open("w") as stream, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -184,6 +196,8 @@ class Run(RunBase):
             if prepared is None: return None
             package, runner = prepared
             selection = list(args.tests)
+            if args.record_coverage and shard is None and kind == next(iter(args.kinds)):
+                return self.record(kind, lease, package, runner)
             if shard is not None:
                 classes = self.listed(lease.serial, package, runner)
                 timings = self.read_timings(TIMINGS)
@@ -196,6 +210,46 @@ class Run(RunBase):
             self.result(kind, run, status, log, round(time.monotonic() - started))
         finally:
             pool.release(lease, outcome=f"Tested {kind}")
+
+    def record(self, kind, lease, package, runner):
+        """Run each test class of the app in an instrumentation of its own with JaCoCo on, and keep each one's
+        execution file in the recording folder (coverage.py). The classes' outcomes are the kind's, as one run's."""
+        args, serial = self.args, lease.serial
+        target = self.targets[serial]
+        folder = args.record_coverage
+        folder.mkdir(parents=True, exist_ok=True)
+        classes = self.listed(serial, package, runner)
+        merged, statuses, files = instrumentation.Run(finished=True), [], {}
+        log = self.logs / f"{kind}.log"
+        self.say(f"TEST {kind} on {lease.key} ({serial}), one instrumentation for each of {len(classes)} classes, "
+                 f"recording coverage; log: {log}")
+        started = time.monotonic()
+        with log.open("w") as stream:
+            for index, test in enumerate(classes):
+                name = f"{index:04d}.ec"
+                remote = f"files/qk-{name}"
+                part = self.logs / f"{kind}-{index:04d}.log"
+                run, status = self.instrument(kind, serial, package, runner, tests=[test], log=part,
+                                              extra={"coverage": "true", "coverageFile": f"/data/data/{target}/{remote}"})
+                stream.write(part.read_text(errors="replace"))
+                merged.tests += run.tests
+                merged.finished = merged.finished and run.finished
+                merged.crashed = merged.crashed or run.crashed
+                statuses.append(status)
+                try:
+                    data = adb.run(["exec-out", "run-as", target, "cat", remote], serial=serial, text=False,
+                                   timeout=120).stdout
+                except adb.Failed as error:
+                    self.say(f"RECORD {test}: its coverage could not be read: {error}")
+                    continue
+                if data:
+                    (folder / name).write_bytes(data)
+                    files[test] = name
+        status = None if any(each is None for each in statuses) else next((each for each in statuses if each), 0)
+        self.result(kind, merged, status, log, round(time.monotonic() - started))
+        if self.statuses.get(kind) == 0:
+            self.recorded = {"version": 1, "root": str(self.root), "classes": {test: files.get(test) for test in classes},
+                             "classfiles": [str(path) for path in coverage.classfile_folders(self.root, args.android)]}
 
     def result(self, kind, run, status, log, seconds):
         self.keep(kind, run, status, seconds)
@@ -231,6 +285,20 @@ class Run(RunBase):
                 "crashed": run.crashed, "tests": run.tests}, indent=1) + "\n")
         except OSError as error:
             self.say(f"queuekeeper emulator-tests: {kind}'s results were not kept in {folder}: {error}")
+
+
+def coverage_script():
+    """A Gradle init script that turns on JaCoCo coverage for the instrumented tests of every Android module's build
+    types, as `enableAndroidTestCoverage true` in the module's own file would, so that the project's files stay as
+    they are."""
+    return ("allprojects {\n"
+            "  plugins.withId('com.android.application') {\n"
+            "    extensions.getByName('android').buildTypes.configureEach { enableAndroidTestCoverage = true }\n"
+            "  }\n"
+            "  plugins.withId('com.android.library') {\n"
+            "    extensions.getByName('android').buildTypes.configureEach { enableAndroidTestCoverage = true }\n"
+            "  }\n"
+            "}\n")
 
 
 def case_line(kind, case):
@@ -274,6 +342,8 @@ def parse(argv, project):
     parser.add_argument("--repeat", type=int, default=1, help="run the whole set this many times, from one build")
     parser.add_argument("--class", dest="tests", action="append", default=[], metavar="CLASS[#METHOD]",
                         help="run only these tests (repeatable)")
+    parser.add_argument("--record-coverage", type=Path, default=None, metavar="FOLDER",
+                        help="record each test class's JaCoCo coverage in FOLDER, for a lane's function map")
     parser.add_argument("--argument", action="append", default=[], metavar="KEY=VALUE",
                         help="an instrumentation argument, as am instrument -e takes it (repeatable)")
     parser.add_argument("--boot-timeout", type=float, default=emulator_pool.BOOT_TIMEOUT)
@@ -285,6 +355,8 @@ def parse(argv, project):
     args = parser.parse_args(argv)
     if args.shards < 1 or args.repeat < 1: parser.error("--shards and --repeat are at least 1")
     if args.shards > 1 and args.tests: parser.error("--shards packs every class; it takes no --class")
+    if args.record_coverage and (args.shards > 1 or args.repeat > 1 or args.tests):
+        parser.error("--record-coverage records a whole run of one emulator: it takes no --shards, --repeat or --class")
     try:
         args.arguments = dict(pair.split("=", 1) for pair in args.argument)
     except ValueError:
@@ -319,5 +391,7 @@ def main(argv, project=None):
             run.keep_timings(TIMINGS)
             statuses.extend(run.statuses.get(label, 1) for _, label, _ in parts)
     status = combined(statuses)
+    if args.record_coverage and status == 0 and run.recorded:
+        (args.record_coverage / coverage.MANIFEST).write_text(json.dumps(run.recorded, indent=1) + "\n")
     print(f"queuekeeper emulator-tests: {outcome(status)}", flush=True)
     return status

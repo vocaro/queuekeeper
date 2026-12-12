@@ -1321,6 +1321,19 @@ The map sees what runs: a test that reads a file through a program that is not P
 command) is invisible to it, and so are copies of the checkout a test makes elsewhere. The full run on
 `main` is the backstop for both.
 
+#### Android lanes
+
+With the Android plugin, a lane that runs `qk emulator-tests` can set `testMap` too (vocaro/queuekeeper#492). The
+whole run records, with JaCoCo, the Kotlin and Java functions each test class entered, and a function is placed by the
+lines its class file gives it. A change inside a function reaches the classes that entered it; a change that is not
+inside one (a signature, a property initializer, a class header, a companion object's body) reaches every class that
+entered anything in the file; and a change to `res/`, `AndroidManifest.xml`, a Gradle, `libs.versions.toml` or ProGuard
+file, or the input of generated code (`.proto`, Room schemas, KSP) is read by no class and runs the whole lane. A lane
+that tests on several emulators records on the first and selects on all. Recording needs JaCoCo's command line in
+`QUEUEKEEPER_JACOCO_CLI`; see [the plugin's guide](../plugins/android/src/queuekeeper_android/README.md#recording-a-function-map).
+The queue's choice of test names for a lane that is not `qk unittest` is not part of Queuekeeper yet, so such a lane
+records its map but still gates whole.
+
 ### Reusing a passing local gate
 
 A project can opt in on `main` with `queue.reuseGate`. It maps each eligible gate lane to an

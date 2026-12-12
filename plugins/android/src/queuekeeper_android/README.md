@@ -128,6 +128,29 @@ reading each test's outcome as it streams.
 Each kind's per-test outcomes and seconds are kept in the lane's `results/emulator-tests/KIND.json`.
 `qk run` prints them when the lane finishes, after bringing the results back if it ran on another Mac.
 
+### Recording a function map
+
+A lane that runs `qk emulator-tests` and sets `testMap` records, in each whole passing run, which Kotlin and Java
+functions each test class entered (vocaro/queuekeeper#492; [what the map does](../../../../doc/user_guide.md#test-classes-chosen-by-a-function-map)):
+
+```json
+"androidTest": {"command": ["python3", "scripts/qk", "emulator-tests", "--device", "pixel_8"], "testMap": true}
+```
+
+`qk run` adds `--record-coverage FOLDER`. The build then has JaCoCo coverage on, from a Gradle init script of
+Queuekeeper's own, so the project's Gradle files need no change. The first device kind runs each test class in an
+instrumentation of its own (`-e coverage true`), which writes one execution file per class, and any other kind runs as
+it does without recording. Turning the files into a map needs JaCoCo's command line: name `jacococli.jar`, the
+`-nodeps` one, in `QUEUEKEEPER_JACOCO_CLI`; one already in `~/.gradle/caches` is found. Without it the run passes and
+records no map, and the gate stays whole. `--record-coverage` takes no `--shards`, `--repeat` or `--class`.
+
+Each covered method becomes a function spanning the lines of its class file's line table, in the file in the
+checkout (Kotlin code inlined from another file is credited to that file, by the class's SMAP). A signature, a closing
+brace, a property initializer or a class header lies outside every function, so a change there reaches every class that
+entered anything in the file. Resources, the manifest, Gradle and ProGuard files, and generated sources' inputs are
+read by no class, so a change to one runs the whole lane. A class that left no coverage, or whose source file the
+checkout holds twice, always runs.
+
 ## Physical devices
 
 An Android phone is reserved in the same record as an iPhone, under its adb serial, and goes through the same
