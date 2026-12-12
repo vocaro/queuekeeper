@@ -23,7 +23,7 @@
     },
     "dashboard-screenshots": {
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "visibility.test_dashboard_screenshots"],
-      "timeout": 300
+      "timeout": 60
     },
     "sim-key-smoke": {
       "command": ["python3", "scripts/sim-key-smoke"],
