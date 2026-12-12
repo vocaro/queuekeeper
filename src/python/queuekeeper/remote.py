@@ -3536,13 +3536,54 @@ SHARED_PATTERNS = (re.compile(r"/Applications/Xcode[^/]*\.app(/|$)"),)
 PATH_SEPARATOR = re.compile(r"""[\s'"=:;&|()<>]+""")
 
 
+def _path_words(command):
+    """Command words for path checks, reading Python -c source as Python rather than shell words.
+
+    Only string and bytes literals can spell a path in that source: pathlib's / operators and variable names
+    are no paths. Keep argv and unrecognized or unparseable source unchanged, and never evaluate Python."""
+    words = list(map(str, command))
+    if not words or not PYTHON.fullmatch(Path(words[0]).name): return words
+    index = 1
+    while index < len(words):
+        option = words[index]
+        if option == "--check-hash-based-pycs":
+            index += 2
+            continue
+        if not option.startswith("-") or option.startswith("--") or option == "-": return words
+        for position, flag in enumerate(option[1:], 1):
+            if flag == "c":
+                attached = position < len(option) - 1
+                source_index = index if attached else index + 1
+                if source_index >= len(words): return words
+                source = option[position + 1:] if attached else words[source_index]
+                try:
+                    tree = ast.parse(source)
+                except (SyntaxError, ValueError, RecursionError):
+                    return words
+                literals = sorted((node for node in ast.walk(tree)
+                                   if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))),
+                                  key=lambda node: (node.lineno, node.col_offset))
+                values = [os.fsdecode(node.value) for node in literals]
+                try:
+                    if any(b"\0" in os.fsencode(value) for value in values): return words
+                except UnicodeError:
+                    return words  # Escaped literals may be valid Python but invalid filesystem paths.
+                return words[:source_index] + values + words[source_index + 1:]
+            if flag in ("W", "X"):
+                if position == len(option) - 1: index += 1  # Its value is the next word.
+                break
+            if flag not in "bBdEiIOPqRsSuvx": return words  # A module, script or unknown option is not -c source.
+        index += 1
+    return words
+
+
 def local_paths(command, top):
     """Why another Mac cannot run command as it runs here because a word names a path of this Mac's alone, or
     None: an absolute path outside the checkout, such as a session's scratchpad, /private/tmp, /tmp or the toolkit's
     checkout, or one under ~, none of which another Mac has. A path in the checkout says this checkout's path. The
     system tools a command starts or uses as an interpreter are on the Macs: a path under SHARED_PATHS or Xcode, and
     one that is what PATH resolves its name to."""
-    for word in map(str, command):
+    for word in _path_words(command):
         for part in PATH_SEPARATOR.split(word):
             if part.startswith("~"):
                 return f"it names {part}, under this Mac's home, which another Mac's checkout does not hold"
