@@ -833,12 +833,16 @@ class WaiterTests(Namespace):
             with local:
                 self.assertEqual(resources.withdraw(waiter["request"], out=lambda _: None), 0)
         with patch.dict(os.environ, {"CODEX_THREAD_ID": "farm-wait-owner"}), \
+                patch.object(resources, "work_origin", return_value={"repository": "farm-project"}), \
                 patch.object(remote, "lane_offer", return_value=offered), \
                 patch.object(remote.time, "sleep", side_effect=withdraw_between_offers):
             for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
             with self.assertRaises(resources.Withdrawn):
                 remote.wait_on_farm(Path.cwd(), {}, "gate", [], None, ["fake"], "farm gate")
         offered.attempt.assert_called_once()
+        entries, _unread = resources.read_log()
+        withdrawn, = [entry for entry in entries if entry.get("outcome") == "withdrawn"]
+        self.assertEqual(withdrawn["origin"], {"repository": "farm-project"})
         self.assertFalse((self.directory / resources.QUEUE).exists())
 
     def test_farm_only_offer_refuses_withdrawal_and_removes_its_sender_record_on_exit(self):
@@ -857,6 +861,71 @@ class WaiterTests(Namespace):
             for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
             self.assertEqual(remote.wait_on_farm(Path.cwd(), {}, "gate", [], None, ["fake"], "farm gate"), 0)
         self.assertFalse((self.directory / resources.QUEUE).exists())
+
+    def test_a_failed_liveness_read_does_not_erase_other_waiters_or_accepted_withdrawals(self):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        first = {"identity": "first", "pid": 1, "start": "first start"}
+        cancelled = {"identity": "cancelled", "pid": 2, "start": "second start", "withdrawRequested": True}
+        resources.record_queue(self.directory / resources.QUEUE, [first, cancelled])
+        with patch.object(resources, "queued_alive", side_effect=[OSError("process query denied"), True]):
+            self.assertEqual(resources.queued_requests(self.directory / resources.QUEUE), [first, cancelled])
+        self.assertEqual(json.loads((self.directory / resources.QUEUE).read_text())["waiters"], [first, cancelled])
+
+    def test_a_missing_start_read_retains_live_or_uninspectable_waiters_but_not_proved_dead_ones(self):
+        waiter = {"pid": 123, "start": "known start"}
+        with patch.object(resources, "process_start", return_value=None):
+            with patch.object(resources.os, "kill", return_value=None):
+                self.assertTrue(resources.queued_alive(waiter))
+            with patch.object(resources.os, "kill", side_effect=PermissionError("denied")):
+                self.assertTrue(resources.queued_alive(waiter))
+            with patch.object(resources.os, "kill", side_effect=ProcessLookupError("ended")):
+                self.assertFalse(resources.queued_alive(waiter))
+        with patch.object(resources, "process_start", return_value="a different known start"):
+            self.assertFalse(resources.queued_alive(waiter))
+
+    def test_accepted_withdrawal_survives_a_queue_entry_lost_before_the_next_check(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            place, first = self.keep_place_between_waits()
+            request = place.request
+            self.assertEqual(resources.withdraw(request, out=lambda _: None), 0)
+            # Another client can prune a transient queue entry; acceptance must remain binding.
+            (self.directory / resources.QUEUE).unlink()
+            second = resources.Admission("Queued gate", whole_host=True, place=place)
+            with self.assertRaises(resources.Withdrawn): second._attempt()
+            with patch.object(resources, "inherited", return_value=True):
+                with self.assertRaises(resources.Withdrawn): second.__enter__()
+            with self.assertRaises(resources.Withdrawn):
+                with place.kept(lambda: True, every=0): self.fail("offered withdrawn work")
+            self.assertIsInstance(second._withdraw(TimeoutError("wait expired")), resources.Withdrawn)
+
+    def test_an_unwritten_receipt_is_not_an_accepted_withdrawal_and_stale_receipts_do_not_cancel(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            place, first = self.keep_place_between_waits()
+            request = place.request
+            said = []
+            with patch.object(resources, "publish_guard", side_effect=OSError("receipt write failed")):
+                with self.assertRaises(OSError): resources.withdraw(request, out=said.append)
+            self.assertEqual(said, [])
+            queued, = json.loads((self.directory / resources.QUEUE).read_text())["waiters"]
+            self.assertNotIn("withdrawRequested", queued)
+            self.assertEqual(resources.withdraw(request, out=lambda _: None), 0)
+            receipt_path = self.directory / "admission-withdrawals" / f"{request}.json"
+            receipt = json.loads(receipt_path.read_text())
+            for field, value in [("start", "another process incarnation"), ("identity", "another place"),
+                                 ("request", "another request"), ("pid", os.getpid() + 1)]:
+                receipt_path.write_text(json.dumps({**receipt, field: value}))
+                self.assertFalse(resources.withdrawal_requested(self.directory, request, place.identity))
+            receipt_path.write_text(json.dumps(receipt))
+            self.assertTrue(resources.withdrawal_requested(self.directory, request, place.identity))
+            with patch.object(resources, "process_start", return_value=None):
+                with self.assertRaises(RuntimeError):
+                    resources.withdrawal_requested(self.directory, request, place.identity)
 
     def test_only_its_session_can_withdraw_a_waiter_and_the_request_cannot_take_a_newly_freed_slot(self):
         from queuekeeper import cli

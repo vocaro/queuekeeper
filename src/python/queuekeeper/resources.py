@@ -883,6 +883,26 @@ QUEUE = "exclusive-queue.json"
 KEEPER_JOIN = 5
 
 
+def queued_alive(record):
+    """Retain an uncertain waiting process; only absence or a different known start removes it.
+
+    This is queue sanitation, not permission to reclaim a guard owner's resources.
+    """
+    pid = record["pid"]
+    if type(pid) is not int or pid <= 0 or not isinstance(record.get("start"), str):
+        raise ValueError("invalid queued process identity")
+    start = process_start(pid)
+    if start is not None:
+        return start == record["start"]
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def queued_requests(queue):
     """The live queued requests, first come first. The caller holds the coordination lock.
 
@@ -891,16 +911,47 @@ def queued_requests(queue):
     """
     try:
         recorded = json.loads(Path(queue).read_text())["waiters"]
-        live = [waiter for waiter in recorded if running(waiter)]
+        if not isinstance(recorded, list): raise ValueError("the admission queue is not a list")
     except FileNotFoundError:
         return []
     except (OSError, ValueError, KeyError, TypeError):
-        # Only admission writes the queue, atomically. Losing an unreadable queue's order
-        # stops nobody: each live request records itself again at its next attempt.
-        recorded, live = None, []
+        # Only admission writes the queue, atomically. A requester can reconstruct its place;
+        # an accepted withdrawal is also retained independently of this transient file.
+        recorded = None
+    live = []
+    for waiter in recorded or []:
+        try:
+            if queued_alive(waiter): live.append(waiter)
+        except (OSError, subprocess.SubprocessError):
+            # Failure to inspect one process proves nobody dead. In particular it must not
+            # discard another request's accepted withdrawal flag along with the whole queue.
+            live.append(waiter)
+        except (KeyError, TypeError, ValueError):
+            continue  # A malformed entry establishes no request identity.
     if live != recorded:
         record_queue(queue, live)
     return live
+
+
+def withdrawal_requested(directory, request, identity):
+    """An accepted withdrawal survives removal/reconstruction of its transient queue entry.
+
+    Match the exact request, place and live process incarnation: an old receipt cannot
+    cancel another process or a later request that happens to reuse its PID.
+    """
+    try:
+        receipt = json.loads((directory / "admission-withdrawals" / f"{request}.json").read_text())
+    except FileNotFoundError:
+        return False
+    if not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1:
+        raise ValueError("the accepted admission withdrawal receipt is unreadable; nothing may run")
+    if (receipt.get("request") != request or receipt.get("identity") != identity
+            or receipt.get("pid") != os.getpid()):
+        return False
+    start = process_start(os.getpid())
+    if start is None:
+        raise RuntimeError("cannot verify the accepted admission withdrawal's process; nothing may run")
+    return receipt.get("start") == start
 
 
 def record_queue(queue, waiters):
@@ -1029,13 +1080,15 @@ class Place:
         if not start:
             raise OSError("the farm wait's process identity cannot be read")
         self.request = uuid.uuid4().hex
-        self.profile = {"kind": "heavy", "label": label[:LABEL_LIMIT]}
+        origin = work_origin()
+        self.profile = {"kind": "heavy", "label": label[:LABEL_LIMIT], **({"origin": origin} if origin else {})}
         with (directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             waiters = queued_requests(directory / QUEUE)
             waiters.append({"identity": self.identity, "request": self.request, "pid": os.getpid(),
                             "start": start, "label": label[:LABEL_LIMIT], "queuedAt": self.started,
-                            "seen": 0, "ordinary": True, "withdrawOwner": owner})
+                            "seen": 0, "ordinary": True, "withdrawOwner": owner,
+                            **({"origin": origin} if origin else {})})
             record_queue(directory / QUEUE, waiters)
 
     def _offered(self, offering):
@@ -1044,22 +1097,23 @@ class Place:
         ends the request here instead: it logs it withdrawn, leaves the queue and raises Withdrawn, so that no offer
         is made. Nothing that goes wrong leaving an offer may stop the work."""
         directory = slot_directory()
-        if not (directory / QUEUE).exists(): return
+        directory.mkdir(parents=True, exist_ok=True)
         with (directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             waiters = queued_requests(directory / QUEUE)
             mine = next((waiter for waiter in waiters if waiter["identity"] == self.identity), None)
-            if mine is None: return
             if not offering:
-                if mine.pop("offer", None) is not None: record_queue(directory / QUEUE, waiters)
+                if mine is not None and mine.pop("offer", None) is not None: record_queue(directory / QUEUE, waiters)
                 return
-            if mine.get("withdrawRequested") is True:
+            if ((self.request and withdrawal_requested(directory, self.request, self.identity))
+                    or (mine is not None and mine.get("withdrawRequested") is True)):
                 record_queue(directory / QUEUE, [waiter for waiter in waiters if waiter["identity"] != self.identity])
                 append_log({"event": "withdrawn", "identity": self.request or self.identity, "pid": os.getpid(),
                             "outcome": "withdrawn", "waited": round(max(0.0, time.time() - self.started), 3),
                             "holders": None, "load": None, "busy": None, **(self.profile or {"kind": "heavy", "label": ""})})
                 raise Withdrawn(f"admission request {self.request or self.identity} was withdrawn before it was "
                                 "offered to another Mac; nothing ran")
+            if mine is None: return
             mine["offer"] = True
             record_queue(directory / QUEUE, waiters)
 
@@ -1496,6 +1550,8 @@ class Admission:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             waiters = self._waiters() if self.queued else []
             mine = next((waiter for waiter in waiters if waiter.get("request") == self.request), None)
+            if withdrawal_requested(self.directory, self.request, self.queued_as):
+                error = self._withdrawn()
             # A withdrawal accepted before the timeout must end the run, including any further farm offers.
             if mine is not None and mine.get("withdrawRequested") is True and not isinstance(error, Withdrawn):
                 error = self._withdrawn()
@@ -1778,6 +1834,8 @@ class Admission:
                 busy = self.busy[0]
                 self.busies = [busy, busy, busy] if self.busies is None else [self.busies[0], busy, max(self.busies[2], busy)]
             waiters = self._waiters()
+            if withdrawal_requested(self.directory, self.request, self.queued_as):
+                raise self._withdrawn()
             mine = next((waiter for waiter in waiters if waiter["identity"] == self.queued_as), None)
             if mine is not None and mine.get("request") == self.request and mine.get("withdrawRequested") is True:
                 raise self._withdrawn()
@@ -1938,6 +1996,8 @@ class Admission:
             return True
 
     def __enter__(self):
+        if withdrawal_requested(self.directory, self.request, self.queued_as):
+            raise self._withdrawn()
         if inherited(self.exclusive, self.model):
             self.reused = True
             return self
@@ -3633,6 +3693,13 @@ def withdraw(request, out=print):
                 "changed: it was not stopped, and it may still be admitted there. Interrupt its `qk run` or "
                 "`qk admit` process to stop it, as its session started it.")
             return 1
+        receipts = directory / "admission-withdrawals"
+        receipts.mkdir(mode=0o700, exist_ok=True)
+        # Only records whose process is proved ended may go; acceptance stays binding while it lives.
+        with contextlib.suppress(Exception): sweep_waits(receipts)
+        publish_guard(receipts / f"{request}.json",
+                      {"schemaVersion": 1, "request": request, "identity": waiter.get("identity"),
+                       "pid": pid, "start": start, "withdrawOwner": stored})
         if waiter.get("withdrawRequested") is not True:
             waiter["withdrawRequested"] = True
             record_queue(directory / QUEUE, waiters)

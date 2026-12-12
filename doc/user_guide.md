@@ -2769,6 +2769,9 @@ To give up a request still waiting on this Mac, get its request id from `qk admi
 (`request` in the JSON), then run `qk admissions withdraw REQUEST` from the same agent or shell
 session. The request stops on its next admission check and exits 75. If its slot was granted first,
 Queuekeeper reports that the request was already admitted and lets the command continue.
+An accepted withdrawal is also recorded independently of the transient queue entry, bound to
+its request, place and process incarnation. Rebuilding that entry cannot undo acceptance.
+Receipts remain while their process lives; cleanup removes only those whose process is proved ended.
 
 The command applies while the request is waiting for a slot here and while its place is kept here
 between waits and offers to other Macs; the request id is the same throughout. A farm-only
