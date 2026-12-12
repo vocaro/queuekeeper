@@ -208,6 +208,9 @@ def main(argv):
     try:
         if checking:
             from . import check
+            from queuekeeper import cli
+            try: cli.load_plugins(["--project", argv[1]])  # for the checks `qk doctor` fails on (check.doctor_errors)
+            except Exception as error: log(f"the plugins of {argv[1]} could not be loaded for the check: {error}")  # noqa: BLE001
             findings, _ = check.check(argv[1])
             return int(any(finding["signal"] == rules.CHECK_FAILED for finding in findings))
         else: deliver(argv[0])

@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- With the notify feature on, a device declared always reachable (`--absent error`) that no Mac reaches now raises an alert through the `stuck` rule, titled "Doctor reports an error", once `qk doctor` has reported it for five minutes. Before, the error showed only in `qk doctor`, `qk devices status` and `qk queue health` (vocaro/queuekeeper#518).
 - `qk simulator-pool take` and runs that take a pool member reset from its template now erase the member and boot it once more when `simctl boot` rejects the copy with EINVAL (exit 22), before moving to another member (vocaro/queuekeeper#417).
 - Set `QUEUEKEEPER_CHECKOUTS_DIR` to an absolute directory in a farm Mac's login shell to locate its Queuekeeper and sibling checkouts elsewhere than `~/Development`. Update every sending Queuekeeper first; older versions use the old location.
 - Queuekeeper's own `gate` timeout is 5100 s, and `plugin-lists`, `setup-examples` and `dashboard-screenshots` are 60 s, sized from retained passing runs (vocaro/vocaro-engineering#631).

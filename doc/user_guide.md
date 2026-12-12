@@ -4183,6 +4183,13 @@ declared way for 300 seconds, counted from the first reading that missed it. The
 `offline` is reported as offline, with no error or alert. If a Mac could not be read, the device is
 "not known" rather than unreachable.
 
+A device declared `error` that stays unreachable reaches the owner too. With the
+[notify feature](#the-notify-feature) on and its `stuck` rule on, the scheduled check reads the errors
+`qk doctor` would fail on, and once one has lasted five minutes it tells every channel that is on,
+once, as "Doctor reports an error" with the device's words and how long it has been unreached. It tells again
+only if the device is reached and goes missing again. Without notify, the error shows only where someone
+looks: `qk doctor`, `qk devices status` and `qk queue health`.
+
 **Where a run on a declared device starts.** A lane whose `devices`, or device pass, names a declared
 device runs only on a Mac that reaches every such device by a declared way. Before it is admitted,
 `qk run` reads every Mac and prints the Mac and the way to each device. Its receipt keeps them as
@@ -5167,7 +5174,7 @@ qk notify check           # look for a stuck queue now
 | `held-owner` | The queue stopped for a cause only you can fix | On |
 | `held-session` | The queue stopped for a cause an agent fixes | Off |
 | `came-back` | An entry failed its gate or conflicts with `main` | On |
-| `stuck` | A gate is stuck or the queue's doctor finds the queue stuck | On |
+| `stuck` | A gate is stuck, the queue's doctor finds the queue stuck, or `qk doctor` reports an error, such as a [declared device](#declared-devices) no Mac reaches | On |
 | `flaky` | A failed test passed alone | On |
 | `ungated` | An entry landed without the gate | On |
 | `landed` | An entry landed | Off |

@@ -500,6 +500,38 @@ class Checking(Settings, test_merge_queue.Fixture):
         self.assertEqual(self.look(check.PERSIST), ([], 0))
         self.assertEqual(self.sent, [])
 
+    def declared_device_error(self, errors):
+        """Plugin doctor checks as the mobile plugin registers its declared devices: errors fail doctor."""
+        def declared(root, config): return list(errors), []
+        for patcher in (patch.object(plugins, "DOCTOR_CHECKS", [declared]),
+                        patch.dict(plugins.DOCTOR_WITHOUT_REPAIRS, {declared: declared})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_declared_device_no_mac_reaches_is_told_once_it_has_lasted_in_words_of_its_own(self):
+        words = "iPad, declared always reachable, is reached by no Mac since 2026-12-10T15:36:57+00:00"
+        self.declared_device_error([words])
+        self.assertEqual(self.look(1000.0)[1], 0)
+        self.assertEqual(self.look(1000.0 + check.PERSIST)[1], 1)
+        self.assertEqual(self.look(1000.0 + check.PERSIST + 3600)[1], 0)
+        notice_, = self.sent
+        self.assertEqual((notice_["title"], notice_["level"], notice_["rule"]), (rules.DOCTOR_ERROR, rules.URGENT, "stuck"))
+        self.assertIn(words, notice_["body"])
+
+    def test_a_declared_device_reached_again_is_not_told_and_one_that_returns_is_told_again(self):
+        self.declared_device_error(["iPad, declared always reachable, is reached by no Mac"])
+        self.look(0.0)
+        with patch.object(plugins, "DOCTOR_CHECKS", []): self.look(check.PERSIST - 1)
+        self.assertEqual(self.look(check.PERSIST + 10)[1], 0)
+        self.assertEqual(self.look(2 * check.PERSIST + 20)[1], 1)
+
+    def test_a_doctor_check_that_cannot_run_neither_tells_nor_stops_the_look(self):
+        def broken(root, config): raise OSError("record unreadable")
+        with patch.object(plugins, "DOCTOR_CHECKS", [broken]), \
+                patch.dict(plugins.DOCTOR_WITHOUT_REPAIRS, {broken: broken}):
+            self.assertEqual(self.look(0.0), ([], 0))
+        self.assertIn("record unreadable", deliver.log_path().read_text())
+
     def test_the_rule_turned_off_tells_of_nothing(self):
         self.configure(rules_={"stuck": False})
         self.found = [self.finding()]
