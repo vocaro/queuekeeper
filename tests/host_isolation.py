@@ -180,6 +180,7 @@ os.environ.pop(cli.trial.VARIABLE, None)
 # Nor does a test start as a process that restarted itself because the suite was started by one
 # (restartable.RESTARTED): `qk serve` would not open its page. A test of a restart sets it itself.
 os.environ.pop("QUEUEKEEPER_RESTARTED", None)
+os.environ.pop(remote.PRESERVE_RESULTS_VARIABLE, None)
 # Nor does the owner's switch that turns Claude Code's guard off (agent_hooks.GUARD_SWITCH) reach a test of the guard,
 # which a suite run from a session with the guard off would inherit. A test of the switch sets it itself.
 os.environ.pop("QUEUEKEEPER_GUARD", None)

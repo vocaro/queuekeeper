@@ -8753,6 +8753,117 @@ class DispatchResultsTests(unittest.TestCase):
             self.filed("20261029T120005Z-105", passing)
         self.assertEqual(self.kept(), ["20261029T120002Z-103", odd.name, unread.name, "20261029T120005Z-105"])
 
+    def test_selected_dispatches_keep_receipts_and_returned_results_until_released(self):
+        root = Path(self.temp.name) / "project"
+        self.base = root / ".build/queuekeeper/remote"
+        passing = {"exitStatus": 0, "receipt": {"outcome": "passed"}}
+        with contextlib.redirect_stderr(StringIO()) as error:
+            with patch.dict(os.environ, {remote.PRESERVE_RESULTS_VARIABLE: "1"}):
+                first = self.filed("20261029T120000Z-101", passing)
+                (first / "results").mkdir()
+                (first / "results/evidence.json").write_text('{"tests": 15}\n')
+                second = self.filed("20261029T120001Z-102", passing)
+            ordinary = self.filed("20261029T120002Z-103", passing)
+            self.filed("20261029T120003Z-104", passing)
+        self.assertFalse(ordinary.exists())
+        self.assertEqual(json.loads((first / "source.json").read_text())["result"], passing)
+        self.assertEqual((first / "results/evidence.json").read_text(), '{"tests": 15}\n')
+        self.assertTrue((second / "source.json").is_file())
+        self.assertIn(f"qk remote release-results admit {first.name}", error.getvalue())
+        arguments = ["--project", str(root), "remote", "release-results", "admit", first.name]
+        with contextlib.redirect_stdout(StringIO()) as said:
+            self.assertEqual(cli.main(arguments), 0)
+            self.assertEqual(cli.main(arguments), 0)
+        self.assertIn("ordinary state-based cleanup", said.getvalue())
+        self.assertTrue(first.exists())  # Releasing preservation does not delete evidence.
+        self.assertFalse((first / remote.PRESERVE_RESULTS).exists())
+        with contextlib.redirect_stderr(StringIO()):
+            self.filed("20261029T120004Z-105", passing)
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        self.assertEqual((self.base / "admit/output.log").read_text(), "ran 20261029T120004Z-105\n")
+
+    def test_preservation_is_marked_before_overlapping_dispatches_publish_and_prune(self):
+        inside, release, second_started = threading.Event(), threading.Event(), threading.Event()
+        copying = shutil.copytree
+        passing = {"result": {"exitStatus": 0, "receipt": {"outcome": "passed"}}}
+
+        def copy(source, destination, **options):
+            if source.name == "20261029T120000Z-101":
+                self.assertTrue((source / remote.PRESERVE_RESULTS).is_file())
+                inside.set()
+                self.assertTrue(release.wait(stretched(30)))
+            return copying(source, destination, **options)
+
+        def file_second():
+            second_started.set()
+            return remote.file_results(self.base, "admit", "20261029T120001Z-102", self.staged("second"),
+                                       passing, preserve=False)
+
+        with patch.object(remote.shutil, "copytree", side_effect=copy), \
+                patch.object(remote.lane_wait, "alive", return_value=False), \
+                contextlib.redirect_stderr(StringIO()), ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(remote.file_results, self.base, "admit", "20261029T120000Z-101",
+                                    self.staged("first"), passing, preserve=True)
+            try:
+                self.assertTrue(inside.wait(stretched(30)))
+                second = executor.submit(file_second)
+                self.assertTrue(second_started.wait(stretched(30)))
+            finally:
+                release.set()
+            first, second = first.result(stretched(30)), second.result(stretched(30))
+        self.assertEqual((first / "output.log").read_text(), "ran first\n")
+        self.assertEqual(json.loads((first / "source.json").read_text()), passing)
+        self.assertEqual((second / "output.log").read_text(), "ran second\n")
+        self.assertFalse((second / remote.PRESERVE_RESULTS).exists())
+        self.assertEqual((self.base / "admit/output.log").read_text(), "ran second\n")
+
+    def test_a_sender_lost_just_after_filing_a_returned_receipt_leaves_selected_evidence_preserved(self):
+        passing = {"exitStatus": 0, "receipt": {"outcome": "passed"}}
+        staging = self.staged("interrupted")
+        (staging / "source.json").write_text(json.dumps({"result": passing}))
+        rename = Path.rename
+
+        def interrupted(source, destination):
+            result = rename(source, destination)
+            if source == staging: raise RuntimeError("sender ended after rename")
+            return result
+
+        with patch.object(Path, "rename", new=interrupted), self.assertRaisesRegex(RuntimeError, "sender ended"):
+            remote.file_results(self.base, "admit", "20261029T120000Z-101", staging, preserve=True)
+        own = self.base / remote.DISPATCHES / "admit/20261029T120000Z-101"
+        with contextlib.redirect_stderr(StringIO()):
+            self.filed("20261029T120001Z-102", passing)
+        self.assertEqual(json.loads((own / "source.json").read_text()), {"result": passing})
+        self.assertEqual((own / "output.log").read_text(), "ran interrupted\n")
+
+    def test_preservation_validates_the_caller_setting_before_sending_any_work(self):
+        for value, expected in [("0", False), ("1", True)]:
+            with self.subTest(value=value), patch.dict(os.environ, {remote.PRESERVE_RESULTS_VARIABLE: value}):
+                self.assertIs(remote.preserve_results(), expected)
+        for value in ("", "true", "yes", "2"):
+            with self.subTest(value=value), patch.dict(os.environ, {remote.PRESERVE_RESULTS_VARIABLE: value}), \
+                    patch.object(remote, "git", side_effect=AssertionError("prepared a commit")), \
+                    patch.object(remote, "ssh", side_effect=AssertionError("contacted another Mac")):
+                with self.assertRaisesRegex(ValueError, "must be 0 or 1"):
+                    remote.execute(Path(self.temp.name), {}, "fake", ["true"])
+
+    def test_release_rejects_other_paths_and_does_not_follow_a_dispatch_link(self):
+        root = Path(self.temp.name) / "project"
+        base = root / ".build/queuekeeper/remote"
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        marker = outside / remote.PRESERVE_RESULTS
+        marker.touch()
+        runs = base / remote.DISPATCHES / "admit"
+        runs.mkdir(parents=True)
+        (runs / "linked").symlink_to(outside, target_is_directory=True)
+        for lane, dispatch in [("../outside", "one"), ("admit", "../outside"), ("admit", "."),
+                               ("admit", "linked"), ("admit", "missing")]:
+            with self.subTest(lane=lane, dispatch=dispatch), self.assertRaises(ValueError):
+                remote.release_results(root, lane, dispatch)
+        self.assertTrue(marker.is_file())
+
     def test_two_dispatches_in_one_second_of_one_process_each_keep_their_own(self):
         with contextlib.redirect_stderr(StringIO()):
             first = remote.file_results(self.base, "admit", "20261029T130000Z-1", self.staged("a"))

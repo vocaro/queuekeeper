@@ -1994,6 +1994,10 @@ def perform(argv, report):
         "exactly this commit; a snapshot's run never counts")
     remote_passed.add_argument("lane")
     remote_passed.add_argument("--commit", default="HEAD")
+    remote_release = operations.add_parser("release-results", help="after archiving a preserved dispatch, let "
+        "ordinary state-based cleanup apply to its private returned results; deletes no results now")
+    remote_release.add_argument("lane")
+    remote_release.add_argument("dispatch")
     remote_prune = operations.add_parser("prune-results", help="remove the lane results kept by commit beside the "
         f"receipts in the repository's Git directory that the rule reclaims, which {remote.KEPT_RESULTS_RULE}; "
         "qk disk lists them")
@@ -2126,6 +2130,8 @@ def perform(argv, report):
         # The store is the repository's, named by any checkout of it, and qk disk runs this for every project.
         if args.action == "remote" and args.operation == "prune-results":
             return remote.prune_results_main(args.checkout or root, args.dry_run)
+        if args.action == "remote" and args.operation == "release-results":
+            return remote.release_results(root, args.lane, args.dispatch)
         config = working_configuration(root)
         # A project that needs a newer Queuekeeper than this Mac's is told so by each command that reads it (#351);
         # doctor gives it as a warning instead.

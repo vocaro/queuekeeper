@@ -1431,6 +1431,11 @@ the Apple plugin on the sending Mac come from the same revision:
 - **Output** streams back as written, into `.build/queuekeeper/remote/LANE/`. Each dispatch also
   has its own copy in `.build/queuekeeper/remote/.dispatches/LANE/TIME-PID/`, kept by its state
   (`remote.superseded`, see [the user guide](user_guide.md#following-a-direct-run-on-another-mac));
+  `QUEUEKEEPER_PRESERVE_REMOTE_RESULTS=1` marks a selected private dispatch directory with
+  `.preserve-results` under the filing lock, before publishing the latest results. The marker
+  excludes it from pruning until the caller archives it and runs `qk remote release-results LANE ID`,
+  which removes the marker under that same lock. This applies
+  only to returned results on the sender; the receiver needs no protocol change.
   `LANE/` holds whichever ended last, so summaries and plugin results are always read from the
   run's own dispatch.
 - **Exit status** is the work's, or 1 for a run stopped before the work began.
