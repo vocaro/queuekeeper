@@ -91,7 +91,7 @@ def git(directory, *arguments):
 
 def fetch_main(checkout):
     """Fetch checkout's origin/main: None, or why it could not be fetched."""
-    try: git(checkout, "fetch", "--no-tags", "--quiet", "origin", f"refs/heads/main:{MAIN}")
+    try: git(checkout, "fetch", "--no-tags", "origin", f"+refs/heads/main:{MAIN}")
     except Unpinned as error: return str(error)
     return None
 

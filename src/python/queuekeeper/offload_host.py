@@ -4226,7 +4226,7 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
             return None, f"`git {name}` did not finish in {round(allowed)}s"
         if child.returncode:
             return None, f"`git {' '.join(arguments)}` exited {child.returncode}: " + \
-                ((stderr.strip().splitlines() or ["no output"])[-1])
+                ((stderr.strip().splitlines() or stdout.strip().splitlines() or ["no output"])[-1])
         return stdout.strip(), None
 
     def ended(state, reason=None, **more):
@@ -4274,9 +4274,12 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
         want = request.get("want")
         if want and run("merge-base", "--is-ancestor", want, "HEAD")[0] is not None:
             return ended("current", fetched=False)
-        _, why = run("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main",
+        # Forced and not quiet: origin/main here is only a remote-tracking ref, which a force-push to main leaves
+        # diverged, and git rejects that update without the plus. --quiet then hides the rejection, leaving exit 1 and
+        # no words (vocaro/queuekeeper#527), so what git says is kept.
+        _, why = run("fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
                      limit=UPDATE_FETCH_SECONDS)
-        if why: return ended("failed", f"fetching origin's main failed: {why}")
+        if why: return ended("failed", f"fetching origin's main failed, so it stays at {head[:12]}: {why}")
         upstream, why = run("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
         if upstream is None: return ended("failed", why)
         behind, why = run("rev-list", "--count", f"HEAD..{upstream}")

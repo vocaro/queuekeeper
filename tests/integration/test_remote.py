@@ -11367,9 +11367,38 @@ class ToolkitUpdateTests(unittest.TestCase):
         git(self.checkout, "remote", "set-url", "origin", str(self.base / "nowhere.git"))
         found = self.update()
         self.assertEqual(found["state"], "failed", found)
-        self.assertIn("fetching origin's main failed: `git fetch", found["reason"])
+        self.assertIn("fetching origin's main failed, so it stays at", found["reason"])
+        self.assertIn("`git fetch", found["reason"])
         self.assertEqual(self.head(), self.start)
         self.assertTrue(remote.toolkit_line("fake", found)[1])
+
+    def test_a_force_pushed_main_is_fetched_and_followed_not_refused_silently(self):
+        """A quiet fetch of a diverged remote-tracking ref exited 1 with no words (vocaro/queuekeeper#527)."""
+        land(self.seed, "one.txt")
+        self.assertEqual(self.update()["state"], "updated")
+        git(self.seed, "reset", "-q", "--hard", "HEAD~1")
+        (self.seed / "other.txt").write_text("other\n")
+        tip = commit_all(self.seed)
+        git(self.seed, "push", "-q", "--force", "origin", "main")
+        found = self.update()
+        self.assertNotEqual(found["state"], "failed", found)
+        self.assertEqual(found.get("upstream"), tip, found)
+
+    def test_a_fetch_that_exits_1_without_a_word_says_so_and_names_the_revision_it_stays_at(self):
+        land(self.seed)
+        real = subprocess.Popen
+
+        def popen(command, *args, **keywords):
+            if "fetch" in command:
+                return real(["sh", "-c", "exit 1"], *args, **keywords)
+            return real(command, *args, **keywords)
+
+        with patch.object(offload_host.subprocess, "Popen", popen):
+            found = self.update()
+        self.assertEqual(found["state"], "failed", found)
+        self.assertIn(f"stays at {self.start[:12]}", found["reason"])
+        self.assertIn("exited 1: no output", found["reason"])
+        self.assertEqual(self.head(), self.start)
 
     def test_a_fetch_that_hangs_ends_at_the_deadline_with_what_it_started(self):
         land(self.seed)

@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A shared checkout refresh no longer fails with exit 1 and no output when origin's `main` was force-pushed: it fetches `main` forcibly, and any failure now names git's own words and the revision the checkout stays at (vocaro/queuekeeper#527).
 - `qk simulator-pool take` and runs that take a pool member reset from its template now erase the member and boot it once more when `simctl boot` rejects the copy with EINVAL (exit 22), before moving to another member (vocaro/queuekeeper#417).
 - Set `QUEUEKEEPER_CHECKOUTS_DIR` to an absolute directory in a farm Mac's login shell to locate its Queuekeeper and sibling checkouts elsewhere than `~/Development`. Update every sending Queuekeeper first; older versions use the old location.
 - Queuekeeper's own `gate` timeout is 5100 s, and `plugin-lists`, `setup-examples` and `dashboard-screenshots` are 60 s, sized from retained passing runs (vocaro/vocaro-engineering#631).
