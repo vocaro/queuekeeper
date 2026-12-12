@@ -106,7 +106,7 @@ class AdviceTests(unittest.TestCase):
                          "declared 8, used 2.9 avg / 5.4 p95 over the last 10 runs; width 6 would do")
         self.assertEqual(lane_width.words(found, {"kind": "whole-host", "slots": 12, "asked": None}),
                          "declared whole-host (12 slots), used 2.9 avg / 5.4 p95 over the last 10 runs; "
-                         "width 6 would do, in place of wholeHost")
+                         'width 6 would do, in place of wholeHost: set "width": 6 on the lane')
         self.assertIn("is about right", lane_width.words(found, {"kind": "wide", "slots": 6, "asked": 6}))
 
     def test_the_doctor_notes_a_lane_whose_declared_width_is_well_off(self):

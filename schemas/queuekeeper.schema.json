@@ -532,7 +532,7 @@
             "type": "boolean"
           },
           "width": {
-            "description": "A heavy lane that runs N processes side by side without needing the whole Mac: admission counts it as N guaranteed slots, waits until N are free and takes them, and leaves the rest of the Mac open to one-slot work. A width that reaches the guaranteed slots of the Mac it runs on is wholeHost there. \"jobs\" reads N from the lane's own `qk unittest --jobs` (the runner's default when it has none), or a lane group's jobs (else its lane count). Not with wholeHost. A lane group that runs a wide lane needs wholeHost, an exclusive resource or a width of at least the lane's",
+            "description": "A heavy lane that runs N processes side by side without needing the whole Mac: admission counts it as N of the Mac's slots, waits until N are free and takes them (the guaranteed slots first), and leaves the rest of the slots up to slotsMax open to one-slot work. A width that reaches slotsMax of the Mac it runs on is wholeHost there. \"jobs\" reads N from the lane's own `qk unittest --jobs` (the runner's default when it has none), or a lane group's jobs (else its lane count). Not with wholeHost. A lane group that runs a wide lane needs wholeHost, an exclusive resource or a width of at least the lane's",
             "oneOf": [
               {
                 "type": "integer",

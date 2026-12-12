@@ -1308,14 +1308,14 @@ class Admission:
         self.withdraw_owner = {}
 
     def _widen(self):
-        """Settle the width the request asked for against this Mac's guaranteed slots, which every Mac sets for itself.
-        A lane that declares a width needs that many guaranteed slots free and takes them, and the rest of the Mac
-        stays open to one-slot work. A width that reaches the guaranteed slots, or goes past them, is a whole-host
-        lane: nothing on a Mac can be wider than all of what it guarantees, and the clamp is this Mac's own, so one
-        lane is whole-host on a small Mac and wide on a larger one. Exclusive work holds every slot already, and a
-        width of 1 is ordinary work."""
+        """Settle the width the request asked for against this Mac's slots, which every Mac sets for itself. A lane that
+        declares a width takes that many slots, the guaranteed ones first and then slots beyond them, and the rest of
+        the Mac stays open to one-slot work. A width that reaches every slot up to HEAVY_SLOTS_MAX, or goes past them,
+        is a whole-host lane: nothing on a Mac can be wider than all of it, and the clamp is this Mac's own, so one lane
+        is whole-host on a small Mac and wide on a larger one. A whole-host lane takes the guaranteed slots and holds the
+        rest of the Mac closed. Exclusive work holds every slot already, and a width of 1 is ordinary work."""
         if self.exclusive or self.whole_host or self.asked_width < 2: return
-        if self.asked_width >= self.slots: self.whole_host = True
+        if self.asked_width >= self.maximum: self.whole_host = True
         else: self.wide = self.asked_width
 
     @property
@@ -1326,11 +1326,6 @@ class Admission:
     @property
     def queue_kind(self):
         return "exclusive" if self.exclusive else "wholeHost" if self.whole_host else "wide" if self.wide else "ordinary"
-
-    def _wide_holder(self, state):
-        """The wide lane running on the host, if any: a live guard owner that declares a width but is not whole-host."""
-        return next((owner for identity, owner in state["owners"].items()
-                     if type(owner.get("width")) is int and owner["width"] > 1 and identity not in self.stranded), None)
 
     def _observe(self):
         """Publish what this waiting request waits for, for `qk admissions now`: at its first refusal, and then at most
@@ -1653,7 +1648,7 @@ class Admission:
         """A slot beyond the guaranteed ones while the host shows spare capacity, or None. kept is the whole-host
         request queued ahead, for which the guaranteed slots are kept: a refusal then says so when one of them is
         free, as the kind wholeHost, since the request would otherwise have taken it."""
-        refusal = self._wide_refusal() or self._extra_refusal()
+        refusal = self._extra_refusal()
         if refusal is None:
             taken = take_slot(self.directory, self.maximum, start=self.slots, skip=reserved)
             if taken is not None:
@@ -1673,18 +1668,6 @@ class Admission:
         else:
             self.refusal, self.waiting = kind, f"all {self.slots} guaranteed slots are busy and {reason}"
         return None
-
-    def _wide_refusal(self):
-        """Why no slot beyond the guaranteed ones may be taken while a wide lane runs here, as the refusal's kind and its
-        reason, or None. A lane that declares a width counts as that many slots, and its load dips between its phases
-        as a whole-host lane's does (#196), so the CPU reading cannot say the slots beyond the guaranteed ones are spare:
-        the rest of the guaranteed slots are open to one-slot work, and the rest of the Mac is not, until the lane ends
-        (vocaro/queuekeeper#494)."""
-        holder = getattr(self, "wide_running", None)
-        if holder is None: return None
-        self.blocker = "wideHolding"
-        return "slots", (f"{str(holder.get('label') or 'an unnamed owner')[:LABEL_LIMIT]}, a lane {holder['width']} slots "
-                         f"wide, runs here and keeps the slots beyond the guaranteed ones")
 
     def _limit_ends(self):
         """When the command's stated limit ends at the latest, as ISO 8601 text: from its admission, after the most an
@@ -1907,10 +1890,13 @@ class Admission:
                 if self.held_model is None:
                     return self._held_back(state)
             wanted = self.maximum if self.exclusive else self.slots if self.whole_host else self.wide or 1
-            self.wide_running = self._wide_holder(state) if self.ordinary else None
             for _ in range(wanted):
                 taken = None if kept is not None else take_slot(self.directory, self.maximum if self.exclusive else self.slots,
                                                                 skip=reserved)
+                # A lane wider than the guaranteed slots takes them all, then the rest of its width beyond them, as
+                # one-slot work takes a slot beyond them: while the host shows spare capacity (vocaro/queuekeeper#494).
+                if taken is None and self.wide > self.slots and len(self.descriptors) >= self.slots:
+                    taken = self._extra_slot(reserved)
                 # A running whole-host lane holds the slots beyond the guaranteed ones too: a gate's load dips
                 # between its phases, which is no spare capacity for another heavy job (#196).
                 if taken is None and self.ordinary and self._whole_host_holder(state) is None:
@@ -1928,9 +1914,17 @@ class Admission:
                         self.refusal, self.waiting = "slots", (f"a whole-host lane needs every guaranteed slot "
                                                                f"(HEAVY_SLOTS={self.slots}) free, and {busy} "
                                                                f"{'is' if busy == 1 else 'are'} busy{asked}")
+                    elif self.wide > self.slots and len(self.descriptors) >= self.slots:
+                        # The guaranteed slots are its own: say what keeps the rest of its width from a slot beyond them.
+                        self.waiting = self.waiting.replace(
+                            f"all {self.slots} guaranteed slots are busy and",
+                            f"a lane {self.wide} slots wide has the guaranteed slots and needs {self.wide - self.slots} "
+                            f"beyond them, and", 1)
                     elif self.wide:
                         self.blocker = "guaranteedSlots"
-                        self.refusal, self.waiting = "slots", (f"a lane {self.wide} slots wide needs {self.wide} of the "
+                        need = min(self.wide, self.slots)
+                        busy = need - len(self.descriptors)
+                        self.refusal, self.waiting = "slots", (f"a lane {self.wide} slots wide needs {need} of the "
                                                                f"guaranteed slots (HEAVY_SLOTS={self.slots}) free, and "
                                                                f"{busy} more {'is' if busy == 1 else 'are'} busy")
                     self._release()
@@ -2337,7 +2331,6 @@ BLOCKER_WORDS = {
     "ordinaryAhead": "one-slot work queued ahead",
     "wholeHostAhead": "whole-host work queued ahead",
     "wholeHostHolding": "whole-host work holding the Mac",
-    "wideHolding": "a wide lane holding part of the Mac",
     "exclusiveAhead": "exclusive work queued ahead",
     "exclusiveHolding": "exclusive work holding the Mac",
     "guaranteedSlotsCpuUnder": "guaranteed slots busy (CPU under limit)",

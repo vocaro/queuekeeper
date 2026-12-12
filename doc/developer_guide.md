@@ -1649,7 +1649,7 @@ part of a `self` lane, starts with a fresh age.
 ### A whole-host lane's places on other Macs
 
 A wide lane (`width`, rule 5) takes none of these places: placement reads each Mac's capacity for its
-width (`remote.spare`) and offers it where that many guaranteed slots are free.
+width (`remote.spare`) and offers it where that many slots are free.
 
 Once a whole-host lane's first wait here ends unadmitted, `qk run` starts a *holder* over SSH on
 each other Mac of the farm that may run the lane, and says it holds a place in that Mac's queue.
@@ -2052,10 +2052,12 @@ each uses.
    Setup writes 70% for its Mac; the default, which an added Mac keeps, is 90%. *Each guaranteed
    slot added makes a Mac worse for gates.*
 5. One whole-host lane per Mac, with nothing admitted beside it. A lane that declares a width N
-   counts as N guaranteed slots, takes them whole, and leaves only the rest of the guaranteed slots
-   to one-slot work; the slots beyond them stay closed while it runs. *A gate's load dips between
-   phases, and work admitted on a dip would leave the gate unmeasured, or overpack the Mac and end
-   with no verdict. A width that reaches a Mac's guaranteed slots is whole-host there* (D8).
+   counts as N slots, the guaranteed ones first, takes them whole, and leaves the rest of the slots
+   up to `slotsMax` to one-slot work, which takes them by the usual tests (the guaranteed slots by the
+   CPU limit, those beyond by the settle time, CPU and memory). *A gate's load dips between phases, and
+   work admitted on a dip beside a whole-host lane would leave the gate unmeasured, or overpack the Mac
+   and end with no verdict; a declared count is not a reading, so it holds through the dips. A width that
+   reaches `slotsMax` is whole-host there* (D8).
 6. A waiting whole-host or wide lane keeps the guaranteed slots from later arrivals, on every Mac
    where a whole-host lane holds a place (rule 19; a wide lane holds none off its own Mac).
    *Otherwise later work takes each slot as it frees, and the gate can wait until it times out.*
@@ -2163,8 +2165,11 @@ The rules above cite these by their labels.
   all behind them over eight days (#494). Measured-headroom admission was rejected: a gate's load dips
   between phases, work admitted on a dip stays when the gate ramps back up, and an overloaded gate
   ends with no verdict and reruns. So the lane says how many slots it uses and admission counts them.
-  The width is clamped by each Mac's own guaranteed slots, so it is whole-host on a smaller Mac, and
-  a wide lane takes only guaranteed slots. Its queue record and guard entry say `wholeHost` as well as
+  The width is clamped by each Mac's own `slotsMax`, so it is whole-host on a smaller Mac. A wide lane
+  counts against all slots: it takes the guaranteed ones first, then slots beyond them when it is
+  wider than they are, and no slot beyond them is closed to one-slot work while it runs (the owner's
+  decision of 2026-12-12, which counts a width against `slotsMax`; before it a width of `slots` or more
+  was whole-host, so on a Mac of 3 guaranteed and 7 in all only width 2 left room). Its queue record and guard entry say `wholeHost` as well as
   `width`, so that a toolkit older than widths treats it as a whole-host lane, the safe reading; the
   capacity reading lists it under `wide`, not `wholeHost`, so that placement counts its slots and not
   the Mac. A project configuration that says `width` fails to load in an older toolkit. A wide lane

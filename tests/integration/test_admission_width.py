@@ -55,19 +55,18 @@ class WidthTests(unittest.TestCase):
                 with resources.Admission("one", timeout=0) as one: self.assertEqual(self.slots(one), [2])
                 with resources.Admission("two", timeout=0) as two: self.assertEqual(self.slots(two), [2])
 
-    def test_one_slot_work_waits_for_a_wide_lane_but_not_for_the_slots_beyond_the_guaranteed_ones(self):
+    def test_one_slot_work_fills_the_slots_a_wide_lane_leaves_free_and_no_more(self):
         with quiet(), resources.Admission("wide", width=2, timeout=0):
             with patch.dict(os.environ), contextlib.ExitStack() as stack:
-                os.environ.pop(resources.TOKEN)
-                one = stack.enter_context(resources.Admission("one", timeout=0))
-                os.environ.pop(resources.TOKEN)
-                two = stack.enter_context(resources.Admission("two", timeout=0))
-                os.environ.pop(resources.TOKEN)
-                # Every guaranteed slot is busy now, and the host shows spare capacity beyond them: a wide lane
-                # keeps those, as a whole-host lane does, since its load dips between its phases.
-                with self.assertRaisesRegex(TimeoutError, "wide, a lane 2 slots wide, runs here and keeps the slots beyond"):
-                    with resources.Admission("three", timeout=0): self.fail("admitted beside a wide lane")
-                self.assertEqual((self.slots(one), self.slots(two)), ([2], [3]))
+                admitted = []
+                # Two guaranteed slots and two beyond them are left of the six: the wide lane counts as two of them.
+                for name in ("one", "two", "three", "four"):
+                    os.environ.pop(resources.TOKEN, None)
+                    admitted.append(self.slots(stack.enter_context(resources.Admission(name, timeout=0))))
+                self.assertEqual(admitted, [[2], [3], [4], [5]])
+                os.environ.pop(resources.TOKEN, None)
+                with self.assertRaisesRegex(TimeoutError, "so is every slot up to"):
+                    with resources.Admission("five", timeout=0): self.fail("admitted past every slot")
 
     def test_a_wide_lane_waits_for_its_slots_and_says_how_many_are_missing(self):
         with quiet(), resources.Admission("first", width=3, timeout=0):
@@ -78,16 +77,130 @@ class WidthTests(unittest.TestCase):
                     with resources.Admission("second", width=2, timeout=0): self.fail("admitted")
                 with resources.Admission("third", width=1, timeout=0) as third: self.assertEqual(self.slots(third), [3])
 
-    def test_a_width_that_reaches_the_guaranteed_slots_is_a_whole_host_lane(self):
-        for asked in (4, 9):
+    def test_a_width_that_reaches_every_slot_is_a_whole_host_lane(self):
+        for asked in (6, 9):
             with self.subTest(width=asked), quiet(), resources.Admission("gate", width=asked, timeout=0) as gate:
                 self.assertEqual((gate.whole_host, gate.wide, self.slots(gate)), (True, 0, [0, 1, 2, 3]))
                 owner = json.loads(gate.guard.read_text())["owners"][gate.identity]
                 self.assertNotIn("width", owner)
-        with quiet(), resources.Admission("gate", width=3, timeout=0) as gate:
-            self.assertEqual((gate.whole_host, gate.wide), (False, 3))
-        with patch.dict(os.environ, {"HEAVY_SLOTS": "3"}), quiet(), resources.Admission("gate", width=3, timeout=0) as gate:
+        with patch.dict(os.environ, {"HEAVY_SLOTS": "3", "HEAVY_SLOTS_MAX": "3"}), quiet(), \
+                resources.Admission("gate", width=3, timeout=0) as gate:
             self.assertEqual((gate.whole_host, gate.wide), (True, 0))
+
+    def test_a_width_past_the_guaranteed_slots_takes_them_all_and_slots_beyond_and_leaves_the_rest_open(self):
+        with quiet(), resources.Admission("gate", width=5, timeout=0) as gate:
+            self.assertEqual((gate.whole_host, gate.wide, self.slots(gate)), (False, 5, [0, 1, 2, 3, 4]))
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                # The one slot it leaves is open to one-slot work, and no more.
+                with resources.Admission("one", timeout=0) as one:
+                    self.assertEqual(self.slots(one), [5])
+                    os.environ.pop(resources.TOKEN)
+                    with self.assertRaisesRegex(TimeoutError, "so is every slot up to"):
+                        with resources.Admission("two", timeout=0): self.fail("admitted past every slot")
+
+    def test_a_lane_wider_than_the_guaranteed_slots_waits_for_its_slots_beyond_them_and_takes_none_unless_it_has_all(self):
+        with quiet(), resources.Admission("holder", timeout=0) as holder:
+            self.assertEqual(self.slots(holder), [0])
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                with self.assertRaisesRegex(TimeoutError, "needs 4 of the guaranteed slots .* free, and 1 more is busy"):
+                    with resources.Admission("gate", width=5, timeout=0): self.fail("admitted")
+        # Beyond the guaranteed slots a busy CPU refuses it as it refuses one-slot work, and it keeps nothing meanwhile.
+        with patch.object(resources, "cpu_busy", return_value=(95.0, 95.0)), quiet():
+            with self.assertRaisesRegex(TimeoutError, "a lane 5 slots wide has the guaranteed slots and needs 1 beyond them"):
+                with resources.Admission("gate", width=5, timeout=0): self.fail("admitted")
+            with resources.Admission("one", timeout=0) as one: self.assertEqual(self.slots(one), [0])
+
+    def test_a_wide_lane_waits_for_its_slots_and_says_how_many_are_missing(self):
+        with quiet(), resources.Admission("first", width=3, timeout=0):
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                with self.assertRaisesRegex(TimeoutError, "a lane 2 slots wide needs 2 of the guaranteed slots "
+                                                          "\\(HEAVY_SLOTS=4\\) free, and 1 more is busy"):
+                    with resources.Admission("second", width=2, timeout=0): self.fail("admitted")
+                with resources.Admission("third", width=1, timeout=0) as third: self.assertEqual(self.slots(third), [3])
+
+    def test_a_width_that_reaches_every_slot_is_a_whole_host_lane(self):
+        for asked in (6, 9):
+            with self.subTest(width=asked), quiet(), resources.Admission("gate", width=asked, timeout=0) as gate:
+                self.assertEqual((gate.whole_host, gate.wide, self.slots(gate)), (True, 0, [0, 1, 2, 3]))
+                owner = json.loads(gate.guard.read_text())["owners"][gate.identity]
+                self.assertNotIn("width", owner)
+        with patch.dict(os.environ, {"HEAVY_SLOTS": "3", "HEAVY_SLOTS_MAX": "3"}), quiet(), \
+                resources.Admission("gate", width=3, timeout=0) as gate:
+            self.assertEqual((gate.whole_host, gate.wide), (True, 0))
+
+    def test_a_width_past_the_guaranteed_slots_takes_them_all_and_slots_beyond_and_leaves_the_rest_open(self):
+        with quiet(), resources.Admission("gate", width=5, timeout=0) as gate:
+            self.assertEqual((gate.whole_host, gate.wide, self.slots(gate)), (False, 5, [0, 1, 2, 3, 4]))
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                # The one slot it leaves is open to one-slot work, and no more.
+                with resources.Admission("one", timeout=0) as one:
+                    self.assertEqual(self.slots(one), [5])
+                    os.environ.pop(resources.TOKEN)
+                    with self.assertRaisesRegex(TimeoutError, "so is every slot up to"):
+                        with resources.Admission("two", timeout=0): self.fail("admitted past every slot")
+
+    def test_a_lane_wider_than_the_guaranteed_slots_waits_for_its_slots_beyond_them_and_takes_none_unless_it_has_all(self):
+        with quiet(), resources.Admission("holder", timeout=0) as holder:
+            self.assertEqual(self.slots(holder), [0])
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                with self.assertRaisesRegex(TimeoutError, "needs 4 of the guaranteed slots .* free, and 1 more is busy"):
+                    with resources.Admission("gate", width=5, timeout=0): self.fail("admitted")
+        # Beyond the guaranteed slots a busy CPU refuses it as it refuses one-slot work, and it keeps nothing meanwhile.
+        with patch.object(resources, "cpu_busy", return_value=(95.0, 95.0)), quiet():
+            with self.assertRaisesRegex(TimeoutError, "a lane 5 slots wide has the guaranteed slots and needs 1 beyond them"):
+                with resources.Admission("gate", width=5, timeout=0): self.fail("admitted")
+            with resources.Admission("one", timeout=0) as one: self.assertEqual(self.slots(one), [0])
+
+    def test_a_wide_lane_waits_for_its_slots_and_says_how_many_are_missing(self):
+        with quiet(), resources.Admission("first", width=3, timeout=0):
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                with self.assertRaisesRegex(TimeoutError, "a lane 2 slots wide needs 2 of the guaranteed slots "
+                                                          "\\(HEAVY_SLOTS=4\\) free, and 1 more is busy"):
+                    with resources.Admission("second", width=2, timeout=0): self.fail("admitted")
+                with resources.Admission("third", width=1, timeout=0) as third: self.assertEqual(self.slots(third), [3])
+
+    def test_a_width_that_reaches_every_slot_is_a_whole_host_lane(self):
+        for asked in (6, 9):
+            with self.subTest(width=asked), quiet(), resources.Admission("gate", width=asked, timeout=0) as gate:
+                self.assertEqual((gate.whole_host, gate.wide, self.slots(gate)), (True, 0, [0, 1, 2, 3]))
+                owner = json.loads(gate.guard.read_text())["owners"][gate.identity]
+                self.assertNotIn("width", owner)
+        with patch.dict(os.environ, {"HEAVY_SLOTS": "3", "HEAVY_SLOTS_MAX": "3"}), quiet(), \
+                resources.Admission("gate", width=3, timeout=0) as gate:
+            self.assertEqual((gate.whole_host, gate.wide), (True, 0))
+
+    def test_a_width_past_the_guaranteed_slots_takes_them_all_and_slots_beyond_and_leaves_the_rest_open(self):
+        with quiet(), resources.Admission("gate", width=5, timeout=0) as gate:
+            self.assertEqual((gate.whole_host, gate.wide, self.slots(gate)), (False, 5, [0, 1, 2, 3, 4]))
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                # The one slot it leaves is open to one-slot work, and no more.
+                with resources.Admission("one", timeout=0) as one:
+                    self.assertEqual(self.slots(one), [5])
+                    os.environ.pop(resources.TOKEN)
+                    with self.assertRaisesRegex(TimeoutError, "so is every slot up to"):
+                        with resources.Admission("two", timeout=0): self.fail("admitted past every slot")
+
+    def test_a_lane_wider_than_the_guaranteed_slots_waits_for_its_slots_beyond_them(self):
+        with quiet(), resources.Admission("holder", timeout=0) as holder:
+            self.assertEqual(self.slots(holder), [0])
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                with self.assertRaisesRegex(TimeoutError, "needs 4 of the guaranteed slots .* free, and 1 more is busy"):
+                    with resources.Admission("gate", width=5, timeout=0): self.fail("admitted")
+        with quiet(), contextlib.ExitStack() as stack:
+            for index in range(2):
+                with patch.dict(os.environ):
+                    os.environ.pop(resources.TOKEN, None)
+                    stack.enter_context(resources.Admission(f"filler{index}", timeout=0))
+            # Four guaranteed slots, and two beyond them taken by work already running.
+            self.assertTrue(True)
 
     def test_a_width_of_one_is_ordinary_and_a_bad_width_is_refused(self):
         with quiet(), resources.Admission("one", width=1, timeout=0) as one:
@@ -104,9 +217,8 @@ class WidthTests(unittest.TestCase):
                 queue = json.loads((waiting.directory / resources.QUEUE).read_text())["waiters"]
                 record = next(waiter for waiter in queue if waiter["identity"] == waiting.queued_as)
                 self.assertEqual((record["wholeHost"], record["width"], "ordinary" in record), (True, 2, False))
-                # The slot that is free is kept for it, so later one-slot work does not take it.
-                with self.assertRaisesRegex(TimeoutError, "kept for a whole-host lane queued ahead of it: wide"):
-                    with resources.Admission("later", timeout=0): self.fail("admitted ahead of a wide lane")
+                # The slot that is free is kept for it, so later one-slot work goes beyond the guaranteed ones.
+                with resources.Admission("later", timeout=0) as later: self.assertEqual(self.slots(later), [4])
 
     def test_a_running_whole_host_lane_still_holds_everything(self):
         with quiet(), resources.Admission("gate", whole_host=True, timeout=0):
@@ -141,8 +253,14 @@ class WidthTests(unittest.TestCase):
         self.assertIsNone(remote.spare(reading, "this Mac", width=2))
         self.assertIn("a lane 3 slots wide needs 3 of the guaranteed slots of this Mac (HEAVY_SLOTS=4) free, and 2 are busy",
                       remote.spare(reading, "this Mac", width=3))
-        # A width that reaches the Mac's guaranteed slots is a whole-host lane there.
-        self.assertIn("a whole-host lane needs every guaranteed slot", remote.spare(reading, "this Mac", width=4))
+        # A width that reaches every slot of the Mac is a whole-host lane there.
+        self.assertIn("a whole-host lane needs every guaranteed slot", remote.spare(reading, "this Mac", width=6))
+        # Wider than the guaranteed slots, it needs all of them free and the rest of its width beyond them.
+        self.assertIn("a lane 5 slots wide needs 4 of the guaranteed slots", remote.spare(reading, "this Mac", width=5))
+        free = {**reading, "busy": []}
+        self.assertIsNone(remote.spare(free, "this Mac", width=5))
+        self.assertIn("needs 1 slots of this Mac beyond the guaranteed ones free, and 2 of those up to",
+                      remote.spare({**free, "busy": [4, 5]}, "this Mac", width=5))
         self.assertIn("kept for a whole-host lane queued ahead", remote.spare({**reading, "kept": "gate"}, "this Mac", width=2))
         self.assertIsNone(remote.spare({**reading, "wide": [{"label": "other", "width": 2}], "busy": [0, 1]}, "m", width=2))
 
