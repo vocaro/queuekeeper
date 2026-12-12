@@ -949,6 +949,25 @@ class WaiterTests(Namespace):
             self.assertEqual(resources.withdraw(other.request, out=lambda _: None), 1)
             self.assertFalse((self.directory / resources.QUEUE).exists())
 
+    def test_inherited_admission_honors_a_legacy_withdrawal_flag_without_a_receipt(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            place, _first = self.keep_place_between_waits()
+            # An older withdrawal client writes only this queue flag.
+            with (self.directory / "coordination.lock").open("a+") as bridge:
+                fcntl.flock(bridge, fcntl.LOCK_EX)
+                waiters = resources.queued_requests(self.directory / resources.QUEUE)
+                waiter, = waiters
+                waiter["withdrawRequested"] = True
+                resources.record_queue(self.directory / resources.QUEUE, waiters)
+            self.assertFalse((self.directory / "admission-withdrawals").exists())
+            borrowed = resources.Admission("Inherited gate", whole_host=True, place=place)
+            with patch.object(resources, "inherited", return_value=True):
+                with self.assertRaises(resources.Withdrawn): borrowed.__enter__()
+            self.assertFalse(borrowed.reused)
+
     def test_only_its_session_can_withdraw_a_waiter_and_the_request_cannot_take_a_newly_freed_slot(self):
         from queuekeeper import cli
 
