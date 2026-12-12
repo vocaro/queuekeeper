@@ -1520,6 +1520,32 @@ def reset_boot_details(pool, lease, listed):
             f"warmed on build {reset.get('runtimeBuild') or 'unknown'}.")
 
 
+def remade_boot(pool, lease):
+    """Recover a copied member whose boot CoreSimulator rejected with EINVAL (#417): erase it, so that it holds
+    its own pristine data, and boot it once more. The result of that boot, or of the erase when that fails. A
+    member that boots is no longer a copy: its lease says so and the record says why."""
+    erased = pool.run("erase", lease.udid)
+    if erased.returncode != 0:
+        pool.log(f"{lease.key}: simctl erase exited {erased.returncode} while remaking the member after its "
+                 f"rejected boot: {' '.join((erased.stderr or '').split())}")
+        return erased
+    began = time.monotonic()
+    again = pool.run("boot", lease.udid, timeout=BOOT_COMMAND)
+    if again.returncode != 0:
+        pool.log(f"{lease.key}: " + boot_failure("boot", again, seconds=time.monotonic() - began, limit=BOOT_COMMAND,
+                                                 state=observed_state(pool.run, lease.udid)))
+        return again
+    try:
+        lease.revision = pool.record.update(
+            lease.key, owner=pool.owner, revision=lease.revision, resetFrom=None, preservation=PRESERVATION,
+            erasedBecause=f"its boot after the copy from {lease.reset} was rejected with EINVAL")["revision"]
+    except (OSError, ValueError, KeyError) as error:
+        pool.log(f"{lease.key}: the record could not say the member was erased: {error}")
+    pool.log(f"{lease.key}: ERASED after its boot was rejected, and it then booted; it no longer carries {lease.reset}")
+    lease.reset = None
+    return again
+
+
 def boot(pool, lease, timeout, *, app_accessibility=False):
     """Boot a member to bootstatus -b; None when it booted, else a status (UNMEASURED for a timeout). A
     command that fails is logged with its error text, its seconds against its limit and the member's state
@@ -1546,7 +1572,11 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
         if lease.reset and started.returncode == errno.EINVAL and re.search(
                 r"\bdomain=NSPOSIXErrorDomain,\s*code=22\b", started.stderr or ""):
             pool.log(reset_boot_details(pool, lease, listed))
-        return started.returncode
+            started = remade_boot(pool, lease)
+            if started.returncode != 0:
+                return started.returncode
+        else:
+            return started.returncode
     began = time.monotonic()
     finished = pool.run("bootstatus", lease.udid, "-b", timeout=timeout)
     if finished.returncode != 0:

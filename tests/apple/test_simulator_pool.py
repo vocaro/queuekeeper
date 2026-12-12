@@ -1088,6 +1088,32 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.simctl.deleted(), [])
         self.assertEqual(self.pool_command("release", sibling)[0], 0)
 
+    def test_simctl_boot_einval_after_reset_erases_the_member_and_boots_it_once_more(self):
+        pool = self.make("me", warm=self.warm)
+        member = self.simctl.add("Project Duo 1")
+        lease = pool.take(DUO, RUNTIME, purpose="Warm a template")
+        self.assertTrue(pool.release(lease, outcome="Ready"))
+        tries = []
+
+        def boot(rest):
+            tries.append(rest[0])
+            if len(tries) == 1:
+                return 22, "", "An error was encountered (domain=NSPOSIXErrorDomain, code=22): Invalid argument"
+            self.simctl.devices[rest[0]]["state"] = "Booted"
+            return 0, "", ""
+
+        self.simctl.fail["boot"] = boot
+        code, output, error = self.pool_command("take", "--device", "iPhone-Duo", "--runtime", "iOS-27-1")
+
+        self.assertEqual((code, output.strip()), (0, member), error)
+        self.assertEqual(tries, [member, member])
+        self.assertIn("ERASED after its boot was rejected, and it then booted", error)
+        self.assertNotIn("another member is taken", error)
+        entry = devices.Record(self.path).entry("Project Duo 1")
+        self.assertIsNone(entry.get("resetFrom"))
+        self.assertIn("rejected with EINVAL", entry["erasedBecause"])
+        self.assertEqual(self.pool_command("release", member)[0], 0)
+
     def test_a_failed_bootstatus_is_named_with_its_error_text_and_keeps_its_status(self):
         code, lines = self.failed_take("bootstatus", 60, "Unable to boot (domain=com.apple.SimError, code=60)")
         self.assertEqual(code, 60)
