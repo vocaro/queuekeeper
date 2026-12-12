@@ -30,7 +30,14 @@ class DeviceConnections(unittest.TestCase):
         # Each device's kind and marketing name, which the Farm tab's icon and line show.
         self.assertEqual(found, {
             self.PHONE: {"connection": "connected", "transport": "localNetwork", "kind": "iphone", "model": "iPhone 17 Pro Max"},
-            self.PAD: {"connection": "disconnected", "transport": "wired", "kind": "ipad", "model": "iPad Air 13-inch (M3)"}})
+            self.PAD: {"connection": "connected", "transport": "wired", "kind": "ipad", "model": "iPad Air 13-inch (M3)"}})
+        # A device listed by a way a Mac reaches it is connected whatever its idle tunnel says, as reach judges it;
+        # one listed by no such way keeps what its tunnel says.
+        listed = lambda connection: farm.connections_of({"result": {"devices": [
+            {"hardwareProperties": {"udid": self.PAD, "reality": "physical"}, "connectionProperties": connection}]}})[self.PAD]["connection"]
+        self.assertEqual(listed({"tunnelState": "disconnected", "transportType": "localNetwork"}), "connected")
+        self.assertEqual(listed({"tunnelState": "unavailable"}), "unavailable")
+        self.assertEqual(listed({"tunnelState": "disconnected"}), "disconnected")
         # A kind it does not draw, or none, is other.
         watch = {"result": {"devices": [{"hardwareProperties": {"udid": self.PHONE, "deviceType": "appleWatch"}}]}}
         self.assertEqual((farm.connections_of(watch)[self.PHONE]["kind"], farm.connections_of(watch)[self.PHONE]["model"]),
