@@ -201,7 +201,7 @@ def live_admissions(table):
 
 def release_dead(found, entries, table, pools, listed, dry_run, stopping=None, *, discover_templates=False):
     """Release each entry of found that release_hold proves dead, as `devices recover --by reap` would, and
-    log it; the rest come back with why each stays (owner's decision, 2026-11-04, vocaro-engineering#156).
+    log it; the rest come back with why each stays (owner's decision, 2026-11-04, historical issue 156).
     entries is the record as read before table's ps listing, so that a process gone from that listing was
     gone after the entry recorded it; under the record's lock, an entry whose revision has moved since is
     left. stopping maps each device this reap shut down, or in a dry run would, to its launchd_sim's PID.
@@ -222,7 +222,7 @@ def release_dead(found, entries, table, pools, listed, dry_run, stopping=None, *
         else: ready.append(item)
     if any(item.get("early") for item in ready):
         # Before its expected release, an entry goes only when nothing accounts for its owner, by a census that
-        # can see each process's environment (vocaro-engineering#156).
+        # can see each process's environment.
         try:
             environments = host.process_table(listed(list(host.ENVIRONMENTS)))
             if not environments: raise host.ReapProblem("ps listed no processes with their environments")
@@ -299,7 +299,7 @@ def stale_hold(key, entry, table, udid, launchd, seen):
     holds it only while something accounts for its owner, by the census release_dead reads (accounted), with
     the simulator's own processes left out: one whose recorded processes are all gone and whose owner nothing
     accounts for is stale before its expected release, so that reap shuts it down and then releases its entry
-    in the same run (the owner's decision, 2026-11-05, vocaro-engineering#156). A take's reservation, which
+    in the same run (the owner's decision, 2026-11-05, historical issue 156). A take's reservation, which
     records no ALONE, and any other keep today's rule: held until its release is due."""
     hold, note = host.reservation_hold(key, entry, table)
     if hold is None or entry.get(host.ALONE) is not True: return hold, note

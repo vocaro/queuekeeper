@@ -32,7 +32,7 @@ ISOLATED ="import unittest\nimport host_isolation\n\nclass T(unittest.TestCase):
 UNISOLATED = "import unittest\n\nclass T(unittest.TestCase):\n    def test_t(self): pass\n"
 
 
-# What the gate of 2026-11-07 was refused with, in the checkout it ran in (vocaro-engineering#280, #290).
+# What the gate of 2026-11-07 was refused with, in the checkout it ran in (historical issue 280, #290).
 REFUSED_LINE = ("queuekeeper unittest: test_forgot.py must import host_isolation at its top level, as every test module beside "
                 "/queue/checkout/tests/host_isolation.py does; nothing ran")
 
@@ -64,7 +64,7 @@ class UnittestGate(Fixture):
 
 class CheckedBeforeRunning(UnittestGate):
     """qk land and `qk queue add` run qk unittest's checks before a run on the entry's tree, and refuse an entry
-    that a gate would refuse in seconds having run nothing (vocaro-engineering#290)."""
+    that a gate would refuse in seconds having run nothing."""
     def test_a_module_without_host_isolation_is_refused_with_the_refusal_line_and_nothing_is_queued(self):
         self.commit("tests/test_forgot.py", "forgot", UNISOLATED)
         identifier, _, error = self.land("forgot")
@@ -165,7 +165,7 @@ class Placement(Fixture):
         blocker = {"state": "queued", "kind": "exclusive", "pid": 12, "identity": "admission-12", "processStart": "start"}
         queued = {**free, "busy": [1], "queuedExclusive": "PID 12", "blockers": [blocker]}
         busy = {**free, "busy": [1]}
-        with farm_fixture.only("build-host", "gate-03", "gate-04"), \
+        with farm_fixture.only("worker", "gate-03", "gate-04"), \
                 patch.object(mq.remote, "capacity_there", side_effect=[
                     queued, busy, mq.remote.Unreachable("gate-04 is offline", "wake it")
                 ]) as probe, patch.object(offload_host, "capacity", return_value=free) as here, \
@@ -174,7 +174,7 @@ class Placement(Fixture):
             self.assertEqual(cli.main(["--project", str(self.repo), "queue", "placement", "--json"]), 0)
         report = json.loads(output.getvalue())
         self.assertTrue(report["wholeHost"])
-        self.assertEqual(report["remoteHosts"], ["build-host", "gate-03", "gate-04"])
+        self.assertEqual(report["remoteHosts"], ["worker", "gate-03", "gate-04"])
         self.assertEqual([row["status"] for row in report["hosts"]], ["waiting", "waiting", "unavailable", "eligible"])
         self.assertEqual(report["hosts"][0]["blockers"], [blocker])
         self.assertIn("exclusive work is queued ahead", report["hosts"][0]["reason"])
@@ -280,7 +280,7 @@ class Placement(Fixture):
 
 class Doctor(UnittestGate):
     """`qk queue doctor` reads the queue for the signs that it is stuck rather than testing, says what each means and
-    what heals it, and changes nothing (vocaro-engineering#290)."""
+    what heals it, and changes nothing."""
     def doctor(self, working=True):
         said = io.StringIO()
         with patch.object(mq.Queue, "working", return_value=working), contextlib.redirect_stdout(said):
@@ -314,7 +314,7 @@ class Doctor(UnittestGate):
         self.assertTrue(found["healthy"])
 
     def test_a_gate_waiting_for_admission_points_to_eng_admissions_now_without_a_finding(self):
-        # vocaro-engineering#342: a brief wait gets a pointer and does not make a finding.
+        # historical issue 342: a brief wait gets a pointer and does not make a finding.
         self.commit("tests/test_new.py", "new", ISOLATED)
         self.add("new")
         queue = mq.Queue(self.repo)
@@ -335,13 +335,13 @@ class Doctor(UnittestGate):
         queue.note(lambda state: state["gates"]["main"].update(waitingKind="admission"))
         self.assertFalse(any("admissions now" in hint for hint in self.doctor(working=False)[2]["hints"]))
 
-    # vocaro/queuekeeper#89: on 2026-11-11 BreezEPUB's gate waited 45 minutes on this Mac, 83% idle, behind one slot
+    # vocaro/queuekeeper#89: on 2026-11-11 ExampleApp's gate waited 45 minutes on this Mac, 83% idle, behind one slot
     # held by another session's iPad Quick Look run at about 3% CPU, while doctor said healthy.
     REFUSAL = "all 3 guaranteed slots are busy"
     QUICK_LOOK = {"identity": "q", "label": "python3 scripts/qk run quicklook-ipad", "pid": 4242, "start": "x",
                   "heldSeconds": 5 * 3600, "process": "running", "cpuPercent": 3.0, "exclusive": False,
                   "wholeHost": False, "model": False, "guaranteed": [0], "extra": [], "slots": [0], "stranded": False,
-                  "origin": {"repository": "BreezEPUB", "branch": "quicklook",
+                  "origin": {"repository": "ExampleApp", "branch": "quicklook",
                              "worktree": "/Users/x/.claude/worktrees/quicklook-ipad", "session": "local_1"}}
 
     def waiting_gate(self, minutes, mac="this Mac"):
@@ -367,7 +367,7 @@ class Doctor(UnittestGate):
         before, account = self.snapshot(), queue.round_state()["gates"]
         from queuekeeper import remote
         # A holder admission reclaimed lately holds nothing, and is named apart from the holders (vocaro/queuekeeper#23).
-        reclaimed = {"identity": "g", "label": "EPUBLib swift-tests", "pid": 14501, "kind": "heavy", "slots": [2],
+        reclaimed = {"identity": "g", "label": "ExampleLibrary swift-tests", "pid": 14501, "kind": "heavy", "slots": [2],
                      "process": "ended", "why": "its PID 14501 is gone", "reclaimedSeconds": 65.0}
         reading = {**self.reading(self.QUICK_LOOK, unsure), "reclaimed": [reclaimed]}
         with patch.object(offload_host, "admissions_now", return_value=reading), \
@@ -385,14 +385,14 @@ class Doctor(UnittestGate):
                       diagnosis)
         # Each holder: command, PID, hold time, CPU use and where its work comes from.
         self.assertIn("python3 scripts/qk run quicklook-ipad (PID 4242, held 5h00m, CPU 3% of one core, with what it "
-                      "started, from repository BreezEPUB, branch quicklook, worktree "
+                      "started, from repository ExampleApp, branch quicklook, worktree "
                       "/Users/x/.claude/worktrees/quicklook-ipad, session local_1", diagnosis)
         # A holder whose process could not be checked (vocaro/queuekeeper#23) is said so, never guessed light, and
         # that admission frees it at its next attempt.
         self.assertIn("python3 scripts/qk admit -- xcodebuild test (PID 77, held 10m00s, its process could not be "
                       "checked, so its CPU use is unknown, and admission frees its slots at its next attempt, where its "
                       "work comes from was not recorded)", diagnosis)
-        self.assertIn(". Reclaimed lately, holding nothing now: EPUBLib swift-tests (PID 14501, slot 2, reclaimed 1m05s "
+        self.assertIn(". Reclaimed lately, holding nothing now: ExampleLibrary swift-tests (PID 14501, slot 2, reclaimed 1m05s "
                       "ago: its process had ended, its PID 14501 is gone) (vocaro/queuekeeper#89)", diagnosis)
         self.assertEqual(finding["reclaimed"], [reclaimed])
         self.assertIn("qk admissions now", finding["remedy"])
@@ -468,7 +468,7 @@ class Doctor(UnittestGate):
         notes = [hint for hint in report["hints"] if hint.startswith("unmoved admission holder")]
         self.assertEqual(len(notes), 2, notes)
         self.assertIn("unmoved admission holder on this Mac: python3 scripts/qk run quicklook-ipad (PID 4242, held "
-                      "5h00m, CPU 3% of one core, with what it started, from repository BreezEPUB, branch quicklook, "
+                      "5h00m, CPU 3% of one core, with what it started, from repository ExampleApp, branch quicklook, "
                       "worktree /Users/x/.claude/worktrees/quicklook-ipad, session local_1; a lane's log last changed "
                       "25m00s ago): longer than the 15m00s a running gate may go unmoved, the default bound, as no "
                       "past holds of it were read on this Mac; report only", notes[0])
@@ -485,7 +485,7 @@ class Doctor(UnittestGate):
         that applied and where it came from."""
         def holder(identity, quiet, bound):
             return {**self.QUICK_LOOK, "identity": identity, "pid": 4200 + len(identity), "progress": [],
-                    "label": f"BreezEPUB {identity}", "activity": {"quietSeconds": quiet, "source": "a lane's log"},
+                    "label": f"ExampleApp {identity}", "activity": {"quietSeconds": quiet, "source": "a lane's log"},
                     "quietBound": bound}
         measured = {"holds": 5, "longestSeconds": 3247.0, "needed": 5, "seconds": 4870.5}
         few = {"holds": 3, "longestSeconds": 3247.0, "needed": 5, "seconds": None}
@@ -501,7 +501,7 @@ class Doctor(UnittestGate):
                 patch.object(offload_host, "admissions_now", return_value=self.reading(*holders)):
             status_, said, report = self.doctor(working=False)
         self.assertEqual((status_, report["findings"]), (0, []), said)
-        notes = {hint.split("BreezEPUB ", 1)[1].split(" ", 1)[0]: hint.split(" ago): ", 1)[1]
+        notes = {hint.split("ExampleApp ", 1)[1].split(" ", 1)[0]: hint.split(" ago): ", 1)[1]
                  for hint in report["hints"] if hint.startswith("unmoved admission holder")}
         self.assertEqual(set(notes), {"beyond", "few", "none", "briefer"}, report["hints"])
         self.assertTrue(notes["beyond"].startswith(
@@ -520,7 +520,7 @@ class Doctor(UnittestGate):
         holder ahead of what its past holds measure or the default, longer or shorter, and the note says so."""
         def holder(identity, quiet, declared):
             return {**self.QUICK_LOOK, "identity": identity, "pid": 4300 + len(identity), "progress": [],
-                    "label": f"BreezEPUB {identity}", "activity": {"quietSeconds": quiet, "source": "a lane's log"},
+                    "label": f"ExampleApp {identity}", "activity": {"quietSeconds": quiet, "source": "a lane's log"},
                     "quietBound": {"holds": 5, "longestSeconds": 600.0, "needed": 5, "seconds": 900.0},
                     "unmovedSeconds": declared}
         holders = [holder("slow", 3000.0, 5400),  # 50 minutes quiet, under the 1h30m it declares: no note
@@ -531,7 +531,7 @@ class Doctor(UnittestGate):
                 patch.object(offload_host, "admissions_now", return_value=self.reading(*holders)):
             status_, said, report = self.doctor(working=False)
         self.assertEqual((status_, report["findings"]), (0, []), said)
-        notes = {hint.split("BreezEPUB ", 1)[1].split(" ", 1)[0]: hint.split(" ago): ", 1)[1]
+        notes = {hint.split("ExampleApp ", 1)[1].split(" ", 1)[0]: hint.split(" ago): ", 1)[1]
                  for hint in report["hints"] if hint.startswith("unmoved admission holder")}
         self.assertEqual(set(notes), {"stuck", "strict", "measured"}, report["hints"])
         self.assertTrue(notes["stuck"].startswith(
@@ -563,19 +563,19 @@ class Doctor(UnittestGate):
         with empty[0], empty[1]: self.assertEqual(self.doctor()[2]["findings"], [])
 
     def test_a_gate_waiting_for_the_farm_mac_reads_its_holders_there_or_says_unknown(self):
-        self.waiting_gate(30, mac="build-host")
+        self.waiting_gate(30, mac="worker")
         from queuekeeper import remote
-        self.busy_of.return_value = (10.0, 75.0, "build-host")
+        self.busy_of.return_value = (10.0, 75.0, "worker")
         with patch.object(offload_host, "admissions_now", side_effect=AssertionError("read this Mac")), \
                 patch.object(remote, "admissions_there", return_value=self.reading(self.QUICK_LOOK)) as there:
             found = self.doctor()[2]
-        self.busy_of.assert_called_with("build-host")
-        self.assertEqual(there.call_args.args[0], "build-host")
-        self.assertIn("while build-host is 10% busy", found["findings"][0]["diagnosis"])
+        self.busy_of.assert_called_with("worker")
+        self.assertEqual(there.call_args.args[0], "worker")
+        self.assertIn("while worker is 10% busy", found["findings"][0]["diagnosis"])
         self.assertIn("PID 4242, held 5h00m, CPU 3% of one core", found["findings"][0]["diagnosis"])
-        with patch.object(remote, "admissions_there", side_effect=remote.Unreachable("build-host did not answer in 10s", "wake it")):
+        with patch.object(remote, "admissions_there", side_effect=remote.Unreachable("worker did not answer in 10s", "wake it")):
             found = self.doctor()[2]
-        self.assertIn("Holders: unknown: build-host did not answer in 10s", found["findings"][0]["diagnosis"])
+        self.assertIn("Holders: unknown: worker did not answer in 10s", found["findings"][0]["diagnosis"])
         self.assertIsNone(found["findings"][0]["holders"])
 
     def test_gates_refused_before_running_name_the_entry_that_brings_the_refusal_and_change_nothing(self):
@@ -700,7 +700,7 @@ class RefusedGates(UnittestGate):
     """The worker blames a gate qk unittest refused before running anything on the one entry that brings the refusal,
     with no rerun and no bisect; with none or several it bisects, and when the same refusal comes again with no entry
     to blame it holds for a session with `qk queue doctor`'s diagnosis (owner's decision, 2026-11-08,
-    vocaro-engineering#290). These tests run real gates of qk unittest."""
+    historical issue 290). These tests run real gates of qk unittest."""
     def queued(self, *branches):
         """Queue branches as an older toolkit did, or the entry of 2026-11-07, before qk land checked them."""
         with patch.object(mq, "checked_before_running"): return self.add(*branches)
@@ -853,7 +853,7 @@ class RefusedGates(UnittestGate):
 
 # A gate whose every test passes, as qk unittest says it, though the lane fails after them (vocaro/queuekeeper#290):
 # with a file named teardown in its tree it exits 1, and when its tests' definitions number fewer than baseline says,
-# it says the count as qk run's count history does and exits 2, as the gate of 2026-11-19 on build-host did. Each run
+# it says the count as qk run's count history does and exits 2, as the gate of 2026-11-19 on worker did. Each run
 # adds a line to the counter whose path follows the command.
 PASSING_UNITTEST = """import pathlib, sys
 with open(sys.argv[-1], "a") as counter: counter.write("x")
@@ -1323,7 +1323,7 @@ class PreflightLaneInRounds(Fixture):
         self.assertEqual(self.state(identifier)["state"], "landed")
         self.assertEqual(self.state(identifier)["docsOnly"], ["check", "docs"])
         # The preflight lane runs unadmitted in a docs-only batch, and the project's own docs lane through qk run
-        # (vocaro-engineering#394).
+        # (historical issue 394).
         self.assertEqual(started[:2], [self.CHECK, ["python3", "scripts/qk", "run", "docs"]])
         self.assertEqual(self.gates(), 0)
 

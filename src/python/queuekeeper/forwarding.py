@@ -1,7 +1,7 @@
 """A moved module's old name, kept for a while so that the projects importing it do not break the moment a Mac's
 shared checkout takes the move (vocaro/queuekeeper#103).
 
-Each Mac's `~/Development/queuekeeper` moves on its own, and every project's `qk` loads from it, so a module that
+Each Mac's shared Queuekeeper checkout moves on its own, and every project's `qk` loads from it, so a module that
 moves with nothing left at its old name breaks each project's scripts and tests on that Mac until the project
 changes, whatever the project's queue holds. A forwarding module at the old name is one call:
 

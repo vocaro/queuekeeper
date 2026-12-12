@@ -1,7 +1,7 @@
 """A checkpoint hold: one project's checkpoint at a time across the farm (vocaro/queuekeeper#507).
 
-`eng checkpoint` takes a project's hold before it starts and releases it when it ends, so that no second checkpoint
-of the project starts on any Mac of the farm meanwhile (vocaro/vocaro-engineering#639; on 2026-11-15 a duplicate
+A checkpoint workflow can take a project's hold before it starts and release it when it ends, so that no second
+workflow using the hold starts on any Mac of the farm meanwhile (on 2026-11-15 a duplicate
 held slots while four queue gates waited, one for 58 minutes). The owner chose a Queuekeeper-held reservation as the
 lock, since it keeps working when a Mac is down (2026-12-10).
 

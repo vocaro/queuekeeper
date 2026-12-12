@@ -40,7 +40,7 @@ class AgentResults(unittest.TestCase):
     def test_failed_dispatch_retains_host_paths_and_test_evidence(self):
         dispatch = self.root / "dispatch"
         dispatch.mkdir()
-        (dispatch / "source.json").write_text(json.dumps({"host": "build-host"}))
+        (dispatch / "source.json").write_text(json.dumps({"host": "worker"}))
         (dispatch / "run.log").write_text(
             'FAIL: test_a (test_example.Example.test_a)\n'
             'Traceback (most recent call last):\n'
@@ -53,7 +53,7 @@ class AgentResults(unittest.TestCase):
         self.assertEqual(found["tests"]["failed"], 1)
         self.assertEqual(found["failure"]["tests"][0]["location"], "/project/tests/test_example.py:9")
         run = next(item for item in found["artifacts"] if item["kind"] == "run-log")
-        self.assertEqual(run["producedOn"], "build-host")
+        self.assertEqual(run["producedOn"], "worker")
         self.assertEqual(run["location"], "local")
         self.assertTrue(run["available"])
         missing = next(item for item in found["artifacts"] if item["kind"] == "queue-log")
@@ -62,7 +62,7 @@ class AgentResults(unittest.TestCase):
     def test_old_landing_retains_flakes_without_inventing_missing_gate_evidence(self):
         flake = {"test": "test_example.Example.test_a", "commit": "c" * 40,
                  "gateLog": "/pruned/gate.log", "rerunLogs": ["/pruned/rerun-1.log", "/pruned/rerun-2.log"],
-                 "mac": "build-host", "issue": "https://github.com/vocaro/queuekeeper/issues/142",
+                 "mac": "worker", "issue": "https://github.com/vocaro/queuekeeper/issues/142",
                  "outcome": "The batch landed."}
         self.entry["flakes"] = [flake]
         output = io.StringIO()
@@ -85,7 +85,7 @@ class AgentResults(unittest.TestCase):
         self.queue.working.return_value = True
         self.queue.held.return_value = "for the owner: SSH refused"
         self.queue.round_state.return_value = {"gates": {
-            "own": {"entries": ["old-entry"], "lane": "gate", "mac": "build-host",
+            "own": {"entries": ["old-entry"], "lane": "gate", "mac": "worker",
                     "log": str(self.root / "gate.log")},
             "other": {"entries": ["someone-else"], "lane": "unrelated", "log": "/unrelated"}}}
         found = agent_results.lookup(self.queue, "old-entry")
@@ -115,7 +115,7 @@ class AgentResults(unittest.TestCase):
         self.assertFalse(found["logTruncated"])
 
     def test_a_landed_group_gate_is_counted_by_its_summary_not_by_its_qk_unittest_lane(self):
-        # vocaro/queuekeeper#177: AXVerify's gate, a group of three lanes, passed with 212 tests, and its log printed
+        # vocaro/queuekeeper#177: ExampleDriver's gate, a group of three lanes, passed with 212 tests, and its log printed
         # the group's summary before its qk unittest lane's own output of 68 tests. The record counted 67 and 1 skip.
         log = self.root / "20261116-060746-9f16caf9-gate.log"
         log.write_text("PASS gate-python (1s, status 0): /w/gate-python.log\n"

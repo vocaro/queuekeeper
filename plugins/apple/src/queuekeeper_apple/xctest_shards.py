@@ -39,7 +39,7 @@ CASE = re.compile(r"^Test Case '-\[(\S+) (\S+)\]' (?:passed|failed|skipped) \((\
 # Swift Testing's line for a suite that ended, named by its type or, in quotes, its display name.
 SUITE = re.compile(r"Suite (\S+|\"[^\"]*\") (?:passed|failed) after (\d+(?:\.\d+)?) seconds", re.M)
 # Each Swift Testing test's wall-clock start and finish, from its process's event stream, which records an
-# event as it happens whatever order the processes' output is printed in (vocaro-engineering#367). In the
+# event as it happens whatever order the processes' output is printed in. In the
 # lane's results/ when qk run gives it one, so it comes back and is kept by commit with them (#218);
 # otherwise in the first package's .build/queuekeeper/xctest/.
 TEST_TIMES = "xctest/swift-testing-times.json"

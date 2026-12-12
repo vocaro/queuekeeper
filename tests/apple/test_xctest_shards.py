@@ -368,7 +368,7 @@ class SplitSwiftTestingTests(unittest.TestCase):
 
 class SwiftTestingTimesTests(unittest.TestCase):
     """Each Swift Testing test's wall-clock start and finish, from its process's event stream, kept with its
-    id, shard, verdict and seconds (vocaro-engineering#367)."""
+    id, shard, verdict and seconds."""
     run_eng, calls = RunnerTests.run_eng, RunnerTests.calls
     setUp = SplitSwiftTestingTests.setUp
     SUITES = SplitSwiftTestingTests.SUITES

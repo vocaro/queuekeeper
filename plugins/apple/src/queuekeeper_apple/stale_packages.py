@@ -14,7 +14,7 @@ NOTICE = "queuekeeper: STALE PACKAGE PATHS"
 STATE = "workspace-state.json"
 STATE_LIMIT = 4 * 1024 * 1024
 REFRESH = "queuekeeper: REFRESH MOVED BUILD CACHE"
-# What Xcode itself writes into a derived-data folder. A project may keep its own inputs there too (EPUBLib's
+# What Xcode itself writes into a derived-data folder. A project may keep its own inputs there too (ExampleLibrary's
 # generated .xcodeproj lives in .build/host-mac beside its derived data), and the build cannot recreate those.
 DERIVED_DATA = frozenset({"Build", "Index", "Index.noindex", "Logs", "ModuleCache", "ModuleCache.noindex",
                           "SDKStatCaches.noindex", "SDKExplicitPrecompiledModules", "CompilationCache.noindex",

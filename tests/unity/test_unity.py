@@ -89,7 +89,7 @@ class EditorTests(Folder):
 
 
 class LockTests(Folder):
-    """The five cases of vocaro/mpm's tools/unity/test-with-editor-closed.sh."""
+    """The five cases of an example project's tools/unity/test-with-editor-closed.sh."""
 
     def setUp(self):
         super().setUp()

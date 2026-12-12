@@ -10,12 +10,16 @@ from .. import sdk, settings
 PROBE = """
 import inspect
 import json
+import os
 from pathlib import Path
 import sys
 
 sys.dont_write_bytecode = True
 request = json.loads(sys.argv[1])
-checkout = (Path.home() / request["checkout"]).resolve()
+directory = os.environ.get("QUEUEKEEPER_CHECKOUTS_DIR")
+if directory and not Path(directory).is_absolute():
+    raise SystemExit("QUEUEKEEPER_CHECKOUTS_DIR must be an absolute path")
+checkout = ((Path(directory) / "queuekeeper") if directory else (Path.home() / request["checkout"])).resolve()
 sys.path.insert(0, str(checkout / "src/python"))
 from queuekeeper import checkout as workspace
 if Path(workspace.__file__).resolve() != checkout / "src/python/queuekeeper/checkout.py":

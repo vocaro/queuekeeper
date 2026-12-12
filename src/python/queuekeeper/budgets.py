@@ -1,4 +1,4 @@
-"""The warnings about the landing gate's time budget (vocaro-engineering#135), which a landing prints after its result and `doctor` gives:
+"""The warnings about the landing gate's time budget, which a landing prints after its result and `doctor` gives:
 
 - the gate's median own time, from its admission to its end, over its recent passing runs in the merge queue made on
   an unloaded host exceeds the gate lane's budgetMinutes, naming its median wait for admission and median landing
@@ -20,7 +20,7 @@ merge_queue.BusySampler). The budget judges the own work: for a whole-host gate 
 most of the wall time, and no check moved out of the gate shortens it. A run recorded without workSeconds, before
 that date or with its admission unseen, is left out of the median, since its wall time holds a wait the budget no
 longer judges. The budget and the owner's under-20-minute goal assume an unloaded machine, so a run whose busy share
-was at or above its limit is left out of the median (owner's decision of 2026-11-07, vocaro-engineering#235); a run
+was at or above its limit is left out of the median (owner's decision of 2026-11-07, historical issue 235); a run
 recorded without a reading counts. A whole-host gate's run is never left out for that (wholeHost in its record).
 Its admission keeps other admitted heavy work off the Mac, and the gate alone can exceed the busy limit. The CPU
 reading covers the whole Mac, including any work running outside admission (vocaro/queuekeeper#12).

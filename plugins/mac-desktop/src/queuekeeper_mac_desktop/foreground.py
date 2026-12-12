@@ -2,7 +2,7 @@
 
 Another Mac is used only for file serving and build hosting, not as a workstation, so a run takes
 its whole foreground, screen, keyboard, pointer, focus and speech, without asking the owner (owner's
-decisions, 2026-10-30 and 2026-11-06, vocaro-engineering#207). queuekeeper takes it for a run as admission takes
+decisions, 2026-10-30 and 2026-11-06, historical issue 207). queuekeeper takes it for a run as admission takes
 a slot: it waits while another run holds another Mac's mac-foreground entry, reserves the entry,
 which records no approval, runs the work with
 QUEUEKEEPER_DEVICE_OWNER naming the reservation, so that drivers' `devices check` passes, and releases it.

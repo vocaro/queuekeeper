@@ -1,11 +1,11 @@
 """A project's simulator pool: take, create and prune its members under the host's device record.
 
-A member is a simulator named `POOL LABEL N`, such as `Pagepour Duo 2`; its kind is its device type
+A member is a simulator named `POOL LABEL N`, such as `ExampleProject Duo 2`; its kind is its device type
 and runtime. Taking one reserves a shut-down member whose record entries are released, observes it
 still shut down and resets it: a copy of the kind's warmed template's data into the member's data
 folder, which keeps its UDID and the simulator tool's approval, so that the member, and xcodebuild's
 clones of it, boot with the template's finished first boot, VoiceOver's voice and the system's voices
-settled (vocaro-engineering#172); when the pool has no template whose warm-up passed to copy, the member is erased
+settled; when the pool has no template whose warm-up passed to copy, the member is erased
 instead and the log says why. When no member of the kind is free, the next one is created under the
 naming scheme, taking the lowest free number, and stays in the pool: a clone of the kind's warmed
 template, `POOL LABEL template (RUNTIME)`, which is made, or remade when the runtime's installed builds
@@ -23,8 +23,8 @@ which is replaced.
 Reaping shuts down a member, or a template, left booted past its time, such as by a killed warm-up
 (offload_host.reap).
 Checking a UDID refuses any device outside the pool, such as one of Xcode's default devices, which a
-script that picks a device by name finds instead of a member (vocaro-engineering#91); checking it
-as held also refuses a member that the caller holds no live reservation of (vocaro-engineering#122).
+script that picks a device by name finds instead of a member; checking it
+as held also refuses a member that the caller holds no live reservation of.
 
     qk simulator-pool list|take|release|prune|reap|template|check [--pool NAME] ...; qk simulator-pool -h for the rest
 """
@@ -58,7 +58,7 @@ from . import lifecycle, reap_host, speech, template as warmed
 # How long a member other than its kind's lowest-numbered must be unused, and its record entry released, before
 # pruning deletes it: a grace that keeps a member for a lane between two takes. A member is no warmer than a new
 # clone of its kind's template, which takes seconds, so no longer idle limit keeps one (owner's decision,
-# 2026-11-07, vocaro-engineering#259, replacing the 14 days of 2026-10-26).
+# 2026-11-07, historical issue 259, replacing the 14 days of 2026-10-26).
 PRUNE_AFTER = timedelta(hours=1)
 # How long a whole kind must be unused before a requested prune (`qk simulator-pool prune`, `qk disk`) deletes its
 # lowest-numbered member and then its template. A take never does: it is about to use the kind. A kind a project
@@ -94,7 +94,7 @@ RESET = ("Synthetic test state: a copy of the warmed template {template}, made {
 HOLD = timedelta(hours=8)
 # How long a member `qk simulator-pool take` hands to a session is held: the take/release leases the record kept
 # lasted 2 to 6 min and the longest pool lease of any kind 42 min, so a session that needs longer extends it, and a
-# member a crashed session leaves is released by reap an hour after its take, not eight (vocaro-engineering#179).
+# member a crashed session leaves is released by reap an hour after its take, not eight.
 # TAKE_HOLD is queuekeeper_mobile.holds.TAKE_HOLD.
 # What `release` records of a member it releases by UDID, and `release --mine` of each, unless --outcome says.
 RELEASED, CLOSEOUT = "Released", "Released at the session's closeout"
@@ -120,7 +120,7 @@ BOOT_ERROR_SHOWN = 2000
 # The simulator's setting that has the system load UIKit's and SwiftUI's own accessibility into every app
 # process with no assistive technology running, so that an in-process test hosted in an app reads their
 # views (AccessibilitySnapshot.readsSystemViews). Apple documents no such key: verified on the iOS 27.2
-# simulator, runtime build 24B8117, and checked again by the OS-drift procedure (vocaro-engineering#181).
+# simulator, runtime build 24B8117, and checked again by the OS-drift procedure.
 APP_ACCESSIBILITY_DOMAIN, APP_ACCESSIBILITY_KEY = "com.apple.Accessibility", "ApplicationAccessibilityEnabled"
 
 
@@ -317,7 +317,7 @@ def template_current(template, entry, builds):
     if not off:
         return False, "VoiceOver could not be confirmed off, so a clone would boot with it on"
     # devicectl reads the running system, so it can confirm VoiceOver off while the file a copy takes still says
-    # on: the record of the template behind vocaro-engineering#263 said off, and its members booted with it on.
+    # on: the record of the template behind historical issue 263 said off, and its members booted with it on.
     if saved_voiceover_on(data_path({"dataPath": template.data}, template.udid)):
         return False, "its saved settings have VoiceOver on, so a clone or copy would boot with it on"
     if builds is not None and details.get("installedBuilds") != builds:
@@ -390,7 +390,7 @@ def copy_data(source, target):
         raise OSError(number, f"clonefile: {os.strerror(number)}", str(source), None, str(target))
 
 
-# Another device's folder in a symbolic link's target: its data or its logs (vocaro-engineering#216).
+# Another device's folder in a symbolic link's target: its data or its logs.
 FOREIGN = re.compile(r"(?<=/CoreSimulator/Devices/)([0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})(?=/|$)"
                      r"|(?<=/Logs/CoreSimulator/)([0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})(?=/|$)")
 # LaunchServices' store, which keeps each container's absolute path: the copy's names the source's folders,
@@ -415,7 +415,7 @@ def relocate(data, udid):
     pointed at this device's, and LaunchServices' store, which keeps the copy's source's container paths, is
     removed for the boot to rebuild. Without it the member's app-group containers, Files' storage among them,
     resolved into the template's folder, so lanes staged books into the template and members shared one
-    storage (vocaro-engineering#216). The number of links changed."""
+    storage. The number of links changed."""
     data, changed = Path(data), 0
     for folder, names, files in os.walk(data):
         for name in names + files:
@@ -1229,7 +1229,7 @@ class Pool(Holds):
         is the `take` command, which has ended once the session has the
         UDID; a reservation whose holder still runs is a run's own, in progress, and stays with it. One that
         is orphaned or uncertain stays for its recovery, and one whose shutdown is not confirmed is kept, as
-        release keeps it (vocaro-engineering#179). Each release is logged (offload_host.HOLD_LOG)."""
+        release keeps it. Each release is logged (offload_host.HOLD_LOG)."""
         listing = self.listing()
         udids = {member.udid for member in self.members(listing)}
         template_keys = {(template.name, template.udid) for template in templates(self.name, listing)}
@@ -1527,7 +1527,7 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
 
     The member boots with VoiceOver's sound cues already off, written into its data while it is shut
     down: an erase clears the setting, the mute leaves the cues audible through the Mac, and a spawned
-    write in the booted member timed out on every take of a loaded host (vocaro-engineering#310). A setting that cannot be written
+    write in the booted member timed out on every take of a loaded host. A setting that cannot be written
     is logged, not a failed boot: a lane without VoiceOver plays no cues. With app_accessibility its app
     processes get UIKit's and SwiftUI's own accessibility (set_app_accessibility); a setting that does not read as asked fails the boot with status 1, since the
     lane asked for it, and is logged."""

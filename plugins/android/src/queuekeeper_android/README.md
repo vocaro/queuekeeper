@@ -43,7 +43,7 @@ emulator another agent is using. The pool gives each run its own.
   process owns the console connection, asks that console for its AVD name, and sends the stop down the same connection.
   The reservation stays held until the recorded process, emulator ports and adb listing all confirm it stopped.
   `qk emulator-pool reap --farm --dry-run` runs the same checks on this Mac and every active farm Mac for that pool.
-  A Mac needs a Queuekeeper checkout with this command at `~/Development/queuekeeper`. Unchecked Macs are named in
+  A Mac needs a Queuekeeper checkout with this command in its configured checkout directory. Unchecked Macs are named in
   the report and make the command exit unsuccessfully. A Mac whose AVD folder cannot be read, or is missing while
   its record holds an unreleased member, is unchecked; only a Mac whose inventory was read reports no members. To act on a report, run `qk emulator-pool reap` on the Mac
   that owns the emulator, where it checks ownership again before attempting a stop.
@@ -288,7 +288,7 @@ then name the destination SDK directory on the build Mac in the last argument:
 ```sh
 mkdir accepted-sdk-licenses
 cp "$SOURCE_SDK"/licenses/* accepted-sdk-licenses/
-qk remote admit --host build-host -- sh -eu -c '
+qk remote admit --host worker -- sh -eu -c '
   sdk=$2
   test -d "$sdk"
   mkdir -p "$sdk/licenses"

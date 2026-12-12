@@ -10,7 +10,7 @@ import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import log_index
 
 LINES = ["progress: here", "== core.test_a.A[1]: OK (2 tests, 0.1s)", "test_one (core.test_a.A.test_one) ... ok",
-         "remote: heartbeat 2026-11-17T06:57:51Z: gate on build-host, 5m 00s in", "remote: copied 3 files",
+         "remote: heartbeat 2026-11-17T06:57:51Z: gate on worker, 5m 00s in", "remote: copied 3 files",
          "== core.test_b.B[1]: FAILED (failures=1) (3 tests, 31.1s)", "FAIL: test_two (core.test_b.B.test_two)",
          "Traceback (most recent call last):", '  File "x.py", line 3, in test_two', "AssertionError: [] != [1]", "after",
          "queuekeeper unittest: 5 tests (0 skipped) in 2 processes, 8 at a time, 1.5s: FAILED: core.test_b.B[1]"]

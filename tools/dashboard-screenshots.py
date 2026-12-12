@@ -95,7 +95,7 @@ NOW = COMPARE_AT if FROZEN else time.time()
 if FROZEN:
     # This process only serves comparison pictures. Panel helpers also read the clock.
     time.time = lambda: COMPARE_AT
-# The second Mac's memory: swap nearly full under pressure, and its largest processes (host_health.shortage).
+# A remote Mac's memory: swap nearly full under pressure, and its largest processes (host_health.shortage).
 SHORT = {"memoryBytes": 32 << 30, "swapUsedBytes": 14 << 30, "swapTotalBytes": 15 << 30, "memoryLevel": 2,
          "largest": [{"pid": 41661, "name": "Xcode", "residentBytes": 6 << 30, "seconds": 41580},
                      {"pid": 58763, "name": "swift-frontend", "residentBytes": 640 << 20, "seconds": 40},

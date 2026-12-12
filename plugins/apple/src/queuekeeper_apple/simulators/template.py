@@ -8,7 +8,7 @@ system's voices (`AVSpeechSynthesisVoice.speechVoices()`) on a freshly erased si
 accessibility assets daemon build its voice database in memory, an idle wait of 285 to 344 s in each of
 a member's xcodebuild clones with another Mac to itself and past 1,900 s beside another gate, while
 clones of a member that had used its voices twice, with a reboot between, answered in 11 to 13 s
-(vocaro/EPUBLib#946, vocaro-engineering#172). `simctl clone` copies a shut-down device's data, and so
+(historical issue 946, historical issue 172). `simctl clone` copies a shut-down device's data, and so
 does the pool's reset, so a member cloned from or reset to a settled template boots past all of it.
 warm() does the warming on a template the pool holds and has created: boot to `bootstatus -b`, read
 the guest's runtime build, switch VoiceOver's sound cues off, mute it, switch VoiceOver on until it

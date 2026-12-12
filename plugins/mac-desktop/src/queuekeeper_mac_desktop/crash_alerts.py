@@ -1,7 +1,7 @@
-"""macOS's crash-report alerts during a foreground run, on any Mac (vocaro-engineering#118).
+"""macOS's crash-report alerts during a foreground run, on any Mac.
 
 An app that quits unexpectedly raises a "quit unexpectedly" alert in UserNotificationCenter that stays on the
-screen over the windows a foreground UI run clicks, so its clicks reach the alert and the run fails, as EPUBLib's
+screen over the windows a foreground UI run clicks, so its clicks reach the alert and the run fails, as ExampleLibrary's
 toolbar runs did on another Mac on 2026-11-02 (macOS 27.2 26B123). The owner wants these alerts on between
 runs, so a foreground run turns them off for itself alone: it keeps com.apple.CrashReporter's DialogType from
 before the run in a record, sets it to none, and puts that exact value back however the run ends. A run whose queuekeeper
@@ -11,7 +11,7 @@ leaves every other system alert alone: a password, permission or keychain prompt
 clear before the run leaves the run unmeasured with nothing run; one met during a run that then fails leaves that
 run unmeasured too, never failed. One it cleared during a run that then fails leaves it unmeasured when the alert
 stood longer than one look and was for a process other than the app under test; a crash of the app under test,
-or of a process queuekeeper cannot name, stays a failure (owner's decision, 2026-11-07, vocaro-engineering#226). The
+or of a process queuekeeper cannot name, stays a failure (owner's decision, 2026-11-07, historical issue 226). The
 receipt keeps each cleared alert's process, start and how long it stood.
 """
 import contextlib

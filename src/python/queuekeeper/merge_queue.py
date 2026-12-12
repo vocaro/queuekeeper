@@ -4,9 +4,9 @@ One worker per repository takes everything waiting, cherry-picks it onto origin/
 of its own, runs the project's queue lanes there once, and pushes on a pass. When the lanes fail on
 a batch it halves the batch until it finds the commit to send back, landing the rest, with each bisect's two halves
 gated together, the newer waiting for admission on another Mac (Beside), and the entries that arrive during a
-gate gated stacked on its tip on another Mac, landing once it has (Stack, vocaro-engineering#241); first, when the lane is
+gate gated stacked on its tip on another Mac, landing once it has (Stack, historical issue 241); first, when the lane is
 qk unittest, it reruns the failed tests alone, and a batch whose failed tests all pass alone and that changes none
-of the files they import lands, with the flakes recorded (vocaro-engineering#231), and a batch whose real failures
+of the files they import lands, with the flakes recorded, and a batch whose real failures
 all point at one entry, by a path their output names or a file they import, sends that entry back and gates the
 rest at once instead of bisecting, even beside flakes, which it files (Worker.blame, vocaro/queuekeeper#88), as
 does a failed test that passed alone but that one entry adds or whose body one entry alone changes
@@ -17,7 +17,7 @@ locked screen voided has its own cap, and its lane runs next only on an unlocked
 passed is recorded as passed before its push, so a hold the push meets keeps that verdict, and
 `qk queue resume` pushes the commit that passed instead of gating it again. Each round the worker moves to
 the toolkit at origin/main, starting itself again from its copy, so that it judges main with the toolkit the
-lanes run rather than the code it was started from (vocaro-engineering#173). A hold says whom it is for: the
+lanes run rather than the code it was started from. A hold says whom it is for: the
 owner only for a cause nobody else can fix; a session for every other, which resumes the queue itself once the
 cause is dealt with or gone, after the tries a cause that clears by itself gets (worded, run).
 
@@ -158,30 +158,30 @@ UNRUN = {resources.BUSY, remote.MISCONFIGURED, remote.LOST_ACCESS}
 # Whom a hold is for, in its reason's first words (worded): the owner only for a cause nobody else can fix, a
 # misconfigured shared host, a refused push or credentials; a session for every other, and the session that deals
 # with the cause, or finds it gone, clears it with `qk queue resume` itself, never asking the owner (owner's
-# decision, 2026-11-04, vocaro-engineering#173). CLEARS, a cause that clears by itself, is tried again first (run).
+# decision, 2026-11-04, historical issue 173). CLEARS, a cause that clears by itself, is tried again first (run).
 OWNER, SESSION, CLEARS = "owner", "session", "clears"
 # Seconds a whole lane may take with its wait for admission: a lane's own limit is 2 h by default
 # (processes.DEFAULT_LIMIT), and this allows another two of them in the host's queue.
 LANE_LIMIT = 3 * processes.DEFAULT_LIMIT
 # How many runs in a row may give no verdict before the batch comes back, unless main's queue.noVerdictRuns says
 # otherwise: a busy host clears, so each run after the first waits for it to settle. On 2026-11-04, 8 of 12 of
-# EPUBLib's gates on another Mac gave none, as the simulators' voices were not ready in time (EPUBLib#946),
+# ExampleLibrary's gates on another Mac gave none, as the simulators' voices were not ready in time (ExampleLibrary#946),
 # and with one retry each pair held the queue until a person resumed it. A third run costs at most one gate and
 # one settle wait more, and still bounds retries for a cause that does not clear.
 NO_VERDICT_RUNS = 3
 # How many runs in a row may end behind a screen that locked during them before the batch comes back: the runs
 # queue.noVerdictRuns does not count, which would otherwise retry without end a lane whose screen locks during every
-# run. The number is the owner's judgment, accepted on 2026-11-09, not a measurement (vocaro-engineering#293).
+# run. The number is the owner's judgment, accepted on 2026-11-09, not a measurement.
 LOCKED_SCREEN_RUNS = 5
 # How many runs of one retry series may give no verdict for a verified fault of the other Mac that ran them (an exact
 # terminal receipt for a recognized host cause, gate_host_fault with its receiver) before the batch comes back: the
 # runs queue.noVerdictRuns does not count, as the owner decided on 2026-11-27 (vocaro/queuekeeper#68), matching the
-# locked screen's rule and its number (vocaro-engineering#293), which would otherwise retry without end a lane
+# locked screen's rule and its number, which would otherwise retry without end a lane
 # whose Mac faults on every run.
 HOST_FAULT_RUNS = LOCKED_SCREEN_RUNS
 # Seconds each retry waits for the host to settle, by admission's load and memory test (resources.pressure), and
 # between its looks. A retry started at once met the load that voided the run it repeats, and each such run cost
-# mpm's queue a gate of about an hour (#124); a wait no longer than that run costs no more than the retry it saves.
+# example-project's queue a gate of about an hour (#124); a wait no longer than that run costs no more than the retry it saves.
 SETTLE_LIMIT = 3600
 SETTLE_POLL = 15
 # Seconds between the wait's lines in the worker's log while the host stays busy.
@@ -197,7 +197,7 @@ UNMEASURED_SHOWN = 300
 CARRIES = 3
 # What git says, over HTTPS or SSH, when it never reached the remote or the connection ended: a name that did
 # not resolve, a connection refused or timed out, one that dropped. It says nothing of the commits, and a brief
-# outage clears by itself (vocaro-engineering#113).
+# outage clears by itself.
 UNREACHED = re.compile(r"Could not resolve host|Temporary failure in name resolution|Failed to connect|Couldn't connect|"
                        r"Connection (refused|reset|closed|timed out)|Operation timed out|Network is unreachable|"
                        r"No route to host|hung up unexpectedly|Could not read from remote|send disconnect|early EOF|"
@@ -220,7 +220,7 @@ RACE_WAITS = (1, 2, 5)
 # last, the queue holds for a session (run).
 CLEARING_WAITS = (60, 300, 900)
 # What a remote says when it refused the key or the token. During GitHub's incident of 2026-11-04 its SSH said so of
-# the owner's key from one second to the next, for over an hour, while the same key fetched (vocaro-engineering#151).
+# the owner's key from one second to the next, for over an hour, while the same key fetched.
 # A push refused so, seconds after a fetch from the same URL went through, is tried again (Worker.push_again).
 AUTHENTICATION = re.compile(r"Permission denied \(publickey\)|Authentication failed|Invalid username or token")
 # What git says when origin has no main at all, as a repository just created empty has until its first landing, which
@@ -240,7 +240,7 @@ REFUSAL_POLL = 60
 POLL = 5
 # Seconds between the worker's tries to bring the shared checkout to origin/main once nothing waits, while only a
 # process running from it kept it behind (Worker.catch_up). The tries go on until it moves, with no bound
-# (owner's decision, 2026-11-11, vocaro-engineering#384): a test sets FOLLOW_LIMIT, in seconds, to end them.
+# (owner's decision, 2026-11-11, historical issue 384): a test sets FOLLOW_LIMIT, in seconds, to end them.
 FOLLOW_POLL = 30
 FOLLOW_LIMIT = None
 # What `qk queue status` says under the worker's wait to move the shared checkout (Worker.catch_up), which leaves
@@ -283,16 +283,16 @@ MOVED = "moved"
 PINS_STARTED = "pins.json"
 # Seconds the toolkit at origin/main has to import what a worker runs before a worker moves to it (starts).
 STARTS_LIMIT = 120
-# How many of a failed run's last lines qk land's refusal quotes (preflight_before_queued, vocaro-engineering#283).
+# How many of a failed run's last lines qk land's refusal quotes (preflight_before_queued, historical issue 283).
 PREFLIGHT_SHOWN = 40
 # qk land's ordering options, by the entry field each sets. Its emergency options are an entry tested next as a batch
 # of its own, and one landed alone on the preflight lanes without the gate, whose written reason --why gives (owner's
-# decision, 2026-11-04, vocaro-engineering#163). --alone keeps its normal place and reserves its paths (#194).
+# decision, 2026-11-04, historical issue 163). --alone keeps its normal place and reserves its paths (#194).
 OPTIONS = {"front": "--front", "noGate": "--no-gate", "alone": "--alone"}
 # The trailer an ungated landing adds to its tip, so that main's history says so (Worker.mark_ungated).
 UNGATED = "Landed-without-gate"
 # While a bisect goes on, the newer half of its suspects gates beside the older half, at once, in a second checkout,
-# the two on different Macs (owner's decision of 2026-11-07, vocaro-engineering#241): the older half is offered as any
+# the two on different Macs (owner's decision of 2026-11-07, historical issue 241): the older half is offered as any
 # gate is, and the newer goes to any Mac but the one that admitted the older, if one can start it now (apart). A newer
 # half no Mac starts now waits, as before. Until vocaro/queuekeeper#211 the older half ran only on this Mac
 # (`qk run --here`) and the newer never on it (`--offload-only`). The second checkout sits beside the worker's, with
@@ -311,7 +311,7 @@ BESIDE_POLL = 2
 TOGETHER = "fails together"
 # While a batch gates, the entries that arrive behind it gate stacked on its tip, on another Mac, in the checkout
 # its gate does not use; the batch's push makes that tip origin/main, so the stacked gate's pass lands, and its
-# failure or no landing throws the stacked gate away (owner's decision of 2026-11-07, vocaro-engineering#241). The
+# failure or no landing throws the stacked gate away (owner's decision of 2026-11-07, historical issue 241). The
 # worker looks for them this often (Worker.watched).
 STACK_POLL = 30
 # A busy Mac can stay busy over many polls. Wait four polls before reintegrating a declined stack (#348).
@@ -321,14 +321,14 @@ STACK_ADMISSION_DECLINED = "queue: no Mac admitted the last lane of this stacked
 # spare capacity for its final lane by placement's test (Worker.stack_room), and else backs off as a declined one.
 STACK_ROOMLESS = "no room for a stack"
 NO_ROOM = "no Mac but the batch's"
-# A docs-only entry never rides a code gate (owner's rule of 2026-11-11, vocaro-engineering#394). Queued beside code
+# A docs-only entry never rides a code gate (owner's rule of 2026-11-11, historical issue 394). Queued beside code
 # entries, it lands first in a round of docs entries alone (Worker.docs_ahead); while a code batch gates, it lands
 # beside the gate in a checkout of its own with this suffix (Worker.docs_beside), and the code batch's pass carries over
 # the documents main gained (Worker.carry). It goes ahead of an older entry only when the two change no path in common.
 DOCS_SUFFIX = "-docs"
 # The seconds a preflight lane, `qk docs check` or a quick check (config.quick_check: a lane queue.quick lists or a
 # light docs lane of its own, since vocaro/queuekeeper#255) may run unadmitted, in the worker's checkout, as a batch's
-# lane (Worker.quick): a docs-only batch's since vocaro-engineering#394, and a code batch's since vocaro/queuekeeper#169,
+# lane (Worker.quick): a docs-only batch's since historical issue 394, and a code batch's since vocaro/queuekeeper#169,
 # whose round of 2026-11-15 waited 34 min 33 s for admission to check spelling and 8 min 3 s to check docs. The spelling and docs checks took 0.2-1.3 s on this Mac at a load of
 # 15-44 on 2026-11-11; one that reaches this limit runs again admitted, as any lane, so a slow check is never a failure.
 DOCS_CHECK_LIMIT = QUICK_LIMIT
@@ -338,7 +338,7 @@ DOCS_CHECK_LIMIT = QUICK_LIMIT
 START_LIMIT = 60
 # What a gate's lanes return when `qk queue remove` took an entry it tests out of the queue, which stopped them by the
 # cancel a thrown-away stacked gate's lanes end with, here or on another Mac, freeing their admission there: no
-# verdict on anything, and what is left of the batch gates again (Worker.gate, vocaro-engineering#247). The gate looks
+# verdict on anything, and what is left of the batch gates again (Worker.gate, historical issue 247). The gate looks
 # for such a removal this often, and records it on the entries it tests, for `qk queue remove` to say (stopping). A gate
 # whose lane still waits to start is stopped the same way for an entry qk land --front --no-gate put first, which then
 # lands ahead of it (Worker.first_ungated, vocaro/queuekeeper#26).
@@ -354,7 +354,7 @@ ALTERED = 1
 REMOVAL_POLL = 5
 # A failed qk unittest gate's failed tests are each rerun alone on the batch's commit this many times before a
 # bisect, and any rerun's failure makes the failure real; a gate that failed more tests than RERUN_MOST bisects at
-# once, as that is no flake (Worker.rerun, owner's decision of 2026-11-07, vocaro-engineering#231).
+# once, as that is no flake (Worker.rerun, owner's decision of 2026-11-07, historical issue 231).
 RERUNS = 3
 RERUN_MOST = 5
 # The trailer a landing whose gate failed only flaky tests adds to its tip, one per test (Worker.mark_flaky).
@@ -397,7 +397,7 @@ RERUN_OPTIONS = {option: (parallel.UNITTEST_ROLES[action.dest] in ("suite", "sha
                  for option in action.option_strings}
 GH_TIMEOUT = 60
 # Seconds between readings of the CPU busy share of the Mac a gate lane runs on, which the gate's record keeps
-# beside its wall time, so that the budget's median can leave out runs made on a loaded host (vocaro-engineering#235).
+# beside its wall time, so that the budget's median can leave out runs made on a loaded host.
 # Only readings taken once the lane is admitted count (vocaro/queuekeeper#112).
 BUSY_SAMPLE = 60
 # Seconds between readings of a gate lane's wait record until it says the lane was admitted (Admission).
@@ -417,11 +417,11 @@ WATCH_POLL = 10
 RESULT_FOLDERS_NAMED = 8
 # A gate whose wait is on a dead or uncertain guard entry that admission has not recovered (resources.Admission's
 # stranded refusal, which its wait record says) is stuck, not waiting, once it has waited this long: on 2026-11-07
-# BreezEPUB's gate waited 86 min behind three dead entries while status said only "waiting" (#315).
+# ExampleApp's gate waited 86 min behind three dead entries while status said only "waiting" (#315).
 STUCK_SECONDS = 15 * 60
 # A gate that has waited this long for admission on a Mac whose CPU busy share is under its limit is held back by
 # what holds admission there, not by load, and `qk queue doctor` names the holders (idle_waits). On 2026-11-11
-# BreezEPUB's gate waited 45 min on this Mac, 83% idle, behind one slot held by an iPad Quick Look run at about 3% CPU
+# ExampleApp's gate waited 45 min on this Mac, 83% idle, behind one slot held by an iPad Quick Look run at about 3% CPU
 # (vocaro/queuekeeper#89). The bound is STUCK_SECONDS's: once a slot frees, an idle Mac admits within
 # HEAVY_SETTLE_SECONDS (30 s), so a quarter hour's wait is no settle and no short lane ahead, and it is already three
 # quarters of the owner's 20-minute gate goal; a shorter bound would name holders running an ordinary short lane.
@@ -439,8 +439,8 @@ PUSH_POLL = 2
 PUSH_SETTLE = 5
 # The folder, beside the main checkouts and outside every repository, that holds each queue's checkouts as
 # another Mac holds a run's (offload_host, checkouts/NAME/N/...): QUEUES/NAME/NAME and, beside it, the
-# toolkit's copy, so that a project's ../vocaro-engineering finds that copy (owner's decision,
-# vocaro-engineering#104). The folders beside the main checkout it replaces, NAME-queue and NAME-queue-toolkit,
+# toolkit's copy, so that a project's relative sibling path finds that copy (owner's decision,
+# historical issue 104). The folders beside the main checkout it replaces, NAME-queue and NAME-queue-toolkit,
 # move there once nothing uses them.
 QUEUES = "queuekeeper-workers"
 # What locks qk land's scratch worktrees while its trial integration (trial) or its replay of a branch's own
@@ -458,7 +458,7 @@ ITEM = re.compile(rb"([-*+]|\d{1,9}[.)])\s")
 # Long enough that no line of a changelog reads as one of `git merge-file`'s markers.
 MARKER_SIZE = 32
 # What SwiftPM keeps in a .build that records the checkout's absolute path: a moved checkout whose
-# workspace-state.json still named ~/Development/studywright-queue failed its build (#114). Xcode's
+# workspace-state.json still named ~/Development/example-project-queue failed its build (#114). Xcode's
 # SourcePackages, a folder of a .build's DerivedData, keeps the same and goes whole.
 PACKAGE_STATE = ("workspace-state.json", "artifacts", "checkouts", "repositories")
 # Folders outside a .build that hold no package of the project's, and are too large to walk.
@@ -657,7 +657,7 @@ class Refused(ValueError):
     """An entry qk land queued nothing of, since the round's integration of it does not apply (check). qk land and
     `qk queue add` exit 1 for it, as `qk land --wait` does for an entry that came back. waits_for names the entries
     ahead that it conflicts with alone, not with origin/main, which `qk land --wait` waits for before it checks again
-    (vocaro-engineering#302); it is empty for any other refusal. closed is the closure's record (Queue.closed) when
+    (historical issue 302); it is empty for any other refusal. closed is the closure's record (Queue.closed) when
     the queue refused it as closed to new entries, and None for any other refusal. recovery, when given, is the
     structured recovery (recovery.advice) that `--json` reports for it in place of the generic one, as for a branch
     behind origin/main's configuration (behind_main_config)."""
@@ -726,7 +726,7 @@ def worded(kind, cause):
     """A hold's reason: whom it is for, in its first words, then its cause, then who runs `qk queue resume`. A hold
     is for the owner only when nobody else can fix its cause; every other is a session's, and the session that deals
     with the cause, or finds it gone, resumes the queue itself and says so, never asking the owner, whose standing
-    instruction is that landings keep moving without him (2026-11-04, vocaro-engineering#173)."""
+    instruction is that landings keep moving without him (2026-11-04, historical issue 173)."""
     if kind == OWNER:
         return (f"for the owner, since nobody else can fix it: {cause}; once it is fixed, any session that finds the "
                 "cause gone runs `qk queue resume` and says so")
@@ -971,7 +971,7 @@ def docs_also(config, changed, named):
     """The docs lanes that a batch changing both documents and code runs as well as named, its gate lanes: those
     docs_lanes gives for its docs paths, when it changes some and other paths too, less a lane named holds, itself
     or as a group's member, and less the preflight lanes, which lanes_of runs anyway. A gate need
-    not check what the docs lanes check, and on 2026-11-12 vocaro/mpm's gate ran three times on a commit that took
+    not check what the docs lanes check, and on 2026-11-12 an example project's gate ran three times on a commit that took
     its AGENTS.md past the 32 KiB its docs lane allows, and never said so (vocaro/queuekeeper#122). Empty for a
     batch of documents alone, which docs_lanes takes, or of code alone."""
     changed = sorted(changed)
@@ -1164,7 +1164,7 @@ def named_said(named):
 
 
 def docs_first(entries, config, changed_by, blocked=(), gating=()):
-    """The entries, oldest first, that land on the docs lanes ahead of the rest (vocaro-engineering#394): each one
+    """The entries, oldest first, that land on the docs lanes ahead of the rest: each one
     queued, put first by no option of qk land, whose own commits change only docs paths (docs_lanes), no path that an
     older entry staying in line changes, nor one of blocked, the paths of a batch gating now. While gating, the
     result must carry over every path the docs entry changes. None of the entries it waits for (its waitsFor, from
@@ -1210,7 +1210,7 @@ def screenless_first(entries, config, changed_by, blocked=(), gating=()):
 def without_docs(batch, config, changed_by):
     """batch, a round's batch, less its docs-only entries, which land on the docs lanes in rounds of their own: up to
     the first code entry that changes a path one of them does, which waits for them, so that no two entries that
-    change a path in common change order (vocaro-engineering#394)."""
+    change a path in common change order."""
     kept, left = [], set()
     for entry in batch:
         paths = changed_by(entry)
@@ -1308,7 +1308,7 @@ def carry_checks(config, moved, base, docs_check=IMPLICIT_DOCS):
 
 def rerun_command(command):
     """The command, without its test, that reruns one test of a lane whose command is qk unittest
-    (vocaro-engineering#231): the lane's command through `unittest`, its selection and shard options, one
+    (historical issue 231): the lane's command through `unittest`, its selection and shard options, one
     process at a time and verbose. None for a lane that is not qk unittest, as a project's own lane, or one with an
     option the rerun cannot carry, which then bisects as before (rerun_unread says why); a group's qk unittest lane is
     unittest_member's."""
@@ -1429,7 +1429,7 @@ def prerun(root, commit, config):
     """The lines qk unittest would refuse each of config's qk unittest lanes with on commit's tree before running
     anything (parallel.refusals), once each, each suite's directory named under root, as a gate in a checkout of
     root's repository would print them: a gate they refuse runs nothing, in seconds, and gives no failed test to blame
-    (vocaro-engineering#290)."""
+    (historical issue 290)."""
     lines = []
     for start, patterns in unittest_lanes(config).values():
         if Path(start).is_absolute(): continue
@@ -1454,7 +1454,7 @@ def refused_alone(root, tip, config):
 def checked_before_running(root, tip, config):
     """Refuse tip, queuing nothing, when qk unittest would refuse a gate holding it before running anything: a
     module that does not import host_isolation, or does not parse. These checks take seconds, where the gate they
-    refuse costs a round, and a bisect blind, since it names no failed test (vocaro-engineering#290)."""
+    refuse costs a round, and a bisect blind, since it names no failed test."""
     own = refused_alone(root, tip, config)
     if own:
         raise Refused(f"{tip[:12]} is not queued: qk unittest would refuse every gate holding it before running "
@@ -1464,7 +1464,7 @@ def checked_before_running(root, tip, config):
 def claims_before_queued(root, base, tip):
     """Refuse tip, queuing nothing, when a message of its commits after base, or of every commit to tip when base is
     None as for a landing that creates main (#10), denies a closing claim, as "This does not fix #43." does: GitHub
-    closes the issue when the commit reaches main (landing_proofs.negated, vocaro-engineering#286)."""
+    closes the issue when the commit reaches main (landing_proofs.negated, historical issue 286)."""
     found = landing_proofs.negated_claims(lambda *words: git(root, *words), f"{base}..{tip}" if base else tip)
     if found is None: raise Refused(f"{tip[:12]} is not queued: its commit messages could not be read")
     if not found: return
@@ -1576,7 +1576,7 @@ def preflight_before_queued(root, queue, tip, config):
     """Refuse tip, queuing nothing, when a preflight lane that config, origin/main's, has the queue run before the gate
     (preflighted) finds something, exit 1, in tip's commits replayed onto origin/main, quoting its findings. The lanes
     run in order, and the first finding refuses. A preflight lane takes seconds, where a slip it finds costs a queue
-    round, about 40 minutes on EPUBLib on 2026-11-07 (vocaro-engineering#283). It is a hint, as check is: the worker
+    round, about 40 minutes on ExampleLibrary on 2026-11-07. It is a hint, as check is: the worker
     still runs the lanes on the batch. A lane that cannot be run, or that fails otherwise, queues the entry for the
     round to judge, and so does a failure origin/main gives too, which is not the entry's to fix."""
     names = preflighted(config)
@@ -1688,7 +1688,7 @@ def main_copies(config, changed):
 def hooks_elsewhere(checkout):
     """What a refusal by the pre-push hook adds when core.hooksPath names a folder outside checkout, the queue's, such
     as the main checkout's .githooks: the hook that ran is that folder's copy, not the batch's, and on 2026-11-16
-    Pagepour's old hook refused a batch that had moved what it read (vocaro/queuekeeper#186). "" otherwise."""
+    ExampleProject's old hook refused a batch that had moved what it read (vocaro/queuekeeper#186). "" otherwise."""
     named = git(checkout, "config", "--get", "core.hooksPath").stdout.strip()
     if not named or not os.path.isabs(os.path.expanduser(named)): return ""
     folder = Path(named).expanduser().resolve()
@@ -1855,7 +1855,7 @@ def added_test(checkout, top, test, base):
 def imported_files(checkout, top, test):
     """The repository's files that the module of test, a test id, is and imports, each relative to checkout: the
     module's own import statements, at any depth of it, each with the packages' __init__.py on the way, not what those
-    files import in turn (owner's decision of 2026-11-07, vocaro-engineering#231: "the toolkit files it imports"). An
+    files import in turn (owner's decision of 2026-11-07, historical issue 231: "the toolkit files it imports"). An
     absolute import is looked for under top, the suite's top-level directory, then src/python, src and checkout, where
     a test finds the project's code; one found under none, as the standard library's, is not the project's. None when
     no file under top is the test's module."""
@@ -1948,7 +1948,7 @@ def flake_failure(log, test):
 def hardening(checkout, flake, gh=None):
     """(the issue's URL, None) once the project's tracker has the flake: a comment on the first open issue a search
     made just before finds naming the test's name, or a new hardening issue; (None, why) when gh could not, which
-    stops nothing (owner's decision of 2026-11-07, vocaro-engineering#231, and the rule that every flaky test gets a
+    stops nothing (owner's decision of 2026-11-07, historical issue 231, and the rule that every flaky test gets a
     hardening issue). Its body quotes the test's failure from the gate's log (flake_failure), beside the logs' paths.
     gh(*arguments) runs gh for the project, gh_runner's by default; tests give their own."""
     gh = gh or gh_runner(checkout)
@@ -1964,7 +1964,7 @@ def hardening(checkout, flake, gh=None):
             f"{flake['outcome']}\n\n{failure}- Gate log: `{flake['gateLog']}`\n"
             + "".join(f"- Rerun: `{path}`\n" for path in flake["rerunLogs"])
             + f"- Mac: {flake.get('mac') or 'this Mac'}\n\n"
-            "Recorded by the merge queue (vocaro/vocaro-engineering#231).\n")
+            "Recorded by the merge queue.\n")
     listed = gh("issue", "list", "--state", "open", "--search", f"\"{name}\" in:title,body,comments", "--json",
                 "number,url,title", "--limit", "10")
     if listed.returncode:
@@ -2033,7 +2033,7 @@ class Admission:
 
 class BusySampler:
     """The CPU busy share of the Mac a gate lane runs on, read every BUSY_SAMPLE seconds while it runs once admitted,
-    and once at its end when no reading was taken (vocaro-engineering#235). With an Admission, no reading is taken
+    and once at its end when no reading was taken. With an Admission, no reading is taken
     before the lane's admission, so that a loaded run is one whose own work met a busy Mac and not one that waited
     while the Mac was busy (vocaro/queuekeeper#112). The Mac is the one the lane runs on now (host). A reading that
     fails is left out."""
@@ -2099,7 +2099,7 @@ def load_of(host):
 
 def load_words(lane, host, readings, waited=()):
     """What readings, load_of's or None where one failed, say of the load on the Mac lane ran on, for a rejection
-    (vocaro-engineering#273), and plainly that it could not be read when none says. readings are those taken while the
+    (historical issue 273), and plainly that it could not be read when none says. readings are those taken while the
     lane ran and waited those while it waited to start, which are said apart: the first count the lane's own work, a
     whole-host gate's nearly all of them, and only the second are of other work alone (vocaro/queuekeeper#12)."""
     where = lane_wait.farm_mac(host) if host else "this Mac"
@@ -2121,7 +2121,7 @@ def load_words(lane, host, readings, waited=()):
 
 class LoadSampler(BusySampler):
     """The load of the Mac any lane runs on, read every BUSY_SAMPLE seconds while it runs, and once at the end of one
-    that failed, so that a rejection can say it (vocaro-engineering#273). Each reading names the Mac it read, this Mac
+    that failed, so that a rejection can say it. Each reading names the Mac it read, this Mac
     until the lane's dispatch names another Mac, and whether the lane's wait record (lane_wait) said it was waiting
     to start then; finish keeps only the readings of the Mac the lane ran on, those of its wait apart from those of
     its run (vocaro/queuekeeper#12). The Mac is the one the lane runs or waits on now, by the record (host). A
@@ -2792,7 +2792,7 @@ def _land(root, args, directory=None, details=None):
     repository's main checkout HEAD would be whatever it has checked out, so the commit is named.
     directory, the command's current directory, must be in this repository unless --repo names one:
     each project's launcher lands its own repository, so another project's `scripts/qk land` run from
-    here would queue that project's HEAD, or report it landed (vocaro-engineering#210)."""
+    here would queue that project's HEAD, or report it landed."""
     elsewhere = None if args.repo or directory is None else other_repository(root, directory)
     if elsewhere is not None:
         if details is not None: details["refused"] = "current directory belongs to another repository"
@@ -2832,7 +2832,7 @@ def _land(root, args, directory=None, details=None):
             print(f"queuekeeper: {error}", file=sys.stderr)
             if not args.wait or not error.waits_for: return 1
             # Refused for entries ahead alone: wait until one of them settles, then check again against the whole
-            # queue, which may name an entry queued meanwhile (vocaro-engineering#302). Waiting for the rest first
+            # queue, which may name an entry queued meanwhile. Waiting for the rest first
             # would only put off a conflict with origin/main, which that one's landing can leave and no wait ends
             # (vocaro/queuekeeper#440).
             many = len(error.waits_for) > 1
@@ -3411,7 +3411,7 @@ def remove(queue, identifier, quiet=False, why=None):
 
 
 def stopping(queue, entry):
-    """What becomes of the gate of entry, removed while it was testing (vocaro-engineering#247): a worker that records
+    """What becomes of the gate of entry, removed while it was testing: a worker that records
     stopsWhenRemoved on the entries it gates stops their lanes once it sees the removal (Worker.gate); an older one
     lets them run on, holding the queue until they end."""
     if not queue.working():
@@ -4230,7 +4230,7 @@ def memory_findings(read=None):
 
 def admission_hints(root, at=None):
     """Where to look next for each running gate that waits for admission, from the round's account (GateWatch): a
-    pointer to `qk admissions now`, which shows who holds and who waits on each Mac (vocaro-engineering#342). Doctor
+    pointer to `qk admissions now`, which shows who holds and who waits on each Mac. Doctor
     neither runs that report nor counts a wait as a finding: a gate waiting for admission is how a busy Mac looks."""
     try: state = Queue(root).round_state() or {}
     except Exception: return []  # noqa: BLE001 - a pointer never fails the doctor
@@ -4572,7 +4572,7 @@ def placement(root, name=None, as_json=False, worktree=False, ref=None):
 def diagnose(root):
     """(findings, the waiting entries, whether a worker runs): read the queue's entries, its hold, its worker and its
     newest gate logs for the signs of a queue that is stuck rather than testing, and say for each what it means and
-    what would heal it (vocaro-engineering#290): a hold; entries waiting with no worker (#287); gates that qk unittest
+    what would heal it: a hold; entries waiting with no worker (#287); gates that qk unittest
     refused before running anything, which give no failed test to rerun (#280), with the entry that brings the
     refusal; gates in a row with no verdict (#253, #268, #282); a waiting entry that qk unittest would refuse; and an
     entry that came back unchanged after the same change failed or was removed. It changes nothing, neither entries
@@ -4595,8 +4595,7 @@ def diagnose(root):
         if sys.platform == "darwin" and not queue.launcher_file().is_file():
             remedy += (". For automatic login recovery, the owner can install this repository's signed LaunchAgent "
                        "with `qk queue launcher-plist` and the installation steps in the user guide")
-        found("no worker", f"{entries_word(len(waiting))} wait and no worker runs, so nothing gates them "
-              "(vocaro-engineering#287)", remedy)
+        found("no worker", f"{entries_word(len(waiting))} wait and no worker runs, so nothing gates them", remedy)
     # A closure refuses every landing until it lapses (vocaro/queuekeeper#286): said, with whether its closer's
     # worktree is gone, so that a closure that has outlived its closer is reopened rather than waited out.
     closure = queue.closed()
@@ -4629,10 +4628,10 @@ def diagnose(root):
         diagnosis = (f"{len(same)} gate{'' if len(same) == 1 else 's'} since the last verdict ran nothing, as qk "
                      f"unittest refused {'it' if len(same) == 1 else 'them'} before running anything: {line} (logs: "
                      f"{', '.join(same)}). A refusal is no test failure, so no rerun can confirm one, and a bisect "
-                     "through it is blind (vocaro-engineering#280)")
+                     "through it is blind")
         if len(culprits) == 1:
             remedy = (f"{culprits[0]} brings it, as its tree alone is refused so: the worker sends it back by itself "
-                      "from the next gate that holds it (vocaro-engineering#290), or take it out now with `qk queue "
+                      "from the next gate that holds it, or take it out now with `qk queue "
                       f"remove {culprits[0]}`, and fix it in its session")
         elif culprits:
             remedy = (f"{', '.join(culprits)} each bring a module it names, so none is the one cause: fix each, or "
@@ -4644,7 +4643,7 @@ def diagnose(root):
     blank = [name for name, said, _ in gates if not said]
     if len(blank) >= DOCTOR_NO_VERDICTS:
         found("no verdict", f"{len(blank)} gates since the last verdict gave none, each leaving tests unmeasured or "
-              f"printing no qk unittest summary: {', '.join(blank)} (vocaro-engineering#253, #268, #282)",
+              f"printing no qk unittest summary: {', '.join(blank)}",
               f"the worker sends the batch back when it reaches queue.noVerdictRuns; read {blank[0]} for the "
               "cause: a lane that reached its limit, or another Mac out of reach")
     for identifier, own in refusing.items():
@@ -4832,7 +4831,7 @@ def wait_for(root, identifiers, limit=WAIT_LIMIT, first_settled=False):
     """`qk queue wait ID ID ...`, as an qk land refusal names it: return once none of the entries is queued, in its
     gate or passed, so that one a `--front` entry sends back to queued keeps the wait going, saying where each ended
     and what is worth doing next: 0 each landed, so rebase; 1 one came back, so the commit it conflicted with may
-    apply as it is; 75 while the queue is held or the limit passes with one still waiting (vocaro-engineering#304).
+    apply as it is; 75 while the queue is held or the limit passes with one still waiting.
     `qk queue wait` with one ID is `wait`'s, which follows an entry of your own; qk land --wait waits here, with
     first_settled, which returns once any of the entries has settled: 1 while others still wait, as qk land checks
     again whatever the settled one's result."""
@@ -4915,7 +4914,7 @@ def loads_from_working_directory(process):
     """Whether process may load toolkit code from its working directory without naming it: Python, which puts that
     directory first on its import path for `-c`, `-m` and its prompt, or a process the census could not name. Any
     other program there, such as a session's shell left in src/python or a tool a run started there (on 2026-11-11
-    zsh and idevicesyslog, vocaro-engineering#384), runs nothing of the tree but what an argument names, and what
+    zsh and idevicesyslog, historical issue 384), runs nothing of the tree but what an argument names, and what
     it starts later reads one toolkit, the tree as it is then."""
     names = [process.command, os.path.basename(process.args.split(" ")[0])]
     return not any(names) or any(name.lower().startswith("python") for name in names)
@@ -4977,7 +4976,7 @@ def kept_lock():
 class Removal:
     """The cancel a gate's lanes run with (processes.run): set once cancel is, or once one of the entries ids that the
     gate tests has left the queue, as `qk queue remove` or a branch added again takes it out, which it looks for at
-    most every REMOVAL_POLL seconds. gone names those entries (vocaro-engineering#247). At the same looks, first, when
+    most every REMOVAL_POLL seconds. gone names those entries. At the same looks, first, when
     given, names an entry that goes ahead of the gate, as Worker.first_ungated does while the gate's lane waits to
     start (vocaro/queuekeeper#26); ahead then names it."""
     def __init__(self, queue, ids, cancel=None, first=None):
@@ -5067,7 +5066,7 @@ class Worker:
             self.only_host_faults = progress.get("only_host_faults",
                                                  not (self.no_verdicts or self.locked_screens or self.host_faults))
         # The lanes whose next run goes only to a Mac whose screen reads unlocked, since a locked screen left their
-        # last run without a verdict (screen_locked, vocaro-engineering#293).
+        # last run without a verdict (screen_locked, historical issue 293).
         self.unlocked = set(progress.get("unlocked", ())) if progress else set()
         self.sent_unlocked = False  # whether the gate's last lane went as qk run --unlocked-screen (gate)
         self.code = running()  # the commit this worker's code came from, which toolkit compares with the copy's
@@ -5299,7 +5298,7 @@ class Worker:
         (move_to): what judges main, config.load among it, is the copy's code too, not the older code the worker was
         started from. The toolkit's own queue moves its worker the same way, to a copy of its own that no lane
         reads, since a running worker keeps the modules it loaded when follow moves the shared checkout under it
-        (vocaro-engineering#177). A toolkit at origin/main that does not start, or that a worker moved to and
+        (historical issue 177). A toolkit at origin/main that does not start, or that a worker moved to and
         stopped in before it finished a round, is not moved to (refuses): the worker goes on with its own code, and
         a project's lanes with the toolkit it was started from, so that the fix can land through this queue. A
         toolkit that is no repository, or an explicit root, keeps the code the worker runs.
@@ -5347,7 +5346,7 @@ class Worker:
         copy = self.queue.toolkit_copy(common.stdout.strip(), own)
         old = self.queue.old_checkout.with_name(f"{self.queue.old_checkout.name}-toolkit")
         self.place(TOOLKIT_ROOT, copy, old, TOOLKIT_REASON)
-        # A stacked gate runs with the copy as it is: it is thrown away before the copy moves (vocaro-engineering#241).
+        # A stacked gate runs with the copy as it is: it is thrown away before the copy moves.
         if self.stacked and text(copy, "rev-parse", "HEAD") != head:
             self.drop_stacked(f"the toolkit copy moves to {head[:12]}")
         git(copy, "checkout", "--force", "--detach", head, hooks=False, check=True)
@@ -5367,7 +5366,7 @@ class Worker:
         (pins.make), carried to every lane and the qk commands nested in them by QUEUEKEEPER_SIBLINGS. A lane
         otherwise loaded them from the shared checkouts beside the project as those stood when each command began, so
         that a landing there mid-round, or a session's edit, changed what the round's later lanes ran
-        (vocaro-engineering#497). run_environment applies changes to exact pins when a gate tests a candidate.
+        (historical issue 497). run_environment applies changes to exact pins when a gate tests a candidate.
 
         Queuekeeper's origin/main and a folder's need not work together: a change across both lands in two steps.
         So a set this Queuekeeper has not started with before is tried first, as the command every lane begins
@@ -5490,9 +5489,9 @@ class Worker:
         """Go on as a worker started from copy, the toolkit at origin/main, in place of this process: the same
         command as Queue.start's, this process's environment, and this worker's progress. The worker judged main
         with the code it was started from, which lags origin/main once the toolkit lands under it: on 2026-11-04
-        EPUBLib's worker, from a checkout older than vocaro-engineering#168, landed a commit whose gate lane set
+        ExampleLibrary's worker, from a checkout older than historical issue 168, landed a commit whose gate lane set
         `wholeHost`, a key the copy accepted, and then held the queue on it, as its own config module refused it,
-        until a person resumed it (vocaro-engineering#173). Nothing of a round is in flight here: it runs before
+        until a person resumed it. Nothing of a round is in flight here: it runs before
         the round's entries are touched, so every entry's state is on disk, and the new process inherits the worker's
         lock, which is never free between the two. One that returns is a failed exec, which holds."""
         self.say(f"moving to the toolkit at {head[:12]}, {self.following}, from {self.code[:12]}, which this worker "
@@ -5504,7 +5503,7 @@ class Worker:
         # with the exec and taken again by the new process, it was free for the seconds Python takes to start, and a
         # session's `qk land --wait` that looked then started a worker from the shared checkout, which took it: the
         # moved worker found it taken and exited without a word, and the other read the move as one that had
-        # stopped (EPUBLib's and Pagepour's, 2026-11-15 21:54, vocaro/queuekeeper#158).
+        # stopped (ExampleLibrary's and ExampleProject's, 2026-11-15 21:54, vocaro/queuekeeper#158).
         lock = getattr(self.queue, "lock", None)
         kept = os.dup(lock.fileno()) if lock is not None else None
         if kept is not None: os.set_inheritable(kept, True)
@@ -5538,7 +5537,7 @@ class Worker:
         checkout, which every session's queuekeeper and the next worker read, to origin/main. Only when it is on main,
         clean, holds no commit of its own (one landed through the queue, whose change origin/main holds under another
         SHA, is not), is behind, and no process started from it still runs there, since
-        such a run would mix two toolkits (owner's decision, vocaro-engineering#104). Otherwise it is left as it
+        such a run would mix two toolkits (owner's decision, historical issue 104). Otherwise it is left as it
         is, and the log says why; nothing of this holds the queue. One left only for such a run is deferred, which
         catch_up tries again; quiet, for those tries, says only a fast-forward."""
         shared = self.queue.main_checkout
@@ -5579,7 +5578,7 @@ class Worker:
         """After a landing in a queue that does not follow (follows), record its main checkout as left behind when it
         is on main and behind origin/main, and remove the record otherwise. Nothing moves it, so a session the Claude
         app cuts from its main begins behind; status and doctor say so and how to have it followed. On 2026-11-26
-        FlexolioLib's checkout stayed 6 commits behind over five landings while status said nothing, since only follow
+        ExampleLibrary's checkout stayed 6 commits behind over five landings while status said nothing, since only follow
         wrote the record (vocaro/queuekeeper#159)."""
         shared = self.queue.main_checkout
         try:
@@ -5693,7 +5692,7 @@ class Worker:
         command as its arguments, which name the shared checkout (its src/python in a plist pinned or made before
         LAUNCHER_SCRIPT, its root as the fallback in one made since), and the launcher, a native program
         (src/python/queuekeeper/_native/queue-launcher), only spawns that command once and waits on it: by its arguments alone it would hold
-        back the checkout, its own worker's included, as it did on 2026-11-10 and 2026-11-11 (vocaro-engineering#374,
+        back the checkout, its own worker's included, as it did on 2026-11-10 and 2026-11-11 (historical issue 374,
         #384). The worker it started counts by its own arguments while it runs from the checkout, until move_to
         replaces it with a command from a toolkit copy; LAUNCHER_SCRIPT replaces itself with a worker that names only
         the toolkit it chose. Only the launcher's executable in an app that verifies as
@@ -5715,7 +5714,7 @@ class Worker:
     def catch_up(self):
         """After the worker's rounds, while nothing waits, try follow again every FOLLOW_POLL seconds for as long as
         only a process running from the shared checkout, or a census that failed, keeps it behind, so that it moves
-        as soon as the last such run ends (owner's decision, 2026-11-11, vocaro-engineering#384); such a run ends by
+        as soon as the last such run ends (owner's decision, 2026-11-11, historical issue 384); such a run ends by
         itself (#182). A checkout left for any other reason is a person's to settle. An entry that arrives, or a
         hold, ends the tries at once: the next round's landing follows again and comes back here. The tries target
         origin/main as the last round fetched it, so the worker's own code cannot change under them. It looks once
@@ -5826,10 +5825,10 @@ class Worker:
 
     def conflict(self, commit, conflicted, files, ahead):
         """Why commit, of an entry behind ahead, did not apply in conflicted, files in words: what it conflicts with
-        (vocaro-engineering#247). When no entry ahead changes a file in conflict, HEAD's files are origin/main's, so
+        (historical issue 247). When no entry ahead changes a file in conflict, HEAD's files are origin/main's, so
         origin/main; when some do and origin/main holds those files as commit's parent did, those entries alone, by
         ID; otherwise origin/main and every entry ahead. only_ahead holds those entries in the second case alone, the
-        ones `qk land --wait` waits for (vocaro-engineering#302); maybe_ahead, in the last, what Trial needs to say
+        ones `qk land --wait` waits for; maybe_ahead, in the last, what Trial needs to say
         the second once it finds the entry applies to origin/main alone."""
         self.only_ahead, self.maybe_ahead = [], None
         if not ahead:
@@ -6048,7 +6047,7 @@ class Worker:
         (processes.Canceled), for a stacked gate thrown away (Stack) or a probe no longer needed (Beforehand): no
         verdict, recorded as CANCELED rather than unmeasured (vocaro/queuekeeper#302). So does an entry it tests that
         leaves the queue, as `qk queue remove` takes it out, and the gate then returns WITHDRAWN, with self.withdrawn
-        naming those entries (Removal, vocaro-engineering#247). A lane that still waits to start is stopped in the same way for
+        naming those entries (Removal, historical issue 247). A lane that still waits to start is stopped in the same way for
         an entry qk land --front --no-gate put first (first_ungated), and the gate returns WITHDRAWN with self.ahead
         naming it (vocaro/queuekeeper#26). lane_now is (the lane running, when it began, where), by which a gate
         stacked on this one goes to another Mac (Worker.admitted_mac). quick names the lanes run unadmitted first
@@ -6421,7 +6420,7 @@ class Worker:
 
     def quick(self, lane, log, cancel=None):
         """The status of lane, one of a batch's quick lanes (quick_lanes), run in this checkout without
-        admission, so that seconds of checks never wait behind heavy or whole-host work (vocaro-engineering#394 for a
+        admission, so that seconds of checks never wait behind heavy or whole-host work (historical issue 394 for a
         docs-only batch, vocaro/queuekeeper#169 for one that changes code): a
         preflight lane as its command, which must be one command (NOT_PREFLIGHT), `qk docs check`, or a quick check
         (config.quick_check) that queue.quick lists or that is the project's own docs lane (vocaro/queuekeeper#255): a
@@ -6478,7 +6477,7 @@ class Worker:
         """A sentence saying whether origin/main, base, fails the failed lane too without the entry the gate sent back,
         when that lane is a check that takes seconds, one of main's config's quick_lanes that quick runs, so that a session whose entry cannot pass alone,
         because main fails the same lane, looks for the fix main needs instead of adding the entry again: on 2026-11-15
-        two of StudyWright's entries each fixed the lane the other failed, and five failed over four hours before a
+        two of ExampleProject's entries each fixed the lane the other failed, and five failed over four hours before a
         session saw that main failed both (vocaro/queuekeeper#180). It runs the lane's command at base in this
         checkout, unadmitted as quick does, and leaves the checkout at the head it found. "" when the lane is no such
         check, or the gate ran on base itself."""
@@ -6669,7 +6668,7 @@ class Worker:
         return None
 
     def placed(self, lane, began):
-        """Where the lane ran, for the log, which qk run chose by each Mac's capacity (vocaro-engineering#168):
+        """Where the lane ran, for the log, which qk run chose by each Mac's capacity:
         on another Mac, by its dispatch's record, or on this Mac, with why, by the receipt the run wrote here
         since began (cli.placement); nothing when neither says."""
         if self.ran_on: return f" on {self.ran_on}"
@@ -6683,7 +6682,7 @@ class Worker:
         return f" on this Mac ({said.get('hereBecause')})"
 
     def mac(self, lane, began):
-        """The Mac the lane ran on, for a hold's reason (vocaro-engineering#185): ` on another Mac (HOST)` by its
+        """The Mac the lane ran on, for a hold's reason: ` on another Mac (HOST)` by its
         dispatch's record, ` on this Mac (NAME)` by the receipt the run wrote here since began, or nothing when
         neither says."""
         if self.ran_on: return f" on {lane_wait.farm_mac(self.ran_on)}"
@@ -6698,7 +6697,7 @@ class Worker:
 
     def results_named(self, lane, ran, began):
         """The line that says where a passing lane's per-test results are, for its log and `qk land --wait`, naming
-        them and copying none (vocaro-engineering#266); ran is the lane's dispatch, or None when it ran here. Results
+        them and copying none; ran is the lane's dispatch, or None when it ran here. Results
         another Mac wrote came back with its dispatch, so they are on this Mac. Another Mac sends back all that
         the lane's command writes in its results/, so a dispatch with none is a command that wrote none there, such as
         a `qk unittest` lane's, and is said to be that, not a failure to send them (#38); a lane run here that wrote
@@ -7080,7 +7079,7 @@ class Worker:
         queuekeeper.json keeps one after landing (plugins.AFTER_LANDING): the round goes on while it builds, and a build
         that fails leaves the build kept before it. A docs-only or ungated landing keeps none. Head's settings, not
         main's at the batch's base as the gate's: keeping a build gates nothing, and so the commit that first gives
-        `app` keeps its build too (Pagepour's, 2026-11-06, kept none)."""
+        `app` keeps its build too (ExampleProject's, 2026-11-06, kept none)."""
         try:
             config = config_at(self.checkout, head)
         except ValueError as error:
@@ -7097,7 +7096,7 @@ class Worker:
 
     def landed(self, batch, base, head):
         """{entry id: (its last commit in base..head, how many of its commits that range holds)}, so that each entry
-        records its own commit on main rather than the batch's tip (vocaro-engineering#184). A pushed commit is its
+        records its own commit on main rather than the batch's tip. A pushed commit is its
         entry's by author, author date and subject, which a cherry-pick, a carry-over and the UNGATED amend all keep,
         matched in order, as the batch was picked in order. An entry none of whose commits the range holds, as when
         main already had each, is left out, and records the tip, which holds it. A base of None, for the landing that
@@ -7201,7 +7200,7 @@ class Worker:
         """(the last push, what a hold adds of GitHub's status). A push the remote refused for its credentials, when
         the fetch at the top of push went through from the same URL a moment before, is tried again after each of
         BACKOFF; and then, on GitHub, while its status says Git Operations is not operational, every REFUSAL_POLL
-        seconds for up to SETTLE_LIMIT, since a hold costs a gate (vocaro-engineering#151). Any other answer ends
+        seconds for up to SETTLE_LIMIT, since a hold costs a gate. Any other answer ends
         the tries: a push, a rejection that push handles, a refusal of another kind, or one with Git Operations
         operational, which holds as before."""
         said = pushed.stderr.strip()
@@ -7252,7 +7251,7 @@ class Worker:
 
     def rerun(self, config, applied, base, head, log, round_name):
         """The flakes a batch whose gate failed lands with, or None to bisect it as before (owner's decision of
-        2026-11-07, vocaro-engineering#231). When the failed lane is qk unittest and its log names the failed tests,
+        2026-11-07, historical issue 231). When the failed lane is qk unittest and its log names the failed tests,
         the worker waits for this Mac, where they run, to settle as for a retry, and reruns each alone on head up to
         RERUNS times. A rerun that fails makes the failure real. When every rerun passes, each test is a flake,
         recorded in the entries and on the tracker (hardening), and the batch lands only when none of its commits
@@ -7907,7 +7906,7 @@ class Worker:
     def blame_refusal(self, applied, lane, line, config):
         """(the one entry of applied that brings line, qk unittest's refusal of lane's gate before it ran anything,
         why), to send back while the rest gate again at once; or None, with unblamed set, to bisect (owner's decision
-        of 2026-11-08, vocaro-engineering#290). A refusal is no test failure: the same tree gives it again, so no rerun
+        of 2026-11-08, historical issue 290). A refusal is no test failure: the same tree gives it again, so no rerun
         confirms it. An entry brings it when its tree alone gives a refusal naming one of its modules (refused_alone),
         or its commits change one of them in the suite's directory (#280). Any doubt bisects: a refusal that names
         no module, no entry or several that bring it, or a tree qk unittest's checks cannot read."""
@@ -8043,7 +8042,7 @@ class Worker:
 
     def rejection_facts(self, entry, log, config, base=None):
         """The sentences a rejection of entry adds after its reason, so that its author can tell a change that broke
-        the lane from a load-sensitive test (vocaro-engineering#273): the load during the failed lane, whether
+        the lane from a load-sensitive test: the load during the failed lane, whether
         entry changes a file of the failed tests, and, for a check that takes seconds, whether origin/main, base,
         fails it too (main_fails). Only information: what it cannot read it says so, and nothing it raises reaches the
         rejection. A lane that passed but changed the tree it tested (unaltered) is said instead."""
@@ -8450,7 +8449,7 @@ class Worker:
                            f"ended without a definitive answer: {said or 'no output'}")
 
     def docs_ahead(self, waiting, batch, config):
-        """This round's batch, once docs-only entries are kept out of code batches (vocaro-engineering#394): the
+        """This round's batch, once docs-only entries are kept out of code batches: the
         docs-only entries that can go ahead (docs_first), in a round of their own on the docs lanes, when batch holds
         any other entry; else batch less the docs-only entries, which wait for a round of their own (without_docs),
         unless a bisect is going on; else batch. A round of docs entries is alone, so that its outcome leaves a bisect
@@ -8664,7 +8663,7 @@ class Worker:
         if attempted != self.retrying:
             self.reset_no_verdict()
             self.retrying = attempted
-        # This worker exits, as before a round, so the run counts toward no bound (vocaro-engineering#300). The
+        # This worker exits, as before a round, so the run counts toward no bound. The
         # worker's own answer decides, so that a lane that merely exits with this status cannot end worker after
         # worker.
         if result == remote.LOST_ACCESS: self.connected()
@@ -8687,7 +8686,7 @@ class Worker:
         if locked:
             self.only_host_faults = False
             # A run a locked screen voided has its own limit, and the lane runs next only on an unlocked Mac
-            # (vocaro-engineering#293).
+            # (historical issue 293).
             lane, reading = locked
             self.unlocked.add(lane)
             # What `qk queue doctor` reads (screen_hints) to suggest that a lane declare what it needs.
@@ -8732,7 +8731,7 @@ class Worker:
     def host_fault(self, config, applied, result, log, runner, runs):
         """Retry applied after a run another Mac voided by a verified fault of its own (gate_host_fault with its
         receiver), which queue.noVerdictRuns does not count, as the owner decided on 2026-11-27
-        (vocaro/queuekeeper#68), as for a locked screen (vocaro-engineering#293). HOST_FAULT_RUNS such runs in one
+        (vocaro/queuekeeper#68), as for a locked screen. HOST_FAULT_RUNS such runs in one
         retry series send the batch back. The next attempt goes only to this Mac when the lane may run here."""
         self.host_faults += 1
         lane = runner.failed_lane
@@ -8943,7 +8942,7 @@ class Worker:
 
     def count_locked(self, runner, config, lane, log):
         """Count toward LOCKED_SCREEN_RUNS the run of lane that log holds, which ended behind a locked screen, when
-        the screen read unlocked at its start, as the owner decided on 2026-11-09 (vocaro-engineering#293): one that
+        the screen read unlocked at its start, as the owner decided on 2026-11-09: one that
         began behind the lock says nothing of a screen that locks during runs. Returns what the worker's log says."""
         if not runner.began_unlocked(lane, log, config):
             return "; it did not read unlocked at its start, so LOCKED_SCREEN_RUNS does not count it either"
@@ -8955,7 +8954,7 @@ class Worker:
         """Hold the queue for a session, applied queued again, when qk unittest refused this gate before running
         anything as it refused other, the gate before it or a bisect's half beside it, and no one entry brings the
         refusal: a bisect would only send back, one by one, entries the refusal does not name, while the cause, on
-        origin/main or in how entries combine, stays (owner's decision of 2026-11-08, vocaro-engineering#290). The
+        origin/main or in how entries combine, stays (owner's decision of 2026-11-08, historical issue 290). The
         hold's reason, which `qk queue status` and the worker log show, carries `qk queue doctor`'s diagnosis."""
         self.queue.mark(applied, QUEUED)
         if not self.alone: self.limit, self.suspects = None, 0
@@ -9228,7 +9227,7 @@ class Worker:
         """The Beside that gates a bisect's newer half while batch, its older half, gates on another Mac than it
         (Beside.both), or None to gate batch alone, as before: no bisect is going on, batch is an entry an option put on its own, a docs-only or ungated
         round, a newer entry an option of qk land marked, a lane that runs only here (offerable), or a newer entry
-        that does not apply to origin/main without the older half, which waits for it (vocaro-engineering#241). Its
+        that does not apply to origin/main without the older half, which waits for it. Its
         lanes, which both halves run, are lanes_of the paths of both, changed the older half's, so that a docs path in
         either runs the docs lanes in each (docs_also, vocaro/queuekeeper#122)."""
         if self.alone or docs or ungated or not self.limit or self.suspects <= len(batch): return None
@@ -9539,7 +9538,7 @@ class Worker:
     def shared_timing(self, result, config):
         """What a send-back after runs that gave no verdict adds when the last ended unmeasured (exit 3) in a lane that
         takes one slot of heavy-work admission and does not hold its Mac: admission looks only at the moment a run
-        starts, so heavy work admitted or started beside it afterwards can void a timing in it, as mpm's gate's was
+        starts, so heavy work admitted or started beside it afterwards can void a timing in it, as example-project's gate's was
         on 2026-11-12 (vocaro/queuekeeper#28). The way to keep it off a timed part is exclusive admission of that
         part alone. Empty for any other run, or a lane that reached its
         limit."""
@@ -9670,7 +9669,7 @@ class Worker:
     def keep(self, batch, base, head, docs, ungated=None, flakes=None):
         """Record a batch's pass before its push. A hold the push meets, a refusal or a remote out of reach, then
         leaves the batch passed rather than queued, and `qk queue resume` pushes head instead of gating the same
-        tree again (vocaro-engineering#150): EPUBLib's queue spent an hour of another Mac doing that."""
+        tree again: ExampleLibrary's queue spent an hour of another Mac doing that."""
         verdict = {"head": head, "base": base, "batch": [entry["id"] for entry in batch], "at": time.time()}
         if docs: verdict["docsOnly"] = docs
         if ungated: verdict["ungated"] = ungated
@@ -9844,7 +9843,7 @@ class Worker:
         """Raise NoLocalNetwork, before a round, when another Mac is configured and macOS denies this process the
         local network, as it does once the Claude session that started the worker ends: every gate would then go to
         this Mac, another Mac seeming away to this process alone, as from 13:48 to 16:28 on 2026-11-07
-        (vocaro-engineering#282). A worker started by the next live session reaches it."""
+        (historical issue 282). A worker started by the next live session reaches it."""
         if not farm.destinations(): return
         lost = remote.local_network_lost()
         if lost: raise NoLocalNetwork(lost)
@@ -10351,7 +10350,7 @@ class Probe(Beside):
 class Stack:
     """Entries that arrived while a batch gates, gated stacked on its tip, head, in runner's checkout, on a Mac other
     than the batch's (where, with said_where its words; apart), in a thread of their own (owner's decision of
-    2026-11-07, vocaro-engineering#241). The batch's push
+    2026-11-07, historical issue 241). The batch's push
     makes head origin/main, and then the next round adopts the stacked gate as its own (Worker.adopted). During a
     serial bisect or joint-failure probe it gates on origin/main itself and survives only when isolation ends
     without moving main and the stack has already finished. Otherwise it is thrown away (drop), with its entries
@@ -10491,7 +10490,7 @@ def conflict_hunks(checkout, conflicted):
     """Each conflict block Git left in the files of conflicted in checkout, as `PATH:FIRST-LAST`, the lines of the
     picked commit's own version of the file that the block holds (`PATH:N` for one line, `PATH before line N` where
     the commit's side is empty), so that a refused author knows which hunks to resolve without replaying the queue
-    (vocaro-engineering#302). A file in conflict with no block, as a deletion leaves, gives none."""
+    (historical issue 302). A file in conflict with no block, as a deletion leaves, gives none."""
     hunks = []
     for path in conflicted:
         try: lines = (Path(checkout) / path).read_text(errors="replace").splitlines()
@@ -10523,7 +10522,7 @@ def round_order(entries):
 def trial(queue, entry, ahead, base):
     """What a round would make of entry now: the worker's integrate (Trial) of ahead, the waiting entries ahead of it
     in round_order, and then entry, onto base, origin/main, in a scratch worktree of the repository outside every
-    checkout, which goes when it ends (vocaro-engineering#178). A dict: why, why entry does not apply, or None when
+    checkout, which goes when it ends. A dict: why, why entry does not apply, or None when
     it applies or main holds it already; against, the entries ahead that went on top; left, those ahead that a round
     would itself leave out, with why; touching, those of against that change a file in conflict; kept, the
     conflicts of entry that a round would settle; waits, the entries ahead it conflicts with alone, not
@@ -10561,7 +10560,7 @@ def trial(queue, entry, ahead, base):
 @contextlib.contextmanager
 def scratch(queue, base, kind):
     """A detached worktree of the repository at base, locked with TRIAL_REASON so that no sweep takes it, in a
-    folder of its own outside every checkout, which goes when the block ends (vocaro-engineering#178). Its record
+    folder of its own outside every checkout, which goes when the block ends. Its record
     names this process as its maker, so that `qk queue reclaim` and the next worker can remove one a killed process
     left, and only such a one (worktree_ownership, vocaro/queuekeeper#138)."""
     with worktree_ownership.scratch(queue.root, base, kind, TRIAL_REASON, queue.main_checkout.name,
@@ -10643,7 +10642,7 @@ def linear(queue, root, tip, conflicts=None):
     commit conflicts. The merges are refreshes of the branch from main, as the desktop app's sync makes, which a
     queue must not put on main; the branch and its worktree are left as they are. A commit origin/main holds as an
     equal patch is left out before the replay, as `git rebase` leaves it out (already_landed, vocaro/queuekeeper#352),
-    and one whose replay comes out empty is passed over, as a round's pick does (vocaro-engineering#217). When
+    and one whose replay comes out empty is passed over, as a round's pick does. When
     conflicts is a list and a commit conflicts, it is given (commit, subject, files, hunks) for that commit, so that
     a refusal can name what conflicts (vocaro/queuekeeper#466)."""
     if landing_proofs.own_merges(lambda *words: git(root, *words), MAIN, tip) != []: return None
@@ -10713,7 +10712,7 @@ def conflict_refusal(tip, conflict, reference):
 def merge_refusal(root, merges, tip):
     """Why qk land queues nothing for a branch with merges, which linear could not replay. A merge that brings in
     commits origin/main lacks is another branch's work, which rebasing the branch's own commits would drop, so the
-    refusal names those commits and the two ways to carry them (vocaro-engineering#262). Any other merge, as one
+    refusal names those commits and the two ways to carry them. Any other merge, as one
     whose replay conflicts, has only the branch's own commits to move."""
     read = lambda *words: git(root, *words)
     bringing = landing_proofs.own_merges(read, MAIN, tip)
@@ -10745,7 +10744,7 @@ def tried(found, base, front, elapsed):
 
 def refusal(tip, found, base, root):
     """Why qk land queues nothing: the trial's conflict, with what it was checked against, its hunks, and the command
-    that waits for the entries ahead that change the files in conflict (vocaro-engineering#304)."""
+    that waits for the entries ahead that change the files in conflict."""
     checked_ = f"origin/main at {base[:12]}" + (f" and, in order, {', '.join(found['against'])}" if found["against"]
                                                 else "")
     words = f"{tip[:12]} is not queued: {found['why']}. Checked against {checked_}"

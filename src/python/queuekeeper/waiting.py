@@ -1,8 +1,8 @@
 """Waits for script tests that a busy host slows but does not fail (#284).
 
 Use a progress-bounded wait for work of variable length and a stretched timeout for a short command's hang
-guard. On 2026-11-07, at load averages of 70 to 112, a BreezEPUB script test whose run takes 2 s on an idle Mac
-outlived a fixed 30 s `communicate` while it was still working (vocaro/BreezEPUB 5ffdf3d5).
+guard. On 2026-11-07, at load averages of 70 to 112, a ExampleApp script test whose run takes 2 s on an idle Mac
+outlived a fixed 30 s `communicate` while it was still working (an example project 5ffdf3d5).
 """
 import ast
 import functools
@@ -30,7 +30,7 @@ STALL = 15  # seconds without progress, before stretching, a bound that has serv
 
 
 # A CPU busy share at or above SATURATED percent leaves no idle time to speak of, so the host's run queue is at least
-# its core count, and a one-minute load under one per core beside it is a reading not to believe: build-host's
+# its core count, and a one-minute load under one per core beside it is a reading not to believe: worker's
 # getloadavg read 951 and then 307 27 s later, and 7.45 and then 250 12 s later, each time with the CPU 99 to 100%
 # busy, which a true one-minute average cannot do (vocaro/queuekeeper#43). Such a load, or one that cannot be read,
 # stretches by DOUBTED_STRETCH instead: 120 s for a 5 s bound, as voiceover state's STRETCH_LIMIT allows.
@@ -59,7 +59,7 @@ def stretch_reading():
     per core, else None) and the factor these give (`factor`), which a run records as the reading its bounds used.
 
     The factor is the load per core, at least 1. The load decides it rather than the busy share, which admission
-    judges by (the owner's decision, 2026-11-06, vocaro-engineering#200), because a busy share stops at 100% and a
+    judges by (the owner's decision, 2026-11-06, historical issue 200), because a busy share stops at 100% and a
     bound must stretch by how far the CPU is oversubscribed beyond that: at loads of 145 to 590 on 18 cores, work
     that takes seconds on an idle Mac outlived bounds of 20 to 120 s (#81). The busy share checks a low load
     instead: at SATURATED or more, the load is doubted and the factor is DOUBTED_STRETCH (vocaro/queuekeeper#43),
@@ -182,7 +182,7 @@ def cpu(*names, exclude=()):
     none of exclude.
 
     Exclude a process that polls while it waits. `processes.supervise` looks at its command every 0.05 s, so a
-    supervisor's CPU time grows while the work under it is hung: a stall check that counted BreezEPUB's settings
+    supervisor's CPU time grows while the work under it is hung: a stall check that counted ExampleApp's settings
     wrapper caught a child that never exited after about 620 s instead of 5 s (2026-11-07). Time is `ps`'s, in
     hundredths of a second, so a process that works less than that between looks reads as still."""
     names, exclude = [str(name) for name in names], [str(name) for name in exclude]

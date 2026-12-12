@@ -182,7 +182,7 @@ class UnittestRunnerTests(unittest.TestCase):
 
     def test_a_test_process_has_sigint_and_sigquit_at_their_defaults_though_its_runner_ignores_them(self):
         # A background job's shell ignores both, and a test that stops its child by SIGINT inherited that through
-        # qk unittest (vocaro/BreezEPUB#47); the owner chose to reset them in the test processes alone (#385).
+        # qk unittest (historical issue 47); the owner chose to reset them in the test processes alone (#385).
         root = self.suite(module("test_dispositions", """
             import signal, subprocess
             NAMES = {signal.SIG_IGN: "ignored", signal.SIG_DFL: "default", signal.default_int_handler: "python"}
@@ -1460,7 +1460,7 @@ class LaneGroupTests(unittest.TestCase):
 
 
 class HandUpTests(unittest.TestCase):
-    """A lane nested in another copies its results/ into the outer lane's (vocaro-engineering#218)."""
+    """A lane nested in another copies its results/ into the outer lane's."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

@@ -1,5 +1,5 @@
 """A run's pin set against real Git repositories: an origin, this Mac's checkout of a folder beside a project, and
-the checkouts runs are pinned to (vocaro-engineering#497)."""
+the checkouts runs are pinned to."""
 import json
 import os
 from pathlib import Path
@@ -90,7 +90,7 @@ class Fixture(unittest.TestCase):
 class PinnedCheckoutTests(Fixture):
     def test_it_is_one_read_only_checkout_for_each_commit_that_no_landing_moves(self):
         made = offload_host.pinned_checkout(self.kit, "kit", self.one)
-        # Named as the folder is, since SwiftPM calls a local package by its folder's name (vocaro-engineering#497).
+        # Named as the folder is, since SwiftPM calls a local package by its folder's name.
         self.assertEqual(made, self.store / "kit" / self.one / "kit")
         self.assertEqual(offload_host.pin_head(made), self.one)
         file = made / "src/python/fixture_kit.py"
@@ -217,6 +217,20 @@ class PinnedCheckoutTests(Fixture):
 
 
 class PlaceSiblingsTests(Fixture):
+    def test_a_configured_checkout_directory_is_used_without_a_link(self):
+        directory = self.home / "shared checkouts"
+        directory.mkdir()
+        self.kit.rename(directory / "kit")
+        slot = self.home / "farm/checkouts/Example/0"
+        (slot / "Example").mkdir(parents=True)
+        with patch.dict(os.environ, {offload_host.CHECKOUTS_VARIABLE: str(directory)}), \
+                patch.object(offload_host, "say"):
+            self.assertEqual(offload_host.missing_siblings(["kit", "absent"], home=self.home), ["absent"])
+            self.assertEqual(offload_host.bare_siblings(["kit"], home=self.home), [])
+            placed = offload_host.place_siblings(slot, [{"name": "kit", "commit": self.one}], home=self.home)
+        self.assertNotIn("error", placed["kit"])
+        self.assertEqual(git(slot / "kit", "rev-parse", "HEAD"), self.one)
+
     def test_a_sibling_checkout_can_live_outside_the_development_directory(self):
         actual = self.home / "other-location" / "kit"
         actual.parent.mkdir()
@@ -230,7 +244,7 @@ class PlaceSiblingsTests(Fixture):
         self.assertEqual(git(slot / "kit", "rev-parse", "HEAD"), self.one)
 
     def test_the_farm_mac_links_each_folder_at_the_commit_sent_in_place_of_its_live_checkout(self):
-        slot = self.home / "build-host/checkouts/Example/0"
+        slot = self.home / "worker/checkouts/Example/0"
         (slot / "Example").mkdir(parents=True)
         # What the layout before this left under the name: a link to the live checkout, which every connection moves.
         (slot / "kit").symlink_to(self.kit, target_is_directory=True)
@@ -248,7 +262,7 @@ class PlaceSiblingsTests(Fixture):
         self.assertEqual(sum(f"is kit at {self.one[:12]}" in line for line in said), 1)
 
     def test_a_folder_sent_with_no_commit_is_a_link_to_its_own_checkout_as_it_stands_and_in_no_set(self):
-        slot = self.home / "build-host/checkouts/Example/0"
+        slot = self.home / "worker/checkouts/Example/0"
         (slot / "Example").mkdir(parents=True)
         said = []
         with patch.object(offload_host, "say", said.append):
@@ -259,7 +273,7 @@ class PlaceSiblingsTests(Fixture):
         self.assertEqual([("as it stands" in line, "has no" in line) for line in said], [(True, False), (False, True)])
 
     def test_a_folder_it_has_no_checkout_of_and_a_commit_it_cannot_fetch_are_errors_in_the_set_and_no_link(self):
-        slot = self.home / "build-host/checkouts/Example/0"
+        slot = self.home / "worker/checkouts/Example/0"
         (slot / "Example").mkdir(parents=True)
         said = []
         with patch.object(offload_host, "say", said.append):
@@ -349,7 +363,7 @@ class MakeTests(Fixture):
 
 class FurtherFolderTests(Fixture):
     """A folder the pinned one declares in its own queuekeeper.json, found by an environment variable: the toolkit
-    loads apple-engineering and AXVerify so, for a project that lists neither."""
+    loads example-tools and ExampleDriver so, for a project that lists neither."""
 
     def setUp(self):
         super().setUp()
@@ -394,7 +408,7 @@ class FurtherFolderTests(Fixture):
         self.assertEqual(sent, [{"name": "kit", "commit": self.declares, "variable": "KIT_ROOT"},
                                 {"name": "more", "commit": self.first, "variable": "MORE_ROOT"},
                                 {"name": "absent", "variable": "ABSENT_ROOT"}])
-        slot = self.home / "build-host/checkouts/Example/0"
+        slot = self.home / "worker/checkouts/Example/0"
         (slot / "Example").mkdir(parents=True)
         with patch.object(offload_host, "say", lambda text: None):
             placed = offload_host.place_siblings(slot, sent, home=self.home)

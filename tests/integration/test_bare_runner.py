@@ -187,12 +187,12 @@ class SentQk(Folder):
 
     def test_doctor_notes_a_farm_mac_with_no_qk_on_its_path(self):
         from queuekeeper import remote
-        report = lambda there: {"host": "build-host", "remote": there}
+        report = lambda there: {"host": "worker", "remote": there}
         self.assertEqual(len(remote.qk_path_notes(report({"qkOnPath": None}))), 1)
         self.assertEqual(remote.qk_path_notes(report({"qkOnPath": "/opt/homebrew/bin/qk"})), [])
         # A toolkit too old to say, and a Mac not reached, are not noted.
         self.assertEqual(remote.qk_path_notes(report({})), [])
-        self.assertEqual(remote.qk_path_notes({"host": "build-host"}), [])
+        self.assertEqual(remote.qk_path_notes({"host": "worker"}), [])
 
     def test_a_command_started_here_keeps_its_qk(self):
         self.project()

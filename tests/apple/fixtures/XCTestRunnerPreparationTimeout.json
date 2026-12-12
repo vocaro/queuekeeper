@@ -19,7 +19,7 @@
   {
     "testNodes": [
       {
-        "name": "EPUBLib-Package",
+        "name": "ExampleLibrary-Package",
         "nodeType": "Test Plan",
         "children": [
           {

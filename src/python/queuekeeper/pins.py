@@ -5,10 +5,10 @@ queuekeeper.json may name, under "siblings", further folders its code loads from
 it finds the folder by (config.sibling_variables).
 Queuekeeper itself is held still for a run by QUEUEKEEPER_ROOT; those folders were not, so a landing in one while a
 run of hours went on reached the run's later lanes and the qk commands nested in them, which then loaded an adapter
-that no longer matched the Queuekeeper they ran (vocaro-engineering#497).
+that no longer matched the Queuekeeper they ran.
 
 What runs lanes pins them: the merge queue's worker for each round, `qk run`, and a caller that runs lanes one after
-another, such as the toolkit's `eng checkpoint`. Each folder is pinned at its origin/main, as this Mac's own checkout of
+another, such as a checkpoint workflow. Each folder is pinned at its origin/main, as this Mac's own checkout of
 it names that, or at the exact commit the project declares. `qk run --sibling NAME=WHERE` can choose another
 commit or checkout. The set travels in
 QUEUEKEEPER_SIBLINGS, {NAME: {"commit", "root"}} as JSON, and every qk command that finds it set loads the project's
@@ -150,7 +150,7 @@ def make(root, names, choices=None, fetch=False, say=None, reuse=None):
     if isinstance(names, dict):
         wanted = dict(names)
     else:
-        # Callers such as eng checkpoint pass a list of folders. Keep any exact declarations
+        # Callers such as a checkpoint workflow pass a list of folders. Keep any exact declarations
         # for those folders before handing the set to nested qk commands.
         wanted = dict.fromkeys(names)
         try: declared = config.sibling_revisions(config.project_siblings(root))
@@ -226,7 +226,7 @@ def make(root, names, choices=None, fetch=False, say=None, reuse=None):
 def exported(pins):
     """What a command under pins sets in its environment, for itself and all it starts: each folder's variable, the
     one its code finds the folder by, as the root the run pinned. So the toolkit, loaded from its pinned checkout,
-    loads apple-engineering and AXVerify from theirs, and so does every eng command of the lane."""
+    loads example-tools and ExampleDriver from theirs, and so does every eng command of the lane."""
     return {pin["variable"]: pin["root"] for pin in (pins or {}).values()
             if isinstance(pin.get("variable"), str) and not pin.get("error")}
 

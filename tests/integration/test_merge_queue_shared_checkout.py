@@ -31,7 +31,7 @@ shard_by = "class"
 class HoldKinds(Fixture):
     """Whom a hold is for, in its reason's first words, and the tries a cause that clears by itself gets first: no
     hold waits for the owner unless nobody else can fix its cause (owner's decision, 2026-11-04,
-    vocaro-engineering#173)."""
+    historical issue 173)."""
     FOR_OWNER = "for the owner, since nobody else can fix it: "
     FOR_SESSION = "for a session, not the owner: "
     SESSION_RESUMES = ("; the session that fixes it, or any session that finds it gone, runs `qk queue resume` itself "
@@ -155,7 +155,7 @@ class HoldKinds(Fixture):
         self.assertEqual(self.state(identifier)["state"], "queued")
 
     def test_a_hook_core_hookspath_places_outside_the_queues_checkout_is_named_as_that_folders_copy(self):
-        """vocaro/queuekeeper#186: Pagepour's core.hooksPath named its main checkout's .githooks, whose old hook refused
+        """vocaro/queuekeeper#186: ExampleProject's core.hooksPath named its main checkout's .githooks, whose old hook refused
         a batch that had moved what the hook reads."""
         hooks = self.base / "main-hooks"
         hooks.mkdir()
@@ -213,7 +213,7 @@ class HoldKinds(Fixture):
 
 class SharedCheckout(Fixture):
     """The toolkit's own queue keeping its main checkout, the shared checkout, at origin/main
-    (vocaro-engineering#104). The fixture's clone stands for that checkout."""
+    (historical issue 104). The fixture's clone stands for that checkout."""
     def setUp(self):
         super().setUp()
         for patcher in (patch.object(mq, "TOOLKIT_ROOT", self.repo), patch.object(mq, "FOLLOW_LIMIT", 0)):
@@ -347,7 +347,7 @@ class SharedCheckout(Fixture):
         self.assertIsNone(self.reported()[0])
 
     def test_a_projects_queue_that_does_not_follow_reports_its_main_checkout_left_behind(self):
-        """vocaro/queuekeeper#159: on 2026-11-26 FlexolioLib's main checkout, on main and clean, stayed 6 commits behind
+        """vocaro/queuekeeper#159: on 2026-11-26 ExampleLibrary's main checkout, on main and clean, stayed 6 commits behind
         origin/main over five landings, so each session the app cut from it began behind, and status said nothing. Its
         queue did not follow, and only follow wrote the record. Following is now the default; for a project whose main
         sets queue.followLandings to false, as the fixture's does, status and doctor say it is behind, why and how to
@@ -545,7 +545,7 @@ class SharedCheckout(Fixture):
         self.assertEqual(after, main)
 
     def test_a_session_that_only_names_the_checkout_does_not_hold_it_back(self):
-        """vocaro-engineering#182: a Claude session in a worktree inside it passes the checkout itself as its project
+        """historical issue 182: a Claude session in a worktree inside it passes the checkout itself as its project
         root, and its MCP servers start at that root; neither runs the toolkit from its tree."""
         nested = self.repo / ".claude/worktrees/agent"
         run(self.repo, "git", "worktree", "add", "-q", "--detach", str(nested), "origin/main")
@@ -558,7 +558,7 @@ class SharedCheckout(Fixture):
         self.assertIn(f"fast-forwarded {self.repo} from {before[:12]} to {main[:12]}", said)
 
     def test_a_program_only_left_in_the_checkout_does_not_hold_it_back(self):
-        """vocaro-engineering#384: a session's shell left in src/python, or a tool a run started there, loads nothing
+        """historical issue 384: a session's shell left in src/python, or a tool a run started there, loads nothing
         of the tree by its working directory alone; only Python puts that directory on its import path."""
         def left():
             self.held(["sleep", "300"], self.repo / "scripts")
@@ -677,7 +677,7 @@ class SharedCheckout(Fixture):
         return before, after, main, said, tries
 
     def test_a_run_that_outlasts_an_hour_still_lets_it_follow_once_it_ends(self):
-        """vocaro-engineering#384, owner's decision of 2026-11-11: the tries go on until the checkout moves, past
+        """historical issue 384, owner's decision of 2026-11-11: the tries go on until the checkout moves, past
         the hour they once stopped at, saying the deferral once while the same run holds it and again when another
         does, and the round's account says what the worker waits for."""
         waits = []
@@ -712,7 +712,7 @@ class SharedCheckout(Fixture):
         doctor` say what holds it, a project's queue worker, a lane's build through the Apple wrapper or a `qk`
         command, with its PID and how long it has run, where the worker's log named only a PID and an argument."""
         worker = self.held([sys.executable, "-c", "import time; time.sleep(300)  # 'queue', 'run'",
-                            str(self.repo / "src/python"), "/Users/someone/Development/mpm"], self.repo)
+                            str(self.repo / "src/python"), "/Users/someone/Development/example-project"], self.repo)
         shim = self.held(["sh", "-c", "sleep 300; exit 0",
                           str(self.repo / "plugins/apple/src/queuekeeper_apple/_shims/xcodebuild")], self.repo)
         command = self.held(["sh", "-c", "sleep 300; exit 0", str(self.repo / "bin/qk"), "unittest"], self.repo)
@@ -728,11 +728,11 @@ class SharedCheckout(Fixture):
         self.assertEqual(after, main)
         state, lines, hints = seen[0]
         self.assertEqual({holder["pid"]: holder["what"] for holder in state["holders"]},
-                         {worker.pid: "the queue worker for mpm",
+                         {worker.pid: "the queue worker for example-project",
                           shim.pid: "a lane's xcodebuild through the Apple plugin's wrapper",
                           command.pid: "a `qk unittest` command"})
         self.assertTrue(all(isinstance(holder["since"], float) for holder in state["holders"]))
-        self.assertIn(f"    held by the queue worker for mpm, PID {worker.pid}, running ", "\n".join(lines))
+        self.assertIn(f"    held by the queue worker for example-project, PID {worker.pid}, running ", "\n".join(lines))
         self.assertEqual(len(hints), 1)
         self.assertRegex(hints[0], rf"^the worker has waited \d+s for the shared checkout to follow origin/main once "
                                    rf"nothing runs from it; held by .*a `qk unittest` command, PID {command.pid}, running")
@@ -787,7 +787,7 @@ class SharedCheckout(Fixture):
         self.assertIn(f"stops trying to move {self.repo}: an entry waits", said)
 
     def test_a_signed_launcher_does_not_hold_it_back(self):
-        """vocaro-engineering#374, #384: a LaunchAgent's launcher names the shared checkout's src/python in its
+        """historical issue 374, #384: a LaunchAgent's launcher names the shared checkout's src/python in its
         arguments and waits on the worker it spawned; it runs nothing from the checkout, so neither the worker's own
         launcher nor another queue's holds it back, while the worker it started counts by its own arguments."""
         queue = mq.Queue(self.repo)
@@ -912,13 +912,13 @@ UNREACHED = {
 
 # What git says of a fetch whose ref another fetch moved meanwhile, as it held a queue (vocaro/queuekeeper#434).
 LOST_RACE = ("error: cannot lock ref 'refs/remotes/origin/main': is at ba30714d8c9afe8deb1d1aedf1db8562639d24c7 but "
-             "expected 74ef6b4ab71a826bb342d3ced617ad0902c2f9cd\nFrom github.com:vocaro/vocaro-engineering\n"
+             "expected 74ef6b4ab71a826bb342d3ced617ad0902c2f9cd\nFrom github.com:example/example-project\n"
              " ! 74ef6b4a..ba30714d  main       -> origin/main  (unable to update local ref)")
 
 
 class Unreachable(Fixture):
     """A fetch or push that did not reach the remote is tried again with a backoff, and holds only when it keeps
-    failing; one the remote refused holds at once (vocaro-engineering#113)."""
+    failing; one the remote refused holds at once."""
     def test_what_did_not_reach_the_remote_is_told_from_a_refusal(self):
         for name, said in UNREACHED.items():
             with self.subTest(name): self.assertTrue(mq.unreached(said))
@@ -1297,7 +1297,7 @@ class SignedLauncher(Fixture):
 
 class LostLocalNetwork(Fixture):
     """A worker whose process macOS denies the local network, as once the session that started it ends, exits before a
-    round, holding nothing, rather than gate everything on this Mac (vocaro-engineering#282)."""
+    round, holding nothing, rather than gate everything on this Mac."""
     LOST = "macOS holds itself responsible for this process (PID 1), a Python with no app of its own"
 
     def test_a_worker_that_lost_the_local_network_exits_holding_nothing_before_a_gate(self):
@@ -1335,7 +1335,7 @@ class LostLocalNetwork(Fixture):
             yield ran
 
     def test_a_gate_whose_lane_lost_the_local_network_exits_holding_nothing_and_counts_no_run(self):
-        """vocaro-engineering#300: as before a round (#282), not a no-verdict run toward queue.noVerdictRuns."""
+        """historical issue 300: as before a round (#282), not a no-verdict run toward queue.noVerdictRuns."""
         self.commit("a", "a")
         [identifier] = self.add("a")
         with self.losing_access_at_the_gate(mq.remote.LOST_ACCESS) as ran, \
@@ -1753,7 +1753,7 @@ class PublicationUnverified(Fixture):
 class PushRefusedInAnIncident(Fixture):
     """A push refused for its credentials, seconds after a fetch from the same URL went through, is tried again:
     after each of BACKOFF, then, on GitHub, while its status says Git Operations is not operational, for up to
-    SETTLE_LIMIT. GitHub's SSH refused the owner's key so for over an hour on 2026-11-04 (vocaro-engineering#151)."""
+    SETTLE_LIMIT. GitHub's SSH refused the owner's key so for over an hour on 2026-11-04."""
     @contextlib.contextmanager
     def incident(self, pushes, statuses=None, github=True):
         """The numbered pushes refused for the key, GitHub's Git Operations as statuses says at each look (the last
@@ -1800,7 +1800,7 @@ class PushRefusedInAnIncident(Fixture):
         held = mq.Queue(self.repo).held()
         self.assertIn("was refused: git@github.com: Permission denied (publickey).", held)
         self.assertIn("GitHub's Git Operations is operational", held)
-        # The batch's pass stays for resume (vocaro-engineering#150).
+        # The batch's pass stays for resume.
         self.assertEqual(self.state(identifier)["state"], "passed")
 
     def test_a_refusal_that_outlasts_the_limit_holds_naming_githubs_status(self):

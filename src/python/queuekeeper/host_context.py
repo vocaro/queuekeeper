@@ -3,7 +3,7 @@
 Instructions for the owner go wrong on the wrong Mac or in the wrong session: a keychain unlocked
 on the workstation does nothing for another Mac, and an SSH alias that the workstation's
 ~/.ssh/config defines does not resolve in a shell already on another Mac
-(vocaro-engineering#65). Before a command asks the owner for anything, it establishes both here,
+(historical issue 65). Before a command asks the owner for anything, it establishes both here,
 without connecting anywhere: this Mac's name as receipts record it (offload_host.mac_name), another
 Mac's destination from the canonical resolver (remote.configured), what `ssh -G` resolves
 that destination to, and whether this Mac's device record marks it as another Mac of another
@@ -80,7 +80,7 @@ def farm_mac(destination=None):
     """This Mac's view of one of the farm's Macs, without connecting: its SSH destination, the one given or else
     the first that takes work now (remote.configured), what `ssh -G` resolves it to, and the Mac this
     Mac's device record defers physical devices to, which every qk remote run sets on the second
-    Mac's record and so marks this Mac as that Mac's second Mac."""
+    Mac's record and so marks this Mac as that Mac's other Mac."""
     destination = destination or remote.configured()
     hostname = (remote.ssh_settings(destination).get("hostname") or destination) if destination else None
     record = offload_host.device_record()

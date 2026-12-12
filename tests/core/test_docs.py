@@ -166,14 +166,14 @@ MD = ".md"
 class CitationTests(unittest.TestCase):
     """Citations of a guide by path and section title, or by path and anchor (vocaro/queuekeeper#114)."""
     GUIDE = ("# Host\n\n## Heavy-work admission\n\nText.\n\n**Landing ahead of the queue.** Text.\n\n"
-             "- **A `qk` lead-in**: text\n\n## The second Mac\n\n```sh\n# Not a heading\n```\n")
+             "- **A `qk` lead-in**: text\n\n## The remote Mac\n\n```sh\n# Not a heading\n```\n")
 
     def checkout(self, directory, code):
         root = Path(directory).resolve()
         (root / "guides").mkdir()
         (root / "src").mkdir()
         (root / f"guides/host{MD}").write_text(self.GUIDE)
-        (root / f"guides/lanes{MD}").write_text("# Lanes\n\nSee host" + MD + ", The second Mac.\n")
+        (root / f"guides/lanes{MD}").write_text("# Lanes\n\nSee host" + MD + ", The remote Mac.\n")
         (root / "src/tool.py").write_text(code)
         # The whole check reads the files git tracks.
         subprocess.run(["git", "init", "-q", str(root)], check=True)
@@ -183,8 +183,8 @@ class CitationTests(unittest.TestCase):
     def test_a_citation_must_name_a_heading_or_bold_lead_in_of_an_existing_document(self):
         code = (f'"""Admits heavy work (guides/host{MD}, Heavy-work admission; guides/host{MD}, Landing\n'
                 f'ahead of the queue)."""\n'
-                f"# Wraps in a comment (guides/host{MD},\n# The second Mac), and in strings:\n"
-                f'HINT = ("run it alone (guides/host{MD}, The "\n        f"second Mac); as guides/host{MD}#the-second-mac says")\n'
+                f"# Wraps in a comment (guides/host{MD},\n# The remote Mac), and in strings:\n"
+                f'HINT = ("run it alone (guides/host{MD}, The "\n        f"remote Mac); as guides/host{MD}#the-remote-mac says")\n'
                 f'LEAD = "guides/host{MD}, A qk lead-in"\n'
                 f"# Lists and prose: guides/host{MD}, guides/lanes{MD}, and the rest; guides/host{MD}, which says so.\n"
                 f"# Another repository's: the toolkit's guides/releasing{MD}, Keeping the split.\n"

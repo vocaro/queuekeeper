@@ -61,7 +61,7 @@ def off_main(toolkit):
     """What to say when toolkit, the Queuekeeper this process loaded, is a main checkout whose HEAD is not on main:
     on another branch, or detached at a commit that neither main nor origin/main holds; otherwise None.
 
-    Every project's launcher loads Queuekeeper from the shared checkout, ~/Development/queuekeeper, so while it is on
+    Every project's launcher loads Queuekeeper from the shared checkout, so while it is on
     a work branch any qk run by hand in any project runs that branch's code. On 2026-11-15 a session left it on its
     work branch for 45 minutes, and nothing said so (vocaro/queuekeeper#184). A linked worktree, which a session's
     own checkout and each queue worker's copy are, is never the shared checkout and says nothing. HEAD is read from

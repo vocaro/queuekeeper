@@ -401,7 +401,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(settings.configured({"android": {"module": "x"}})["variant"], "debug")
 
     def test_the_pool_s_name_is_a_plain_name(self):
-        settings.emulator_pool("Pagepour")
+        settings.emulator_pool("ExampleProject")
         for wrong in ("", " x", "a/b", 3):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError): settings.emulator_pool(wrong)
 

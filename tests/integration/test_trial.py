@@ -79,7 +79,7 @@ class Trial(Fixture):
             restored = patch.object(module, "GATE_LOCK", "/tmp/queuekeeper-gate-suite.lock")
             restored.start()
             self.addCleanup(restored.stop)
-        # A second Mac in the trial's farm, which no trial may compare, fix or send work to.
+        # A other Mac in the trial's farm, which no trial may compare, fix or send work to.
         (self.trial / trial.PLACES["HEAVY_SLOT_DIR"]).mkdir(parents=True)
         (self.trial / trial.PLACES["HEAVY_SLOT_DIR"] / farm.FILE).write_text(json.dumps({"version": farm.VERSION,
             "macs": [{"id": "AAAA-1", "name": "Studio", "ssh": "studio.invalid", "state": farm.ACTIVE}]}))

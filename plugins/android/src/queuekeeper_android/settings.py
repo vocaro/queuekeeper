@@ -1,7 +1,7 @@
 """The Android plugin's keys in queuekeeper.json: the project's Gradle build and its emulator pool's name.
 
     "android": {"directory": "android", "module": "app", "variant": "debug", "gradleArguments": ["--offline"]},
-    "emulatorPool": "Pagepour"
+    "emulatorPool": "ExampleProject"
 
 directory is the Gradle project's folder in the checkout, the one with gradlew, by default its root; module is the
 application module whose app and instrumented tests `qk emulator-tests` builds and runs, by default app; variant is the

@@ -93,10 +93,10 @@ def fix_hosts(root, hosts):
         hosts = remote.compare_hosts(hosts["host"])
         hosts.pop("runtimesDiffer", None)
     # Another Mac only when it answered the comparison: one away is no error, and is not waited for.
-    # A diagnostic stops no leftover process: it lists those reap would stop (vocaro-engineering#353).
+    # A diagnostic stops no leftover process: it lists those reap would stop.
     reaped = simulator_pool.reap_reports(None, root, dry_run=False, here="remote" not in hosts, stop_leftovers=False)
     # With each held entry whose process is gone that reap could not release, and why, so that no leftover
-    # waits unseen behind an empty leftovers (vocaro-engineering#156).
+    # waits unseen behind an empty leftovers.
     hosts["reaped"] = [line for where, report in reaped
                        for line in remote.reap_lines(where, report, listing=False, held=True)]
     hosts["deletedDefaults"] = delete_defaults()
@@ -124,7 +124,7 @@ def default_simulators(config):
     """A warning when Xcode's default simulators exist on this Mac and the project uses simulators.
 
     A script or Xcode run that picks a device by name, or `booted`, finds one of them instead of a
-    pool member and fills it with the project's apps (vocaro-engineering#91). Xcode makes them again
+    pool member and fills it with the project's apps. Xcode makes them again
     when it installs a runtime. `qk doctor` deletes each one first (fix_hosts), so this names only
     those still there: booted, in use or named by a process."""
     if not config.get("simulatorPool"):

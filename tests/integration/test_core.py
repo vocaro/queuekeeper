@@ -121,7 +121,7 @@ class ConfigurationTests(unittest.TestCase):
             settings(90, group=True)
 
     def test_the_schema_lists_the_lane_and_group_keys_config_accepts(self):
-        # vocaro-engineering#248: config took unlockedScreen, and lane groups, while the schema refused them.
+        # historical issue 248: config took unlockedScreen, and lane groups, while the schema refused them.
         def drift(schema):
             entry = schema["properties"]["lanes"]["additionalProperties"]
             forms = {tuple(form["required"]): set(form["propertyNames"]["enum"]) for form in entry["oneOf"]}
@@ -197,7 +197,7 @@ class ConfigurationTests(unittest.TestCase):
                     config.load(root)
 
     def test_a_whole_host_lane_is_heavy_and_a_group_that_runs_one_takes_the_host_too(self):
-        # vocaro-engineering#168: a gate that runs the project's suites side by side takes every guaranteed slot.
+        # historical issue 168: a gate that runs the project's suites side by side takes every guaranteed slot.
         command = {"command": ["true"]}
         gate = {**command, "resource": "heavy", "wholeHost": True}
         invalid = [({"gate": {**gate, "wholeHost": "yes"}}, "gate.wholeHost must be true or false"),
@@ -230,7 +230,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["lanes"]["additionalProperties"]["properties"]["wholeHost"]["type"], "boolean")
 
     def test_every_resource_but_self_is_admitted_and_light_means_heavy(self):
-        # The owner's decision, 2026-11-07 (vocaro-engineering#200): light and no resource load, as heavy work.
+        # The owner's decision, 2026-11-07: light and no resource load, as heavy work.
         command = {"command": ["true"]}
         for lane, admission in [({**command}, "heavy"), ({**command, "resource": "light"}, "heavy"),
                                 ({**command, "resource": "heavy"}, "heavy"),
@@ -484,7 +484,7 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertEqual(before_docs, merge_queue.lanes_of(project, ["queuekeeper.json"]))
 
     def test_doctor_warns_of_a_self_lane_that_calls_eng_admit_nowhere(self):
-        # BreezEPUB's script and PDFReflowLib's calibration admit their parts as these do (#200).
+        # ExampleApp's script and ExamplePDF's calibration admit their parts as these do (#200).
         shell = "#!/bin/bash\n# runs unadmitted\npython3 scripts/qk admit --exclusive -- xcodebuild test\n"
         python = 'queuekeeper = [sys.executable, "scripts/qk"]\nrun([*queuekeeper, "admit", "--", "swiftc", "probe.swift"])\n'
         bare = "#!/bin/bash\n# qk run starts this lane unadmitted\nxcodebuild test\n"
@@ -515,7 +515,7 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertIn("scripts/step.sh" if text else "any file of the checkout", found[0])
 
     def test_doctor_warns_of_a_display_lane_that_does_not_say_whether_it_needs_an_unlocked_screen(self):
-        # EPUBLib's swift-tests said "display": true alone, and the queue sent its gate to a locked Mac three times,
+        # ExampleLibrary's swift-tests said "display": true alone, and the queue sent its gate to a locked Mac three times,
         # each run unmeasured (#293). An explicit false says its tests measure behind a lock.
         suite = {"command": ["swift", "test"], "timeout": 60}
         cases = [({"display": True}, {}, ["suite"]),
@@ -578,7 +578,7 @@ class ConfigurationTests(unittest.TestCase):
                     cli.main(["--project", directory, *arguments])
 
     def test_an_expect_mismatch_says_the_counts_executed_and_skipped_and_that_skipped_tests_do_not_count(self):
-        """On 2026-11-15 three of ten EPUBLib subagents counted a filter's skipping tests in --expect: 675 asked for 673
+        """On 2026-11-15 three of ten ExampleLibrary subagents counted a filter's skipping tests in --expect: 675 asked for 673
         executed and 2 skipped. Each run ended unmeasured or failed, and was run again without the output saying which
         count --expect meant (vocaro/queuekeeper#181)."""
         with tempfile.TemporaryDirectory() as directory:
@@ -617,7 +617,7 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertIn(said[0], cause)
 
     def test_a_lane_that_says_its_count_is_exact_fails_when_it_runs_more_tests_than_its_minimum(self):
-        """BreezEPUB's navigation-keys had a minimumTests of 1 and ran 5, so four of its tests could have stopped
+        """ExampleApp's navigation-keys had a minimumTests of 1 and ran 5, so four of its tests could have stopped
         running with nothing said, and a test another landing added left seven lanes' floors short
         (vocaro/queuekeeper#77)."""
         with tempfile.TemporaryDirectory() as directory:
@@ -827,7 +827,7 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn("which a commit since says with Tests-Removed: ios", said)
 
     def test_a_run_whose_checkout_moves_while_it_runs_is_no_commits_pass(self):
-        """BreezEPUB, 2026-11-19: a session ran `git switch` in the worktree an hour into a local run, which built and
+        """ExampleApp, 2026-11-19: a session ran `git switch` in the worktree an hour into a local run, which built and
         tested the switched files with no word of it (vocaro/queuekeeper#310). A run on another commit by its end is
         unmeasured and kept as neither commit's; a run whose tracked files changed keeps its verdict as no commit's
         pass; a group says so as its lane ends; and a run left alone passes and counts, as before."""
@@ -958,7 +958,7 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(moved[1]["checkoutChanged"]["files"], ["a.txt", "b.txt", "d e.txt"])
 
     def test_a_lane_that_takes_no_arguments_refuses_them_before_anything_runs_or_is_sent(self):
-        """BreezEPUB's ways-in on 2026-11-13 refused two -only-testing arguments in its own script, after the run had
+        """ExampleApp's ways-in on 2026-11-13 refused two -only-testing arguments in its own script, after the run had
         been staged and sent to another Mac (vocaro/queuekeeper#137)."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1126,7 +1126,7 @@ def malformed_guards(identity, entry):
 class CommandEnvironmentTests(unittest.TestCase):
     def test_a_command_runs_with_what_the_projects_plugins_add_to_its_environment(self):
         # The plugins are loaded before their additions are read: a lane that generates an Xcode project needs
-        # the path the toolkit's hooks name (vocaro-engineering#403).
+        # the path the toolkit's hooks name.
         from queuekeeper import plugins
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve() / "project"
@@ -1229,7 +1229,7 @@ class ResourceTests(unittest.TestCase):
         # The CPU limit is the default, or a limits file's, unless a test sets it (host_isolation sets one for all).
         os.environ.pop("HEAVY_BUSY_LIMIT", None)
         # The CPU reads as mostly idle unless a test says otherwise: no test depends on the host's real reading, and
-        # none waits for a reading of its own (resources.cpu_busy, offload_host.cpu_busy; vocaro-engineering#200).
+        # none waits for a reading of its own (resources.cpu_busy, offload_host.cpu_busy; historical issue 200).
         from queuekeeper import offload_host
         for patcher in [patch.object(resources, "cpu_busy", return_value=(10.0, 15.0)),
                         patch.object(offload_host, "cpu_busy", return_value=10.0)]:
@@ -1275,7 +1275,7 @@ class ResourceTests(unittest.TestCase):
                 with resources.Admission("beyond", timeout=0): pass
 
     def test_a_whole_host_lane_takes_every_guaranteed_slot_and_no_lighter_lane_shares_it(self):
-        """vocaro-engineering#168: two whole-host lanes never run on one Mac at once; #196: while one runs, no
+        """historical issue 168: two whole-host lanes never run on one Mac at once; #196: while one runs, no
         lighter heavy lane is admitted beside it, not even beyond the guaranteed slots while the load shows spare
         capacity, and it is admitted once the lane ends; exclusive work is unchanged."""
         os.environ["HEAVY_SETTLE_SECONDS"] = "0"
@@ -1335,7 +1335,7 @@ class ResourceTests(unittest.TestCase):
                 self.assertEqual([slot for slot, _fd in lighter.descriptors], [1])
 
     def test_the_capacity_reading_shows_the_slots_held_the_busy_limit_and_what_runs(self):
-        """offload_host.capacity, which qk run reads on the Macs before it chooses one (vocaro-engineering#168),
+        """offload_host.capacity, which qk run reads on the Macs before it chooses one,
         agrees with admission: the limits admission reads, the slots it holds and the guard entries it writes."""
         from queuekeeper import offload_host
         os.environ["HEAVY_SETTLE_SECONDS"] = "0"
@@ -1344,15 +1344,15 @@ class ResourceTests(unittest.TestCase):
                          (2, 3, [], [], []))
         self.assertEqual((read["busyLimit"], read["cpuBusy"]), (resources.busy_limit(), 10.0))
         self.assertIsInstance(read["load"], float)
-        with contextlib.redirect_stderr(StringIO()), resources.Admission("EPUBLib gate", whole_host=True, timeout=0):
+        with contextlib.redirect_stderr(StringIO()), resources.Admission("ExampleLibrary gate", whole_host=True, timeout=0):
             read = offload_host.capacity()
-            self.assertEqual((read["busy"], read["wholeHost"], read["exclusive"]), ([0, 1], ["EPUBLib gate"], []))
+            self.assertEqual((read["busy"], read["wholeHost"], read["exclusive"]), ([0, 1], ["ExampleLibrary gate"], []))
             # The reading took no slot: the third is still free, though a heavy request is refused beside the
             # running whole-host lane (#196), as the reading says the Mac has no spare capacity.
             with patch.object(resources, "cpu_busy", return_value=(10.0, 15.0)), \
                     patch.object(resources, "memory_level", return_value=1), patch.dict(os.environ):
                 os.environ.pop(resources.TOKEN)
-                with self.assertRaisesRegex(TimeoutError, "it waits behind a whole-host lane holding the host: EPUBLib gate"):
+                with self.assertRaisesRegex(TimeoutError, "it waits behind a whole-host lane holding the host: ExampleLibrary gate"):
                     with resources.Admission("tests", timeout=0): pass
                 self.assertEqual(offload_host.capacity()["busy"], [0, 1])
         self.assertEqual(offload_host.capacity()["busy"], [])
@@ -1542,11 +1542,11 @@ class ResourceTests(unittest.TestCase):
         reading = offload_host.capacity()
         self.assertEqual((reading["limitsFrom"]["busyLimit"], reading["limitsFrom"]["slots"], reading["limitsFile"]),
                          (str(path), "default", str(path)))
-        self.assertEqual(remote.limit_words(reading, "busyLimit", 70.0, "build-host"),
-                         f"HEAVY_BUSY_LIMIT=70% (build-host's limit, set in {path})")
-        self.assertEqual(remote.limit_words(reading, "slots", 3, "build-host"),
-                         f"HEAVY_SLOTS=3 (build-host's limit, the default, since {path} does not set it)")
-        self.assertEqual(remote.limit_words({}, "slotsMax", 5, "build-host"), "HEAVY_SLOTS_MAX=5 (build-host's limit)")
+        self.assertEqual(remote.limit_words(reading, "busyLimit", 70.0, "worker"),
+                         f"HEAVY_BUSY_LIMIT=70% (worker's limit, set in {path})")
+        self.assertEqual(remote.limit_words(reading, "slots", 3, "worker"),
+                         f"HEAVY_SLOTS=3 (worker's limit, the default, since {path} does not set it)")
+        self.assertEqual(remote.limit_words({}, "slotsMax", 5, "worker"), "HEAVY_SLOTS_MAX=5 (worker's limit)")
 
     def test_a_limits_file_admission_cannot_read_refuses_admission_and_names_the_file(self):
         cases = {"not JSON": ("{slots: 4", "is not JSON"), "a list": ([4], "holds no JSON object"),
@@ -1935,7 +1935,7 @@ class ResourceTests(unittest.TestCase):
         return [line["wait"]["last"] for line in lines if line["event"] == "withdrawn"]
 
     def test_a_waiting_whole_host_lane_keeps_the_guaranteed_slots_from_later_heavy_work_until_they_drain(self):
-        """vocaro-engineering#174: a whole-host lane waiting for the guaranteed slots held nothing, so heavy jobs started
+        """historical issue 174: a whole-host lane waiting for the guaranteed slots held nothing, so heavy jobs started
         one after another, each taking the slot the last freed, kept one busy for good and the gate waited until its
         limit. Now the slots drain toward it, while the later heavy work goes on beyond them."""
         directory = resources.slot_directory()
@@ -1989,8 +1989,8 @@ class ResourceTests(unittest.TestCase):
     def test_whole_host_and_exclusive_requests_are_admitted_in_arrival_order(self):
         """A whole-host request queued ahead holds back the exclusive and whole-host requests behind it, and an
         exclusive request queued ahead holds back a whole-host one, as it does every other request."""
-        whole, exclusive = self.waiter("EPUBLib gate", wholeHost=True, seen=time.time()), self.waiter("bench")
-        behind_whole = "it waits behind a whole-host lane queued ahead of it: EPUBLib gate"
+        whole, exclusive = self.waiter("ExampleLibrary gate", wholeHost=True, seen=time.time()), self.waiter("bench")
+        behind_whole = "it waits behind a whole-host lane queued ahead of it: ExampleLibrary gate"
         cases = [([whole], {"whole_host": True}, behind_whole), ([whole], {"exclusive": True}, behind_whole),
                  ([exclusive], {"whole_host": True}, "it waits behind exclusive work queued ahead of it: bench"),
                  ([whole, exclusive], {}, None), ([exclusive, whole], {}, "it waits behind exclusive work queued ahead of it: bench")]
@@ -2176,7 +2176,7 @@ class ResourceTests(unittest.TestCase):
 
     def test_the_capacity_reading_keeps_the_guaranteed_slots_for_a_whole_host_request_as_admission_does(self):
         """offload_host.capacity, which queuekeeper reads before it offers work to a Mac (remote.spare), applies admission's
-        rule for a queued whole-host request (vocaro-engineering#186): one whose process runs and asked within
+        rule for a queued whole-host request: one whose process runs and asked within
         HEAVY_PLACE_SECONDS keeps the guaranteed slots, while a dead, stale or unseen one, one behind exclusive
         work, the asking work's own place and one that waits for a stranded guaranteed slot keep nothing."""
         from queuekeeper import offload_host, remote
@@ -2239,7 +2239,7 @@ class ResourceTests(unittest.TestCase):
 
     def test_the_capacity_reading_reports_exclusive_work_queued_ahead_as_admission_holds_it(self):
         """offload_host.capacity reports a live exclusive request queued ahead (queuedExclusive), behind which
-        admission holds every later request, so that queuekeeper offers no lane to that Mac (vocaro-engineering#191). One
+        admission holds every later request, so that queuekeeper offers no lane to that Mac. One
         whose process ended, and one queued beside a stranded entry counted as any slot, hold nothing back (#89);
         one behind a whole-host request that asks is that request's, which keeps the guaranteed slots instead."""
         from queuekeeper import offload_host, remote
@@ -2306,7 +2306,7 @@ class ResourceTests(unittest.TestCase):
         """While the guaranteed slots are kept for a whole-host request queued ahead, admission takes a slot beyond
         them only once the Mac has settled since its last admission and while its memory pressure is normal
         (_extra_refusal); offload_host.capacity reports both, and remote.spare refuses that slot by the same rule,
-        so the reading and admission agree (vocaro-engineering#201)."""
+        so the reading and admission agree."""
         from queuekeeper import offload_host, remote
         directory = resources.slot_directory()
         held = "the guaranteed slots of this Mac are kept for a whole-host lane queued ahead: waiting gate, and "
@@ -2575,7 +2575,7 @@ class ResourceTests(unittest.TestCase):
                 os.environ.pop(resources.TOKEN)
                 began = time.monotonic()
                 with self.assertRaises(TimeoutError) as ended:
-                    with resources.Admission("FlexolioLib check", timeout=waiter_timeout): self.fail("admitted beside it")
+                    with resources.Admission("ExampleLibrary check", timeout=waiter_timeout): self.fail("admitted beside it")
                 took = time.monotonic() - began
         return entry, ended.exception, printed.getvalue(), took
 
@@ -2585,12 +2585,12 @@ class ResourceTests(unittest.TestCase):
         waiter's deadline and how to outlast it, once; the waiter still waits out its whole deadline."""
         for kind in ({"exclusive": True}, {"whole_host": True}):
             with self.subTest(**kind):
-                entry, error, printed, took = self.wait_behind("Pagepour bench", 0.3, limit=8100, **kind)
+                entry, error, printed, took = self.wait_behind("ExampleProject bench", 0.3, limit=8100, **kind)
                 ends = datetime.fromisoformat(entry["limitEndsAt"])
                 self.assertAlmostEqual((ends - datetime.now(timezone.utc)).total_seconds(), 8100, delta=30)
                 late = [line for line in printed.splitlines() if "time limit" in line]
                 self.assertEqual(len(late), 1, printed)
-                self.assertIn(f"heavy: Pagepour bench holds the host with a time limit that ends at {entry['limitEndsAt']}, "
+                self.assertIn(f"heavy: ExampleProject bench holds the host with a time limit that ends at {entry['limitEndsAt']}, "
                               "after this wait's deadline, ", late[0])
                 self.assertIn("It waits to its deadline all the same", late[0])
                 self.assertIn("It has held the host for", late[0])
@@ -2601,40 +2601,40 @@ class ResourceTests(unittest.TestCase):
                 # Said before the first five-minute report would have been due, and the wait was not shortened.
                 self.assertLess(printed.index("time limit"), printed.index("heavy: waiting"))
                 self.assertGreaterEqual(took, 0.3)
-                self.assertIn(f"Pagepour bench's time limit ends at {entry['limitEndsAt']}, after this wait's deadline; "
+                self.assertIn(f"ExampleProject bench's time limit ends at {entry['limitEndsAt']}, after this wait's deadline; "
                               f"a wait of {outlast}s outlasts it", str(error))
                 self.assertIn("nothing ran", str(error))
 
     def test_the_deadline_warning_uses_the_blocking_lanes_own_passing_history(self):
         for time_, seconds in enumerate((720, 780, 840, 900, 960), start=30):
-            lane_timing.record("Pagepour", "gate", seconds, at=time_)
-        lane_timing.record("Pagepour", "gate", 4000, at=20)
-        lane_timing.record("FlexolioLib", "gate", 4000, at=40)
-        holder = {"project": "Pagepour", "lane": "gate", "staleSince": 25}
+            lane_timing.record("ExampleProject", "gate", seconds, at=time_)
+        lane_timing.record("ExampleProject", "gate", 4000, at=20)
+        lane_timing.record("ExampleLibrary", "gate", 4000, at=40)
+        holder = {"project": "ExampleProject", "lane": "gate", "staleSince": 25}
         with patch.dict(os.environ, {lane_timing.STALE_VARIABLE: '{"*": 50}'}):
-            _, error, printed, took = self.wait_behind("Pagepour gate", 0.2, limit=8100,
+            _, error, printed, took = self.wait_behind("ExampleProject gate", 0.2, limit=8100,
                                                       whole_host=True, timing_lane=holder)
         self.assertIn("gate: usually 14m–16m over 5 passing runs on that Mac", printed)
         # Judged by the lane's usual time, not by the 8,100 s limit (#469).
-        self.assertIn("Pagepour gate usually holds the host until about ", printed)
+        self.assertIn("ExampleProject gate usually holds the host until about ", printed)
         self.assertIn("Its time limit, which ends at ", printed)
         self.assertIn("is only the worst case", printed)
         self.assertNotIn("may hold the host until then", printed)
         outlast = int(re.search(r"--timeout (\d+)", printed).group(1))
         self.assertAlmostEqual(outlast, 960 + 60, delta=30)
         self.assertGreaterEqual(took, 0.2)
-        self.assertIn("Pagepour gate usually holds the host until about ", str(error))
+        self.assertIn("ExampleProject gate usually holds the host until about ", str(error))
         self.assertIn("nothing ran", str(error))
 
     def record_gate_runs(self, seconds):
-        for time_ in range(30, 35): lane_timing.record("Pagepour", "gate", seconds, at=time_)
+        for time_ in range(30, 35): lane_timing.record("ExampleProject", "gate", seconds, at=time_)
 
     def test_a_holder_whose_usual_time_ends_before_the_deadline_is_not_warned_of_for_its_longer_limit(self):
         """vocaro/queuekeeper#469: a gate that usually takes a quarter of an hour, with a three-hour limit, said it might
         hold the host for hours. With enough passing runs the usual time judges, and one that ends in time says nothing."""
         self.record_gate_runs(3)
-        holder = {"project": "Pagepour", "lane": "gate"}
-        _, error, printed, took = self.wait_behind("Pagepour gate", 4, limit=10800, whole_host=True, timing_lane=holder)
+        holder = {"project": "ExampleProject", "lane": "gate"}
+        _, error, printed, took = self.wait_behind("ExampleProject gate", 4, limit=10800, whole_host=True, timing_lane=holder)
         self.assertNotIn("time limit", printed)
         self.assertNotIn("usually holds", printed)
         self.assertNotIn("time limit", str(error))
@@ -2643,8 +2643,8 @@ class ResourceTests(unittest.TestCase):
 
     def test_a_holder_that_has_outrun_its_usual_time_is_judged_by_its_limit_and_says_so(self):
         self.record_gate_runs(0.0001)
-        holder = {"project": "Pagepour", "lane": "gate"}
-        _, error, printed, _ = self.wait_behind("Pagepour gate", 0.3, limit=10800, whole_host=True, timing_lane=holder)
+        holder = {"project": "ExampleProject", "lane": "gate"}
+        _, error, printed, _ = self.wait_behind("ExampleProject gate", 0.3, limit=10800, whole_host=True, timing_lane=holder)
         self.assertIn("holds the host with a time limit that ends at", printed)
         self.assertIn("which it has already outrun, so only its time limit bounds it", printed)
         self.assertIn("time limit ends at", str(error))
@@ -2654,11 +2654,11 @@ class ResourceTests(unittest.TestCase):
         of its own, adds nothing to the wait's words."""
         for name, options in [("limit within the deadline", {"limit": 0.5}), ("no limit", {})]:
             with self.subTest(name):
-                entry, error, printed, took = self.wait_behind("Pagepour bench", 2, exclusive=True, **options)
+                entry, error, printed, took = self.wait_behind("ExampleProject bench", 2, exclusive=True, **options)
                 self.assertEqual("limitEndsAt" in entry, "limit" in options)
                 self.assertNotIn("time limit", printed)
                 self.assertNotIn("time limit", str(error))
-                self.assertIn("it waits behind exclusive work holding the host: Pagepour bench", str(error))
+                self.assertIn("it waits behind exclusive work holding the host: ExampleProject bench", str(error))
                 self.assertGreaterEqual(took, 2)
 
     def test_a_model_run_inside_heavy_admission_is_refused_and_inside_model_or_exclusive_admission_reuses_it(self):
@@ -2897,7 +2897,7 @@ class ResourceTests(unittest.TestCase):
                 guard.unlink()
 
     def test_a_gate_lock_held_at_the_namespaces_path_neither_holds_admission_back_nor_is_touched(self):
-        # Admission took StudyWright's former host gate lock at each attempt, so that a gate holding it refused
+        # Admission took ExampleProject's former host gate lock at each attempt, so that a gate holding it refused
         # every session's heavy work. No checkout runs that gate any more, and admission ignores the lock (#25).
         lock = Path(os.environ["QUEUEKEEPER_GATE_LOCK_FILE"])
         if Path("/usr/bin/shlock").is_file():
@@ -2909,7 +2909,7 @@ class ResourceTests(unittest.TestCase):
         with contextlib.redirect_stderr(StringIO()) as error, resources.Admission("beside a gate", timeout=0) as admitted:
             self.assertEqual(len(admitted.descriptors), 1)
             self.assertEqual(lock.read_bytes(), held)
-            # Nothing reads a holder of the retired lock: StudyWright stopped in 657ba3272.
+            # Nothing reads a holder of the retired lock: ExampleProject stopped in 657ba3272.
             self.assertFalse(hasattr(admitted, "legacy"))
         self.assertNotIn("waiting", error.getvalue())
         self.assertEqual(lock.read_bytes(), held)
@@ -3662,7 +3662,7 @@ class MacSettingsTests(unittest.TestCase):
 
 class CpuBusyTests(unittest.TestCase):
     """The CPU's busy share, which judges the slots beyond the guaranteed ones in place of the load average
-    (vocaro-engineering#200): read from the kernel's ticks against samples every process keeps in the slot directory."""
+    (historical issue 200): read from the kernel's ticks against samples every process keeps in the slot directory."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -3772,7 +3772,7 @@ class CpuBusyTests(unittest.TestCase):
 
 class ExclusiveSettleTests(unittest.TestCase):
     """An exclusive admission holds every slot and waits for the CPU to read quiet before its command starts, bounded,
-    and tells the command what it read (vocaro/queuekeeper#121): mpm's timed gates, admitted the moment two whole-host
+    and tells the command what it read (vocaro/queuekeeper#121): example-project's timed gates, admitted the moment two whole-host
     lanes ended, read the load those lanes left behind and voided (2026-11-13)."""
     setUp, tearDown = ResourceTests.setUp, ResourceTests.tearDown
 
@@ -4332,9 +4332,9 @@ class AdmissionLogTests(unittest.TestCase):
                     with refused(timeout=1): self.fail("admitted")
             # A whole-host lane holding the host, as on 2026-11-07, is named by the reason alone.
             with self.subTest("whole-host lane"), contextlib.ExitStack() as stack:
-                held(stack, "BreezEPUB gate", whole_host=True)
+                held(stack, "ExampleApp gate", whole_host=True)
                 self.assertEqual(gave_up(refused()), "Resource queue busy on Mac-A: it waits behind a whole-host lane "
-                                                     "holding the host: BreezEPUB gate; waited Ns; nothing ran")
+                                                     "holding the host: ExampleApp gate; waited Ns; nothing ran")
             # The model's holder, running, is named once.
             with self.subTest("model held by a running admission"), contextlib.ExitStack() as stack:
                 held(stack, "generate", model=True)
@@ -4415,7 +4415,7 @@ class AdmissionLogTests(unittest.TestCase):
 
     def test_lines_an_older_toolkit_wrote_still_read_and_a_wait_that_cannot_be_read_does_not(self):
         old = {"time": "2026-10-27T18:39:00+00:00", "event": "admitted", "identity": "a" * 32, "pid": 1, "kind": "heavy",
-               "label": "EPUBLib gate", "slots": [0], "waited": 12.5}
+               "label": "ExampleLibrary gate", "slots": [0], "waited": 12.5}
         new = {**old, "holders": 3, "load": 412.3, "wait": {"refusals": {"load": 9}, "first": "load", "last": "load",
                                                              "load": {"last": 400.0, "max": 412.3}, "memory": 1}}
         for line in [old, {**old, "event": "withdrawn", "outcome": "timed-out"}, new,
@@ -4438,12 +4438,12 @@ class AdmissionLogTests(unittest.TestCase):
                     "load": {"last": last, "max": peak}, "memory": memory}
         lines = [
             # The load refused it twice as often as the slots did, so two thirds of its wait was behind the load.
-            line("h1", "admitted", "heavy", "EPUBLib gate", 1, waited=300, holders=3, load=400.0,
+            line("h1", "admitted", "heavy", "ExampleLibrary gate", 1, waited=300, holders=3, load=400.0,
                  wait=wait({"load": 200, "slots": 100}, 10.0, 858.0)),
-            line("h1", "ended", "heavy", "EPUBLib gate", 2, outcome="released", held=600),
+            line("h1", "ended", "heavy", "ExampleLibrary gate", 2, outcome="released", held=600),
             # Admitted at once: its load counts, and it waited behind nothing.
-            line("h2", "admitted", "heavy", "EPUBLib gate", 3, waited=0.01, holders=1, load=5.0),
-            line("h2", "ended", "heavy", "EPUBLib gate", 3, outcome="released", held=60),
+            line("h2", "admitted", "heavy", "ExampleLibrary gate", 3, waited=0.01, holders=1, load=5.0),
+            line("h2", "ended", "heavy", "ExampleLibrary gate", 3, outcome="released", held=60),
             line("h3", "withdrawn", "heavy", "tests", 4, outcome="timed-out", waited=6, holders=3, load=700.0,
                  wait=wait({"slots": 5}, 650.0, 752.0, 2)),
             # An older toolkit's lines: beside lines that say what a request saw, unrecorded.
@@ -4470,7 +4470,7 @@ class AdmissionLogTests(unittest.TestCase):
                      "asked mean 2.0, max 2.0, while waiting max 2.5; held mean 20m00s, max 20m00s, total 20m00s; ends released 1")
         self.assertEqual(resources.summarize(entries), [
             f"exclusive: {exclusive}", f"  bench: {exclusive}", f"model: {model}", f"  generate: {model}", f"heavy: {heavy}",
-            "  EPUBLib gate: 2 admitted; waited mean 2m30s, max 5m00s; waited behind load 1 (3m20s), slots 1 (1m40s); load "
+            "  ExampleLibrary gate: 2 admitted; waited mean 2m30s, max 5m00s; waited behind load 1 (3m20s), slots 1 (1m40s); load "
             "when asked mean 202.5, max 400.0, while waiting max 858.0; held mean 5m30s, max 10m00s, total 11m00s; ends released 2",
             "  tests: 1 admitted, 1 withdrawn (timed-out 1); waited mean 1m03s, max 2m00s; waited behind slots 1 (6s), "
             "unrecorded 1 (2m00s); load when asked mean 700.0, max 700.0, while waiting max 752.0; held mean 30s, max 30s, "
@@ -4481,10 +4481,10 @@ class AdmissionLogTests(unittest.TestCase):
                             for text in resources.summarize([entries[index] for index in [5, 6, 7, 8]])))
 
     def test_eng_admissions_counts_the_legacy_refusals_an_older_toolkit_logged(self):
-        # Admission once also waited while a gate held StudyWright's former host lock, and logged those refusals as
+        # Admission once also waited while a gate held ExampleProject's former host lock, and logged those refusals as
         # legacy (#25). No attempt refuses with that kind now, and lines that record it are read and counted.
         identity = "a" * 32
-        common = {"identity": identity, "pid": 1, "kind": "heavy", "label": "EPUBLib gate", "slots": [0]}
+        common = {"identity": identity, "pid": 1, "kind": "heavy", "label": "ExampleLibrary gate", "slots": [0]}
         log = Path(self.temp.name) / "copy.jsonl"
         log.write_text(json.dumps({"time": "2026-10-28T10:00:00+00:00", "event": "admitted", **common, "waited": 40,
                                    "holders": 1, "load": 2.0, "wait": {"refusals": {"legacy": 3, "slots": 1},
@@ -4496,7 +4496,7 @@ class AdmissionLogTests(unittest.TestCase):
         summary = ("1 admitted; waited mean 40s, max 40s; waited behind legacy 1 (30s), slots 1 (10s); load when asked "
                    "mean 2.0, max 2.0, while waiting max 3.0; held mean 5m00s, max 5m00s, total 5m00s; ends released 1")
         self.assertEqual(output.getvalue().splitlines()[1:], ["Requests made at any time the log covers:",
-                                                              f"heavy: {summary}", f"  EPUBLib gate: {summary}"])
+                                                              f"heavy: {summary}", f"  ExampleLibrary gate: {summary}"])
 
     def test_admissions_wait_breakdown_reports_scope_and_nested_blockers_without_guessing_historical_data(self):
         log = Path(self.temp.name) / "copy.jsonl"
@@ -4562,7 +4562,7 @@ class UsageTests(unittest.TestCase):
     def report(self, here, there, here_log, there_log):
         with contextlib.redirect_stdout(StringIO()) as output:
             self.assertEqual(resources.usage(("this Mac (Here)", "this Mac", here, here_log),
-                                             ("build-host", "build-host", there, there_log),
+                                             ("worker", "worker", there, there_log),
                                              self.SINCE, self.UNTIL), 0)
         return output.getvalue().splitlines()
 
@@ -4574,36 +4574,36 @@ class UsageTests(unittest.TestCase):
                     + self.job("a", 150, 160, label="swift build --jobs 4",
                                placement={"offered": False, "because": "qk admit runs here without --verify"})
                     + self.job("d", 170, 180, label="Beta suite", placement={"offered": True,
-                               "because": "build-host is busy (CPU 97% busy, at or above its HEAVY_BUSY_LIMIT=75%)"})
+                               "because": "worker is busy (CPU 97% busy, at or above its HEAVY_BUSY_LIMIT=75%)"})
                     + self.job("e", 175, 178, label="Beta suite", placement={"offered": True,
-                               "because": "build-host is busy (CPU 91% busy, at or above its HEAVY_BUSY_LIMIT=75%)"})
+                               "because": "worker is busy (CPU 91% busy, at or above its HEAVY_BUSY_LIMIT=75%)"})
                     + self.job("o", 10, 20, label="Gamma gate"))
         # Work placed here because this Mac had the most headroom is no decline by another Mac (vocaro/queuekeeper#211).
         chosen = [resources.placed(entry) for headroom in ("41.5", "38")
                   for entry in self.job("c", 0, 1, placement={"offered": True, "because":
                       f"this Mac has the most headroom of the Macs with spare capacity, {headroom} points under its CPU "
-                      "limit: build-host 12 points under its CPU limit"})[:1]]
+                      "limit: worker 12 points under its CPU limit"})[:1]]
         self.assertEqual(set(chosen), {("chosen", "this Mac has the most headroom of the Macs with spare capacity, N "
-                                                  "points under its CPU limit: build-host N points under its CPU limit")})
-        self.assertEqual(resources.placed(self.job("d", 0, 1, placement={"offered": True, "because": "build-host is busy"})[0]),
-                         ("declined", "build-host is busy"))
+                                                  "points under its CPU limit: worker N points under its CPU limit")})
+        self.assertEqual(resources.placed(self.job("d", 0, 1, placement={"offered": True, "because": "worker is busy"})[0]),
+                         ("declined", "worker is busy"))
         there_log = [entry for index in range(4) for entry in self.job(f"t{index}", 0, 180 if index < 3 else 90,
                      placement={"dispatchedFrom": "Here"})]
         lines = self.report(self.IDLE, busy, here_log, there_log)
-        self.assertEqual(lines[1].split(), ["this", "Mac", "(Here)", "|", "build-host"])
+        self.assertEqual(lines[1].split(), ["this", "Mac", "(Here)", "|", "worker"])
         rows = {line.split()[0]: line for line in lines[2:11]}
         self.assertEqual(rows["slots"].split("  ")[-1].strip(),
                          "0 of 3 guaranteed, 9 at most | 4 of 3 guaranteed, 9 at most (slots 0, 1, 2, 3)")
         self.assertIn("5% (limit 75%) | 97% (limit 75%)", rows["CPU"])
         self.assertIn("normal | warning", rows["memory"])
         # Over its CPU limit with admitted work running, that Mac takes no more (vocaro/queuekeeper#211).
-        self.assertIn("spare capacity | build-host is busy (CPU 97% busy, at or above its HEAVY_BUSY_LIMIT=75%) and "
+        self.assertIn("spare capacity | worker is busy (CPU 97% busy, at or above its HEAVY_BUSY_LIMIT=75%) and "
                       "admitted work runs there, so it takes no more", rows["heavy"])
-        self.assertIn("spare capacity | a whole-host lane needs every guaranteed slot of build-host (HEAVY_SLOTS=3) "
+        self.assertIn("spare capacity | a whole-host lane needs every guaranteed slot of worker (HEAVY_SLOTS=3) "
                       "free, and 3 are busy", lines[9])
         self.assertIn("  this Mac (Here): 5 admitted; time at N heavy jobs: 0 6%, 1 87%, 2 7%; mean 1.0; "
                       "a whole-host lane held it 83%", lines)
-        self.assertIn("  build-host: 4 admitted; time at N heavy jobs: 3 50%, 4 50%; mean 3.5; "
+        self.assertIn("  worker: 4 admitted; time at N heavy jobs: 3 50%, 4 50%; mean 3.5; "
                       "a whole-host lane held it 0%", lines)
         placements = lines[lines.index("Why this Mac's admissions made in the period ran here:") + 1:]
         self.assertEqual(placements, [
@@ -4611,7 +4611,7 @@ class UsageTests(unittest.TestCase):
             "    qk run --here: 1, held 2h30m",
             "    qk admit without --verify: 1, held 10m00s",
             "  offered to another Mac and declined: 2, held 13m00s",
-            "    build-host is busy (CPU N% busy, at or above its HEAVY_BUSY_LIMIT=N%): 2, held 13m00s",
+            "    worker is busy (CPU N% busy, at or above its HEAVY_BUSY_LIMIT=N%): 2, held 13m00s",
             "  placement unrecorded (an older toolkit's line, or a caller's own admission, such as qk admit's "
             "before it logged placement): 1, held 10m00s",
             "    a lane: 1, held 10m00s",
@@ -4640,12 +4640,12 @@ class UsageTests(unittest.TestCase):
         # a log with nothing in it. A Mac whose capacity cannot be read says why, never that it has room.
         here_log = (self.job("before", -120, -60) + self.job("dead", -24 * 60)
                     + self.job("recovered", -100, -30, ended="recovered"))
-        lines = self.report(self.IDLE, "build-host did not report its capacity: it answered None", here_log, [])
+        lines = self.report(self.IDLE, "worker did not report its capacity: it answered None", here_log, [])
         self.assertIn("  this Mac (Here): 0 admitted; time at N heavy jobs: 0 100%; mean 0.0; a whole-host lane held "
                       "it 0%; 1 admission(s) with no end logged, begun over 12 h before, not counted", lines)
-        self.assertIn("  build-host: 0 admitted; time at N heavy jobs: 0 100%; mean 0.0; a whole-host "
+        self.assertIn("  worker: 0 admitted; time at N heavy jobs: 0 100%; mean 0.0; a whole-host "
                       "lane held it 0%", lines)
-        self.assertIn("unavailable: build-host did not report its capacity: it answered None", lines[2])
+        self.assertIn("unavailable: worker did not report its capacity: it answered None", lines[2])
         self.assertEqual(lines[9], "  whole-host lane  spare capacity | -")
         self.assertEqual(lines[-2:], ["  none", "  Light lanes take no admission and are not logged: each runs where "
                                       "it starts, never offered."])
@@ -4654,8 +4654,8 @@ class UsageTests(unittest.TestCase):
         seconds, whole, dead = resources.occupancy(self.job("now", 120) + self.job("early", -60, 30), self.SINCE, self.UNTIL)
         self.assertEqual((seconds, whole, dead), ({0: 90 * 60, 1: 90 * 60}, 0.0, 0))
         # Another Mac whose log cannot be fetched says why.
-        lines = self.report(self.IDLE, self.IDLE, [], "build-host did not send its admission log")
-        self.assertIn("  build-host: log unavailable: build-host did not send its admission log", lines)
+        lines = self.report(self.IDLE, self.IDLE, [], "worker did not send its admission log")
+        self.assertIn("  worker: log unavailable: worker did not send its admission log", lines)
 
 
 class UsageSettingsTests(unittest.TestCase):
@@ -4685,21 +4685,21 @@ class UsageSettingsTests(unittest.TestCase):
         self.assertTrue(rows["labels"].endswith("none | unity-license, apple-m5-max"), rows["labels"])
         self.assertTrue(rows["settings"].endswith("/here/mac-settings.json | /there/mac-settings.json (ignored: "
                                                   "takes.gpuWork)"), rows["settings"])
-        self.assertIn("Foreground lanes go to: build-host", lines)
+        self.assertIn("Foreground lanes go to: worker", lines)
         # This Mac too, after the farm's Macs, as `qk farm foreground` says; and no Mac when none takes them.
         here["takes"]["foreground"] = True
-        self.assertIn("Foreground lanes go to: build-host, this Mac", self.report(here, there, [], []))
+        self.assertIn("Foreground lanes go to: worker, this Mac", self.report(here, there, [], []))
         here["takes"]["foreground"] = there["takes"]["foreground"] = False
         self.assertIn("Foreground lanes go to: no Mac", self.report(here, there, [], []))
 
     def test_a_mac_whose_settings_are_not_read_is_unknown_never_lacking(self):
         # A reading from an older toolkit carries no settings, and one that could not be taken says why.
-        for there in (self.IDLE, "build-host did not report its capacity: it answered None"):
+        for there in (self.IDLE, "worker did not report its capacity: it answered None"):
             with self.subTest(there=there):
                 lines = self.report(self.settings("/here/mac-settings.json"), there, [], [])
                 rows = self.rows(lines)
                 self.assertNotIn("none", rows["labels"].split("|")[-1])
-                self.assertIn("Foreground lanes go to: no Mac; unknown whether build-host takes them, whose settings "
+                self.assertIn("Foreground lanes go to: no Mac; unknown whether worker takes them, whose settings "
                               "could not be read", lines)
         lines = self.report(self.settings("/here/mac-settings.json"), self.IDLE, [], [])
         self.assertTrue(self.rows(lines)["takes"].endswith("| unknown: its toolkit does not report its settings"))
@@ -4851,7 +4851,7 @@ class RecoveryTests(unittest.TestCase):
     # process group, as a lane's setup can, and records nothing of it. Each run leads a session and group of its own.
     BEFORE_FIRST = ("import subprocess, sys, time\nfrom pathlib import Path\nfrom queuekeeper import resources\n"
                     "here = Path(sys.argv[1])\n"
-                    "with resources.Admission('BreezEPUB ways-in', timeout=0, supervised=True):\n"
+                    "with resources.Admission('ExampleApp ways-in', timeout=0, supervised=True):\n"
                     "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
                     "    (here / 'child.tmp').write_text(str(child.pid))\n"
                     "    (here / 'child.tmp').replace(here / 'child')\n"
@@ -4926,7 +4926,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_an_owner_killed_before_its_first_command_is_recovered_once_nothing_it_started_runs(self):
         # On 2026-11-07 three lanes killed between admission and their first recorded command left entries with no
-        # process record, which neither admission nor `qk admissions recover` would remove, and BreezEPUB's gate
+        # process record, which neither admission nor `qk admissions recover` would remove, and ExampleApp's gate
         # waited 86 min behind them (#315). Admission now writes the record, with the owner's process group, as it
         # adds the entry, and recovery checks that group for anything the owner started.
         owner, identity, child, child_start = self.killed_before_first_command()
@@ -4943,7 +4943,7 @@ class RecoveryTests(unittest.TestCase):
         self.end(child, child_start)
         status, output = self.recover(str(owner))
         self.assertEqual(status, 0, output)
-        self.assertIn(f"Recovered BreezEPUB ways-in (PID {owner}): it ended before its first command, and nothing "
+        self.assertIn(f"Recovered ExampleApp ways-in (PID {owner}): it ended before its first command, and nothing "
                       "started since it still runs in its process group or session", output)
         self.assertFalse(record.exists())
         self.assertFalse(self.guard.exists())
@@ -4955,7 +4955,7 @@ class RecoveryTests(unittest.TestCase):
         owner, identity, child, child_start = self.killed_before_first_command()
         with contextlib.redirect_stderr(StringIO()) as error, resources.Admission("next", exclusive=True, timeout=0) as admitted:
             self.assertEqual(list(self.owners()), [admitted.identity])
-        self.assertIn(f"heavy: reclaimed BreezEPUB ways-in (PID {owner})", error.getvalue())
+        self.assertIn(f"heavy: reclaimed ExampleApp ways-in (PID {owner})", error.getvalue())
         self.assertEqual(resources.process_start(child), child_start)
         entries, _unreadable = resources.read_log()
         (reclaimed,) = [entry for entry in entries if entry["event"] == "reclaimed" and entry["identity"] == identity]
@@ -4979,7 +4979,7 @@ class RecoveryTests(unittest.TestCase):
         resources.publish_guard(self.guard, {"vocaroEngineering": 1, "owners": owners})
         status, output = self.recover(identity)
         self.assertEqual(status, 0, output)
-        self.assertIn(f"Recovered BreezEPUB ways-in (PID {reuser.pid}): it ended before its first command", output)
+        self.assertIn(f"Recovered ExampleApp ways-in (PID {reuser.pid}): it ended before its first command", output)
         self.assertFalse(self.guard.exists())
         self.assertIsNone(reuser.poll())
 
@@ -5508,7 +5508,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(error.getvalue().count("heavy: the process record was not written"), 1, error.getvalue())
 
     def test_a_caller_that_supervises_its_own_command_and_records_it_with_observe_is_recovered_as_supervisions(self):
-        # StudyWright's push keeper runs its commands without processes.supervise and writes only the lines
+        # ExampleProject's push keeper runs its commands without processes.supervise and writes only the lines
         # an external supervisor writes, so that is all this owner writes.
         here = Path(self.temp.name)
         keeper = ("import subprocess, sys, time\nfrom pathlib import Path\nfrom queuekeeper import resources\n"
@@ -5720,7 +5720,7 @@ class ReclamationTests(unittest.TestCase):
 
     def test_a_root_the_record_names_before_its_start_is_stopped_when_born_before_the_records_last_write(self):
         # The owner was killed between starting its command and the first line that gives the command's start: the
-        # record names only its root. On 2026-11-17 StudyWright's warm-push test killed its keeper there, and admission
+        # record names only its root. On 2026-11-17 ExampleProject's warm-push test killed its keeper there, and admission
         # replaced slot0 while the lane ran on (vocaro/queuekeeper#176).
         os.environ.update(HEAVY_SLOTS="1", HEAVY_SLOTS_MAX="1")
         pid, start = self.ended_process()
@@ -6244,7 +6244,7 @@ if __name__ == "__main__": unittest.main()
 
 class DeviceWindowWaitTests(unittest.TestCase):
     """A device lane waits for admission only until the last start that can finish within the window the session
-    holds the device for, so that a window is not spent queued (vocaro-engineering#292)."""
+    holds the device for, so that a window is not spent queued."""
     setUp, tearDown = ResourceTests.setUp, ResourceTests.tearDown
     hold = ResourceTests.hold
     project, marker, run_lane = LaneLabelTests.project, LaneLabelTests.marker, LaneLabelTests.run_lane

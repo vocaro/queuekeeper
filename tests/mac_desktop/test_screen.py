@@ -1,4 +1,4 @@
-"""Reading a Mac's console screen, and keeping a lane that needs it unlocked off a locked Mac (vocaro-engineering#185).
+"""Reading a Mac's console screen, and keeping a lane that needs it unlocked off a locked Mac.
 
 Every reading comes from a recorded `ioreg -n Root -d1 -a` (fixtures/ScreenState): no test locks a real screen."""
 from argparse import Namespace
@@ -273,7 +273,7 @@ class PlacementTests(unittest.TestCase):
         with patch.object(remote, "capacity_there", return_value=self.capacity("locked")), \
                 patch.object(offload_host, "capacity", return_value=self.capacity("unlocked")):
             self.assertIn("fake's is locked", farm_fixture.choice(self.offer(True)))
-            # The negative control: an undeclared lane is offered to the locked second Mac, as before.
+            # The negative control: an undeclared lane is offered to the locked other Mac, as before.
             self.assertIsNone(farm_fixture.choice(self.offer(False)))
         # No Mac unlocked: the lane is offered, and another Mac declines it while its screen is locked.
         with patch.object(remote, "capacity_there", return_value=self.capacity("locked")), \
@@ -587,13 +587,13 @@ class MessageTests(unittest.TestCase):
 
     def test_a_fallback_says_in_one_line_that_the_run_is_on_this_mac_and_why(self):
         offered = remote.Offer("gate", "`qk run --here gate`", lambda host, sent: 0)
-        offered.status = "build-host is busy: build-host did not take it: its heavy-work queue cannot take the lane now"
+        offered.status = "worker is busy: worker did not take it: its heavy-work queue cannot take the lane now"
         offered.sent = {"commit": "0b1d0b3b9329"}
         with patch.dict(os.environ), patch("sys.stderr", new_callable=StringIO) as error:
             os.environ.pop(remote.DISPATCHER, None)
             cli.fell_back("gate", offered)
         self.assertEqual(error.getvalue(), "queuekeeper: gate runs on this Mac (Workstation-MacBook-Pro), not another Mac: "
-                         "build-host is busy: build-host did not take it: its heavy-work queue cannot take the lane now; "
+                         "worker is busy: worker did not take it: its heavy-work queue cannot take the lane now; "
                          "another Mac's lines above are from the offer it did not take\n")
 
     def test_an_unmeasured_run_reads_the_screen_again_and_names_the_mac(self):
@@ -645,17 +645,17 @@ class CommandTests(unittest.TestCase):
                 self.assertIn("on this Mac (Workstation-MacBook-Pro)", said[1])
 
     def test_remote_reads_the_farm_mac(self):
-        with farm_fixture.only("build-host"), \
+        with farm_fixture.only("worker"), \
                 patch.object(remote, "screen_there", return_value=recorded("second-mac-locked-idle")) as there:
             status, said = self.run_command("--remote")
-        there.assert_called_once_with("build-host")
+        there.assert_called_once_with("worker")
         self.assertEqual(status, 1)
-        self.assertIn("on build-host (Worker-MacBook-Pro)", said)
-        with farm_fixture.only("build-host"), \
+        self.assertIn("on worker (Worker-MacBook-Pro)", said)
+        with farm_fixture.only("worker"), \
                 patch.object(remote, "screen_there", side_effect=remote.Unavailable("it answered None")):
             status, said = self.run_command("--remote", "--json")
         self.assertEqual(status, 2)
-        self.assertEqual(json.loads(said)["reason"], "build-host could not be read: it answered None")
+        self.assertEqual(json.loads(said)["reason"], "worker could not be read: it answered None")
 
 
 class ConfigurationTests(unittest.TestCase):

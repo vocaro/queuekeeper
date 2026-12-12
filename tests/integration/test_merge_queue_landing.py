@@ -45,10 +45,10 @@ class EntryIdentifiers(Fixture):
         self.assertRegex(identifier, r"^qk\d{4}-issue-1083-layout-91$")
 
     def test_queue_entry_prefers_an_issue_its_trailer_names_over_one_its_body_mentions(self):
-        run(self.repo, "git", "remote", "set-url", "--push", "origin", "git@github.com:vocaro/FlexolioLib.git")
+        run(self.repo, "git", "remote", "set-url", "--push", "origin", "git@github.com:example/ExampleLib.git")
         self.commit("a.txt", "codex/layout")
         run(self.repo, "git", "commit", "--amend", "-qm", "Adjust layout",
-            "-m", "Later work waits in vocaro/FlexolioLib#18.\n\nRefs #17\nCo-Authored-By: A <a@example.com>")
+            "-m", "Later work waits in example/ExampleLib#18.\n\nRefs #17\nCo-Authored-By: A <a@example.com>")
         identifier, = self.add("codex/layout")
         self.assertRegex(identifier, r"^qk\d{4}-issue-17-layout$")
 
@@ -68,11 +68,11 @@ class EntryIdentifiers(Fixture):
         self.assertRegex(identifier, r"^qk\d{4}-issue-17-")
 
     def test_queue_entry_only_takes_qualified_references_to_its_origin_repository(self):
-        run(self.repo, "git", "remote", "set-url", "--push", "origin", "git@github.com:vocaro/EPUBLib.git")
+        run(self.repo, "git", "remote", "set-url", "--push", "origin", "git@github.com:example/ExampleLib.git")
         self.commit("a.txt", "codex/layout")
         run(self.repo, "git", "commit", "--amend", "-qm", "Adjust layout (vocaro/queuekeeper#312)",
             "-m", "Fixes: https://github.com/vocaro/queuekeeper/issues/312\n\n"
-                  "RESOLVES: VOCARO/epublib#1083")
+                  "RESOLVES: EXAMPLE/examplelib#1083")
         local, = self.add("codex/layout")
         self.assertRegex(local, r"^qk\d{4}-issue-1083-layout$")
 
@@ -83,19 +83,19 @@ class EntryIdentifiers(Fixture):
         self.assertRegex(external, r"^qk\d{4}-measurement$")
 
     def test_queue_entry_passes_over_an_issue_glued_to_another_repositorys_name(self):
-        # vocaro-engineering#67 is that repository's issue, which GitHub links to none here (#384).
+        # historical issue 67 is that repository's issue, which GitHub links to none here (#384).
         run(self.repo, "git", "remote", "set-url", "--push", "origin", "git@github.com:vocaro/queuekeeper.git")
         self.commit("a.txt", "claude/dispatch-retention-by-state")
         run(self.repo, "git", "commit", "--amend", "-qm", "Keep dispatches by state",
-            "-m", "As (vocaro-engineering#67) asked. Closes vocaro-engineering#68.\n\n"
-                  "Refs vocaro/vocaro-engineering#559\nCo-Authored-By: A <a@example.com>")
+            "-m", "As (example-project#67) asked. Closes example-project#68.\n\n"
+                  "Refs example/example-project#559\nCo-Authored-By: A <a@example.com>")
         identifier, = self.add("claude/dispatch-retention-by-state")
         self.assertRegex(identifier, r"^qk\d{4}-claude-dispatch-retention-by-state$")
 
         # A #N standing alone after punctuation is still this repository's.
         self.commit("b.txt", "claude/layout")
         run(self.repo, "git", "commit", "--amend", "-qm", "Adjust layout (#12)",
-            "-m", "Unlike vocaro-engineering#67, this one is ours.")
+            "-m", "Unlike example-project#67, this one is ours.")
         identifier, = self.add("claude/layout")
         self.assertRegex(identifier, r"^qk\d{4}-issue-12-claude-layout$")
 
@@ -378,7 +378,7 @@ class Landing(Fixture):
                               said.getvalue())
 
     def test_the_log_says_where_each_lane_ran_as_eng_run_chose(self):
-        """The queue's lanes go where qk run sends every lane, by each Mac's capacity (vocaro-engineering#168), and
+        """The queue's lanes go where qk run sends every lane, by each Mac's capacity, and
         its log says where each ran and why: here, by the receipt's reason; on another Mac, by its dispatch."""
         self.commit("a", "a")
         [identifier] = self.add("a")
@@ -397,8 +397,8 @@ class Landing(Fixture):
         self.assertEqual(worker.placed("gate", 0),
                          " on this Mac (another Mac is loaded (load 719.0, at or above its HEAVY_LOAD_LIMIT=7.5))")
         self.assertEqual(worker.placed("gate", time.time() + 60), "")
-        worker.ran_on = "build-host"
-        self.assertEqual(worker.placed("gate", 0), " on build-host")
+        worker.ran_on = "worker"
+        self.assertEqual(worker.placed("gate", 0), " on worker")
         worker.ran_on = None
         receipt.write_text("{")
         self.assertEqual(worker.placed("gate", 0), "")
@@ -407,7 +407,7 @@ class Landing(Fixture):
 
     def test_a_gate_sees_sigint_at_its_default_from_a_worker_started_as_a_background_job(self):
         """A non-interactive shell starts `qk land &` with SIGINT and SIGQUIT ignored, and its worker passed that to
-        every gate lane until the worker put back the defaults (vocaro/BreezEPUB#47). Without that reset, the
+        every gate lane until the worker put back the defaults (historical issue 47). Without that reset, the
         negative control, the gate's command sees them ignored."""
         record = self.base / "signals"
         (self.repo / "signals.py").write_text(
@@ -890,15 +890,15 @@ class LaneChangesItsTree(Fixture):
             with self.subTest(receipt=receipt):
                 (dispatch / "source.json").write_text(json.dumps(receipt))
                 self.assertEqual(mq.altered_remotely(dispatch), found)
-        self.assertEqual(mq.altered_words("gate", [f"f{n}" for n in range(12)], " on build-host"),
-                         "gate passed but changed the tracked files it tested on build-host: f0, f1, f2, f3, f4, f5, "
+        self.assertEqual(mq.altered_words("gate", [f"f{n}" for n in range(12)], " on worker"),
+                         "gate passed but changed the tracked files it tested on worker: f0, f1, f2, f3, f4, f5, "
                          "f6, f7, f8, f9 and 2 more. The queue lands the commit it built, not the tree a lane leaves, "
                          "so a lane must leave tracked files as it found them")
 
     def test_a_lane_on_another_mac_that_changed_its_checkout_fails_the_gate(self):
         """The receipt of the lane's dispatch says what it changed there, which fails the gate as a change here does."""
         worker = mq.Worker.__new__(mq.Worker)
-        worker.checkout, worker.ran_on, worker.altered_files = self.repo, "build-host", None
+        worker.checkout, worker.ran_on, worker.altered_files = self.repo, "worker", None
         worker.say = lambda line: None
         head = run(self.repo, "git", "rev-parse", "HEAD")
         dispatch, log = self.base / "dispatch", self.base / "gate.log"
@@ -908,7 +908,7 @@ class LaneChangesItsTree(Fixture):
         self.assertIsNone(worker.altered_files)
         (dispatch / "source.json").write_text(json.dumps({"result": {"altered": ["Sources/App.swift"]}}))
         self.assertEqual(worker.unaltered("gate", head, log, dispatch), mq.ALTERED)
-        self.assertIn("changed the tracked files it tested on build-host: Sources/App.swift.", worker.altered_files)
+        self.assertIn("changed the tracked files it tested on worker: Sources/App.swift.", worker.altered_files)
         self.assertIn(worker.altered_files, log.read_text())
 
     def test_queue_remove_says_it_stops_a_gate_in_progress(self):
@@ -922,7 +922,7 @@ class LaneChangesItsTree(Fixture):
 
 class CheckedWhenQueued(Fixture):
     """qk land's trial integration finds a conflict with the entries ahead when the entry is queued, not when its
-    round starts (vocaro-engineering#178)."""
+    round starts."""
     def land(self, branch, **options):
         """(the new entry's ID or None, what qk land said, the error it refused with or None), no worker started."""
         said, error = io.StringIO(), None
@@ -1172,7 +1172,7 @@ class CheckedWhenQueued(Fixture):
 
     def test_eng_land_from_another_repository_refuses_and_from_a_worktree_or_none_lands(self):
         """Each project's launcher lands its own repository: another project's qk land, run here, would
-        queue that project's HEAD or report it landed, exit 0 (vocaro-engineering#210)."""
+        queue that project's HEAD or report it landed, exit 0."""
         import argparse
         parser = argparse.ArgumentParser()
         mq.land_arguments(parser)
@@ -1197,7 +1197,7 @@ class CheckedWhenQueued(Fixture):
 
 class LandWaitsForAhead(Fixture):
     """`qk land --wait` refused for entries ahead alone waits for them and checks again against the whole queue
-    (vocaro-engineering#302), and `qk queue wait` takes several entries (#304). No worker starts by itself: each
+    (historical issue 302), and `qk queue wait` takes several entries (#304). No worker starts by itself: each
     wait runs the round a worker would."""
     def land(self, branch, waits=None):
         """(exit status, what qk land --wait said, the IDs each wait for entries ahead was given). waits, by the call's
@@ -1438,7 +1438,7 @@ class LandWaitsForAhead(Fixture):
 
 
 class NegatedClaims(unittest.TestCase):
-    """What landing_proofs.negated reads as a closing claim its own clause denies (vocaro-engineering#286)."""
+    """What landing_proofs.negated reads as a closing claim its own clause denies."""
     def test_each_form_of_negation_is_refused(self):
         for message in ("This does not fix #43.", "This doesn't fix #43.", "This doesn’t fix #43.",
                         "This cannot close #43.", "This will never resolve #43.", "This no longer fixes #43.",
@@ -1458,20 +1458,20 @@ class NegatedClaims(unittest.TestCase):
                 self.assertEqual(landing_proofs.negated(message), [])
 
     def test_other_repositories_and_urls_are_named_in_full(self):
-        for message, issue in (("This does not fix vocaro/BreezEPUB#43.", "vocaro/BreezEPUB#43"),
-                               ("This does not close https://github.com/vocaro/BreezEPUB/issues/43.",
-                                "vocaro/BreezEPUB#43")):
+        for message, issue in (("This does not fix example/ExampleApp#43.", "example/ExampleApp#43"),
+                               ("This does not close https://github.com/example/ExampleApp/issues/43.",
+                                "example/ExampleApp#43")):
             with self.subTest(message):
                 self.assertEqual(landing_proofs.negated(message), [(1, message, issue)])
-        self.assertEqual(landing_proofs.negated("Closes vocaro/BreezEPUB#43."), [])
+        self.assertEqual(landing_proofs.negated("Closes example/ExampleApp#43."), [])
         # A #N glued to a name is no reference GitHub acts on, so its claim is none (#384).
-        self.assertEqual(landing_proofs.negated("This does not fix vocaro-engineering#43."), [])
-        self.assertEqual(landing_proofs.CLAIM.findall("Closes vocaro-engineering#43"), [])
-        self.assertEqual(landing_proofs.negated("Fixes https://github.com/vocaro/BreezEPUB/issues/43"), [])
+        self.assertEqual(landing_proofs.negated("This does not fix example-project#43."), [])
+        self.assertEqual(landing_proofs.CLAIM.findall("Closes example-project#43"), [])
+        self.assertEqual(landing_proofs.negated("Fixes https://github.com/example/ExampleApp/issues/43"), [])
 
     def test_what_is_no_claim_passes(self):
         for message in ("Refs #43.", "This does not change #43.", "This leaves #43 open.", "Does not touch fixes in #43.",
-                        "Finished without fixing #43.", "Not ready: see #43.", "Refs vocaro/BreezEPUB#43, not fixed."):
+                        "Finished without fixing #43.", "Not ready: see #43.", "Refs example/ExampleApp#43, not fixed."):
             with self.subTest(message):
                 self.assertEqual(landing_proofs.negated(message), [])
 
@@ -1510,7 +1510,7 @@ class NegatedClaims(unittest.TestCase):
 
 class ClaimsBeforeQueued(Fixture):
     """qk land and `qk queue add` refuse a commit message that denies a closing claim before anything is queued
-    (vocaro-engineering#286)."""
+    (historical issue 286)."""
     def worded(self, branch, *messages):
         """A branch of one commit for each message, on origin/main."""
         for index, message in enumerate(messages):
@@ -1549,10 +1549,10 @@ class ClaimsBeforeQueued(Fixture):
         self.assertEqual(self.state(identifier)["state"], "queued")
 
     def test_any_commit_of_the_branch_is_read_and_each_finding_named(self):
-        self.worded("two", "Add a thing, without fix vocaro/BreezEPUB#7.", "Add another\n\nCloses #8.",
+        self.worded("two", "Add a thing, without fix example/ExampleApp#7.", "Add another\n\nCloses #8.",
                     "Add a third that won't close #9.")
         _, _, error = self.land("two")
-        self.assertIn("line 1 closes vocaro/BreezEPUB#7:", error)
+        self.assertIn("line 1 closes example/ExampleApp#7:", error)
         self.assertIn("line 1 closes #9:", error)
         self.assertNotIn("closes #8", error)
 
@@ -1881,7 +1881,7 @@ class AddOnlyJson(Fixture):
 
 
 class LandedCommits(Fixture):
-    """Each entry records and prints its own commit on main, not the batch's tip (vocaro-engineering#184)."""
+    """Each entry records and prints its own commit on main, not the batch's tip."""
 
     def on_main(self, subject):
         run(self.repo, "git", "fetch", "-q", "origin")
@@ -2066,11 +2066,11 @@ class ReplacedCommits(Fixture):
 
 class PassedThroughAHold(Fixture):
     """A batch whose lanes passed keeps that verdict through a hold its push meets, and the next worker pushes
-    it without gating the same tree again (vocaro-engineering#150)."""
+    it without gating the same tree again."""
     def refused(self, *branches):
         """Queue branches and run a worker whose push the remote refuses, as GitHub's SSH did on 2026-11-04."""
         ids = self.add(*branches)
-        # Every try, past the retries a refused key has (vocaro-engineering#151), on a remote that is not GitHub's.
+        # Every try, past the retries a refused key has, on a remote that is not GitHub's.
         with self.remote_says(REFUSED["ssh key"], range(1, 99), "push"), patch("builtins.print"):
             self.assertEqual(self.work(), 1)
         return ids
@@ -2197,7 +2197,7 @@ class WaitFollows(Fixture):
     """`qk land --wait` and `qk queue wait` say each change of their entry's situation once, by the round's account,
     and a heartbeat while nothing changes; their result lines and exit statuses stay as they were
     (vocaro/queuekeeper#41)."""
-    MAC = "build-host"
+    MAC = "worker"
     # When the rounds of these tests are looked at: each began 125 s before it, and its gate 65 s.
     NOW = 1_800_000_000.0
 
@@ -2277,7 +2277,7 @@ class WaitFollows(Fixture):
         self.commit("a", "a"); self.commit("b", "b")
         a, b = self.add("a", "b")
         queue = mq.Queue(self.repo)
-        waiting = "admission on build-host: its one-minute load 239 is past the busy limit"
+        waiting = "admission on worker: its one-minute load 239 is past the busy limit"
         self.round(queue, "R1", [a], {"batch": self.gate([a], self.MAC, waiting, mq.lane_wait.ADMISSION)})
         now = [1000.0]
         follow = mq.Follow(b, clock=lambda: now[0])

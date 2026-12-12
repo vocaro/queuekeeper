@@ -162,8 +162,8 @@ class LapseTests(unittest.TestCase):
                  patch.object(capture_approvals, "datetime", wraps=datetime) as clock, \
                  contextlib.redirect_stdout(StringIO()) as output:
                 clock.now.return_value = now
-                self.assertEqual(remote.foreground_report("build-host", path), status)
-            ask.assert_called_once_with("build-host", {"foreground": True})
+                self.assertEqual(remote.foreground_report("worker", path), status)
+            ask.assert_called_once_with("worker", {"foreground": True})
             self.assertIn(message, output.getvalue())
 
     def test_cli_preflight_blocks_remote_run_before_its_build(self):
@@ -227,10 +227,10 @@ with patch.object(remote, "ask", return_value=json.loads(Path(reply).read_text()
         found = [{"app": "/usr/libexec/sshd-keygen-wrapper", "allowed": "2026-10-30T18:36:00+00:00",
                   "lapses": "2026-11-29T18:36:00+00:00"}]
         for answer in [{"mac": "Second", "problems": [], "entry": None, "captureApprovals": found},
-                       {"mac": "Second", "problems": [], "entry": None}]:  # an older second Mac says nothing
+                       {"mac": "Second", "problems": [], "entry": None}]:  # an older other Mac says nothing
             with self.subTest(keys=sorted(answer)), patch.object(remote, "ask", return_value=answer), \
                  contextlib.redirect_stdout(StringIO()) as output:
-                self.assertEqual(remote.foreground_report("build-host"), 0)
+                self.assertEqual(remote.foreground_report("worker"), 0)
             self.assertEqual("direct screen-capture approval for /usr/libexec/sshd-keygen-wrapper" in output.getvalue(),
                              "captureApprovals" in answer)
 

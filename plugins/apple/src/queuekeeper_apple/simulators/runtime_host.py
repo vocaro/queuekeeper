@@ -164,7 +164,7 @@ def chosen_builds(records, matches):
     CoreSimulator resolves its devices to: the build `simctl runtime match list -j` (matches) chooses
     for an installed SDK, else the build whose image CoreSimulator last used. An identifier whose choice
     neither shows is left out. disk.chosen_builds applies the same rule on this Mac; this module imports
-    nothing from the toolkit, since it runs on another Mac's own Python (vocaro-engineering#190)."""
+    nothing from the toolkit, since it runs on another Mac's own Python."""
     groups = {}
     for record in records:
         if isinstance(record, dict): groups.setdefault(record.get("runtimeIdentifier", ""), []).append(record)
@@ -217,7 +217,7 @@ def images(developer_dir, pinned=()):
     simctl lists no images.
 
     A superseded build, one whose identifier CoreSimulator resolves to another build (chosen_builds), runs
-    none of those simulators, so it has no users and supersededBy names that build (vocaro-engineering#190).
+    none of those simulators, so it has no users and supersededBy names that build.
     A pinned one keeps its identifier's users: a build in pinned, which the caller names because this
     module cannot read the toolkit (disk.pinned_builds), or one this Mac's device records name; and every
     superseded build keeps them while a record cannot be read."""

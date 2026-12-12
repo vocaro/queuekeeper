@@ -25,7 +25,7 @@ than a header it was built from clears that module cache and builds once more, a
 One run at a time builds into a derived data folder and writes a logs folder: a later run that
 names either waits for the earlier to end, and says so. Simulators test from the build's products
 in place, and a build can replace a test bundle's embedded resource bundle whole, so a build beside
-another run's tests can take the files they read from under them (vocaro/EPUBLib#872).
+another run's tests can take the files they read from under them (historical issue 872).
 
 With --shards N each device's kind takes N members, and each runs one test process, a share of the
 tests: Swift Testing runs a test process's suites at once, and xcodebuild's parallel workers do not
@@ -39,14 +39,14 @@ off, by -only-testing. The device's line adds up its shards.
 With --build-only it builds and tests nothing: it takes the first device's member without erasing or
 booting it, only to name the build's destination, and returns it once the build ends. A gate can then
 build while its earlier stages run, and the full run that follows finds the build up to date
-(vocaro/EPUBLib#958).
+(historical issue 958).
 
 Under a lane, whose command finds its results/ in QUEUEKEEPER_RESULTS_DIR, each test run, a shard or a device,
 also keeps there, in simulator-tests/, the lines of its log that give each test's and suite's outcome and
 seconds, KIND.log, and its result bundle's summary, timings and per-test issue messages, KIND.json. They
 come back from another Mac with the lane's dispatch, and are kept by commit beside its receipt, where
-the logs folder's are overwritten by the next run (vocaro-engineering#218). `qk results keep` writes the
-same two files for a script that runs xcodebuild itself (vocaro-engineering#260). A failed run's tests and
+the logs folder's are overwritten by the next run. `qk results keep` writes the
+same two files for a script that runs xcodebuild itself. A failed run's tests and
 issues also go into the lane's failure records, so the lane and queue summaries can name them.
 
 With --repeat N the tests are built once and run N times, each run on a member of each device's kind taken from the
@@ -96,7 +96,7 @@ BOOT_COMMAND = 120
 # -test-timeouts-enabled is on, which it rounds up to whole minutes.
 TEST_ALLOWANCE = 600
 # What clang says of an explicit module built before a dependency changed a header, and the folder of
-# derived data whose removal let the next build pass (vocaro/vocaro-engineering#85).
+# derived data whose removal let the next build pass.
 STALE_MODULE = stale_modules.STALE_MODULE
 # What the build-tool wrapper says when it has rebuilt already.
 STALE_NOTICE = stale_modules.NOTICE
@@ -583,7 +583,7 @@ def daemon_crashed(bundle, udid, finish_time):
     """Corroborate a disconnect in this bundle's diagnostics, on its destination.
 
     Xcode puts the daemon-control log under the simulator's ID, and the runner and
-    crash records in a session log in the same action folder (vocaro/AXVerify#6).
+    crash records in a session log in the same action folder (historical issue 6).
     Check the sequence near the failed result and match the xcodebuild PID across
     both logs. Normal XCTest diagnostics include these logs without a sysdiagnose.
     """
@@ -992,7 +992,7 @@ class Run(RunBase):
         # Without a derived data folder of its own, test-without-building writes logs, test results and
         # coverage data to a new folder under ~/Library/Developer/Xcode/DerivedData on every run, which
         # records no workspace and nothing removes: 1850 of them, 15 GiB, on 2026-11-04
-        # (vocaro-engineering#158). The result bundle keeps what the run reports; this folder goes.
+        # (historical issue 158). The result bundle keeps what the run reports; this folder goes.
         scratch = self.logs / f"{kind}.derived"
         shutil.rmtree(scratch, ignore_errors=True)
         self.loads[kind] = {"start": resources.one_minute_load(), "end": None}
@@ -1123,9 +1123,9 @@ class Run(RunBase):
 
         Shards use the listing to assign tests. An ordinary run uses it only to diagnose an empty result.
         The shards start as soon as the listing is written: the xcodebuild that wrote it can outlive it by
-        a minute and a half while its leftover programs are stopped (EPUBLib, 2026-11-05, 95 s), and is
+        a minute and a half while its leftover programs are stopped (ExampleLibrary, 2026-11-05, 95 s), and is
         waited for at the run's end (listing_done). It has a derived data folder and result bundle of its
-        own, removed then, as each test run has (vocaro-engineering#158)."""
+        own, removed then, as each test run has."""
         with self.listing_lock:
             if self.listing is not None: return self.listing
             path, log = self.logs / "enumerated.json", self.logs / "enumerate.log"
@@ -1317,7 +1317,7 @@ def folders_held(folders, say):
 
     Simulators test from the build's products in place, and a build can replace a test bundle's embedded
     resource bundle whole, so a build into derived data that another run is testing from can take files
-    from under its tests (vocaro/EPUBLib#872); a logs folder's files are each run's own. The locks are taken in
+    from under its tests (historical issue 872); a logs folder's files are each run's own. The locks are taken in
     path order, so that two runs never each hold one the other waits for. An flock ends with the process
     that holds it, however it ends; the wait is bounded by the run's own limit."""
     descriptors = []

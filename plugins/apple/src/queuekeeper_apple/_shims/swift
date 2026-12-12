@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # qk run puts this folder first on a lane's PATH: a build that fails on a stale module cache runs once more
-# without it (plugins/apple/src/queuekeeper_apple/stale_modules.py, vocaro-engineering#267).
+# without it (plugins/apple/src/queuekeeper_apple/stale_modules.py).
 from pathlib import Path
 import sys
 

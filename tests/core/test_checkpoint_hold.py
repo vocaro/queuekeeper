@@ -262,7 +262,7 @@ class UnreachableMacs(HoldCase):
 
 class Refusals(HoldCase):
     def running_checkpoint(self, lane, index, count):
-        """A checkpoint record of Book that its writer holds, as `eng checkpoint` keeps it."""
+        """A checkpoint record of Book that its writer holds, as a checkpoint workflow keeps it."""
         folder = Path(os.environ["HEAVY_SLOT_DIR"]) / "checkpoints"
         folder.mkdir(parents=True)
         (folder / "Book.json").write_text(json.dumps({"project": "Book", "commit": "c0ffee1234567890", "runsIn": None,

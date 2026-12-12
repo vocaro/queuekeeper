@@ -180,7 +180,7 @@ class Warm:
         # What the template's data carries after the warm-up, for a reset or a clone to copy.
         Path(simctl.devices[udid]["dataPath"], "origin").write_text(f"warmed {udid}")
         # And what the system leaves in it naming the template's own folders: absolute links into its logs and
-        # data, and LaunchServices' store of its container paths (vocaro-engineering#216).
+        # data, and LaunchServices' store of its container paths.
         plant(Path(simctl.devices[udid]["dataPath"]), udid)
         # What the template saved of VoiceOver, whatever devicectl confirmed: saved says which, None nothing.
         if self.saved is not None: save_voiceover(Path(simctl.devices[udid]["dataPath"]), self.saved)
@@ -272,7 +272,7 @@ class PoolTests(unittest.TestCase):
         self.assertIn("Pruned: deleted", entry["run"])
 
     def test_any_member_but_the_lowest_goes_an_hour_after_its_use_and_release(self):
-        # vocaro-engineering#259: no idle limit beyond an hour's grace keeps a member, however recently a burst of
+        # historical issue 259: no idle limit beyond an hour's grace keeps a member, however recently a burst of
         # runs used it, while every other condition still holds; the lowest-numbered of each kind stays.
         minutes = lambda count: count / 1440
         self.assertEqual(simulator_pool.PRUNE_AFTER, timedelta(hours=1))
@@ -368,7 +368,7 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(self.simctl.devices[created.udid]["state"], "Shutdown")
 
     def test_a_reservation_whose_start_cannot_be_read_leaves_its_holder_out(self):
-        # EPUBLib's Duo tests run the pool with no `ps` on PATH. The holder only helps the census of
+        # ExampleLibrary's Duo tests run the pool with no `ps` on PATH. The holder only helps the census of
         # leftover processes, so the reservation goes ahead without it.
         cases = {"ps missing": FileNotFoundError("ps"), "ps refused": PermissionError("ps"), "no start": None}
         for name, outcome in cases.items():
@@ -960,7 +960,7 @@ class PoolTests(unittest.TestCase):
         self.assertTrue(self.pool.release(lease, outcome="done"))
 
     def test_a_simulator_too_loaded_to_answer_spawn_still_has_its_sound_cues_off(self):
-        # vocaro-engineering#310: at a load average of 38 to 47, the spawned write and read timed out on every take.
+        # historical issue 310: at a load average of 38 to 47, the spawned write and read timed out on every take.
         udid = self.simctl.add("Project Duo 1")
         self.simctl.fail["spawn"] = lambda rest: (124, "", "timed out after 30 s")
         lease = self.pool.take(DUO, RUNTIME, purpose="VoiceOver")
@@ -1663,7 +1663,7 @@ class PoolTests(unittest.TestCase):
         self.assertEqual([current for _, current, _ in pool.templates()], [True])
 
     def test_a_template_saved_with_voiceover_on_is_never_copied_whatever_its_record_says(self):
-        # Warmed with VoiceOver confirmed off, yet saved on (vocaro-engineering#263): neither cloned nor copied.
+        # Warmed with VoiceOver confirmed off, yet saved on: neither cloned nor copied.
         warm = Warm(saved=True)
         pool = self.make("me", warm=warm)
         free = self.simctl.add("Project Duo 1")

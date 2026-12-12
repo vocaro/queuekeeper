@@ -233,7 +233,7 @@ def survey(value, found, macs=None):
 
 
 def seen_text(seen):
-    """What each Mac saw, in a line: build-host by network; studio not listed."""
+    """What each Mac saw, in a line: worker by network; studio not listed."""
     return "; ".join(f"{item['mac']} {item['detail']}" for item in seen if item["state"] != "unread")
 
 

@@ -1,9 +1,9 @@
-"""Notification Center windows over another Mac's screen before a foreground run (vocaro-engineering#204).
+"""Notification Center windows over another Mac's screen before a foreground run.
 
 A notification macOS's Notification Center presents stays in a window of its own, at Quartz window layer 23,
 over every app's windows. On another Mac on 2026-11-05 (macOS 27.2 26B123) one stayed on the screen across
 two exclusive foreground admissions, seven looks over 60 s among them with Finder in front, and stopped a
-BreezEPUB benchmark from launching until the owner closed it by hand (BreezEPUB#15). Crash-report alerts are
+ExampleApp benchmark from launching until the owner closed it by hand (ExampleApp#15). Crash-report alerts are
 UserNotificationCenter's and crash_alerts.py's (#118); this module is about NotificationCenter's own window.
 
 queuekeeper finds the window by the window list, which needs no permission: an on-screen window at layer 23 whose owner
@@ -55,7 +55,7 @@ JSON.stringify(list.map(function (w) {
 
 # Every element at or under el whose subrole begins AXNotificationCenter, found by walking UI elements: on macOS
 # 27.2 `entire contents` of Notification Center's window (SwiftUI) lists none of them, though the banner is there,
-# an AXGroup under a scroll area (2026-11-07, second Mac, #204).
+# an AXGroup under a scroll area (2026-11-07, other Mac, #204).
 PRESENTED_HANDLER = """on presented(el, depth)
     set found_ to {}
     set kind_ to ""

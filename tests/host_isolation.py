@@ -9,7 +9,7 @@ every session's heavy work until it was removed by hand (2026-10-31). The guard'
 redirected too, for a test that clears the environment. A test that needs another namespace still
 sets its own; the process removes this one when it exits. The admission token the suite inherits is
 removed as well: the toolkit's gate is an admitted lane (the owner's decision, 2026-11-07,
-vocaro-engineering#200), so its tests run inside the gate's admission, and a test that admits work would
+historical issue 200), so its tests run inside the gate's admission, and a test that admits work would
 otherwise reuse the host's admission rather than take one in its own namespace, and an exclusive one
 would be refused inside it.
 
@@ -20,7 +20,7 @@ resolution, reaches a real Mac of that name (STAND_INS, vocaro/queuekeeper#231).
 
 `qk doctor` also fixes the Macs itself: it evens out their runtimes, deleting or copying them, and
 shuts down stale pool simulators (cli.fix_hosts). Most doctor tests compare this Mac with the real
-second Mac, so cli.fix_hosts is replaced here by one that changes nothing; a test of the fixes calls
+other Mac, so cli.fix_hosts is replaced here by one that changes nothing; a test of the fixes calls
 FIX_HOSTS, the real one, against fakes. A heavy run here reaps this Mac first (cli.reap_here); QUEUEKEEPER_REAP_BEFORE_RUN
 is set to off, so no run a test makes does.
 
@@ -94,13 +94,13 @@ STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
 
 def default_signals():
     """Put each of STOP_SIGNALS back to its default. A test that stops a child it started by one of them passes
-    this as the child's preexec_fn (vocaro-engineering#385).
+    this as the child's preexec_fn.
 
     A child inherits every signal its runner ignores, and the runner is whatever started the suite: a background
     job of a non-interactive shell ignores SIGINT and SIGQUIT, nohup ignores SIGHUP. Python installs no
     KeyboardInterrupt for a SIGINT ignored at its start, and processes.forwarding_signals leaves an ignored signal
     ignored, as it must for nohup. So the stop is dropped and the test fails or waits out its bound, as
-    vocaro/BreezEPUB#47 did in two gates. SignalDispositionTests in test_host_isolation runs a child from a
+    historical issue 47 did in two gates. SignalDispositionTests in test_host_isolation runs a child from a
     runner that ignores them, with this and without it."""
     for number in STOP_SIGNALS: signal.signal(number, signal.SIG_DFL)
 
@@ -129,7 +129,7 @@ for variable in (remote.DISPATCHER, remote.CHECK_LANE_LABELS, "QUEUEKEEPER_DEVIC
 # Nor does a Mac a test adds to its farm take a hardware UUID the suite was handed for its own (farm.add).
 os.environ.pop(offload_host.HARDWARE_VARIABLE, None)
 # The gate is a lane, so its suite inherits the name of the gate's own wait record: a lane a test runs would report its
-# waits there, into what `qk queue status` says of the gate, and never into its project's record (vocaro-engineering#335).
+# waits there, into what `qk queue status` says of the gate, and never into its project's record.
 os.environ.pop(remote.lane_wait.VARIABLE, None)
 # Nor does a lane a test runs write its waits into the wait history as the gate's (vocaro/queuekeeper#233).
 os.environ.pop(remote.lane_wait.LANE, None)
@@ -138,8 +138,9 @@ os.environ.pop("QUEUEKEEPER_LANE_PROGRESS_RUN", None)
 os.environ.pop("QUEUEKEEPER_MERGE_QUEUE_ROUND", None)
 # Nor does a lane a test runs say it ran the tests a function map chose, as the queue's gate does (function_map.SELECTION_VARIABLE).
 os.environ.pop("QUEUEKEEPER_TEST_SELECTION", None)
+os.environ.pop("QUEUEKEEPER_CHECKOUTS_DIR", None)
 # Nor does a lane a test runs write into what the enclosing lane set up for its own command: its results/, whose fixture
-# files then read as the gate's own failures and per-test results (vocaro-engineering#289), the checkout whose module
+# files then read as the gate's own failures and per-test results, the checkout whose module
 # cache a stale build may clear, its self lane, app registrations, device window and owner, the toolkit it dispatched,
 # or the project checkout it named (vocaro/queuekeeper#69), which a lane a test runs names for itself, or the unmoved
 # bound it declares, which a test's admission would otherwise record as its own (vocaro/queuekeeper#70).
@@ -160,7 +161,7 @@ for variable in (cli.lane_timing.STALE_VARIABLE, offload_host.TIMEOUT_EXCLUDE_VA
 # Mac unlocked the real one: it would unlock nothing, and a test of a kept password that cannot unlock would pass the run.
 os.environ.pop('QUEUEKEEPER_KEYCHAIN_UNLOCKED', None)
 # Nor does a test read the Xcode a dispatch selected for the run's command (DEVELOPER_DIR), which a test that sends a
-# dispatch would send on as its own toolchain on the second Mac and not here (remote.developer_directory), or give its
+# dispatch would send on as its own toolchain on the other Mac and not here (remote.developer_directory), or give its
 # git the dispatch's credential file, which GIT_CONFIG_COUNT and its numbered keys and values name
 # (offload_host.credentials) and which offsets the keys a test's own git configuration numbers from 0
 # (vocaro/queuekeeper#46). Nor do the login-recovery helper's file-only protocol and disabled account Git configuration
@@ -273,8 +274,8 @@ os.environ["QUEUEKEEPER_DEVICE_RECORD"] = str(RECORDS / "devices" / "device-hand
 FIX_HOSTS = cli.fix_hosts
 
 # Nor does any reach check a test makes in this process ask macOS which process is responsible for it
-# (remote.responsible_for): run by a queue worker whose session ended, every test of an unreachable second Mac would
-# read that its own process has lost Local Network access (vocaro-engineering#282). A test of it calls RESPONSIBLE_FOR.
+# (remote.responsible_for): run by a queue worker whose session ended, every test of an unreachable other Mac would
+# read that its own process has lost Local Network access. A test of it calls RESPONSIBLE_FOR.
 # Nor does one in a queuekeeper a test starts, such as the qk run of a lane a test's queue worker gates: it reads an
 # answer that macOS does not say (remote.RESPONSIBLE). Asked of macOS there, eight tests of the merge queue failed in
 # the queue's own gate on 2026-11-17, which a worker whose session had ended ran on its own Mac
@@ -292,12 +293,12 @@ remote.responsible_for = lambda pid: None
 os.environ[remote.RESPONSIBLE] = "unsaid"
 
 # Nor does any queuekeeper a test runs, in this process or a child, start the evidence offload's background retry,
-# which would offer this Mac's real evidence archives to the real Mac of the farm (vocaro-engineering#157). A test
+# which would offer this Mac's real evidence archives to the real Mac of the farm. A test
 # of retry_soon clears it.
 os.environ["QUEUEKEEPER_EVIDENCE_RETRY"] = "off"
 
 # Nor does any heavy run a test makes here, in this process or a child, reap this Mac first (cli.reap_here), which
-# would shut down its stale pool simulators and release its dead pool reservations (vocaro-engineering#156). A test
+# would shut down its stale pool simulators and release its dead pool reservations. A test
 # of the reap clears it.
 os.environ[cli.REAP_SWITCH] = "off"
 
@@ -309,9 +310,9 @@ os.environ.pop(offload_host.PIN_VARIABLE, None)
 
 
 # Nor does any test reach a real Mac by a name it gives its farm (vocaro/queuekeeper#231). A test that writes a Mac named
-# build-host into its farm and leaves a remote call unpatched reached the real second Mac from the owner's workstation,
-# where the name resolves, and failed on build-host itself, where it does not: two RoutingTests passed on one Mac and were
-# sent back from the other (vocaro/queuekeeper#228). So every Mac fails such a test as build-host did. An ssh stand-in
+# worker into its farm and leaves a remote call unpatched reached the real other Mac from the owner's workstation,
+# where the name resolves, and failed on worker itself, where it does not: two RoutingTests passed on one Mac and were
+# sent back from the other (vocaro/queuekeeper#228). So every Mac fails such a test as worker did. An ssh stand-in
 # is first on PATH, for this process and every queuekeeper a test starts: `ssh -G` answers as for a name no
 # ~/.ssh/config names, and every connection fails as one to a name that does not resolve, in ssh's own words; so does
 # git over ssh. A dns-sd stand-in lists no Mac offering ssh over Bonjour, so no rename is found. In this process no

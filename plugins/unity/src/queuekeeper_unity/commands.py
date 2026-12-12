@@ -34,7 +34,7 @@ COMPILE_ERROR = re.compile(r"error CS\d+: .*")
 CLOSE_WAIT = 90
 # In a linked worktree's git directory, once `open` has opened the worktree's editor or found it open.
 MARKER = "queuekeeper-unity-editor-opened"
-# The variable by which a session that needs no editor declines `open`: QUEUEKEEPER_UNITY_OPEN=0 (vocaro/mpm#102).
+# The variable by which a session that needs no editor declines `open`: QUEUEKEEPER_UNITY_OPEN=0 (historical issue 102).
 OPEN_VARIABLE = "QUEUEKEEPER_UNITY_OPEN"
 
 

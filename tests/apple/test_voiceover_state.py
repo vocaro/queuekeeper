@@ -112,7 +112,7 @@ class StretchTests(unittest.TestCase):
         self.addCleanup(quiet.stop)
 
     def test_a_low_load_beside_a_saturated_cpu_stretches_to_the_limit(self):
-        # build-host on 2026-11-12: a 5 s Command-F5 bound ended KEY_LATE with the load at or below 10 on 10 cores,
+        # worker on 2026-11-12: a 5 s Command-F5 bound ended KEY_LATE with the load at or below 10 on 10 cores,
         # the CPU 100% busy and the load around it 490 to 630 (vocaro/queuekeeper#43).
         for load, busy, expected in [(7.45, 100.0, 5 * state.STRETCH_LIMIT), (10, 99.0, 5),
                                      (7.45, 50.0, 5), (7.45, None, 5), (250, 100.0, 5 * state.STRETCH_LIMIT)]:
@@ -174,7 +174,7 @@ class StretchTests(unittest.TestCase):
         return type("Lease", (), {"check": lambda self, restoring=False: None, "scopes": [[]], "record": record})(), path
 
     def test_a_verification_waits_for_the_slowest_measured_transition_not_one_load_reading(self):
-        # build-host, 2026-12-10 (#496): a restoration to off was watched for 9.6 s, from one load reading, under a
+        # worker, 2026-12-10 (#496): a restoration to off was watched for 9.6 s, from one load reading, under a
         # load of 19 to 35, and the lease was left uncertain. Here off has taken up to 12 s before.
         lease, _ = self.measured_lease(2.5, 12, 4)
         clock = [0]
@@ -641,7 +641,7 @@ class StateTests(unittest.TestCase):
 
 class RecoverRestorationTests(unittest.TestCase):
     """The run's own runner may set VoiceOver back over a session's unverified restoration, and nothing else
-    (owner's decision, 2026-11-12, vocaro/EPUBLib#416)."""
+    (owner's decision, 2026-11-12, historical issue 416)."""
     def setUp(self):
         idle(self)
         settle = patch.object(state, "SETTLE", 0.3)

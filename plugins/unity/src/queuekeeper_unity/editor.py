@@ -3,7 +3,7 @@
 The pinned version comes first because opening a project in a newer editor is not a harmless mismatch: the editor
 reimports the whole Library and rewrites the tracked ProjectVersion.txt to its own version. A newest-first pick once
 chose a patch release installed beside the pinned one, and a test run left an editor upgrade in the working tree
-(vocaro/mpm, 2026-09-28). A Mac that lacks the pinned version falls back to its newest, and the caller says so."""
+(an example project, 2026-09-28). A Mac that lacks the pinned version falls back to its newest, and the caller says so."""
 import os
 from pathlib import Path
 import re

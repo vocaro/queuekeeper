@@ -20,7 +20,7 @@ from host_isolation import stretched
 
 # Starts each descendant in its own session, as Xcode starts DTServiceHub apart from xcodebuild's
 # group, and exits 3 once each is ready and the supervisor has seen it under this root. A stop reaches it and
-# its descendants by SIGTERM, so it starts them with the stop signals at their defaults (vocaro-engineering#385).
+# its descendants by SIGTERM, so it starts them with the stop signals at their defaults.
 ROOT = """
 import os, signal, subprocess, sys, time
 for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP): signal.signal(number, signal.SIG_DFL)
@@ -717,7 +717,7 @@ class ProcessTests(unittest.TestCase):
             self.assertIn(f"timed out after {limit}s; sending SIGTERM", error)
 
     def test_a_cancel_ends_the_command_as_a_timeout_does_and_says_it_was_canceled(self):
-        """The merge queue throws away a gate stacked on a batch that did not land (vocaro-engineering#241): a set
+        """The merge queue throws away a gate stacked on a batch that did not land: a set
         cancel ends the command and raises Canceled, a TimedOut; one never set leaves the command's status."""
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(StringIO()) as said:
             cancel = threading.Event()
@@ -1042,7 +1042,7 @@ class SnapshotTests(unittest.TestCase):
 
 
 class NestedAdmissionTests(unittest.TestCase):
-    """A light lane that runs qk admit itself, stopped as qk run stops it. BreezEPUB's book-opening
+    """A light lane that runs qk admit itself, stopped as qk run stops it. ExampleApp's book-opening
     lane admits its own preparation (#46): a stop's SIGKILL ended its qk admit while the admitted
     command was still ending, and the entry it left refused every session's heavy work until
     attended recovery (#53)."""

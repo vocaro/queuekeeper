@@ -4,7 +4,7 @@ Scripts that start an emulator by a fixed AVD name, or that rely on adb's one-de
 emulator with another agent, as scripts that name a simulator or use `booted` do on iOS. The pool gives each run an
 emulator of its own, as the Apple plugin's simulator pool does.
 
-- A member is an Android Virtual Device named `POOL_LABEL_N`, such as `Pagepour_Pixel_8_API_36_2`, whose kind is its
+- A member is an Android Virtual Device named `POOL_LABEL_N`, such as `ExampleProject_Pixel_8_API_36_2`, whose kind is its
   system image and hardware profile. Its entry in the device record is keyed by that name and names the device as
   avd:NAME (android_platform.AVD), since the serial adb gives a running emulator lasts only while it runs.
 - Each kind has a warmed template, `POOL_LABEL_template`, booted once to the end of its first boot, with the window,

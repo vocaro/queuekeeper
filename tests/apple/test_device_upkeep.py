@@ -240,10 +240,10 @@ class RunRecovery(Fixture):
     def test_a_run_sent_to_another_mac_is_left_for_attended_recovery(self):
         self.orphan()
         value = json.loads(self.path.read_text())
-        value["devices"]["iPhone"]["run"]["host"] = "build-host"
+        value["devices"]["iPhone"]["run"]["host"] = "worker"
         self.path.write_text(json.dumps(value))
         self.assertEqual(upkeep.due(self.record.load()), [])
-        self.assertIn("went to build-host", upkeep.unproven("iPhone", self.record.entry("iPhone")))
+        self.assertIn("went to worker", upkeep.unproven("iPhone", self.record.entry("iPhone")))
 
     def test_its_holder_releases_an_orphaned_entry_at_the_revision_it_read(self):
         entry = self.orphan()

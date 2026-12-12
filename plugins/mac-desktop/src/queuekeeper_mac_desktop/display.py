@@ -11,7 +11,7 @@ AWAKE = ["sh", "-c", 'caffeinate -u -t 1; exec caffeinate -d -- "$@"', "sh"]
 
 
 class Display(plugins.LaneKey):
-    # Such a lane's result depends on the screen, which is read on the Mac that runs it (vocaro-engineering#185).
+    # Such a lane's result depends on the screen, which is read on the Mac that runs it.
     reads_screen = True
 
     def check(self, name, lane):
@@ -33,7 +33,7 @@ def warnings(root, config):
     """qk doctor's warning for each "display": true lane that does not say "unlockedScreen": "display" wakes the
     display and keeps it on, behind a lock too, but unlocks nothing, so queuekeeper may place the lane on a Mac whose screen
     is locked, where a test that reports a lock as unmeasured gives no verdict, and the merge queue sends its gate
-    there again until it holds (vocaro-engineering#293). A lane whose tests measure behind a lock says
+    there again until it holds. A lane whose tests measure behind a lock says
     "unlockedScreen": false, which settles the question; only a lane that leaves it out is warned of."""
     lanes = config.get("lanes", {})
     found = []

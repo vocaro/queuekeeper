@@ -29,7 +29,7 @@ def state(gate=None, waiting=1, held=None, worker=True):
     found = {"worker": worker, "held": held, "waiting": entries, "round": None}
     if gate is not None:
         found["round"] = {"round": "r1", "started": NOW - 700, "entries": ["e0"], "gates": {"batch": {
-            "lane": "gate", "mac": "build-host", "log": "/log", **gate}}}
+            "lane": "gate", "mac": "worker", "log": "/log", **gate}}}
     return found
 
 
@@ -37,7 +37,7 @@ def macs(memory="normal", second=None, read_at=NOW - 5):
     """This Mac's reading, and another Mac's: well, or the reading `second` gives."""
     well = {"memory": memory, "load": 3.0, "cpuBusy": 20, "busyLimit": 85, "error": None}
     return [{"name": "this Mac", "reading": well, "readAt": read_at},
-            {"name": "build-host", "reading": second if second is not None else well, "readAt": read_at}]
+            {"name": "worker", "reading": second if second is not None else well, "readAt": read_at}]
 
 
 DEVICES = {"devices": [{"name": "Test iPad", "connection": "connected", "state": "released"}], "error": None,
@@ -66,7 +66,7 @@ class Verdict(unittest.TestCase):
     def test_a_reading_that_is_missing_failed_or_stale_is_never_good(self):
         moving = state({"began": NOW - 300})
         for why, readings in (("not read", None),
-                              ("failed", macs(second={"error": "ssh: connect to host build-host: Operation timed out"})),
+                              ("failed", macs(second={"error": "ssh: connect to host worker: Operation timed out"})),
                               ("stale", macs(read_at=NOW - 600)),
                               ("pressure unread", macs(memory=None))):
             with self.subTest(why):
@@ -91,7 +91,7 @@ class Verdict(unittest.TestCase):
         self.assertEqual((found["verdict"], found["exitStatus"], levels(found)["progress"]), ("stuck", health.ATTENTION, "danger"))
         self.assertIn("has written nothing for 16m", found["sentence"])
         # A lane named gate is the gate once (#185).
-        self.assertIn("The gate on build-host has written nothing", found["sentence"])
+        self.assertIn("The gate on worker has written nothing", found["sentence"])
         self.assertNotIn("gate gate", found["sentence"])
         self.assertIn("What could not be checked: no Mac's reading was made", found["sentence"])
 
@@ -118,7 +118,7 @@ class Verdict(unittest.TestCase):
         self.assertEqual(levels(assess(state({"began": NOW - USUAL})))["progress"], "ok")
 
     def test_a_long_wait_for_a_mac_is_slow_and_a_short_one_is_not(self):
-        waiting = lambda seconds: state({"began": NOW - seconds, "waiting": "admission on build-host: "
+        waiting = lambda seconds: state({"began": NOW - seconds, "waiting": "admission on worker: "
                                         "all 3 slots are busy", "waitingSince": NOW - seconds})
         self.assertEqual(levels(assess(waiting(health.WAIT_LONG)))["progress"], "warning")
         self.assertEqual(levels(assess(waiting(120)))["progress"], "ok")
@@ -151,7 +151,7 @@ class Verdict(unittest.TestCase):
         # Work waiting or running needs them, and a reading that failed is still unknown.
         self.assertEqual(assess(state({"began": NOW - 300}), readings=None, unasked=True)["verdict"], "unknown")
         self.assertEqual(assess(state({"began": NOW - 300}, waiting=0), readings=None, unasked=True)["verdict"], "unknown")
-        failed = macs(second={"error": "ssh: connect to host build-host: Operation timed out"})
+        failed = macs(second={"error": "ssh: connect to host worker: Operation timed out"})
         self.assertEqual(assess(state(waiting=0), readings=failed, unasked=True)["verdict"], "unknown")
 
     def test_a_device_a_gate_waits_for_that_is_not_connected_stops_it(self):
@@ -197,12 +197,12 @@ class Verdict(unittest.TestCase):
                          "unknown")
 
     def test_a_mac_short_of_memory_is_slow_and_one_at_critical_pressure_stops_it(self):
-        short = {"signal": "short of memory", "mac": "build-host",
-                 "diagnosis": "build-host has swap 97% full; fseventsd holds 34 GB"}
+        short = {"signal": "short of memory", "mac": "worker",
+                 "diagnosis": "worker has swap 97% full; fseventsd holds 34 GB"}
         found = assess(state({"began": NOW - 60}), findings=[short])
         self.assertEqual((found["verdict"], levels(found)["macs"]), ("slow", "warning"))
         self.assertIn("fseventsd holds 34 GB", found["sentence"])
-        self.assertEqual(found["summary"], "build-host is short of memory.")
+        self.assertEqual(found["summary"], "worker is short of memory.")
         self.assertNotIn("doctor has", found["sentence"])  # a finding a sign already names is not said twice
         found = assess(state({"began": NOW - 60}), readings=macs(memory=4))
         self.assertEqual((found["verdict"], levels(found)["macs"]), ("stuck", "danger"))
@@ -233,7 +233,7 @@ class CameBack(unittest.TestCase):
                 for index, (tip, kind) in enumerate(tries)]
 
     def test_one_commit_added_again_until_it_lands_counts_once(self):
-        # Pagepour's 2026-11-17: one commit came back three times, landed on its fourth try, and two after it landed.
+        # ExampleProject's 2026-11-17: one commit came back three times, landed on its fourth try, and two after it landed.
         found = health.came_back(self.settled(("a", "landed"), ("b", "failed"), ("b", "failed"), ("b", "failed"),
                                               ("b", "landed"), ("c", "landed"), ("d", "landed")))
         self.assertEqual((found["level"], found["text"]), ("ok", "1 of the last 4 commits"))
@@ -310,7 +310,7 @@ class Command(unittest.TestCase):
         status, said = self.run_main()
         self.assertEqual(status, health.HEALTHY)
         self.assertTrue(said.startswith("All good. Everything is moving normally."), said)
-        self.assertIn("  ✓ Progress   the gate on build-host is 5m in, usually 15m", said)
+        self.assertIn("  ✓ Progress   the gate on worker is 5m in, usually 15m", said)
         status, said = self.run_main(readings=None)
         self.assertEqual(status, health.UNKNOWN_STATUS)
         self.assertIn("  ? Macs       no Mac's reading was made", said)

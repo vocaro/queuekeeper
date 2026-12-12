@@ -136,7 +136,7 @@ class SimulatorTests(Fixture):
 
     def test_a_pool_member_is_a_candidate_only_under_the_pruning_rule(self):
         stamp = lambda days: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - days * 86400))
-        # vocaro-engineering#259: an hour after its use and release, any member but the lowest of its kind goes.
+        # historical issue 259: an hour after its use and release, any member but the lowest of its kind goes.
         lowest, stale, recent, released, booted = (device("Project Duo 1", used=stamp(0)),
             device("Project Duo 2", used=stamp(3 / 24)), device("Project Duo 3", used=stamp(0.5 / 24)),
             device("Project Duo 4", used=stamp(3 / 24)), device("Project Duo 5", state="Booted", used=stamp(20)))
@@ -308,7 +308,7 @@ class SimulatorTests(Fixture):
         self.assertIn("within 24 h", items["B"].reason)
 
     def test_a_superseded_runtime_build_is_a_candidate_unless_chosen_pinned_reserved_or_recent(self):
-        # vocaro-engineering#188: devices of an identifier run on one build, so another build of it is idle.
+        # historical issue 188: devices of an identifier run on one build, so another build of it is idle.
         stamp = lambda days: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - days * 86400))
         ios = lambda version: f"com.apple.CoreSimulator.SimRuntime.iOS-{version}"
         listing = {"devices": {ios(version): [device("iPhone 17")] for version in ("27-0", "27-2", "27-3", "27-4")}}
@@ -360,7 +360,7 @@ class SimulatorTests(Fixture):
 
 
     def test_a_runtime_candidate_names_the_farm_macs_copy_and_stays_while_that_copy_would_come_back(self):
-        # vocaro-engineering#188 and #123: `qk remote setup --runtimes` keeps each Mac's runtimes alike.
+        # historical issue 188 and #123: `qk remote setup --runtimes` keeps each Mac's runtimes alike.
         stamp = lambda days: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - days * 86400))
         ios = lambda version: f"com.apple.CoreSimulator.SimRuntime.iOS-{version}"
         listing = {"devices": {ios("27-0"): [device("iPhone 17")]}}
@@ -368,32 +368,32 @@ class SimulatorTests(Fixture):
                   "release": {"identifier": "release", "sizeBytes": 8, "build": "24A434", "runtimeIdentifier": ios("27-0"),
                               "lastUsedAt": stamp(1)},
                   "unused": {"identifier": "unused", "sizeBytes": 8, "build": "24A100", "runtimeIdentifier": ios("26-0")}}
-        def found(there, second="build-host"):
+        def found(there, second="worker"):
             host = self.host(simulators=listing, runtimes=images, offload_host=second, remote_runtimes=there)
             return {item.path.split(" ")[0]: item for item in disk.inventory(host, disk.Sizes(measure=False), ["runtime"])}
         copy = lambda build, users: {"build": build, "users": users}
         items = found({"images": [copy("24A434", ["A"])]})
         for key in ("beta", "unused"):
             self.assertEqual(items[key].status, disk.CANDIDATE, items[key].reason)
-            self.assertIn("build-host holds no copy, so removing it here also leaves the Macs alike", items[key].reason)
+            self.assertIn("worker holds no copy, so removing it here also leaves the Macs alike", items[key].reason)
         items = found({"images": [copy("24A5423a", []), copy("24A100", [])]})
         for key in ("beta", "unused"):
             self.assertEqual(items[key].status, disk.CANDIDATE, items[key].reason)
-            self.assertIn("build-host holds a copy no simulator uses there", items[key].reason)
+            self.assertIn("worker holds a copy no simulator uses there", items[key].reason)
         # Each of the farm's Macs is weighed, by its name in the farm: a copy any of them counts as used keeps the build.
         def across(**readings):
-            host = self.host(simulators=listing, runtimes=images, offload_host="build-host",
+            host = self.host(simulators=listing, runtimes=images, offload_host="worker",
                              offload_hosts=tuple(readings), remote_runtimes_by=readings)
             return {item.path.split(" ")[0]: item for item in disk.inventory(host, disk.Sizes(measure=False), ["runtime"])}
         none, used = {"images": []}, {"images": [copy("24A5423a", ["A"])]}
-        several = across(**{"build-host": none, "rented": none})
+        several = across(**{"worker": none, "rented": none})
         self.assertEqual(several["beta"].status, disk.CANDIDATE, several["beta"].reason)
-        self.assertIn("build-host holds no copy", several["beta"].reason)
+        self.assertIn("worker holds no copy", several["beta"].reason)
         self.assertIn("rented holds no copy", several["beta"].reason)
-        several = across(**{"build-host": none, "rented": used})
+        several = across(**{"worker": none, "rented": used})
         self.assertEqual(several["beta"].status, disk.KEPT)
         self.assertIn("rented holds a copy, which the 1 simulators on its identifier there count as used", several["beta"].reason)
-        self.assertEqual(across(**{"build-host": none, "rented": {"error": "asleep"}})["beta"].status, disk.KEPT)
+        self.assertEqual(across(**{"worker": none, "rented": {"error": "asleep"}})["beta"].status, disk.KEPT)
         items = found({"images": [copy("24A5423a", ["A", "B"]), copy("24A100", None)]})
         self.assertEqual(items["beta"].status, disk.KEPT)
         self.assertIn("superseded by 24A434", items["beta"].reason)
@@ -405,12 +405,12 @@ class SimulatorTests(Fixture):
         for key in ("beta", "unused"):
             self.assertEqual(items[key].status, disk.KEPT)
             self.assertIsNone(items[key].command)
-            self.assertIn("build-host's runtimes could not be read (it did not answer in 180s)", items[key].reason)
+            self.assertIn("worker's runtimes could not be read (it did not answer in 180s)", items[key].reason)
         self.assertEqual(items["release"].status, disk.KEPT)  # the chosen build is untouched
         # Without another Mac the reason names none.
         items = found(None, second=None)
         self.assertEqual(items["beta"].status, disk.CANDIDATE)
-        self.assertNotIn("build-host", items["beta"].reason)
+        self.assertNotIn("worker", items["beta"].reason)
 
     def test_no_runtime_is_a_candidate_while_a_simulator_runs_or_is_reserved(self):
         # vocaro/queuekeeper#154: deleting two unused iOS 27.2 builds crashed the launch host every simulator
@@ -463,14 +463,14 @@ class SimulatorTests(Fixture):
         self.assertIsNone(apple_disk.runtimes_there(None))
         with patch.object(remote, "developer_directory", return_value="/X.app"), \
                 patch.object(simulator_runtimes, "runtime_images", return_value={"images": [{"build": "B", "users": []}]}) as read:
-            self.assertEqual(apple_disk.runtimes_there("build-host"), {"images": [{"build": "B", "users": []}]})
-        read.assert_called_once_with("build-host", "build-host", "/X.app")
+            self.assertEqual(apple_disk.runtimes_there("worker"), {"images": [{"build": "B", "users": []}]})
+        read.assert_called_once_with("worker", "worker", "/X.app")
         with patch.object(remote, "developer_directory", return_value="/X.app"), \
                 patch.object(simulator_runtimes, "runtime_images", side_effect=remote.Misconfigured("unreachable", "fix")):
-            self.assertIn("error", apple_disk.runtimes_there("build-host"))
+            self.assertIn("error", apple_disk.runtimes_there("worker"))
         with patch.object(remote, "developer_directory", return_value="/X.app"), \
                 patch.object(simulator_runtimes, "runtime_images", return_value={"images": None}):
-            self.assertEqual(apple_disk.runtimes_there("build-host"), {"error": "simctl did not list its runtime images"})
+            self.assertEqual(apple_disk.runtimes_there("worker"), {"error": "simctl did not list its runtime images"})
 
 
 class CacheTests(Fixture):

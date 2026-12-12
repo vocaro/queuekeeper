@@ -1,8 +1,8 @@
 """Heavy-work admission interoperating with the existing PDF slot locks.
 
-Admission records each job it admits in a guard, named by StudyWright's former host gate lock:
+Admission records each job it admits in a guard, named by ExampleProject's former host gate lock:
 QUEUEKEEPER_GATE_LOCK_FILE, `/tmp/queuekeeper-gate-suite.lock` by default, with `.warm-push-guard`
-appended. StudyWright's gate checks an inherited admission against that path, and tests isolate
+appended. ExampleProject's gate checks an inherited admission against that path, and tests isolate
 admission by redirecting it; admission takes no lock there (#25). Exclusive work holds every old
 PDF slot. A deadline is never a release. An owner whose process has ended, or that admission
 cannot confirm still runs, loses its entry and its slots at the next attempt, which stops what is
@@ -17,10 +17,10 @@ unqueued builds starved watchdogd until the kernel panicked (2026-10-14). The bu
 part of the CPU's time, over about the last BUSY_WINDOW seconds, spent outside idle. It replaced
 the one-minute load average, which on a Mac running simulators counts their many daemons' brief
 wake-ups: another Mac read a load of 27 to 66 against a limit of 7.5 while its CPU was up to
-half idle, and its extra slots opened almost only when it was idle anyway (vocaro-engineering#200). Admission cannot
+half idle, and its extra slots opened almost only when it was idle anyway. Admission cannot
 preempt a job that becomes heavy later. A whole-host lane, a gate that runs a project's suites
 side by side, takes every guaranteed slot, so that two such lanes never run on one Mac at once
-(two EPUBLib gates at once put a 10-core Mac at a load of 719 on 2026-11-04, #168), and while it
+(two ExampleLibrary gates at once put a 10-core Mac at a load of 719 on 2026-11-04, #168), and while it
 runs no other heavy work is admitted beside it, not even beyond them: a gate's load dips between
 its phases, and another project's gate that squeezed in on 2026-11-05 left it unmeasured (#196).
 Each limit can be set for a host in its limits file,
@@ -213,7 +213,7 @@ def clean_origin(found):
 
 def work_origin(directory=None):
     """Where the work asking for admission comes from, for `qk admissions now` to name beside its label, which for a
-    plain command is only the command (vocaro-engineering#342): the repository (its main checkout's directory name),
+    plain command is only the command: the repository (its main checkout's directory name),
     the branch, the worktree's path, the agent session that ran queuekeeper, and the Mac it ran on. Work another Mac runs for
     another Mac takes the sender's (ORIGIN). Each field it cannot read is left out; it never raises."""
     try:
@@ -568,7 +568,7 @@ def cpu_busy(directory, wait=False, ticks=cpu_ticks, now=time.time, sleep=time.s
 
 
 # An exclusive admission settles before its command starts (vocaro/queuekeeper#121). Admitted the moment the work ahead
-# of it ends, it holds every slot of a Mac whose trailing readings still count that work: on 2026-11-13 mpm's timed
+# of it ends, it holds every slot of a Mac whose trailing readings still count that work: on 2026-11-13 example-project's timed
 # gates read a one-minute load of 25.9 against their limit of 13.5 with nothing admitted running, and voided. So it
 # waits, holding the slots, while the CPU's busy share is at or above QUIET_LIMIT percent, for at most QUIET_SECONDS,
 # and then starts its command however busy the Mac reads. HEAVY_QUIET_LIMIT and HEAVY_QUIET_SECONDS override them
@@ -906,7 +906,7 @@ def record_queue(queue, waiters):
     else: Path(queue).unlink(missing_ok=True)
 
 
-# Each waiting request's observation record, for `qk admissions now` (vocaro-engineering#342): a file of its own in this
+# Each waiting request's observation record, for `qk admissions now` (historical issue 342): a file of its own in this
 # folder beside the slot files, which only that request writes, from its first refusal until it stops waiting however
 # it stops. Nothing in admission reads it: it is no place in the queue, holds nothing back and orders nothing. A request
 # rewrites it at most every OBSERVE_SECONDS, and at most every SWEEP_SECONDS one request removes the records of waiters
@@ -1127,7 +1127,7 @@ class Admission:
         self.model = model or exclusive
         # A whole-host lane, a gate that runs a project's suites side by side, takes every guaranteed slot, so
         # that a second such lane never runs beside it on this Mac; a lighter heavy lane still shares, beyond
-        # them. Exclusive work holds every slot already (vocaro-engineering#168).
+        # them. Exclusive work holds every slot already.
         self.whole_host = bool(whole_host) and not exclusive
         # A lane that declares a width counts as that many guaranteed slots (vocaro/queuekeeper#494); see _widen.
         if type(width) is not int or width < 1: raise ValueError(f"Invalid admission width {width!r}")
@@ -1174,7 +1174,7 @@ class Admission:
         # keeps the guaranteed slots, one of them free; model: another run holds the model; slots: every slot the request may take is busy; settle, cpu or memory: the settling time, the
         # CPU's busy share or memory pressure withholds a slot beyond the guaranteed ones; an older toolkit's
         # load, the load average that once did. An older toolkit's log
-        # lines also count legacy, a gate holding StudyWright's former host lock, which no longer refuses (#25).
+        # lines also count legacy, a gate holding ExampleProject's former host lock, which no longer refuses (#25).
         self.refusal = self.waiting = self.blocker = None
         # The dead or uncertain entries recovery left, by identity: when they were checked, and why they stayed.
         self.unrecovered = {}
@@ -1570,7 +1570,7 @@ class Admission:
     def _extra_slot(self, reserved=(), kept=None):
         """A slot beyond the guaranteed ones while the host shows spare capacity, or None. kept is the whole-host
         request queued ahead, for which the guaranteed slots are kept: a refusal then says so when one of them is
-        free, as the kind wholeHost, since the request would otherwise have taken it (vocaro-engineering#174)."""
+        free, as the kind wholeHost, since the request would otherwise have taken it."""
         refusal = self._wide_refusal() or self._extra_refusal()
         if refusal is None:
             taken = take_slot(self.directory, self.maximum, start=self.slots, skip=reserved)
@@ -2049,7 +2049,7 @@ class Admission:
     def observe(self, line):
         """Append a line to this admission's process record: what supervision in this process saw of a
         command (#61). processes.supervise writes it, and so does a caller that supervises its own
-        commands, as StudyWright's push keeper does: a dictionary with the command's own key as
+        commands, as ExampleProject's push keeper does: a dictionary with the command's own key as
         `command`, and `argv` before it starts, `root` and its `spaces` once started, the `processes`
         ([PID, start]) and `spaces` each sample sees first, `closed` updates ([space, close time or
         None if used again]), or `settled` once its end is confirmed.
@@ -2922,7 +2922,7 @@ def now_lines(reading, at=None):
 
 
 def now_main(argv=None, out=print, read=None):
-    """qk admissions now: who holds and who waits for heavy-work admission on each Mac now (vocaro-engineering#342). 0
+    """qk admissions now: who holds and who waits for heavy-work admission on each Mac now. 0
     when every Mac asked about was read whole, 1 when one is partial or unknown, 2 for a mistaken command line."""
     parser = argparse.ArgumentParser(prog="qk admissions now", description="Show who holds heavy-work admission on "
         "this Mac and the farm's other Macs now, and who waits for it, for how long and why, as each waiter says it. It changes "
@@ -3661,7 +3661,7 @@ def recover_main(argv=None):
     parser.add_argument("owner", nargs="?", metavar="OWNER", help="the PID or identity of the entry's owner, as the "
                         "listing names it; without it, list the guard's dead or uncertain entries")
     parser.add_argument("--host", metavar="HOST", help="list or recover on this SSH host, using its login shell "
-                        "and ~/Development/queuekeeper/bin/qk; without it, use this Mac")
+                        "and its configured Queuekeeper checkout; without it, use this Mac")
     args = parser.parse_args(argv)
     try:
         if args.host:

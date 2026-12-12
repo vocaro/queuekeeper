@@ -260,9 +260,9 @@ class ThisMac(Folder):
                               run_progress.describe(folder))
 
     def test_a_run_on_another_mac_is_not_checked_here(self):
-        folder = self.run_recorded(host="build-host.local")
+        folder = self.run_recorded(host="worker.local")
         self.assertFalse(run_progress.running(folder))
-        self.assertIn(f"  not running here: process {os.getpid()} is on build-host.local, another Mac, which this one "
+        self.assertIn(f"  not running here: process {os.getpid()} is on worker.local, another Mac, which this one "
                       "cannot check", run_progress.describe(folder))
 
     def test_a_record_names_this_mac_by_its_local_host_name_and_reads_both_clocks(self):
@@ -296,7 +296,7 @@ class ThisMac(Folder):
                 self.assertNotIn("slept", said)
 
     def test_a_run_on_another_mac_is_not_said_to_have_slept_by_this_macs_clocks(self):
-        folder = self.run_recorded(host="build-host", startedAwake=500.0, ended=4600.0, endedAwake=500.0, status=0)
+        folder = self.run_recorded(host="worker", startedAwake=500.0, ended=4600.0, endedAwake=500.0, status=0)
         self.assertNotIn("slept", "\n".join(run_progress.describe(folder)))
 
 

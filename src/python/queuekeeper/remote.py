@@ -25,7 +25,7 @@ admission would open, and no whole-host lane or exclusive work holds it. Of the 
 the most headroom takes the work (Offer.attempt, headroom): another Mac if it can start the work now, and this Mac at
 once, with why in the receipt (Loaded); and while none has, the work goes to whichever admits it first, offered to
 another Mac again and again (overflow). The Macs are for work, and a session never asks the
-owner which (the owner's decisions, 2026-10-28 and 2026-11-04, vocaro-engineering#168). First it
+owner which (the owner's decisions, 2026-10-28 and 2026-11-04, historical issue 168). First it
 checks, within seconds, that another Mac can be reached. When it cannot, because its name does not resolve, as when
 this Mac is away from another Mac's network, nothing answers on its ssh port or ssh cannot
 connect, the work runs on this Mac at once (the owner's decision, 2026-10-27). Another Mac that
@@ -37,10 +37,10 @@ Mac it cannot reach as unchecked, and gives both the same simulator runtimes, as
 `qk remote setup --runtimes` does, without asking the owner (the owner's decision, 2026-11-03).
 Before it sends work, and
 in `qk doctor`, it lists the processes there that earlier runs left running, which nothing
-stops, and fast-forwards another Mac's own toolkit checkout, ~/Development/queuekeeper, to
+stops, and fast-forwards another Mac's own toolkit checkout to
 origin/main when that checkout is on main with no uncommitted changes, leaves one at a release tag where it is,
 and says why it leaves it otherwise:
-a dispatch goes on, and `qk doctor` reports an error (offload_host.update_toolkit, vocaro-engineering#203).
+a dispatch goes on, and `qk doctor` reports an error (offload_host.update_toolkit, historical issue 203).
 """
 import ast
 import base64
@@ -107,7 +107,7 @@ TIMED_OUT = re.compile(r"^Connection to \S+ port \d+ timed out$")
 # The refs that carry a commit into a farm Mac's repositories.
 REF = "refs/queuekeeper/hosts/"
 # Seconds a push of one commit to another Mac may take before queuekeeper stops it. A push there once ran
-# for over 50 minutes before it failed (vocaro-engineering#67); one that sends only what the second
+# for over 50 minutes before it failed; one that sends only what the second
 # Mac lacks takes seconds, and a lost connection ends within ssh's two minutes.
 SEND_TIMEOUT = 1800
 # Seconds a stopped push has to end, with everything it started, before it is killed.
@@ -120,7 +120,7 @@ RACED = re.compile(r"cannot lock ref .*reference already exists")
 # the pushed ref, and names it as a checkout's a moment later (offload_host.place). A push that finds
 # neither ref creates the pushed one again, sending nothing, so a second push settles it; a third covers
 # a second dispatch that wins and places in that moment too. RACE_PAUSE seconds before each, times its
-# number (vocaro-engineering#152).
+# number.
 RACE_PUSHES, RACE_PAUSE = 3, 0.5
 # What `git push --progress` prints of the pack it sends (Git 2.54.0): its progress lines, the last
 # line of writing it, with the bytes written as Git rounds them, and its count of objects.
@@ -143,7 +143,7 @@ UNATTENDED_WAIT = 5400 + UNATTENDED_GRACE
 REATTACH_PAUSE, REATTACH_GRACE = 15, 300
 # Seconds between the dispatcher's heartbeats on the run's standard input, and the seconds with none after which another
 # Mac stops a run whose connection's end is a stop: one with a device lease, or one that has not said its
-# dispatcher heard it start (offload_host.watch; vocaro-engineering#287). A Mac that crashed closes nothing. The
+# dispatcher heard it start (offload_host.watch; historical issue 287). A Mac that crashed closes nothing. The
 # silence outlasts ssh's own two-minute bound, so that whatever silence ssh survives, the run survives too.
 HEARTBEAT_SECONDS, HEARTBEAT_SILENCE = 20, 180
 # Seconds one connection may take to stop a dead dispatcher's run (stop_dead_dispatches).
@@ -159,7 +159,7 @@ MISCONFIGURED = 78
 # the merge queue quotes the line that holds it as a hold's cause (merge_queue.Worker.no_verdict_cause).
 UNPROVISIONED = "could not provision its checkout"
 # `qk run`'s status when a queue worker's gate found its process without Local Network access and ran nothing, here
-# or there: sysexits' EX_UNAVAILABLE. No verdict, on which the worker exits, holding nothing (vocaro-engineering#300).
+# or there: sysexits' EX_UNAVAILABLE. No verdict, on which the worker exits, holding nothing.
 LOST_ACCESS = 69
 # Set by a queue worker on the `qk run` of a gate's lane, the one `qk run` that stops for LOST_ACCESS. That `qk run`
 # takes it out of its environment, so that no lane it runs here, nor what that lane starts, stops for it.
@@ -191,7 +191,7 @@ OTHER_KEY = re.compile(r"Host key verification failed|REMOTE HOST IDENTIFICATION
 BROWSE_SECONDS, RESOLVE_SECONDS, CANDIDATES = 2, 2, 8
 # What `dns-sd -B _ssh._tcp local.` prints of a Mac that offers ssh, and `dns-sd -L` of where it is. dns-sd
 # pads an hour before 10 with a space (" 9:46:14.615  Add"), which hid every Mac each morning until
-# 2026-11-03 (vocaro-engineering#129).
+# 2026-11-03.
 BROWSED = re.compile(r"^\s*\S+\s+Add\s+\d+\s+\d+\s+(\S+)\s+_ssh\._tcp\.\s+(.+?)\s*$")
 RESOLVED = re.compile(r"can be reached at (\S+?)\.?:(\d+)\b")
 # Another Mac found under a new .local name in this process, by destination: what it was renamed
@@ -364,7 +364,7 @@ def answered(stop, addresses):
 
 
 # What a process that macOS's Local Network privacy denies says ssh does: it connects nowhere on this Mac's network,
-# and its connections fail at once with EHOSTUNREACH, "No route to host" (vocaro-engineering#282).
+# and its connections fail at once with EHOSTUNREACH, "No route to host" (historical issue 282).
 LOST_FIX = ("start the process again from a live Claude session, or from Terminal, whose app holds the owner's Local "
             "Network grant: a queue worker exits for that, and the next `qk land` or `qk queue wait` starts another")
 # The executable names of a Python, as proc_pidpath gives them: Homebrew's Python.app runs .../MacOS/Python, and
@@ -388,7 +388,7 @@ def responsible_for(pid):
     The Claude app starts each session's claude through its disclaimer helper, which makes that claude responsible for
     everything it starts, a detached process too (start_new_session). Once that claude exits, macOS holds the process
     responsible for itself, a Python, which no grant covers: its every connection on the local network then fails with
-    EHOSTUNREACH, while the session's own processes still connect (vocaro-engineering#282, 2026-11-07). A launchd agent
+    EHOSTUNREACH, while the session's own processes still connect (historical issue 282, 2026-11-07). A launchd agent
     that runs a Python is held responsible for itself too, and is denied the same way."""
     recorded = os.environ.get(RESPONSIBLE)
     if recorded is not None:
@@ -637,9 +637,9 @@ def toolkit_gap(toolkit):
     """What to say when the toolkit a dispatch sends lacks commits of its origin/main as last fetched, or None.
 
     The run there executes that toolkit, so a project change that needs newer toolkit code fails, and only as
-    an error from wherever it first reaches for it: on 2026-11-06 BreezEPUB's driver stopped on "cannot import
+    an error from wherever it first reaches for it: on 2026-11-06 ExampleApp's driver stopped on "cannot import
     name 'capture_approvals'" while this Mac's shared checkout waited one landing behind for a process running
-    from it to end (vocaro-engineering#209). A dispatch says it only when it sends the checkout's own tree: a clean checkout on main that is
+    from it to end. A dispatch says it only when it sends the checkout's own tree: a clean checkout on main that is
     only behind sends origin/main instead (followed)."""
     count = git_state.behind(toolkit)
     if not count: return None
@@ -655,7 +655,7 @@ def followed(toolkit, commit, head):
 
     A dispatch then sends origin/main rather than the checkout's HEAD: the shared checkout waits behind
     while a process runs from it, and a project change that needs a just-landed toolkit API failed on every
-    run sent from this Mac until it followed (owner's decision, 2026-11-07, vocaro-engineering#227, which
+    run sent from this Mac until it followed (owner's decision, 2026-11-07, historical issue 227, which
     replaces #104's rule that a dispatch sends what a run here would read). A dirty checkout, one on another
     branch, one current, or one with commits of its own sends its own tree, as before."""
     if commit != head: return None
@@ -692,7 +692,7 @@ def toolkit_identity(kit, commit):
 def moved_trees(root, offered):
     """The trees that work this Mac admitted after offering it to another Mac would read in place of what it
     sent, as [(checkout, commit sent, what, the changes)]: a run here reads the checkout's working tree as it is
-    when the run starts, and that tree is no longer the commit sent (vocaro-engineering#79). Empty for work for
+    when the run starts, and that tree is no longer the commit sent. Empty for work for
     which nothing was sent, which runs the tree as it is."""
     sent = offered.sent if offered is not None else {}
     if sent.get("commit") is None: return []
@@ -747,7 +747,7 @@ def remove_worktree(repository, path, private):
 @contextlib.contextmanager
 def sent_tree(root, sent, toolkit_moved=False):
     """The trees `qk admit` sent to another Mac, laid out here as another Mac lays them out, for this Mac
-    to run the command from once the tree here is no longer what was sent (moved_trees; vocaro-engineering#276):
+    to run the command from once the tree here is no longer what was sent (moved_trees; historical issue 276):
     (checkout, toolkit). The checkout is a detached worktree of the project at the commit sent, in a temporary
     directory under the main checkout's name, with the toolkit beside it, where a project's relative paths to
     the toolkit find it: the toolkit's checkout itself, by a symbolic link, while its tree is still what was
@@ -807,7 +807,7 @@ def origin(root):
     Another Mac writes it into the repository that every checkout of the toolkit there shares,
     so a path, such as a clone's origin naming the checkout it was cloned from, is refused: there it
     names another checkout, and every session's policy refresh fails until a dispatch sends a URL
-    again (vocaro-engineering#78). The fix names that checkout's own origin, when it has a URL, or
+    again. The fix names that checkout's own origin, when it has a URL, or
     UPSTREAM. The refusal is a RuntimeError, which send makes Unavailable."""
     try: url = git(root, "config", "--get", "remote.origin.url")
     except RuntimeError: return None
@@ -908,7 +908,7 @@ def ssh(host, script, **options):
     """Run script in host's login shell. When ssh's captured words say the name did not resolve or answered
     with another key, ssh logged in nowhere and nothing ran, so another Mac that macOS renamed is looked
     for (rediscover) and, once found, script runs there: every connection finds it, not only those after
-    reachable(), such as a foreground lane's and `qk remote foreground`'s (vocaro-engineering#129)."""
+    reachable(), such as a foreground lane's and `qk remote foreground`'s."""
     run = lambda: subprocess.run([*SSH, *moved(host), host, login(script)], env=environment(), **options)
     if UNANSWERED is not None and host in UNANSWERED and options.get("capture_output"):
         said = f"ssh: connect to host {host} port 22: not tried again, as it gave no answer earlier in this run"
@@ -961,7 +961,7 @@ def send(root, host, repository, commit, advertised=None, sends=None):
     it, once another Mac names it by the pushed ref or by a checkout's (holds). The winner's
     dispatch may already have placed it, deleting the pushed ref, and not yet named it as a
     checkout's; the push is then made again, up to RACE_PUSHES in all, and the record's attempts says
-    how many it took and raced what the earlier ones said (vocaro-engineering#152). A ref that names
+    how many it took and raced what the earlier ones said. A ref that names
     another commit, or a failure that is no race, stops the send.
     A push still running after SEND_TIMEOUT seconds, or when a stop is requested, ends with
     everything it started, and nothing of it enters another Mac's repository."""
@@ -1207,11 +1207,11 @@ def file_results(base, name, dispatch, staging=None, receipt=None, latest=True):
     one that holds its receipt alone. With latest, base/NAME becomes a copy of them too, its files
     linked to the dispatch's own, in place of the previous dispatch's at once, and each earlier
     dispatch of the name that superseded says is done with goes, named as it goes: no age or count
-    decides it (vocaro-engineering#559).
+    decides it.
 
     Dispatches of one name file their results in turn. Two that each removed base/NAME and renamed
     their own into its place could interleave, and the second rename then failed with "Directory not
-    empty" (Errno 66) and left that dispatch's results unfiled (vocaro-engineering#67)."""
+    empty" (Errno 66) and left that dispatch's results unfiled."""
     with results_lock(base, name):
         runs = base / DISPATCHES / name
         runs.mkdir(parents=True, exist_ok=True)
@@ -1242,7 +1242,7 @@ def superseded(run):
     (file_results), by its state alone: its receipt says its work passed, and the process that sent it, which its
     name ends with, has ended, so that nothing still files or reads it (lane_report reads its own after filing). A
     failed, stopped or unmeasured dispatch, one that only prepared, a lost one with no receipt, and anything that
-    cannot be read stay until the worktree goes: they are what a session diagnoses (vocaro-engineering#559)."""
+    cannot be read stay until the worktree goes: they are what a session diagnoses."""
     process = run.name[17:].split(".")[0] if run.name[16:17] == "-" else ""
     if not process.isdigit() or lane_wait.alive(int(process)): return False
     try: receipt = json.loads((run / "source.json").read_text())
@@ -1261,8 +1261,8 @@ def run_passed(receipt):
 def passed(root, lane, revision="HEAD"):
     """The receipt of a passing run of the whole lane at exactly revision's commit, kept by commit in the
     repository's Git directory, or None: a run on another Mac, whose ranOn is `second Mac`, or
-    `build host` in a receipt written before vocaro-engineering#58, or a run on this Mac in any worktree
-    of the repository, whose ranOn is `this Mac` (keep_here, vocaro-engineering#198). The receipt is the
+    `build host` in a receipt written before historical issue 58, or a run on this Mac in any worktree
+    of the repository, whose ranOn is `this Mac` (keep_here, historical issue 198). The receipt is the
     last such run's, on any Mac, so a later failure at the commit replaces a pass.
 
     A snapshot's run never counts, for HEAD or for the snapshot itself: no branch holds it. Nor
@@ -1283,7 +1283,7 @@ CLEAN = hashlib.sha256().hexdigest()
 
 
 # The most of a run's results/ kept by commit beside its receipt; a run that wrote more keeps them only in its
-# dispatch's or checkout's results, and says so. A landing gate's iOS shards keep about 1 MB (vocaro-engineering#218).
+# dispatch's or checkout's results, and says so. A landing gate's iOS shards keep about 1 MB.
 KEPT_RESULTS_LIMIT = 64 * 1024 * 1024
 
 
@@ -1377,8 +1377,8 @@ def kept_folders(folder):
     return [folder] + ([beside] if beside != folder and beside.is_dir() and not beside.is_symlink() else [])
 
 
-# The rule by which qk disk reclaims kept results (vocaro-engineering#218), by state alone, never by age or count
-# (vocaro-engineering#571; results_past_rule). Receipts are never pruned: they are small, and eng release,
+# The rule by which qk disk reclaims kept results, by state alone, never by age or count
+# (historical issue 571; results_past_rule). Receipts are never pruned: they are small, and release workflows,
 # checkpoints and `qk remote passed` read them.
 KEPT_RESULTS_RULE = ("removes a run's results once it passed, a later commit's results for its lane are kept and the "
                      "process that kept them has ended, keeps those of a failed or unmeasured run, and never removes "
@@ -1474,7 +1474,7 @@ def keep(kept, lane, receipt, results=None):
     for a reader beside a run of the lane at this commit that ends at once. With results, the run's
     results/ folder, what it holds is kept beside it, in LANE.results/ (kept_results), in place of an
     earlier run's, and the receipt's keptResults names it: per-test lines and times that another Mac's
-    checkout slot or the next run here would overwrite (vocaro-engineering#218). An earlier run's kept
+    checkout slot or the next run here would overwrite. An earlier run's kept
     results, with its receipt, become an attempt of their own (keep_attempt), so that a rerun at one
     commit adds to the per-test history rather than replacing it (vocaro/queuekeeper#2). A run that wrote
     nothing there, or more than KEPT_RESULTS_LIMIT, keeps none of its own. With results kept, keptByProcess
@@ -1511,9 +1511,9 @@ def keep(kept, lane, receipt, results=None):
 def keep_here(root, lane, receipt, status, whole=True, results=None):
     """Keep a judged run of the whole lane on this Mac by commit in the repository's Git directory, beside
     another Mac's, and return its path, or None when it is no commit's run. Every worktree reads it
-    there, as eng release, a checkpoint and `qk remote passed` do: the merge queue's gate on this Mac ran
+    there, as a release, a checkpoint and `qk remote passed` do: the merge queue's gate on this Mac ran
     in the queue's own checkout, whose receipt no session's checkout reads and the next round replaces
-    (vocaro-engineering#198).
+    (historical issue 198).
 
     It is kept only as a run on another Mac is: the whole lane, with no arguments, --expect or --serial
     (whole), at the checkout's commit with no working changes, by a toolkit with none, and run for this
@@ -1652,7 +1652,7 @@ def dispatched_lanes(root, config, store_path, receipt, staging, returned):
 
 
 def ran_where(receipt):
-    """Where a kept receipt's run ran, as eng release and `qk remote passed` say it."""
+    """Where a kept receipt's run ran, as a release workflow and `qk remote passed` say it."""
     if receipt.get("ranOn") == HERE:
         return f"on this Mac ({receipt.get('mac') or 'unnamed'}), in {receipt.get('checkout') or 'a worktree'}"
     return f"on {receipt.get('farmMac') or receipt.get('host') or 'another Mac'}, {describe(receipt['result']['host'])}"
@@ -1660,8 +1660,8 @@ def ran_where(receipt):
 
 def uncounted(root, lane):
     """Why a run of the lane from root now would be no commit's pass, naming the working tree's changes that
-    make it so, or None when the tree has none (vocaro-engineering#197). A run on such a tree runs a snapshot
-    on another Mac, or the changes here, and neither eng release, a checkpoint nor `qk remote passed`
+    make it so, or None when the tree has none. A run on such a tree runs a snapshot
+    on another Mac, or the changes here, and neither a release workflow, a checkpoint nor `qk remote passed`
     counts it."""
     try:
         changed = git(root, "diff", "--name-only", "HEAD").splitlines()
@@ -1672,7 +1672,7 @@ def uncounted(root, lane):
     if not changed: return None
     shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
     return (f"{lane} runs the working tree's uncommitted changes ({shown}), so its result is no commit's pass "
-            "for eng release or a checkpoint: commit them, or keep a file no lane reads, such as release notes, "
+            "for a release or checkpoint: commit them, or keep a file no lane reads, such as release notes, "
             "out of the checkout until the lane has run, then run it again for a pass that counts")
 
 
@@ -1971,7 +1971,7 @@ def hang_up(channel):
     heartbeat that woke after a busy decline, stays in the writer's buffer, and closing tries it once more: that
     fails with a broken pipe, which here means only that another Mac's end has closed, as the connection's end
     already says. Left open, the writer's finalizer would try it again, in whichever thread drops the channel last,
-    and print the failure as an ignored exception (vocaro-engineering#380). Any other failure is raised."""
+    and print the failure as an ignored exception. Any other failure is raised."""
     try: channel.stdin.close()
     except BrokenPipeError: pass
 
@@ -2072,15 +2072,15 @@ class Frames:
         return kind
 
 
-# What a lane run on another Mac says while it runs (vocaro-engineering#320). On 2026-11-08 a working 27-minute
-# BreezEPUB run wrote nothing here, a session took it for a stalled one, and stopping it lost its iPad result. The
+# What a lane run on another Mac says while it runs. On 2026-11-08 a working 27-minute
+# ExampleApp run wrote nothing here, a session took it for a stalled one, and stopping it lost its iPad result. The
 # lines count for nothing: they go to this Mac's stderr, never into run.log or output.log, which stay what the second
 # Mac wrote. The bound: a heartbeat each PROGRESS_INTERVAL seconds, 41 over the longest lane timeout measured then
 # (12,300 s), and at most PROGRESS_LINES relayed lines, each cut at PROGRESS_WIDTH characters; the run.log keeps them all.
 PROGRESS_INTERVAL = 300
 PROGRESS_LINES = 200
 PROGRESS_WIDTH = 300
-# A lane's log line that says what it has reached: a project's iOS script's (BreezEPUB's test-ios.sh, as of 2026-11-09)
+# A lane's log line that says what it has reached: a project's iOS script's (ExampleApp's test-ios.sh, as of 2026-11-09)
 # and the toolkit's own simulator pool's and qk simulator-tests's.
 PROGRESS_LINE = re.compile(r"(?:Taking: |TOOK |Testing: |Passed: |Failed: |Unmeasured: |BUILD |BUILT |TEST |SHARD "
                            r"|PASS |FAIL |UNMEASURED )")
@@ -2401,8 +2401,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                 project["origin"] = origin(root)
             else:
                 # The toolkit's working tree goes as the project's does, a snapshot when it has changes
-                # (owner's decision, vocaro-engineering#104), but a clean checkout on main that is only
-                # behind sends origin/main instead (owner's decision, vocaro-engineering#227).
+                # (owner's decision, historical issue 104), but a clean checkout on main that is only
+                # behind sends origin/main instead (owner's decision, historical issue 227).
                 kit_commit, kit_head = snapshot(toolkit)
                 kit_directory = checkout_name(toolkit)
                 upstream = followed(toolkit, kit_commit, kit_head)
@@ -2453,7 +2453,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             **({"origin": sender} if (sender := resources.work_origin()) else {}),
             **({"checkoutSlot": slot, "checkoutWait": slot_wait} if slot is not None else {})}
     # A run that uses this Mac's device reservations ends with its connection (Lease). Any other outlives it, within
-    # its own bound, for a later connection to collect (Frames, offload_host.Journal; vocaro-engineering#321).
+    # its own bound, for a later connection to collect (Frames, offload_host.Journal; historical issue 321).
     detached = detached_seconds(config, lane, work, provision=provision, checkout_wait=slot_wait) \
         if lease is None else None
     journal = f"{dispatch}-{uuid.uuid4().hex[:8]}"
@@ -2468,8 +2468,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     else:
         # Before anything is sent, so that the slots and admission a crashed dispatcher's run holds come free for this.
         stop_dead_dispatches()
-        # A snapshot's result is no commit's pass, which nothing else says until eng release stops for it
-        # (vocaro-engineering#197).
+        # A snapshot's result is no commit's pass, which nothing else says until a release workflow stops for it
+        # (historical issue 197).
         why = uncounted(root, lane) if lane is not None and commit != head and not arguments and expect is None \
             and not serial else None
         if why: print(f"remote: {why}", file=sys.stderr, flush=True)
@@ -2492,7 +2492,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         # each repository name the commits its checkouts hold, which the pushes then need not send.
         attempt, moment = asleep(), time.monotonic()
         # It also fast-forwards another Mac's own toolkit checkout when it can, which no run there uses
-        # (vocaro-engineering#203): bounded, and nothing of it stops the work.
+        # (historical issue 203): bounded, and nothing of it stops the work.
         census = census_command(repositories, reap_request(root), update=update_request(),
                                 siblings=sibling_requests(root))
         prepared = ssh(host, f"{prepare} || exit $?\n{census} || true",
@@ -2776,7 +2776,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
 def exit_status(result):
     """The status a dispatch returns for offload_host.py's result: the work's. A stop that came before the work
     began, once the provision lane had passed, leaves only that lane's 0, which says nothing of the work: such
-    a run, like one stopped before any command, is 1 (vocaro-engineering#317)."""
+    a run, like one stopped before any command, is 1."""
     status = result.get("exitStatus")
     if status is None or (status == 0 and result.get("stopped") and result.get("stage") != "work"): return 1
     # A command a signal ended has a negative status; a shell reports it as 128 plus the signal.
@@ -3314,14 +3314,16 @@ def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
     for module in modules:
         lines.append(f'if python3 -c "import {module}" >/dev/null 2>&1; then echo "ok      import {module}"; '
                      f'else echo "MISSING import {module} in python3"; fail=1; fi')
+    lines.append('checkout_root=${QUEUEKEEPER_CHECKOUTS_DIR:-"$HOME/Development"}')
+    lines.append('case "$checkout_root" in /*) ;; *) echo "MISSING: QUEUEKEEPER_CHECKOUTS_DIR must be absolute"; exit 1 ;; esac')
     for name, clone, *origin in siblings:
-        missing = (f"MISSING ~/Development/{name}, the checkout the project's plugin loads from there, which "
+        missing = (f"MISSING checkout {name}, which the project's plugin loads from there and which "
                    f"queuekeeper does not create: make it there with {clone}")
-        bare = (f"MISSING ~/Development/{name} has no .git, so it is no checkout: "
-                + offload_host.bare_folder_advice(f"~/Development/{name}", origin[0] if origin else None))
-        lines.append(f'if [ -e "$HOME/Development/"{shlex.quote(name)}/.git ]; then '
-                     f'echo {shlex.quote(f"ok      ~/Development/{name}")}; '
-                     f'elif [ -d "$HOME/Development/"{shlex.quote(name)} ]; then echo {shlex.quote(bare)}; fail=1; '
+        bare = (f"MISSING checkout {name} has no .git: "
+                + offload_host.bare_folder_advice(f"{name}", origin[0] if origin else None))
+        lines.append(f'if [ -e "$checkout_root/"{shlex.quote(name)}/.git ]; then '
+                     f'echo {shlex.quote(f"ok      checkout {name}")}; '
+                     f'elif [ -d "$checkout_root/"{shlex.quote(name)} ]; then echo {shlex.quote(bare)}; fail=1; '
                      f'else echo {shlex.quote(missing)}; fail=1; fi')
     lines.extend(checks)
     lines.append("exit $fail")
@@ -3801,7 +3803,7 @@ class Offer:
         first Mac reached asked first, as before the choice existed. With skip_busy, the work already has the right
         to wait on other Macs through Places, so rechecking capacity sends nothing to a Mac that reads full.
         Every Mac is for work: a session uses one with
-        capacity and never asks the owner which (vocaro-engineering#168). A Mac whose configuration stops the work
+        capacity and never asks the owner which. A Mac whose configuration stops the work
         stops it (Misconfigured), and so does this process's loss of the local network. An offer that never runs here,
         to a farm of one Mac, reads no capacity."""
         if self.refused is not None: raise Unavailable(self.refused)
@@ -3954,7 +3956,7 @@ class Offer:
     def lost_access(self, reason):
         """Whether reason, why another Mac did not take the work, ends a queue worker's gate: this process has lost
         Local Network access, as it does once the session that started the worker ends, so another Mac need not be
-        away, and every lane of the gate would run on this Mac (vocaro-engineering#300). Status is then LOST_ACCESS,
+        away, and every lane of the gate would run on this Mac. Status is then LOST_ACCESS,
         and nothing runs here. Any other `qk run` keeps its fallback, and so does another Mac that is only away."""
         if not self.queue_gate or not isinstance(reason, NoLocalNetwork): return False
         print(f"queuekeeper: {self.name} not run, here or there: {reason.problem}\nqueuekeeper: a queue worker's gate gives no verdict "
@@ -4043,7 +4045,7 @@ class Offer:
 OVERFLOW_WAIT, OVERFLOW_WAIT_MAX = 15, 120
 # Seconds at most until another Mac is asked again after an offer could not reach it: at first, and after more
 # offers in a row that could not. An offer that cannot reach it costs it nothing, since nothing is sent; one ssh
-# probe that did not finish in 30 s while `ssh build-host true` answered in 0.2 s from a shell on the same Mac kept
+# probe that did not finish in 30 s while `ssh worker true` answered in 0.2 s from a shell on the same Mac kept
 # another Mac out of rotation for about six minutes (2026-11-12, vocaro/queuekeeper#25).
 REPROBE_WAIT, REPROBE_WAIT_MAX = 30, 60
 # Offers in a row that could not reach another Mac before it counts as unreachable.
@@ -4378,7 +4380,7 @@ def overflow(offered, admit, timeout=OVERFLOW_TIMEOUT, once=False, refused=(), *
     it is admitted here, when another Mac runs it and when it stops waiting (Places, vocaro/queuekeeper#211); the
     Macs are then read again every PLACED_WAIT seconds at most. With once, as
     for --if-free, each Mac is asked once. refused holds why each of this Mac's waits ended unadmitted,
-    the last of which the give-up line says (vocaro-engineering#270)."""
+    the last of which the give-up line says."""
     deadline, window, said = time.monotonic() + timeout, FREE_WAIT, getattr(offered, "told", None)
     # The work's places in the other Macs' queues, once its first wait here has ended unadmitted (Places).
     places = None
@@ -4499,12 +4501,14 @@ def recover_admission(host, owner=None):
 def toolkit_qk(host, arguments, *, project=False, timeout=CENSUS_TIMEOUT):
     """Run host's own toolkit launcher with arguments in its login shell, print what it printed and return its
     status. A command ssh starts finds only sshd's PATH, whose python3 is the system's, too old for the launcher:
-    on 2026-11-15 `ssh build-host 'python3 --version'` answered Python 3.9.6, and the login shell's PATH has the one
+    on 2026-11-15 `ssh worker 'python3 --version'` answered Python 3.9.6, and the login shell's PATH has the one
     remote setup installed (vocaro/queuekeeper#145, #167). With project, the toolkit's checkout there is the
     project, whose plugins add their commands, such as the Apple plugin's `devices`."""
-    checkout = '"$HOME"/' + shlex.quote(offload_host.TOOLKIT_CHECKOUT)
+    checkout = '"${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}/queuekeeper"'
     script = " ".join([f"python3 {checkout}/bin/qk", *([f"--project {checkout}"] if project else []),
                        *(shlex.quote(str(argument)) for argument in arguments)])
+    script = ('case "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}" in /*) ;; '
+              '*) echo "QUEUEKEEPER_CHECKOUTS_DIR must be absolute" >&2; exit 1 ;; esac; ' + script)
     found = ssh(host, script, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     if found.stdout: print(found.stdout, end="")
     if found.stderr: print(found.stderr, end="", file=sys.stderr)
@@ -4560,7 +4564,7 @@ ADMISSIONS_BUDGET, ADMISSIONS_BYTES = 10, 1 << 20
 
 def admissions_there(host, budget=ADMISSIONS_BUDGET):
     """Who holds and who waits for admission on another Mac now, as offload_host.admissions_now reads it there, for
-    `qk admissions now` (vocaro-engineering#342). One noninteractive connection, bounded in all by budget seconds: no
+    `qk admissions now` (historical issue 342). One noninteractive connection, bounded in all by budget seconds: no
     search for a renamed Mac (ssh's rediscover), which could take longer, and nothing changed there. Another Mac that
     cannot be reached in time raises Unreachable, and one whose answer is no reading Unavailable."""
     script = host_command(Path(offload_host.__file__).read_text(),
@@ -4592,7 +4596,7 @@ def admissions_there(host, budget=ADMISSIONS_BUDGET):
 def screen_refusal(found, mac):
     """Why a Mac whose screen queuekeeper read as found (offload_host.screen) cannot take a lane that needs an unlocked
     screen, or None when its screen is unlocked. A reading that is missing or unknown refuses too: queuekeeper never
-    guesses that a screen is unlocked (vocaro-engineering#185)."""
+    guesses that a screen is unlocked."""
     if isinstance(found, dict) and found.get("state") == "unlocked": return None
     if not isinstance(found, dict) or found.get("state") not in ("locked", "unknown"):
         return f"the lane needs an unlocked screen, and {mac} did not report its screen"
@@ -4758,20 +4762,20 @@ def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SE
 def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=False, labels=(), foreground=False,
           width=0):
     """Why mac, read as reading (offload_host.capacity), has no spare capacity now for the work, or None while
-    it has (vocaro-engineering#168). The work needs a guaranteed slot free there, every guaranteed slot for a
+    it has. The work needs a guaranteed slot free there, every guaranteed slot for a
     whole-host lane and every slot up to the maximum for exclusive work, no whole-host lane or exclusive work
     running there, and no exclusive work queued ahead there (queuedExclusive), behind which admission holds every
-    later request (vocaro-engineering#191). A Mac whose CPU reads at or above its own HEAVY_BUSY_LIMIT while
+    later request. A Mac whose CPU reads at or above its own HEAVY_BUSY_LIMIT while
     admitted work runs there, read as a busy slot, has none: its limit bounds every admission but its first, as
     admission rules (resources.Admission._over_limit; the owner's decision, 2026-11-17, vocaro/queuekeeper#211).
     From 2026-11-07 until then a free guaranteed slot was spare capacity however busy the CPU. A Mac with nothing
     admitted has room for one job at any reading, and a reading with no busy share refuses nothing by it. While the
     Mac's admission keeps the guaranteed slots for a whole-host lane queued ahead (kept), a whole-host or
     exclusive lane waits its turn behind it and other work needs a slot beyond them free, as admission rules
-    (vocaro-engineering#174, #186), and that slot only as admission takes one: while the CPU busy share is under
-    the Mac's own HEAVY_BUSY_LIMIT (vocaro-engineering#200), once the Mac has settled for
+    (historical issue 174, #186), and that slot only as admission takes one: while the CPU busy share is under
+    the Mac's own HEAVY_BUSY_LIMIT, once the Mac has settled for
     HEAVY_SETTLE_SECONDS since its last admission (sinceAdmission, settle) and while its memory pressure is
-    normal (memory), as resources.Admission._extra_refusal rules (vocaro-engineering#201). The reason names the
+    normal (memory), as resources.Admission._extra_refusal rules. The reason names the
     Mac and, for its CPU, the busy share read and the limit, and the request queued ahead; the receipt's hereBecause
     carries it. With screen, for a lane
     that needs an unlocked screen, a Mac whose screen is locked or unknown has none (screen_refusal).
@@ -4914,7 +4918,7 @@ def limit_words(reading, key, value, mac):
 def retry_macs(hosts, lanes, lane, screen=False):
     """([each Mac, one of the farm's by its SSH destination and this Mac as None], why them, to follow "next on")
     that a run of lanes' lane, about to start, could use, by each Mac's capacity now as Offer.attempt reads it: the
-    merge queue's settle wait before a retry reads these (vocaro-engineering#253). hosts are the farm's Macs the lane
+    merge queue's settle wait before a retry reads these. hosts are the farm's Macs the lane
     may go to, in order. The Mac cannot be known for certain beforehand, since it is chosen as the run starts: of the
     Macs with spare capacity for the lane, this Mac among them, the one with the most headroom against its own CPU
     limit (headroom), and whichever admits the lane first when none has, so then each could take it. Even a Mac's spare capacity is only its reading, and it can
@@ -4979,7 +4983,7 @@ def reading_there(host, health=False):
 
 def busy_there(host):
     """(another Mac's CPU busy share in percent, None when unavailable; the busy limit it sets there): what the merge
-    queue records beside a gate's wall time when the gate ran there (vocaro-engineering#235). Unavailable as
+    queue records beside a gate's wall time when the gate ran there. Unavailable as
     pressure_there raises it."""
     answered, busy = reading_there(host)
     return busy, float(answered["busyLimit"])
@@ -5045,7 +5049,7 @@ def census_command(advertise=None, reap=None, update=None, stop_leftovers=True, 
 
 
 def update_request(want=True):
-    """What a connection asks of offload_host.update_toolkit on another Mac (vocaro-engineering#203): its own
+    """What a connection asks of offload_host.update_toolkit on another Mac: its own
     toolkit checkout, and with want, the commit this Mac's origin/main names, which spares the fetch there when
     that checkout holds it already. Without want, or when this Mac names none, it fetches."""
     request = {"path": offload_host.TOOLKIT_CHECKOUT, "root": ROOT}
@@ -5076,7 +5080,8 @@ def toolkit_line(host, found, what="toolkit checkout"):
     (vocaro/queuekeeper#351), or one another connection is updating; (line, False) for one it updated;
     (line, True) for one it left as it is, or could not update, and why."""
     if not isinstance(found, dict) or found.get("state") in ("current", "release", "busy"): return None, False
-    where = f"{host}'s {what} ~/{found.get('path') or offload_host.TOOLKIT_CHECKOUT}"
+    path = found.get('path') or offload_host.TOOLKIT_CHECKOUT
+    where = f"{host}'s {what} {path if os.path.isabs(path) else '~/' + path}"
     if found.get("state") == "updated":
         count = found.get("behind")
         return (f"updated {where} from {str(found.get('head'))[:12]} to {str(found.get('to'))[:12]}, "
@@ -5119,7 +5124,7 @@ def sibling_clone(root, name):
     from, is made: a `git clone` of the origin this Mac's checkout of it names, run there. queuekeeper does not run
     it; making that checkout is the owner's step (vocaro/queuekeeper#117)."""
     here = (git_state.main_checkout(root) or Path(root)).resolve().parent / name
-    target = f"~/Development/{shlex.quote(name)}"
+    target = '"${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}/"' + shlex.quote(name)
     try: origin = git(here, "remote", "get-url", "origin")
     except (RuntimeError, OSError, subprocess.SubprocessError): origin = ""
     if origin and not offload_host.local_url(origin): return f"git clone {shlex.quote(origin)} {target}"

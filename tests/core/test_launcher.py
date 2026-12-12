@@ -193,7 +193,7 @@ class FollowedRootTests(unittest.TestCase):
 
 class EarlierLauncherTests(unittest.TestCase):
     """A project's scripts/qk from before the plugins left the core puts only src/python on the import path and
-    calls cli.main. Thirteen projects carry one, and each must run a current Queuekeeper (vocaro-engineering#497)."""
+    calls cli.main. Thirteen projects carry one, and each must run a current Queuekeeper."""
     SHAPE = ("import os, sys; sys.path.insert(0, sys.argv[1]); from queuekeeper.cli import main\n"
              "try: main(['--project', sys.argv[2], '--version'])\n"
              "except SystemExit as stop: status = stop.code\n"

@@ -18,7 +18,7 @@ run by itself where it can prove the run gone, keeping the reservation held, as 
 device's (queuekeeper_mobile.upkeep).
 
 The mac-foreground entry names no device and records no approval (owner's decision, 2026-11-06,
-vocaro-engineering#207): the record schedules it, one holder at a time, and its expected release
+historical issue 207): the record schedules it, one holder at a time, and its expected release
 is its window. On this Mac, the owner's workstation, a session agrees the window with the owner
 first and reserves it for that window; foreground actions are refused once the expected release
 has passed. Another Mac is not a workstation: queuekeeper reserves its entry for each run without
@@ -192,7 +192,7 @@ def foreground_window(owner, record=None):
 
 class WindowWait:
     """How long work in a window the session holds, on devices or this Mac's foreground, may wait for admission
-    (vocaro-engineering#292, vocaro/queuekeeper#362): until the last start that leaves room for cleanup and the
+    (historical issue 292, vocaro/queuekeeper#362): until the last start that leaves room for cleanup and the
     larger of the measured time and budget. A diagnostic without an estimate leaves room for the shortest bounded
     run. unrecorded says what a run that never started left unrecorded, as its window says."""
 
@@ -903,10 +903,10 @@ def add_actions(commands, *, status_help="every entry's condition and the held e
     recover.add_argument("--revision", type=int, required=True)
     recover.add_argument("--verified", required=True)
     recover.add_argument("--host", metavar="HOST", help="recover the entry in this SSH host's record, using its "
-                         "login shell and ~/Development/queuekeeper/bin/qk; without it, in this Mac's")
+                         "login shell and configured Queuekeeper checkout; without it, in this Mac's")
     recover.add_argument("--offload-unchecked", metavar="REASON", help="the owner's reason to recover without "
                          "checking another Mac the entry's run went to, such as that it is gone")
-    # Its name until vocaro-engineering#58, which act refuses, naming the new one.
+    # Its name until historical issue 58, which act refuses, naming the new one.
     recover.add_argument("--build-host-unchecked", metavar="REASON", help=argparse.SUPPRESS)
 
 

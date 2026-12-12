@@ -757,7 +757,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertTrue(all(call[-1] == "-only-testing:T/C" for call in tests))
         self.assertTrue(all(call[call.index("-parallel-testing-enabled") + 1] == "NO" for call in tests))
         # Each test has a derived data folder of its own beside its log, gone once it ends, so none is left
-        # under ~/Library/Developer/Xcode/DerivedData (vocaro-engineering#158).
+        # under ~/Library/Developer/Xcode/DerivedData.
         scratches = [Path(call[call.index("-derivedDataPath") + 1]) for call in tests]
         self.assertEqual(sorted(path.name for path in scratches), ["iPad-Air-13-inch-M4.derived", "iPhone-17-Pro.derived"])
         self.assertFalse(any(path.exists() for path in scratches))
@@ -1464,7 +1464,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assert_every_device_returned()
 
     def test_a_run_waits_for_another_that_holds_its_derived_data_and_logs_but_not_for_one_elsewhere(self):
-        # A build beside another run's tests copied the resources they read again (vocaro/EPUBLib#872).
+        # A build beside another run's tests copied the resources they read again (historical issue 872).
         command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project"]
         def start(**environment):
@@ -1781,7 +1781,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertIn("PASS iPhone-17-Pro", output)
 
     def runner_timeout_record(self):
-        # Project the retained EPUBLib dispatch 20261119T062213Z-19786 shard JSON back onto the two
+        # Project the retained ExampleLibrary dispatch 20261119T062213Z-19786 shard JSON back onto the two
         # xcresulttool views. The summary has the diagnostic; the synthetic test case has no issue child.
         fixture = Path(__file__).with_name("fixtures") / "XCTestRunnerPreparationTimeout.json"
         return json.loads(fixture.read_text())

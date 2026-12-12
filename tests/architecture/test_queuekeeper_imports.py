@@ -142,7 +142,7 @@ assert remote.host_program(extended=True) == remote.host_program()
 assert not any(hasattr(offload_host, name) for name in ("xcode", "observe", "release_dead", "release_hold",
                                                         "absent_hold", "stop_simulator", "start_shutdown",
                                                         "SIMULATORS", "MEMBER", "TEMPLATE", "device_folder"))
-reaped = offload_host.reap("root", ["Pagepour"])
+reaped = offload_host.reap("root", ["ExampleProject"])
 assert reaped["problem"] is None and not any(reaped[key] for key in ("stopped", "failed", "released", "recoverable"))
 assert offload_host.match_reads([]) == {} and offload_host.match_refusal([], {}) is None
 # Without the Apple plugin, a simulator's identifier keeps no admitted command on this Mac.
