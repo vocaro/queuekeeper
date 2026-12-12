@@ -2004,10 +2004,13 @@ class Admission:
             self.directory.mkdir(parents=True, exist_ok=True)
             with (self.directory / "coordination.lock").open("a+") as bridge:
                 fcntl.flock(bridge, fcntl.LOCK_EX)
-                if withdrawal_requested(self.directory, self.request, self.queued_as):
-                    raise self._withdrawn()
                 waiters = queued_requests(self.queue)
-                if any(waiter["identity"] == self.queued_as for waiter in waiters):
+                mine = next((waiter for waiter in waiters if waiter["identity"] == self.queued_as), None)
+                if (withdrawal_requested(self.directory, self.request, self.queued_as)
+                        or (mine is not None and mine.get("request") == self.request
+                            and mine.get("withdrawRequested") is True)):
+                    raise self._withdrawn()
+                if mine is not None:
                     record_queue(self.queue, [waiter for waiter in waiters if waiter["identity"] != self.queued_as])
                 self.queued = False
                 self.reused = True
