@@ -420,7 +420,7 @@ def main(argv):
                         "map names the classes a change does not reach so (vocaro/queuekeeper#491)")
     parser.add_argument("--record-map", type=Path, metavar="DIR",
                         help="record which functions each XCTest class enters, for the function map (queuekeeper_apple."
-                        "test_map): build with profiling, run each class in a process of its own, and leave each "
+                        "map_recorder): build with profiling, run each class in a process of its own, and leave each "
                         "class's profile and a manifest in DIR")
     parser.add_argument("--timeout", type=float, default=parallel.PROCESS_LIMIT, metavar="SECONDS",
                         help=f"seconds one test process may run before it is stopped and left unmeasured "

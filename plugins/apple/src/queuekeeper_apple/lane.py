@@ -6,7 +6,7 @@ import contextlib
 
 from queuekeeper import plugins
 from queuekeeper_mobile import platforms
-from . import app_builds, app_registrations, apple_platform, run_results, test_map, xctest_shards
+from . import app_builds, app_registrations, apple_platform, run_results, map_recorder, xctest_shards
 from queuekeeper_mac_desktop import foreground, reservations
 from .simulators import commands as simulator_commands, matrix, pool as simulator_pool
 from .voiceover import state as voiceover_state
@@ -41,7 +41,7 @@ ABANDONED_VOICEOVER = (voiceover_state.abandoned_problem, recover_voiceover)
 def register():
     """Put the plugin's lane hooks and commands in the core."""
     platforms.register(apple_platform.PLATFORM)
-    test_map.register()
+    map_recorder.register()
     if preserved_voiceover not in foreground.GUARDS: foreground.GUARDS.append(preserved_voiceover)
     # Whatever the guard recorded is put back by itself for a run whose process is gone (vocaro/queuekeeper#496).
     if ABANDONED_VOICEOVER not in getattr(foreground, "RECOVERIES", [ABANDONED_VOICEOVER]):
