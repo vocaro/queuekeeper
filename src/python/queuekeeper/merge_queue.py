@@ -1713,6 +1713,35 @@ def failed_tests(log):
     return (list(failures), None) if failures is not None else (None, why)
 
 
+# The line qk run prints when it leaves a failed run unmeasured because this Mac slept through it (cli.slept_through).
+SLEPT_THROUGH = re.compile(r"^queuekeeper: unmeasured: .+ slept for \d+ s while \S+ ran, "
+                           r"and a test's time limit runs on through a sleep", re.M)
+
+
+def summary_failures(log):
+    """The names of the tests that the last summary in the gate log names as failed, or None. Return None when the
+    summary names none or leaves out some of the tests it counts."""
+    try: text = Path(log).read_text(errors="replace")
+    except (OSError, TypeError): return None
+    found = lane_report.run_summary(text, Path(log).name)
+    if not found or not found["names"] or found["more"] or found["failed"] != len(found["names"]): return None
+    return {name for name, _ in found["names"]}
+
+
+def slept_repeat(log, known):
+    """The tests by which the gate in log failed, when this Mac's sleep was the only thing that left it unmeasured and
+    each of them is in known, the tests that a measured gate of the bisect failed by. Otherwise None.
+    A sleep voids a failed run because a time limit runs on while nothing runs (cli.slept_failure, #198). A test that
+    fails the same way the bisect's measured gate failed is no timeout of the sleep's making
+    (vocaro/queuekeeper#531)."""
+    if not known: return None
+    try: text = Path(log).read_text(errors="replace")
+    except (OSError, TypeError): return None
+    if not SLEPT_THROUGH.search(text): return None
+    names = summary_failures(log)
+    return names if names and names <= known else None
+
+
 def unittest_failures(log):
     """Map each failed test id to its failure blocks, or give the reason the log names none that can be rerun.
     Use the last qk unittest summary and the output of each process it reports failed. A process that did
@@ -5060,6 +5089,8 @@ class Worker:
         # The commits whose gate --fail-fast cut short gated again once, as their failed tests all passed alone
         # (rerun), and whether the last rerun asked for that.
         self.regated, self.regate = set(), False
+        # The tests by which this bisect's measured gates failed, which a sleep-voided half repeats (slept_split).
+        self.bisect_failures = set(progress.get("bisect_failures", ())) if progress else set()
         if progress:  # what the worker this one replaces had reached (progress)
             self.limit, self.suspects = progress.get("limit"), progress.get("suspects", 0)
             self.no_verdicts = progress.get("no_verdicts", 0)
@@ -5154,6 +5185,7 @@ class Worker:
             progress["only_host_faults"] = self.only_host_faults
         if self.retrying: progress["retrying"] = list(self.retrying)
         if self.local_retry_lane is not None: progress["local_retry_lane"] = self.local_retry_lane
+        if self.suspects and self.bisect_failures: progress["bisect_failures"] = sorted(self.bisect_failures)
         return progress
 
     def look(self, host, said, here="the host"):
@@ -8146,9 +8178,29 @@ class Worker:
             if not self.alone: self.limit, self.suspects = None, 0
             return
         self.queue.mark(applied, QUEUED)
+        self.remember_failures(log)
         self.suspects = len(applied)
         self.limit = max(1, len(applied) // 2)
         self.say(f"{len(applied)} commits fail together: next the oldest {self.limit}")
+
+    def remember_failures(self, log):
+        """Add the tests that log's measured gate failed by to the bisect's (slept_split). A bisect that is not under
+        way starts from none."""
+        if not self.suspects: self.bisect_failures = set()
+        self.bisect_failures |= summary_failures(log) or set()
+
+    def slept_split(self, entries, result, log, say=None):
+        """Whether a gate of entries that gave no verdict only because this Mac slept still splits them as a failure
+        would (vocaro/queuekeeper#531). That requires a bisect under way, more than one entry, and a run that failed
+        only by tests a measured gate of this bisect failed by (slept_repeat). It sends no entry back: a lone entry
+        gives no verdict as before, since only a lane's verdict blames a commit."""
+        if result != lane_results.UNMEASURED or self.alone or not self.suspects or len(entries) < 2: return False
+        names = slept_repeat(log, self.bisect_failures)
+        if not names: return False
+        (say or self.say)(f"no verdict only because this Mac slept, and the run failed only by "
+                          f"{', '.join(sorted(names))}, as a measured gate of this bisect did: the {len(entries)} "
+                          "are split as a failure splits them, and none is sent back for it")
+        return True
 
     def passed(self, count):
         if self.alone: return
@@ -8855,6 +8907,10 @@ class Worker:
             else: self.say(f"{', '.join(runner.withdrawn)} left the queue, which stopped the gate: gating what is left")
             queue.mark(applied, QUEUED)
             return QUEUED
+        if self.slept_split(applied, result, log):
+            self.reset_no_verdict()
+            self.failed(applied, log)
+            return FAILED
         if result in NO_VERDICT: return self.no_verdict(config, applied, result, log, runner)
         unstarted = runner.unstarted(result)
         if unstarted and runner.tooling and runner.batch_stops_start(base, head, log):
@@ -10194,6 +10250,10 @@ class Beside(Worker):
             self.queue.mark(self.newer, QUEUED)
             self.outcome = QUEUED
             return
+        if self.worker.slept_split(self.newer, result, log, self.say):
+            self.queue.mark(self.newer, QUEUED)
+            self.outcome = BISECT
+            return
         if result in NO_VERDICT:
             locked = self.screen_locked(result, log)
             if locked: self.unlocked.add(locked[0])
@@ -10231,6 +10291,7 @@ class Beside(Worker):
                     self.outcome = FAILED
                 else:
                     self.say(f"{len(self.newer)} commits fail together here too: they bisect once the older half has")
+                    self.worker.bisect_failures |= summary_failures(log) or set()
                     self.queue.mark(self.newer, QUEUED)
                     self.outcome = BISECT
                 return

@@ -283,6 +283,67 @@ class BothHalves(Fixture):
         self.assertEqual([self.state(i)["state"] for i in ids], ["failed", "failed"])
         self.assertEqual(log.count("each half passed, though the 2 failed together"), 2, log)
 
+    def slept_newer_half(self, slept_test="test_bad"):
+        """A gate whose failures name test_bad in qk run's summary, as a failed test that the run names does. The
+        newer half's first failing gate is left unmeasured as qk run leaves a run this Mac slept through: its summary
+        names slept_test, and it exits 3 (cli.slept_through, vocaro/queuekeeper#531)."""
+        real, slept = mq.Worker.gate, []
+        def gate(worker, lanes, round_name, *arguments, **options):
+            status, log = real(worker, lanes, round_name, *arguments, **options)
+            if status != 1 or log is None: return status, log
+            if getattr(worker, "label", None) == "newer half" and not slept:
+                slept.append(round_name)
+                with log.open("a") as text:
+                    text.write("queuekeeper: unmeasured: this Mac (Fixture) slept for 1153 s while gate ran, and a "
+                               "test's time limit runs on through a sleep while nothing runs, so its failures say "
+                               "nothing of the commits it ran\n"
+                               "qk run gate: unmeasured (exit 3), on this Mac\n"
+                               f"  tests: 4 passed, 1 failed, 0 skipped, 0 unmeasured\n  failed: {slept_test} at bad:1\n")
+                return mq.lane_results.UNMEASURED, log
+            with log.open("a") as text:
+                text.write("qk run gate: failed (exit 1), on this Mac\n"
+                           "  tests: 4 passed, 1 failed, 0 skipped, 0 unmeasured\n  failed: test_bad at bad:1\n")
+            return status, log
+        return patch.object(mq.Worker, "gate", gate), slept
+
+    def test_a_newer_half_the_mac_slept_through_that_repeats_the_failure_bisects_at_once(self):
+        """[a b bad d] fail by test_bad; [a b] lands, and [bad d], left unmeasured by a sleep, fails by test_bad too: it
+        is split as a failure splits it, not gated whole again, so the bisect takes the same 3 rounds."""
+        for name in ("a", "b", "bad", "d"): self.commit(name, name)
+        ids = self.add("a", "b", "bad", "d")
+        patcher, slept = self.slept_newer_half()
+        with patcher: log = self.worked()
+        self.assertEqual(len(slept), 1, log)
+        self.assertEqual([self.state(i)["state"] for i in ids], ["landed", "landed", "failed", "landed"], log)
+        self.assertIn("newer half: no verdict only because this Mac slept, and the run failed only by test_bad, as a "
+                      "measured gate of this bisect did: the 2 are split as a failure splits them", log)
+        self.assertNotIn("newer half: no verdict (exit 3)", log)
+        self.assertEqual(self.rounds(log), 3, log)
+        self.assertIn("testing the newer 1 entry of the bisect", log)
+
+    def test_a_slept_half_that_fails_by_another_test_gives_no_verdict(self):
+        """A failure the bisect has not measured may be the sleep's own, such as a time limit: no verdict, as before."""
+        for name in ("a", "b", "bad", "d"): self.commit(name, name)
+        ids = self.add("a", "b", "bad", "d")
+        patcher, slept = self.slept_newer_half("test_timed")
+        with patcher: log = self.worked()
+        self.assertEqual(len(slept), 1, log)
+        self.assertIn("newer half: no verdict (exit 3)", log)
+        self.assertNotIn("no verdict only because this Mac slept", log)
+        self.assertEqual([self.state(i)["state"] for i in ids], ["landed", "landed", "failed", "landed"], log)
+
+    def test_a_lone_entry_the_mac_slept_through_is_not_sent_back_by_a_repeated_failure(self):
+        """[a bad] fail; [bad] alone, left unmeasured by a sleep while failing as the batch did, gives no verdict and
+        gates again: only a lane's verdict sends an entry back."""
+        self.commit("a", "a"); self.commit("bad", "bad")
+        ids = self.add("a", "bad")
+        patcher, slept = self.slept_newer_half()
+        with patcher: log = self.worked()
+        self.assertEqual(len(slept), 1, log)
+        self.assertIn("newer half: no verdict (exit 3)", log)
+        self.assertNotIn("no verdict only because this Mac slept", log)
+        self.assertEqual([self.state(i)["state"] for i in ids], ["landed", "failed"], log)
+
     def one_half_at_a_time(self):
         """The bisect gates one half at a time, as on one Mac, while a second gate of a pair can still run beside the
         first (BOTH_HERE): no newer half goes beside the older."""
