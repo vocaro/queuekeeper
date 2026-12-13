@@ -2,14 +2,16 @@
 (round_feed), a lane's log (log_index) and its figures over time (trends), printed for a program or a person with no
 dashboard running (vocaro/queuekeeper#505).
 
-The JSON is the core's own answer, with none of the dashboard's wording; the text is plain sentences from it."""
+The JSON is the core's own answer, with none of the dashboard's wording: the activity and trends views'
+(views.activity, views.trends), so that these commands, `qk view` and the dashboard give one answer. The text is plain
+sentences from it, which `qk view activity` and `qk view trends` print too."""
 import json
 import os
 import stat
 import sys
 import time
 
-from . import events, log_index, round_feed, trends
+from . import events, log_index, round_feed, trends, views
 
 SCHEMA = 1
 LISTED = 30  # the logs `qk queue log` lists when no log is named, newest first
@@ -17,10 +19,9 @@ WORKER = "worker.log"
 
 
 def activity_answer(journal, now, rounds=round_feed.ROUNDS):
-    """{schemaVersion, total: the rounds the journal holds, feed: the last rounds and the notices among them, newest
-    first (round_feed.feed)}."""
-    return {"schemaVersion": SCHEMA, "total": sum(1 for event in journal if event["kind"] == "round.began"),
-            "feed": round_feed.feed(journal, now, rounds)}
+    """The activity view (views.activity): {schemaVersion, rounds, total: the rounds the journal holds, feed: the last
+    rounds and the notices among them, newest first (round_feed.feed)}."""
+    return views.activity(None, rounds, journal=journal, now=now)
 
 
 def ago(seconds):
@@ -38,7 +39,7 @@ def row_lines(one):
     if one["kind"] == "notice":
         return [f"{clock(one['time'])}  {one['notice']}" + (f" by {one['by']}" if one.get("by") else "")
                 + (f": {one['why']}" if one.get("why") else "") + (f" (was held {one['was']})" if one.get("was") else "")]
-    came = "came back" if round_feed.came_back(one) else "landed" if round_feed.landed(one) else "tested"
+    came = "came back" if one["cameBack"] else "landed" if one["landed"] else "tested"
     lines = [f"{clock(one['time'])}  round {one['round']} at {(one.get('head') or '?')[:12]}: {came}"]
     for entry in one["entries"]:
         lines.append(f"    {entry['id']} {entry['state']}: {entry.get('subject') or entry.get('branch') or ''}"
@@ -181,12 +182,10 @@ def log(root, name=None, as_json=False, out=print):
 
 def trends_answer(root, journal, now, days=trends.SPANS[0]):
     """The core's period comparison and its daily figures, today's totals, gate durations and local lane baselines.
-    Days are local calendar days, today last; the journal may hold fewer than the requested period."""
-    daily = trends.daily(journal, now)
-    seconds = trends.gate_seconds(journal)
-    return {"schemaVersion": SCHEMA, "asOf": now, "today": trends.totals(journal, now),
-            "daily": daily, "period": trends.period(daily, days), "gateSeconds": seconds,
-            "durations": trends.durations(seconds), "baselines": trends.baselines(root)}
+    Days are local calendar days, today last; the journal may hold fewer than the requested period. The trends view
+    (views.trends), with when it was read (asOf) and the period days asks for (period)."""
+    found = views.trends(root, journal=journal, now=now)
+    return {**found, "asOf": now, "period": trends.period(found["daily"], days)}
 
 
 def trends_lines(answer):

@@ -6,7 +6,7 @@ import json
 import unittest
 from unittest.mock import patch
 import host_isolation  # noqa: F401
-from queuekeeper import cli, health, plugins, readings, views
+from queuekeeper import cli, health, plugins, queue_views, readings, views
 
 OBSERVED = {"devices": [
     {"name": "iPad", "state": "released", "connection": "connected", "transport": "wired", "mac": "worker", "here": False,
@@ -138,3 +138,72 @@ class Queue(unittest.TestCase):
             self.assertEqual(cli.view("queue", True, "/project"), 0)
         self.assertEqual(json.loads(printed.getvalue())["root"], "/project")
         self.assertEqual(views.lines("queue", answer), ["All quiet: Nothing is waiting.", "too few gate runs for a usual time", "0 testing, 0 waiting"])
+
+
+class Activity(unittest.TestCase):
+    """What a queue did, as the activity view gives it."""
+
+    JOURNAL = [{"kind": "entry.queued", "time": 1.0, "entry": "a", "subject": "Add a", "branch": "a"},
+               {"kind": "round.began", "time": 2.0, "round": "r1", "entries": ["a"], "head": "h1"},
+               {"kind": "gate.ended", "time": 5.0, "round": "r1", "lane": "gate", "role": "batch", "status": 1, "seconds": 3},
+               {"kind": "entry.failed", "time": 6.0, "entry": "a", "why": "its gate failed"},
+               {"kind": "queue.held", "time": 7.0, "why": "for the owner"},
+               {"kind": "round.began", "time": 8.0, "round": "r2", "entries": ["b"], "head": "h2"},
+               {"kind": "gate.ended", "time": 9.0, "round": "r2", "lane": "gate", "role": "batch", "status": 0, "seconds": 1},
+               {"kind": "entry.landed", "time": 10.0, "entry": "b", "landedAs": "c0ffee"}]
+
+    def test_each_round_carries_the_cores_judgments_of_it(self):
+        found = views.activity("/nowhere", journal=self.JOURNAL, now=20.0)
+        self.assertEqual((found["schemaVersion"], found["total"], found["rounds"]), (views.SCHEMA, 2, views.ROUNDS))
+        self.assertEqual([one.get("round") or one["notice"] for one in found["feed"]], ["r2", "queue.held", "r1"])
+        landed, _, back = found["feed"]
+        self.assertEqual((landed["cameBack"], landed["landed"], back["cameBack"], back["landed"]), (False, True, True, False))
+        self.assertEqual(([lane["outcome"] for lane in landed["lanes"]], [lane["outcome"] for lane in back["lanes"]]), (["passed"], ["failed"]))
+        self.assertEqual(views.activity("/nowhere", most=1, journal=self.JOURNAL, now=20.0)["feed"][0]["round"], "r2")
+
+    def test_the_command_reads_the_projects_and_its_lines_say_the_same_facts(self):
+        answer = views.activity("/nowhere", journal=self.JOURNAL, now=20.0)
+        printed = io.StringIO()
+        with patch.dict(views.VIEWS, {"activity": lambda root: {**answer, "root": str(root)}}), contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.view("activity", True, "/project"), 0)
+        self.assertEqual(json.loads(printed.getvalue())["root"], "/project")
+        # The words are those `qk queue activity` prints, whose JSON is this view too.
+        self.assertEqual(views.lines("activity", answer), [line for one in answer["feed"] for line in queue_views.row_lines(one)])
+        self.assertEqual(queue_views.activity_answer(self.JOURNAL, 20.0), answer)
+
+
+class Trends(unittest.TestCase):
+    """A queue's figures over time, as the trends view gives them."""
+
+    def test_the_figures_carry_the_cores_judgments_of_them(self):
+        now = 10 * 86400.0
+        journal = [{"kind": "gate.ended", "lane": "gate", "status": status, "seconds": seconds, "time": now - 600 + seconds}
+                   for status, seconds in ((0, 100), (0, 200), (1, 50), (0, 300))]
+        with patch.object(views.figures, "baselines", return_value=[{"lane": "gate", "runs": [[1, 60], [3, 62]], "staleSince": 2, "countedFrom": 3}]):
+            found = views.trends("/nowhere", journal=journal, now=now)
+        self.assertEqual(found["schemaVersion"], views.SCHEMA)
+        self.assertEqual((found["spans"], sorted(found["periods"])), ([7, 30], ["30", "7"]))
+        self.assertEqual(found["periods"]["7"], views.figures.period(found["daily"], 7))
+        self.assertEqual([run["outcome"] for run in found["gates"]], ["passed", "passed", "failed", "passed"])
+        self.assertEqual(found["macs"], [views.figures.THIS_MAC])
+        self.assertEqual(found["durations"], views.figures.durations([100, 200, 300]))
+        self.assertEqual(([point["counted"] for point in found["baselines"][0]["points"]], found["baselines"][0]["sinceStale"]), ([False, True], 1))
+
+    def test_every_repositorys_figures_are_summed_and_each_judged(self):
+        def part(landed, then):
+            totals = lambda count: {"landed": count, "cameBack": 0, "flaky": 0, "rounds": count, "medianGateSeconds": None}
+            return views.figures.judged({"today": totals(landed), "yesterday": totals(then), "gates": [], "landings": [],
+                                         "gateSeconds": [], "daily": [], "baselines": []})
+        found = views.trends_everywhere([("alpha", part(2, 1), None), ("beta", part(3, 3), None), ("gamma", None, "no queue")])
+        self.assertEqual((found["schemaVersion"], found["today"]["landed"], found["yesterday"]["landed"]), (views.SCHEMA, 5, 4))
+        self.assertEqual([(row["name"], (row.get("landedChange") or {}).get("direction"), row.get("busyness")) for row in found["repositories"]],
+                         [("alpha", "up", 4), ("beta", "same", 6), ("gamma", None, None)])
+        self.assertEqual(found["landedChange"]["direction"], "up")
+
+    def test_the_command_reads_the_projects(self):
+        printed = io.StringIO()
+        with patch.object(views.figures, "baselines", return_value=[]), contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.view("trends", True, "/nowhere"), 0)
+        found = json.loads(printed.getvalue())
+        self.assertEqual((found["schemaVersion"], found["spans"]), (views.SCHEMA, [7, 30]))
+        self.assertEqual(views.lines("trends", found), queue_views.trends_lines({**found, "period": found["periods"]["7"]}))

@@ -280,3 +280,43 @@ def baselines(root, entries=None):
                      "minSamples": settings.get("minSamples", lane_timing.MIN_SAMPLES) if "fail" in settings else None,
                      "staleSince": since, "countedFrom": recent[0][0] if recent else None})
     return rows
+
+
+def judged(figures):
+    """A repository's figures (totals today and yesterday, gate_runs, landings, gate_seconds, daily, baselines and
+    fewest), or every repository's at once (combined), with what the core judges of them: the periods a UI may show
+    (spans), each span's period (periods, by the span as text); each lane run's outcome, and its Mac, THIS_MAC when it
+    names none; the Macs in their order (macs); the passing gates' durations, or None with too few; each baseline's
+    runs as points, {at, seconds, counted}, and how many came after its stale mark (sinceStale); and how today's
+    landings moved from yesterday's at this time (landedChange)."""
+    daily, today, yesterday = figures.get("daily") or [], figures.get("today") or {}, figures.get("yesterday") or {}
+    gates = [{**run, "mac": run.get("mac") or THIS_MAC, "outcome": outcome(run.get("status"))} for run in figures.get("gates") or []]
+    return {**figures, "spans": list(SPANS), "periods": {str(span): period(daily, span) for span in SPANS},
+            "gates": gates, "macs": macs(gates), "durations": durations(figures.get("gateSeconds") or []),
+            "baselines": [{**one, "points": [{"at": at, "seconds": seconds,
+                                              "counted": counted([at, seconds], one.get("staleSince"), one.get("countedFrom"))}
+                                             for at, seconds in one.get("runs") or []],
+                           "sinceStale": since_stale(one.get("runs") or [], one.get("staleSince"))}
+                          for one in figures.get("baselines") or []],
+            "landedChange": change(today.get("landed"), yesterday.get("landed"), "more")}
+
+
+def combined(parts):
+    """Every repository's figures at once, from parts, [(name, its figures, None)] or (name, None, why it cannot be
+    read), judged (judged): the day's totals summed beside yesterday's, a row for each repository with its own day,
+    yesterday, gate times, how its landings moved (landedChange) and how busy it was (busyness), every lane run on the
+    Macs they share, landings summed by day and hour, and each day's counts summed with every repository's gate runs
+    as shares of its own usual time. A run and a baseline carry their repository's name."""
+    read = [(name, found) for name, found, _ in parts if found]
+    rows = [{"name": name, "error": why} if found is None else
+            {"name": name, "today": found["today"], "yesterday": found["yesterday"], "gateSeconds": found["gateSeconds"],
+             "landedChange": change(found["today"].get("landed"), (found.get("yesterday") or {}).get("landed"), "more"),
+             "busyness": busyness(found["today"])}
+            for name, found, why in parts]
+    tagged = lambda key: [{**one, "repository": name} for name, found in read for one in found.get(key) or []]
+    return judged({"today": summed([found["today"] for _, found in read]),
+                   "yesterday": summed([found["yesterday"] for _, found in read]), "repositories": rows,
+                   "gates": sorted(tagged("gates"), key=lambda run: run["began"]),
+                   "landings": summed_landings([found["landings"] for _, found in read]),
+                   "daily": summed_daily([found["daily"] for _, found in read]),
+                   "gateSeconds": [], "baselines": tagged("baselines"), "fewest": lane_timing.FEWEST})

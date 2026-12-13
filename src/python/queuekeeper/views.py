@@ -16,7 +16,7 @@ renamed or removed, without raising SCHEMA."""
 import os
 import time
 
-from . import health, host_health, plugins, readings, resources
+from . import health, host_health, plugins, readings, resources, round_feed, trends as figures
 
 SCHEMA = 1
 # Environment that puts a process in an admission namespace of its own, such as a test's, which is this Mac's alone.
@@ -145,9 +145,52 @@ def everywhere(parts):
     return {"schemaVersion": SCHEMA, "health": health.everywhere(parts)}
 
 
+ROUNDS = round_feed.ROUNDS  # the rounds the activity view carries unless more are asked for
+
+
+def journal_of(root, journal):
+    """journal, or the queue's at root, the main checkout's (health.queue_directory), when it is None."""
+    from . import events
+    return events.read(health.queue_directory(root)) if journal is None else journal
+
+
+def activity(root, most=ROUNDS, journal=None, now=None):
+    """What one repository's queue did, newest first (round_feed.feed): its last most rounds, each with its entries
+    and how each ended, whether any came back (cameBack) or landed (landed), its lanes, each with how it ended
+    (outcome), and its flaky tests; and the holds, resumes, closures and reopenings among them, each a notice with its
+    kind (notice), by, why, was and level. Beside them: total, how many rounds the journal holds, and rounds, most.
+    journal is the queue's events, read from root when not given."""
+    journal = journal_of(root, journal)
+    return {"schemaVersion": SCHEMA, "rounds": most, "total": sum(1 for event in journal if event["kind"] == "round.began"),
+            "feed": round_feed.feed(journal, time.time() if now is None else now, most)}
+
+
+def trends(root, journal=None, now=None):
+    """One repository's figures over time, by its journal (queuekeeper.trends): the totals from local midnight to now
+    (today) and yesterday's to this time of day (yesterday), today's lane runs (gates), landings by day and hour
+    (landings), the seconds of its recent passing gates (gateSeconds), each day's counts (daily), and each lane's
+    timing baseline on this Mac beside its recent passing runs (baselines), with the fewest runs a baseline needs
+    (fewest); and what the core judges of them (trends.judged): the periods (spans, periods), each run's outcome and
+    Mac, the Macs (macs), the gates' durations, each baseline's points and sinceStale, and landedChange."""
+    from . import lane_timing
+    journal, now = journal_of(root, journal), time.time() if now is None else now
+    return {"schemaVersion": SCHEMA, **figures.judged({
+        "today": figures.totals(journal, now), "yesterday": figures.totals(journal, now - 86400),
+        "gates": figures.gate_runs(journal, now), "landings": figures.landings(journal, now),
+        "gateSeconds": figures.gate_seconds(journal), "daily": figures.daily(journal, now),
+        "baselines": figures.baselines(root), "fewest": lane_timing.FEWEST})}
+
+
+def trends_everywhere(parts):
+    """Every repository's figures at once (trends.combined), from parts, [(name, its trends view, None)] or (name,
+    None, why it cannot be read): the trends view's fields, summed, with repositories, a row for each, its day beside
+    yesterday's, landedChange and busyness, or its error."""
+    return {"schemaVersion": SCHEMA, **figures.combined(parts)}
+
+
 # Each view by the name `qk view` takes; those in PROJECT take the project's root.
-VIEWS = {"devices": devices, "macs": macs, "queue": queue}
-PROJECT = {"queue"}
+VIEWS = {"devices": devices, "macs": macs, "queue": queue, "activity": activity, "trends": trends}
+PROJECT = {"queue", "activity", "trends"}
 
 
 def lines(name, answer):
@@ -184,4 +227,8 @@ def lines(name, answer):
         found.append(f"{len(answer['testing'])} testing, {len(answer['pending'])} waiting")
         found += [f"{one['level']}: {one['title']}: {one['text']}" for one in answer["attention"]]
         return found
+    if name in ("activity", "trends"):  # the words `qk queue activity` and `qk queue trends` print
+        from . import queue_views
+        if name == "trends": return queue_views.trends_lines({**answer, "period": answer["periods"][str(answer["spans"][0])]})
+        return [line for one in answer["feed"] for line in queue_views.row_lines(one)] or ["No round has run yet."]
     raise KeyError(name)

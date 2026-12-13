@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
-from queuekeeper import cli, events, health, host_health, landing_estimate, lane_timing, plugins, merge_queue as mq, readings, resources, trends, views, visibility
+from queuekeeper import cli, events, health, host_health, landing_estimate, lane_timing, plugins, merge_queue as mq, readings, resources, round_feed, trends, views, visibility
 from queuekeeper import __version__ as queuekeeper_version
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
@@ -513,12 +513,15 @@ class Panels(Fixture):
         runs = [{"began": 100.0, "ended": 400.0, "lane": "gate", "status": 1, "mac": "studio", "log": "r-gate.log", "repository": "alpha"},
                 {"began": 50.0, "ended": 90.0, "lane": "docs", "status": 0, "mac": None, "log": None, "repository": "beta"}]
         totals = lambda landed: {"landed": landed, "cameBack": 0, "flaky": 0, "rounds": landed, "medianGateSeconds": None}
-        answer = {"daily": [day(2, 1)] * 7 + [day(4)] * 7, "gates": runs, "gateSeconds": [240, 250, 260],
+        row = lambda name, today, yesterday: {"name": name, "today": today, "yesterday": yesterday, "busyness": trends.busyness(today),
+                                              "landedChange": trends.change(today["landed"], yesterday["landed"], "more")}
+        # The judgments are the core's (trends.judged), as the trends view gives them.
+        answer = trends.judged({"daily": [day(2, 1)] * 7 + [day(4)] * 7, "gates": runs, "gateSeconds": [240, 250, 260],
                   "landings": [{"day": 0.0, "hours": [1] + [0] * 23}], "fewest": 5,
                   "baselines": [{"lane": "gate", "runs": [[10, 60], [30, 62]], "baseline": None, "fail": "+2m", "failSeconds": None,
                                  "minSamples": 5, "staleSince": 20, "countedFrom": 30}],
-                  "repositories": [{"name": "quiet", "today": totals(0), "yesterday": totals(0)}, {"name": "gone", "error": "no queue"},
-                                   {"name": "busy", "today": totals(3), "yesterday": totals(1)}]}
+                  "repositories": [row("quiet", totals(0), totals(0)), {"name": "gone", "error": "no queue"},
+                                   row("busy", totals(3), totals(1))]})
         found = history.present(answer, {"span": "7"}, several=True)
         period = found["period"]
         self.assertEqual((period["heading"], period["spans"]), ("Over the last 7 days", [7, 30]))
@@ -878,7 +881,7 @@ class Panels(Fixture):
         at(10, "entry.landed", entry="b", subject="Add b", landedAs="0123456789abcdef")
         at(3 * 86400, "entry.landed", entry="old", landedAs="f" * 40)
         at(3 * 86400, "gate.ended", lane="gate", status=0, seconds=1800)
-        with patch.object(history.time, "time", return_value=now): found = history.data(self.one, {})
+        with patch.object(history.views.time, "time", return_value=now): found = history.data(self.one, {})
         self.assertEqual(found["today"], {"landed": 1, "cameBack": 1, "failed": 1, "conflict": 0, "removed": 0, "flaky": 1,
                                           "rounds": 1, "medianGateSeconds": 900})
         now = time.time()
@@ -982,7 +985,9 @@ class Panels(Fixture):
                  "flaky": [{"test": "t.T.test_x", "issue": "https://x/issues/7"}]}
         one = {"kind": "round", "time": 40.0, "round": "r0", "head": None, "lanes": [], "flaky": [],
                "entries": [{"id": "e0", "subject": "Fix", "branch": "b", "state": "landed", "landedAs": "c" * 40}]}
-        found = activity.present({"feed": [batch, {"kind": "notice", "time": 45.0, "text": "held", "level": "warning"}, one], "total": 70})
+        # The judgments are the core's (round_feed.judged), as the activity view gives them.
+        found = activity.present({"feed": [round_feed.judged(batch), {"kind": "notice", "time": 45.0, "text": "held", "level": "warning"},
+                                           round_feed.judged(one)], "total": 70})
         first = found["feed"][0]
         self.assertEqual((first["back"], first["landed"], first["pills"], first["together"], first["landedAs"]),
                          (True, True, [{"tone": "landed", "text": "1 landed"}, {"tone": "failed", "text": "2 came back"}], "3 entries tested together", None))

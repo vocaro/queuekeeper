@@ -69,7 +69,7 @@ FROZEN = "COMPARISON_CHECKOUT" in globals()
 sys.path.insert(0, str(CHECKOUT / "src/python"))
 from queuekeeper.checkout import activate
 activate(CHECKOUT)
-from queuekeeper import health, host_health, landing_estimate, lane_timing, views  # noqa: E402
+from queuekeeper import health, host_health, landing_estimate, lane_timing, round_feed, trends, views  # noqa: E402
 from queuekeeper.remote import DISPATCHER  # noqa: E402
 from queuekeeper_dashboard import panels, server  # noqa: E402
 
@@ -469,7 +469,12 @@ def others():
 MADE_UP = {REPOSITORY: PANELS, **others()}
 # Each queue's stack of when what it tests and what waits may land, as the queue view gives it (views.queue's
 # blocks, landing_estimate.stack); what each queue's answer says of itself, its sections among it, is the panel's own work.
+# Each one's Trends and Activity figures as the trends and activity views give them, judged by the core
+# (trends.judged, round_feed.judged); what the page says of them is the panels' own work.
 for name, found in MADE_UP.items():
+    found["history"] = {"schemaVersion": views.SCHEMA, **trends.judged(found["history"])}
+    for one in found["activity"]["feed"]:
+        if one["kind"] == "round": round_feed.judged(one)
     testing, pending = panels.load("queue").split(found["queue"])
     found["queue"]["blocks"] = landing_estimate.stack((found["queue"].get("round") or {}).get("gates"), testing,
                                                       sorted(pending, key=lambda one: one.get("submitted") or 0),

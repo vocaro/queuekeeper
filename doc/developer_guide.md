@@ -2902,13 +2902,18 @@ judgment as its `qk` command: the Farm tab once took the iPad for disconnected b
 `devicectl` a second way for it, while `qk devices status` judged reach from every Mac.
 
 `qk queue activity` and `qk queue log` print two of these judgments with no dashboard, from
-`queue_views.py` in the core: the feed `round_feed.feed` builds (`{schemaVersion, total, feed}`), and a
+`queue_views.py` in the core: the activity view, the feed `round_feed.feed` builds with each round's `cameBack`
+and `landed` and each lane's `outcome` (`{schemaVersion, rounds, total, feed}`), which `qk view activity` and
+the Activity tab read too, and a
 log's `log_index.outcome`, failures, summary and reruns (`{schemaVersion, name, outcome, failures, ...}`).
 The JSON holds the core's judgments alone: the dashboard's pills, chips and links stay in its panels. The
 text is plain words, built in `queue_views`, not the dashboard's. `qk queue trends [--days 7|30]`
 prints `trends.period` beside `daily` and `totals`, passing gate seconds and their `durations`, and
-local lane `baselines`. Its versioned JSON keeps those core answers, including missing history,
-without dashboard presentation fields. The chosen period includes today, using local midnights.
+local lane `baselines`: the trends view, with `asOf` and the period asked for. The view (`qk view trends`, which
+the Trends tab reads, and `views.trends_everywhere` for every repository at once, `trends.combined`) gives every
+span's period (`periods`), each lane run's `outcome` and Mac, the `macs`, each baseline's `points` with whether
+it counts and `sinceStale`, and `landedChange` (`trends.judged`). Its versioned JSON keeps those core answers,
+including missing history, without dashboard presentation fields. The chosen period includes today, using local midnights.
 
 ### The Now tab's sections
 
