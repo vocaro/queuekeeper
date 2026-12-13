@@ -49,10 +49,11 @@ def imports(source, module, package=False):
 UIS = ("queuekeeper_dashboard", "queuekeeper_mcp", "queuekeeper_notify", "queuekeeper_watch")
 # What a UI may use of the core that is no judgment: the views, the version, and its own feature's settings.
 OPEN = frozenset({"queuekeeper", "queuekeeper.views", "queuekeeper.__version__", "queuekeeper.visibility"})
+# How a UI's own long-running process, the dashboard's server, restarts itself when the checkout it runs from moves:
+# running the process, which reads nothing of the queue; what the UI shows of it comes from a view (views.about).
+RUNNING = frozenset({"queuekeeper.restartable"})
 # The plugin hooks a UI may register its commands and hooks in; any other is a read of the core's.
 REGISTERING = frozenset({"COMMANDS", "AFTER_EVENT", "HOST_COMMAND"})
-# Each UI module's reads of the core other than through a view, while they move to views: a list that only shrinks.
-VIEW_DEBT = ROOT / "tests/architecture/view_debt.json"
 
 
 def core_reads(source, module, package=False):
@@ -64,7 +65,7 @@ def core_reads(source, module, package=False):
         top = ".".join(parts[:2])
         if top == "queuekeeper.plugins":
             if len(parts) > 2 and parts[2] not in REGISTERING: found.add(".".join(parts[:3]))
-        elif top not in OPEN:
+        elif top not in OPEN | RUNNING:
             found.add(top)
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "plugins" \
@@ -139,19 +140,14 @@ def violations(source, module, package=False):
 
 class Packages(unittest.TestCase):
     def test_a_ui_reads_the_core_through_its_views_alone(self):
-        found, debt = ui_reads(), json.loads(VIEW_DEBT.read_text())["debt"]
-        added = {module: sorted(set(reads) - set(debt.get(module, []))) for module, reads in found.items()}
-        self.assertEqual({module: reads for module, reads in added.items() if reads}, {},
+        self.assertEqual(ui_reads(), {},
                          "A UI reads the core other than through queuekeeper.views. Add the view it needs to views.py "
                          "(and `qk view` prints it), or, for a plugin hook, register through one of REGISTERING")
-        paid = {module: sorted(set(reads) - set(found.get(module, []))) for module, reads in debt.items()}
-        self.assertEqual({module: reads for module, reads in paid.items() if reads}, {},
-                         f"A UI no longer reads these: take them out of {VIEW_DEBT.name}, which only shrinks")
 
     def test_the_view_rule_finds_each_way_to_read_the_core(self):
         source = ("from queuekeeper import views, plugins, health\nfrom queuekeeper.merge_queue import slug\n"
                   "import queuekeeper.farm\nplugins.COMMANDS.append(1)\nplugins.DEVICES.observations()\n"
-                  "from queuekeeper import __version__, visibility\n")
+                  "from queuekeeper import __version__, visibility, restartable\n")
         self.assertEqual(core_reads(source, "queuekeeper_dashboard.panels.example"),
                          {"queuekeeper.health", "queuekeeper.merge_queue", "queuekeeper.farm", "queuekeeper.plugins.DEVICES"})
 

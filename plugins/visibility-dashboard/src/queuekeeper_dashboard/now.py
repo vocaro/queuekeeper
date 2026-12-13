@@ -7,7 +7,7 @@ and how pressing it is are decided here. A renderer fills in only what ticks or 
 times the sections give it (at)."""
 import re
 
-from queuekeeper import landing_estimate, lane_timing
+from queuekeeper import views
 
 ROLES = {"batch": "Current batch", "stacked": "Testing ahead"}
 # A sign at one of these levels is quiet: the verdict already says it, so a renderer may leave it out.
@@ -62,8 +62,8 @@ def at(when, how):
 
 def short_range(low, high):
     """A usual range as briefly as it reads: 18–20m where both ends are whole minutes under an hour, else as
-    lane_timing.range_words says it (1h–1h 5m, or 12m once)."""
-    words = lane_timing.range_words(low, high)
+    views.range_words says it (1h–1h 5m, or 12m once)."""
+    words = views.range_words(low, high)
     both = re.fullmatch(r"(\d+)m–(\d+)m", words)
     return f"{both[1]}–{both[2]}m" if both else words
 
@@ -127,7 +127,8 @@ def entry_row(found, repository, several=False):
     for key in ("session", "place"):
         if found.get(key): row[key] = found[key]
     if estimate: row["landing"] = landing(estimate)
-    if estimate and estimate.get("unknown"): row["landingBrief"] = landing_estimate.brief(estimate["unknown"])
+    # A few words for why it is unknown, as the queue view gives them (views.landing: brief).
+    if estimate and estimate.get("brief"): row["landingBrief"] = estimate["brief"]
     if several and found.get("repository"): row["tag"] = tag(repository)
     return row
 
@@ -153,7 +154,7 @@ def gate_tile(found, usual, round_, repository, several=False):
     if found.get("lane") == "gate" and usual and number(began):
         low, high = usual["low"], usual["high"]
         tile["bar"] = {"from": began, "low": low, "high": high, "lateAt": began + high,
-                       "text": [f"Usually {lane_timing.range_words(low, high)} (", at(began + high, "time"), ")"],
+                       "text": [f"Usually {views.range_words(low, high)} (", at(began + high, "time"), ")"],
                        "usual": f"usually {short_range(low, high)}", "due": ["ends ~", at(began + high, "time")]}
         # For a renderer short of room, all that the bar does not say: how far the gate has got, or that it waits.
         brief = "Waiting for a Mac" if found.get("waiting") else found.get("phase")

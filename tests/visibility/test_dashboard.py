@@ -63,7 +63,7 @@ class PublicAdmissionIDs(unittest.TestCase):
 
     def test_readable_names_are_persistent_collision_checked_and_follow_requests_into_running(self):
         reading = {"hosts": [{"role": "here", "waiters": [
-            {"identity": "place", "label": "Fix share sheet (#42)", "origin": {"branch": "codex/fix-share-sheet"}}]}]}
+            {"identity": "place", "label": "Fix share sheet (#42)", "slug": "issue-42-fix-share-sheet"}]}]}
         with patch.object(admission_ids.secrets, "randbelow", return_value=7318):
             first = admission_ids.names_for(reading)
         self.assertEqual(first["place"], "qk7318-issue-42-fix-share-sheet")
@@ -73,17 +73,15 @@ class PublicAdmissionIDs(unittest.TestCase):
         reading["hosts"][0] = {"role": "here", "holders": [{"identity": "request", "label": "changed metadata"}]}
         self.assertEqual(admission_ids.names_for(reading)["request"], first["place"])
         reading["hosts"][0]["holders"].append({"identity": "different", "label": "Fix share sheet (#42)",
-                                              "origin": {"branch": "codex/fix-share-sheet"}})
+                                              "slug": "issue-42-fix-share-sheet"})
         with patch.object(admission_ids.secrets, "randbelow", side_effect=[7318, 7319]):
             names = admission_ids.names_for(reading)
         self.assertEqual(names["different"], "qk7319-issue-42-fix-share-sheet")
         self.assertEqual(json.loads(self.path.read_text())["request"], first["place"])
 
-    def test_command_names_use_repository_and_action_when_the_branch_is_generic(self):
-        self.assertEqual(admission_ids.slug({"label": "/Applications/Xcode.app/bin/xcodebuild build -project App.xcodeproj",
-            "origin": {"repository": "ExampleProject", "branch": "main"}}), "exampleproject-xcodebuild-build")
-        self.assertEqual(admission_ids.slug({"label": "Fix layout (vocaro/queuekeeper#91)",
-            "origin": {"branch": "worktree-agent-abc123"}}), "issue-91-fix-layout-vocaro-queuekeeper-91")
+    def test_a_name_is_the_slug_the_macs_view_gives(self):
+        self.assertEqual(admission_ids.slug({"slug": "exampleproject-xcodebuild-build"}), "exampleproject-xcodebuild-build")
+        self.assertEqual(admission_ids.slug({"label": "unnamed"}), "work")
 
     def test_friendly_and_legacy_links_resolve_to_the_same_live_admission(self):
         names = {"request-1": "qk7318-project-tests", "place-1": "qk7318-project-tests"}
@@ -319,7 +317,7 @@ class Panels(Fixture):
         self.assertEqual((shown["session"], shown["landing"]),
                          ("s1", {"from": 1060, "to": 1300, "rounds": 1, "basis": known["basis"]}))
         unknown = queue.entry(waiting({"unknown": "the queue is held"}))
-        self.assertEqual((unknown["landing"], "session" in unknown), ({"unknown": "the queue is held"}, False))
+        self.assertEqual((unknown["landing"], "session" in unknown), ({"unknown": "the queue is held", "brief": "can't tell yet"}, False))
         # A settled entry, and one an older Queuekeeper queued, has neither.
         plain = queue.entry({"id": "x", "state": "landed"})
         self.assertEqual({"session", "landing"} & set(plain), set())
@@ -1019,7 +1017,7 @@ class Panels(Fixture):
         self.assertIsNone(history.summary(self.one))
 
     def test_a_snapshot_serves_every_panel_for_a_moment_and_the_journal_until_it_changes(self):
-        with patch.object(repository.merge_queue, "snapshot", wraps=mq.snapshot) as read:
+        with patch.object(mq, "snapshot", wraps=mq.snapshot) as read:
             for _ in range(5): self.one.snapshot()
             self.assertEqual(read.call_count, 1)
             self.one.read_at -= repository.FRESH + 1
@@ -1027,7 +1025,7 @@ class Panels(Fixture):
             self.assertEqual(read.call_count, 2)
         directory = mq.Queue(self.repo).directory
         events.emit(directory, "queue.resumed")
-        with patch.object(repository.events, "read", wraps=events.read) as read:
+        with patch.object(events, "read", wraps=events.read) as read:
             self.assertEqual(len(self.one.events()), 1)
             self.one.events()
             self.assertEqual(read.call_count, 1)
@@ -1417,7 +1415,7 @@ class Command(Fixture):
         state = mq.snapshot(self.repo)
         for entry, session in zip(state["waiting"], ("other-chat", "mine-chat")):
             entry["agentSession"] = session
-        with patch.object(repository.merge_queue, "snapshot", return_value=state), \
+        with patch.object(mq, "snapshot", return_value=state), \
                 patch.object(readings, "start"), patch.object(farm, "STATE", dict(farm.STATE)), \
                 patch.object(queue, "DOCTOR", {}), patch.object(queue, "UNASKED", queue.UNASKED):
             claude = command.pane(self.repo, "", "mine-chat")
@@ -1445,7 +1443,7 @@ class Command(Fixture):
             with patch("sys.stdout", printed), patch("sys.stderr", errors), \
                     patch.object(farm, "refresh", side_effect=AssertionError("a Mac was asked")) as refresh, \
                     patch.object(mq, "diagnose", side_effect=AssertionError("doctor ran")) as diagnose, \
-                    patch.object(repository.merge_queue, "snapshot", return_value=state), \
+                    patch.object(mq, "snapshot", return_value=state), \
                     patch.object(readings, "start", side_effect=started.append):
                 self.assertEqual(cli.main(["--project", str(self.repo), "dashboard", "now", *words]), 0, errors.getvalue())
             self.assertFalse(refresh.called or diagnose.called)

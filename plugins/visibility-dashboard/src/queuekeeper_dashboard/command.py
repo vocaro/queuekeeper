@@ -1,7 +1,7 @@
 """`qk dashboard now`: the Now tab's sections (now) printed as JSON, with no server running, for a UI that draws them.
 
 It reads the queue's snapshot and journal, and the Macs', the devices' and doctor's readings as Queuekeeper last kept
-them (queuekeeper.readings), the same whether or not the dashboard's server runs. It reads none of those itself, which
+them (views.kept), the same whether or not the dashboard's server runs. It reads none of those itself, which
 takes seconds; when they are old it starts a reading in a process of its own, which the next call has. Before any is
 kept, the verdict's signs of the Macs and devices are unknown, and with nothing running or waiting they leave an idle
 queue quiet rather than unknown (health.assess's unasked).
@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 import time
 
-from queuekeeper import git_state, readings
+from queuekeeper import views
 from . import panels, registry, repository
 
 HELP = "print what the dashboard's Now tab shows, as JSON, without serving it"
@@ -23,18 +23,18 @@ def from_kept(roots):
     """Give this process's panels the readings Queuekeeper keeps (see above), starting a new reading when they are
     old, and keep the panels from starting readings of their own."""
     farm, queue = panels.load("farm"), panels.load("queue")
-    found = readings.ask(roots)
-    fleet = found.get("fleet") or {}
+    found = views.kept(*roots)
+    fleet = found["fleet"] or {}
     queue.UNASKED = True
     with farm.LOCK:
         farm.STATE.update(busy=True, detail=fleet.get("detail") or {}, devices=fleet.get("devices"), at=fleet.get("at") or 0.0)
     with queue.DOCTOR_LOCK:
-        for root in roots: queue.DOCTOR[root] = {"findings": readings.doctor_of(found, root), "at": 0.0, "busy": True}
+        for root in roots: queue.DOCTOR[root] = {"findings": found["doctor"][str(root)], "at": 0.0, "busy": True}
 
 
 def repositories_at(project):
     folder = Path(project or ".").resolve()
-    root = git_state.main_checkout(folder) or folder
+    root = Path(views.place(folder)["root"])
     here = root if (root / ".git").is_dir() else None
     # Use the same names as the server so each picker and link resolves to the same place.
     known = repository.named(dict.fromkeys([*([here] if here else []), *registry.known()]))

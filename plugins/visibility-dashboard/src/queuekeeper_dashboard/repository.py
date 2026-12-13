@@ -3,7 +3,7 @@ from pathlib import Path
 import threading
 import time
 
-from queuekeeper import events, merge_queue
+from queuekeeper import views
 
 FRESH = 1.0  # seconds a snapshot serves every panel that asks, however many tabs poll
 RECENT = 20
@@ -26,16 +26,15 @@ class Repository:
     def snapshot(self):
         with self.lock:
             if self.state is None or time.monotonic() - self.read_at > FRESH:
-                self.state, self.read_at = merge_queue.snapshot(self.root, RECENT), time.monotonic()
+                self.state, self.read_at = views.snapshot(self.root, RECENT), time.monotonic()
             return self.state
 
     def events(self):
         """The journal's events, oldest first, read again only when its file has changed."""
         with self.lock:
-            try: stat = events.path_of(self.directory).stat()
-            except OSError: return self.journal
-            mark = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-            if mark != self.journal_mark: self.journal_mark, self.journal = mark, events.read(self.directory)
+            found = views.journal(None, known=self.journal_mark, directory=self.directory)
+            if found["mark"] is None: return self.journal
+            if found["events"] is not None: self.journal_mark, self.journal = found["mark"], found["events"]
             return self.journal
 
 

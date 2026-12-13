@@ -37,7 +37,7 @@ import time
 from urllib.parse import parse_qsl, unquote, urlsplit
 import webbrowser
 
-from queuekeeper import git_state, restartable
+from queuekeeper import restartable, views
 from . import HELP, panels, registry, repository
 
 PORT, BIND = 8750, "127.0.0.1"
@@ -268,7 +268,7 @@ def main(argv, project=None):
     roots = []
     for folder in [Path(project or "."), *args.repositories]:
         folder = folder.resolve()
-        root = git_state.main_checkout(folder) or folder
+        root = Path(views.place(folder)["root"])
         if (root / ".git").is_dir(): roots.append(root)
         elif folder != Path(project or ".").resolve():
             print(f"queuekeeper: {folder} is no checkout of a repository", file=sys.stderr)

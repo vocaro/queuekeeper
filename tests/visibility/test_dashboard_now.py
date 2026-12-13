@@ -25,7 +25,7 @@ def waiting():
              "landing": {"from": 3600, "to": 7200, "rounds": 1, "basis": ["x"]}},
             {"id": "a2", "state": "testing", "subject": "Two", "submitted": 110.0, "session": "s2"},
             {"id": "a3", "state": "queued", "subject": "Three", "submitted": 120.0, "session": "s2",
-             "landing": {"unknown": "the queue is held"}},
+             "landing": {"unknown": "the queue is held", "brief": "can't tell yet"}},  # as views.landing gives it
             {"id": "a4", "state": "queued", "submitted": 130.0, "session": "s1"}]
 
 
