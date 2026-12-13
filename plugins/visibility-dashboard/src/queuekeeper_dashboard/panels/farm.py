@@ -8,7 +8,7 @@ import math
 import threading
 import time
 
-from queuekeeper import readings, views
+from queuekeeper import views
 from .. import admission_ids, now as words
 
 TITLE, ORDER = "Farm", 20
@@ -35,17 +35,12 @@ def project_of(found):
 
 
 def refresh():
-    macs = read_macs()
     with LOCK: last = STATE["detail"]
-    if macs["read"] and macs["conditions"] is None and last:
-        # The Macs' conditions could not be read again: the last ones read stand, judged as the view judges them.
-        macs = views.macs(lambda: {"hosts": macs["hosts"]}, lambda: last)
+    # The fleet view reads the Macs and the devices, lets the last conditions stand when they cannot be read again,
+    # and keeps them for every process, so that `qk dashboard now` has them while this server reads them.
+    found = views.fleet(last, read_macs, read_devices)
+    macs, devices = found["macs"], found["devices"]
     reading, error, detail = (macs if macs["read"] else None), macs["error"], macs["conditions"]
-    devices = read_devices()
-    # Kept for every process, so that `qk dashboard now` has them while this server reads them.
-    if detail is not None:
-        try: readings.store_fleet(detail, devices)
-        except OSError: pass
     with LOCK:
         STATE["devices"] = devices
         if reading is not None: STATE["reading"] = reading

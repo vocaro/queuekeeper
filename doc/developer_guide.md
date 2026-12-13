@@ -2894,6 +2894,8 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
 - **The reads that came before the rule** are listed in `tests/architecture/view_debt.json`, by UI module. The list
   only shrinks: move a read to a view and take it out. The test fails both on a read the list lacks and on an entry
   no module reads any more.
+- **The Farm tab** reads the Macs and devices through `views.fleet`, which keeps what it read for every process
+  (`readings.store_fleet`) and lets the last conditions stand when the Macs cannot be read again.
 - **Notify and watch** read nothing else. `views.place` finds the queue of the repository a folder is in (its main
   checkout from a linked worktree), `views.journal` gives the journal's events with a mark that changes with it, so
   that watch reads it again only once it has changed, and notify's look for a stuck queue reads `views.diagnosis`,

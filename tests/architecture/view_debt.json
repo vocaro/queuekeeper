@@ -15,9 +15,6 @@
     "queuekeeper_dashboard.panels.about": [
       "queuekeeper.restartable"
     ],
-    "queuekeeper_dashboard.panels.farm": [
-      "queuekeeper.readings"
-    ],
     "queuekeeper_dashboard.repository": [
       "queuekeeper.events",
       "queuekeeper.merge_queue"
