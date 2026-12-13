@@ -10,6 +10,8 @@ import time
 # conclusion about idleness is made across a host sleep or a delayed/unavailable observation.
 INTERVAL = 1.0
 DIAGNOSTIC_LIMIT = 1024
+# How many of the slowest process censuses a retained receipt keeps.
+CENSUS_SLOWEST = 5
 
 
 def policy(lane, label=None, group=None):
@@ -148,6 +150,8 @@ class Monitor:
         self.cpu_query_timing = {"samples": 0, "totalSeconds": 0.0, "maximumSeconds": 0.0}
         self.cpu_unavailable_samples, self.last_cpu_unavailable = {}, None
         self.cpu_gone = {"samples": 0, "identities": 0, "reused": 0, "last": None}
+        self.census_timing = {"samples": 0, "failedSamples": 0, "slowSamples": 0, "totalWallSeconds": 0.0,
+                              "maximumWallSeconds": 0.0, "totalThreadCpuSeconds": 0.0, "paths": {}, "slowest": []}
         self.log_unavailable_samples, self.last_log_unavailable = {}, None
         self.publication_failures, self.last_publication_failure = 0, None
         self.live_mirror_failures, self.last_live_mirror_failure = 0, None
@@ -245,6 +249,30 @@ class Monitor:
         self.cpu_gone["reused"] += len(reused)
         self.cpu_gone["last"] = {"observedAt": time.time(), "missingPids": missing[:16], "reusedPids": reused[:16]}
 
+    def record_census(self, timing):
+        """One process census (processes.timed_snapshot) by the path that ran: a count, totals, the maximum, and
+        the slowest few with the wall seconds, this thread's CPU seconds and the underlying call's. A census
+        slower than one interval is a slow sample. No PID is kept, as with the other counters."""
+        census = self.census_timing
+        wall = timing["wallSeconds"]
+        census["samples"] += 1
+        census["failedSamples"] += bool(timing.get("failed"))
+        census["slowSamples"] += wall > INTERVAL
+        census["totalWallSeconds"] += wall
+        census["maximumWallSeconds"] = max(census["maximumWallSeconds"], wall)
+        census["totalThreadCpuSeconds"] += timing["threadCpuSeconds"]
+        path = timing.get("path", "unknown")
+        by_path = census["paths"].setdefault(path, {"samples": 0, "totalWallSeconds": 0.0, "maximumWallSeconds": 0.0})
+        by_path["samples"] += 1
+        by_path["totalWallSeconds"] += wall
+        by_path["maximumWallSeconds"] = max(by_path["maximumWallSeconds"], wall)
+        slowest = census["slowest"]
+        if len(slowest) < CENSUS_SLOWEST or wall > slowest[-1]["wallSeconds"]:
+            slowest.append({"observedAt": time.time(), **{key: value for key, value in timing.items()
+                                                          if isinstance(value, (bool, int, float, str))}})
+            slowest.sort(key=lambda row: -row["wallSeconds"])
+            del slowest[CENSUS_SLOWEST:]
+
     def record_cpu_unavailable(self, reason, evidence):
         self.cpu_unavailable_samples[reason] = self.cpu_unavailable_samples.get(reason, 0) + 1
         self.last_cpu_unavailable = {"reason": reason, "observedAt": time.time(), **evidence}
@@ -265,6 +293,7 @@ class Monitor:
         try:
             retained = {**self.last, "samplingGapSamples": self.sampling_gaps,
                         "cpuQueryTiming": self.cpu_query_timing,
+                        "censusTiming": self.census_timing,
                         "cpuUnavailableSamples": self.cpu_unavailable_samples,
                         "cpuGoneIdentities": self.cpu_gone,
                         "logUnavailableSamples": self.log_unavailable_samples,

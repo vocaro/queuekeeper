@@ -5,6 +5,7 @@ import os
 import json
 from pathlib import Path
 import re
+import resource
 import select
 import signal
 import subprocess
@@ -88,6 +89,24 @@ LSTART_WIDTH = 28
 C_TIMES = re.compile(r"(?:|C|POSIX|C\..*|en_US(?:\..*)?)")
 
 
+# What the latest snapshot says of how it was taken, for timed_snapshot: the path that ran, and the seconds of the
+# underlying call. It is per thread, because parallel lanes supervise on threads of one process (parallel.py), and
+# one thread's census must not overwrite another's between snapshot() and its report.
+_census = threading.local()
+
+
+def census_detail():
+    """This thread's snapshot detail, created empty on first use."""
+    if not hasattr(_census, "detail"): _census.detail = {}
+    return _census.detail
+
+
+def kernel_locale():
+    """Whether this Mac's locale prints a start as the kernel's reading of one does (see C_TIMES)."""
+    return sys.platform == "darwin" and bool(C_TIMES.fullmatch(
+        os.environ.get("LC_ALL") or os.environ.get("LC_TIME") or os.environ.get("LANG") or ""))
+
+
 def kernel_table():
     """snapshot's listing from the kernel's process table, with no process started, or None when this Mac's locale
     would have ps print a start differently or the kernel cannot be read: ps then lists them.
@@ -96,10 +115,9 @@ def kernel_table():
     80 ms for as long as each command runs, here and in every lane and test process under it: in one merge-queue test, 201
     samples took 10 s of its 24 (vocaro/queuekeeper#257). This one takes 2.4 ms. Rows are byte for byte ps's, its
     padding too, and the kernel's own PID 0, which ps -ax leaves out, is left out."""
-    if sys.platform != "darwin" or not C_TIMES.fullmatch(
-            os.environ.get("LC_ALL") or os.environ.get("LC_TIME") or os.environ.get("LANG") or ""):
-        return None
+    if not kernel_locale(): return None
     import ctypes
+    sysctl_began = time.monotonic()
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         mib = (ctypes.c_int * 4)(1, 14, 0, 0)  # CTL_KERN, KERN_PROC, KERN_PROC_ALL
@@ -114,6 +132,7 @@ def kernel_table():
             return None
     except (OSError, AttributeError):
         return None
+    census_detail()["callSeconds"] = time.monotonic() - sysctl_began
     if size.value == 0 or size.value % KINFO_SIZE: return None
     raw, result, number = found.raw[:size.value], {}, partial(int.from_bytes, byteorder=sys.byteorder, signed=True)
     for at in range(0, size.value, KINFO_SIZE):
@@ -129,12 +148,23 @@ def kernel_table():
 def snapshot():
     """Every process on this Mac, {PID: (parent, group, start as ps -o lstart= prints it)}: from the kernel's table
     (kernel_table), or from ps where that cannot be read."""
+    tried = time.monotonic()
     table = kernel_table()
-    if table is not None: return table
+    if table is not None:
+        census_detail().update(path="kernel", processes=len(table))
+        return table
+    census_detail().update(path="ps", fallback="kernel-unreadable" if kernel_locale() else "locale",
+                         kernelSeconds=time.monotonic() - tried)
+    census_detail().pop("callSeconds", None)
     # A stop sent to this whole process tree, as an agent's task stop sends it, can end ps too.
+    ps_began = time.monotonic()
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
     for _attempt in range(3):
         listed = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,lstart="], capture_output=True, text=True)
         if listed.returncode >= 0: break
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    census_detail().update(callSeconds=time.monotonic() - ps_began,
+                         childCpuSeconds=(after.ru_utime + after.ru_stime) - (children.ru_utime + children.ru_stime))
     if listed.returncode:
         raise subprocess.CalledProcessError(listed.returncode, listed.args, listed.stdout, listed.stderr)
     output = listed.stdout
@@ -143,7 +173,25 @@ def snapshot():
         parts = line.split(maxsplit=3)
         if len(parts) == 4:
             result[int(parts[0])] = (int(parts[1]), int(parts[2]), parts[3])
+    census_detail()["processes"] = len(result)
     return result
+
+
+def timed_snapshot(report):
+    """snapshot(), with its timing told to report: the wall seconds around it, this thread's CPU seconds in
+    it, the path that ran (kernel, or ps with why), and the seconds of the underlying call. Wall time well
+    beyond the thread's CPU and the call means the supervisor was not running, which is scheduler delay;
+    wall time in the call itself is the kernel or ps being slow, or the call being descheduled."""
+    census_detail().clear()
+    began, thread = time.monotonic(), time.thread_time()
+    failed = True
+    try:
+        listed = snapshot()
+        failed = False
+        return listed
+    finally:
+        report({"wallSeconds": max(0.0, time.monotonic() - began), "threadCpuSeconds": max(0.0, time.thread_time() - thread),
+                "failed": failed, **census_detail()})
 
 
 def descendants(current, roots):
@@ -476,6 +524,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
         if on_start is not None: os.close(held_gate); os.close(tell)
     note(root=child.pid, spaces=[child.pid])
     if progress is not None: progress.root = child.pid
+    census_timing = progress.record_census if progress is not None else (lambda _timing: None)
     # Each observed descendant's (parent, group, start) when first seen, for its identity and report.
     known, born, exited, stopping = {}, None, None, set()
     # When the first SIGTERM went to descendants that outlived the root, which starts their kill_after.
@@ -546,7 +595,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             # Before the sample, so that a process born after it is born after this moment too: lstart
             # drops the fraction of its second.
             moment = time.time()
-            current = snapshot()
+            current = timed_snapshot(census_timing)
             row = current.get(child.pid)
             if born is None and child.returncode is None and row is not None and row[:2] == (os.getpid(), child.pid):
                 born = row[2]
@@ -598,7 +647,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                     # command keeps its real verdict, and a new observation can invalidate the interval.
                     # Blocker inspection can take time. Include work born since that observation,
                     # and discard exited/reused identities, rather than checking the old tree again.
-                    try: latest = snapshot()
+                    try: latest = timed_snapshot(census_timing)
                     except (OSError, subprocess.TimeoutExpired): latest = {}
                     fresh = {pid: start for pid, start in identities.items()
                              if latest.get(pid, (None, None, None))[2] == start}

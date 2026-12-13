@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The retained stall receipt now times the supervisor's process census on its own, under `censusTiming`: the count, total and maximum wall seconds, this thread's CPU seconds, counts by path (`kernel` or the `ps` fallback), and the slowest five with the wall time, thread CPU time, the underlying call's time and why `ps` ran. A long gap between observations can now be attributed to a slow census call or to the supervisor not running. Stall thresholds and actions are unchanged (vocaro/queuekeeper#75).
 - A bisect half of several entries whose gate this Mac's sleep left unmeasured (exit 3) is now split as a failed half is, instead of gated whole again, when every test it failed by is named and a measured gate of the same bisect failed by it. No entry is sent back on such a run: a lone entry still gives no verdict and gates again (vocaro/queuekeeper#531).
 - `qk view queue [--json]` prints the queue view, which the Now tab now draws: the queue's snapshot with its health verdict, what needs attention, the range a gate usually takes and when each entry may land. The dashboard now gives a usual gate time, its Median gate and a gate's "usually" range, only from five passing gate runs on, as `qk queue health`'s pace sign does; it gave one from a single run before.
 - `qk queue health` run from a linked worktree now reads the queue's journal, so its pace, progress and came-back signs judge the queue's real gate runs; before, it found none there and said it could not tell.

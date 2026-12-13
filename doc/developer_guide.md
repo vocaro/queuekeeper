@@ -1153,6 +1153,15 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   `cpuQueryTiming` keeps the count, total elapsed seconds,
   and longest elapsed time for CPU queries that returned every requested identity. This measures
   the query and identity checks within a sample separately from the interval between samples.
+  `censusTiming` times the census that names the tree's processes (`processes.timed_snapshot` around
+  `snapshot`), apart from the CPU query and the interval between samples: the count, failed and slow
+  (over one interval) samples, total and maximum wall seconds, the thread's CPU seconds, the same by
+  `paths` (`kernel`, the sysctl table read, or `ps`, the fallback), and the `slowest` five. Each of those
+  has `wallSeconds` around the census, `threadCpuSeconds` the supervisor's own CPU in it, `callSeconds`
+  the sysctl or `ps` call alone, and for `ps` the `fallback` reason (`locale` or `kernel-unreadable`),
+  `kernelSeconds` spent trying the kernel first and `childCpuSeconds`. Wall time far above the thread's CPU
+  with a short call means the supervisor was not running (scheduler delay); wall time inside `callSeconds`
+  means the kernel or `ps` blocked, or the thread was descheduled inside it. No PID is kept.
   `logUnavailableSamples` distinguishes a missing log from other errors reading its metadata.
   A successful receipt write after an error records the count
   of failed writes under `publicationFailures`. `lastLogUnavailable` and `lastPublicationFailure`

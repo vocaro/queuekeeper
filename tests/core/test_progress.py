@@ -440,6 +440,59 @@ class MonitorTests(unittest.TestCase):
                 self.assertNotIn("lastLiveMirrorFailure", live)
 
 
+class CensusTimingTests(unittest.TestCase):
+    """vocaro/queuekeeper#75: the census is timed on its own, apart from the CPU query and the observation interval."""
+
+    def monitor(self, folder):
+        log = Path(folder) / "run.log"
+        log.touch()
+        return progress.Monitor({"seconds": 100, "action": "report"}, log, None)
+
+    def test_the_retained_receipt_counts_totals_and_keeps_the_slowest_few_by_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            monitor = self.monitor(folder)
+            for wall in (0.002, 0.003, 63.0, 0.004, 1.5, 0.002, 0.001, 0.01):
+                monitor.record_census({"wallSeconds": wall, "threadCpuSeconds": 0.001, "failed": False,
+                                       "path": "kernel", "callSeconds": wall / 2, "processes": 700, "pids": [1, 2]})
+            monitor.record_census({"wallSeconds": 0.2, "threadCpuSeconds": 0.0, "failed": True, "path": "ps",
+                                   "fallback": "locale", "callSeconds": 0.1})
+            monitor.last = {}
+            monitor.write()
+            retained = json.loads(monitor.status.read_text())["censusTiming"]
+            self.assertEqual((retained["samples"], retained["failedSamples"], retained["slowSamples"]), (9, 1, 2))
+            self.assertEqual(retained["maximumWallSeconds"], 63.0)
+            self.assertAlmostEqual(retained["totalWallSeconds"], 64.722)
+            self.assertAlmostEqual(retained["totalThreadCpuSeconds"], 0.008)
+            self.assertEqual(retained["paths"]["kernel"]["samples"], 8)
+            self.assertEqual(retained["paths"]["kernel"]["maximumWallSeconds"], 63.0)
+            self.assertEqual(retained["paths"]["ps"], {"samples": 1, "totalWallSeconds": 0.2, "maximumWallSeconds": 0.2})
+            slowest = retained["slowest"]
+            self.assertEqual([row["wallSeconds"] for row in slowest], [63.0, 1.5, 0.2, 0.01, 0.004])
+            self.assertEqual((slowest[0]["path"], slowest[0]["callSeconds"], slowest[0]["threadCpuSeconds"]), ("kernel", 31.5, 0.001))
+            self.assertEqual(slowest[2]["fallback"], "locale")
+            # Only scalars are kept: nothing names a process.
+            self.assertTrue(all("pids" not in row for row in slowest))
+
+    def test_the_census_timing_stays_out_of_the_live_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            monitor = self.monitor(folder)
+            monitor.record_census({"wallSeconds": 1.0, "threadCpuSeconds": 0.0, "failed": False, "path": "kernel"})
+            with patch.object(progress, "cpu", return_value={1: ("born", 0)}):
+                monitor.observe({1: "born"})
+            self.assertNotIn("censusTiming", monitor.last)
+            self.assertEqual(json.loads(monitor.status.read_text())["censusTiming"]["samples"], 1)
+
+    def test_supervision_times_each_census_into_the_monitor(self):
+        with tempfile.TemporaryDirectory() as folder:
+            monitor = self.monitor(folder)
+            processes.supervise([sys.executable, "-c", "import time; time.sleep(0.3)"], cwd=folder, progress=monitor,
+                                timeout=host_isolation.stretched(60))
+            census = monitor.census_timing
+            self.assertGreater(census["samples"], 0)
+            self.assertEqual(sum(row["samples"] for row in census["paths"].values()), census["samples"])
+            self.assertLessEqual(len(census["slowest"]), progress.CENSUS_SLOWEST)
+
+
 class LaneTests(unittest.TestCase):
     def test_a_worker_born_during_blocker_inspection_withdraws_the_default_stop(self):
         worker = ("import pathlib, sys, time\nhere = pathlib.Path(sys.argv[1])\n"
