@@ -11,7 +11,7 @@ from unittest.mock import patch
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
 sys.path.insert(0, str(SOURCE))
 from queuekeeper import function_map, plugins
-from queuekeeper_apple import test_map
+from queuekeeper_apple import map_recorder
 import host_isolation
 
 # What `llvm-cov export` prints for a package: a function is {"name", "count", "filenames", "regions"}, a region
@@ -34,7 +34,7 @@ class Entered(unittest.TestCase):
     def test_the_functions_with_a_count_and_the_lines_of_their_own_code_regions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = os.path.realpath(directory)
-            self.assertEqual(test_map.entered(exported(root), root),
+            self.assertEqual(map_recorder.entered(exported(root), root),
                              {("Sources/Toy/Toy.swift", "$s4Toy5CacheV5evictyS2iF", 4, 6)})
 
 
@@ -44,16 +44,16 @@ class Whole(unittest.TestCase):
                      "App.xcworkspace/contents.xcworkspacedata", "Config/Base.xcconfig", "Sources/Toy/Resources/a.json",
                      "Sources/Toy/Assets.xcassets/Contents.json", "Sources/Toy/Main.storyboard", "Sources/Toy/Info.plist",
                      "Sources/Toy/en.lproj/Localizable.strings", "Package@swift-5.9.swift", "project.yml"):
-            self.assertTrue(test_map.runs_whole(path), path)
+            self.assertTrue(map_recorder.runs_whole(path), path)
 
     def test_source_and_other_files_do_not(self):
         for path in ("Sources/Toy/Toy.swift", "Tests/ToyTests/ToyTests.swift", "scripts/qk", "README.md"):
-            self.assertFalse(test_map.runs_whole(path), path)
+            self.assertFalse(map_recorder.runs_whole(path), path)
 
 
 class Recorder(unittest.TestCase):
     def setUp(self):
-        self.recorder = test_map.AppleRecorder()
+        self.recorder = map_recorder.AppleRecorder()
 
     def test_it_records_a_lane_that_runs_qk_xctest_and_no_other(self):
         for command, expected in ((["qk", "xctest", "-j", "4"], True), (["python3", "scripts/qk", "xctest"], True),
@@ -63,14 +63,14 @@ class Recorder(unittest.TestCase):
 
     def test_the_plugin_adds_it_after_the_core_s_and_once(self):
         with patch.object(plugins, "TEST_RECORDERS", []):
-            test_map.register()
-            test_map.register()
-            self.assertEqual([type(each) for each in plugins.TEST_RECORDERS], [test_map.AppleRecorder])
+            map_recorder.register()
+            map_recorder.register()
+            self.assertEqual([type(each) for each in plugins.TEST_RECORDERS], [map_recorder.AppleRecorder])
             lane = {"command": ["qk", "xctest"], "testMap": True}
-            self.assertIsInstance(function_map.recorder_of(lane), test_map.AppleRecorder)
+            self.assertIsInstance(function_map.recorder_of(lane), map_recorder.AppleRecorder)
 
     def test_it_asks_qk_xctest_to_record_into_the_results_folder(self):
-        self.assertEqual(self.recorder.arguments({}, "/r"), ["--record-map", "/r/" + test_map.FOLDER])
+        self.assertEqual(self.recorder.arguments({}, "/r"), ["--record-map", "/r/" + map_recorder.FOLDER])
 
     def test_a_narrowed_run_skips_the_classes_the_map_says_the_change_misses(self):
         self.assertEqual(self.recorder.selection({}, ["T.A"], ["T.B", "T.C"]),
@@ -104,7 +104,7 @@ class Read(unittest.TestCase):
         self.package = self.root / "package"
         (self.package / "Sources/Toy").mkdir(parents=True)
         self.results = self.root / "results"
-        self.folder = self.results / test_map.FOLDER
+        self.folder = self.results / map_recorder.FOLDER
         self.folder.mkdir(parents=True)
         (self.root / "export.json").write_text(json.dumps(exported(str(self.package))))
         patcher = patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "FAKE_ROOT": str(self.root),
@@ -141,9 +141,9 @@ class Read(unittest.TestCase):
         with self.assertRaises(ValueError): self.recorder().read({}, self.results)
 
     def recorder(self):
-        recorder = test_map.AppleRecorder()
+        recorder = map_recorder.AppleRecorder()
         # git is not needed to find the package's top: it is its own repository root here.
-        patcher = patch.object(test_map, "toplevel", lambda package: package)
+        patcher = patch.object(map_recorder, "toplevel", lambda package: package)
         patcher.start()
         self.addCleanup(patcher.stop)
         return recorder

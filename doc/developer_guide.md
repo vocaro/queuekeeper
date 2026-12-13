@@ -596,7 +596,7 @@ classes it is given: that is how a new class, or one the recorder cannot see, st
 - `runs_whole(path)`: a path the lane's build reads whole, which no range places (a manifest, a project file).
 - `selection(lane, run, skip)`: described above.
 
-**The Apple plugin's recorder** (`queuekeeper_apple/test_map.py`) records a `qk xctest` lane. `qk xctest
+**The Apple plugin's recorder** (`queuekeeper_apple/map_recorder.py`) records a `qk xctest` lane. `qk xctest
 --record-map DIR` (`xctest_shards.profiled`) builds with `-profile-generate -profile-coverage-mapping` in
 `.build/queuekeeper/recording`, runs each XCTest class in a process of its own under `env LLVM_PROFILE_FILE=DIR/CLASS.profraw`
 and writes `DIR/manifest.json` (class, profile, test bundle binary, package). `read` runs `llvm-profdata merge` and
