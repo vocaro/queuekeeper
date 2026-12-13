@@ -1041,6 +1041,50 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(ran.call_args.args[0], ["ps", "-axo", "pid=,ppid=,pgid=,lstart="])
 
 
+    def test_a_timed_census_says_which_path_ran_and_splits_wall_from_cpu_and_the_call(self):
+        """vocaro/queuekeeper#75: a 63 s census could not be told from scheduler delay without the split."""
+        told = []
+        with patch.dict(os.environ, {"LC_ALL": "C"}):
+            self.assertIn(os.getpid(), processes.timed_snapshot(told.append))
+        kernel = told.pop()
+        self.assertEqual(kernel["path"], "kernel")
+        self.assertFalse(kernel["failed"])
+        self.assertGreater(kernel["processes"], 0)
+        self.assertGreaterEqual(kernel["wallSeconds"], kernel["callSeconds"])
+        self.assertGreaterEqual(kernel["threadCpuSeconds"], 0)
+        self.assertNotIn("fallback", kernel)
+        for name, value, why in [("locale", "en_GB.UTF-8", "locale"), ("unreadable", "C", "kernel-unreadable")]:
+            with self.subTest(name), patch.dict(os.environ, {"LC_ALL": value}), \
+                    patch.object(processes, "kernel_table", return_value=None):
+                self.assertIn(os.getpid(), processes.timed_snapshot(told.append))
+            ps = told.pop()
+            self.assertEqual((ps["path"], ps["fallback"]), ("ps", why))
+            self.assertGreaterEqual(ps["callSeconds"], 0)
+            self.assertGreaterEqual(ps["kernelSeconds"], 0)
+            self.assertGreaterEqual(ps["childCpuSeconds"], 0)
+            self.assertGreaterEqual(ps["wallSeconds"], ps["callSeconds"])
+
+    def test_each_thread_times_its_own_census(self):
+        """Parallel lanes supervise on threads of one process: one's census detail is not another's."""
+        census_detail = processes.census_detail
+        census_detail().update(path="ps", fallback="locale")
+        try:
+            seen = []
+            thread = threading.Thread(target=lambda: seen.append(dict(census_detail())))
+            thread.start()
+            thread.join(stretched(60))
+            self.assertEqual(seen, [{}])
+            self.assertEqual(census_detail()["path"], "ps")
+        finally:
+            census_detail().clear()
+
+    def test_a_census_that_fails_is_still_timed(self):
+        told = []
+        with patch.object(processes, "snapshot", side_effect=OSError("no ps")):
+            with self.assertRaises(OSError): processes.timed_snapshot(told.append)
+        self.assertTrue(told[0]["failed"])
+
+
 class NestedAdmissionTests(unittest.TestCase):
     """A light lane that runs qk admit itself, stopped as qk run stops it. ExampleApp's book-opening
     lane admits its own preparation (#46): a stop's SIGKILL ended its qk admit while the admitted
