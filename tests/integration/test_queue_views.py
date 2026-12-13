@@ -44,7 +44,7 @@ class Views(test_merge_queue.Fixture):
 
     def test_an_empty_journal_has_no_rounds(self):
         self.assertEqual(self.run_command("activity"), (0, "No round has run yet.\n", ""))
-        self.assertEqual(json.loads(self.run_command("activity", "--json")[1]), {"schemaVersion": 1, "total": 0, "feed": []})
+        self.assertEqual(json.loads(self.run_command("activity", "--json")[1]), {"schemaVersion": 1, "rounds": 60, "total": 0, "feed": []})
 
     def test_activity_prints_the_round_feed_as_json_and_in_words(self):
         self.journal_a_round()

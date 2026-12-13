@@ -1,14 +1,12 @@
 """The Activity tab: what the queue did, newest first, one row for each round it tested and one line for each time
-it was held, resumed, closed or reopened (queuekeeper.round_feed); and every repository's at once (everywhere), merged
+it was held, resumed, closed or reopened (the activity view, queuekeeper.views.activity); and every repository's at once (everywhere), merged
 by time. present adds what the page says of each row: its pills, chips, links and words, and what it is found by."""
-import time
-
-from queuekeeper import round_feed, trends
+from queuekeeper import views
 from . import each
 from .. import now as words
 
 TITLE, ORDER = "Activity", 90
-ROUNDS = round_feed.ROUNDS  # the rounds a repository's feed shows, newest first; ?rounds asks for more
+ROUNDS = views.ROUNDS  # the rounds a repository's feed shows, newest first; ?rounds asks for more
 
 
 def notice(event):
@@ -22,10 +20,9 @@ def notice(event):
     return "The queue reopened to new entries"
 
 
-def rounds(journal, now, most=ROUNDS):
-    """The last most rounds and the notices among them, newest first (round_feed.feed), each notice in words; each
-    entry that came back carries the first clause of why as the feed gives it."""
-    found = round_feed.feed(journal, now, most)
+def rounds(found):
+    """The activity view's feed, each notice in words; each entry that came back carries the first clause of why as
+    the feed gives it."""
     for one in found:
         if one["kind"] == "notice":
             event = {"kind": one.pop("notice"), **{key: one.pop(key) for key in ("by", "why", "was")}}
@@ -39,9 +36,9 @@ def most_of(query):
 
 
 def facts(repository, query):
-    """The feed's rows and how many rounds the journal holds, before present says them."""
-    journal = repository.events()
-    return {"feed": rounds(journal, time.time(), most_of(query)), "total": sum(1 for event in journal if event["kind"] == "round.began")}
+    """The feed's rows and how many rounds the journal holds (the activity view), before present says them."""
+    found = views.activity(repository.root, most_of(query), journal=repository.events())
+    return {"feed": rounds(found["feed"]), "total": found["total"]}
 
 
 def data(repository, query):
@@ -58,7 +55,7 @@ FILTERS = (("everything", "Everything"), ("back", "Came back"), ("landed", "Land
 
 def chip(lane, repository):
     """A lane's chip: its tone, its label, what follows it (how it ended, unless it passed), its title and its log."""
-    tone = CHIPS[trends.outcome(lane.get("status"))]
+    tone = CHIPS[lane["outcome"]]
     said = {"running": "running", "ok": "passed", "unknown": "unmeasured", "bad": f"exited {lane.get('status')}"}[tone]
     label = " ".join(part for part in (lane.get("role") if lane.get("role") != "batch" else None, lane.get("lane")) if part)
     took = words.span(lane["seconds"]) if words.number(lane.get("seconds")) else None
@@ -77,7 +74,7 @@ def round_row(one, repository):
     else: pills = [{"tone": PILLS[state], "text": (f"{sum(entry['state'] == state for entry in entries)} " if several else "") + SAID[state]} for state in states]
     found = [one.get("repository"), one.get("round"), *(value for entry in entries for value in (entry.get("subject"), entry.get("branch"), entry.get("id"), entry.get("landedAs"))),
              *(lane.get("lane") for lane in one["lanes"]), *(flake.get("test") for flake in one["flaky"])]
-    return {**one, "back": round_feed.came_back(one), "landed": round_feed.landed(one), "pills": pills,
+    return {**one, "back": one["cameBack"], "pills": pills,
             "together": words.plural(len(entries), "entry", "entries") + " tested together" if several else None,
             "landedAs": "→ " + entries[0]["landedAs"][:8] if len(entries) == 1 and entries[0].get("landedAs") else None,
             "entries": [{**entry, "title": entry.get("subject") or entry["id"], "link": words.to_entry(where, entry["id"]),

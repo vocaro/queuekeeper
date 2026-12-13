@@ -15,16 +15,8 @@
     "queuekeeper_dashboard.panels.about": [
       "queuekeeper.restartable"
     ],
-    "queuekeeper_dashboard.panels.activity": [
-      "queuekeeper.round_feed",
-      "queuekeeper.trends"
-    ],
     "queuekeeper_dashboard.panels.farm": [
       "queuekeeper.readings"
-    ],
-    "queuekeeper_dashboard.panels.history": [
-      "queuekeeper.lane_timing",
-      "queuekeeper.trends"
     ],
     "queuekeeper_dashboard.panels.logs": [
       "queuekeeper.farm",

@@ -4,12 +4,13 @@ held, resumed, closed or reopened.
 A round, by the journal, is what round.began names: the entries it tested, each with its subject and branch as
 entry.queued gave them, and how each ended (landed, came back, conflicted or was removed) where the entry settled
 before it was tested again, with why it came back and the first clause of that (health.reason); each lane it ran, from gate.ended, with how it ended, its log and how long it took, and
-each lane begun and not yet ended as running; and the tests found flaky at its commit.
+each lane begun and not yet ended as running; and the tests found flaky at its commit. Each round also carries
+whether any of its entries came back (cameBack) or landed (landed), and each lane how it ended (outcome, trends.outcome).
 
 These are judgments, not words: a UI, the dashboard's Activity tab among them, says them in its own way."""
 import os
 
-from . import health
+from . import health, trends
 
 ROUNDS = 60  # the rounds a feed shows, newest first, unless more are asked for
 NOTICES = ("queue.held", "queue.resumed", "queue.closed", "queue.renewed", "queue.lapsed", "queue.reopened")
@@ -70,8 +71,18 @@ def feed(journal, now, most=ROUNDS):
     # Newest first, and of two in the same moment the later in the journal; the order is the journal's alone.
     first = shown[0]["time"] if shown else now
     found = sorted(shown + [one for one in notices if one["time"] >= first], key=lambda one: (-one["time"], -one["order"]))
-    for one in found: del one["order"]
+    for one in found:
+        del one["order"]
+        if one["kind"] == "round": judged(one)
     return found
+
+
+def judged(round_):
+    """round_ with what the core judges of it: whether any entry came back (cameBack) or landed (landed), and how
+    each lane ended (outcome); round_ itself, changed."""
+    round_.update(cameBack=came_back(round_), landed=landed(round_))
+    for lane in round_.get("lanes") or []: lane["outcome"] = trends.outcome(lane.get("status"))
+    return round_
 
 
 def came_back(round_):
