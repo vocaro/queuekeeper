@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
+from queuekeeper import views
 from queuekeeper_dashboard import panels
 from test_support import dashboard as test_dashboard
 
@@ -82,7 +83,7 @@ class MadeUpData(test_dashboard.Fixture):
         queue = panels.load("queue")
         shown = {*queue.ENTRY, "log", "commits", "flakes", "ungated", "by", "session", "landing", "place"}
         for found in [*self.script.WAITING, *self.script.RECENT]: self.assertLessEqual(set(found), shown)
-        landing = queue.estimate({"low": 1, "high": 2, "rounds": 1, "basis": []})
+        landing = views.landing({"low": 1, "high": 2, "rounds": 1, "basis": []}, 0)
         for found in self.script.WAITING:
             if "landing" in found: self.assertEqual(set(found["landing"]), set(landing))
         for found in self.script.PANELS["queue"]["round"]["gates"]:

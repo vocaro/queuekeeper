@@ -93,3 +93,48 @@ class Macs(unittest.TestCase):
         self.assertEqual(views.lines("macs", answer), [
             "this Mac (desk): observed; standing warning; 1 of 4 slots held; held back by screen",
             "build: unknown; standing bad; ssh could not reach build"])
+
+
+class Queue(unittest.TestCase):
+    """One repository's queue as the queue view gives it."""
+
+    def test_the_view_carries_the_snapshot_with_the_cores_judgments_of_it(self):
+        now = 10_000.0
+        state = {"worker": True, "held": None, "recent": [],
+                 "round": {"round": "r1", "entries": ["a"], "gates": {"newer half": {"lane": "gate", "mac": "this Mac", "entries": ["a"]},
+                                                                      "batch": {"lane": "gate", "mac": "the second Mac (build)", "entries": ["a"]}}},
+                 "waiting": [{"id": "a", "state": "testing", "submitted": 1, "landingEstimate": {"low": 60, "high": 120, "rounds": 1, "basis": []}},
+                             {"id": "b", "state": "queued", "submitted": 3, "landingEstimate": {"unknown": "no runs"}},
+                             {"id": "c", "state": "queued", "submitted": 2}]}
+        runs = [{"kind": "gate.ended", "lane": "gate", "status": 0, "seconds": seconds, "time": 1} for seconds in (100, 200, 300, 400, 500)]
+        found = views.queue("/nowhere", state=state, journal=runs, fleet={"at": now, "detail": {}, "devices": None},
+                            findings=[], now=now, kept=False)
+        self.assertEqual(found["schemaVersion"], views.SCHEMA)
+        self.assertEqual([one["landing"] for one in found["waiting"]],
+                         [{"from": now + 60, "to": now + 120, "rounds": 1, "basis": []}, {"unknown": "no runs"}, None])
+        self.assertEqual(list(found["round"]["gates"]), ["batch", "newer half"])  # in the order they land
+        self.assertEqual([gate["ssh"] for gate in found["round"]["gates"].values()], ["build", None])
+        self.assertEqual((found["testing"], found["pending"]), (["a"], ["c", "b"]))
+        self.assertEqual(found["usualGate"], {"low": 300, "high": 500})
+        self.assertEqual(found["health"], health.assess(state, runs, now=now, readings=readings.for_health({"at": now, "detail": {}}),
+                                                         record=None, findings=[]))
+        self.assertEqual(found["attention"], health.attention(state, runs, now))
+        self.assertEqual([block["state"] for block in found["blocks"]], ["testing", "queued", "queued"])
+        # Too few runs give no usual time, as for the pace sign.
+        self.assertIsNone(views.queue("/nowhere", state=state, journal=runs[:4], fleet=None, findings=None, now=now, kept=False)["usualGate"])
+
+    def test_every_repositorys_verdict_is_the_cores(self):
+        quiet = {"verdict": "quiet", "level": "idle", "label": "All quiet", "sentence": "", "signs": [], "forecast": None, "findings": []}
+        found = views.everywhere([("alpha", quiet, None), ("beta", None, "no queue")])
+        self.assertEqual(found, {"schemaVersion": views.SCHEMA, "health": health.everywhere([("alpha", quiet, None), ("beta", None, "no queue")])})
+        self.assertEqual(found["health"]["label"], "Can't tell")
+        self.assertIsNone(views.everywhere([])["health"])
+
+    def test_the_command_reads_the_queue_of_the_project(self):
+        answer = {"schemaVersion": 1, "health": {"label": "All quiet", "sentence": "Nothing is waiting.", "signs": []},
+                  "usualGate": None, "testing": [], "pending": [], "attention": []}
+        printed = io.StringIO()
+        with patch.dict(views.VIEWS, {"queue": lambda root: {**answer, "root": str(root)}}), contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.view("queue", True, "/project"), 0)
+        self.assertEqual(json.loads(printed.getvalue())["root"], "/project")
+        self.assertEqual(views.lines("queue", answer), ["All quiet: Nothing is waiting.", "too few gate runs for a usual time", "0 testing, 0 waiting"])

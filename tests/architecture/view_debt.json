@@ -32,15 +32,6 @@
       "queuekeeper.log_index",
       "queuekeeper.trends"
     ],
-    "queuekeeper_dashboard.panels.queue": [
-      "queuekeeper.health",
-      "queuekeeper.landing_estimate",
-      "queuekeeper.lane_wait",
-      "queuekeeper.merge_queue",
-      "queuekeeper.readings",
-      "queuekeeper.remote",
-      "queuekeeper.trends"
-    ],
     "queuekeeper_dashboard.repository": [
       "queuekeeper.events",
       "queuekeeper.merge_queue"

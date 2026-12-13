@@ -22,22 +22,14 @@ def notice(event):
     return "The queue reopened to new entries"
 
 
-def reason(why):
-    """The first clause of why, as the Now tab's Needs attention gives it (queue.reason)."""
-    from . import load
-    return load("queue").reason(why)
-
-
 def rounds(journal, now, most=ROUNDS):
-    """The last most rounds and the notices among them, newest first (round_feed.feed), each notice in words and each
-    entry that came back with the first clause of why."""
+    """The last most rounds and the notices among them, newest first (round_feed.feed), each notice in words; each
+    entry that came back carries the first clause of why as the feed gives it."""
     found = round_feed.feed(journal, now, most)
     for one in found:
         if one["kind"] == "notice":
             event = {"kind": one.pop("notice"), **{key: one.pop(key) for key in ("by", "why", "was")}}
             one["text"] = notice(event)
-        for entry in one.get("entries", []):
-            if entry.get("why"): entry["reason"] = reason(entry["why"])
     return found
 
 

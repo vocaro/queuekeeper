@@ -1,6 +1,5 @@
 """The Queue tab: the round's gates and every entry waiting, then the last ones settled; and, as the page's first
 view, every repository's at once (everywhere), each repository's own answer combined (combine)."""
-import contextlib
 import json
 from pathlib import Path
 import re
@@ -8,7 +7,7 @@ import stat
 import threading
 import time
 
-from queuekeeper import health, landing_estimate, lane_wait, merge_queue, readings, remote, trends
+from queuekeeper import views
 from . import each
 from .. import now as sections
 
@@ -33,19 +32,8 @@ def entry(found):
     if found.get("ungated"): shown["ungated"] = True
     shown["by"] = agent(found)
     if found.get("agentSession"): shown["session"] = found["agentSession"]
-    if landing := estimate(found.get("landingEstimate")): shown["landing"] = landing
+    if found.get("landing"): shown["landing"] = found["landing"]  # when it may land, as the queue view gives it
     return shown
-
-
-def estimate(found):
-    """When an entry may land, from its snapshot's estimate (landing_estimate.estimates): {"from", "to", "rounds",
-    "basis"} with the clock's times, since a page is drawn after the snapshot the estimate counts from, or {"unknown":
-    why}; None for an entry with no estimate, as one settled."""
-    if not isinstance(found, dict): return None
-    if "unknown" in found: return {"unknown": found["unknown"]}
-    now = time.time()
-    return {"from": round(now + found["low"]), "to": round(now + found["high"]), "rounds": found["rounds"],
-            "basis": found["basis"]}
 
 
 def gate(role, found):
@@ -142,8 +130,8 @@ def flow(state, gates, now):
         agents.append({"name": f"{len(rest)} more", "waiting": sum(one["waiting"] for one in rest),
                        "testing": sum(one["testing"] for one in rest), "more": True})
     plain = lambda name: re.sub(r"^the ", "", str(name or "")).split(" (", 1)[0]
-    # A gate's Mac is this Mac, or the farm's Mac its record names by its SSH destination (lane_wait.farm_mac).
-    on = lambda found, mac: (lane_wait.host_of(found["mac"]) == mac["ssh"] if mac.get("ssh") and lane_wait.host_of(found["mac"])
+    # A gate's Mac is this Mac, or the farm's Mac its record names by its SSH destination (views.queue's ssh).
+    on = lambda found, mac: (found.get("ssh") == mac["ssh"] if mac.get("ssh") and found.get("ssh")
                              else plain(found["mac"]) == plain(mac["name"]))
     farm = [{**mac, "gates": [role for role, found in gates if found.get("mac") and on(found, mac)]} for mac in macs()]
     back = next((found for found in reversed(state.get("recent") or []) if found.get("state") in ("failed", "conflict")
@@ -158,12 +146,10 @@ DOCTOR, DOCTOR_LOCK = {}, threading.Lock()
 
 
 def findings(repository):
-    """doctor's findings for repository's queue (merge_queue.diagnose), as last read; None before the first reading.
+    """doctor's findings for repository's queue (views.doctor), as last read; None before the first reading.
     Reading them reads git and the gate logs, so it runs in a thread, at most every DOCTORED seconds."""
     def read():
-        try: found = merge_queue.diagnose(repository.root)[0]
-        except Exception: found = None  # noqa: BLE001 - the verdict then goes without them
-        with contextlib.suppress(OSError): readings.store_doctor(repository.root, found)  # for every process
+        found = views.doctor(repository.root)
         with DOCTOR_LOCK: DOCTOR[repository.root] = {"findings": found, "at": time.time(), "busy": False}
     with DOCTOR_LOCK:
         kept = DOCTOR.setdefault(repository.root, {"findings": None, "at": 0.0, "busy": False})
@@ -178,35 +164,37 @@ def findings(repository):
 UNASKED = False
 
 
-def health_of(repository, state):
-    """The queue's health (queuekeeper.health), judged from the Farm panel's last readings of the Macs and devices,
-    which it keeps fresh, and doctor's last findings: the same verdict as `qk queue health`, without asking a Mac."""
+def view(repository):
+    """repository's queue view (views.queue): its snapshot with the core's judgments of it, its health judged from
+    the Farm panel's last readings of the Macs and devices, which it keeps fresh, and doctor's last findings: the
+    same verdict as `qk queue health`, without asking a Mac."""
     from . import available, load
-    found = record = None
+    fleet = None
     if "farm" in available():
         farm = load("farm")
         at = farm.current()[1]
-        with farm.LOCK: detail, record = dict(farm.STATE.get("detail") or {}), farm.STATE.get("devices")
-        found = readings.for_health({"at": at, "detail": detail})
-    return health.assess(state, repository.events(), readings=found, record=record, findings=findings(repository),
-                         unasked=UNASKED)
+        with farm.LOCK: fleet = {"at": at, "detail": dict(farm.STATE.get("detail") or {}), "devices": farm.STATE.get("devices")}
+    return views.queue(repository.root, state=repository.snapshot(), journal=repository.events(), fleet=fleet,
+                       findings=findings(repository), unasked=UNASKED, kept=False)
 
 
 def data(repository, query):
     from . import load
-    state = repository.snapshot()
+    state = view(repository)
     current = state.get("round") or {}
-    order = {"batch": 0, "older half": 1, "newer half": 2, "stacked": 3}
-    gates = sorted((current.get("gates") or {}).items(), key=lambda item: (order.get(item[0], 9), item[0]))
+    gates = list((current.get("gates") or {}).items())  # in the order they land, as the view gives them
     found = {**({"detail": detail(repository, query, state)} if query.get("entry") or query.get("gate") else {}),
-            "overview": load("home").data(repository, query), "health": health_of(repository, state), "worker": bool(state.get("worker")), "held": state.get("held"),
+            "overview": load("home").data(repository, query, state["usualGate"]), "health": state["health"],
+            "worker": bool(state.get("worker")), "held": state.get("held"),
             "round": {"name": current.get("round"), "base": current.get("base"), "entries": current.get("entries") or [],
                       "bisect": current.get("bisect"), "gates": [gate(role, found) for role, found in gates]}
             if current.get("round") else None,
             "waiting": [entry(found) for found in state.get("waiting") or []],
             "recent": [entry(found) for found in reversed(state.get("recent") or [])],
             "ungated": state.get("ungated") or [], "flow": flow(state, gates, time.time()),
-            "attention": attention(state, repository.events(), time.time())}
+            "attention": state["attention"],
+            # The stack of when each may land, its entries as the page is given them (entry), with no path in them.
+            "blocks": [{**block, "entries": [entry(one) for one in block["entries"]]} for block in state["blocks"]]}
     return finish(repository.name, found, query.get("session"))
 
 
@@ -220,58 +208,6 @@ def finish(name, found, session=None):
     return {**found, "flow": {**found["flow"], "waiting": len(pending),
                               "testing": len(current.get("entries") or []) if current.get("gates") else 0},
             "sections": sections.one(name, found, active, pending, session)}
-
-
-def reason(why):
-    """The first clause of why an entry came back, as a sentence: the queue's reasons go on with what to do, the
-    load while the lane ran and each failed test, which the page shows only when asked."""
-    first = re.split(r"(?<=[a-z0-9)])(?::\s|\.\s)", why.strip(), maxsplit=1)[0].rstrip(".")
-    return first[:1].upper() + first[1:] + "." if first else why
-
-
-def attention(state, journal, now):
-    """What is open and needs someone, newest first within each level, danger first: a hold, a closure, entries waiting
-    with no worker, a gate that looks stuck, each entry that came back within OPEN and whose branch has not been queued again
-    since, and each test found flaky within OPEN with its issue. Each is {level, title, text, at} with the entry, the
-    log or the issue it is about when it has one."""
-    found = []
-    if state.get("held"): found.append({"level": "danger", "title": "Held", "text": f"The queue is held {state['held']}"})
-    closure = state.get("closed")
-    if isinstance(closure, dict):
-        # It reopens by itself at until (vocaro/queuekeeper#286); until then every `qk land` is refused.
-        until = closure.get("until")
-        found.append({"level": "warning", "title": "Closed", "at": closure.get("at"),
-                      "text": f"Closed to new entries by {closure.get('by') or 'someone'}: {closure.get('why') or 'no reason given'}"
-                      + (f". It reopens by itself at {time.strftime('%H:%M', time.localtime(until))}, or sooner with "
-                         "`qk queue reopen`" if isinstance(until, (int, float)) else "")})
-    if state.get("waiting") and not state.get("worker"):
-        found.append({"level": "warning", "title": "No worker", "text": f"{len(state['waiting'])} waiting with no worker; "
-                      "`qk queue resume` starts one"})
-    for role, gate_ in ((state.get("round") or {}).get("gates") or {}).items():
-        if gate_.get("stuck"):
-            found.append({"level": "warning", "title": "Stuck", "text": f"The {role} {gate_.get('lane') or 'lane'}: {gate_['stuck']}",
-                          **({"log": Path(str(gate_["log"])).name} if gate_.get("log") else {})})
-    again = {}
-    for one in [*(state.get("waiting") or []), *(state.get("recent") or [])]:
-        if one.get("branch"): again[one["branch"]] = max(again.get(one["branch"], 0), one.get("submitted") or 0)
-    for one in reversed(state.get("recent") or []):
-        settled = one.get("settled") or 0
-        if one.get("state") not in ("failed", "conflict") or now - settled > OPEN: continue
-        if one.get("branch") and again.get(one["branch"], 0) > settled: continue
-        found.append({"level": "warning", "title": "Conflict" if one["state"] == "conflict" else "Came back", "at": settled,
-                      "text": one.get("subject") or one.get("id") or "an entry",
-                      **({"reason": reason(one["why"]), "detail": one["why"]} if one.get("why") else {}),
-                      "entry": one.get("id"), **({"session": one["agentSession"]} if one.get("agentSession") else {}),
-                      **({"log": Path(str(one["log"])).name} if one.get("log") else {})})
-    flaky = {}
-    for event in journal:
-        if event["kind"] == "test.flaky" and now - event.get("time", 0) <= OPEN and isinstance(event.get("test"), str):
-            flaky[event["test"]] = event
-    for test, event in sorted(flaky.items(), key=lambda item: -item[1].get("time", 0)):
-        found.append({"level": "notice", "title": "Flaky", "at": event.get("time"), "text": test,
-                      **({"issue": event["issue"]} if isinstance(event.get("issue"), str) else {})})
-    order = {"danger": 0, "warning": 1, "notice": 2}
-    return sorted(found, key=lambda one: (order[one["level"]], -(one.get("at") or now)))
 
 
 def summary(repository):
@@ -318,84 +254,9 @@ def unreadable(name, why):
 
 
 def verdict(parts):
-    """The health of every repository's queue at once: a sentence naming each repository that needs a look for a
-    reason of its own, held, stopped or its own worst sign, then what the Macs and devices say and what could not
-    be checked, said once since they are every repository's; the worst level of all that; each sign the worst of
-    that sign's; and the latest forecast."""
-    rank = lambda level: health.RANK.get(level, 0)
-    read = [(name, found["health"]) for name, found, _ in parts if found and found.get("health")]
-    unread = [(name, why) for name, found, why in parts if found is None]
-    if not read and not unread: return None
-    own = lambda one: max((sign_ for sign_ in one.get("signs") or [] if sign_["name"] not in SHARED),
-                          key=lambda sign_: rank(sign_["level"]), default=None)
-    def trouble_of(one):
-        """(level, label, reason) of a repository's own trouble, or None."""
-        if one["verdict"] in ("held", "stopped"):
-            return one["level"], one["label"], (one.get("summary") or one["sentence"].split(". ")[0]).rstrip(".")
-        worst = own(one)
-        if worst and rank(worst["level"]) > rank(health.UNKNOWN):
-            # health says Stuck only while work waits or runs (assess); an idle queue's danger needs the owner.
-            danger = "Stuck" if one.get("label") == "Stuck" else "Needs you"
-            return worst["level"], danger if worst["level"] == health.DANGER else "Slower than usual", worst["short"]
-        if one.get("findings"): return health.WARNING, "Needs a look", f"doctor has {plural(len(one['findings']), 'finding')}"
-        return None
-    trouble = sorted([(name, found) for name, one in read if (found := trouble_of(one))], key=lambda item: -rank(item[1][0]))
-    signs_ = [sign_ for _, one in read for sign_ in one.get("signs") or []]
-    shared = {}
-    for sign_ in signs_:
-        if sign_["name"] in SHARED and rank(sign_["level"]) > rank(shared.get(sign_["name"], {}).get("level", health.IDLE)):
-            shared[sign_["name"]] = sign_
-    shared_bad = [sign_ for sign_ in shared.values() if rank(sign_["level"]) > rank(health.UNKNOWN)]
-    # A quiet queue's unknown signs are of what nothing needs, left unread by a caller that asks no Mac
-    # (health.assess's unasked): said as not read, never Can't tell.
-    unknown = list(dict.fromkeys(sign_["short"] for _, one in read if one["verdict"] != "quiet"
-                                 for sign_ in one.get("signs") or [] if sign_["level"] == health.UNKNOWN))
-    idle_unread = [name for name in health.UNREAD if any(sign_["name"] == name and sign_["level"] == health.UNKNOWN
-                                                        for _, one in read if one["verdict"] == "quiet" for sign_ in one.get("signs") or [])]
-    said, fine = [], len(read) - len(trouble)
-    if trouble:
-        said.append(f"{len(trouble)} of {len(parts)} {'needs' if len(trouble) == 1 else 'need'} a look: "
-                    + "; ".join(f"{name}, {why[:1].lower() + why[1:]}" for name, (_, _, why) in trouble) + ".")
-    if unread:  # each one's reason is its own row in Needs attention (unreadable)
-        names = [name for name, _ in unread]
-        said.append(f"{names[0]} cannot be read." if len(names) == 1
-                    else f"{', '.join(names[:-1])} and {names[-1]} cannot be read.")
-    said += [sign_["short"] + "." for sign_ in shared_bad]
-    if unknown: said.append("Can't tell: " + "; ".join([unknown[0], *(health.lower(one) for one in unknown[1:])]) + ".")
-    elif idle_unread: said.append(f"The {' and '.join(health.UNREAD[name] for name in idle_unread)} were not read here.")
-    if trouble or unread:
-        if fine: said.append(f"The other {fine} are fine." if fine > 1 else "The other one is fine.")
-    elif any(one["verdict"] != "quiet" for _, one in read):
-        said.insert(0, f"Every queue is moving normally{'' if len(read) == 1 else f', all {len(read)} of them'}.")
-    else:
-        said.insert(0, "Nothing is waiting in " + ("the one repository." if len(read) == 1 else f"any of the {len(read)} repositories."))
-    levels = [found[0] for _, found in trouble] + [sign_["level"] for sign_ in shared_bad] \
-        + ([health.UNKNOWN] if unknown or unread else [])
-    level = max(levels, key=rank, default=health.OK if any(one["verdict"] != "quiet" for _, one in read) else health.IDLE)
-    if trouble: label = trouble[0][1][1]
-    elif shared_bad:
-        label = ("Stuck" if any(one.get("label") == "Stuck" for _, one in read) else "Needs you") \
-            if level == health.DANGER else "Needs a look"
-    elif unknown or unread: label = "Can't tell"
-    else: label = "All good" if level == health.OK else "All quiet"
-    sentence = " ".join(said)
-    signs = []
-    for title in health.SIGNS:
-        found = [(name, sign_) for name, one in read for sign_ in one.get("signs") or [] if sign_["name"] == title]
-        if not found: continue
-        found.sort(key=lambda item: -rank(item[1]["level"]))
-        name, worst = found[0]
-        shorts = {sign_["short"] for _, sign_ in found}
-        bad = [item for item in found if item[1]["level"] not in (health.OK, health.IDLE)]
-        if len(shorts) == 1 or len(found) == 1: short, text = worst["short"], worst["text"]
-        elif not bad: short = text = f"Fine in all {len(found)}"
-        else:
-            more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
-            short, text = f"{name}: {worst['short']}{more}", "; ".join(f"{one}: {sign_['text']}" for one, sign_ in bad)
-        signs.append({**worst, "short": short, "text": text})
-    casts = [one["forecast"] for _, one in read if one.get("forecast")]
-    forecast = {"waiting": sum(cast["waiting"] for cast in casts), "clearsAt": max(cast["clearsAt"] for cast in casts)} if casts else None
-    return {"level": level, "label": label, "sentence": sentence, "signs": signs, "forecast": forecast}
+    """The health of every repository's queue at once (views.everywhere), from parts as combine takes them."""
+    return views.everywhere([(name, found["health"] if found else None, why) for name, found, why in parts
+                             if found is None or found.get("health")])["health"]
 
 
 def combine(parts, now=None, session=None):
@@ -429,7 +290,7 @@ def combine(parts, now=None, session=None):
                      "health": {key: (found.get("health") or {}).get(key) for key in ("level", "label", "verdict")},
                      "worker": found.get("worker"), "held": found.get("held"), "counts": overview["counts"],
                      "landedTrend": (overview.get("trend") or {}).get("landed") or [], "medianGateSeconds": median,
-                     "testing": len(mine), "gates": len((current or {}).get("gates") or []),
+                     "testing": len(mine), "gates": len((current or {}).get("gates") or []), "blocks": found.get("blocks") or [],
                      "recent": [{**one, "repository": name} for one in found.get("recent") or []
                                 if one.get("state") in SETTLED][:LANDED],
                      "settledToday": (overview["counts"].get("landed") or 0) + (overview["counts"].get("cameBack") or 0)})
@@ -511,17 +372,15 @@ def settled_row(one, name, said_landed):
 
 def tower(answer, now):
     """The Queues picture of every repository's queue, as the page draws it: a column for each queue with something
-    testing or waiting or a hold, its blocks stacked by when each may land (landing_estimate.stack) and below main
+    testing or waiting or a hold, its blocks stacked by when each may land (views.queue's blocks) and below main
     the last LANDED that landed or came back; the idle queues named; or, when every queue is idle, the last LANDED
     that landed or came back anywhere."""
     repositories = [row for row in answer["repositories"] if not row.get("error")]
     if not repositories: return {"empty": "No repository has a queue yet. One appears here once qk land or qk queue add is run in it."}
-    columns, idle, midnight = [], [], trends.midnight(now)
+    columns, idle, midnight = [], [], time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
     for row in repositories:
         name = row["name"]
-        round_ = next((one for one in answer["rounds"] if one["repository"] == name), None)
-        blocks = landing_estimate.stack((round_ or {}).get("gates"), [one for one in answer["active"] if one["repository"] == name],
-                                        [one for one in answer["pending"] if one["repository"] == name], row.get("medianGateSeconds") or 300, now)
+        blocks = row.get("blocks") or []
         drawn = [tower_block(block, name, now) for block in blocks]
         if len(blocks) > SHOWN:
             rest = blocks[SHOWN - 1:]

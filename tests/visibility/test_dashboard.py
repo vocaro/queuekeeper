@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
-from queuekeeper import cli, events, health, host_health, lane_timing, plugins, merge_queue as mq, readings, resources, trends, views, visibility
+from queuekeeper import cli, events, health, host_health, landing_estimate, lane_timing, plugins, merge_queue as mq, readings, resources, trends, views, visibility
 from queuekeeper import __version__ as queuekeeper_version
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
@@ -234,7 +234,7 @@ class Panels(Fixture):
                    at(3.5, "entry.landed"), at(3.4, "entry.failed"), at(1.5, "entry.conflict"), at(0.5, "entry.queued"),
                    *(at(4, "gate.ended", lane="gate", status=0, seconds=seconds) for seconds in (600.4, 900, 1200)),
                    at(4, "gate.ended", lane="gate", status=1, seconds=5), at(4, "gate.ended", lane="spelling", status=0, seconds=3)]
-        found = home.trend(journal, 2, now)
+        found = home.trend(journal, 2, now, {"low": 900, "high": 1200})  # as views.queue gives it
         self.assertEqual([len(found[name]) for name in ("waiting", "landed", "cameBack")], [home.HOURS] * 3)
         self.assertEqual(found["waiting"][-7:], [1, 4, 4, 2, 2, 1, 2])
         self.assertEqual(found["waiting"][:18], [1] * 18)
@@ -313,19 +313,20 @@ class Panels(Fixture):
 
     def test_an_entry_carries_its_session_and_when_it_may_land_by_the_clock(self):
         known = {"low": 60.4, "high": 300, "rounds": 1, "basis": ["the running round has run 10s"]}
-        with patch.object(queue.time, "time", return_value=1000.0):
-            shown = queue.entry({"id": "x", "agentSession": "s1", "landingEstimate": known})
-            self.assertEqual((shown["session"], shown["landing"]),
-                             ("s1", {"from": 1060, "to": 1300, "rounds": 1, "basis": known["basis"]}))
-            unknown = queue.entry({"id": "x", "landingEstimate": {"unknown": "the queue is held"}})
-            self.assertEqual((unknown["landing"], "session" in unknown), ({"unknown": "the queue is held"}, False))
-            # A settled entry, and one an older Queuekeeper queued, has neither.
-            plain = queue.entry({"id": "x", "state": "landed"})
-            self.assertEqual({"session", "landing"} & set(plain), set())
-            # An entry's own page is given both.
-            found = {"id": "x", "agentSession": "s1", "landingEstimate": known, "commits": []}
-            detail = queue.detail(self.one, {"entry": "x"}, {"waiting": [found]})["entry"]
-            self.assertEqual((detail["session"], detail["landing"]["to"]), ("s1", 1300))
+        # When it may land is the queue view's (views.landing), by the clock when the view was read.
+        waiting = lambda estimate, **fields: {"id": "x", **fields, "landingEstimate": estimate, "landing": views.landing(estimate, 1000.0)}
+        shown = queue.entry(waiting(known, agentSession="s1"))
+        self.assertEqual((shown["session"], shown["landing"]),
+                         ("s1", {"from": 1060, "to": 1300, "rounds": 1, "basis": known["basis"]}))
+        unknown = queue.entry(waiting({"unknown": "the queue is held"}))
+        self.assertEqual((unknown["landing"], "session" in unknown), ({"unknown": "the queue is held"}, False))
+        # A settled entry, and one an older Queuekeeper queued, has neither.
+        plain = queue.entry({"id": "x", "state": "landed"})
+        self.assertEqual({"session", "landing"} & set(plain), set())
+        # An entry's own page is given both.
+        found = {**waiting(known, agentSession="s1"), "commits": []}
+        detail = queue.detail(self.one, {"entry": "x"}, {"waiting": [found]})["entry"]
+        self.assertEqual((detail["session"], detail["landing"]["to"]), ("s1", 1300))
 
     def test_each_mac_is_drawn_by_its_kind_which_a_battery_tells_and_a_model_alone_does_not(self):
         from queuekeeper import offload_host
@@ -583,23 +584,23 @@ class Panels(Fixture):
                  "recent": [{"id": "qk1-a", "branch": "a", "state": "failed", "settled": now - 600, "subject": "Add a", "why": "its gate failed",
                              "log": "/q/logs/r1-gate.log"},
                             {"id": "qk2-b", "branch": "b", "state": "conflict", "settled": now - 300},  # queued again as qk3-b
-                            {"id": "qk0-c", "branch": "c", "state": "failed", "settled": now - 2 * queue.OPEN},  # too long ago
+                            {"id": "qk0-c", "branch": "c", "state": "failed", "settled": now - 2 * health.OPEN},  # too long ago
                             {"id": "qk4-d", "branch": "d", "state": "landed", "settled": now - 100}]}
         journal = [{"kind": "test.flaky", "time": now - 50, "test": "t.T.test_x", "issue": "https://x/issues/7"},
-                   {"kind": "test.flaky", "time": now - 2 * queue.OPEN, "test": "t.T.test_old"}]
-        found = queue.attention(state, journal, now)
+                   {"kind": "test.flaky", "time": now - 2 * health.OPEN, "test": "t.T.test_old"}]
+        found = health.attention(state, journal, now)
         self.assertEqual([(one["level"], one["title"]) for one in found],
                          [("danger", "Held"), ("warning", "No worker"), ("warning", "Stuck"), ("warning", "Came back"), ("notice", "Flaky")])
         back = found[3]
         self.assertEqual((back["entry"], back["log"], back["text"], back["reason"], back["detail"]),
                          ("qk1-a", "r1-gate.log", "Add a", "Its gate failed.", "its gate failed"))
         # A long reason is cut to its first clause; the whole of it stays as the detail.
-        self.assertEqual(queue.reason("the queue's lanes fail on this commit on top of origin/main: fix it and add it again. While gate ran"),
+        self.assertEqual(health.reason("the queue's lanes fail on this commit on top of origin/main: fix it and add it again. While gate ran"),
                          "The queue's lanes fail on this commit on top of origin/main.")
         self.assertEqual((found[2]["log"], found[4]["issue"], found[4]["text"]), ("r-gate.log", "https://x/issues/7", "t.T.test_x"))
-        self.assertEqual(queue.attention({}, [], now), [])
+        self.assertEqual(health.attention({}, [], now), [])
         # A closure, which refuses every landing until it lapses (vocaro/queuekeeper#286), says when that is.
-        closed = queue.attention({"closed": {"by": "a session", "why": "a move", "at": now - 60, "until": now + 3540}}, [], now)
+        closed = health.attention({"closed": {"by": "a session", "why": "a move", "at": now - 60, "until": now + 3540}}, [], now)
         self.assertEqual([(one["level"], one["title"]) for one in closed], [("warning", "Closed")])
         self.assertIn("Closed to new entries by a session: a move. It reopens by itself at ", closed[0]["text"])
 
@@ -1101,7 +1102,9 @@ class EveryRepository(Fixture):
         late = entry("alpha", 0, landing={"to": now - 60})
         waiting = [entry("alpha", number, landing={"to": now + 600 * number}) for number in range(1, 7)]
         landed = {"id": "x", "subject": "Landed", "state": "landed", "settled": now - 120, "repository": "beta"}
-        answer = {"repositories": [row("alpha"), row("beta", held=True, recent=[landed], settledToday=3), row("gamma"), row("delta", error="no queue")],
+        # Each column's blocks are the stack the queue view gives (views.queue's blocks, landing_estimate.stack).
+        blocks = landing_estimate.stack([{"entries": ["alpha0"], "began": now - 900}], [late], waiting, 600, now)
+        answer = {"repositories": [row("alpha", blocks=blocks), row("beta", held=True, recent=[landed], settledToday=3), row("gamma"), row("delta", error="no queue")],
                   "rounds": [{"repository": "alpha", "gates": [{"entries": ["alpha0"], "began": now - 900}]}],
                   "active": [late], "pending": waiting, "counts": {"landed": 4}}
         found = queue.tower(answer, now)
