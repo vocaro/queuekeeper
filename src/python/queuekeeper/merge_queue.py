@@ -3006,6 +3006,27 @@ def entry_slug(branch, subject, message=""):
     return format_entry_slug(entry_branch_name(branch), subject, issue[1] if issue else None)
 
 
+
+def admission_slug(found):
+    """A short ref-safe name for an admission (resources.admissions_now's holder or waiter), as entry_slug names an
+    entry: its branch, unless an agent's generic worktree branch, and its label, said as its command and first
+    argument when the label is a command line, after its repository unless the label begins with that."""
+    origin = found.get("origin") or {}
+    branch, repository = origin.get("branch"), origin.get("repository")
+    label = str(found.get("label") or "work")
+    if branch and re.fullmatch(r"worktree-(?:agent|codex)-[a-z0-9]+", branch): branch = None
+    try: words = shlex.split(label)
+    except ValueError: words = label.split()
+    description = label
+    if words and ("/" in words[0] or any(word.startswith("-") for word in words)):
+        command = Path(words[0]).name
+        arguments = words[1:]
+        if command in ("python", "python3") and arguments and not arguments[0].startswith("-"):
+            command, arguments = Path(arguments[0]).name, arguments[1:]
+        description = " ".join([command, *arguments[:1]]) if arguments and not arguments[0].startswith("-") else command
+    if repository and not description.lower().startswith(repository.lower()): description = repository + " " + description
+    return entry_slug(branch, description, label)
+
 def entry_identifier(queue, branch, subject, message=""):
     """Called under the queue lock: never reuse a name, including one belonging to a settled entry."""
     origin = git(queue.root, "remote", "get-url", "--push", "origin")

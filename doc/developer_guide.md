@@ -2886,16 +2886,19 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
 
 - **A UI in Queuekeeper's Python** (`queuekeeper_dashboard`, `queuekeeper_notify`, `queuekeeper_watch`,
   `queuekeeper_mcp`) imports `queuekeeper.views` and no other core module, except the version, its own
-  `queuekeeper.visibility` settings, and the plugin hooks it registers in (`plugins.COMMANDS`,
-  `plugins.AFTER_EVENT`, `plugins.HOST_COMMAND`). `test_a_ui_reads_the_core_through_its_views_alone` in
-  `tests/architecture/test_queuekeeper_imports.py` refuses anything else.
+  `queuekeeper.visibility` settings, the plugin hooks it registers in (`plugins.COMMANDS`,
+  `plugins.AFTER_EVENT`, `plugins.HOST_COMMAND`), and `queuekeeper.restartable`, by which the dashboard's server
+  restarts itself when its checkout moves, which reads nothing of the queue. `test_a_ui_reads_the_core_through_its_views_alone` in
+  `tests/architecture/test_queuekeeper_imports.py` refuses anything else, with no exceptions left.
 - **A UI in another process** reads `qk view NAME --json`, or another `qk ... --json` command, as the Claude pane
   and the MCP server do.
-- **The reads that came before the rule** are listed in `tests/architecture/view_debt.json`, by UI module. The list
-  only shrinks: move a read to a view and take it out. The test fails both on a read the list lacks and on an entry
-  no module reads any more.
 - **The Farm tab** reads the Macs and devices through `views.fleet`, which keeps what it read for every process
   (`readings.store_fleet`) and lets the last conditions stand when the Macs cannot be read again.
+- **The dashboard's own plumbing** reads through views too: `views.snapshot` and `views.journal` for each
+  repository's queue, `views.kept` for the readings `qk dashboard now` takes without asking a Mac, `views.place`
+  for the repository a folder is in, `views.about` for the About page's commit, and `views.range_words` to say a
+  usual time as `qk` does. The macs view gives each admission's short name (`slug`) and the queue view each
+  unknown landing estimate's `brief`, judgments the dashboard once made itself.
 - **Notify and watch** read nothing else. `views.place` finds the queue of the repository a folder is in (its main
   checkout from a linked worktree), `views.journal` gives the journal's events with a mark that changes with it, so
   that watch reads it again only once it has changed, and notify's look for a stuck queue reads `views.diagnosis`,

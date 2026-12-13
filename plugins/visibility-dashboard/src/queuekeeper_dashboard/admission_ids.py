@@ -6,12 +6,8 @@ A request keeps its first name when its observations or metadata change, and whe
 import fcntl
 import json
 import os
-from pathlib import Path
-import re
 import secrets
-import shlex
 
-from queuekeeper.merge_queue import entry_slug
 from . import registry
 
 
@@ -20,21 +16,8 @@ def path():
 
 
 def slug(found):
-    origin = found.get("origin") or {}
-    branch, repository = origin.get("branch"), origin.get("repository")
-    label = str(found.get("label") or "work")
-    if branch and re.fullmatch(r"worktree-(?:agent|codex)-[a-z0-9]+", branch): branch = None
-    try: words = shlex.split(label)
-    except ValueError: words = label.split()
-    description = label
-    if words and ("/" in words[0] or any(word.startswith("-") for word in words)):
-        command = Path(words[0]).name
-        arguments = words[1:]
-        if command in ("python", "python3") and arguments and not arguments[0].startswith("-"):
-            command, arguments = Path(arguments[0]).name, arguments[1:]
-        description = " ".join([command, *arguments[:1]]) if arguments and not arguments[0].startswith("-") else command
-    if repository and not description.lower().startswith(repository.lower()): description = repository + " " + description
-    return entry_slug(branch, description, label)
+    """A holder's or waiter's short name, as the macs view gives it (views.macs: slug)."""
+    return found.get("slug") or "work"
 
 
 def names_for(reading):

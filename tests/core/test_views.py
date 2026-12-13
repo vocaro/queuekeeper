@@ -99,6 +99,16 @@ class Macs(unittest.TestCase):
 
 
 
+    def test_each_admission_has_its_short_name(self):
+        reading = {"hosts": [{"name": "here", "role": "here", "state": "observed", "holders": [
+            {"identity": "a", "label": "/Applications/Xcode.app/bin/xcodebuild build -project App.xcodeproj",
+             "origin": {"repository": "ExampleProject", "branch": "main"}}], "waiters": [
+            {"identity": "b", "label": "Fix layout (vocaro/queuekeeper#91)", "origin": {"branch": "worktree-agent-abc123"}},
+            {"identity": "c", "label": "Fix share sheet (#42)", "origin": {"branch": "codex/fix-share-sheet"}}]}]}
+        here = views.macs(lambda: reading, lambda: {})["hosts"][0]
+        self.assertEqual([one["slug"] for one in [*here["holders"], *here["waiters"]]],
+                         ["exampleproject-xcodebuild-build", "issue-91-fix-layout-vocaro-queuekeeper-91", "issue-42-fix-share-sheet"])
+
 class Fleet(unittest.TestCase):
     def test_the_macs_and_devices_are_read_together_and_kept_for_every_process(self):
         devices = {"schemaVersion": views.SCHEMA, "devices": []}
@@ -124,6 +134,37 @@ class Fleet(unittest.TestCase):
         self.assertEqual((found["devices"]["error"], found["devices"]["devices"]), ("no provider", []))
         self.assertEqual(views.lines("fleet", found)[-2], "devices could not be read: no provider")
 
+
+class Plumbing(unittest.TestCase):
+    def test_kept_gives_the_readings_last_kept_and_starts_a_reading_when_they_are_old(self):
+        readings.path().unlink(missing_ok=True)  # what another test kept
+        started = []
+        found = views.kept(Path("/nowhere"), begin=started.append)
+        self.assertEqual((found["schemaVersion"], found["fleet"], found["doctor"]), (views.SCHEMA, None, {"/nowhere": None}))
+        self.assertEqual(started, [[Path("/nowhere")]])
+        readings.store_fleet({"here": CALM}, {"devices": []}, at=5.0)
+        readings.store_doctor(Path("/nowhere"), [])
+        found = views.kept(Path("/nowhere"), begin=started.append)
+        self.assertEqual((found["fleet"]["detail"], found["doctor"]), ({"here": CALM}, {"/nowhere": []}))
+        self.assertEqual(views.lines("kept", found), ["the Macs and devices kept at 5.0", "/nowhere: doctor's findings kept, 0"])
+
+    def test_about_names_this_queuekeeper(self):
+        from queuekeeper import __version__, restartable
+        with patch.object(restartable, "code_checkout", return_value=Path("/checkout")), \
+                patch.object(restartable, "head", return_value="0123456789abcdef"):
+            found = views.about()
+        self.assertEqual(found, {"schemaVersion": views.SCHEMA, "version": __version__, "checkout": "/checkout",
+                                 "commit": "0123456789abcdef"})
+        self.assertEqual(views.lines("about", found), [f"Queuekeeper {__version__} at 0123456789ab from /checkout"])
+        with patch.object(restartable, "code_checkout", return_value=None):
+            self.assertEqual((views.about()["checkout"], views.about()["commit"]), (None, None))
+
+    def test_a_range_is_said_as_qk_says_it_and_an_unknown_estimate_has_its_brief(self):
+        from queuekeeper import landing_estimate, lane_timing
+        self.assertEqual(views.range_words(1080, 1200), lane_timing.range_words(1080, 1200))
+        why = "no gate has passed yet"
+        self.assertEqual(views.landing({"unknown": why}, 0), {"unknown": why, "brief": landing_estimate.brief(why)})
+
 class Queue(unittest.TestCase):
     """One repository's queue as the queue view gives it."""
 
@@ -140,7 +181,7 @@ class Queue(unittest.TestCase):
                             findings=[], now=now, kept=False)
         self.assertEqual(found["schemaVersion"], views.SCHEMA)
         self.assertEqual([one["landing"] for one in found["waiting"]],
-                         [{"from": now + 60, "to": now + 120, "rounds": 1, "basis": []}, {"unknown": "no runs"}, None])
+                         [{"from": now + 60, "to": now + 120, "rounds": 1, "basis": []}, {"unknown": "no runs", "brief": "can't tell yet"}, None])
         self.assertEqual(list(found["round"]["gates"]), ["batch", "newer half"])  # in the order they land
         self.assertEqual([gate["ssh"] for gate in found["round"]["gates"].values()], ["build", None])
         self.assertEqual((found["testing"], found["pending"]), (["a"], ["c", "b"]))

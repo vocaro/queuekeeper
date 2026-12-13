@@ -3,7 +3,7 @@ each with the credit and the license that work asks for. It has no tab: every pa
 
 NOTICES is the page's list; the plugin's THIRD_PARTY_NOTICES.md says the same at length, file by file, and a test
 holds the two to the same works, so a notice added to one is added to the other."""
-from queuekeeper import __version__, restartable
+from queuekeeper import views
 
 TITLE, ORDER = "About", 1000
 TAB = False
@@ -18,8 +18,8 @@ NOTICES = [
 
 
 def answer():
-    checkout = restartable.code_checkout()
-    return {"version": __version__, "commit": restartable.head(checkout) if checkout else None,
+    found = views.about()
+    return {"version": found["version"], "commit": found["commit"],
             "license": LICENSE, "copyright": COPYRIGHT, "notices": NOTICES}
 
 

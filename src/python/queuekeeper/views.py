@@ -16,7 +16,8 @@ renamed or removed, without raising SCHEMA."""
 import os
 import time
 
-from . import health, host_health, plugins, readings, resources, round_feed, trends as figures
+from . import __version__, health, host_health, landing_estimate, lane_timing, plugins, readings, resources, round_feed, \
+    trends as figures
 
 SCHEMA = 1
 # Environment that puts a process in an admission namespace of its own, such as a test's, which is this Mac's alone.
@@ -39,7 +40,8 @@ def devices():
 def macs(read=None, read_conditions=None):
     """The farm's Macs: each one's admission reading (resources.admissions_now: name, role, state, reasons, limits,
     slots, holders, waiters), with what the core judges of it. Each holder and waiter carries its admissionKind,
-    ordinary, wholeHost or exclusive (resources.admission_kind), and each waiter the brief of why it waits
+    ordinary, wholeHost or exclusive (resources.admission_kind), and its slug, a short ref-safe name for it
+    (merge_queue.admission_slug), and each waiter the brief of why it waits
     (resources.waiting_brief). condition is what admission judges it by
     (host_health.condition: CPU busy share and limit, load, memory, screen, health, shortage, hardware), or None when
     not read; standing is good, warning or bad (host_health.standing); holdingBack lists what holds work back there,
@@ -49,6 +51,7 @@ def macs(read=None, read_conditions=None):
     unread, the Macs admission could not read; and heldBack, {Mac: holdingBack} of each Mac something holds back.
     read and read_conditions read the admission reading and the conditions, by default as `qk` does; a reading that
     fails leaves the answer's read false with its error, and conditions that fail leave them None."""
+    from . import merge_queue
     read = read or (lambda: resources.admissions_now(here_only=any(os.environ.get(name) for name in ISOLATED)))
     error, reading, conditions = None, None, None
     try: reading = read()
@@ -60,8 +63,9 @@ def macs(read=None, read_conditions=None):
     hosts = []
     for found in (reading or {}).get("hosts") or []:
         condition = (conditions or {}).get(found.get("role"))
-        holders = [{**one, "admissionKind": resources.admission_kind(one)} for one in found.get("holders") or []]
-        waiters = [{**one, "admissionKind": resources.admission_kind(one),
+        holders = [{**one, "admissionKind": resources.admission_kind(one), "slug": merge_queue.admission_slug(one)}
+                   for one in found.get("holders") or []]
+        waiters = [{**one, "admissionKind": resources.admission_kind(one), "slug": merge_queue.admission_slug(one),
                     "brief": resources.waiting_brief(one["reason"]) if one.get("reason") else None}
                    for one in found.get("waiters") or []]
         hosts.append({**found, **({"holders": holders} if "holders" in found else {}),
@@ -95,15 +99,49 @@ def fleet(last=None, read_macs=None, read_devices=None):
         else: kept = True
     return {"schemaVersion": SCHEMA, "macs": found, "devices": inventory, "kept": kept}
 
+
+def snapshot(root, recent=20):
+    """The queue's state at root as `qk queue status --json` prints it (merge_queue.snapshot), with its last recent
+    settled entries: the worker, any hold, the round's account, the entries waiting, and who closed it and why."""
+    from . import merge_queue
+    return {"schemaVersion": SCHEMA, **merge_queue.snapshot(root, recent)}
+
+
+def kept(*roots, begin=None):
+    """The Macs', the devices' and doctor's readings as Queuekeeper last kept them (readings.ask), for a UI that must
+    answer at once: fleet, {at, detail, devices} or None before any is kept, and doctor, {root: findings or None}
+    for each of roots. When they are old for roots, a reading starts in a process of its own (by begin, if given),
+    which the next to ask has."""
+    found = readings.ask(list(roots), begin=begin)
+    return {"schemaVersion": SCHEMA, "fleet": found.get("fleet"),
+            "doctor": {str(root): readings.doctor_of(found, root) for root in roots}}
+
+
+def about():
+    """Which Queuekeeper this is: its version, the checkout it runs from (restartable.code_checkout), None for an
+    installed copy, and the commit that checkout's next process would run (restartable.head), None without one."""
+    from . import restartable
+    checkout = restartable.code_checkout()
+    try: commit = restartable.head(checkout) if checkout else None
+    except Exception: commit = None  # noqa: BLE001 - a checkout Git cannot read has no commit to say
+    return {"schemaVersion": SCHEMA, "version": __version__, "checkout": str(checkout) if checkout else None, "commit": commit}
+
+
+def range_words(low, high):
+    """How Queuekeeper says a range of seconds (lane_timing.range_words: 18m–20m, 1h–1h 5m, or 12m when both ends
+    round alike), so that a UI says a usual time as `qk` does. Wording, no judgment."""
+    return lane_timing.range_words(low, high)
+
 RECENT = 20  # the settled entries the queue view carries, newest last
 ORDER = {"batch": 0, "older half": 1, "newer half": 2, "stacked": 3}  # a round's gates in the order they land
 
 
 def landing(found, now):
     """When an entry may land, from its snapshot's estimate (landing_estimate.estimates, seconds from the snapshot):
-    {"from", "to", "rounds", "basis"} as clock times, or {"unknown": why}; None for an entry with no estimate."""
+    {"from", "to", "rounds", "basis"} as clock times, or {"unknown": why, "brief": a few words for it
+    (landing_estimate.brief)}; None for an entry with no estimate."""
     if not isinstance(found, dict): return None
-    if "unknown" in found: return {"unknown": found["unknown"]}
+    if "unknown" in found: return {"unknown": found["unknown"], "brief": landing_estimate.brief(found["unknown"])}
     return {"from": round(now + found["low"]), "to": round(now + found["high"]), "rounds": found["rounds"], "basis": found["basis"]}
 
 
@@ -289,8 +327,9 @@ def logs(root, name=None, offset=None, before=None, at=None, line=None, find=Non
 
 # Each view by the name `qk view` takes; those in PROJECT take the project's root.
 VIEWS = {"devices": devices, "macs": macs, "fleet": fleet, "queue": queue, "activity": activity, "trends": trends, "logs": logs,
-         "place": place, "journal": journal, "diagnosis": diagnosis, "doctor-errors": doctor_errors}
-PROJECT = {"queue", "activity", "trends", "logs", "place", "journal", "diagnosis", "doctor-errors"}
+         "place": place, "journal": journal, "diagnosis": diagnosis, "doctor-errors": doctor_errors,
+         "snapshot": snapshot, "kept": kept, "about": about}
+PROJECT = {"queue", "activity", "trends", "logs", "place", "journal", "diagnosis", "doctor-errors", "snapshot", "kept"}
 
 
 def lines(name, answer):
@@ -318,6 +357,16 @@ def lines(name, answer):
             if host.get("reasons"): line += f"; {'; '.join(host['reasons'])}"
             found.append(line)
         return found
+    if name == "about":
+        return [f"Queuekeeper {answer['version']}" + (f" at {answer['commit'][:12]} from {answer['checkout']}" if answer["commit"] else "")]
+    if name == "snapshot":
+        return [f"{len(answer.get('waiting') or [])} waiting, {len(answer.get('recent') or [])} recently settled"
+                + ("; held" if answer.get("held") else "") + ("; idle" if answer.get("idle") else "")]
+    if name == "kept":
+        fleet = answer["fleet"]
+        found = [f"the Macs and devices kept at {fleet['at']}" if fleet else "the Macs and devices are not kept yet"]
+        return found + [f"{root}: doctor's findings " + ("not kept yet" if findings is None else f"kept, {len(findings)}")
+                        for root, findings in answer["doctor"].items()]
     if name == "fleet":
         kept = "kept for every process" if answer["kept"] else "not kept: the Macs' conditions were not read"
         return [*lines("macs", answer["macs"]), *lines("devices", answer["devices"]), kept]
