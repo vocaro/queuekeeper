@@ -3,11 +3,13 @@ held, resumed, closed or reopened.
 
 A round, by the journal, is what round.began names: the entries it tested, each with its subject and branch as
 entry.queued gave them, and how each ended (landed, came back, conflicted or was removed) where the entry settled
-before it was tested again; each lane it ran, from gate.ended, with how it ended, its log and how long it took, and
+before it was tested again, with why it came back and the first clause of that (health.reason); each lane it ran, from gate.ended, with how it ended, its log and how long it took, and
 each lane begun and not yet ended as running; and the tests found flaky at its commit.
 
 These are judgments, not words: a UI, the dashboard's Activity tab among them, says them in its own way."""
 import os
+
+from . import health
 
 ROUNDS = 60  # the rounds a feed shows, newest first, unless more are asked for
 NOTICES = ("queue.held", "queue.resumed", "queue.closed", "queue.renewed", "queue.lapsed", "queue.reopened")
@@ -57,7 +59,7 @@ def feed(journal, now, most=ROUNDS):
             known = queued.get(entry, {})
             entries.append({"id": entry, "subject": known.get("subject") or (outcome or {}).get("subject"), "branch": known.get("branch"),
                             "state": outcome["state"] if outcome else "retested" if later else "testing",
-                            **({"why": outcome["why"]} if outcome and outcome.get("why") else {}),
+                            **({"why": outcome["why"], "reason": health.reason(outcome["why"])} if outcome and outcome.get("why") else {}),
                             **({"landedAs": outcome["landedAs"]} if outcome and outcome.get("landedAs") else {})})
         ran = lanes.get(name, [])
         # A lane begun and not ended is running, unless it began so long ago that its end went unrecorded.

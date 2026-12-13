@@ -14,6 +14,7 @@ once called a cable-attached iPad disconnected while `qk devices status` said it
 Each view takes no arguments it does not need and returns a dict with "schemaVersion". A field is added, never
 renamed or removed, without raising SCHEMA."""
 import os
+import time
 
 from . import health, host_health, plugins, readings, resources
 
@@ -73,8 +74,80 @@ def macs(read=None, read_conditions=None):
             "heldBack": {found["name"]: found["holdingBack"] for found in hosts if found["holdingBack"]}}
 
 
-# Each view by the name `qk view` takes.
-VIEWS = {"devices": devices, "macs": macs}
+RECENT = 20  # the settled entries the queue view carries, newest last
+ORDER = {"batch": 0, "older half": 1, "newer half": 2, "stacked": 3}  # a round's gates in the order they land
+
+
+def landing(found, now):
+    """When an entry may land, from its snapshot's estimate (landing_estimate.estimates, seconds from the snapshot):
+    {"from", "to", "rounds", "basis"} as clock times, or {"unknown": why}; None for an entry with no estimate."""
+    if not isinstance(found, dict): return None
+    if "unknown" in found: return {"unknown": found["unknown"]}
+    return {"from": round(now + found["low"]), "to": round(now + found["high"]), "rounds": found["rounds"], "basis": found["basis"]}
+
+
+def doctor(root):
+    """doctor's findings for the queue at root (merge_queue.diagnose), kept for every process that reads them
+    (readings.store_doctor); None when they cannot be read."""
+    import contextlib
+    from . import merge_queue
+    try: found = merge_queue.diagnose(root)[0]
+    except Exception: found = None  # noqa: BLE001 - the verdict then goes without them
+    with contextlib.suppress(OSError): readings.store_doctor(root, found)
+    return found
+
+
+def queue(root, state=None, journal=None, fleet=None, findings=None, unasked=None, now=None, kept=None):
+    """One repository's queue: its snapshot (merge_queue.snapshot: held, closed, worker, round, waiting, recent,
+    ungated), with what the core judges of it. Each waiting entry carries landing, when it may land as clock times
+    (landing), and each gate of the round ssh, the farm Mac it runs on by its SSH destination, None for this Mac
+    (lane_wait.host_of). Beside them: health, the verdict `qk queue health` gives (health.assess); attention, what is
+    open and needs someone (health.attention); usualGate, the range a gate usually takes (health.usual_range), None
+    with too few runs; testing and pending, the ids of the entries being tested and of those waiting for a round; and
+    blocks, the stack of when each may land (landing_estimate.stack).
+
+    state and journal are the queue's snapshot and events, read from root when not given. fleet is the Macs' and
+    devices' kept reading ({at, detail, devices}, as readings keeps it) and findings doctor's; with neither given, both
+    are what Queuekeeper keeps (readings.ask), read as `qk dashboard now` reads them, asking no Mac (unasked), unless
+    kept is False, as for a caller that keeps its own and has none yet."""
+    from . import events, git_state, landing_estimate, lane_wait, merge_queue
+    now = time.time() if now is None else now
+    root = git_state.main_checkout(root) or root  # the queue is the main checkout's, as the dashboard names it
+    state = merge_queue.snapshot(root, RECENT) if state is None else state
+    journal = events.read(health.queue_directory(root)) if journal is None else journal
+    if kept is None: kept = fleet is None and findings is None
+    if kept:
+        kept = readings.ask([root])
+        fleet, findings = kept.get("fleet") or {}, readings.doctor_of(kept, root)
+        unasked = True if unasked is None else unasked
+    found = readings.for_health({"at": (fleet or {}).get("at"), "detail": dict((fleet or {}).get("detail") or {})}) if fleet else None
+    verdict = health.assess(state, journal, now=now, readings=found, record=(fleet or {}).get("devices"), findings=findings,
+                            unasked=bool(unasked))
+    waiting = [{**one, "landing": landing(one.get("landingEstimate"), now)} for one in state.get("waiting") or []]
+    current = state.get("round") or {}
+    gates = {role: {**gate, "ssh": lane_wait.host_of(gate.get("mac"))} for role, gate in
+             sorted((current.get("gates") or {}).items(), key=lambda item: (ORDER.get(item[0], 9), item[0]))}
+    inside = set(current.get("entries") or []) | {one for gate in gates.values() for one in gate.get("entries") or []}
+    testing = [one for one in waiting if one.get("id") in inside or one.get("state") in ("testing", "passed")]
+    pending = sorted((one for one in waiting if one not in testing), key=lambda one: one.get("submitted") or 0)
+    usual = health.usual_range(journal)
+    blocks = landing_estimate.stack([{**gate, "role": role} for role, gate in gates.items()], testing, pending,
+                                    (usual or {}).get("low") or 300, now)
+    return {"schemaVersion": SCHEMA, **state, "waiting": waiting,
+            "round": {**current, "gates": gates} if state.get("round") is not None else None,
+            "health": verdict, "attention": health.attention(state, journal, now), "usualGate": usual,
+            "testing": [one.get("id") for one in testing], "pending": [one.get("id") for one in pending], "blocks": blocks}
+
+
+def everywhere(parts):
+    """Every repository's queue health at once (health.everywhere), from parts, [(name, its verdict, None)] or (name,
+    None, why it cannot be read): {"health": the combined verdict, or None with no part}."""
+    return {"schemaVersion": SCHEMA, "health": health.everywhere(parts)}
+
+
+# Each view by the name `qk view` takes; those in PROJECT take the project's root.
+VIEWS = {"devices": devices, "macs": macs, "queue": queue}
+PROJECT = {"queue"}
 
 
 def lines(name, answer):
@@ -101,5 +174,14 @@ def lines(name, answer):
             if host["holdingBack"]: line += f"; held back by {', '.join(host['holdingBack'])}"
             if host.get("reasons"): line += f"; {'; '.join(host['reasons'])}"
             found.append(line)
+        return found
+    if name == "queue":
+        verdict = answer["health"]
+        found = [f"{verdict['label']}: {verdict['sentence']}"]
+        found += [f"{sign_['title']}: {sign_['level']}, {sign_['short']}" for sign_ in verdict["signs"]]
+        usual = answer.get("usualGate")
+        found.append(f"a gate usually takes {usual['low']}s to {usual['high']}s" if usual else "too few gate runs for a usual time")
+        found.append(f"{len(answer['testing'])} testing, {len(answer['pending'])} waiting")
+        found += [f"{one['level']}: {one['title']}: {one['text']}" for one in answer["attention"]]
         return found
     raise KeyError(name)

@@ -187,7 +187,7 @@ class Sections(unittest.TestCase):
                          ({"here": {"memory": "normal"}}, {"devices": []}, 500.0, True))
 
     def test_no_worker_and_stuck_are_worded_as_the_queue_panel_says_them(self):
-        items = queue.attention({"waiting": [{"id": "a"}], "round": {"gates": {"batch": {"lane": "gate", "stuck": "silent"}}}}, [], 1000.0)
+        items = health.attention({"waiting": [{"id": "a"}], "round": {"gates": {"batch": {"lane": "gate", "stuck": "silent"}}}}, [], 1000.0)
         rows = sections(answer(attention=items))["attention"]["rows"]
         self.assertEqual([(row["title"], row["text"]) for row in rows],
                          [("No worker", "1 waiting with no worker; `qk queue resume` starts one"), ("Stuck", "The batch gate: silent")])

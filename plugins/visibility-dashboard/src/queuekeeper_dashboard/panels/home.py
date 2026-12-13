@@ -1,7 +1,5 @@
 """The Home tab: what the queue is doing in one line, three numbers for the day with the trend behind each, and a
 line from each other panel that has one to give."""
-import math
-import statistics
 import time
 
 from . import available, load
@@ -45,10 +43,11 @@ GATES = 20  # the passing gate runs the gate's trend and median are taken over, 
 JOINED, SETTLED = ("entry.queued",), ("entry.landed", "entry.failed", "entry.conflict", "entry.removed")
 
 
-def trend(journal, waiting, now):
+def trend(journal, waiting, now, usual=None):
     """Each of the last HOURS hours, oldest first, by the journal: how many entries waited at its end, counted back
-    from the `waiting` now, and how many landed and came back in it; and the seconds of the last GATES passing runs
-    of the gate lane, oldest first, with their median and nearest-rank p90, or None when there are none."""
+    from the `waiting` now, and how many landed and came back in it; the seconds of the last GATES passing runs
+    of the gate lane, oldest first; and the range a gate usually takes, usual as the queue view gives it
+    (views.queue's usualGate: its median and nearest-rank p90, None with too few runs to say)."""
     start = now - HOURS * 3600
     hour = lambda event: min(HOURS - 1, int((event["time"] - start) // 3600))
     landed, came_back, change = [0] * HOURS, [0] * HOURS, [0] * HOURS
@@ -66,11 +65,12 @@ def trend(journal, waiting, now):
     gates = [event["seconds"] for event in journal if event["kind"] == "gate.ended" and event.get("lane") == "gate"
              and event.get("status") == 0 and isinstance(event.get("seconds"), (int, float))][-GATES:]
     return {"waiting": depth, "landed": landed, "cameBack": came_back, "gateSeconds": [round(seconds) for seconds in gates],
-            "medianGateSeconds": round(statistics.median(gates)) if gates else None,
-            "p90GateSeconds": round(sorted(gates)[max(math.ceil(0.9 * len(gates)) - 1, 0)]) if gates else None}
+            "medianGateSeconds": (usual or {}).get("low"), "p90GateSeconds": (usual or {}).get("high")}
 
 
-def data(repository, query):
+def data(repository, query, usual=None):
+    """What the queue is doing, the day's numbers and their trends, and a line from each other panel; usual is the
+    range a gate usually takes (views.queue's usualGate)."""
     now, state = time.time(), repository.snapshot()
     level, said, detail = headline(state, now)
     began = min((found["began"] for found in ((state.get("round") or {}).get("gates") or {}).values()
@@ -90,7 +90,7 @@ def data(repository, query):
     lines.sort(key=lambda line: (line.get("level") not in ("danger", "warning"), line["order"]))
     waiting, journal = len(state.get("waiting") or []), repository.events()
     return {"level": level, "headline": said, "detail": detail, "began": began,
-            "counts": {"waiting": waiting, **today(journal, now)}, "trend": trend(journal, waiting, now), "lines": lines}
+            "counts": {"waiting": waiting, **today(journal, now)}, "trend": trend(journal, waiting, now, usual), "lines": lines}
 
 
 def listing(repositories):

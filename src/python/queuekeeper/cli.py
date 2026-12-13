@@ -1778,10 +1778,11 @@ def every_feature_command():
         return set()
 
 
-def view(name, as_json):
-    """Print the view name: its answer as JSON, exactly as every UI reads it, or as plain lines."""
-    answer = views.VIEWS[name]()
-    if as_json: print(json.dumps(answer, indent=2))
+def view(name, as_json, root=None):
+    """Print the view name, of the project at root for a view of a project's (views.PROJECT): its answer as JSON,
+    exactly as every UI reads it, or as plain lines."""
+    answer = views.VIEWS[name](root) if name in views.PROJECT else views.VIEWS[name]()
+    if as_json: print(json.dumps(answer, indent=2, default=str))
     else:
         for line in views.lines(name, answer): print(line)
     return 0
@@ -2192,8 +2193,8 @@ def perform(argv, report):
         if args.action == "host" and args.operation in plugins.HOST_READS:
             return plugins.HOST_READS[args.operation][2](args)
         if args.action == "host": return host_screen(args)
-        # A view is the host's and the farm's, read with no project configuration (queuekeeper.views).
-        if args.action == "view": return view(args.name, args.json)
+        # A view is the host's, the farm's or the project's queue, read with no project configuration (queuekeeper.views).
+        if args.action == "view": return view(args.name, args.json, root)
         if args.action == "admissions":
             return resources.report(args.logs or None, args.since, args.until, wait_breakdown=args.wait_breakdown)
         # The queue reads a project's settings from its commits, and never from this working tree,

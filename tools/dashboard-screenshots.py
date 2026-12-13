@@ -69,7 +69,7 @@ FROZEN = "COMPARISON_CHECKOUT" in globals()
 sys.path.insert(0, str(CHECKOUT / "src/python"))
 from queuekeeper.checkout import activate
 activate(CHECKOUT)
-from queuekeeper import health, host_health, lane_timing, views  # noqa: E402
+from queuekeeper import health, host_health, landing_estimate, lane_timing, views  # noqa: E402
 from queuekeeper.remote import DISPATCHER  # noqa: E402
 from queuekeeper_dashboard import panels, server  # noqa: E402
 
@@ -121,7 +121,7 @@ REPOSITORIES = [
     {"name": "harbor-mac", "level": "idle", "headline": "Idle", "detail": "Nothing is waiting.", "waiting": 0},
 ]
 
-# When the round may land (queue.estimate).
+# When the round may land (views.landing).
 ESTIMATE = {"from": ago(-180), "to": ago(-540), "rounds": 1, "basis": ["20 passing rounds on studio.local"]}
 # The Claude session two of lumen-ios's entries came from, which the Claude pane's picture is taken in
 # (tools/claude-pane-screenshot.py).
@@ -171,7 +171,7 @@ PANELS = {
                        "waitingSince": ago(240), "entries": [E["0412"], E["0413"]]},
                   ]},
         "waiting": WAITING, "recent": RECENT, "ungated": [],
-        # What is open: one entry that came back and was not queued again, and a test found flaky (queue.attention).
+        # What is open: one entry that came back and was not queued again, and a test found flaky (health.attention).
         "attention": [
             {"level": "warning", "title": "Came back", "at": ago(1900), "entry": "qk0398-offline-merge",
              "text": "Merge a note edited offline", "reason": "Its gate failed lumen.test_sync.Tests.test_a_note_edited_offline_merges.",
@@ -467,8 +467,14 @@ def others():
 
 
 MADE_UP = {REPOSITORY: PANELS, **others()}
-# What each queue's answer says of itself, its sections among it, is the panel's own work.
-for name, found in MADE_UP.items(): found["queue"] = panels.load("queue").finish(name, found["queue"])
+# Each queue's stack of when what it tests and what waits may land, as the queue view gives it (views.queue's
+# blocks, landing_estimate.stack); what each queue's answer says of itself, its sections among it, is the panel's own work.
+for name, found in MADE_UP.items():
+    testing, pending = panels.load("queue").split(found["queue"])
+    found["queue"]["blocks"] = landing_estimate.stack((found["queue"].get("round") or {}).get("gates"), testing,
+                                                      sorted(pending, key=lambda one: one.get("submitted") or 0),
+                                                      found["queue"]["overview"]["trend"].get("medianGateSeconds") or 300, NOW)
+    found["queue"] = panels.load("queue").finish(name, found["queue"])
 OTHER_LOGS = {"orbit-game": [{"name": "worker.log", "size": 20117, "modified": ago(5)},
                              {"name": ORBIT + "-gate.log", "size": 88213, "modified": ago(5), "round": ORBIT[:15], "commit": ORBIT[16:],
                               "lane": "gate", "running": True}],

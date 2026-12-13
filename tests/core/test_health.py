@@ -330,3 +330,24 @@ class Command(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsualGate(unittest.TestCase):
+    def test_the_usual_range_needs_as_many_runs_as_the_pace_sign(self):
+        runs = lambda *seconds: [{"kind": "gate.ended", "lane": "gate", "status": 0, "seconds": one} for one in seconds]
+        self.assertIsNone(health.usual_range(runs(100, 200, 300, 400)))
+        self.assertEqual(health.usual_range(runs(100, 200, 300, 400, 500) + [{"kind": "gate.ended", "lane": "gate", "status": 1, "seconds": 9}]),
+                         {"low": 300, "high": 500})
+        self.assertEqual(health.usual_range(runs(100, 200, 300, 400, 500))["low"], health.usual_gate(runs(100, 200, 300, 400, 500)))
+
+    def test_a_linked_worktree_reads_the_main_checkouts_journal(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            main, linked = Path(folder, "main"), Path(folder, "linked")
+            private = main / ".git" / "worktrees" / "linked"
+            private.mkdir(parents=True)
+            (private / "commondir").write_text("../..\n")
+            linked.mkdir()
+            (linked / ".git").write_text(f"gitdir: {private}\n")
+            self.assertEqual(health.queue_directory(linked), main.resolve() / ".git" / "queuekeeper-queue")
+            self.assertEqual(health.queue_directory(main), main / ".git" / "queuekeeper-queue")
