@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 import time
 
-from queuekeeper import git_state, merge_queue, plugins, visibility
+from queuekeeper import views, visibility
 from . import channels, deliver, rules
 
 STATE, LOCK, TEST = "visibility-notify-check.json", "visibility-notify-check.lock", "visibility-notify-test.json"
@@ -54,10 +54,9 @@ def spawn():
     It returns at once and does nothing where the folder has no queue."""
     if visibility.switched_off(): return
     on = rules.chosen(deliver.settings())
-    folder = Path.cwd()
-    root = git_state.main_checkout(folder) or folder
-    directory = directory_of(root)
-    if not directory.is_dir(): return
+    found = views.place(Path.cwd())
+    root, directory = found["root"], Path(found["queue"])
+    if not found["exists"]: return
     if RULE not in on and "held-owner" not in on and not (directory / TEST).exists(): return
     if (RULE not in on and not (deliver.read_cursor(directory) or {}).get(deliver.HOLD_RETRY)
             and not (directory / TEST).exists()): return
@@ -105,24 +104,21 @@ def send_requested_test(directory, found, now):
 
 
 def doctor_errors(root):
-    """The errors `qk doctor` would report from the plugins' checks that fail it (plugins.DOCTOR_CHECKS, read as
-    `doctor --check-only` reads them, so that nothing is repaired), as findings: a device declared always reachable
-    that no Mac has reached is one (vocaro/queuekeeper#518). A check that cannot run is logged and says nothing, so
-    that it neither tells nor clears a finding by failing."""
-    found = []
-    if not plugins.DOCTOR_CHECKS: return found
-    try: config = merge_queue.config_at(root, merge_queue.MAIN)
-    except Exception: config = {}  # noqa: BLE001 - these checks read the Macs and the device record, not the config
-    for each in plugins.DOCTOR_CHECKS:
-        pure = plugins.DOCTOR_WITHOUT_REPAIRS.get(each)
-        if pure is None: continue
-        try: errors = pure(root, config)[0]
-        except Exception as error:  # noqa: BLE001
-            deliver.log(f"{getattr(each, '__name__', each)} could not run for {root}: {error}")
-            continue
-        found += [{"signal": f"doctor error: {words}", "diagnosis": words, "title": rules.DOCTOR_ERROR,
-                   "remedy": "run `qk doctor`, and restore what it names"} for words in errors]
-    return found
+    """The errors `qk doctor` would report from the plugins' checks that fail it (the doctor-errors view), as
+    findings: a device declared always reachable that no Mac has reached is one (vocaro/queuekeeper#518). A check
+    that cannot run is logged and says nothing, so that it neither tells nor clears a finding by failing."""
+    found = views.doctor_errors(root)
+    if found["loadError"]: deliver.log(f"the plugins of {root} could not be loaded for the check: {found['loadError']}")
+    for one in found["unrun"]: deliver.log(f"{one['check']} could not run for {root}: {one['error']}")
+    return [{"signal": f"doctor error: {words}", "diagnosis": words, "title": rules.DOCTOR_ERROR,
+             "remedy": "run `qk doctor`, and restore what it names"} for words in found["errors"]]
+
+
+def diagnosed(root):
+    """doctor's findings of the queue at root (the diagnosis view), or the error that stopped its look."""
+    found = views.diagnosis(root)
+    if found["error"] is not None: raise RuntimeError(found["error"])
+    return found["findings"], [], False
 
 
 def check(root, now=None, diagnose=None, errors=None):
@@ -139,7 +135,7 @@ def check(root, now=None, diagnose=None, errors=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         before = read(directory).get("findings", {})
         try:
-            findings = [finding for finding in (diagnose or merge_queue.diagnose)(root)[0]
+            findings = [finding for finding in (diagnose or diagnosed)(root)[0]
                         if finding.get("signal") not in SKIPPED]
         except Exception as error:  # noqa: BLE001
             deliver.log(f"the check of {root} stopped: {error}")

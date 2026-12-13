@@ -25,24 +25,6 @@
     "queuekeeper_dashboard.server": [
       "queuekeeper.git_state",
       "queuekeeper.restartable"
-    ],
-    "queuekeeper_notify.check": [
-      "queuekeeper.git_state",
-      "queuekeeper.merge_queue",
-      "queuekeeper.plugins.DOCTOR_CHECKS",
-      "queuekeeper.plugins.DOCTOR_WITHOUT_REPAIRS"
-    ],
-    "queuekeeper_notify.commands": [
-      "queuekeeper.git_state",
-      "queuekeeper.merge_queue"
-    ],
-    "queuekeeper_notify.deliver": [
-      "queuekeeper.cli",
-      "queuekeeper.events"
-    ],
-    "queuekeeper_watch": [
-      "queuekeeper.events",
-      "queuekeeper.merge_queue"
     ]
   }
 }

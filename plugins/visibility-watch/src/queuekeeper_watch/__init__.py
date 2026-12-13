@@ -2,8 +2,8 @@
 
 It shows what the queue is doing in one line, then each running gate, the entries waiting, the last few settled
 and the journal's last events, and draws it again every few seconds until interrupted. Where its output is not a
-terminal, or with --once, it prints the view once. It changes nothing: it reads the queue's snapshot and journal,
-as every visibility feature does.
+terminal, or with --once, it prints the view once. It changes nothing: it reads the queue view and the journal view
+(queuekeeper.views), as every visibility feature does.
 """
 import argparse
 import contextlib
@@ -12,10 +12,11 @@ import shutil
 import sys
 import time
 
-from queuekeeper import events, plugins, merge_queue
+from queuekeeper import plugins, views
 
 HELP = "show the queue's state in the terminal, drawn again as it changes"
 CLEAR = "\x1b[H\x1b[2J"
+RECENT = 5  # the settled entries shown, newest first
 
 
 def register():
@@ -71,33 +72,31 @@ def entry_line(entry, now):
 
 
 def frame(name, state, recent_events, now=None, width=None):
-    """The view's lines for a queue named name: state is its snapshot (merge_queue.snapshot) and recent_events
-    the journal's last events, oldest first. A line longer than width is cut to it."""
+    """The view's lines for a queue named name: state is its queue view (views.queue) and recent_events the journal's
+    last events, oldest first, said as the journal view says them. A line longer than width is cut to it."""
     now = time.time() if now is None else now
     lines = [f"{name}  {time.strftime('%H:%M:%S', time.localtime(now))}", headline(state)]
     gates = gate_lines(state, now)
     if gates: lines += ["", "Gates", *gates]
     if state.get("waiting"): lines += ["", "Queue", *(entry_line(entry, now) for entry in state["waiting"])]
     if state.get("ungated"): lines += ["", f"Ungated on main until the next gate covers them: {', '.join(state['ungated'])}"]
-    if state.get("recent"): lines += ["", "Recent", *(entry_line(entry, now) for entry in reversed(state["recent"]))]
+    if state.get("recent"): lines += ["", "Recent", *(entry_line(entry, now) for entry in reversed(state["recent"][-RECENT:]))]
     if recent_events:
-        lines += ["", "Events", *(f"  {events.words(event)[11:]}" for event in reversed(recent_events))]
+        lines += ["", "Events", *(f"  {words[11:]}" for words in reversed(views.lines("journal", {"events": recent_events})))]
     if width: lines = [line if len(line) <= width else line[:max(0, width - 1)] + "…" for line in lines]
     return lines
 
 
 class Journal:
-    """The journal's last events, read again only when its file has changed."""
+    """The journal's last events (the journal view), read again only when it has changed."""
 
-    def __init__(self, directory, most):
-        self.directory, self.most, self.seen, self.last = directory, most, None, []
+    def __init__(self, root, most):
+        self.root, self.most, self.seen, self.last = root, most, None, []
 
     def read(self):
         if not self.most: return []
-        try: stat = events.path_of(self.directory).stat()
-        except OSError: return self.last
-        mark = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-        if mark != self.seen: self.seen, self.last = mark, events.read(self.directory)[-self.most:]
+        found = views.journal(self.root, self.most, known=self.seen)
+        if found["events"] is not None: self.seen, self.last = found["mark"], found["events"]
         return self.last
 
 
@@ -111,16 +110,16 @@ def main(argv, project=None):
                         "shows (default 8; 0 for none)")
     args = parser.parse_args(argv)
     root = Path(project or ".").resolve()
-    try: queue = merge_queue.Queue(root)
-    except (OSError, ValueError, RuntimeError) as error:
-        print(f"queuekeeper: {root} has no queue to watch: {error}", file=sys.stderr)
+    place = views.place(root)
+    if place["error"]:
+        print(f"queuekeeper: {root} has no queue to watch: {place['error']}", file=sys.stderr)
         return 2
-    journal = Journal(queue.directory, max(0, args.events))
+    journal = Journal(root, max(0, args.events))
     live = sys.stdout.isatty() and not args.once
     with contextlib.suppress(KeyboardInterrupt):
         while True:
             size = shutil.get_terminal_size() if live else None
-            lines = frame(queue.main_checkout.name, merge_queue.snapshot(root), journal.read(),
+            lines = frame(place["name"], views.queue(root, kept=False), journal.read(),
                           width=size.columns if size else None)
             if size: lines = lines[:max(1, size.lines - 1)]
             print((CLEAR if live else "") + "\n".join(lines), flush=True)

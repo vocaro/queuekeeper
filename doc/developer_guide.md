@@ -2894,6 +2894,11 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
 - **The reads that came before the rule** are listed in `tests/architecture/view_debt.json`, by UI module. The list
   only shrinks: move a read to a view and take it out. The test fails both on a read the list lacks and on an entry
   no module reads any more.
+- **Notify and watch** read nothing else. `views.place` finds the queue of the repository a folder is in (its main
+  checkout from a linked worktree), `views.journal` gives the journal's events with a mark that changes with it, so
+  that watch reads it again only once it has changed, and notify's look for a stuck queue reads `views.diagnosis`,
+  doctor's findings or why it could not finish, and `views.doctor_errors`, what the plugins' checks that fail
+  `qk doctor` find, read as `--check-only` reads them, after loading the project's plugins.
 
 A UI that needs a judgment no view gives gets a new view, or a new field in one, in the core, with its test in
 `tests/core/test_views.py`. A field is added, never renamed or removed, without raising `views.SCHEMA`. A plugin that

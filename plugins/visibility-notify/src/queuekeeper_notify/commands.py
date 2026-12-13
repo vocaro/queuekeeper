@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import time
 
-from queuekeeper import git_state, merge_queue, visibility
+from queuekeeper import views, visibility
 from . import HELP, channels, check, deliver, rules
 
 # A value shown in place of one that may be a secret, such as a webhook's address or a header.
@@ -123,21 +123,24 @@ def main(argv, project=None):
             assign(args.channel, args.key, getattr(args, "value", None))
             print(f"{args.channel}'s {args.key} is {'set' if args.operation == 'set' else 'removed'}")
             return 0
-        # Named as a delivery names it: by the repository's main checkout, not by a linked worktree of it.
+        # Named as a delivery names it: by the repository's main checkout, not by a linked worktree of it (place).
+        place = views.place(root)
+        main = Path(place["root"])
         if args.operation == "test" and args.scheduled:
             if args.channel and args.channel not in channels.available():
                 raise ValueError(f"notify has no channel named {args.channel}: {', '.join(channels.available())}")
-            path = check.request_test(git_state.main_checkout(root) or root, args.channel)
+            path = check.request_test(main, args.channel)
             print(f"the next scheduled check sends the test; its outcome goes to {deliver.log_path()} ({path})")
             return 0
-        if args.operation == "test": return test((git_state.main_checkout(root) or root).name, args.channel)
+        if args.operation == "test": return test(main.name, args.channel)
         if args.operation == "check":
-            findings, told = check.check(git_state.main_checkout(root) or root)
+            findings, told = check.check(main)
             for finding in findings: print(f"{finding['signal']}: {finding['diagnosis']}")
             print(f"{len(findings)} finding(s), {told} told of now")
             if any(finding["signal"] == rules.CHECK_FAILED for finding in findings): return 2
             return 1 if findings else 0
-        told = deliver.deliver(merge_queue.Queue(root).directory)
+        if place["error"]: raise RuntimeError(place["error"])
+        told = deliver.deliver(Path(place["queue"]))
         print(f"{told} notice(s) sent")
         return 0
     except (OSError, ValueError, RuntimeError) as error:

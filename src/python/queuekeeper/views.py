@@ -86,13 +86,76 @@ def landing(found, now):
     return {"from": round(now + found["low"]), "to": round(now + found["high"]), "rounds": found["rounds"], "basis": found["basis"]}
 
 
+def place(folder):
+    """Where the queue of the repository holding folder is: root, its main checkout (git_state.main_checkout, so a
+    linked worktree's is its main checkout's), its name, and queue, the folder that holds the queue and its journal,
+    with exists, whether that folder is there yet. error says why folder is in no repository, whose root is then
+    folder itself."""
+    from pathlib import Path
+    from . import git_state, merge_queue
+    root, error = git_state.main_checkout(folder), None  # a linked worktree's, read without running Git
+    directory = root and health.queue_directory(root)
+    if root is None:
+        try:
+            found = merge_queue.Queue(folder)  # Git's answer, from a folder inside a checkout or a bare repository too
+            root, directory = found.main_checkout, found.directory
+        except (OSError, ValueError, RuntimeError) as failure:
+            root, error = Path(folder), str(failure) or type(failure).__name__
+            directory = root / ".git" / "queuekeeper-queue"
+    return {"schemaVersion": SCHEMA, "root": str(root), "name": root.name, "queue": str(directory),
+            "exists": directory.is_dir(), "error": error}
+
+
+def journal(root, most=None, known=None, directory=None):
+    """The queue's journal at root (events.read), oldest first: its last most events (every one for None), and mark,
+    which changes whenever the journal does. With known, a mark the reader has, events is None when the journal has
+    not changed since. directory names the queue's folder in place of root, for a process given only that."""
+    from . import events
+    directory = health.queue_directory(root) if directory is None else directory
+    try:
+        status = events.path_of(directory).stat()
+        mark = [status.st_ino, status.st_size, status.st_mtime_ns]
+    except OSError: mark = None
+    if known is not None and mark is not None and list(known) == mark: return {"schemaVersion": SCHEMA, "mark": mark, "events": None}
+    found = events.read(directory)
+    return {"schemaVersion": SCHEMA, "mark": mark, "events": found if most is None else found[-most:] if most > 0 else []}
+
+
+def diagnosis(root):
+    """What `qk queue doctor` finds of the queue at root (merge_queue.diagnose): its findings, each with its signal,
+    diagnosis and remedy, or None with error, why the look could not finish."""
+    from . import merge_queue
+    try: return {"schemaVersion": SCHEMA, "findings": merge_queue.diagnose(root)[0], "error": None}
+    except Exception as failure:  # noqa: BLE001 - a look that fails says why, and finds nothing
+        return {"schemaVersion": SCHEMA, "findings": None, "error": str(failure) or type(failure).__name__}
+
+
+def doctor_errors(root):
+    """The errors `qk doctor` fails on that its plugins' checks find (plugins.DOCTOR_CHECKS), each read as `qk doctor
+    --check-only` reads it, so that nothing is repaired: errors, each in the check's words, and unrun, each check that
+    could not run ({check, error}), which finds nothing. The project's plugins are loaded first (cli.load_plugins), for
+    a process that has not loaded them; loadError says why they could not be."""
+    from . import cli, merge_queue
+    try: cli.load_plugins(["--project", str(root)]); load_error = None
+    except Exception as failure: load_error = str(failure) or type(failure).__name__  # noqa: BLE001
+    errors, unrun = [], []
+    if plugins.DOCTOR_CHECKS:
+        try: config = merge_queue.config_at(root, merge_queue.MAIN)
+        except Exception: config = {}  # noqa: BLE001 - these checks read the Macs and the device record, not the config
+        for check in plugins.DOCTOR_CHECKS:
+            pure = plugins.DOCTOR_WITHOUT_REPAIRS.get(check)
+            if pure is None: continue
+            try: errors += pure(root, config)[0]
+            except Exception as failure:  # noqa: BLE001
+                unrun.append({"check": getattr(check, "__name__", str(check)), "error": str(failure) or type(failure).__name__})
+    return {"schemaVersion": SCHEMA, "errors": errors, "unrun": unrun, "loadError": load_error}
+
+
 def doctor(root):
-    """doctor's findings for the queue at root (merge_queue.diagnose), kept for every process that reads them
+    """doctor's findings for the queue at root (diagnosis), kept for every process that reads them
     (readings.store_doctor); None when they cannot be read."""
     import contextlib
-    from . import merge_queue
-    try: found = merge_queue.diagnose(root)[0]
-    except Exception: found = None  # noqa: BLE001 - the verdict then goes without them
+    found = diagnosis(root)["findings"]
     with contextlib.suppress(OSError): readings.store_doctor(root, found)
     return found
 
@@ -204,8 +267,9 @@ def logs(root, name=None, offset=None, before=None, at=None, line=None, find=Non
 
 
 # Each view by the name `qk view` takes; those in PROJECT take the project's root.
-VIEWS = {"devices": devices, "macs": macs, "queue": queue, "activity": activity, "trends": trends, "logs": logs}
-PROJECT = {"queue", "activity", "trends", "logs"}
+VIEWS = {"devices": devices, "macs": macs, "queue": queue, "activity": activity, "trends": trends, "logs": logs,
+         "place": place, "journal": journal, "diagnosis": diagnosis, "doctor-errors": doctor_errors}
+PROJECT = {"queue", "activity", "trends", "logs", "place", "journal", "diagnosis", "doctor-errors"}
 
 
 def lines(name, answer):
@@ -252,4 +316,16 @@ def lines(name, answer):
             what = " ".join(str(log[key]) for key in ("lane", "test", "attempt") if log.get(key) is not None)
             found.append(f"{log['name']}: " + (f"{what}, {log['outcome']}" if what else f"{log['size']} bytes"))
         return found or ["the queue has no logs yet"]
+    if name == "place":
+        return [f"{answer['name']}: queue at {answer['queue']}" + ("" if answer["exists"] else ", not made yet")
+                + (f"; {answer['error']}" if answer.get("error") else "")]
+    if name == "journal":  # the words `qk queue events` prints
+        from . import events
+        return [events.words(event) for event in answer["events"] or []]
+    if name == "diagnosis":
+        if answer["error"]: return [f"the queue's doctor could not finish: {answer['error']}"]
+        return [f"{one.get('signal')}: {one.get('diagnosis')}" for one in answer["findings"]] or ["doctor finds nothing wrong"]
+    if name == "doctor-errors":
+        return ([f"error: {words}" for words in answer["errors"]] + [f"{one['check']} could not run: {one['error']}" for one in answer["unrun"]]
+                + ([f"plugins could not be loaded: {answer['loadError']}"] if answer.get("loadError") else [])) or ["no doctor errors"]
     raise KeyError(name)

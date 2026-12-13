@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from queuekeeper import events, visibility
+from queuekeeper import views, visibility
 from . import channels, rules
 
 CURSOR, LOCK, LOG, LOG_LIMIT = "visibility-notify.json", "visibility-notify.lock", "notify.log", 1 << 20
@@ -81,7 +81,7 @@ def start(*arguments):
 def pending(directory, cursor, now):
     """The journal's events after the one cursor names, or, with no cursor, those of the last FIRST seconds. A
     cursor whose event the journal no longer holds stands for its time."""
-    found = events.read(directory)
+    found = views.journal(None, directory=directory)["events"]
     if cursor:
         for index, event in enumerate(found):
             if event.get("id") == cursor.get("id"): return found[index + 1:]
@@ -207,10 +207,7 @@ def main(argv):
     if visibility.switched_off() or "notify" not in visibility.enabled(): return 0
     try:
         if checking:
-            from . import check
-            from queuekeeper import cli
-            try: cli.load_plugins(["--project", argv[1]])  # for the checks `qk doctor` fails on (check.doctor_errors)
-            except Exception as error: log(f"the plugins of {argv[1]} could not be loaded for the check: {error}")  # noqa: BLE001
+            from . import check  # the doctor-errors view loads the project's plugins for the checks `qk doctor` fails on
             findings, _ = check.check(argv[1])
             return int(any(finding["signal"] == rules.CHECK_FAILED for finding in findings))
         else: deliver(argv[0])
