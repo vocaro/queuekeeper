@@ -2747,6 +2747,33 @@ class FunctionMapGates(Fixture):
         self.assertNotIn("partialGate", self.state(identifier))
         self.assertFalse([line for line in said if "function map" in line])
 
+    def test_a_lane_a_plugin_s_recorder_records_is_narrowed_and_its_words_go_to_the_lane(self):
+        # vocaro/queuekeeper#491: the lane is no qk unittest lane, so the recorder's map chooses, and the words it gives
+        # the lane after `--` are what run, not the class names.
+        class Records(mq.plugins.Recorder):
+            def records(self, lane): return "xctest" in lane["command"]
+        main = {"lanes": {"gate": {"command": ["qk", "xctest"], "testMap": True},
+                          "other": {"command": ["make", "test"], "testMap": True}}}
+        chose = {**self.CHOICE, "arguments": ["--skip-class", "M.B"]}
+        said = []
+        worker = SimpleNamespace(queue=SimpleNamespace(main_checkout="/main"), checkout="/checkout", say=said.append)
+        with patch.object(mq, "config_at", return_value=main), patch.object(mq.plugins, "TEST_RECORDERS", [Records()]), \
+                patch.object(mq.function_map, "choose_recorded", return_value=chose) as chosen:
+            found = mq.Worker.narrow(worker, "base", "head", ["gate", "other"], [])
+        self.assertEqual(found, {"gate": chose})
+        self.assertIsInstance(chosen.call_args.args[3], Records)
+
+    def test_a_recorded_lane_whose_map_cannot_say_runs_whole_and_says_why(self):
+        class Records(mq.plugins.Recorder):
+            def records(self, lane): return True
+        main = {"lanes": {"gate": {"command": ["qk", "xctest"], "testMap": True}}}
+        said = []
+        worker = SimpleNamespace(queue=SimpleNamespace(main_checkout="/main"), checkout="/checkout", say=said.append)
+        with patch.object(mq, "config_at", return_value=main), patch.object(mq.plugins, "TEST_RECORDERS", [Records()]), \
+                patch.object(mq.function_map, "choose_recorded", side_effect=mq.function_map.Whole("no map")):
+            self.assertEqual(mq.Worker.narrow(worker, "base", "head", ["gate"], []), {})
+        self.assertEqual(said, ["gate: runs whole, not by a function map: no map"])
+
 
 if __name__ == "__main__":
     unittest.main()

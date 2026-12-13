@@ -1334,6 +1334,29 @@ that tests on several emulators records on the first and selects on all. Recordi
 The queue's choice of test names for a lane that is not `qk unittest` is not part of Queuekeeper yet, so such a lane
 records its map but still gates whole.
 
+**A Swift package lane narrows the same way** (vocaro/queuekeeper#491). A lane whose command is `qk xctest` and
+that sets `testMap` records by the Apple plugin, with the same keep, limit, fallbacks and partial gate:
+
+- **Recording** builds the package's tests with profiling in a build folder of their own
+  (`.build/queuekeeper/recording`, or `--scratch-path`) and runs each XCTest class in an `xctest` process of
+  its own, so a whole recorded run is slower than an ordinary one and does not share its build. `llvm-cov`
+  then turns each class's profile into the functions it entered, with the lines each spans. Nothing is added to
+  the project's tests. Swift Testing tests are not recorded: they are in no class of the map and always run.
+- **A narrowed run skips classes, never names the ones to run.** The gate runs `qk run LANE -- --skip-class
+  Module.Class ...` for each class of the map that the batch does not reach, so a class the map has never
+  seen, such as a new one, runs.
+- **A change is placed by line range.** A line strictly inside the lines of recorded functions reaches the
+  classes that entered them. A line outside every function (a stored property's default, a type's layout,
+  a conformance, an `import`), a function's first or last line, a deleted file, and a file no class entered
+  anything in all widen: the first three to every class that entered anything in the file, the last to the
+  whole lane. A blank line or a comment inside a function reaches it; there is no Swift parser.
+- **These run the whole lane:** `Package.swift`, `Package.resolved`, `*.xcodeproj`, `*.xcworkspace`,
+  `*.xcconfig`, `project.yml`, any `Resources` folder, asset catalogs, storyboards, nibs, property lists,
+  entitlements, string catalogs and `.lproj` folders.
+- **Not yet:** a `qk simulator-tests` lane (an Xcode project on a simulator) records no map and runs whole.
+  How much a lane saves once its build is counted is for the project to measure, since narrowing skips tests, not
+  the build, and a recording build is a profiled one.
+
 ### Reusing a passing local gate
 
 A project can opt in on `main` with `queue.reuseGate`. It maps each eligible gate lane to an
@@ -1726,7 +1749,7 @@ The most useful settings:
 | `unmovedMinutes` | How long the files the lane's admitted work writes may go unchanged before `qk queue doctor` notes its holder as unmoved, in place of the measured or default bound; report only ([Who holds and who waits](#who-holds-and-who-waits)) |
 | `testAllowance` | Seconds the lane's own script allows one test, shown in a direct run's clock on another Mac ([Following a direct run](#following-a-direct-run-on-another-mac)) |
 | `notice` | What an agent is shown when the lane's timeout, stall bound or timing threshold stops it |
-| `testMap` | `true` or `{"maxCommits": N}` on a `qk unittest` lane: the merge queue's gate runs only the test classes a batch's changes reach by a recorded map of what each class used ([Test classes chosen by a function map](#test-classes-chosen-by-a-function-map)) |
+| `testMap` | `true` or `{"maxCommits": N}` on a `qk unittest` or `qk xctest` lane: the merge queue's gate runs only the test classes a batch's changes reach by a recorded map of what each class used ([Test classes chosen by a function map](#test-classes-chosen-by-a-function-map)) |
 | `disk` | `{"startFreeGB": N}`, the lane's own free-space floor before admission ([Free disk space](#free-disk-space)) |
 
 [`schemas/queuekeeper.schema.json`](../schemas/queuekeeper.schema.json) lists every setting.
@@ -2103,6 +2126,11 @@ reports its skips; the Swift Testing tests run once beside them.
 - `--split-swift-testing` puts Swift Testing suites into the shards too, one test at a time, for
   suites that interfere when run together (such as main-actor suites sharing a window or fonts).
 - `--skip-build` reuses the last build.
+- `--skip-class Module.Class`, repeated, leaves a class out; Swift Testing tests are never left out by it.
+  The merge queue passes these for a lane that sets `testMap` ([Test classes chosen by a function
+  map](#test-classes-chosen-by-a-function-map)).
+- `--record-map DIR` builds with profiling, runs each class in a process of its own and leaves each class's
+  profile and a `manifest.json` in `DIR`; `qk run` adds it to a whole run of a `testMap` lane.
 
 A process that fails, or runs other than the tests it was given, fails the run. A skip whose reason
 begins `Unmeasured:` leaves a passing run unmeasured (exit 3). A filter that selects nothing exits 5.

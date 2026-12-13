@@ -317,6 +317,17 @@ class Recorder:
         "opaque", and always runs. It raises ValueError for output it cannot read: the run then records no map."""
         return None
 
+    def runs_whole(self, path):
+        """Whether a change to path, relative to the checkout, runs the whole lane whatever the map says: a file the
+        build reads whole, such as a package manifest or a project file, which no function range can place."""
+        return False
+
+    def selection(self, lane, run, skip):
+        """The words a narrowed run of lane takes after `qk run LANE --`: run is the test classes the batch reaches and
+        skip the other classes of the map. A class the map has none of, which no run has seen, is in neither and must
+        run. The default names the classes to run, as `qk unittest` takes them."""
+        return list(run)
+
 
 # Each a Recorder, for a lane whose command no recorder of the core's records: the first whose `records` says yes
 # is the lane's. The Apple plugin adds the Swift and XCTest one (vocaro/queuekeeper#491).

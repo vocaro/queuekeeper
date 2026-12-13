@@ -6060,11 +6060,15 @@ class Worker:
         for lane in lanes:
             settings = main.get("lanes", {}).get(lane)
             enabled, limit = function_map.settings(settings)
-            suite = suite_of(settings.get("command")) if enabled and isinstance(settings, dict) else None
-            if not enabled or suite is None or "parallel" in settings: continue
+            if not enabled or not isinstance(settings, dict) or "parallel" in settings: continue
+            suite = suite_of(settings.get("command"))
+            # A lane that is not qk unittest narrows only if a plugin's recorder records it (function_map.recorder_of).
+            recorder = None if suite is not None else function_map.recorder_of(settings)
+            if suite is None and (recorder is None or isinstance(recorder, function_map.PythonRecorder)): continue
             try:
-                choice = function_map.choose(self.checkout, lane, head, suite, lambda path: configuration.unread(main, path),
-                                         limit)
+                unread = lambda path: configuration.unread(main, path)
+                choice = function_map.choose(self.checkout, lane, head, suite, unread, limit) if suite is not None \
+                    else function_map.choose_recorded(self.checkout, lane, head, recorder, unread, limit)
             except (function_map.Whole, OSError, ValueError, subprocess.SubprocessError, KeyError, IndexError) as error:
                 self.say(f"{lane}: runs whole, not by a function map: {error}")
                 continue
@@ -6188,7 +6192,7 @@ class Worker:
             if only: self.say(f"{lane}: only {', '.join(only)} of its lanes, which main's lane inputs select for "
                               "the batch's paths")
             elif chose:
-                only = chose["names"]
+                only = chose.get("arguments") or chose["names"]
                 self.say(f"{lane}: only {function_map.said(chose)}")
                 self.narrowed[lane] = {key: chose[key] for key in ("selected", "total", "map", "behind", "left")}
                 note = self.queue.logs / f"{round_name}-{lane}-selection.json"
