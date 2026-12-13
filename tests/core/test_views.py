@@ -258,3 +258,51 @@ class Logs(unittest.TestCase):
         self.assertEqual(json.loads(printed.getvalue())["root"], "/project")
         self.assertIn(f"{self.ROUND}-gate.log: gate, flaky", views.lines("logs", answer))
         self.assertEqual(views.lines("logs", {"logs": []}), ["the queue has no logs yet"])
+
+
+class Places(unittest.TestCase):
+    """Where a folder's queue is, its journal, and what doctor finds, as the place, journal, diagnosis and
+    doctor-errors views give them."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def test_a_folder_in_no_repository_says_why_and_is_its_own_root(self):
+        found = views.place(self.root)
+        self.assertEqual((found["root"], found["exists"]), (str(self.root), False))
+        self.assertTrue(found["error"])
+        self.assertIn("not made yet", views.lines("place", found)[0])
+
+    def test_the_journal_is_read_again_only_once_it_has_changed(self):
+        from queuekeeper import events
+        directory = self.root / ".git" / "queuekeeper-queue"
+        directory.mkdir(parents=True)
+        for number in range(3): events.emit(directory, "queue.held", why=f"cause {number}")
+        found = views.journal(self.root, directory=directory)
+        self.assertEqual([event["why"] for event in found["events"]], ["cause 0", "cause 1", "cause 2"])
+        self.assertEqual([event["why"] for event in views.journal(self.root, 2, directory=directory)["events"]], ["cause 1", "cause 2"])
+        self.assertEqual(views.journal(self.root, 0, directory=directory)["events"], [])
+        self.assertIsNone(views.journal(self.root, known=found["mark"], directory=directory)["events"])
+        events.emit(directory, "queue.resumed")
+        self.assertEqual(len(views.journal(self.root, known=found["mark"], directory=directory)["events"]), 4)
+        self.assertEqual(views.lines("journal", found), [events.words(event) for event in found["events"]])
+
+    def test_a_diagnosis_that_fails_says_why_and_finds_nothing(self):
+        from queuekeeper import merge_queue
+        with patch.object(merge_queue, "diagnose", side_effect=OSError("no doctor")):
+            self.assertEqual(views.diagnosis(self.root), {"schemaVersion": views.SCHEMA, "findings": None, "error": "no doctor"})
+        with patch.object(merge_queue, "diagnose", return_value=([{"signal": "s", "diagnosis": "d"}], [], False)):
+            self.assertEqual(views.lines("diagnosis", views.diagnosis(self.root)), ["s: d"])
+
+    def test_doctor_errors_are_the_plugins_checks_read_without_repairs(self):
+        def declared(root, config): return ["iPad is reached by no Mac"], ["a warning"]
+        def broken(root, config): raise OSError("record unreadable")
+        def repairing(root, config): raise AssertionError("a check with no --check-only form is not run")
+        with patch.object(plugins, "DOCTOR_CHECKS", [declared, broken, repairing]), \
+                patch.dict(plugins.DOCTOR_WITHOUT_REPAIRS, {declared: declared, broken: broken}), \
+                patch.object(cli, "load_plugins"):
+            found = views.doctor_errors(self.root)
+        self.assertEqual((found["errors"], found["unrun"], found["loadError"]),
+                         (["iPad is reached by no Mac"], [{"check": "broken", "error": "record unreadable"}], None))
