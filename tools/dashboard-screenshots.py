@@ -69,7 +69,7 @@ FROZEN = "COMPARISON_CHECKOUT" in globals()
 sys.path.insert(0, str(CHECKOUT / "src/python"))
 from queuekeeper.checkout import activate
 activate(CHECKOUT)
-from queuekeeper import health, host_health, landing_estimate, lane_timing, round_feed, trends, views  # noqa: E402
+from queuekeeper import health, host_health, landing_estimate, lane_timing, queue_logs, round_feed, trends, views  # noqa: E402
 from queuekeeper.remote import DISPATCHER  # noqa: E402
 from queuekeeper_dashboard import panels, server  # noqa: E402
 
@@ -485,6 +485,8 @@ OTHER_LOGS = {"orbit-game": [{"name": "worker.log", "size": 20117, "modified": a
                               "lane": "gate", "running": True}],
               "fieldnotes": [{"name": "worker.log", "size": 9120, "modified": ago(95)}],
               "harbor-mac": [{"name": "worker.log", "size": 6342, "modified": ago(6800)}]}
+# Each made-up log with what the core judges of it, as the logs view gives it (queue_logs.judged).
+for listed_ in (LOGS, *OTHER_LOGS.values()): queue_logs.judged(listed_, NOW)
 
 
 def presented(tab, answer, *arguments, **options):
@@ -503,10 +505,10 @@ def everywhere(tab, query, data=MADE_UP):
     if tab == "logs":
         listed = sorted(({**log, "repository": name} for name, found in ((REPOSITORY, LOGS), *OTHER_LOGS.items()) for log in found),
                         key=lambda log: (log["name"] != "worker.log", -log["modified"]))
-        if not query.get("name"): return presented("logs", {"logs": listed, "unread": []}, several=True, now=NOW)
+        if not query.get("name"): return presented("logs", {"logs": listed, "unread": []}, several=True)
         found = raw_logs(query)
         return presented("logs", {**found, "repository": query.get("repository"), "log": {**found["log"], "repository": query.get("repository")},
-                                  "logs": listed, "unread": []}, several=True, now=NOW)
+                                  "logs": listed, "unread": []}, several=True)
     parts = [(name, found[tab], None) for name, found in data.items()]
     # One session's alone only when asked, so that --compare can draw an older checkout's page, whose combine has no session.
     alone = {"session": query["session"]} if query.get("session") else {}
@@ -517,21 +519,24 @@ def everywhere(tab, query, data=MADE_UP):
 
 def logs(query):
     """What the Logs panel is answered, its words added (its present) as the server adds them."""
-    return presented("logs", raw_logs(query), now=NOW)
+    return presented("logs", raw_logs(query))
 
 
 def raw_logs(query):
-    """The Logs panel's figures: the logs, and the round's gate log, indexed, once the page asks for one."""
+    """The Logs panel's figures, as the logs view gives them: the logs, and the round's gate log, read and judged by
+    the core (queue_logs.read) from a folder of its own, once the page asks for one."""
     if not query.get("name"): return {"logs": LOGS}
+    row = next((log for log in LOGS if log["name"] == query["name"]), {"name": query["name"]})
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "gate.log"
+        directory = Path(folder)
+        (directory / "logs").mkdir()
+        path = directory / "logs" / query["name"]
         path.write_text(LOG)
-        found = panels.load("logs").index(path, len(LOG))
-    offset = min(int(query.get("offset", 0)), len(LOG))
-    return {"name": query["name"], "size": len(LOG), "offset": offset, "next": len(LOG), "text": LOG[offset:], "line": 1 if not offset else None,
-            "path": "/Users/you/lumen/.git/queuekeeper-queue/logs/" + query["name"], "ask": query.get("ask"), "logs": LOGS,
-            "log": next((log for log in LOGS if log["name"] == query["name"]), {"name": query["name"]}), "reruns": [], "flaky": {},
-            "index": {key: found[key] for key in ("lines", "marks", "failures", "summary", "size")}}
+        os.utime(path, (row.get("modified") or NOW,) * 2)
+        offset = int(query["offset"]) if query.get("offset") else None
+        found = queue_logs.read(directory, [], query["name"], offset=offset, now=NOW)
+    return {**found, "path": "/Users/you/lumen/.git/queuekeeper-queue/logs/" + query["name"], "ask": query.get("ask"),
+            "logs": LOGS, "log": row}
 
 
 class App(server.App):

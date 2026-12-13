@@ -2905,7 +2905,11 @@ judgment as its `qk` command: the Farm tab once took the iPad for disconnected b
 `queue_views.py` in the core: the activity view, the feed `round_feed.feed` builds with each round's `cameBack`
 and `landed` and each lane's `outcome` (`{schemaVersion, rounds, total, feed}`), which `qk view activity` and
 the Activity tab read too, and a
-log's `log_index.outcome`, failures, summary and reruns (`{schemaVersion, name, outcome, failures, ...}`).
+log's `log_index.outcome`, failures, summary and reruns (`{schemaVersion, name, outcome, failures, ...}`), from the
+same reading of the queue's logs as the logs view. That view (`qk view logs`, which the Logs tab reads) lists the
+logs with each one's `outcome`, `failed` and `at` (`queue_logs.described`); with a name it reads a chunk of one
+(`queue_logs.read`) with each line's `kinds` and, of the whole log, its `lines`, `tests`, `failures` with their
+reruns, the lines where it is `failing` and whether it is still `writing`.
 The JSON holds the core's judgments alone: the dashboard's pills, chips and links stay in its panels. The
 text is plain words, built in `queue_views`, not the dashboard's. `qk queue trends [--days 7|30]`
 prints `trends.period` beside `daily` and `totals`, passing gate seconds and their `durations`, and

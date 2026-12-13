@@ -20,7 +20,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
-from queuekeeper import cli, events, health, host_health, landing_estimate, lane_timing, plugins, merge_queue as mq, readings, resources, round_feed, trends, views, visibility
+from queuekeeper import cli, events, health, host_health, landing_estimate, lane_timing, plugins, merge_queue as mq, queue_logs, readings, resources, round_feed, trends, views, visibility
 from queuekeeper import __version__ as queuekeeper_version
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
@@ -716,15 +716,15 @@ class Panels(Fixture):
 
     def test_a_log_is_read_from_its_tail_and_then_from_where_the_last_chunk_ended(self):
         path = mq.Queue(self.repo).logs / "gate.log"
-        path.write_text("a" * (logs.TAIL + logs.BACK + 10) + "END\n")  # a line too long to start the tail at its start
+        path.write_text("a" * (queue_logs.TAIL + queue_logs.BACK + 10) + "END\n")  # a line too long to start the tail at its start
         first = logs.data(self.one, {"name": "gate.log"})
-        self.assertEqual((first["offset"], first["next"], first["size"]), (logs.BACK + 14, path.stat().st_size, path.stat().st_size))
+        self.assertEqual((first["offset"], first["next"], first["size"]), (queue_logs.BACK + 14, path.stat().st_size, path.stat().st_size))
         self.assertTrue(first["text"].endswith("END\n"))
         with path.open("a") as log: log.write("more\n")
         second = logs.data(self.one, {"name": "gate.log", "offset": str(first["next"])})
         self.assertEqual((second["text"], second["offset"]), ("more\n", first["next"]))
         self.assertEqual(logs.data(self.one, {"name": "gate.log", "offset": "999999999"})["text"], "")
-        self.assertEqual(len(logs.data(self.one, {"name": "gate.log", "offset": "0"})["text"]), min(logs.CHUNK, logs.TAIL + logs.BACK + 19))
+        self.assertEqual(len(logs.data(self.one, {"name": "gate.log", "offset": "0"})["text"]), min(queue_logs.CHUNK, queue_logs.TAIL + queue_logs.BACK + 19))
 
     def test_a_logs_name_and_the_journal_say_its_round_commit_lane_and_how_it_ended(self):
         queue_ = mq.Queue(self.repo)
@@ -843,13 +843,13 @@ class Panels(Fixture):
         self.assertEqual(tail["line"], int(tail["text"][5:11]))
         near = logs.data(self.one, {"name": "gate.log", "line": "30000"})
         self.assertEqual(near["text"][:12], f"line {near['line']:06}\n")
-        self.assertTrue(30000 - logs.BACK // 12 - 1 <= near["line"] < 30000)
-        self.assertTrue(near["text"].endswith("\n") and len(near["text"]) < logs.CHUNK)
+        self.assertTrue(30000 - queue_logs.BACK // 12 - 1 <= near["line"] < 30000)
+        self.assertTrue(near["text"].endswith("\n") and len(near["text"]) < queue_logs.CHUNK)
         after = logs.data(self.one, {"name": "gate.log", "offset": str(near["next"])})
         self.assertEqual(after["text"][:12], f"line {near['line'] + len(near['text']) // 12:06}\n")
         at = logs.data(self.one, {"name": "gate.log", "at": str(12 * 999 + 5)})
         self.assertEqual(at["text"][:12], f"line {at['line']:06}\n")
-        self.assertTrue(1000 - logs.BACK // 12 - 1 <= at["line"] < 1000)
+        self.assertTrue(1000 - queue_logs.BACK // 12 - 1 <= at["line"] < 1000)
 
     def test_only_a_log_of_the_queues_is_read_by_a_name_with_no_folder_in_it(self):
         queue_ = mq.Queue(self.repo)
@@ -860,9 +860,9 @@ class Panels(Fixture):
         for name in ("../hold", "/etc/hosts", "..", ".", "", ".hidden", "link.log", "folder", "missing.log",
                      "logs/gate.log", "..\\hold", "entries"):
             with self.subTest(name=name), self.assertRaises(LookupError):
-                logs.path_of(self.one, name)
+                queue_logs.path_of(self.one.directory, name)
         with self.assertRaises(LookupError): logs.data(self.one, {"name": "gate.log", "offset": "x"})
-        self.assertEqual(logs.path_of(self.one, "gate.log")[0], queue_.logs / "gate.log")
+        self.assertEqual(queue_logs.path_of(self.one.directory, "gate.log")[0], queue_.logs / "gate.log")
 
     def test_trends_give_the_days_totals_and_each_days_measures(self):
         # Every event, and the moment the panel reads them, at a time of the test's own: today's noon and the seconds

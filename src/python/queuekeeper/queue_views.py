@@ -7,7 +7,6 @@ The JSON is the core's own answer, with none of the dashboard's wording: the act
 sentences from it, which `qk view activity` and `qk view trends` print too."""
 import json
 import os
-import stat
 import sys
 import time
 
@@ -15,7 +14,6 @@ from . import events, log_index, round_feed, trends, views
 
 SCHEMA = 1
 LISTED = 30  # the logs `qk queue log` lists when no log is named, newest first
-WORKER = "worker.log"
 
 
 def activity_answer(journal, now, rounds=round_feed.ROUNDS):
@@ -68,71 +66,24 @@ def activity(root, as_json=False, rounds=round_feed.ROUNDS, out=print):
     return 0
 
 
-def listing(directory):
-    """The queue's logs (name, size, modified), newest first."""
-    found = []
-    for name in os.listdir(directory):
-        try: status = os.lstat(directory / name)
-        except OSError: continue
-        if stat.S_ISREG(status.st_mode) and not name.startswith("."):
-            found.append({"name": name, "size": status.st_size, "modified": status.st_mtime})
-    return sorted(found, key=lambda log: log["modified"], reverse=True)
-
-
-def described(journal, found):
-    """found, each log with what its name and the journal say of it, as the dashboard's Logs tab has it: round,
-    commit and lane; for a lane the journal saw end, its status, seconds and Mac; running for one it saw begin and not
-    end."""
-    ended, began = {}, set()
-    for event in journal:
-        if event["kind"] == "gate.ended" and isinstance(event.get("log"), str): ended[os.path.basename(event["log"])] = event
-        if event["kind"] in ("gate.began", "gate.ended"):
-            (began.add if event["kind"] == "gate.began" else began.discard)(f"{event.get('round')}-{event.get('lane')}.log")
-    for log in found:
-        said = log_index.named(log["name"])
-        if not said: continue
-        log.update(said)
-        if log["name"] in began: log["running"] = True
-        event = ended.get(log["name"])
-        if event: log.update(status=event.get("status"), seconds=event.get("seconds"), mac=event.get("mac"), ended=event.get("time"))
-    return found
-
-
-def with_reruns(logs, directory):
-    """logs, each rerun's status taken from its own summary line."""
-    for log in logs:
-        if log.get("lane") == "rerun":
-            summary = (log_index.index(directory / log["name"], log["size"]) or {}).get("summary")
-            if summary: log["status"] = 0 if log_index.passed(summary) else 1
-    return logs
-
-
-def reruns_of(log, logs):
-    """The reruns of a gate log's failed tests among logs, by test and try."""
-    if log.get("lane") != "gate": return []
-    own = [one for one in logs if one.get("lane") == "rerun" and (one["round"], one["commit"]) == (log["round"], log["commit"])]
-    return sorted(own, key=lambda one: (one["test"], one["attempt"]))
-
-
-def log_answer(logs, name, directory, journal, now):
-    """The judgments for the log called name among logs: how its run ended (log_index.outcome), its failing tests each
-    with its line and the first line of its reason, its tests' count and summary and, for a gate log, its reruns and
-    whether each failed test passed on rerun. A LookupError for a name that is no log."""
+def log_answer(logs, name, directory, journal, now=None):
+    """The judgments for the log called name among logs (queue_logs.described): how its run ended (its outcome), its
+    failing tests each with its line and the first line of its reason (queue_logs.failures), its tests' count and
+    summary and, for a gate log, its reruns and whether each failed test passed on rerun. A LookupError for a name
+    that is no log."""
+    from . import queue_logs
     log = next((one for one in logs if one["name"] == name), None)
     if log is None: raise LookupError(f"the queue has no log named {name}")
-    found = log_index.index(directory / name, log["size"])
-    reruns = reruns_of(log, logs)
-    flaky = {event.get("test") for event in journal if event["kind"] == "test.flaky" and event.get("commit") == log.get("commit")}
-    failures = []
-    for number, failure in enumerate(log_index.unique((found or {}).get("failures")), 1):
-        own = [one for one in reruns if one["test"] == number]
-        failures.append({"test": failure["test"], "line": failure["line"], "reason": failure.get("reason"),
-                         "reruns": len(own), "passedOnRerun": bool(own) and all(one.get("status") == 0 for one in own),
-                         "recordedFlaky": failure["test"] in flaky})
+    path, _ = queue_logs.path_of(directory, name)
+    found = log_index.index(path, log["size"])
+    reruns = queue_logs.reruns_of(logs, log)
+    failures = [{"test": failure["test"], "line": failure["line"], "reason": failure.get("reason"), "reruns": failure["reruns"],
+                 "passedOnRerun": failure["flaky"], "recordedFlaky": failure["recorded"]}
+                for failure in queue_logs.failures(found, reruns, queue_logs.flaky(journal, log))]
     summary = (found or {}).get("summary")
     return {"schemaVersion": SCHEMA, "name": name, "round": log.get("round"), "commit": log.get("commit"), "lane": log.get("lane"),
             "status": log.get("status"), "seconds": log.get("seconds"), "mac": log.get("mac"),
-            "outcome": log_index.outcome(log, reruns, now), "size": log["size"], "lines": (found or {}).get("lines"),
+            "outcome": log["outcome"], "size": log["size"], "lines": (found or {}).get("lines"),
             "indexed": found is not None, "summary": summary, "tests": log_index.tests(summary), "failures": failures,
             "reruns": [{"name": one["name"], "test": one["test"], "attempt": one["attempt"], "status": one.get("status")} for one in reruns]}
 
@@ -152,25 +103,20 @@ def log_lines(answer):
 def log(root, name=None, as_json=False, out=print):
     """`qk queue log [NAME]`: how a queue log's run ended and its failures (log_index), or, with no NAME, how each
     recent log's run ended. Exit 1 for a name that is no log."""
-    from . import merge_queue
-    queue = merge_queue.Queue(root)
-    journal = events.read(queue.directory)
-    try: logs = listing(queue.logs)
-    except OSError: logs = []
-    worker = queue.directory / WORKER
-    if worker.is_file(): logs.insert(0, {"name": WORKER, "size": worker.stat().st_size, "modified": worker.stat().st_mtime})
-    logs = with_reruns(described(journal, logs), queue.logs)
-    now = time.time()
+    from . import merge_queue, queue_logs
+    directory, now = merge_queue.Queue(root).directory, time.time()
+    journal = events.read(directory)
+    logs = queue_logs.described(directory, queue_logs.listing(directory, None), journal, now)
     if name is None:
         shown = [{"name": one["name"], "round": one.get("round"), "lane": one.get("lane"),
-                  "outcome": log_index.outcome(one, reruns_of(one, logs), now) if one.get("round") else None} for one in logs[:LISTED]]
+                  "outcome": one["outcome"] if one.get("round") else None} for one in logs[:LISTED]]
         if as_json: out(json.dumps({"schemaVersion": SCHEMA, "logs": shown}, indent=2))
         else:
             for one in shown: out(f"{one['name']}: {one['outcome'] or 'not a lane log'}")
         return 0
     try:
         if os.path.basename(name) != name: raise LookupError(f"{name!r} names no log")
-        answer = log_answer(logs, name, queue.directory if name == WORKER else queue.logs, journal, now)
+        answer = log_answer(logs, name, directory, journal, now)
     except LookupError as error:
         print(f"queuekeeper: {error}", file=sys.stderr)
         return 1

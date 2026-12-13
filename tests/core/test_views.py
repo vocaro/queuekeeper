@@ -3,6 +3,9 @@ UI reads, so the command and the UIs give one answer."""
 import contextlib
 import io
 import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 import host_isolation  # noqa: F401
@@ -207,3 +210,51 @@ class Trends(unittest.TestCase):
         found = json.loads(printed.getvalue())
         self.assertEqual((found["schemaVersion"], found["spans"]), (views.SCHEMA, [7, 30]))
         self.assertEqual(views.lines("trends", found), queue_views.trends_lines({**found, "period": found["periods"]["7"]}))
+
+
+class Logs(unittest.TestCase):
+    """The queue's logs, as the logs view gives them."""
+
+    ROUND = "20261116-212941-9f43197f"
+    PASSED = "queuekeeper unittest: 1 tests (0 skipped) in 1 processes, 1 at a time, 0.9s: OK (command exit 0)\n"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.logs = self.root / ".git" / "queuekeeper-queue" / "logs"
+        self.logs.mkdir(parents=True)
+        failing = "FAIL: test_two (core.test_b.B.test_two)\nAssertionError: x\nqueuekeeper unittest: 5 tests (0 skipped): FAILED\n"
+        for lane, text in (("gate", failing), ("docs", "x\n"), ("rerun-1-1", self.PASSED)):
+            (self.logs / f"{self.ROUND}-{lane}.log").write_text(text)
+            os.utime(self.logs / f"{self.ROUND}-{lane}.log", (1000, 1000))
+        self.journal = [{"kind": "gate.ended", "round": self.ROUND, "lane": "gate", "status": 1, "seconds": 9,
+                         "log": str(self.logs / f"{self.ROUND}-gate.log")},
+                        {"kind": "test.flaky", "test": "core.test_b.B.test_two", "commit": "9f43197f" + "0" * 32, "issue": "u"}]
+
+    def test_each_log_carries_the_cores_judgments_of_it(self):
+        found = views.logs(self.root, journal=self.journal, now=5000.0)
+        self.assertEqual(found["schemaVersion"], views.SCHEMA)
+        logs = {log["lane"]: log for log in found["logs"]}
+        self.assertEqual({lane: (log["outcome"], log["failed"]) for lane, log in logs.items()},
+                         {"gate": ("flaky", True), "docs": ("unknown", False), "rerun": ("passed", False)})
+        self.assertEqual(logs["gate"]["at"], logs["docs"]["at"])
+
+    def test_a_log_read_carries_its_lines_kinds_and_its_failures_reruns(self):
+        found = views.logs(self.root, f"{self.ROUND}-gate.log", journal=self.journal, now=5000.0)
+        self.assertEqual((found["lines"], found["tests"], found["failing"], found["writing"]), (3, 5, [1], False))
+        failure, = found["failures"]
+        self.assertEqual({key: failure[key] for key in ("test", "reruns", "passed", "flaky", "recorded", "issue")},
+                         {"test": "core.test_b.B.test_two", "reruns": 1, "passed": 1, "flaky": True, "recorded": True, "issue": "u"})
+        self.assertEqual(found["kinds"], [["fail", None, 1], ["trace", None, 1], ["summary", None, 1]])
+        self.assertNotIn("index", views.logs(self.root, f"{self.ROUND}-gate.log", known=found["index"]["size"], journal=self.journal))
+        with self.assertRaises(LookupError): views.logs(self.root, "../hold", journal=self.journal)
+
+    def test_the_command_reads_the_projects_and_its_lines_say_the_same_facts(self):
+        answer = views.logs(self.root, journal=self.journal, now=5000.0)
+        printed = io.StringIO()
+        with patch.dict(views.VIEWS, {"logs": lambda root: {**answer, "root": str(root)}}), contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.view("logs", True, "/project"), 0)
+        self.assertEqual(json.loads(printed.getvalue())["root"], "/project")
+        self.assertIn(f"{self.ROUND}-gate.log: gate, flaky", views.lines("logs", answer))
+        self.assertEqual(views.lines("logs", {"logs": []}), ["the queue has no logs yet"])
