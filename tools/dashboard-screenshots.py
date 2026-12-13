@@ -69,7 +69,7 @@ FROZEN = "COMPARISON_CHECKOUT" in globals()
 sys.path.insert(0, str(CHECKOUT / "src/python"))
 from queuekeeper.checkout import activate
 activate(CHECKOUT)
-from queuekeeper import health, host_health, lane_timing  # noqa: E402
+from queuekeeper import health, host_health, lane_timing, views  # noqa: E402
 from queuekeeper.remote import DISPATCHER  # noqa: E402
 from queuekeeper_dashboard import panels, server  # noqa: E402
 
@@ -276,6 +276,12 @@ PANELS["history"]["daily"] = [
      "gateShares": [round(0.85 + ((back * 7 + step) % 9) / 20, 2) for step in range(4)]} for back in range(13, -1, -1)]
 # The Farm tab's flow map is drawn from the queues' answers when the page asks (everywhere, App).
 PANELS["farm"]["flow"] = None
+# Each Mac as the macs view judges it (views.macs), as farm.refresh keeps it: its standing, what holds work back
+# there, whether its CPU is over its limit, and each holder's and waiter's admission kind and brief.
+JUDGED = views.macs(lambda: {"hosts": [{key: value for key, value in found.items() if key != "load"} for found in PANELS["farm"]["hosts"]]},
+                    lambda: {found["role"]: found["load"] for found in PANELS["farm"]["hosts"]})
+for found, judged in zip(PANELS["farm"]["hosts"], JUDGED["hosts"]):
+    found.update({key: judged[key] for key in ("standing", "holdingBack", "overLimit", "holders", "waiters") if key in judged})
 # The Trends tab's samples are drawn at random, as real work is uneven, from a seed, so that every run draws the same.
 RNG = random.Random(2026)
 
