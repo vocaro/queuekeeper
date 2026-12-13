@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A bisect half of several entries whose gate this Mac's sleep left unmeasured (exit 3) is now split as a failed half is, instead of gated whole again, when every test it failed by is named and a measured gate of the same bisect failed by it. No entry is sent back on such a run: a lone entry still gives no verdict and gates again (vocaro/queuekeeper#531).
 - `qk view queue [--json]` prints the queue view, which the Now tab now draws: the queue's snapshot with its health verdict, what needs attention, the range a gate usually takes and when each entry may land. The dashboard now gives a usual gate time, its Median gate and a gate's "usually" range, only from five passing gate runs on, as `qk queue health`'s pace sign does; it gave one from a single run before.
 - `qk queue health` run from a linked worktree now reads the queue's journal, so its pace, progress and came-back signs judge the queue's real gate runs; before, it found none there and said it could not tell.
 - The stall monitor no longer drops a whole CPU sample as unobservable (`missing-identity`) because one short-lived child of a busy gate exited, or its PID was reused, between the process census and the CPU query. It reads the surviving processes, takes the loss as progress, and counts the departures under `cpuGoneIdentities` in the retained receipt. A sample with no readable process is still unobservable and never establishes idleness (vocaro/queuekeeper#75).

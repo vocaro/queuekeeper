@@ -828,6 +828,9 @@ events, and goes on to later entries. Newly arrived entries have their own retry
   battery does, ends unmeasured (exit 3), and its receipt's error and `sleptSeconds` say how long:
   a test's time limit runs on through the sleep while nothing runs. A pass through a sleep keeps its
   pass, and a failed `compileFirst` build stays failed (`cli.slept_since`).
+  In a bisect, a half of several entries whose sleep-voided gate failed only by tests its summary names, each of
+  which a measured gate of that bisect failed by, is split as a failed half is (`Worker.slept_split`); it sends
+  no entry back, so a lone entry gives no verdict and gates again (vocaro/queuekeeper#531).
 - **What the result says.** How many runs, on which Mac, and why: the lane at its limit, the first
   unmeasured test and last screen reading, the receipt's error, no admission, or the Mac's
   configuration, else the project's last `Unmeasured:` line (cut at `UNMEASURED_SHOWN`, 300
