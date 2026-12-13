@@ -358,8 +358,12 @@ def blob(root, commit, path):
 class Reach:
     """The classes a batch's changes reach, found by a map. A test module whose top level changed, or that the map has
     no class of, is chosen whole (whole), as no class of it can be named."""
-    def __init__(self, found, root, old, new, unread, test_files, is_test=lambda path: False):
+    def __init__(self, found, root, old, new, unread, test_files, is_test=lambda path: False, python=True,
+                 runs_whole=lambda path: False):
         self.map, self.root, self.old, self.new, self.unread = found, root, old, new, unread
+        # python: whether a .py file is placed by ast. A lane of another language has no such files placed: one is a file
+        # like any other. runs_whole says of a path that it is read whole by the build, which no function range places.
+        self.python_files, self.runs_whole = python, runs_whole
         self.test_files = test_files  # {path: its module's dotted name}
         self.is_test = is_test  # whether a path is a test module, which discovery lists and the map names by class
         self.paths, self.functions = found["paths"], [tuple(item) for item in found["functions"]]
@@ -392,7 +396,8 @@ class Reach:
         for status, path in changed:
             if path in EVERY_LANE: raise Whole(f"{path} changed, which holds every lane's command")
             if self.unread(path): continue
-            if path.endswith(".py"): self.python(status, path)
+            if self.runs_whole(path): raise Whole(f"{path} changed, which the lane's build reads whole")
+            if path.endswith(".py") and self.python_files: self.python(status, path)
             elif path in self.ran: self.source(status, path)
             else: self.data(status, path)
 
@@ -587,6 +592,29 @@ def choose(root, lane, head, suite, unread, limit=MAX_COMMITS, found=None):
             "level, or read a file it changes")
     return {"names": names, "selected": picked, "total": total, "map": old[:12], "behind": behind,
             "why": {name: why[name] for name in names[:25]}, "left": left}
+
+
+def choose_recorded(root, lane, head, recorder, unread, limit=MAX_COMMITS, found=None):
+    """What the map of lane says the batch at head needs of a lane a plugin's recorder records, or raises Whole. Classes
+    are the map's alone: a class the map has none of has never been seen to run, so the selection names the classes that
+    need not run (skip) and a class it does not name runs. The result is choose's, with "names": the classes to run and
+    "arguments": the words recorder.selection gives the lane for them."""
+    behind = 0
+    if found is None: found, behind = newest(root, lane, head, limit)
+    old = found["commit"]
+    reach = Reach(found, root, old, head, unread, {}, python=False, runs_whole=recorder.runs_whole)
+    reach.run(changed_files(root, old, head))
+    classes = found["classes"]
+    for name, entry in classes.items():
+        if entry["opaque"]: reach.chosen.setdefault(name, "it could not be traced")
+    run = sorted(name for name in reach.chosen if name in classes)
+    if not reach.chosen or not run: raise Whole("no class entered or read anything the batch changes")
+    skip = sorted(set(classes) - set(run))
+    if not skip: raise Whole("the changes reach every class")
+    left = "none of the other classes entered a function the batch changes or read a file it changes"
+    return {"names": run, "arguments": list(recorder.selection(lane, run, skip)), "selected": len(run),
+            "total": len(classes), "map": old[:12], "behind": behind,
+            "why": {name: reach.chosen[name] for name in run[:25]}, "left": left}
 
 
 def said(choice):

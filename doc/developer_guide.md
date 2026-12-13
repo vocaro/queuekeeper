@@ -585,6 +585,28 @@ cannot be read makes the class opaque. Resources, the manifest and Gradle files 
 Choosing the test names a narrowed run passes to the lane (Python's `qk run LANE -- NAME...`) is the lane's own
 and is not part of this hook yet; `Worker.narrow` still narrows only `qk unittest` lanes.
 
+A lane's gate narrows by `function_map.choose_recorded`, which `Worker.narrow` calls for a `testMap` lane whose
+command is not `qk unittest` and that a plugin's recorder records. It places the batch's changes by `Reach` with
+`python=False` (a `.py` file is a file like any other) and `runs_whole=recorder.runs_whole`, and it names no tests to
+run: it returns the classes to run and the other classes of the map (`skip`), and the words
+`recorder.selection(lane, run, skip)` gives the lane go after `qk run LANE --`. The default gives the class names, as
+Python's do. A class the map has none of is in neither list, so a recorder's selection must leave out only the
+classes it is given: that is how a new class, or one the recorder cannot see, still runs. Two more methods follow:
+
+- `runs_whole(path)`: a path the lane's build reads whole, which no range places (a manifest, a project file).
+- `selection(lane, run, skip)`: described above.
+
+**The Apple plugin's recorder** (`queuekeeper_apple/test_map.py`) records a `qk xctest` lane. `qk xctest
+--record-map DIR` (`xctest_shards.profiled`) builds with `-profile-generate -profile-coverage-mapping` in
+`.build/queuekeeper/recording`, runs each XCTest class in a process of its own under `env LLVM_PROFILE_FILE=DIR/CLASS.profraw`
+and writes `DIR/manifest.json` (class, profile, test bundle binary, package). `read` runs `llvm-profdata merge` and
+`llvm-cov export` for each class, four at a time, and keeps the functions with a nonzero count whose file is in the
+checkout and outside `.build`, with the first and last line of their code regions. A class whose process left no
+profile is opaque. Its selection is `--skip-class Module.Class` for each class the batch does not reach. One class
+per process makes an observer inside the tests, which the project would have to carry, unnecessary. Not done: a
+`qk simulator-tests` lane (there the classes share one `xcodebuild` process per device, which needs the observer or
+a run per class), Swift Testing, and a measurement of what a recorded lane saves with its build counted.
+
 ### Gates beside each other
 
 **A bisect's two halves can gate at once.** The older half is offered as any gate is. Once a Mac

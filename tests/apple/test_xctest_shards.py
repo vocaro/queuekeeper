@@ -99,6 +99,7 @@ XCRUN = textwrap.dedent("""
     here = pathlib.Path(os.environ["FAKE_ROOT"])
     _, _, _, selectors, bundle = sys.argv
     with open(here / "calls.jsonl", "a") as calls: calls.write(json.dumps(["xcrun", selectors, bundle]) + "\\n")
+    with open(here / "profiles.jsonl", "a") as profiles: profiles.write(json.dumps([selectors, os.environ.get("LLVM_PROFILE_FILE")]) + "\\n")
     module = pathlib.Path(bundle).stem
     every = json.loads(os.environ["FAKE_TESTS"])
     every = [test for tests in every.values() for test in tests] if isinstance(every, dict) else every
@@ -239,6 +240,38 @@ class RunnerTests(unittest.TestCase):
         # The longest shard of either package runs first.
         self.assertEqual(xctest[0], "Gamma.LongTests")
         self.assertIn("== second: shard 1 of 1, Gamma", output)
+
+    def test_a_skipped_class_is_left_out_and_a_swift_testing_suite_is_not(self):
+        status, output = self.run_eng("--skip-build", "--skip-class", "Alpha.DoublingTests", "--skip-class", "Alpha")
+        self.assertEqual(status, 0, output)
+        selectors = sorted(s for call in self.calls() if call[0] == "xcrun" for s in call[1].split(","))
+        self.assertEqual(selectors, ["Alpha.SkippingTests", "Beta.FailingTests", "Beta.ZeroTests"])
+        # The Swift Testing test still ran: Alpha.doublingInSwiftTesting() is no class of the map.
+        self.assertEqual(lane_results.counted(output), (4, 1))
+
+    def test_a_recording_run_profiles_each_class_in_a_process_of_its_own(self):
+        folder = self.root / "recorded"
+        status, output = self.run_eng("-j", "1", "--record-map", str(folder))
+        self.assertEqual(status, 0, output)
+        calls = self.calls()
+        # A profiled build in a build folder of its own, whose options every swift command takes.
+        self.assertIn("-profile-generate", calls[0])
+        self.assertIn(xctest_shards.RECORDING_SCRATCH, calls[0])
+        xctest = [call[1] for call in calls if call[0] == "xcrun"]
+        self.assertEqual(sorted(xctest), ["Alpha.DoublingTests", "Alpha.SkippingTests", "Beta.FailingTests", "Beta.ZeroTests"])
+        manifest = json.loads((folder / xctest_shards.MANIFEST).read_text())
+        self.assertEqual(sorted(manifest["classes"]), sorted(xctest))
+        entry = manifest["classes"]["Beta.ZeroTests"]
+        self.assertEqual(entry["profile"], "Beta.ZeroTests.profraw")
+        self.assertTrue(entry["binary"].endswith("Beta.xctest/Contents/MacOS/Beta"), entry)
+        # Each class's process wrote the profile its manifest names.
+        written = [json.loads(line) for line in (self.root / "profiles.jsonl").read_text().splitlines()]
+        self.assertIn(["Beta.ZeroTests", str(folder.resolve() / "Beta.ZeroTests.profraw")], written)
+
+    def test_a_plain_run_is_not_profiled(self):
+        status, output = self.run_eng("--skip-build")
+        self.assertEqual(status, 0, output)
+        self.assertFalse([call for call in self.calls() if "-profile-generate" in call])
 
     def test_a_failed_test_fails_the_run(self):
         status, output = self.run_eng("--skip-build", FAKE_FAIL="1")

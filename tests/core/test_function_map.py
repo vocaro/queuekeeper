@@ -336,8 +336,8 @@ class Recorder(unittest.TestCase):
 SWIFT = "".join(f"line {number}\n" for number in range(1, 31))
 
 
-class Ranges(unittest.TestCase):
-    """A file that is not Python is placed by the lines a plugin's recorder gave for the functions it saw."""
+class RangeFixture(unittest.TestCase):
+    """A small Swift repository and the map of a plugin's recorder over it."""
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
@@ -380,6 +380,9 @@ class Ranges(unittest.TestCase):
     def change(self, edit, found=None):
         return self.reach(self.commit(edit), found)
 
+
+class Ranges(RangeFixture):
+    """A file that is not Python is placed by the lines a plugin's recorder gave for the functions it saw."""
     def test_a_change_inside_a_function_reaches_the_classes_that_entered_it(self):
         self.assertEqual(self.change(lambda lines: [*lines[:6], "changed\n", *lines[7:]]), {"T1", "T4"})
         self.assertEqual(self.change(lambda lines: [*lines[:16], "changed\n", *lines[17:]]), {"T2"})
@@ -421,6 +424,54 @@ class Ranges(unittest.TestCase):
     def test_the_map_keeps_the_function_names_the_older_readers_know(self):
         self.assertEqual(self.map["functions"][0], ["Sources/A.swift", "alpha"])
         self.assertEqual(self.map["version"], function_map.VERSION)
+
+    def test_a_python_file_of_a_lane_that_is_not_python_is_placed_by_range_like_any_other(self):
+        (self.root / "tools").mkdir(exist_ok=True)
+        git(self.root, "checkout", "-q", "--detach", self.first)
+        (self.root / "tools/x.py").parent.mkdir(exist_ok=True)
+        (self.root / "tools/x.py").write_text("def f():\n    return 1\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "tool")
+        head = git(self.root, "rev-parse", "HEAD")
+        reach = function_map.Reach(self.map, self.root, self.first, head, lambda path: False, {}, python=False)
+        with self.assertRaises(function_map.Whole): reach.run(function_map.changed_files(self.root, self.first, head))
+
+    def test_a_path_the_recorder_says_the_build_reads_whole_runs_the_whole_lane(self):
+        head = self.commit(lambda lines: [*lines, "// x\n"], "Sources/Other.swift")
+        reach = function_map.Reach(self.map, self.root, self.first, head, lambda path: False, {},
+                                   runs_whole=lambda path: path.endswith("Other.swift"))
+        with self.assertRaises(function_map.Whole): reach.run(function_map.changed_files(self.root, self.first, head))
+
+
+class Narrowing(RangeFixture):
+    """A lane a plugin's recorder records is narrowed by the classes the map names, and the others are left out."""
+    class Skips(plugins.Recorder):
+        def selection(self, lane, run, skip): return [word for name in skip for word in ("--skip-class", name)]
+
+    def choice(self, edit, found=None):
+        head = self.commit(edit)
+        return function_map.choose_recorded(self.root, "gate", head, self.Skips(), lambda path: False,
+                                            found=dict(found or self.map))
+
+    def test_a_change_inside_a_function_runs_its_classes_and_skips_the_others_by_name(self):
+        chose = self.choice(lambda lines: [*lines[:16], "changed\n", *lines[17:]])
+        self.assertEqual(chose["names"], ["T2"])
+        self.assertEqual(chose["arguments"], ["--skip-class", "T1", "--skip-class", "T3", "--skip-class", "T4"])
+        self.assertEqual((chose["selected"], chose["total"]), (1, 4))
+
+    def test_a_class_the_map_has_none_of_is_never_skipped(self):
+        chose = self.choice(lambda lines: [*lines[:16], "changed\n", *lines[17:]])
+        self.assertNotIn("T9", chose["arguments"])
+
+    def test_a_class_that_could_not_be_traced_always_runs(self):
+        found = json.loads(json.dumps(self.map))
+        found["classes"]["T3"]["opaque"] = True
+        self.assertEqual(self.choice(lambda lines: [*lines[:16], "changed\n", *lines[17:]], found)["names"], ["T2", "T3"])
+
+    def test_changes_that_reach_every_class_run_the_whole_lane(self):
+        with self.assertRaises(function_map.Whole):
+            self.choice(lambda lines: [*lines[:6], "changed\n", *lines[7:]], {**self.map, "classes": {
+                key: value for key, value in self.map["classes"].items() if key in ("T1", "T4")}})
 
 
 class Hook(unittest.TestCase):
