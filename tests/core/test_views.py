@@ -98,6 +98,32 @@ class Macs(unittest.TestCase):
             "build: unknown; standing bad; ssh could not reach build"])
 
 
+
+class Fleet(unittest.TestCase):
+    def test_the_macs_and_devices_are_read_together_and_kept_for_every_process(self):
+        devices = {"schemaVersion": views.SCHEMA, "devices": []}
+        found = views.fleet(None, lambda: views.macs(lambda: HOSTS, lambda: {"here": CALM}), lambda: devices)
+        self.assertEqual((found["schemaVersion"], found["kept"], found["devices"]), (views.SCHEMA, True, devices))
+        self.assertEqual(found["macs"]["hosts"][0]["standing"], "good")
+        self.assertEqual((readings.kept()["fleet"]["detail"], readings.kept()["fleet"]["devices"]), ({"here": CALM}, devices))
+        self.assertEqual(views.lines("fleet", found)[-2:], ["no physical devices recorded", "kept for every process"])
+
+    def test_the_last_conditions_stand_when_they_cannot_be_read_again(self):
+        busy = {**CALM, "screen": "locked"}
+        unread = lambda: views.macs(lambda: HOSTS, failing(OSError("ioreg")))
+        found = views.fleet({"here": busy}, unread, lambda: {"devices": []})
+        here = found["macs"]["hosts"][0]
+        self.assertEqual((here["condition"], here["holdingBack"], found["kept"]), (busy, ["screen"], True))
+        # With none read before, the Macs' conditions are not known and nothing is kept.
+        found = views.fleet(None, unread, lambda: {"devices": []})
+        self.assertEqual((found["macs"]["conditions"], found["kept"]), (None, False))
+        self.assertEqual(views.lines("fleet", found)[-1], "not kept: the Macs' conditions were not read")
+
+    def test_devices_that_cannot_be_read_say_why(self):
+        found = views.fleet(None, lambda: views.macs(lambda: HOSTS, lambda: {"here": CALM}), failing(RuntimeError("no provider")))
+        self.assertEqual((found["devices"]["error"], found["devices"]["devices"]), ("no provider", []))
+        self.assertEqual(views.lines("fleet", found)[-2], "devices could not be read: no provider")
+
 class Queue(unittest.TestCase):
     """One repository's queue as the queue view gives it."""
 

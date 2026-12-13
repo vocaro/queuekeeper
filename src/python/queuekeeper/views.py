@@ -74,6 +74,27 @@ def macs(read=None, read_conditions=None):
             "heldBack": {found["name"]: found["holdingBack"] for found in hosts if found["holdingBack"]}}
 
 
+
+def fleet(last=None, read_macs=None, read_devices=None):
+    """The Macs (macs) and the devices (devices) read together, as the dashboard's Farm tab reads them, and kept for
+    every process to share (readings.store_fleet), so that `qk dashboard now` has them without asking a Mac. When
+    the admission reading is made but the Macs' conditions cannot be read, last, the conditions of an earlier
+    reading, stand in for them, judged as macs judges them. read_macs and read_devices read them, by default as
+    `qk view macs` and `qk view devices` do; devices that cannot be read are {"error": why}. Returns {macs, devices,
+    kept}, kept saying whether the conditions were kept."""
+    found = (read_macs or macs)()
+    if found["read"] and found["conditions"] is None and last:
+        found = macs(lambda: {"hosts": found["hosts"]}, lambda: last)
+    try: inventory = (read_devices or devices)()
+    except Exception as error:  # noqa: BLE001 - the devices are then unknown, with why
+        inventory = {"schemaVersion": SCHEMA, "error": str(error) or type(error).__name__, "devices": []}
+    kept = False
+    if found["conditions"] is not None:
+        try: readings.store_fleet(found["conditions"], inventory)
+        except OSError: pass
+        else: kept = True
+    return {"schemaVersion": SCHEMA, "macs": found, "devices": inventory, "kept": kept}
+
 RECENT = 20  # the settled entries the queue view carries, newest last
 ORDER = {"batch": 0, "older half": 1, "newer half": 2, "stacked": 3}  # a round's gates in the order they land
 
@@ -267,7 +288,7 @@ def logs(root, name=None, offset=None, before=None, at=None, line=None, find=Non
 
 
 # Each view by the name `qk view` takes; those in PROJECT take the project's root.
-VIEWS = {"devices": devices, "macs": macs, "queue": queue, "activity": activity, "trends": trends, "logs": logs,
+VIEWS = {"devices": devices, "macs": macs, "fleet": fleet, "queue": queue, "activity": activity, "trends": trends, "logs": logs,
          "place": place, "journal": journal, "diagnosis": diagnosis, "doctor-errors": doctor_errors}
 PROJECT = {"queue", "activity", "trends", "logs", "place", "journal", "diagnosis", "doctor-errors"}
 
@@ -297,6 +318,9 @@ def lines(name, answer):
             if host.get("reasons"): line += f"; {'; '.join(host['reasons'])}"
             found.append(line)
         return found
+    if name == "fleet":
+        kept = "kept for every process" if answer["kept"] else "not kept: the Macs' conditions were not read"
+        return [*lines("macs", answer["macs"]), *lines("devices", answer["devices"]), kept]
     if name == "queue":
         verdict = answer["health"]
         found = [f"{verdict['label']}: {verdict['sentence']}"]
