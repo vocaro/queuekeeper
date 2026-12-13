@@ -18,12 +18,6 @@
     "queuekeeper_dashboard.panels.farm": [
       "queuekeeper.readings"
     ],
-    "queuekeeper_dashboard.panels.logs": [
-      "queuekeeper.farm",
-      "queuekeeper.lane_results",
-      "queuekeeper.log_index",
-      "queuekeeper.trends"
-    ],
     "queuekeeper_dashboard.repository": [
       "queuekeeper.events",
       "queuekeeper.merge_queue"

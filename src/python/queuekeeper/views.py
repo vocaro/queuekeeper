@@ -188,9 +188,24 @@ def trends_everywhere(parts):
     return {"schemaVersion": SCHEMA, **figures.combined(parts)}
 
 
+def logs(root, name=None, offset=None, before=None, at=None, line=None, find=None, known=None, journal=None, now=None):
+    """One repository's queue logs (queue_logs): its worker.log and its newest logs, newest first, each with what its
+    name and the journal say of it (round, commit, lane; for a rerun, test and attempt; status, seconds, mac, None for
+    this Mac, ended, running) and what the core judges of it: outcome (passed, unmeasured, flaky, failed, running or
+    unknown), failed and at. With name, a chunk of that log as queue_logs.read gives it (offset, before, at and line
+    say where it starts or ends, find what to look for, known the size whose index the reader already has), with its
+    row (log), its reruns, flaky, each line's kinds, and of the whole log lines, tests, failures, failing and writing.
+    journal is the queue's events, read from root when not given; a name that is none of the queue's logs is a
+    LookupError."""
+    from . import queue_logs
+    directory, journal = health.queue_directory(root), journal_of(root, journal)
+    if name is None: return {"schemaVersion": SCHEMA, "logs": queue_logs.described(directory, queue_logs.listing(directory), journal, now)}
+    return {"schemaVersion": SCHEMA, **queue_logs.read(directory, journal, name, offset, before, at, line, find, known, now)}
+
+
 # Each view by the name `qk view` takes; those in PROJECT take the project's root.
-VIEWS = {"devices": devices, "macs": macs, "queue": queue, "activity": activity, "trends": trends}
-PROJECT = {"queue", "activity", "trends"}
+VIEWS = {"devices": devices, "macs": macs, "queue": queue, "activity": activity, "trends": trends, "logs": logs}
+PROJECT = {"queue", "activity", "trends", "logs"}
 
 
 def lines(name, answer):
@@ -231,4 +246,10 @@ def lines(name, answer):
         from . import queue_views
         if name == "trends": return queue_views.trends_lines({**answer, "period": answer["periods"][str(answer["spans"][0])]})
         return [line for one in answer["feed"] for line in queue_views.row_lines(one)] or ["No round has run yet."]
+    if name == "logs":
+        found = []
+        for log in answer["logs"]:
+            what = " ".join(str(log[key]) for key in ("lane", "test", "attempt") if log.get(key) is not None)
+            found.append(f"{log['name']}: " + (f"{what}, {log['outcome']}" if what else f"{log['size']} bytes"))
+        return found or ["the queue has no logs yet"]
     raise KeyError(name)

@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import cli, events, plugins, merge_queue as mq, views, visibility
+from queuekeeper import cli, events, log_index, plugins, merge_queue as mq, queue_logs, views, visibility
 from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
 from queuekeeper_dashboard.panels import farm, history, home, logs, queue
 
@@ -54,7 +54,7 @@ class Fixture(test_merge_queue.Fixture):
             self.addCleanup(reading.stop)
         self.addCleanup(farm.STATE.update, reading=None, detail={}, at=0.0, busy=False, error=None, samples=[])
         farm.STATE.update(reading=None, detail={}, at=0.0, busy=False, error=None, samples=[])
-        for cache in (logs.CACHE, logs.FOUND): self.addCleanup(cache.clear)
+        for cache in (log_index.CACHE, queue_logs.FOUND): self.addCleanup(cache.clear)
         self.one = repository.Repository("project", self.repo)
 
     def settle(self, branch, state=mq.FAILED, **fields):
