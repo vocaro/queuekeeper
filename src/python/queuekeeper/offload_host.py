@@ -1921,7 +1921,8 @@ def capacity(own=None, *, diagnostic=False, before=None):
     which its admission finds no spare capacity (busyLimit), with its one-minute load beside them, which no longer
     judges (load, historical issue 200); and the labels of the whole-host lanes and the exclusive work its guard records as
     running; the label of the whole-host request queued ahead for which admission keeps the guaranteed slots, or
-    None (kept; own is the asking work's own place, historical issue 186); the label of the exclusive request
+    None (kept; own is the asking work's own place, historical issue 186), and whether it keeps every slot, as a
+    whole-host lane does and a wide one does not (keptAll, vocaro/queuekeeper#536); the label of the exclusive request
     queued ahead that holds every later request back, or None (queuedExclusive, historical issue 191), both
     read by queued_ahead; the seconds since admission last took a slot, None when it never has (sinceAdmission),
     HEAVY_SETTLE_SECONDS (settle) and its memory pressure level, None when unread (memory), by which its admission
@@ -1965,6 +1966,9 @@ def capacity(own=None, *, diagnostic=False, before=None):
                      if width_of(owner) and not owner.get("exclusive")],
             "exclusive": [label(owner) for owner in running if owner.get("exclusive")],
             "kept": label(ahead, "an unnamed request") if kind == "wholeHost" else None,
+            # Whether the request kept for is a whole-host lane, which keeps every slot, not a wide one, which keeps the
+            # guaranteed slots only (vocaro/queuekeeper#536).
+            "keptAll": kind == "wholeHost" and not width_of(ahead),
             "queuedExclusive": label(ahead, "an unnamed request") if kind == "exclusive" else None,
             "sinceAdmission": since_admission(directory, found["slotsMax"]), "settle": found["settleSeconds"],
             "memory": memory_level(), "screen": screen(), **limit_sources(sources),

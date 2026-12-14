@@ -8289,6 +8289,34 @@ class KeptSlotsTests(unittest.TestCase):
         self.assertEqual(remote.spare({**kept, "wholeHost": ["ExampleProject gate"]}, "another Mac"),
                          "another Mac is running a whole-host lane: ExampleProject gate")
 
+    def test_a_whole_host_lane_kept_for_keeps_every_slot_and_one_that_waits_needs_every_slot_free(self):
+        """vocaro/queuekeeper#536: a whole-host lane runs alone, so it waits for the slots beyond the guaranteed ones
+        too, and while it waits it keeps every slot from later work (keptAll). Backfill there is for that Mac's
+        admission to judge, from the work's history there (#533); placement counts no room for it. A wide lane queued
+        ahead keeps the guaranteed slots only, as before (keptAll false)."""
+        every = "every slot of another Mac is kept for a whole-host lane queued ahead: ExampleLibrary gate"
+        kept = {**self.IDLE, "kept": "ExampleLibrary gate", "keptAll": True}
+        cases = [
+            (kept, {}, every),
+            ({**kept, "busy": [3]}, {}, every),
+            (kept, {"whole_host": True}, f"{every}, which the lane would wait behind"),
+            (kept, {"width": 2}, f"{every}, which the lane would wait behind"),
+            # A wide lane kept for: the slots beyond the guaranteed ones are still open.
+            ({**kept, "keptAll": False}, {}, None),
+            # A whole-host lane needs the slots beyond the guaranteed ones free too.
+            ({**self.IDLE, "busy": [3]}, {"whole_host": True},
+             "a whole-host lane runs alone and needs every slot of another Mac up to HEAVY_SLOTS_MAX=5 (another Mac's "
+             "limit) free, and 1 beyond the guaranteed ones is busy"),
+            ({**self.IDLE, "busy": [3, 4]}, {"whole_host": True},
+             "a whole-host lane runs alone and needs every slot of another Mac up to HEAVY_SLOTS_MAX=5 (another Mac's "
+             "limit) free, and 2 beyond the guaranteed ones are busy"),
+            # A wide lane below the guaranteed slots still shares with work beyond them.
+            ({**self.IDLE, "busy": [3]}, {"width": 2}, None),
+        ]
+        for reading, need, expected in cases:
+            with self.subTest(reading=reading, need=need):
+                self.assertEqual(remote.spare(reading, "another Mac", **need), expected)
+
     def test_exclusive_work_queued_ahead_leaves_no_spare_capacity_for_any_lane(self):
         """Admission holds every later request behind a live exclusive request queued ahead, so a Mac whose reading
         reports one (queuedExclusive) has no spare capacity for any lane, however idle it is (#191)."""

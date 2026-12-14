@@ -1393,7 +1393,7 @@ class ResourceTests(unittest.TestCase):
                                json.dumps({"capacity": True})], capture_output=True, text=True, timeout=stretched(60))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(set(json.loads(done.stdout.splitlines()[-1])),
-                         {"slots", "slotsMax", "busy", "load", "cpuBusy", "busyLimit", "wholeHost", "wide", "exclusive", "kept",
+                         {"slots", "slotsMax", "busy", "load", "cpuBusy", "busyLimit", "wholeHost", "wide", "exclusive", "kept", "keptAll",
                           "queuedExclusive", "sinceAdmission", "settle", "memory", "screen", "limitsFrom", "limitsFile",
                           "takes", "takesSet", "labels", "settingsFile", "settingsIgnored"})
 
@@ -1655,12 +1655,18 @@ class ResourceTests(unittest.TestCase):
     def test_a_whole_host_lane_waits_out_a_mac_over_its_limit_and_starts_on_one_with_nothing_admitted(self):
         self.write_limits({"busyLimit": 70, "settleSeconds": 0})
         with patch.object(resources, "memory_level", return_value=1), contextlib.redirect_stderr(StringIO()):
-            # Work beyond the guaranteed slots leaves them all free, which a whole-host lane needs, and still runs.
-            self.hold(2)
-            with patch.object(resources, "cpu_busy", return_value=(92.0, 15.0)):
-                with self.assertRaisesRegex(TimeoutError, "the CPU is 92% busy, at or above .*admitted work runs here"):
-                    with resources.Admission("gate", whole_host=True, timeout=0): pass
-            with patch.object(resources, "cpu_busy", return_value=(50.0, 15.0)), patch.dict(os.environ):
+            # Work beyond the guaranteed slots leaves them all free, but a whole-host lane runs alone, so it waits for
+            # that work at any reading (vocaro/queuekeeper#536); until 2026-12-13 it waited only for the CPU here.
+            directory = resources.slot_directory()
+            directory.mkdir(parents=True, exist_ok=True)
+            beyond = resources.take_slot(directory, 3, start=2)[1]
+            for busy in (92.0, 50.0):
+                with patch.object(resources, "cpu_busy", return_value=(busy, 15.0)):
+                    with self.assertRaisesRegex(TimeoutError, "a whole-host lane runs alone"):
+                        with resources.Admission("gate", whole_host=True, timeout=0): pass
+            # Once it ends nothing admitted runs here, and the lane starts at any reading.
+            os.close(beyond)
+            with patch.object(resources, "cpu_busy", return_value=(92.0, 15.0)), patch.dict(os.environ):
                 with resources.Admission("gate", whole_host=True, timeout=0) as gate:
                     self.assertEqual([slot for slot, _fd in gate.descriptors], [0, 1])
 
@@ -1708,7 +1714,7 @@ class ResourceTests(unittest.TestCase):
         held = "a whole-host lane queued ahead of it: Example gate (waiting, sent by studio)"
         with contextlib.redirect_stderr(StringIO()):
             # Later work takes no guaranteed slot, and a later gate waits its turn.
-            with self.assertRaisesRegex(TimeoutError, re.escape(f"a guaranteed slot is free but kept for {held}")):
+            with self.assertRaisesRegex(TimeoutError, re.escape(f"every slot is kept for {held}")):
                 with resources.Admission("later", timeout=0): pass
             with self.assertRaisesRegex(TimeoutError, re.escape(f"it waits behind {held}")):
                 with resources.Admission("another gate", whole_host=True, timeout=0): pass
@@ -1934,10 +1940,12 @@ class ResourceTests(unittest.TestCase):
         lines = [json.loads(line) for line in resources.log_path().read_text().splitlines()]
         return [line["wait"]["last"] for line in lines if line["event"] == "withdrawn"]
 
-    def test_a_waiting_whole_host_lane_keeps_the_guaranteed_slots_from_later_heavy_work_until_they_drain(self):
+    def test_a_waiting_whole_host_lane_keeps_every_slot_from_later_heavy_work_until_they_drain(self):
         """historical issue 174: a whole-host lane waiting for the guaranteed slots held nothing, so heavy jobs started
         one after another, each taking the slot the last freed, kept one busy for good and the gate waited until its
-        limit. Now the slots drain toward it, while the later heavy work goes on beyond them."""
+        limit. Then the guaranteed slots drained toward it while later heavy work went on beyond them; since the
+        owner's decision of 2026-12-13 it keeps every slot, since it runs alone, and later work may only backfill
+        (vocaro/queuekeeper#536, #533)."""
         directory = resources.slot_directory()
         directory.mkdir(parents=True)
         os.environ["HEAVY_SETTLE_SECONDS"] = "0"
@@ -1946,45 +1954,147 @@ class ResourceTests(unittest.TestCase):
         self.addCleanup(running.close)
         gate, line = self.request("gate", whole_host=True)
         self.assertIn("a whole-host lane needs every guaranteed slot (HEAVY_SLOTS=2) free, and 1 is busy", line)
+        kept = ("every slot is kept for a whole-host lane queued ahead of it: gate; it may not backfill, since only a "
+                "`qk run` lane with timing history on this Mac may, and this request has none")
         # The regression: a guaranteed slot is free, and a later heavy request no longer takes it. Before, it took
         # slot 1 here, the next took slot 0 once the first job freed it, and so on for as long as heavy work came.
         with patch.dict(os.environ, {"HEAVY_SLOTS_MAX": "2"}), contextlib.redirect_stderr(StringIO()) as error, \
-                self.assertRaisesRegex(TimeoutError, re.escape("a guaranteed slot is free but kept for a whole-host lane queued "
-                                                               f"ahead of it: gate; and {mine('HEAVY_SLOTS_MAX=2')} "
-                                                               "allows none beyond them")):
+                self.assertRaisesRegex(TimeoutError, re.escape(kept)):
             with resources.Admission("tests", timeout=0): self.fail("took a guaranteed slot the gate waits for")
         # A loaded host may take a second over the attempt (#15).
-        self.assertRegex(error.getvalue(), r"heavy: waiting \(\d+s\): a guaranteed slot is free but kept")
+        self.assertRegex(error.getvalue(), r"heavy: waiting \(\d+s\): every slot is kept")
         # The gate waits in the queue, which a whole-host request joins as an exclusive one does.
         queued = json.loads((directory / resources.QUEUE).read_text())["waiters"]
         self.assertEqual([(waiter["label"], waiter["wholeHost"]) for waiter in queued], [("gate", True)])
-        # Beyond the guaranteed slots, while the host shows spare capacity, heavy work still goes on.
+        # Nor does it take a slot beyond them, however much spare capacity the host shows: the gate waits for those too.
         with patch.object(resources, "cpu_busy", return_value=(10.0, 15.0)), \
                 patch.object(resources, "memory_level", return_value=1), contextlib.redirect_stderr(StringIO()), \
-                resources.Admission("tests", timeout=0) as beside:
-            self.assertEqual([slot for slot, _fd in beside.descriptors], [2])
-            # With no slot beyond them free, the next waits for one, not for a guaranteed one.
-            with patch.dict(os.environ), self.assertRaisesRegex(TimeoutError, re.escape(
-                    "kept for a whole-host lane queued ahead of it: gate; and every slot beyond them up to "
-                    f"{mine('HEAVY_SLOTS_MAX=3')} is busy")):
-                os.environ.pop(resources.TOKEN)
-                with resources.Admission("more tests", timeout=0): self.fail("admitted")
-            # The job running when the gate asked ends, and the gate is admitted beside the later heavy work.
-            running.close()
-            self.assertEqual(self.admitted(1), ["gate"])
+                self.assertRaisesRegex(TimeoutError, re.escape(kept)):
+            with resources.Admission("tests", timeout=0): self.fail("took a slot beyond the guaranteed ones")
+        # The job running when the gate asked ends, and the gate is admitted alone.
+        running.close()
+        self.assertEqual(self.admitted(1), ["gate"])
         gate.stdin.close()
         self.assertEqual(gate.wait(timeout=stretched(30)), 0)
         self.assertFalse((directory / resources.QUEUE).exists())
         # The log counts those refusals as the whole-host lane's.
         self.assertEqual(self.withdrawn(), ["wholeHost", "wholeHost"])
-        # With every guaranteed slot busy, a heavy request's refusal is the slots', whatever waits.
+        # With every guaranteed slot busy too, a heavy request waits behind the lane all the same.
         self.hold(0, 1)
         self.queue(self.waiter("gate", wholeHost=True, seen=time.time()))
         with patch.dict(os.environ, {"HEAVY_SLOTS_MAX": "2"}), contextlib.redirect_stderr(StringIO()), \
-                self.assertRaisesRegex(TimeoutError, re.escape("inspection (all 2 guaranteed slots are busy and "
-                                                               f"{mine('HEAVY_SLOTS_MAX=2')} allows none beyond them)")):
+                self.assertRaisesRegex(TimeoutError, re.escape(kept)):
             with resources.Admission("tests", timeout=0): self.fail("admitted")
-        self.assertEqual(self.withdrawn()[-1], "slots")
+        self.assertEqual(self.withdrawn()[-1], "wholeHost")
+
+    def log_lines(self):
+        log = resources.log_path()
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_a_whole_host_lane_waits_for_work_beyond_the_guaranteed_slots_and_keeps_every_slot_meanwhile(self):
+        """vocaro/queuekeeper#536: a whole-host lane started once the guaranteed slots were free, beside one-slot work
+        still running beyond them (56 of 200 gate starts, 629 min of overlap). Now it waits for those slots too, and
+        while it waits it keeps every slot, not only the guaranteed ones, from later work that may not backfill (#533).
+        A wide lane queued ahead keeps the guaranteed slots only, as before (#494)."""
+        os.environ["HEAVY_SETTLE_SECONDS"] = "0"
+        resources.slot_directory().mkdir(parents=True, exist_ok=True)
+        beyond = resources.take_slot(resources.slot_directory(), 3, start=2)[1]
+        os.write(beyond, b"other holder\n")
+        refused = ("a whole-host lane runs alone, so it needs every slot beyond the guaranteed ones up to "
+                   f"{mine('HEAVY_SLOTS_MAX=3')} free too, and 1 is busy")
+        with contextlib.redirect_stderr(StringIO()) as error, self.assertRaisesRegex(TimeoutError, re.escape(refused)):
+            with resources.Admission("gate", whole_host=True, timeout=0): self.fail("admitted beside work beyond them")
+        self.assertIn(refused, error.getvalue())
+        (line,) = [line for line in self.log_lines() if line["event"] == "withdrawn"]
+        self.assertEqual(line["wait"]["blockers"], {"extraSlots": 1})
+        # Once that work ends it is admitted, with the guaranteed slots and nothing beside it.
+        os.close(beyond)
+        with contextlib.redirect_stderr(StringIO()), resources.Admission("gate", whole_host=True, timeout=0) as gate:
+            self.assertEqual([slot for slot, _fd in gate.descriptors], [0, 1])
+        # While it waits, a later one-slot request with no timing history, as `qk admit`, takes no slot at all.
+        self.queue(self.waiter("gate", wholeHost=True, seen=time.time()))
+        with contextlib.redirect_stderr(StringIO()), self.assertRaisesRegex(TimeoutError, re.escape(
+                "every slot is kept for a whole-host lane queued ahead of it: gate; it may not backfill, since only a "
+                "`qk run` lane with timing history on this Mac may, and this request has none")):
+            with resources.Admission("tests", timeout=0): self.fail("admitted ahead of the gate")
+        self.assertEqual(self.log_lines()[-1]["wait"]["blockers"], {"wholeHostAhead": 1})
+        # A wide lane queued ahead keeps the guaranteed slots only: the slot beyond them is open as before.
+        self.queue(self.waiter("wide", wholeHost=True, width=2, seen=time.time()))
+        with contextlib.redirect_stderr(StringIO()), resources.Admission("tests", timeout=0) as beside:
+            self.assertEqual([slot for slot, _fd in beside.descriptors], [2])
+            # A wide lane below the guaranteed slots, which is no whole-host lane, starts beside work beyond them as
+            # before: it does not run alone.
+            (resources.slot_directory() / resources.QUEUE).unlink()
+            with patch.dict(os.environ, {"HEAVY_SLOTS_MAX": "4"}), contextlib.redirect_stderr(StringIO()):
+                os.environ.pop(resources.TOKEN)
+                with resources.Admission("wide", width=2, timeout=0) as wide:
+                    self.assertEqual((wide.wide, [slot for slot, _fd in wide.descriptors]), (2, [0, 1]))
+
+    @contextlib.contextmanager
+    def backfill_setup(self, holder_seconds, holder_history=True):
+        """A holder of slot 0 in this process, whose lane usually takes holder_seconds, and a whole-host lane queued
+        ahead waiting for it: the lane is expected to start once the holder ends."""
+        os.environ["HEAVY_SETTLE_SECONDS"] = "0"
+        if holder_history:
+            for at in range(30, 35): lane_timing.record("ExampleProject", "build", holder_seconds, at=at)
+        with contextlib.redirect_stderr(StringIO()), resources.Admission(
+                "ExampleProject build", timeout=0, timing_lane={"project": "ExampleProject", "lane": "build"}), \
+                patch.dict(os.environ):
+            os.environ.pop(resources.TOKEN)
+            self.queue(self.waiter("ExampleLibrary gate", wholeHost=True, seen=time.time()))
+            yield
+
+    def test_a_short_lane_backfills_a_slot_kept_for_a_waiting_whole_host_lane_and_a_long_one_does_not(self):
+        """vocaro/queuekeeper#533: 40 of the 48 one-slot requests held back by a waiting gate then held their slot for
+        at most 5 minutes. A later `qk run` lane whose usual time on this Mac, with a margin, ends before every held slot
+        is expected free backfills one; a longer lane, or one with too few passing runs, waits behind the gate."""
+        with self.backfill_setup(1000):
+            for at in range(30, 35):
+                lane_timing.record("ExampleProject", "check", 60, at=at)
+                lane_timing.record("ExampleProject", "suite", 900, at=at)
+            cases = [("check", None),
+                     ("suite", "it may not backfill, since its usual time here, 15m00s, and a margin of 3m45s end after "),
+                     ("unrecorded", "it may not backfill, since its lane has too few passing runs on this Mac to say when it ends")]
+            for lane, refusal in cases:
+                with self.subTest(lane), contextlib.redirect_stderr(StringIO()):
+                    asked = resources.Admission(f"ExampleProject {lane}", timeout=0,
+                                                timing_lane={"project": "ExampleProject", "lane": lane})
+                    if refusal is None:
+                        with asked:
+                            # The free guaranteed slot the gate waits for, which the lane is expected to give back first.
+                            self.assertEqual([slot for slot, _fd in asked.descriptors], [1])
+                        admitted, ended = [line for line in self.log_lines() if line["identity"] == asked.identity]
+                        self.assertEqual((admitted["backfill"]["expectedSeconds"], admitted["backfill"]["marginSeconds"],
+                                          admitted["backfill"]["beside"]), (60, 60, "ExampleLibrary gate"))
+                        self.assertEqual(ended["backfill"]["overrunSeconds"], 0)
+                        continue
+                    with self.assertRaisesRegex(TimeoutError, re.escape("every slot is kept for a whole-host lane queued "
+                                                                        f"ahead of it: ExampleLibrary gate; {refusal}")):
+                        with asked: self.fail("backfilled")
+
+    def test_no_backfill_beside_a_holder_whose_end_cannot_be_estimated(self):
+        with self.backfill_setup(1000, holder_history=False):
+            for at in range(30, 35): lane_timing.record("ExampleProject", "check", 60, at=at)
+            with contextlib.redirect_stderr(StringIO()), self.assertRaisesRegex(TimeoutError, re.escape(
+                    "it may not backfill, since when ExampleProject build frees its slot cannot be estimated")):
+                with resources.Admission("ExampleProject check", timeout=0,
+                                         timing_lane={"project": "ExampleProject", "lane": "check"}): self.fail("backfilled")
+
+    def test_backfill_that_outruns_its_usual_time_is_counted_as_an_overrun_in_the_report(self):
+        """vocaro/queuekeeper#533: a backfilled run still holding its slot when its usual time is up may delay the gate
+        beside it by as much; its ended line says by how much, and `qk admissions` counts such overruns."""
+        with self.backfill_setup(1000):
+            for at in range(30, 35): lane_timing.record("ExampleProject", "quick", 0.001, at=at)
+            with contextlib.redirect_stderr(StringIO()), resources.Admission(
+                    "ExampleProject quick", timeout=0, timing_lane={"project": "ExampleProject", "lane": "quick"}) as quick:
+                time.sleep(0.05)
+            ended = [line for line in self.log_lines() if line["identity"] == quick.identity and line["event"] == "ended"][0]
+            self.assertGreater(ended["backfill"]["overrunSeconds"], 0.04)
+            printed = []
+            resources.report(out=printed.append, wait_breakdown=True)
+            (one_slot,) = [line for line in printed if line.startswith("one-slot:")]
+            self.assertIn("; backfilled beside a waiting whole-host lane 1, 1 overran their usual time by 0s in all, max 0s",
+                          one_slot)
 
     def test_whole_host_and_exclusive_requests_are_admitted_in_arrival_order(self):
         """A whole-host request queued ahead holds back the exclusive and whole-host requests behind it, and an
@@ -1993,23 +2103,18 @@ class ResourceTests(unittest.TestCase):
         behind_whole = "it waits behind a whole-host lane queued ahead of it: ExampleLibrary gate"
         cases = [([whole], {"whole_host": True}, behind_whole), ([whole], {"exclusive": True}, behind_whole),
                  ([exclusive], {"whole_host": True}, "it waits behind exclusive work queued ahead of it: bench"),
-                 ([whole, exclusive], {}, None), ([exclusive, whole], {}, "it waits behind exclusive work queued ahead of it: bench")]
+                 # Heavy work behind a whole-host request takes no slot, beyond the guaranteed ones either, unless it
+                 # backfills (vocaro/queuekeeper#536, #533).
+                 ([whole, exclusive], {}, "every slot is kept for a whole-host lane queued ahead of it: ExampleLibrary gate"),
+                 ([exclusive, whole], {}, "it waits behind exclusive work queued ahead of it: bench")]
         for waiters, kind, reason in cases:
             with self.subTest(waiters=[waiter["label"] for waiter in waiters], **kind), contextlib.redirect_stderr(StringIO()):
                 queue = self.queue(*waiters)
-                if reason is None:
-                    # Heavy work behind a whole-host request takes a slot beyond the guaranteed ones.
-                    with patch.object(resources, "cpu_busy", return_value=(10.0, 15.0)), \
-                            patch.object(resources, "memory_level", return_value=1), \
-                            patch.dict(os.environ, {"HEAVY_SETTLE_SECONDS": "0"}), \
-                            resources.Admission("tests", timeout=0) as admitted:
-                        self.assertEqual([slot for slot, _fd in admitted.descriptors], [2])
-                else:
-                    with self.assertRaisesRegex(TimeoutError, re.escape(reason)):
-                        with resources.Admission("asked", timeout=0, **kind): self.fail("admitted")
+                with self.assertRaisesRegex(TimeoutError, re.escape(reason)):
+                    with resources.Admission("asked", timeout=0, **kind): self.fail("admitted")
                 # The request behind left the queue; those ahead keep their places.
                 self.assertEqual(json.loads(queue.read_text())["waiters"], waiters)
-        self.assertEqual(self.withdrawn(), ["wholeHost", "wholeHost", "exclusive", "exclusive"])
+        self.assertEqual(self.withdrawn(), ["wholeHost", "wholeHost", "exclusive", "wholeHost", "exclusive"])
 
     def test_a_whole_host_request_that_ended_or_stopped_asking_holds_nothing_back(self):
         """A dead waiter must not leave the host blocked: a whole-host request whose process ended is dropped, as
@@ -2228,12 +2333,13 @@ class ResourceTests(unittest.TestCase):
             self.queue(stale)
             with patch.dict(os.environ, {"HEAVY_PLACE_SECONDS": str(10 * resources.PLACE_SECONDS)}):
                 self.assertEqual(offload_host.capacity()["kept"], "away gate")
-            # So queuekeeper offers a lighter lane no Mac whose guaranteed slots are kept and that has no slot beyond them.
+            # So queuekeeper offers a lighter lane no Mac whose slots are kept: a whole-host lane keeps every one
+            # (vocaro/queuekeeper#536).
             self.queue(fresh)
             read = {**offload_host.capacity(), "load": 0.0, "screen": None}
-            self.assertEqual(remote.spare(read, "this Mac"), "the guaranteed slots of this Mac are kept for a whole-host "
-                             "lane queued ahead: waiting gate, and every slot beyond them up to HEAVY_SLOTS_MAX=2 (this "
-                             "Mac's limit, set in the environment) is busy")
+            self.assertIs(read["keptAll"], True)
+            self.assertEqual(remote.spare(read, "this Mac"), "every slot of this Mac is kept for a whole-host lane "
+                             "queued ahead: waiting gate")
             self.queue(stale)
             self.assertIsNone(remote.spare({**offload_host.capacity(), "load": 0.0, "screen": None}, "this Mac"))
 
@@ -2303,10 +2409,10 @@ class ResourceTests(unittest.TestCase):
                             with resources.Admission("tests", timeout=0): pass
 
     def test_the_capacity_reading_withholds_a_slot_beyond_the_guaranteed_ones_as_admission_does(self):
-        """While the guaranteed slots are kept for a whole-host request queued ahead, admission takes a slot beyond
+        """While the guaranteed slots are kept for a wide request queued ahead, admission takes a slot beyond
         them only once the Mac has settled since its last admission and while its memory pressure is normal
         (_extra_refusal); offload_host.capacity reports both, and remote.spare refuses that slot by the same rule,
-        so the reading and admission agree."""
+        so the reading and admission agree. A whole-host request keeps every slot (vocaro/queuekeeper#536)."""
         from queuekeeper import offload_host, remote
         directory = resources.slot_directory()
         held = "the guaranteed slots of this Mac are kept for a whole-host lane queued ahead: waiting gate, and "
@@ -2333,8 +2439,9 @@ class ResourceTests(unittest.TestCase):
                     for slot in range(3): (directory / f"slot{slot}").unlink(missing_ok=True)
                     # A holder that took a slot and has ended, as admission's last admission is read.
                     if recent: (directory / "slot0").write_text("1 ended holder\n")
-                    self.queue(self.waiter("waiting gate", wholeHost=True, seen=time.time()))
+                    self.queue(self.waiter("waiting gate", wholeHost=True, width=2, seen=time.time()))
                     read = offload_host.capacity()
+                    self.assertIs(read["keptAll"], False)
                     self.assertEqual((read["kept"], read["settle"], read["memory"]), ("waiting gate", float(settle), level))
                     self.assertEqual(read["sinceAdmission"] is None, not recent)
                     # The seconds are the reading's own, which a slow host may make more than 0 (#15).
@@ -5179,7 +5286,7 @@ class RecoveryTests(unittest.TestCase):
         beyond = self.stranded(live=True)
         (resources.slot_directory() / "slot2").write_text(f"1 {beyond} stranded\n")
         with contextlib.redirect_stderr(StringIO()), \
-                self.assertRaisesRegex(TimeoutError, "kept for a whole-host lane queued ahead of it: gate; and .*"
+                self.assertRaisesRegex(TimeoutError, "every slot is kept for a whole-host lane queued ahead of it: gate; .*"
                                                      "is counted as slot 2"):
             with resources.Admission("still held back", timeout=0): self.fail("admitted")
         guaranteed = self.stranded(live=True)

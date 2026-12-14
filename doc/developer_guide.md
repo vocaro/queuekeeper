@@ -1684,8 +1684,9 @@ model lock is still needed.
 - **Arrival order holds across kinds.** An older one-slot request runs before a later whole-host
   or exclusive one; one-slot requests share slots with each other.
 - **An older exclusive request** holds every later request back while the slots drain.
-- **An older whole-host request** holds back less: later work may take slots beyond the
-  guaranteed ones while the Mac has room, but none of the guaranteed slots.
+- **An older whole-host request** keeps every slot from later work, and takes none until all are
+  free; later one-slot work may backfill one when it is expected to end first (rule 6). An older wide
+  request keeps the guaranteed slots only.
 - **A place must be renewed.** A request holds anything back only while its process keeps asking,
   or says its work still waits; after `HEAVY_PLACE_SECONDS` it holds nothing back but keeps its
   arrival for its next attempt.
@@ -1892,8 +1893,9 @@ admission.
 | `waited`, `held` | `admitted`/`withdrawn`, `ended` | Seconds to admission; seconds held |
 | `settled` | exclusive `ended` | The settle wait's `seconds`, last `busy` and whether it read `quiet` |
 | `holders`, `load`, `busy` | `admitted`, `withdrawn` | Admissions in the guard, load and busy share when asked |
-| `wait` | a refused request's `admitted` or `withdrawn` | `refusals` by kind, `first` and `last` kinds, `load`, `busy` and peak `memory`. New lines also record `blockers`, distinguishing queued work, holders, and the CPU samples while a whole-host request lacked guaranteed slots. |
+| `wait` | a refused request's `admitted` or `withdrawn` | `refusals` by kind, `first` and `last` kinds, `load`, `busy` and peak `memory`. New lines also record `blockers`, distinguishing queued work, holders, and the CPU samples while a whole-host request lacked guaranteed slots, and `extraSlots` while it waited for slots beyond them. |
 | `stranded` | when one was counted | Each stranded entry counted |
+| `backfill` | a backfilled request's `admitted`, `ended` | `expectedSeconds` (its lane's p90 here), `marginSeconds`, `slotsFreeAt` (when every held slot was expected free) and `beside` (the waiting whole-host lane); on `ended`, `overrunSeconds`, how long it held past `expectedSeconds` |
 | `outcome` | `ended`, `withdrawn` | `released`, `not-started`, `stopped`, `timed-out`, `uncertain`; or `timed-out`, `stopped`, `failed` |
 | recovery fields | `recovered`, `reclaimed` | Census counts, `automatic` or `byHand` with `why`; what was signaled, survived and replaced, and `by` |
 
@@ -2073,8 +2075,8 @@ sooner.
 | Resource | Per | How much | Taken by |
 |---|---|---|---|
 | Guaranteed slot | Mac | `slots` (3) | Any admitted work under `busyLimit`; the first job at any reading |
-| Slot beyond them | Mac | up to `slotsMax` (half the cores) | One-slot work, one at a time, under `busyLimit`, normal memory pressure, after `settleSeconds` |
-| Whole host | Mac | one lane | A whole-host lane: every guaranteed slot, nothing else admitted beside it |
+| Slot beyond them | Mac | up to `slotsMax` (half the cores) | One-slot work, one at a time, under `busyLimit`, normal memory pressure, after `settleSeconds`; while a whole-host lane waits, only backfill |
+| Whole host | Mac | one lane | A whole-host lane: every guaranteed slot, once every slot up to `slotsMax` is free; nothing else admitted beside it |
 | Exclusive host | Mac | one request | Exclusive work: every slot and the model, once the CPU reads quiet or after 300 s |
 | Model and GPU | Mac | one run | A model run, with one slot |
 | Unlocked screen | Mac | a state | A lane with `"unlockedScreen": true` |
@@ -2106,16 +2108,29 @@ each uses.
 4. Each Mac sets its own limits; raise `slotsMax` and `busyLimit` to load a Mac more, not `slots`.
    Setup writes 70% for its Mac; the default, which an added Mac keeps, is 90%. *Each guaranteed
    slot added makes a Mac worse for gates.*
-5. One whole-host lane per Mac, with nothing admitted beside it. A lane that declares a width N
+5. One whole-host lane per Mac, running alone: it starts once every slot up to `slotsMax` is free,
+   those beyond the guaranteed ones too, and nothing is admitted beside it. A lane that declares a width N
    counts as N slots, the guaranteed ones first, takes them whole, and leaves the rest of the slots
    up to `slotsMax` to one-slot work, which takes them by the usual tests (the guaranteed slots by the
    CPU limit, those beyond by the settle time, CPU and memory). *A gate's load dips between phases, and
    work admitted on a dip beside a whole-host lane would leave the gate unmeasured, or overpack the Mac
    and end with no verdict; a declared count is not a reading, so it holds through the dips. A width that
-   reaches `slotsMax` is whole-host there* (D8).
-6. A waiting whole-host or wide lane keeps the guaranteed slots from later arrivals, on every Mac
-   where a whole-host lane holds a place (rule 19; a wide lane holds none off its own Mac).
-   *Otherwise later work takes each slot as it frees, and the gate can wait until it times out.*
+   reaches `slotsMax` is whole-host there* (D8). Until 2026-12-13 a whole-host lane waited only for
+   the guaranteed slots and started beside one-slot work beyond them (56 of 200 gate starts, 629
+   minutes of overlap); the owner decided it waits for them too (vocaro/queuekeeper#536). A wide lane
+   below `slotsMax` is unchanged: it takes its width and shares the rest.
+6. A waiting whole-host lane keeps every slot, guaranteed and beyond, from later arrivals, and a
+   waiting wide lane the guaranteed slots, on every Mac where a whole-host lane holds a place
+   (rule 19; a wide lane holds none off its own Mac). One exception, **backfill**: a later one-slot
+   `qk run` lane may take a slot a whole-host lane keeps when its p90 on that Mac, plus a margin of
+   the larger of 60 s and a quarter of that p90, ends before every held slot is expected free, the
+   latest of the holders' admissions plus their own lanes' p90 there. Work with no such history, and
+   work beside a holder with none or one that has outrun its p90, gets none. A backfilled run's
+   `ended` line says how long it held past its p90 (`overrunSeconds`), and `qk admissions` counts
+   those overruns. *Otherwise later work takes each slot as it frees, and the gate can wait until it
+   times out. Backfill keeps short work moving meanwhile, as EASY backfilling does, at the cost of the
+   overruns: 40 of 48 requests held back by a waiting gate then held a slot 5 minutes or less*
+   (vocaro/queuekeeper#533).
 7. An older one-slot request holds back a later whole-host or exclusive one. *Arrival order holds
    across kinds* (D2).
 8. Exclusive work takes every slot and the model, one request at a time, and starts once the CPU

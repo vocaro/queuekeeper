@@ -2759,9 +2759,17 @@ Each Mac admits by its own limits:
   while memory pressure is normal and 30 seconds (`settleSeconds`) after the last one was taken.
 - **At or over the limit** a Mac admits only its first job, so load that never asks can delay
   admitted work but never stop all of it.
-- **A whole-host lane** starts once every guaranteed slot is free, and nothing else is admitted on
-  that Mac while it runs. While it waits, later work may take only slots beyond the guaranteed
-  ones, so they drain toward it.
+- **A whole-host lane** runs alone: it starts once every slot up to `slotsMax` is free, the
+  guaranteed ones and those beyond them, and nothing else is admitted on that Mac while it runs.
+  While it waits, it keeps every slot from later work, so they drain toward it. A wide lane is no
+  whole-host lane: it takes its width and shares the rest of the Mac.
+- **Backfill.** While a whole-host lane waits, a later one-slot `qk run` lane may still take a slot
+  it keeps, when its usual time on that Mac (the p90 of its passing runs there) and a margin, the
+  larger of a minute and a quarter of that time, end before every held slot is expected free.
+  Each holder is expected to free its slot at its admission plus its own lane's p90 there. A request
+  with no such history, such as `qk admit -- COMMAND`, or beside a holder whose end can't be said,
+  waits behind the lane. A backfilled run that holds its slot past its usual time can delay the lane
+  by as much: `qk admissions` counts such overruns.
 - **Nothing is preempted.** Work admitted while the Mac was quiet may grow heavy later.
 
 The busy share is the CPU's time outside idle over about the last 15 seconds. `busyLimit` is 90%
@@ -2798,12 +2806,12 @@ the request it waits behind. The reasons are:
 
 | Kind | Waiting for |
 |---|---|
-| `slots` | A free slot, or every guaranteed slot for a whole-host lane, or every slot for exclusive work |
+| `slots` | A free slot, or every slot for a whole-host lane or exclusive work |
 | `settle` | The CPU to show the last job admitted, within `settleSeconds` |
 | `cpu` | The CPU's busy share to fall under `busyLimit` |
 | `memory` | Memory pressure to return to normal |
 | `model` | The run holding the model lock |
-| `exclusive`, `wholeHost` | Exclusive or whole-host work queued ahead or running, or a wide lane's guaranteed slots kept for it |
+| `exclusive`, `wholeHost` | Exclusive or whole-host work queued ahead or running, or a wide lane's guaranteed slots kept for it; a one-slot request that may not backfill says why |
 | `stranded`, `guard` | An entry no running admission vouches for (see [Stuck admission entries](#stuck-admission-entries)) |
 
 Arrival order holds across kinds: an older one-slot request runs before a later whole-host or
@@ -2918,6 +2926,10 @@ in slices of about 30 seconds, each a request that timed out; the report joins t
 logged in turn for a label into the request that ended them, so that a gate's wait is its whole wait
 and not its last 30 seconds. Whole-host work is also listed under each label, indented, so a project's
 gate waits are read apart from another's. Without `--wait-breakdown`, each slice counts as a request.
+A whole-host request that waits for slots beyond the guaranteed ones counts behind "slots beyond the
+guaranteed ones busy". Each group that backfilled says how many of its requests ran beside a waiting
+whole-host lane, how many overran their usual time and by how much in all; with or without
+`--wait-breakdown`, an overrun is the time a backfilled run held its slot past its usual time.
 
 Each Mac's `checkpoints` list shows checkpoint runs recorded by compatible workflows, including those still
 preparing their first lane or waiting for a slot. An unavailable reading is unknown. A held slot

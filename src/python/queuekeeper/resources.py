@@ -877,6 +877,13 @@ def publish_guard(path, state):
 # Seconds a retained request holds later incompatible work back after its process last asked,
 # including the gap between local waits while another Mac is offered the work (Place).
 PLACE_SECONDS = 180
+# Backfill beside a waiting whole-host lane (the owner's decision, 2026-12-13, vocaro/queuekeeper#533): a later one-slot
+# `qk run` lane may take a slot the lane keeps only when its usual time on this Mac, the p90 of its passing runs, and a
+# margin end before every held slot is expected free. The margin is the larger of these seconds and this share of the
+# p90. Its baselines are read again after BACKFILL_READ_SECONDS, since a waiting request asks every second.
+BACKFILL_MARGIN_SECONDS = 60
+BACKFILL_MARGIN_SHARE = 0.25
+BACKFILL_READ_SECONDS = 60
 # All waiting requests, in the slot directory, changed only under its coordination lock.
 QUEUE = "exclusive-queue.json"
 # Seconds a caller waits for its place's keeper to end (Place.kept).
@@ -1306,6 +1313,9 @@ class Admission:
         self.wait_record = self.directory / WAITS / f"{self.request}.json"
         self.observed_at, self.unobserved, self.owner_start = None, False, None
         self.withdraw_owner = {}
+        # What this request was admitted on as backfill beside a waiting whole-host lane (_backfill), for its admitted
+        # and ended lines, or None; and the timing baselines it judged by, with when each was read.
+        self.backfill, self.baselines = None, {}
 
     def _widen(self):
         """Settle the width the request asked for against this Mac's slots, which every Mac sets for itself. A lane that
@@ -1804,9 +1814,103 @@ class Admission:
                  if held and self.refusal != "model" else "")
         return f"Resource queue busy on {mac}: {self.waiting}{named}; waited {waited}s; nothing ran"
 
+    def _busy_beyond(self, reserved=()):
+        """The slots beyond the guaranteed ones, up to HEAVY_SLOTS_MAX, that are held now, but for those counted as a
+        stranded entry's (reserved): probed and let go at once, under the coordination lock."""
+        busy = []
+        for slot in range(self.slots, self.maximum):
+            if slot in reserved: continue
+            try:
+                fd = os.open(self.directory / f"slot{slot}", os.O_RDWR)
+            except FileNotFoundError:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                busy.append(slot)
+            finally:
+                os.close(fd)
+        return busy
+
+    def _baseline(self, identity):
+        """lane_timing.holder_baseline(identity), read again after BACKFILL_READ_SECONDS: a waiting request asks every
+        second under the coordination lock, and a lane's history changes only as runs end."""
+        from . import lane_timing
+        if not isinstance(identity, dict): return None
+        key = json.dumps(identity, sort_keys=True, default=str)
+        read = self.baselines.get(key)
+        if read is None or time.monotonic() - read[0] >= BACKFILL_READ_SECONDS:
+            read = self.baselines[key] = (time.monotonic(), lane_timing.holder_baseline(identity))
+        return read[1]
+
+    def _expected_free(self, owner, now):
+        """When the admission owner is expected to free its slots, as _late judges it: its admission plus the p90 of its
+        lane's passing runs on this Mac, while it has not outrun that; or None when that cannot be said."""
+        try:
+            admitted = datetime.fromisoformat(owner["admitted"])
+        except (KeyError, ValueError, TypeError):
+            return None
+        if admitted.tzinfo is None: return None
+        history = self._baseline(owner.get("timingLane"))
+        if history is None: return None
+        elapsed = (now - admitted).total_seconds()
+        if not 0 <= elapsed <= history["p90"]: return None
+        return admitted + timedelta(seconds=history["p90"])
+
+    def _backfill_refusal(self, state, label):
+        """Why this one-slot request may not backfill a slot kept for the whole-host lane label queued ahead, or
+        None, having set what it is admitted on (backfill). It may when its own usual time on this Mac, the p90 of its
+        lane's passing runs, with a margin, ends before every held slot is expected free: the latest expected end
+        among the admissions holding slots here (_expected_free), as EASY backfilling judges a reservation (the
+        owner's decision, 2026-12-13, vocaro/queuekeeper#533). Work with no such history, such as `qk admit`, and work
+        beside a holder whose end cannot be said get none: the lane might start before it ends."""
+        from . import lane_timing
+        history = self._baseline(self.timing_lane)
+        if history is None:
+            return ("its lane has too few passing runs on this Mac to say when it ends" if self.timing_lane else
+                    "only a `qk run` lane with timing history on this Mac may, and this request has none")
+        now = datetime.now(timezone.utc)
+        ends = []
+        for identity, owner in state["owners"].items():
+            if identity in self.stranded: continue
+            end = self._expected_free(owner, now)
+            if end is None:
+                held = str(owner.get("label") or "an unnamed owner")[:LABEL_LIMIT]
+                return f"when {held} frees its slot cannot be estimated (no timing history, or it has outrun its usual time)"
+            ends.append(end)
+        if not ends:
+            return f"{label} may start at once"
+        free, usual = max(ends), history["p90"]
+        margin = max(BACKFILL_MARGIN_SECONDS, BACKFILL_MARGIN_SHARE * usual)
+        done = now + timedelta(seconds=usual + margin)
+        if done > free:
+            return (f"its usual time here, {lane_timing.words(usual)}, and a margin of {lane_timing.words(margin)} end "
+                    f"after {free.isoformat(timespec='seconds')}, when every held slot is expected free")
+        self.backfill = {"expectedSeconds": round(usual, 3), "marginSeconds": round(margin, 3),
+                         "slotsFreeAt": free.isoformat(timespec="seconds"), "beside": label[:LABEL_LIMIT]}
+        return None
+
+    def _backfill(self, state, reserved, kept):
+        """A slot for one-slot work behind a waiting whole-host lane, kept, which keeps every slot from later work
+        (#536), or None: a guaranteed slot first, then one beyond them by the usual tests (_extra_slot), and either only
+        as backfill (_backfill_refusal)."""
+        label = str(kept.get("label") or "an unnamed request")
+        why = self._backfill_refusal(state, label)
+        if why is None:
+            taken = take_slot(self.directory, self.slots, skip=reserved)
+            if taken is None: taken = self._extra_slot(reserved)
+            if taken is not None: return taken
+            self.backfill = None
+            return None
+        self.blocker = "wholeHostAhead"
+        self.refusal, self.waiting = "wholeHost", (f"every slot is kept for a whole-host lane queued ahead of it: "
+                                                   f"{label}; it may not backfill, since {why}")
+        return None
+
     def _attempt(self):
         self.directory.mkdir(parents=True, exist_ok=True)
         self.blocker = self.blocking_holder = None
+        self.backfill = None
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             load = one_minute_load()
@@ -1890,6 +1994,9 @@ class Admission:
                 if self.held_model is None:
                     return self._held_back(state)
             wanted = self.maximum if self.exclusive else self.slots if self.whole_host else self.wide or 1
+            # A whole-host lane queued ahead keeps every slot, those beyond the guaranteed ones too, since it waits
+            # for them to drain as well (#536); a wide lane's record keeps the guaranteed ones only, as before.
+            keeps_all = kept is not None and not kept.get("width")
             for _ in range(wanted):
                 taken = None if kept is not None else take_slot(self.directory, self.maximum if self.exclusive else self.slots,
                                                                 skip=reserved)
@@ -1900,7 +2007,7 @@ class Admission:
                 # A running whole-host lane holds the slots beyond the guaranteed ones too: a gate's load dips
                 # between its phases, which is no spare capacity for another heavy job (#196).
                 if taken is None and self.ordinary and self._whole_host_holder(state) is None:
-                    taken = self._extra_slot(reserved, kept)
+                    taken = self._backfill(state, reserved, kept) if keeps_all else self._extra_slot(reserved, kept)
                 if taken is None:
                     busy = wanted - len(self.descriptors)
                     if self.exclusive:
@@ -1930,12 +2037,24 @@ class Admission:
                     self._release()
                     return self._held_back(state)
                 self.descriptors.append(taken)
+            # A whole-host lane runs alone: it waits for the slots beyond the guaranteed ones to drain too, as it
+            # waits for the guaranteed ones (the owner's decision, 2026-12-13, vocaro/queuekeeper#536). A stranded
+            # entry counted as one of them holds it back no more than it holds back one-slot work (#89).
+            beyond = self._busy_beyond(reserved) if self.whole_host else []
+            if beyond:
+                self._release()
+                self.blocker = "extraSlots"
+                self.refusal, self.waiting = "slots", (
+                    f"a whole-host lane runs alone, so it needs every slot beyond the guaranteed ones up to "
+                    f"{self.said['slotsMax']} free too, and {len(beyond)} {'is' if len(beyond) == 1 else 'are'} busy")
+                return self._held_back(state)
             # The CPU limit bounds a guaranteed slot too, unless this is the Mac's first admission. A slot beyond them
             # was judged as it was taken (_extra_refusal), and exclusive work is admitted only with nothing running.
             over = None if self.exclusive or not any(slot < self.slots for slot, _fd in self.descriptors) else \
                 self._over_limit(state)
             if over is not None:
                 self._release()
+                self.backfill = None
                 self.refusal, self.waiting = "cpu", over
                 return self._held_back(state)
             born = process_start(os.getpid())
@@ -1986,7 +2105,8 @@ class Admission:
             self.admitted = time.monotonic()
             self._log("admitted", slots=[slot for slot, _fd in self.descriptors],
                       waited=round(self.admitted - self.started, 3), **({"wholeHost": True} if self.whole_host else {}),
-                      **({"width": self.wide} if self.wide else {}), **self._seen())
+                      **({"width": self.wide} if self.wide else {}),
+                      **({"backfill": self.backfill} if self.backfill else {}), **self._seen())
             return True
 
     def __enter__(self):
@@ -2231,7 +2351,13 @@ class Admission:
             outcome = ending(kind)
             self._settle(release=outcome != "uncertain")
             self.held_seconds = round(time.monotonic() - self.admitted, 3)
+            # Backfill that still held its slot when its usual time was up overran: the lane beside it may have waited
+            # that much longer (#533), which `qk admissions` counts.
+            backfill = {**self.backfill, "overrunSeconds": round(max(0.0, self.held_seconds
+                                                                     - self.backfill["expectedSeconds"]), 3)} \
+                if self.backfill else None
             self._log("ended", outcome=outcome, slots=slots, held=self.held_seconds,
+                      **({"backfill": backfill} if backfill else {}),
                       **({"sleptSeconds": slept} if (slept := slept_while(self.asleep_began)) else {}),
                       **({"settled": self.settled} if self.settled is not None else {}))
         return False
@@ -2336,6 +2462,7 @@ BLOCKER_WORDS = {
     "guaranteedSlotsCpuUnder": "guaranteed slots busy (CPU under limit)",
     "guaranteedSlotsCpuAtLimit": "guaranteed slots busy (CPU at or over limit)",
     "guaranteedSlotsCpuUnknown": "guaranteed slots busy (CPU unread)",
+    "extraSlots": "slots beyond the guaranteed ones busy",
 }
 LEGACY_BLOCKERS = {"slots": "slots (detail unrecorded)",
                    "wholeHost": "whole-host work (queued or running)",
@@ -2463,7 +2590,7 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
                                             "waited": [], "admittedWaits": [], "held": [], "recorded": 0,
                                             "behind": Counter(), "blockerCoverage": Counter(),
                                             "queued": Counter(), "loads": [], "peaks": [], "busies": [],
-                                            "busyPeaks": []})
+                                            "busyPeaks": [], "backfills": 0, "overruns": []})
             group["waited"].append(first["waited"])
             saw(group, first)
             if first["event"] == "withdrawn":
@@ -2471,6 +2598,12 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
                 continue
             group["admitted"] += 1
             if wait_breakdown: group["admittedWaits"].append(first["waited"])
+            if isinstance(first.get("backfill"), dict):
+                # Backfill beside a waiting whole-host lane, and by how much it outran its usual time (#533).
+                group["backfills"] += 1
+                ended_as = (end or {}).get("backfill")
+                overrun = ended_as.get("overrunSeconds") if isinstance(ended_as, dict) else None
+                if type(overrun) in (int, float) and overrun > 0: group["overruns"].append(overrun)
             # An admission with no end logged is still held, or its process was killed and its entry
             # either awaits recovery or was recovered or reclaimed since (vocaro/queuekeeper#23).
             group["ends"][end["outcome"] if end else "recovered" if "recovered" in lines
@@ -2499,6 +2632,11 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
             if busy_peaks: text += f", while waiting max {max(busy_peaks):.0f}%"
         if held: text += f"; held mean {duration(sum(held) / len(held))}, max {duration(max(held))}, total {duration(sum(held))}"
         if group["ends"]: text += f"; ends {counts(group['ends'])}"
+        if backfills := group["backfills"]:
+            overruns = group["overruns"]
+            text += f"; backfilled beside a waiting whole-host lane {backfills}"
+            text += (f", {len(overruns)} overran their usual time by {duration(sum(overruns))} in all, max "
+                     f"{duration(max(overruns))}" if overruns else ", none overran its usual time")
         if admitted_waits := group["admittedWaits"]:
             median = duration(lane_timing.percentile(admitted_waits, 50))
             p95 = duration(lane_timing.percentile(admitted_waits, 95))

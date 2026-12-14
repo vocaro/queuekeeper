@@ -1508,8 +1508,10 @@ class FarmMacReading(unittest.TestCase):
              "another Mac is busy (CPU 93% busy, at or above its HEAVY_BUSY_LIMIT=90%)" + self.NO_MORE),
             ({**idle, "slots": 4, "busy": [0, 1], "cpuBusy": 89.9, "busyLimit": 90.0}, {}, None),
             ({**idle, "slots": 4, "busy": [0, 1], "cpuBusy": None, "busyLimit": 90.0}, {}, None),
+            # A whole-host lane waits for that work to end at any reading, since it runs alone (vocaro/queuekeeper#536).
             ({**idle, "busy": [3], "cpuBusy": 80.0}, {"whole_host": True},
-             "another Mac is busy (CPU 80% busy, at or above its HEAVY_BUSY_LIMIT=75%)" + self.NO_MORE),
+             "a whole-host lane runs alone and needs every slot of another Mac up to HEAVY_SLOTS_MAX=5 (another Mac's "
+             "limit) free, and 1 beyond the guaranteed ones is busy"),
             ({**idle, "busy": [0, 1, 2], "cpuBusy": 99.6}, {},
              "another Mac is busy (CPU 100% busy, at or above its HEAVY_BUSY_LIMIT=75%)" + self.NO_MORE),
             # The case of historical issue 200: a load of 40 against the old limit of 7.5, with the CPU half idle.
@@ -1521,7 +1523,10 @@ class FarmMacReading(unittest.TestCase):
             # A whole-host lane needs every guaranteed slot; an exclusive one every slot.
             ({**idle, "busy": [0]}, {"whole_host": True},
              "a whole-host lane needs every guaranteed slot of another Mac (HEAVY_SLOTS=3) free, and 1 is busy"),
-            ({**idle, "busy": [3]}, {"whole_host": True}, None),
+            # And, since it runs alone, every slot beyond them (vocaro/queuekeeper#536).
+            ({**idle, "busy": [3]}, {"whole_host": True},
+             "a whole-host lane runs alone and needs every slot of another Mac up to HEAVY_SLOTS_MAX=5 (another Mac's "
+             "limit) free, and 1 beyond the guaranteed ones is busy"),
             ({**idle, "busy": [3]}, {"exclusive": True},
              "exclusive work needs every slot of another Mac up to HEAVY_SLOTS_MAX=5 (another Mac's limit) free, "
              "and 1 is busy"),
