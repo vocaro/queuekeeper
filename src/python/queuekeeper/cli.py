@@ -244,7 +244,8 @@ def checkout_moved(root, lane, began):
         at = f"{now['head'][:12]}" + (f" ({branch})" if branch else "")
         words = (f"the checkout {root} moved from {began['head'][:12]} to {at} while {lane} ran on {this_mac()}, so "
                  f"the run read some of each and its result is neither commit's; run it again once the checkout "
-                 "stays at one commit, or start other work in another worktree while it runs")
+                 "stays at one commit, and do not commit or switch branch in it while a run is running there: "
+                 "commit first, hold the commit until the run reports, or work in another worktree")
         return words, {"checkoutMoved": {"from": began["head"], "to": now["head"]}}, True
     before, after = began.get("files"), now.get("files")
     if before is not None and after is not None:

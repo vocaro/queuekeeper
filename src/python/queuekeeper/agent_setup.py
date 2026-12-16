@@ -39,6 +39,8 @@ which follows the entry already queued. Run tests and builds with `qk run LANE` 
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
+Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
+this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
 `origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait BRANCH`
 bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit
@@ -55,6 +57,8 @@ needs another check. Check again after each push. Run tests and builds with `qk 
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
+Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
+this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 """
 PULL_REQUEST_QUEUE_RULE = """\
 Never push to main or merge a pull request. Commit on your own branch, push it and open a
@@ -64,6 +68,8 @@ pull requests ahead of it and merges it. Run tests and builds with `qk run LANE`
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
+Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
+this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 """
 RULES = {DIRECT_MAIN: RULE, PULL_REQUEST: PULL_REQUEST_RULE, PULL_REQUEST_QUEUE: PULL_REQUEST_QUEUE_RULE}
 # What each integration is called where setup and check name it.

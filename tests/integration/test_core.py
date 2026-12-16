@@ -883,6 +883,7 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn(f"queuekeeper: unmeasured: the checkout {root.resolve()} moved from {start[:12]} to {other[:12]} (other) "
                           "while switch ran", said)
             self.assertIn("its result is neither commit's", receipt["error"])
+            self.assertIn("commit first, hold the commit until the run reports", receipt["error"])
             self.assertNotIn("tests", receipt)
             # Another file checked out at the same commit: the verdict stands, as no commit's pass.
             status, said, receipt, counts = run("edit")
