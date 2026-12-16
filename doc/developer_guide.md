@@ -2665,6 +2665,15 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   ask has it deleted. With it, `qk simulator-tests` passes
   `TEST_RUNNER_ACCESSIBILITY_SNAPSHOT_SYSTEM_VIEWS=1` so golden reads fail loudly in a process with no
   system views. `xcodebuild`'s parallel clones were not checked to carry it.
+- **Spotlight's role** (`spotlight.py`, with `host_processes.py` for the kernel's reads). Both boots,
+  `pool.boot` and `matrix.Run.boot`, start a `spotlight.Lift` before `simctl boot`; a template's warm-up does
+  not. The launch begins 5 to 12 seconds after `bootstatus -b` ends on an idle Mac, so the watch is a thread
+  that outlasts the boot and ends with the lease. It looks every 0.25 s at the children of the member's own
+  `launchd_sim`, without starting a command, and sets role 3 where it reads 6, first on `xpcproxy_sim` and
+  again after its exec into Spotlight. It stops once Spotlight has kept a normal role for 2 seconds, because
+  the simulator itself puts a launched Spotlight in role 6 after 3 to 8. The kernel takes
+  `PRIO_DARWIN_ROLE` only for a process spawned as an application, and answers ENOTSUP for any other
+  (vocaro/queuekeeper#543).
 - **Hold log.** Each take, extend, release and reap of a member taken by `qk simulator-pool take` appends
   a line to `~/Library/Application Support/queuekeeper/simulator-holds.jsonl`, beside
   `simulator-reaps.jsonl` (`HEAVY_SLOT_DIR` moves both), rolling at 4 MiB, so the hour's hold can be
