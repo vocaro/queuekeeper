@@ -2656,6 +2656,9 @@ qk run test -- --filter SUITE    # arguments after -- are appended to the lane's
 qk admit -- xcodebuild test -scheme SCHEME -destination "platform=iOS Simulator,id=UDID"
 ```
 
+`qk admit` reports nothing and takes no subcommand: `qk admit status` is refused with exit 2 before any
+request is made, as is a bare first word that names a `qk` subcommand and no executable on `PATH`. Use
+`qk admissions now` to see what holds a slot, and `qk admit -- status` to run a command of that name.
 `qk admit` runs the command in the current directory with its output on the terminal, records a
 receipt in `.build/queuekeeper/admit/`, and may run it on another Mac unless you add `--here`.
 Use `--label NAME` for a command requiring a host capability recorded in its Mac settings. Repeat

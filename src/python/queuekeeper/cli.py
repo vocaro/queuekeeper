@@ -1240,6 +1240,21 @@ def screen_window_wait(name, label, waiting, *, fallback=None):
     return screen if screen is not None and (waiting is None or screen.latest < waiting.latest) else waiting
 
 
+# Words that name something to ask qk, not a command to run: `qk admit status` is a slip for `qk admissions now`.
+ASKS = {"status", "now"}
+
+
+def admit_slip(command, subcommands):
+    """Why `qk admit WORD ...`, with no --, is refused before any request is made, or None. A first word that names
+    a qk subcommand or a status verb and no executable on PATH is a mistaken `qk admit status`, which would queue a
+    command of that name (vocaro/queuekeeper#537). A real executable of any name, and a path, still run; --
+    `qk admit -- status` always does."""
+    word = command[0] if command else ""
+    if not word or "/" in word or word not in ASKS | subcommands or shutil.which(word): return None
+    return (f"`{word}` is not a command to run here, and `qk admit` does not report: see `qk admissions now` for "
+            f"what holds a slot. To run a command named `{word}`, write `qk admit -- {shlex.join(command)}`")
+
+
 def admit_report(root, args, config, device_window):
     if not args.json: return admit(root, args, config, device_window=device_window)
     result = {"schemaVersion": 1, "operation": "admit"}
@@ -1912,7 +1927,7 @@ def perform(argv, report):
         "qk progress [--all] [RUN ...]")
     admission =commands.add_parser("admit", help="run any other heavy command (a build, swift test, xcodebuild "
         "test, a simulator run, a gate suite) through heavy-work admission on the Mac that has spare capacity for "
-        "it and the most headroom, as qk run places a lane: qk admit -- COMMAND; what it changes in the "
+        "it and the most headroom, as qk run places a lane: qk admit -- COMMAND (not qk admit status: see qk admissions now); what it changes in the "
         "checkout's files that Git does not ignore comes back and is applied here, while its build products stay "
         "on the Mac that ran it. Add --here for a command whose products this session uses here afterwards, "
         "--model for a generative-model run, and --exclusive only for work that needs the host to itself")
@@ -2169,6 +2184,8 @@ def perform(argv, report):
     if args.passed is not None and (args.action, getattr(args, "operation", None)) not in {
             ("run", None), ("admit", None), ("remote", "run"), ("remote", "admit")}:
         parser.error("only run and admit take arguments after --")
+    if args.action == "admit" and args.passed is None and (slip := admit_slip(args.command, set(commands.choices))):
+        parser.error(slip)
     # What the project's tooling does before each command that reaches the hosts, such as offering another Mac
     # the evidence an offload found it unreachable for (plugins.HOST_COMMAND).
     check_only = args.action == "doctor" and args.check_only
