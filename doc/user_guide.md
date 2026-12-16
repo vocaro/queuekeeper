@@ -1558,6 +1558,9 @@ qk queue close --why "moving the queue's state" --for 2h && {  # refuse new entr
   stop once the checkout reaches `origin/main`, whether a landing or a person moved it.
   Session worktrees under the checkout's `.claude/worktrees/` never hold it back, even where
   that folder is not ignored, and the fast-forward leaves them and their files as they are.
+  The `git fsmonitor--daemon` that Git starts for a session's worktree holds only directories above
+  that worktree open, so it does not hold the checkout back either; a process with a working
+  directory, an open file or an argument inside the tree still does.
 
 - **Every project's main checkout follows its landings too.** After each landing, a project's
   queue fast-forwards its main checkout under the same rules, so that the sessions the Claude app
