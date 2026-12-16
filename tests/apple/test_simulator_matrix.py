@@ -389,6 +389,14 @@ XCODEBUILD = textwrap.dedent("""\
 """)
 
 
+def without_axverify():
+    """The inherited PYTHONPATH with any folder that holds an axverify package left out, so that a real AXVerify
+    on this Mac is hidden and every plugin's folder is not."""
+    kept = [folder for folder in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+            if folder and not (Path(folder) / "axverify").exists()]
+    return os.pathsep.join(kept)
+
+
 def selecting_argument(argument):
     return argument.startswith(("-only-testing", "-skip-testing"))
 
@@ -413,7 +421,8 @@ class SimulatorMatrixTests(unittest.TestCase):
                             "PATH": f"{tools}:{Path(sys.executable).parent}:/usr/bin:/bin", "FAKE_STATE": str(self.state),
                             "HEAVY_SLOT_DIR": str(self.root / "slots"), "QUEUEKEEPER_GATE_LOCK_FILE": str(self.root / "gate"),
                             "QUEUEKEEPER_DEVICE_RECORD": str(self.record), "QUEUEKEEPER_DEVICE_OWNER": "matrix-tests",
-                            "PYTHONPATH": str(FAKE_AXVERIFY),
+                            # In front of the inherited path, which carries every plugin's source folder.
+                            "PYTHONPATH": os.pathsep.join(filter(None, [str(FAKE_AXVERIFY), os.environ.get("PYTHONPATH")])),
                             # Devices that should meet wait for each other this long, stretched by load.
                             "FAKE_MEET_LIMIT": str(stretched(60))}
 
@@ -1122,7 +1131,7 @@ class SimulatorMatrixTests(unittest.TestCase):
 
     def test_voiceover_without_axverify_fails_before_any_member_is_taken(self):
         self.add("Project iPhone 17 Pro 1")
-        status, output = self.run_matrix("--voiceover", "--", ONLY, PYTHONPATH="")
+        status, output = self.run_matrix("--voiceover", "--", ONLY, PYTHONPATH=without_axverify())
         self.assertEqual(status, 2, output)
         self.assertIn("AXVerify is not installed here", output)
         self.assertIn("axverify.queuekeeper_extension", output)
@@ -1140,7 +1149,7 @@ class SimulatorMatrixTests(unittest.TestCase):
     def test_voiceover_with_several_probes_keeps_queuekeepers_own_capture_and_needs_no_axverify(self):
         self.add("Project iPhone 17 Pro 1")
         self.add("Project iPad Air 13-inch (M4) 1", IPAD)
-        status, output = self.run_matrix("--voiceover", "--", "-only-testing:A/B/c", "-only-testing:A/B/d", PYTHONPATH="")
+        status, output = self.run_matrix("--voiceover", "--", "-only-testing:A/B/c", "-only-testing:A/B/d", PYTHONPATH=without_axverify())
         self.assertEqual(status, 0, output)
         self.assertRegex(output, r"MUTED iPhone-17-Pro: VoiceOver's sound cues off")
         self.assertIn("VOICEOVER iPhone-17-Pro: 0 lines; VoiceOver off and the volume 0 after the tests", output)
