@@ -2660,7 +2660,8 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   the member is erased or created plainly. The template is never handed to a tool.
 - **App accessibility** is `ApplicationAccessibilityEnabled` in `com.apple.Accessibility`, undocumented,
   written with `simctl spawn … defaults write` after each boot of a member whose lane asks and read back
-  as `1`. It is not in the template, which serves every lane of a kind; a kept member whose lane does not
+  as `1`, again for `APP_ACCESSIBILITY_LIMIT` seconds while it does not hold, then unmeasured: why it read
+  unset on a busy Mac is not known (vocaro/queuekeeper#542). It is not in the template, which serves every lane of a kind; a kept member whose lane does not
   ask has it deleted. With it, `qk simulator-tests` passes
   `TEST_RUNNER_ACCESSIBILITY_SNAPSHOT_SYSTEM_VIEWS=1` so golden reads fail loudly in a process with no
   system views. `xcodebuild`'s parallel clones were not checked to carry it.

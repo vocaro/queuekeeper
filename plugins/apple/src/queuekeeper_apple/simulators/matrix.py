@@ -177,7 +177,7 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
                         "of a failed test needs")
     parser.add_argument("--app-accessibility", action="store_true", help="switch UIKit's and SwiftUI's own "
                         "accessibility on in each member's app processes once it has booted, for tests hosted in an "
-                        "app that read system views; a device whose setting does not read on fails")
+                        "app that read system views; a device whose setting does not read on is unmeasured")
     parser.add_argument("--voiceover", action="store_true", help="for tests that switch VoiceOver on, such as a "
                         "speech probe's: switch each member's VoiceOver sound cues off and hold its volume at 0 before "
                         "its tests, read it each second while they run, switch off a VoiceOver they left on, and print "
@@ -851,10 +851,13 @@ class Run(RunBase):
                 return False
             self.say(f"VOICEOVER LOG {kind}: streaming into {vot.path}")
         why = simulator_pool.set_app_accessibility(simulator_pool.simctl, device.udid, self.args.app_accessibility,
-                                                   kept=device.kept)
+                                                   kept=device.kept,
+                                                   say=lambda words: self.say(f"APP ACCESSIBILITY {kind}: {words}"))
         if why is not None and self.args.app_accessibility:
-            # Its hosted tests would read no system views, and a golden of them fails its precondition.
-            self.finish(kind, 1, f"its app accessibility could not be switched on, so no test ran: {why}", log)
+            # Its hosted tests would read no system views, and a golden of them fails its precondition. No test ran,
+            # so it says nothing of the commit under test.
+            self.finish(kind, lane_results.UNMEASURED,
+                        f"its app accessibility could not be switched on, so no test ran: {why}", log)
             return False
         if why is not None:
             self.say(f"APP ACCESSIBILITY {kind}: an earlier holder's setting could not be removed: {why}")
