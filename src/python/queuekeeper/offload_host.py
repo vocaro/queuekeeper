@@ -4355,6 +4355,46 @@ def running_from(checkout, seconds, listed=listing, apart=()):
 SETUP_REFUSED = 2
 
 
+# The oldest Python that Queuekeeper's own commands run under (scripts/qk, merge_queue.SUPPORTED_PYTHON). The host
+# program is plain text that whichever `python3` the login shell finds runs with `-c`, and runs under Python 3.9
+# too, but what it starts from the toolkit needs more, such as tomllib (vocaro/queuekeeper#534).
+SUPPORTED_PYTHON = (3, 14)
+# Where a Homebrew python3 is when a login shell's PATH does not reach it.
+PYTHON_FALLBACKS = ("/opt/homebrew/bin/python3", "/usr/local/bin/python3")
+SUPPORTED_PYTHONS = {}
+
+
+def python_runs(path):
+    """Whether the Python at path is a supported one; False when it is older or does not run within 30 s."""
+    try:
+        done = subprocess.run([path, "-c", f"import sys; sys.exit(sys.version_info < {SUPPORTED_PYTHON})"],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError): return False
+    return done.returncode == 0
+
+
+def supported_python():
+    """(path, note): the interpreter that this Mac's own Queuekeeper commands run under. When this process runs under
+    a supported Python, it is that one, sys.executable. Otherwise a login shell's PATH found an older one first, as
+    Xcode's 3.9.6, which lacks tomllib (vocaro/queuekeeper#534), so it is the first later `python3` on the PATH or in
+    Homebrew's folders that is supported; path is None, with note saying what was found, when there is none."""
+    if sys.version_info >= SUPPORTED_PYTHON: return sys.executable, None
+    if "found" not in SUPPORTED_PYTHONS:
+        seen, found = {os.path.realpath(sys.executable or "")}, None
+        for folder in [*os.environ.get("PATH", "").split(os.pathsep), *(os.path.dirname(path) for path in PYTHON_FALLBACKS)]:
+            other = os.path.join(folder, "python3")
+            if not folder or os.path.realpath(other) in seen or not os.access(other, os.X_OK): continue
+            seen.add(os.path.realpath(other))
+            if python_runs(other):
+                found = other
+                break
+        SUPPORTED_PYTHONS["found"] = found
+    found = SUPPORTED_PYTHONS["found"]
+    if found: return found, None
+    return None, (f"{sys.executable} is Python {sys.version.split()[0]}, which started this program, and no later "
+                  f"python3 on its PATH or in Homebrew's folders is Python {'.'.join(map(str, SUPPORTED_PYTHON))} or newer")
+
+
 def missing_module(command, sources):
     """The module a `-m MODULE` command names when none of sources holds it, or None."""
     if len(command) < 2 or command[0] != "-m": return None
@@ -4384,30 +4424,40 @@ def defer_devices(kit, mac, command=(), toolkit=None):
     sources = [kit / "src/python"]
     if manifest.is_file():
         sources.extend(kit / item["source"] for item in json.loads(manifest.read_text()).values())
-    spelled = shlex.join(["python3", *command])
     absent = missing_module(command, sources)
     if absent:
         sent = f" at {toolkit['commit'][:12]}" if toolkit else ""
         if toolkit and toolkit.get("checkoutHead"):
             sent += f", origin/main's, from a checkout at {toolkit['checkoutHead'][:12]}"
         raise Refusal(f"the toolkit sent{sent} has no module {absent}, which the sending Mac's device setup runs "
-                      f"(`{spelled}`): the sending Mac's Queuekeeper and the toolkit it sent are different versions, "
+                      f"(`{shlex.join(['python3', *command])}`): the sending Mac's Queuekeeper and the toolkit it sent are different versions, "
                       "and no device record was read or changed",
                       "bring the sending Mac's Queuekeeper checkout to the toolkit it sends, which it follows once "
                       "nothing runs from it, and send the work again")
+    python, why = supported_python()
+    if python is None:
+        raise Refusal(f"its device setup was not started: {why}, and the setup needs one (tomllib), so no device "
+                      "record was read or changed",
+                      "a retry cannot help until that Mac's login shell finds a supported python3, which "
+                      "`qk remote check` tests and `qk remote setup` arranges there")
+    spelled = shlex.join([python, *command])
     try:
-        deferred = subprocess.run([sys.executable, *command], capture_output=True,
+        deferred = subprocess.run([python, *command], capture_output=True,
                                   text=True, env=bytecode_aside({**os.environ, "PYTHONPATH": os.pathsep.join(map(str, sources))}),
                                   timeout=60)
     except subprocess.TimeoutExpired:
-        deferred = subprocess.CompletedProcess([], 1, "", "it did not finish in 60s")
+        deferred, timed_out = subprocess.CompletedProcess([], 1, "", "it did not finish in 60s"), True
+    else: timed_out = False
     if deferred.returncode:
         problem = deferred.stderr.strip().splitlines()[-1:] or [f"exit {deferred.returncode}"]
         if deferred.returncode != SETUP_REFUSED:
             raise Refusal(f"its device setup (`{spelled}`) failed with status {deferred.returncode}, which is not "
                           f"its device record's refusal: {problem[0]}",
                           "repair what that error names in the toolkit sent or on another Mac; nothing here says "
-                          "that its device record is misconfigured")
+                          "that its device record is misconfigured. "
+                          + ("A retry can help: the setup was too slow, as a busy Mac is." if timed_out else
+                             f"A retry runs the same {python} on the same toolkit, so it helps only if the Mac's "
+                             "load or environment has changed since"))
         raise Refusal(f"its device record cannot defer physical devices to {mac}: {problem[0]}",
                       "decide which Mac's record holds physical devices and resolve that in another Mac's record")
     if deferred.stdout.strip(): say(deferred.stdout.strip())
@@ -4814,7 +4864,7 @@ def main(plan):
         # Where the work comes from on the sending Mac, which this Mac's admissions name (resources.ORIGIN).
         if isinstance(plan.get("origin"), dict): environment["QUEUEKEEPER_ADMISSION_ORIGIN"] = json.dumps(plan["origin"])
         if (root / "git-credentials").is_file(): credentials(environment, root / "git-credentials")
-        qk = [sys.executable, str(kit / "bin/qk"), "--project", str(checkout)]
+        qk = [supported_python()[0] or sys.executable, str(kit / "bin/qk"), "--project", str(checkout)]
         # The provision lane is admitted here as every lane is, and runs here, never offered on. Offered work that
         # declines when it cannot start now has it decline too, rather than wait for a slot with the checkout held.
         provision = [*qk, "run", "--here", *(["--if-free"] if plan.get("decline") else []), "provision"]

@@ -377,6 +377,12 @@ inputs a provisioning lane made. Older `../NAME-queue` checkouts move here by th
   it touches an entry. Commands that name a Python by path, and the copy the installed `qk`
   starts with a fixed Python, are unchanged. A lane offloaded to another Mac runs under that Mac's
   `PATH`, which `qk remote check` tests for a supported `python3`.
+  The host program there starts under whichever `python3` that login shell found, so
+  `offload_host.supported_python` picks the interpreter for its device setup and its `qk`: the
+  process's own when 3.14 or newer, else the first later `python3` on the `PATH` or in Homebrew's folders;
+  with none, the device setup is refused naming the interpreter and that a retry cannot help
+  (vocaro/queuekeeper#534). Which `PATH` the login shell had in a refused dispatch was not recorded; the
+  intermittence is inferred to be a `PATH` that differs between shells.
 - **The copy the installed `qk` chose is no such setting.** `copies.explicit` tells it by
   `QUEUEKEEPER_COPY`, which names the same folder, and a worker started from one follows
   `origin/main` ([The copy `qk` runs](#the-copy-qk-runs)).
