@@ -2023,7 +2023,9 @@ class Frames:
     A later connection sends the run's journal from its start (offload_host.reattach), so rewind skips the
     log, output and observations already heard, by the bytes of each. The files come again whole."""
 
-    KINDS = (b"L ", b"R ", b"O ", b"F ", b"D ", b"J ", b"E ", b"W ", b"M ")
+    # `O` is the run's standard output and `S` what else it says, which this Mac prints on its standard error: its
+    # own status lines and the command's standard error. Both go to output.log, the transcript.
+    KINDS = (b"L ", b"R ", b"O ", b"S ", b"F ", b"D ", b"J ", b"E ", b"W ", b"M ")
 
     def __init__(self, staging, log, output, returns, host=None, progress=None):
         self.staging, self.log, self.output, self.returns = staging, log, output, returns
@@ -2033,7 +2035,7 @@ class Frames:
         self.framed, self.journaled, self.gone, self.again = False, False, False, False
         # Whether offload_host.py started there, and the last line of anything else, such as the shell's.
         self.returned = []  # The files asked back that have arrived, in order.
-        self.held = dict.fromkeys(("log", "output", "wait", "member"), 0)
+        self.held = dict.fromkeys(("log", "output", "status", "wait", "member"), 0)
         self.skip = dict(self.held)
 
     def once(self, which, data):
@@ -2099,16 +2101,19 @@ class Frames:
                     damaged = self.returned.pop()
                     (self.staging / damaged).unlink()
                     print(f"remote: {damaged} came back damaged and was not kept", file=sys.stderr, flush=True)
-        elif kind == b"O " or not self.again:
+        elif kind in (b"O ", b"S ") or not self.again:
+            stream = sys.stdout
             if kind == b"O ":
                 data = self.once("output", data)
                 if data and self.progress is not None: self.progress.group_output(data)
+            elif kind == b"S ":
+                data, stream = self.once("status", data), sys.stderr
             else:
-                # The journal never replays unframed transport diagnostics.
+                # The journal never replays unframed transport diagnostics, which are not the command's output.
                 self.stray = last_line(line.decode(errors="replace")) or self.stray
-                data = line
+                data, stream = line, sys.stderr
             self.output.write(data)
-            write(sys.stdout, data)
+            write(stream, data)
         return kind
 
 

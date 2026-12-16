@@ -518,7 +518,7 @@ def reattach(request):
 
 
 def say(text):
-    emit(b"O", f"{mac_name()}: {text}".encode())
+    emit(b"S", f"{mac_name()}: {text}".encode())
 
 
 def output(command, environment=None, *, timeout=60):
@@ -4463,9 +4463,9 @@ def defer_devices(kit, mac, command=(), toolkit=None):
     if deferred.stdout.strip(): say(deferred.stdout.strip())
 
 
-def relay(stream):
+def relay(stream, kind=b"O"):
     for line in iter(stream.readline, b""):
-        emit(b"O", line)
+        emit(kind, line)
 
 
 def follow(path, done):
@@ -4689,10 +4689,12 @@ def step(command, directory, environment, lock, log, wait=None, work=False, laun
     if log is not None: log.unlink(missing_ok=True)
     started = time.monotonic()
     child = subprocess.Popen(command, cwd=directory, env=environment, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                              pass_fds=(lock,))
     done = threading.Event()
-    threads = [threading.Thread(target=relay, args=(child.stdout,), daemon=True)]
+    # The command's standard output is the `O` frames and its standard error the `S` ones, as on the sending Mac.
+    threads = [threading.Thread(target=relay, args=(child.stdout,), daemon=True),
+               threading.Thread(target=relay, args=(child.stderr, b"S"), daemon=True)]
     if log is not None: threads.append(threading.Thread(target=follow, args=(log, done), daemon=True))
     if member_logs is not None:
         threads.append(threading.Thread(target=follow_members, args=(*member_logs, done), daemon=True))
@@ -4757,7 +4759,7 @@ def watch(silence=None):
                     # In this order, so that the stop's own words wait on no connection.
                     _silent.set()
                     request_stop(f"nothing received from the dispatcher for {silence}s")
-                    write_frame(b"O", f"{mac_name()}: nothing from the dispatcher for {silence}s; stopping this run, "
+                    write_frame(b"S", f"{mac_name()}: nothing from the dispatcher for {silence}s; stopping this run, "
                                       "which leaves admission, and sending no result".encode())
                     return
                 if not select.select([0], [], [], min(left, WATCH_SECONDS))[0]: continue

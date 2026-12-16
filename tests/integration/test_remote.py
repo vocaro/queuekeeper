@@ -620,15 +620,18 @@ class RemoteReportingTests(unittest.TestCase):
         output = BytesIO()
         frames = remote.Frames(self.folder, BytesIO(), output, (), "fake")
         diagnostic = b"Timeout, server fake not responding.\n"
-        with contextlib.redirect_stdout(StringIO()) as terminal:
+        with contextlib.redirect_stdout(StringIO()) as terminal, contextlib.redirect_stderr(StringIO()) as status:
             frames.take(b"O before the drop\n")
             frames.take(diagnostic)
+            frames.take(b"S a status line\n")
             frames.rewind()
             frames.take(b"O before the drop\n")
+            frames.take(b"S a status line\n")
             frames.take(b"O first output after the drop\n")
-        expected = b"before the drop\n" + diagnostic + b"first output after the drop\n"
+        expected = b"before the drop\n" + diagnostic + b"a status line\nfirst output after the drop\n"
         self.assertEqual(output.getvalue(), expected)
-        self.assertEqual(terminal.getvalue().encode(), expected)
+        self.assertEqual(terminal.getvalue(), "before the drop\nfirst output after the drop\n")
+        self.assertEqual(status.getvalue(), diagnostic.decode() + "a status line\n")
         self.assertEqual(frames.stray, diagnostic.decode().strip())
 
     def test_a_group_or_a_log_not_begun_gets_a_heartbeat_that_says_so(self):
@@ -1859,8 +1862,8 @@ class RemoteTests(unittest.TestCase):
                                             "--", sys.executable, "-c", "print('work ran')")
         self.assertEqual(status, resources.BUSY, output + error)
         self.assertNotIn("work ran", output)
-        self.assertIn("whole-host lane holding the host:", output)
-        self.assertRegex(output, r"held.*; waited \d+s; nothing ran")
+        self.assertIn("whole-host lane holding the host:", error)
+        self.assertRegex(error, r"held.*; waited \d+s; nothing ran")
 
     def test_remote_admit_refuses_invalid_timeout_before_dispatch(self):
         for value in ("-1", "nan", "inf"):
@@ -1877,6 +1880,18 @@ class RemoteTests(unittest.TestCase):
         self.assertIn(f"ran in {self.checkout(0).resolve()}", output)
         self.assertTrue((self.checkout(0) / ".build/provisioned").exists())
         self.assertIn("ran in", (self.project / ".build/queuekeeper/remote/admit/output.log").read_text())
+
+    def test_a_dispatched_command_leaves_its_standard_output_exact_and_the_status_lines_on_standard_error(self):
+        data = '{"data": [1, 2, 3]}\n'
+        status, output, error = self.qk("remote", "admit", "--", sys.executable, "-c",
+                                        f"import sys; sys.stderr.write('its own complaint\\n'); sys.stdout.write({data!r})")
+        self.assertEqual(status, 0, output + error)
+        self.assertEqual(output, data)
+        self.assertIn("its own complaint", error)
+        self.assertIn(f"{self.checkout(0)} at ", error)
+        kept = (self.project / ".build/queuekeeper/remote/admit/output.log").read_text()
+        self.assertIn(data, kept)
+        self.assertIn("its own complaint", kept)
 
     def test_a_diagnostic_admit_marks_the_nested_lanes_on_either_mac(self):
         reason = "deliberately paused its worker"
@@ -1973,11 +1988,11 @@ class RemoteTests(unittest.TestCase):
         helper = ("import os, runpy, sys; sys.path.insert(0, os.path.join(os.environ['QUEUEKEEPER_ROOT'], "
                   f"'src/python')); from queuekeeper.checkout import activate; activate(os.environ['QUEUEKEEPER_ROOT']); sys.argv[-1] = {udid[:9]!r} + {udid[9:]!r}; "
                   "runpy.run_module('queuekeeper_apple.devices', run_name='__main__')")
-        status, output, _error = self.qk("remote", "admit", "--", sys.executable, "-c", helper,
+        status, output, error = self.qk("remote", "admit", "--", sys.executable, "-c", helper,
             "reserve", "iPhone", "--owner", "there", "--revision", "0", "--purpose", "p",
             "--release-by", "2099-01-01T00:00:00Z", "--device", "UDID")
         self.assertNotEqual(status, 0)
-        self.assertIn(f"reserved in {offload_host.mac_name()}'s device record", output)
+        self.assertIn(f"reserved in {offload_host.mac_name()}'s device record", error)
         self.assertIsNone(there.entry("iPhone"))
 
     def test_a_farm_mac_record_that_defers_elsewhere_or_holds_a_physical_device_stops_the_run(self):
@@ -2110,13 +2125,14 @@ class RemoteTests(unittest.TestCase):
                                                   "--", sys.executable, "-c", f"print({marker!r})")
         self.assertEqual(status, 0, output + error)
         before = next(line for line in error.splitlines() if "iPhone before dispatch" in line)
-        lines = output.splitlines()
+        lines = error.splitlines()
         after, = [line for line in lines if "iPhone after" in line]
         self.assertRegex(after, r"after [0-9.]+s waiting for admission: [0-9]+s left")
         for line in (before, after):
             self.assertIn(held["expectedReleaseBy"], line)
             self.assertIn("the 3600s run budget plus cleanup no longer fits", line)
-        self.assertLess(lines.index(after), lines.index(marker))
+        # The command's own output is on standard output, the Mac's status lines on standard error.
+        self.assertIn(marker, output.splitlines())
         self.assertNotIn(PHONE, before + after)
 
     def test_a_leased_run_no_notification_reached_runs_once_with_its_status(self):
@@ -2171,7 +2187,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(status, 0, output + error)
         self.assertEqual(watches.devices, [PHONE, TABLET, PHONE, TABLET])
         self.assertEqual(error.count("iPhone and iPad before dispatch"), 2)
-        self.assertEqual(output.count("iPhone and iPad after"), 2)
+        self.assertEqual(error.count("iPhone and iPad after"), 2)
         self.assertIn("devices: unmeasured: a notification was presented as a banner, the first at 00:52:13", error)
         self.assertIn(f"remote: offering {self.commit[:12]} to fake again", error)
         for key in ("iPhone", "iPad"):
@@ -2430,11 +2446,11 @@ class RemoteTests(unittest.TestCase):
                                          *launch, "iPhone", "--", *ran)
         self.assertEqual(status, 0, output + error)
         self.assertIn("ran there", output)
-        self.assertIn("exited with status 0; iPhone stays reserved", output)
+        self.assertIn("exited with status 0; iPhone stays reserved", error)
         # Without the reservation it carries, another Mac's record refuses the device.
-        status, output, _error = self.qk("remote", "admit", "--", *launch, "iPhone", "--", *ran)
+        status, output, error = self.qk("remote", "admit", "--", *launch, "iPhone", "--", *ran)
         self.assertNotEqual(status, 0)
-        self.assertIn(f"physical devices are reserved in {offload_host.mac_name()}'s device record", output)
+        self.assertIn(f"physical devices are reserved in {offload_host.mac_name()}'s device record", error)
         self.assertNotIn("ran there", output)
 
     def test_admit_passes_the_model_or_exclusive_admission_on_to_the_farm_mac(self):
@@ -2547,9 +2563,9 @@ class RemoteTests(unittest.TestCase):
     def test_a_checkout_a_run_left_changed_is_kept_and_passed_over(self):
         self.assertEqual(self.qk("remote", "run", "check")[0], 0)
         (self.checkout(0) / "stray.txt").write_text("left by a run\n")
-        status, output, _error = self.qk("remote", "run", "check")
+        status, _output, error = self.qk("remote", "run", "check")
         self.assertEqual(status, 0)
-        self.assertIn("passing over", output)
+        self.assertIn("passing over", error)
         self.assertTrue((self.checkout(0) / "stray.txt").exists())
         self.assertEqual(git(self.checkout(1), "rev-parse", "HEAD"), self.commit)
         (self.checkout(1) / "stray.txt").write_text("left by a run\n")
@@ -2566,7 +2582,7 @@ class RemoteTests(unittest.TestCase):
         run = lambda: self.qk("remote", "run", "check")
         status, output, error = run()
         self.assertEqual((status, slot()), (0, 0), output + error)
-        self.assertIn("slot 0: no checkout yet, so its builds are cold", output)
+        self.assertIn("slot 0: no checkout yet, so its builds are cold", error)
         first = self.commit
         # Slot 1 at a commit two files from the first, while a stray file keeps slot 0 out of the way.
         (self.checkout(0) / "stray.txt").write_text("left by a run\n")
@@ -2580,19 +2596,19 @@ class RemoteTests(unittest.TestCase):
         # The second commit's tree is slot 1's, so it goes there, not to slot 0 first in index order.
         status, output, error = run()
         self.assertEqual((status, slot()), (0, 1), output + error)
-        self.assertIn("slot 1: its last tree is the commit's, so its builds are warm", output)
+        self.assertIn("slot 1: its last tree is the commit's, so its builds are warm", error)
         # Nearness is the tree's, not ancestry's: a later commit with the first's tree goes to slot 0.
         for name in ("one.txt", "two.txt"): (self.project / name).unlink()
         commit_all(self.project)
         status, output, error = run()
         self.assertEqual((status, slot()), (0, 0), output + error)
-        self.assertIn("slot 0: its last tree is the commit's, so its builds are warm", output)
+        self.assertIn("slot 0: its last tree is the commit's, so its builds are warm", error)
         # One file from slot 0's tree and three from slot 1's: the nearer one, and the log counts what differs.
         (self.project / "three.txt").write_text("three\n")
         commit_all(self.project)
         status, output, error = run()
         self.assertEqual((status, slot()), (0, 0), output + error)
-        self.assertIn("slot 0: 1 file differs from its last tree", output)
+        self.assertIn("slot 0: 1 file differs from its last tree", error)
         # A busy nearest slot leaves the next nearest: slot 1, three files away, before slot 2, which has none.
         lock = os.open(self.checkout(0).parents[1] / "0.lock", os.O_RDWR)
         try:
@@ -2603,7 +2619,7 @@ class RemoteTests(unittest.TestCase):
         finally:
             os.close(lock)
         self.assertEqual((status, slot()), (0, 1), output + error)
-        self.assertIn("slot 1: 4 files differ from its last tree", output)
+        self.assertIn("slot 1: 4 files differ from its last tree", error)
 
     def test_slots_are_ordered_by_the_files_that_differ_and_then_by_index(self):
         base = Path(self.temp.name) / "slots"
@@ -2710,7 +2726,7 @@ class RemoteTests(unittest.TestCase):
         self.assertIsInstance(named["waitSeconds"], float)
         self.assertEqual(named["waitSeconds"], receipt["result"]["phases"]["claim"])
         self.assertIn(f"checkout slot 2, as requested, at {self.checkout(2)}", error)
-        self.assertIn("slot 2: no checkout yet", output)
+        self.assertIn("slot 2: no checkout yet", error)
         # qk remote admit takes the option too, and runs its command there.
         command = [sys.executable, "-c", "import os; print('in', os.getcwd())"]
         status, output, error = self.qk("remote", "admit", "--checkout-slot", "3", "--", *command)
@@ -2810,7 +2826,7 @@ class RemoteTests(unittest.TestCase):
         # The negative control: with no option a checkout with changes is passed over, and a run goes to another.
         status, output, error = self.qk("remote", "run", "check")
         self.assertEqual(status, 0, output + error)
-        self.assertIn(f"passing over {self.checkout(1)}", output)
+        self.assertIn(f"passing over {self.checkout(1)}", error)
         self.assertEqual(self.slot_receipt()["result"]["slot"], 0)
 
     def test_automatic_checkout_selection_retries_past_a_dirty_checkout(self):
@@ -3011,8 +3027,8 @@ class RemoteTests(unittest.TestCase):
         self.assertTrue(list((self.checkout(0) / "scripts/__pycache__").glob("helper.*.pyc")))
         status, output, error = self.qk("remote", "run", "imports")
         self.assertEqual(status, 0, output + error)
-        self.assertIn(f"passing over {self.checkout(0)}, which a run left with changes:", output)
-        self.assertIn("?? scripts/__pycache__/", output)
+        self.assertIn(f"passing over {self.checkout(0)}, which a run left with changes:", error)
+        self.assertIn("?? scripts/__pycache__/", error)
         self.assertEqual(slot("imports"), 1)
 
     def test_a_stop_ends_the_farm_mac_run_and_releases_its_checkout_and_admission(self):
@@ -3211,7 +3227,7 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(log.count(line), 1, log)
         placed = f"example at {self.commit[:12]}"
         self.assertEqual((results / "output.log").read_text().count(placed), 1)
-        self.assertEqual(output.count(placed), 1, output)
+        self.assertEqual(error.count(placed), 1, error)
         receipt = json.loads((results / "source.json").read_text())
         self.assertEqual((receipt["result"]["exitStatus"], receipt["result"]["stopped"]), (0, False))
         self.assertEqual(receipt["result"]["receipt"]["project"]["revision"], self.commit)
@@ -3267,7 +3283,7 @@ class RemoteTests(unittest.TestCase):
             self.assertIs(receipt["result"]["detached"]["overran"], True)
             self.assertEqual(receipt["result"]["stopReason"], "the run outlasted its 1 s unattended bound")
             self.assertEqual(receipt["result"]["detached"]["limit"], 1)
-            self.assertIn("the run outlasted the 1 s it may run with nobody attending", output)
+            self.assertIn("the run outlasted the 1 s it may run with nobody attending", error)
             self.all_ended(lane)
             self.assertEqual(self.qk("remote", "passed", "linger")[0], 1)
         finally:
@@ -3605,7 +3621,7 @@ class RemoteTests(unittest.TestCase):
                                                  "--", sys.executable, "-c", command)
             lane = int(marker.read_text())
             self.assertEqual(status, lane_results.UNMEASURED, output + error)
-            self.assertIn(f"nothing from the dispatcher for {silence}s", output)
+            self.assertIn(f"nothing from the dispatcher for {silence}s", error)
             self.assertIn("No result from fake", error)
             self.assertFalse((self.project / ".build/queuekeeper/remote/admit/source.json").exists())
             self.all_ended(lane, self.runner())
@@ -3621,7 +3637,7 @@ class RemoteTests(unittest.TestCase):
                 patch.object(remote, "HEARTBEAT_SILENCE", silence):
             status, output, error = self.qk("remote", "run", "slow")
         self.assertEqual(status, lane_results.UNMEASURED, output + error)
-        self.assertIn(f"nothing from the dispatcher for {silence}s", output)
+        self.assertIn(f"nothing from the dispatcher for {silence}s", error)
         self.assertFalse((self.project / ".build/queuekeeper/remote/slow/source.json").exists())
         with patch.object(remote, "configured", return_value="another-mac"):
             self.assertEqual(remote.dispatched(self.project, "slow", 0), "fake")
@@ -4622,8 +4638,8 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual((kept["work"], kept["serial"]), (["run", "--here", "--serial", "turns"], True))
         # Another Mac ran the lanes one at a time, under its own admission, and each came back.
         self.assertEqual(kept["result"]["receipt"]["jobs"], 1)
-        self.assertIn("heavy: slot", output)
-        self.assertIn(f"{self.checkout(0)} at {self.commit[:12]}", output)
+        self.assertIn("heavy: slot", error)
+        self.assertIn(f"{self.checkout(0)} at {self.commit[:12]}", error)
         self.assertIn("first running: False", self.lane_files("turns", "second")[0])
         self.assertEqual([self.lane_files("turns", lane)[1]["outcome"] for lane in ("first", "second")],
                          ["passed", "passed"])
