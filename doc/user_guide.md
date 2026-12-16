@@ -4393,6 +4393,12 @@ trying again for up to a minute; each try that did not hold is an `APP ACCESSIBI
 commands' exit status, seconds and error. If it still does not read back, the device is unmeasured (exit 3),
 since no test ran. It does nothing for a hostless test bundle.
 
+**Spotlight at a member's boot.** On a busy Mac a booting iOS simulator can start its Spotlight in the
+background role, and every test process's first use of UIKit then waits for it, for minutes. Queuekeeper
+watches the member it boots and gives that member's own Spotlight its normal role back. The `SPOTLIGHT` line,
+which follows `BOOTED` by some seconds, says what was done; nothing it says changes a result.
+`qk simulator-pool take` waits for it before it prints the UDID, about 10 seconds on an idle Mac and at most 60.
+
 **VoiceOver.** Tests that switch VoiceOver on, such as a speech probe's, run with `--voiceover` on
 `qk simulator-tests`, which hands each member's probe to [AXVerify](https://github.com/vocaro/AXVerify)'s
 simulator runner (`axverify.voiceover.simulator_runner`) when the test arguments name one probe with a single
