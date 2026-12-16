@@ -134,9 +134,11 @@ class ReadOnlyStateStatus(Fixture):
         if os.geteuid() == 0: self.skipTest("root writes to a folder whatever its mode")
 
     def locked(self, path):
-        """path and, below it, every folder made read-only until the test ends."""
-        for folder in (path, *(item for item in path.rglob("*") if item.is_dir())): folder.chmod(0o555)
-        self.addCleanup(lambda: [folder.chmod(0o755) for folder in (path, *path.rglob("*")) if folder.is_dir()])
+        """path and, below it, every folder made read-only until the test ends, each then given back its own mode."""
+        folders = [path, *(item for item in path.rglob("*") if item.is_dir())]
+        modes = {folder: folder.stat().st_mode for folder in folders}
+        for folder in folders: folder.chmod(0o555)
+        self.addCleanup(lambda: [folder.chmod(mode) for folder, mode in modes.items()])
 
     def asked(self, *words):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as said:
