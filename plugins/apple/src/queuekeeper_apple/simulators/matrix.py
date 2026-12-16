@@ -89,7 +89,7 @@ from queuekeeper.parallel import LANE_VARIABLE, RESULTS_VARIABLE, TAIL, combined
 from queuekeeper_mobile import shards
 from queuekeeper_mobile.runner import RunBase
 from .. import stale_modules
-from . import pool as simulator_pool, speech, voiceover_capture, voiceover_log
+from . import pool as simulator_pool, speech, spotlight, voiceover_capture, voiceover_log
 from .pool import DEVICE_TYPE, RUNTIME, qualified
 
 # Seconds simctl boot itself may take; bootstatus has --boot-timeout.
@@ -824,6 +824,9 @@ class Run(RunBase):
         log = self.logs / f"{kind}-boot.log"
         self.say(f"BOOT {kind} ({device.udid}), boot limit {BOOT_COMMAND}s, "
                  f"bootstatus limit {self.args.boot_timeout}s; log: {log}")
+        # Spotlight starts after the boot has ended, so the watch over it goes on beside the tests, says on a line
+        # of its own what it did, and ends with the member's lease (Pool.release).
+        device.spotlight = spotlight.Lift(device.udid, lambda words: self.say(f"SPOTLIGHT {kind}: {words}")).start()
         started = step = time.monotonic()
         command, limit = "simctl boot", BOOT_COMMAND
         # What a failed boot's report says after its command: its seconds and the device's state just after it.
@@ -841,13 +844,16 @@ class Run(RunBase):
         except processes.TimedOut:
             # A boot still going at its limit says nothing about the tests. A first boot can stall
             # in data migration while other simulators boot.
+            device.spotlight.stop()
             self.finish(kind, lane_results.UNMEASURED,
                         f"the boot exceeded its limit of {limit}s in `{command}` {after()}, so no test ran", log)
             return False
         if status != 0:
+            device.spotlight.stop()
             self.finish(kind, 1, f"the boot failed with status {status} in `{command}` {after()} "
                                  f"(its limit {limit}s)", log)
             return False
+        device.spotlight.booted()
         self.say(f"BOOTED {kind} ({device.udid}) in {round(time.monotonic() - started)}s")
         if vot is not None:
             try: vot.start()

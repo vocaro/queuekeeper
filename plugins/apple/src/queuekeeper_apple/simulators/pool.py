@@ -53,7 +53,7 @@ from queuekeeper_mobile.holds import TAKE_HOLD, Holds
 from .. import apple_platform  # noqa: F401 -- switches the Apple platform on
 from queuekeeper import lane_results, offload_host
 from queuekeeper.resources import process_start
-from . import lifecycle, reap_host, speech, template as warmed
+from . import lifecycle, reap_host, speech, spotlight, template as warmed
 
 # How long a member other than its kind's lowest-numbered must be unused, and its record entry released, before
 # pruning deletes it: a grace that keeps a member for a lane between two takes. A member is no warmer than a new
@@ -126,6 +126,9 @@ APP_ACCESSIBILITY_DOMAIN, APP_ACCESSIBILITY_KEY = "com.apple.Accessibility", "Ap
 # host it read unset once just after it was written, on two members in each of two gates, with the cause not known
 # (vocaro/queuekeeper#542).
 APP_ACCESSIBILITY_LIMIT, APP_ACCESSIBILITY_RETRY = 60, 2
+# Seconds `qk simulator-pool take` waits, once its member has booted, for the watch over the member's Spotlight, which
+# ends with the command; an idle Mac takes about 10.
+SPOTLIGHT_WAIT = 60
 
 
 def qualified(prefix, name):
@@ -535,7 +538,8 @@ class Lease:
     kept: bool = False
     cloned: str = None
     reset: str = None
-    # Why a boot that finished gave no member to use.
+    # The watch over its Spotlight while it boots (spotlight.Lift), and why a boot that finished gave no member to use.
+    spotlight: object = field(default=None, repr=False, compare=False)
     unusable: str = field(default=None, compare=False)
 
 
@@ -1174,6 +1178,7 @@ class Pool(Holds):
         """Shut the member down and release the unchanged reservation once a fresh observation
         confirms it; otherwise the reservation is kept for recovery and this returns False."""
         started, shutdown_seconds = time.monotonic(), None
+        if lease.spotlight is not None: lease.spotlight.stop()
 
         def stop(_current):
             nonlocal shutdown_seconds
@@ -1575,7 +1580,10 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
     write in the booted member timed out on every take of a loaded host. A setting that cannot be written
     is logged, not a failed boot: a lane without VoiceOver plays no cues. With app_accessibility its app
     processes get UIKit's and SwiftUI's own accessibility (set_app_accessibility); a setting that does not read as
-    asked ends the boot UNMEASURED, since the lane asked for it and nothing was tested, and is logged."""
+    asked ends the boot UNMEASURED, since the lane asked for it and nothing was tested, and is logged.
+
+    The member's Spotlight is watched from here until it runs, past the end of the boot (spotlight.Lift); the
+    watch logs what it did and ends with the lease."""
     listed = {}
     try:
         listed = pool.entries()
@@ -1583,6 +1591,7 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
     except (OSError, ValueError) as error:
         pool.log(f"CUES {lease.key}: VoiceOver's sound cues could not be switched off, so VoiceOver would play "
                  f"them through the Mac: {error}")
+    lease.spotlight = spotlight.Lift(lease.udid, lambda words: pool.log(f"SPOTLIGHT {lease.key}: {words}")).start()
     began = time.monotonic()
     started = pool.run("boot", lease.udid, timeout=BOOT_COMMAND)
     if started.returncode != 0:
@@ -1602,6 +1611,7 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
         pool.log(f"{lease.key}: " + boot_failure("bootstatus -b", finished, seconds=time.monotonic() - began,
                                                  limit=timeout, state=observed_state(pool.run, lease.udid)))
         return lane_results.UNMEASURED if finished.returncode == 124 else finished.returncode
+    lease.spotlight.booted()
     why = set_app_accessibility(pool.run, lease.udid, app_accessibility, kept=lease.kept,
                                 say=lambda words: pool.log(f"APP ACCESSIBILITY {lease.key}: {words}"))
     if why is not None:
@@ -1800,6 +1810,14 @@ def main(argv, project=None):
                     f"booted, but {lease.unusable}" if lease.unusable else
                     f"did not finish booting (status {status})"), file=sys.stderr)
                 return status if status != 124 else lane_results.UNMEASURED
+            # The watch over its Spotlight is a thread of this command, and ends with it.
+            try: watched = lease.spotlight.wait(SPOTLIGHT_WAIT)
+            except BaseException:
+                pool.release(lease, outcome=f"Stopped while its Spotlight started, before {args.purpose}")
+                raise
+            if not watched:
+                pool.log(f"SPOTLIGHT {lease.key}: not seen to finish launching {SPOTLIGHT_WAIT} s after the boot; the "
+                         "member is handed over, and nothing watches it any more")
             entry = pool.record.entry(lease.key) or {}
             pool.log_hold("take", lease.key, entry, after=entry.get("expectedReleaseBy"), expectedReleaseBefore=None)
             print(lease.udid)

@@ -830,6 +830,8 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertEqual(sorted(line.split()[1] for line in simctl if line.startswith("boot ")), sorted([iphone, ipad]))
         self.assertIn(f"TOOK Project iPhone 17 Pro 1 ({iphone}), not erased: it keeps its state", output)
         self.assertRegex(output, rf"BOOTED iPhone-17-Pro \({iphone}\) in \d+s")
+        # The stand-in's member has no processes to watch; saying so changes no result.
+        self.assertIn("SPOTLIGHT iPhone-17-Pro: no launchd_sim of the member was found", output)
         for key in ("Project iPhone 17 Pro 1", "Project iPad Air 13-inch (M4) 1"):
             self.assertEqual((self.entries()[key]["keptState"], self.entries()[key]["state"]), (True, "released"))
             self.assertIn("not erased", self.entries()[key]["preservation"])
