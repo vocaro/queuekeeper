@@ -2658,6 +2658,10 @@ qk admit -- xcodebuild test -scheme SCHEME -destination "platform=iOS Simulator,
 
 `qk admit` runs the command in the current directory with its output on the terminal, records a
 receipt in `.build/queuekeeper/admit/`, and may run it on another Mac unless you add `--here`.
+The command's standard output is the same bytes wherever it runs: when another Mac runs it, that
+Mac's own status lines and the command's standard error come back on your standard error, so
+`qk admit -- COMMAND > FILE` captures only what the command wrote to standard output. The dispatch's
+`output.log` keeps both, in the order they arrived.
 Use `--label NAME` for a command requiring a host capability recorded in its Mac settings. Repeat
 the option to require several labels. The Mac checks those labels before it starts the command.
 The project's top-level `"labels"` apply to every `qk admit` as well, and `--label` adds to them.
