@@ -5033,7 +5033,7 @@ class Removal:
     start (vocaro/queuekeeper#26); ahead then names it."""
     def __init__(self, queue, ids, cancel=None, first=None):
         self.queue, self.ids, self.cancel, self.first = queue, tuple(ids), cancel, first
-        self.gone, self.looked, self.ahead = [], None, None
+        self.gone, self.looked, self.ahead, self.seen = [], None, None, None
 
     def look(self):
         """Whether an entry of ids has left the queue, by its record now, or an entry goes ahead of the gate."""
@@ -5041,6 +5041,8 @@ class Removal:
         self.gone = [identifier for identifier in self.ids
                      if (self.queue.read(identifier) or {}).get("state") not in WAITING]
         if not self.gone and self.first is not None: self.ahead = self.first()
+        # When the reason was first seen, which the supervise line of the cancel it brings about carries (#532).
+        if (self.gone or self.ahead) and self.seen is None: self.seen = time.time()
         return bool(self.gone or self.ahead)
 
     def is_set(self):
