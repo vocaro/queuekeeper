@@ -4399,25 +4399,31 @@ watches the member it boots and gives that member's own Spotlight its normal rol
 which follows `BOOTED` by some seconds, says what was done; nothing it says changes a result.
 `qk simulator-pool take` waits for it before it prints the UDID, about 10 seconds on an idle Mac and at most 60.
 
-**VoiceOver.** Tests that switch VoiceOver on, such as a speech probe's, run with `--voiceover` on
-`qk simulator-tests`, which hands each member's probe to [AXVerify](https://github.com/vocaro/AXVerify)'s
-simulator runner (`axverify.voiceover.simulator_runner`) when the test arguments name one probe with a single
-`-only-testing:` (or `--only` with `--repeat`): the runner confirms that exactly one test ran. A run that names none or
-several keeps Queuekeeper's own capture, as before, and needs no AXVerify, until the runner takes more than one test. Queuekeeper keeps admission,
-leases, the template, the boot, the build, the result bundle and the lane's records; the runner switches the member's
+**VoiceOver.** Tests that switch VoiceOver on, such as a speech probe's, run with `--voiceover` on `qk
+simulator-tests`, which hands each member's probe to [AXVerify](https://github.com/vocaro/AXVerify)'s simulator
+runner (`axverify.voiceover.simulator_runner`) when `-only-testing:` (or `--only` with `--repeat`) names them.
+One `TARGET/CLASS/METHOD` needs AXVerify, and the runner confirms that exactly that test ran. Several tests, or
+a whole `TARGET/CLASS`, run together under the runner's `capture_tests`: every selected test must run and pass,
+a selection that matched no test fails the run, and at least one test must record speech through its `finished:`
+line. The runner reads XCTest's output, so a Swift Testing suite selected this way counts as not run.
+Queuekeeper's own capture still runs the tests when no filter names them, when a filter names a whole target, or
+when several are named and AXVerify is missing, incompatible or too old to have `capture_tests`. A `VOICEOVER:
+Queuekeeper's own capture runs these tests` line then says why. Queuekeeper keeps admission, leases, the
+template, the boot, the build, the result bundle and the lane's records; the runner switches the member's
 VoiceOver sound cues off and holds its volume at 0 before the probe, watches the volume while the probe runs,
-switches off a VoiceOver it left on, and classifies the run. The probe's `VOICEOVER_` lines are printed, `KIND.log`
-is the probe's output, and `KIND.transcript.txt` beside it is the runner's transcript, merged by time. A member
-that could not be silenced runs no probe and fails, and one that was heard fails. A probe that skipped with an
-`Unmeasured:` reason, or that the `--test-timeout` stopped with nothing else wrong, is unmeasured (exit 3); a
-stop signal (SIGTERM, SIGINT, SIGHUP) stops the probe's process group, switches off its VoiceOver and ends the
-run by that signal as before. The hold counts readings of 0 only once the member's SpringBoard has published its
-volume, which each SpringBoard does at 60 when it starts, sometimes well after the boot has finished. A template's
-warm-up holds the mute the same way before it switches VoiceOver on, with Queuekeeper's own helpers, so ordinary
-runs and warm-ups need no AXVerify.
+switches off a VoiceOver it left on, and classifies the run. The probe's `VOICEOVER_` lines are printed,
+`KIND.log` is the probe's output, and `KIND.transcript.txt` beside it is the runner's transcript, merged by
+time, with `TEST` lines around each of several tests. A member that could not be silenced runs no probe and
+fails, and one that was heard fails. A probe that skipped with an `Unmeasured:` reason, or that the
+`--test-timeout` stopped with nothing else wrong, is unmeasured (exit 3); a stop signal (SIGTERM, SIGINT,
+SIGHUP) stops the probe's process group, switches off its VoiceOver and ends the run by that signal as before.
+The hold counts readings of 0 only once the member's SpringBoard has published its volume, which each
+SpringBoard does at 60 when it starts, sometimes well after the boot has finished. A template's warm-up holds
+the mute the same way before it switches VoiceOver on, with Queuekeeper's own helpers, so ordinary runs and
+warm-ups need no AXVerify.
 
 Only `--voiceover` imports AXVerify, and it does so before any member is taken. If AXVerify is not importable, or its
-runner's `API_VERSION` is not the one Queuekeeper was written for (1), `qk simulator-tests` prints what to do and
+runner's `API_VERSION` is not the one Queuekeeper was written for (1), a run of one test prints what to do and
 exits 2. AXVerify is found as any plugin of a project's own is: list its extension in the project's
 `queuekeeper.json`, `{"module": "axverify.queuekeeper_extension", "path": "../AXVerify/src/python"}`, which puts
 AXVerify's `src/python` on the import path of every `qk` command of the project. On a farm Mac the same entry

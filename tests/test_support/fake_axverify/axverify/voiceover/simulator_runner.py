@@ -3,7 +3,8 @@
 capture runs the probe's command on the booted member as AXVerify's does: sound cues off and the mute held before
 it, the volume read each second while it runs, a stop at the deadline or on `cancel`, VoiceOver switched off after.
 It judges the run by the command's exit status instead of reading a test's end from its log, and it writes the
-same two files, KIND.log and KIND.transcript.txt. FAKE_RUNNER_API gives another API_VERSION."""
+same two files, KIND.log and KIND.transcript.txt. capture_tests does the same for several selections and gives each
+the run's outcome. FAKE_RUNNER_API gives another API_VERSION, and FAKE_RUNNER_ONE_TEST a runner without capture_tests."""
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -42,9 +43,41 @@ class Capture:
     seconds: float
 
 
+@dataclass(frozen=True)
+class Selection:
+    test: str
+    host_timeouts: tuple = ()
+
+
+@dataclass
+class TestsCapture(Capture):
+    tests: list = field(default_factory=list)
+
+
 def finish(outcome, status, reasons, **kept):
     return Capture(outcome, status, reasons, [], kept["transcript"], kept["log"], kept.get("bundle"), kept.get("phrases", []),
                    "xcodebuild's output", kept.get("unmuted", []), kept.get("unread", []), kept["started"], kept.get("seconds", 0.0))
+
+
+def command_selections(command, host_timeouts=None):
+    return [Selection(word.split(":", 1)[1], tuple(host_timeouts or ())) for word in command
+            if word.startswith("-only-testing:")]
+
+
+def capture_tests(udid, command, output, *, deadline, selections=None, header=(), **options):
+    chosen = command_selections(command) if selections is None else selections
+    if not chosen or any(selection.test.count("/") not in (1, 2) for selection in chosen):
+        raise ValueError("a selection names TARGET/CLASS or TARGET/CLASS/METHOD")
+    names = [selection.test for selection in chosen]
+    run = capture(udid, command, output, deadline=deadline, probe=Probe(" ".join(names)),
+                  header=(*(f"SELECTED {name}" for name in names), *header), **options)
+    outcome = {"captured": "passed"}.get(run.outcome, run.outcome)
+    tests = [SimpleNamespace(test=name, outcome=outcome, reasons=tuple(run.reasons)) for name in names]
+    run.reasons = [f"{name}: {reason}" if run.status == 3 else reason for name in names[:1] for reason in run.reasons]
+    return TestsCapture(**vars(run), tests=tests)
+
+
+if os.environ.get("FAKE_RUNNER_ONE_TEST"): del capture_tests
 
 
 def capture(udid, command, output, *, deadline, probe, kind=None, bundle=None, grace=120, cancel=None, environment=None,
