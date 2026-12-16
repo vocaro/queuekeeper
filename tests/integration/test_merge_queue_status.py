@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -121,6 +122,57 @@ class IdleStatus(Fixture):
             queue.note(lambda state: state.update(waiting=None, waitingSince=None, holders=None, catchingUp=None))
             self.assertEqual(self.asked(), mq.resources.BUSY)
             self.assertNotIn(mq.CATCHING_UP_WORDS, self.said()[1])
+
+
+class ReadOnlyStateStatus(Fixture):
+    """`qk queue status` reads what it can where the queue's folder is not writable, as in a sandboxed session that
+    may write its own worktree and not the shared Git directory, and prints nothing but its JSON with --json
+    (vocaro/queuekeeper#541)."""
+
+    def setUp(self):
+        super().setUp()
+        if os.geteuid() == 0: self.skipTest("root writes to a folder whatever its mode")
+
+    def locked(self, path):
+        """path and, below it, every folder made read-only until the test ends."""
+        for folder in (path, *(item for item in path.rglob("*") if item.is_dir())): folder.chmod(0o555)
+        self.addCleanup(lambda: [folder.chmod(0o755) for folder in (path, *path.rglob("*")) if folder.is_dir()])
+
+    def asked(self, *words):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as said:
+            code = cli.main(["--project", str(self.repo), "queue", "status", *words])
+        return code, out.getvalue(), said.getvalue()
+
+    def test_a_queue_folder_that_cannot_be_written_still_answers_status_and_json(self):
+        queue = mq.Queue(self.repo)
+        self.locked(queue.directory)
+        self.assertFalse(queue.working())
+        code, said, errors = self.asked("--json")
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual((json.loads(said)["worker"], json.loads(said)["waiting"]), (False, []))
+        self.assertEqual(self.asked()[0], 0)
+        self.assertEqual(self.asked("--idle")[0], 0)
+
+    def test_a_queue_folder_that_does_not_exist_and_cannot_be_made_is_an_empty_queue(self):
+        folder = mq.Queue(self.repo).directory
+        shutil.rmtree(folder)
+        common = folder.parent
+        self.locked(common)
+        code, said, errors = self.asked("--json")
+        self.assertEqual((code, errors, json.loads(said)["idle"]), (0, "", True))
+        self.assertFalse(folder.exists())
+
+    def test_a_worker_is_seen_through_a_lock_this_process_cannot_write(self):
+        lock = mq.Queue(self.repo).directory / "worker.lock"
+        script = ("import fcntl, sys, time; lock = open(sys.argv[1], 'w'); fcntl.flock(lock, fcntl.LOCK_EX); "
+                  "print('locked', flush=True); time.sleep(600)")
+        holder = subprocess.Popen([sys.executable, "-c", script, str(lock)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "locked")
+        lock.chmod(0o444)
+        self.locked(lock.parent)
+        self.assertTrue(json.loads(self.asked("--json")[1])["worker"])
 
 
 class ClosedQueue(Fixture):

@@ -36,6 +36,7 @@ each waiting commit, so a branch that moves or goes takes nothing with it:
 import ast
 import collections
 import contextlib
+import errno
 import fcntl
 import fnmatch
 import functools
@@ -2304,8 +2305,13 @@ class Queue:
         self.checkout = self.home / self.main_checkout.name
         # Where an earlier worker kept it, beside the main checkout, until it moves (Worker.place).
         self.old_checkout = self.main_checkout.parent / f"{self.main_checkout.name}-queue"
-        self.entries.mkdir(parents=True, exist_ok=True)
-        self.logs.mkdir(exist_ok=True)
+        try:
+            self.entries.mkdir(parents=True, exist_ok=True)
+            self.logs.mkdir(exist_ok=True)
+        except OSError as error:
+            # A session that cannot write the shared Git directory (a sandbox) still reads the queue; whatever then
+            # needs the folder fails at its own write, naming what it could not make.
+            if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS): raise
 
     @contextlib.contextmanager
     def locked(self):
@@ -2608,7 +2614,15 @@ class Queue:
             finally: self.lock = None
 
     def working(self):
-        with self.worker() as free: return not free
+        """Whether a worker holds the lock. This only reads, so a queue folder this process cannot write (a sandboxed
+        session's view of the shared Git directory) still answers: flock needs no write access, and a lock file that
+        was never made means no worker ever ran."""
+        try: lock = (self.directory / "worker.lock").open("r")
+        except FileNotFoundError: return False
+        with lock:
+            try: fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError: return True
+        return False
 
     def command(self, toolkit, *, if_waiting=False, pinned=False):
         """What runs this repository's worker on the toolkit at toolkit: `qk queue run` for the main checkout, from

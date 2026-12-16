@@ -789,6 +789,19 @@ class Checking(Settings, test_merge_queue.Fixture):
         os.utime(self.directory / check.STATE, (old, old))
         self.spawned().assert_called_once_with("--check", str(self.repo))
 
+    def test_a_state_folder_that_cannot_be_written_starts_no_look_and_never_fails_the_command(self):
+        """vocaro/queuekeeper#541: a sandbox that denies writes to the shared Git directory made the startup hook
+        raise, and `qk queue status --json` with it. A look that could not keep its findings is not started, so
+        that every command does not start another."""
+        denied = PermissionError(1, "Operation not permitted")
+        self.spawned()  # the first look marks the time
+        os.utime(self.directory / check.STATE, (0, 0))
+        with patch.object(os, "utime", side_effect=denied), patch.object(check.Path, "write_text", side_effect=denied):
+            self.spawned().assert_not_called()
+        (self.directory / check.STATE).unlink()
+        with patch.object(check.Path, "write_text", side_effect=denied): self.spawned().assert_not_called()
+        self.spawned().assert_called_once_with("--check", str(self.repo))
+
     def test_a_command_in_a_linked_worktree_starts_the_look_at_its_main_checkout(self):
         linked = self.base / "linked"
         test_merge_queue.run(self.repo, "git", "worktree", "add", "-q", str(linked), "-b", "linked")

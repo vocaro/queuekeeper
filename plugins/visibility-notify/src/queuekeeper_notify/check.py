@@ -51,7 +51,8 @@ def write(directory, state):
 def spawn():
     """Start a look at the repository this command runs in, apart from this process, unless one was started within
     EVERY seconds (plugins.HOST_COMMAND). It runs for stuck findings or a pending owner-hold retry.
-    It returns at once and does nothing where the folder has no queue."""
+    It returns at once and does nothing where the folder has no queue or its state cannot be written, so that the
+    check, which is optional, never fails the command it rides on and a read-only folder starts no look."""
     if visibility.switched_off(): return
     on = rules.chosen(deliver.settings())
     found = views.place(Path.cwd())
@@ -64,7 +65,9 @@ def spawn():
     try:
         if time.time() - mark.stat().st_mtime < EVERY: return
         os.utime(mark)  # before the look starts, so that commands started together start one
-    except OSError: write(directory, {"findings": {}})
+    except OSError:
+        try: write(directory, {"findings": {}})
+        except OSError: return  # a state folder this process cannot write: the look could not keep its findings either
     deliver.start("--check", str(root))
 
 
