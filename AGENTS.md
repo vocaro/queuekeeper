@@ -118,7 +118,7 @@ are evidence, not caches.
 
 See [the merge queue](doc/developer_guide.md#the-merge-queue) for queue operation and [spelling](doc/developer_guide.md#spelling) for spelling.
 
-<!-- queuekeeper:agents begin sha256=e12b04de3ff2babc -- written by `qk agents setup`; `qk agents remove` takes it out -->
+<!-- queuekeeper:agents begin sha256=77ce19471677dbd3 -- written by `qk agents setup`; `qk agents remove` takes it out -->
 Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
 background command from your own session's folder, even when the branch is checked out in
 another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
@@ -129,6 +129,8 @@ which follows the entry already queued. Run tests and builds with `qk run LANE` 
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
+Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
+this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
 `origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait BRANCH`
 bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit

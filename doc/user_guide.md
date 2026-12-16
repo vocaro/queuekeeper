@@ -459,6 +459,8 @@ which follows the entry already queued. Run tests and builds with `qk run LANE` 
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
+Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
+this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 When a landing comes back with a conflict, settle it by rebasing your own commits onto
 `origin/main`, not by merging main into the branch. Unlike other long runs, run `qk land --wait BRANCH`
 bare, with no `cd`, redirect or wrapper around it: the background command's output file and exit
@@ -478,6 +480,8 @@ needs another check. Check again after each push. Run tests and builds with `qk 
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
+Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
+this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 ```
 
 A project with `"integration": "pull-request-queue"` gets:
@@ -490,6 +494,8 @@ pull requests ahead of it and merges it. Run tests and builds with `qk run LANE`
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
 Never poll for a run in a `sleep` loop: a background command reports when it ends.
+Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
+this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 ```
 
 [For agents](#for-agents) has the exit codes and output they can rely on.
@@ -3400,6 +3406,9 @@ when the run, or each lane of a group, ends:
   since it read some of each commit. The message and the receipt's `checkoutMoved` name both
   commits, and the run is never kept as either commit's pass or test count. A group says so as
   soon as one of its lanes ends.
+  Commit before a run starts or after it reports, or work in another worktree; the rule `qk agents setup`
+  writes says so ([Tell your agents](#tell-your-agents)). Only a run in the checkout itself is affected:
+  a run on another Mac, or in a worktree of what was sent, does not read it.
 - **Tracked files changed at the same commit**, as after `git checkout other -- FILE` or a build
   that rewrites a tracked file: the run keeps its verdict, which is what it read, but is no
   commit's pass. The message and the receipt's `checkoutChanged` name the files that changed during the run, not
