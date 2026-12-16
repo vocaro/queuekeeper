@@ -927,6 +927,43 @@ class WaiterTests(Namespace):
                 with self.assertRaises(RuntimeError):
                     resources.withdrawal_requested(self.directory, request, place.identity)
 
+    def test_a_failed_queue_write_after_a_durable_receipt_reports_the_withdrawal_as_binding(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "submitting-session"}):
+            for variable in resources.CODING_AGENTS["claude"]: os.environ.pop(variable, None)
+            place, first = self.keep_place_between_waits()
+            request = place.request
+            said = []
+            with patch.object(resources, "record_queue", side_effect=OSError("queue write failed")):
+                self.assertEqual(resources.withdraw(request, out=said.append), 0)
+            self.assertRegex(" ".join(said), "is withdrawn: its cancellation receipt is durable and binds")
+            self.assertIn("queue write failed", " ".join(said))
+            self.assertTrue(resources.withdrawal_requested(self.directory, request, place.identity))
+            second = resources.Admission("Queued gate", whole_host=True, place=place)
+            with self.assertRaises(resources.Withdrawn): second._attempt()
+
+    def test_sweeping_cancellation_receipts_reaches_every_receipt_past_a_live_prefix(self):
+        receipts = self.directory / "admission-withdrawals"
+        receipts.mkdir(parents=True, exist_ok=True)
+        mine = {"pid": os.getpid(), "start": resources.process_start(os.getpid())}
+        ended = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone = {"pid": ended.pid, "start": resources.process_start(ended.pid) or "Thu Jan  1 00:00:00 1970"}
+        ended.wait()
+        for number in range(resources.SWEEP_LIMIT + 3):
+            (receipts / f"a{number:04d}.json").write_text(json.dumps(mine))
+        for name in ("z0.json", "z1.json"): (receipts / name).write_text(json.dumps(gone))
+        (receipts / "unreadable.json").write_text("not json")
+        marker = receipts / ".sweep"
+        for _pass in range(4):
+            marker.unlink(missing_ok=True) if _pass == 0 else os.utime(marker, (0, 0))
+            resources.sweep_waits(receipts)
+        left = sorted(path.name for path in receipts.glob("*.json"))
+        self.assertNotIn("z0.json", left)
+        self.assertNotIn("z1.json", left)
+        self.assertIn("unreadable.json", left)
+        self.assertEqual(len([name for name in left if name.startswith("a")]), resources.SWEEP_LIMIT + 3)
+
     def test_inherited_admission_arbitrates_with_withdrawal_of_a_reused_place(self):
         held = self.hold_slots()
         for fd in held: self.addCleanup(os.close, fd)

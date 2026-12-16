@@ -978,7 +978,8 @@ def sweep_waits(folder):
     """Remove the observation records of waiters whose process is proven to have ended: by a ps that answered, its PID
     runs no more or runs another process. A record that cannot be read or whose process ps could not check is left.
     One request does it at a time, under a lock it does not wait for, at most every SWEEP_SECONDS and over at most
-    SWEEP_LIMIT records; it touches nothing but those records."""
+    SWEEP_LIMIT records; it touches nothing but those records. Each pass starts after the last name the one before
+    reached (kept in the marker) and wraps, so that every record is reached though the first SWEEP_LIMIT stay live."""
     from . import offload_host
     marker = folder / ".sweep"
     with open(folder / ".sweep.lock", "a+") as lock:
@@ -987,9 +988,13 @@ def sweep_waits(folder):
         with contextlib.suppress(FileNotFoundError):
             if time.time() - marker.stat().st_mtime < SWEEP_SECONDS: return
         marker.touch()
+        names = sorted(name for name in os.listdir(folder) if name.endswith(".json") and not name.startswith("."))
+        try: cursor = marker.read_text()
+        except (OSError, UnicodeDecodeError): cursor = ""
+        after = sum(1 for name in names if name <= cursor)
+        chosen = (names[after:] + names[:after])[:SWEEP_LIMIT]
         records = {}
-        for name in sorted(os.listdir(folder))[:SWEEP_LIMIT]:
-            if not name.endswith(".json") or name.startswith("."): continue
+        for name in chosen:
             try: record = offload_host.read_json(folder / name, 64 << 10)
             except (OSError, ValueError): continue
             if isinstance(record, dict) and type(record.get("pid")) is int and isinstance(record.get("start"), str):
@@ -999,6 +1004,8 @@ def sweep_waits(folder):
         for name, record in records.items():
             if offload_host.process_state(record, listed) == "ended":
                 with contextlib.suppress(OSError): (folder / name).unlink()
+        # Only a pass that could check processes moves on; one that could not looks at the same records again.
+        if chosen: marker.write_text(chosen[-1])
 
 
 REQUEST_STARTED = "QUEUEKEEPER_ADMISSION_REQUEST_STARTED"
@@ -3903,7 +3910,14 @@ def withdraw(request, out=print):
                        "pid": pid, "start": start, "withdrawOwner": stored})
         if waiter.get("withdrawRequested") is not True:
             waiter["withdrawRequested"] = True
-            record_queue(directory / QUEUE, waiters)
+            try:
+                record_queue(directory / QUEUE, waiters)
+            except OSError as error:
+                # The receipt above already binds: the request stops at its next check whatever the queue says.
+                out(f"Admission request {request} is withdrawn: its cancellation receipt is durable and binds, so it "
+                    "will stop at its next check and nothing will run. Only its queue record could not be updated "
+                    f"({error}), so `qk admissions now` may still list it until then.")
+                return 0
         if record is None:
             out(f"Withdrawal requested for admission request {request}. It is between waits here, with no offer to "
                 "another Mac in progress: it will stop before its next wait or offer, and nothing will run.")
