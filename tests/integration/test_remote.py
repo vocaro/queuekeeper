@@ -12055,6 +12055,8 @@ class OfferAgainTests(unittest.TestCase):
 
     """While the Macs are busy, another Mac that cannot be reached at one offer is asked at the next."""
 
+    FREE = {"slots": 3, "slotsMax": 6, "busy": [], "busyLimit": 75}
+
     def offer(self):
         offered = remote.Offer("gate", "`qk run --here gate`", lambda host, sent: 0)
         offered.hosts, offered.host, offered.busy = ("fake",), "fake", "every checkout is in use"
@@ -12075,6 +12077,83 @@ class OfferAgainTests(unittest.TestCase):
             self.assertEqual(offered.again(), 0)
         self.assertEqual(error.getvalue().count("after 2 offers in a row could not reach it"), 1, error.getvalue())
         self.assertEqual((offered.busy, offered.away, offered.probes()), (None, None, None))
+
+    def test_a_request_waiting_here_is_offered_to_a_farm_mac_that_was_away_when_it_began_and_is_reachable_later(self):
+        """vocaro/queuekeeper#535: the placement is not once at request time. A request that began while the other Mac
+        could not be reached waits in this Mac's queue and is offered to that Mac again, keeping its arrival."""
+        away = remote.Unreachable("fake cannot be reached: ssh: Could not resolve hostname fake.local", "wake it")
+        sent, waits, probes = [], [], []
+        def send(host, kept):
+            sent.append((host, resources.request_started()))
+            return 0
+        def admit(seconds):
+            # This Mac's queue is full: nothing admits the request, whatever the bound.
+            waits.append(seconds)
+            return None
+        def probe(host):
+            probes.append(host)
+            # Away for the first offer and the two after it, reachable from the fourth probe on.
+            if len(probes) <= 3: raise away
+        offered = remote.Offer("gate", "`qk run --here gate`", send, hosts=("fake",))
+        with farm_fixture.only("fake"), patch.object(remote, "reachable", side_effect=probe), \
+                patch("sys.stderr", new_callable=StringIO) as error:
+            offered.make()
+            # This Mac's capacity is not read here: the offers alone are under test.
+            offered.choosing = False
+            self.assertEqual((offered.busy, sent), (away.problem, []))
+            self.assertEqual(remote.overflow(offered, admit, timeout=600), 0)
+        # Each wait here is bounded by the time to the next probe, never the request's whole timeout.
+        self.assertTrue(waits and all(seconds <= remote.REPROBE_WAIT_MAX for seconds in waits), waits)
+        self.assertEqual(len(probes), 4, probes)
+        # It went to the returned Mac once, with the arrival it had when it began.
+        self.assertEqual(sent, [("fake", offered.started)])
+        self.assertIn("is asked again within", error.getvalue())
+
+    def test_a_whole_host_request_keeps_no_place_on_the_away_mac_and_takes_one_again_once_it_is_reached(self):
+        """vocaro/queuekeeper#535: a whole-host lane waiting here holds a place in another Mac's queue only while a
+        probe reaches that Mac; the offers go on whichever way the places stand."""
+        away = remote.Unreachable("fake cannot be reached: it is asleep", "wake it")
+        held = []
+        class Stub:
+            def __init__(self, *arguments, **keywords): held.append(("made", arguments[0]))
+            def hold(self, skip=()): held.append(("hold", frozenset(skip)))
+            def leave(self): held.append(("leave",))
+            @contextlib.contextmanager
+            def offering(self): yield
+        probes = []
+        def probe(host):
+            probes.append(host)
+            if len(probes) <= 3: raise away
+            if len(probes) == 4: raise remote.Loaded("fake has no spare capacity")
+        sent = []
+        offered = remote.Offer("gate", "`qk run --here gate`", lambda host, kept: sent.append(host) or 0,
+                               hosts=("fake",), whole_host=True)
+        offered.place = resources.Place()
+        offered.label = "gate"
+        with farm_fixture.only("fake"), patch.object(remote, "reachable", side_effect=probe), \
+                patch.object(remote, "Places", Stub), patch.object(remote, "capacity_there", return_value=self.FREE), \
+                patch("sys.stderr", new_callable=StringIO):
+            offered.make()
+            offered.choosing = False
+            try:
+                self.assertEqual(remote.overflow(offered, lambda seconds: None, timeout=600), 0)
+            finally:
+                offered.place.leave()
+        holds = [entry[1] for entry in held if entry[0] == "hold"]
+        # Away: no place held there. Reached but full: a place is held, and the offers go on until it runs there.
+        self.assertTrue(holds and holds[-1] == frozenset(), held)
+        self.assertEqual(sent, ["fake"])
+
+    def test_work_that_names_a_path_of_this_macs_alone_is_never_offered_again(self):
+        """The negative control: a request that cannot run elsewhere has no offer to repeat."""
+        offered = remote.Offer("the command", "`qk admit --here`", lambda host, kept: 0, "it names /private/tmp/x, "
+                               "a path outside the checkout, which another Mac does not have", hosts=("fake",))
+        with farm_fixture.only("fake"), patch.object(remote, "reachable") as reached, \
+                patch("sys.stderr", new_callable=StringIO):
+            offered.make()
+            self.assertIsNone(offered.busy)
+            self.assertIsNone(offered.again())
+        reached.assert_not_called()
 
     def test_one_offer_that_cannot_reach_the_farm_mac_is_followed_by_another_and_recovers(self):
         """vocaro/queuekeeper#25: one probe that timed out kept another Mac out of rotation, said unreachable, until

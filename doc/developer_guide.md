@@ -1322,7 +1322,13 @@ accepted costs of placing by headroom.
 A request keeps its arrival across retries and its place in this Mac's queue across waits. A Mac
 missing one offer, the first included, is asked again within 30 s while the lane waits in this
 Mac's queue; only a second miss in a row counts it unreachable,
-since one slow `ssh true` would otherwise keep a reachable Mac out of rotation for minutes. One Mac of
+since one slow `ssh true` would otherwise keep a reachable Mac out of rotation for minutes. A request
+that began while a Mac could not be reached is therefore not placed for good: it waits in this Mac's queue,
+keeps its arrival, and runs on the Mac once a probe reaches it and it has room (a whole-host lane takes
+its place in that Mac's queue then too, `Places.hold`). A gate already running is never moved. Work that
+cannot run elsewhere (`/private/tmp` or other paths of this Mac's alone, `--here`, `here` lanes) has no
+offer to repeat. `qk run --offload-wait` over several Macs, which never runs here, ends as BUSY when none
+can be reached at its first offer; the merge queue tries it again. One Mac of
 several missed while the others were busy is asked again within 30 s once, and after that with the
 others; `qk queue status` names it. Exclusive
 work parks for up to `EXCLUSIVE_PARK_SECONDS` (900), offered with `--if-free` on the same

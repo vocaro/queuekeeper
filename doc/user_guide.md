@@ -3226,6 +3226,11 @@ against a limit of 90% has 50 points; against a limit of 70%, 30.
 - **No Mac with room**: the lane waits in this Mac's queue and is offered again, every 15 seconds
   at first and at most every two minutes, and runs on whichever Mac admits it first. A lane no
   Mac admits within 90 minutes ends with exit 75.
+- **A Mac that cannot be reached** when a request begins does not decide where it runs. The request
+  waits in this Mac's queue, keeps its place, and is offered to that Mac again within 30 to 60 seconds
+  until a probe reaches it. A whole-host gate that is already running is never moved. Work that names
+  a path of this Mac's alone (such as `/private/tmp`), `--here` and lanes that stay on this Mac are not
+  offered at all.
 - **Exclusive work** sent to another Mac waits up to 15 minutes for a moment it can start at once
   before it joins that Mac's queue, so that Mac keeps taking other work meanwhile.
 - **A gate** that runs its own suites side by side says `"wholeHost": true` and holds a whole Mac, or
