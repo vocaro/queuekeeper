@@ -297,15 +297,21 @@ def runners(processes, root, apart=(), placed=lambda process: True):
     its working directory counts when it names a file there, or a folder by a path with a slash. A process whose only tie is root itself, a
     session's project root passed as an argument or a helper it started there, runs nothing from the tree; a run
     from root, such as `python3 scripts/qk`, names a file below it. A working directory
-    counts only for a process placed says may load code from it; its relative arguments still resolve there."""
+    counts only for a process placed says may load code from it; its relative arguments still resolve there. An
+    open directory that holds a folder of apart, as `.claude` holds a session's worktrees, is passed over too: a
+    handle on a directory, which is all `git fsmonitor--daemon` keeps on the folders above a worktree it watches,
+    loads nothing from the tree, while an open file below it, a working directory or an argument still counts
+    (vocaro/queuekeeper#538)."""
     top = canonical(root)
+    above = [canonical(other).rstrip("/") + "/" for other in apart]
     def below(value):
         return bool(value) and canonical(value) != top and within(value, root) \
             and not any(within(value, other) for other in apart)
     found = []
     for process in processes:
         uses = [(process.cwd, "working directory")] if placed(process) else []
-        uses += [(name, "open file") for name in process.paths]
+        uses += [(name, "open file") for name in process.paths
+                 if not (any(own.startswith(canonical(name).rstrip("/") + "/") for own in above) and os.path.isdir(name))]
         for token in SEPARATORS.split(process.args):
             if token.startswith("/"): uses.append((token, "argument"))
             elif token and not token.startswith("-") and process.cwd and within(process.cwd, root):

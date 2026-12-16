@@ -786,6 +786,32 @@ class SharedCheckout(Fixture):
         self.assertEqual(said.count(f"left {self.repo} as it is: {mq.IN_USE}"), 2)
         self.assertIn(f"stops trying to move {self.repo}: an entry waits", said)
 
+    def test_git_fsmonitor_daemons_watching_session_worktrees_do_not_hold_it_back(self):
+        """vocaro/queuekeeper#538: `git fsmonitor--daemon run` of a session's worktree has the home folder as its
+        working directory and handles on the worktree, `.claude/worktrees`, `.claude` and the checkout's root; those
+        are directories above the worktree, which load nothing. Anything else tied to the tree still holds it back."""
+        worktrees = self.repo / ".claude" / "worktrees"
+        (worktrees / "session").mkdir(parents=True)
+        (self.repo / ".git/info/exclude").write_text(".claude/\n")
+        args = "git -c core.fsmonitor= fsmonitor--daemon run"
+        daemon = mq.disk.Process(
+            pid=51, command="git", cwd=str(self.base), args=args,
+            paths=tuple(str(path) for path in (worktrees / "session", worktrees, self.repo / ".claude", self.repo)))
+        with patch.object(mq.disk, "census", return_value=[daemon]):
+            before, after, main, said = self.land()
+        self.assertEqual(after, main)
+        self.assertIn(f"fast-forwarded {self.repo} from {before[:12]} to {main[:12]}", said)
+        near = {"a working directory in it": mq.disk.Process(pid=52, command="Python", cwd=str(self.repo / "scripts")),
+                "an open file in it": mq.disk.Process(pid=53, command="git", paths=(str(self.repo / ".claude" / "settings.json"),)),
+                "its src open": mq.disk.Process(pid=54, command="git", paths=(str(self.repo / "src"),)),
+                "arguments naming it": mq.disk.Process(pid=55, command="git", args=f"git fsmonitor--daemon run {self.repo}/scripts/qk")}
+        (self.repo / ".claude" / "settings.json").write_text("{}\n")
+        for name, process in near.items():
+            with self.subTest(name), patch.object(mq.disk, "census", return_value=[daemon, process]):
+                before, after, main, said = self.land()
+                self.assertEqual(after, before)
+                self.assertIn(f"left {self.repo} as it is: {mq.IN_USE}: PID {process.pid}", said)
+
     def test_a_signed_launcher_does_not_hold_it_back(self):
         """historical issue 374, #384: a LaunchAgent's launcher names the shared checkout's src/python in its
         arguments and waits on the worker it spawned; it runs nothing from the checkout, so neither the worker's own

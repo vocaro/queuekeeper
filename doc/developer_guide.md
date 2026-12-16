@@ -449,7 +449,9 @@ of a landed commit, a pinned checkout (`offload_host.pinned_checkout`) that noth
 fast-forwards `~/Development/queuekeeper` to `origin/main`, without hooks, only when that checkout
 is on `main`, clean, behind, holds no commit of its own (a commit made there and since landed is
 found by `git cherry` and passed with `git reset --keep`), and no process started from it still
-runs. Sessions under `.claude/worktrees/`, Git's own directory, the signed launcher, and processes
+runs. Sessions under `.claude/worktrees/`, Git's own directory, an open directory that holds one of them
+(`.claude`, as the `git fsmonitor--daemon` of a session's worktree keeps open with `.claude/worktrees`,
+the worktree and the checkout's root; `disk.runners`, vocaro/queuekeeper#538), the signed launcher, and processes
 registered in `queuekeeper-restartable/PID.json` (such as `qk serve`, which execs the new code when
 HEAD moves, and the Apple plugin's `xcodebuild` and `swift` wrappers while their build runs, having
 loaded all they run until it ends) do not count, nor does a shell that started such a process and
