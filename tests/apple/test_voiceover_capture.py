@@ -52,13 +52,47 @@ class LoadingTests(unittest.TestCase):
                       f"{voiceover_capture.API_VERSION + 1} (axverify 9.9)", str(raised.exception))
 
 
-class ProbeTests(unittest.TestCase):
-    def test_one_only_testing_names_the_probe(self):
-        self.assertEqual(voiceover_capture.probe_test(["-skip-testing:A/B", "-only-testing:T/C/m"]), "T/C/m")
+class ChoiceTests(unittest.TestCase):
+    """Whose capture a run's test arguments get."""
+    several = types.SimpleNamespace(capture_tests=None)
 
-    def test_none_or_several_name_no_probe(self):
-        self.assertIsNone(voiceover_capture.probe_test([]))
-        self.assertIsNone(voiceover_capture.probe_test(["-only-testing:A/B/c", "-only-testing:A/B/d"]))
+    def chosen(self, *passed, runner=several):
+        loading = {"side_effect": runner} if isinstance(runner, Exception) else {"return_value": runner}
+        with mock.patch.object(voiceover_capture, "runner", **loading):
+            return voiceover_capture.chosen(list(passed))
+
+    def test_the_selected_tests_are_read_in_either_form_once_each(self):
+        self.assertEqual(voiceover_capture.selected(
+            ["-skip-testing:A/B", "-only-testing:T/C/m", "-only-testing", "T/D", "-only-testing:T/C/m"]), ["T/C/m", "T/D"])
+
+    def test_one_test_needs_only_the_single_test_call(self):
+        older = types.SimpleNamespace()
+        self.assertEqual(self.chosen("-only-testing:T/C/m", runner=older), (older, None))
+
+    def test_one_test_without_the_runner_is_refused(self):
+        with self.assertRaises(voiceover_capture.Unavailable):
+            self.chosen("-only-testing:T/C/m", runner=voiceover_capture.Unavailable("no AXVerify"))
+
+    def test_several_tests_or_one_whole_class_use_a_runner_that_takes_several(self):
+        for passed in (["-only-testing:T/C/m", "-only-testing:T/D"], ["-only-testing:T/C"]):
+            with self.subTest(passed=passed):
+                self.assertEqual(self.chosen(*passed), (self.several, None))
+
+    def test_several_tests_keep_the_own_capture_without_such_a_runner(self):
+        for runner, why in ((types.SimpleNamespace(), "takes one test in a run"),
+                            (voiceover_capture.Unavailable("no AXVerify"), "no AXVerify")):
+            with self.subTest(why=why):
+                found = self.chosen("-only-testing:T/C", runner=runner)
+                self.assertIsNone(found.runner)
+                self.assertIn(why, found.why)
+
+    def test_a_selection_the_runner_does_not_take_keeps_the_own_capture(self):
+        for passed in ([], ["-only-testing:T"], ["-only-testing:T/C/m", "-only-testing:T"], ["-only-testing:T/"],
+                       ["-only-testing:T/S/Nested/m"]):
+            with self.subTest(passed=passed):
+                found = self.chosen(*passed, runner=AssertionError("the runner was loaded"))
+                self.assertIsNone(found.runner)
+                self.assertTrue(found.why)
 
 
 class ResultTests(unittest.TestCase):
@@ -75,8 +109,15 @@ class ResultTests(unittest.TestCase):
             outcome="failed", status=1, reasons=["the probe's test failed", "VoiceOver was not off after the run"])))
 
     def test_a_host_wait_is_named_by_its_skip_reason(self):
-        self.assertEqual(voiceover_capture.host_wait(["host-imposed wait: Unmeasured: the host was busy"]),
-                         ["Unmeasured: the host was busy"])
+        found = capture(outcome="unmeasured", status=3, reasons=["host-imposed wait: Unmeasured: the host was busy"])
+        self.assertEqual(voiceover_capture.host_waits(found, ["T/C/m"]), [("T/C/m", "Unmeasured: the host was busy")])
+
+    def test_a_host_wait_among_several_tests_is_named_with_its_own_test(self):
+        wait = "host-imposed wait: Unmeasured: the host was busy"
+        tests = [types.SimpleNamespace(test="T/C/a", outcome="passed", reasons=()),
+                 types.SimpleNamespace(test="T/C/b", outcome="unmeasured", reasons=(wait,))]
+        found = capture(outcome="unmeasured", status=3, reasons=[f"T/C/b: {wait}"], tests=tests)
+        self.assertEqual(voiceover_capture.host_waits(found, ["T/C"]), [("T/C/b", "Unmeasured: the host was busy")])
 
 
 class WatchedTests(unittest.TestCase):
@@ -92,7 +133,7 @@ class WatchedTests(unittest.TestCase):
         with mock.patch.object(processes, "requested", side_effect=[None, signal.SIGTERM, signal.SIGTERM, signal.SIGTERM]), \
              mock.patch.object(voiceover_capture, "STOP_POLL", 0.01):
             found = voiceover_capture.watched(self.runner(seen), "UDID", ["xcodebuild"], Path("."), deadline=60, kind="phone",
-                                              test="T/C/m", environment={"A": "1"}, header=["DEVICE phone"], bundle=Path("b"))
+                                              tests=["T/C/m"], environment={"A": "1"}, header=["DEVICE phone"], bundle=Path("b"))
         self.assertEqual((found.capture.outcome, found.stopped), ("canceled", signal.SIGTERM))
         self.assertEqual((seen["udid"], seen["kind"], seen["deadline"], seen["environment"], seen["bundle"]),
                          ("UDID", "phone", 60, {"A": "1"}, Path("b")))
@@ -101,9 +142,23 @@ class WatchedTests(unittest.TestCase):
     def test_a_run_nobody_stopped_returns_its_capture_and_no_signal(self):
         runner = types.SimpleNamespace(capture=lambda *a, **k: capture(), Probe=lambda *a: None)
         with mock.patch.object(processes, "requested", return_value=None):
-            found = voiceover_capture.watched(runner, "UDID", ["x"], Path("."), deadline=1, kind="k", test="t",
+            found = voiceover_capture.watched(runner, "UDID", ["x"], Path("."), deadline=1, kind="k", tests=["T/C/m"],
                                               environment={}, header=[], bundle=None)
         self.assertEqual((found.capture.outcome, found.stopped), ("captured", None))
+
+    def test_several_tests_go_to_the_several_test_call_with_the_same_host_waits_and_cancel(self):
+        seen = {}
+        runner = self.runner(seen)
+        runner.capture_tests, runner.capture = runner.capture, None
+        runner.command_selections = lambda command, host_timeouts: (command, host_timeouts)
+        command = ["xcodebuild", "-only-testing:T/C"]
+        with mock.patch.object(processes, "requested", return_value=signal.SIGTERM), \
+             mock.patch.object(voiceover_capture, "STOP_POLL", 0.01):
+            found = voiceover_capture.watched(runner, "UDID", command, Path("."), deadline=60, kind="phone",
+                                              tests=["T/C"], environment={}, header=[], bundle=Path("b"))
+        self.assertEqual((found.capture.outcome, found.stopped), ("canceled", signal.SIGTERM))
+        self.assertEqual(seen["selections"], (command, voiceover_capture.HOST_TIMEOUTS))
+        self.assertNotIn("probe", seen)
 
 
 if __name__ == "__main__":

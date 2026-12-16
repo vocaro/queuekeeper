@@ -1148,12 +1148,48 @@ class SimulatorMatrixTests(unittest.TestCase):
                       "has 2 (axverify 0.0.0-test)", output)
         self.assertFalse((self.state / "simctl.log").exists(), "no member was taken or booted")
 
-    def test_voiceover_with_several_probes_keeps_queuekeepers_own_capture_and_needs_no_axverify(self):
+    def test_voiceover_with_several_tests_or_a_whole_class_runs_them_under_axverify(self):
+        self.add("Project iPhone 17 Pro 1")
+        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        for only in (["-only-testing:A/B/c", "-only-testing:A/D"], ["-only-testing:A/D"]):
+            with self.subTest(only=only):
+                status, output = self.run_matrix("--voiceover", "--", *only, FAKE_VOICEOVER="1")
+                self.assertEqual(status, 0, output)
+                self.assertNotIn("MUTED ", output)
+                self.assertNotIn("own capture", output)
+                transcript = self.root / ".build/simulator-tests/logs/iPhone-17-Pro.transcript.txt"
+                self.assertIn(f"  Transcript: {transcript}", output)
+                for argument in only: self.assertIn(f"SELECTED {argument.split(':', 1)[1]}", transcript.read_text())
+                self.assertIn("VOICEOVER iPhone-17-Pro: 1 lines; VoiceOver off and the volume 0 after the tests", output)
+                self.assert_every_device_returned()
+
+    def test_voiceover_with_several_tests_fails_a_member_that_was_heard_and_reports_a_host_wait(self):
+        self.add("Project iPhone 17 Pro 1")
+        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        several = ["-only-testing:A/B/c", "-only-testing:A/D"]
+        status, output = self.run_matrix("--voiceover", "--", *several, FAKE_VOICEOVER="1", FAKE_UNMUTED="iPad-Air-13-inch-M4")
+        self.assertEqual(status, 1, output)
+        self.assertIn("FAIL iPad-Air-13-inch-M4: the simulator was heard or left speaking", output)
+        status, output = self.run_matrix("--voiceover", "--", *several, FAKE_UNMEASURED="iPad-Air-13-inch-M4")
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertIn("PASS iPhone-17-Pro: Executed 3 tests", output)
+        self.assert_every_device_returned()
+
+    def test_voiceover_with_several_tests_and_an_axverify_that_takes_one_says_it_keeps_its_own_capture(self):
+        self.add("Project iPhone 17 Pro 1")
+        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        status, output = self.run_matrix("--voiceover", "--", "-only-testing:A/B/c", "-only-testing:A/D", FAKE_RUNNER_ONE_TEST="1")
+        self.assertEqual(status, 0, output)
+        self.assertIn("VOICEOVER: Queuekeeper's own capture runs these tests, not AXVerify's: the AXVerify here takes one", output)
+        self.assertIn("MUTED iPhone-17-Pro: VoiceOver's sound cues off", output)
+
+    def test_voiceover_with_several_probes_and_no_axverify_keeps_queuekeepers_own_capture(self):
         self.add("Project iPhone 17 Pro 1")
         self.add("Project iPad Air 13-inch (M4) 1", IPAD)
         status, output = self.run_matrix("--voiceover", "--", "-only-testing:A/B/c", "-only-testing:A/B/d", PYTHONPATH=without_axverify())
         self.assertEqual(status, 0, output)
         self.assertRegex(output, r"MUTED iPhone-17-Pro: VoiceOver's sound cues off")
+        self.assertIn("own capture runs these tests, not AXVerify's: --voiceover needs AXVerify's", output)
         self.assertIn("VOICEOVER iPhone-17-Pro: 0 lines; VoiceOver off and the volume 0 after the tests", output)
         self.assertFalse((self.state / "axverify-imported").exists())
 

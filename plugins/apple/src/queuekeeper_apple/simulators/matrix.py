@@ -11,7 +11,7 @@ free, the next is cloned from that template, or created, and kept in the pool, a
 past the pruning rule's limits are pruned.
 With --app-accessibility each member's app processes get UIKit's and SwiftUI's own accessibility, for tests
 hosted in an app that read system views. With --voiceover each
-member's one probe test, which switches VoiceOver on, runs under AXVerify's simulator runner
+member's selected tests, such as a speech probe's, which switch VoiceOver on, run under AXVerify's simulator runner
 (axverify.voiceover.simulator_runner, imported only then; see voiceover_capture.py), which switches the member's
 VoiceOver sound cues off, holds its volume at 0 before the probe, watches the volume while it runs and
 classifies the run; --voiceover-log also keeps VoiceOver's own log of
@@ -182,7 +182,7 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
                         "accessibility on in each member's app processes once it has booted, for tests hosted in an "
                         "app that read system views; a device whose setting does not read on is unmeasured")
     parser.add_argument("--voiceover", action="store_true", help="for tests that switch VoiceOver on, such as a "
-                        "speech probe's, named by one -only-testing: AXVerify's simulator runner switches each member's "
+                        "speech probe's, named by -only-testing: AXVerify's simulator runner switches each member's "
                         "VoiceOver sound cues off and holds its volume at 0 before the probe, reads it each second "
                         "while it runs, switches off a VoiceOver it left on, and the VOICEOVER_ lines are printed; a "
                         "member that could not be silenced, or was heard, fails. Needs AXVerify (see the user guide)")
@@ -879,11 +879,10 @@ class Run(RunBase):
         return self.silence(kind, device, log) if self.args.voiceover and not self.delegated() else True
 
     def delegated(self):
-        """With --voiceover, whether the probe's capture is AXVerify's runner's: when the test arguments name one
-        probe with a single -only-testing:, which the runner needs to confirm that one test ran. A run that names
-        several, as AXVerify's own voiceover-simulator lane does, keeps Queuekeeper's own capture (silence, heard)
-        until the runner takes more than one test (vocaro/queuekeeper#526). False without --voiceover."""
-        return bool(getattr(self.args, "voiceover", False)) and voiceover_capture.probe_test(self.args.passed) is not None
+        """Whether the tests run under AXVerify's runner, which main chose and loaded for a --voiceover run
+        (voiceover_capture.chosen). A --voiceover run it did not choose the runner for keeps Queuekeeper's own
+        capture (silence, heard). False without --voiceover."""
+        return self.runner is not None
 
     def silence(self, kind, device, log):
         """With --voiceover, VoiceOver's sound cues off and the volume held at 0 before any test runs: a
@@ -955,7 +954,7 @@ class Run(RunBase):
                 self.finish(kind, 1, "the simulator was heard or left speaking: " + "; ".join(problems))
 
     def captured(self, kind, device, command, log, bundle, environment):
-        """With --voiceover, the probe's test run under AXVerify's runner in place of processes.run: it switches
+        """With --voiceover, the selected tests run under AXVerify's runner in place of processes.run: it switches
         the member's sound cues off and holds its volume at 0 before the probe, watches the volume while the probe
         runs, switches off a VoiceOver the probe left on and classifies the run. Returns (status, Capture), the
         status being what the rest of the test's reading takes for xcodebuild's own: 0 for a valid capture or a
@@ -963,11 +962,10 @@ class Run(RunBase):
         run stopped at its deadline raises processes.TimedOut, and one canceled by a stop signal raises
         processes.Interrupted, once the member's state is as the runner left it. The probe's VOICEOVER_ lines are
         said after its result, so that a run whose result is its output carries the transcript."""
-        module = self.runner or voiceover_capture.runner()
-        test = voiceover_capture.probe_test(self.args.passed)
         found = voiceover_capture.watched(
-            module, device.udid, command, self.logs, deadline=self.args.test_timeout, kind=kind, test=test,
-            environment=environment, header=[f"DEVICE {kind} ({device.udid})"], bundle=bundle)
+            self.runner, device.udid, command, self.logs, deadline=self.args.test_timeout, kind=kind,
+            tests=voiceover_capture.selected(self.args.passed), environment=environment,
+            header=[f"DEVICE {kind} ({device.udid})"], bundle=bundle)
         capture = found.capture
         if capture.started:
             lines = voiceover_capture.phrases(log.read_text(errors="replace") if log.exists() else "")
@@ -1123,8 +1121,8 @@ class Run(RunBase):
         unmeasured = [*console, *from_bundle]
         if capture is not None and capture.status == lane_results.UNMEASURED and not unmeasured:
             # The runner's host-imposed wait, when the bundle and the console show no skip to read it from.
-            unmeasured = [f"{kind}: -[{voiceover_capture.probe_test(args.passed)}] : {UNMEASURED_SKIP} {reason}"
-                          for reason in voiceover_capture.host_wait(capture.reasons)]
+            unmeasured = [f"{kind}: -[{test}] : {UNMEASURED_SKIP} {reason}" for test, reason in
+                          voiceover_capture.host_waits(capture, voiceover_capture.selected(args.passed))]
         cases, interruption = None, None
         # Parallel XCTest workers use clones, so their destination is not one simulator.
         if (cleanup is None and status and failed and recorded is not None and executed >= failed and not args.workers
@@ -1618,13 +1616,15 @@ def main(argv, project=None):
               file=sys.stderr)
         return 2
     run = Run(args)
-    if run.delegated():
+    own_capture = None
+    if args.voiceover:
         # Before any member is taken: a run that cannot capture would hold them, boot them and build for nothing.
-        try: run.runner = voiceover_capture.runner()
+        try: run.runner, own_capture = voiceover_capture.chosen(args.passed)
         except voiceover_capture.Unavailable as error:
             print(f"queuekeeper simulator-tests: {error}", file=sys.stderr)
             return 2
     run.logs.mkdir(parents=True, exist_ok=True)
+    if own_capture: run.say(f"VOICEOVER: Queuekeeper's own capture runs these tests, not AXVerify's: {own_capture}")
     # Names only: a value can be private, and the log travels.
     if args.forward_env:
         names = sorted(forwarded(args.forward_env, os.environ))

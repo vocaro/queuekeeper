@@ -1,7 +1,7 @@
 """`qk simulator-tests --voiceover`'s live capture, delegated to AXVerify's simulator runner.
 
-The runner, `axverify.voiceover.simulator_runner`, takes a booted member this run holds and its probe's
-`xcodebuild test-without-building` command; it switches VoiceOver's sound cues off, holds the volume at 0,
+The runner, `axverify.voiceover.simulator_runner`, takes a booted member this run holds and its tests'
+`xcodebuild test-without-building` command, for one test (`capture`) or several (`capture_tests`); it switches VoiceOver's sound cues off, holds the volume at 0,
 watches it while the probe runs, stops the probe at its deadline or on a cancel, switches off a VoiceOver the
 probe left on, writes KIND.log and KIND.transcript.txt, and classifies the run. Admission, leases, boot, the
 result bundle's reading and the lane's records stay in matrix.py. The runner is AXVerify's, so it is imported
@@ -57,11 +57,41 @@ def runner():
     return module
 
 
-def probe_test(passed):
-    """The one test `-only-testing:` names among the test arguments, or None when they name none or several: the
-    runner confirms that exactly one test ran."""
-    named = [word.split(":", 1)[1] for word in passed if word.startswith("-only-testing:")]
-    return named[0] if len(named) == 1 else None
+def selected(passed):
+    """The tests `-only-testing` names among the test arguments, in order and each once."""
+    found = [word.split(":", 1)[1] for word in passed if word.startswith("-only-testing:")]
+    found += [value for flag, value in zip(passed, passed[1:]) if flag == "-only-testing"]
+    return list(dict.fromkeys(found))
+
+
+def one_test(tests):
+    """Whether the selection is one test, TARGET/CLASS/METHOD, which the runner's `capture` takes. A whole class
+    is not: `capture` would wait for the end of a test of the class's name, which never comes."""
+    return len(tests) == 1 and tests[0].count("/") == 2
+
+
+class Choice(NamedTuple):
+    """What chosen returns: the runner module, or None when Queuekeeper's own capture runs the tests, and why."""
+    runner: object
+    why: str | None
+
+
+def chosen(passed):
+    """Whose capture a --voiceover run with these test arguments uses. One test needs the runner, so Unavailable
+    is raised without it. Several tests, or a whole class, use the runner's `capture_tests` where AXVerify has it,
+    and Queuekeeper's own capture otherwise, as does a selection `capture_tests` does not take."""
+    tests = selected(passed)
+    if one_test(tests): return Choice(runner(), None)
+    if not tests: return Choice(None, "no -only-testing names the tests")
+    for test in tests:
+        parts = test.split("/")
+        if len(parts) not in (2, 3) or not all(parts):
+            return Choice(None, f"{test} names neither TARGET/CLASS nor TARGET/CLASS/METHOD")
+    try: module = runner()
+    except Unavailable as error: return Choice(None, str(error))
+    if not hasattr(module, "capture_tests"):
+        return Choice(None, "the AXVerify here takes one test in a run; update its checkout to capture several")
+    return Choice(module, None)
 
 
 class Result(NamedTuple):
@@ -70,8 +100,8 @@ class Result(NamedTuple):
     stopped: int | None
 
 
-def watched(module, udid, command, output, *, deadline, kind, test, environment, header, bundle):
-    """Run the probe under the runner, which holds the cues and the mute, and return a Result. A stop signal
+def watched(module, udid, command, output, *, deadline, kind, tests, environment, header, bundle):
+    """Run the selected tests under the runner, which holds the cues and the mute, and return a Result. A stop signal
     Queuekeeper's run received (processes.requested) sets the runner's cancel event, which stops the probe and
     cleans up the member, so that the signal ends the run after it returns; the runner never releases the
     member."""
@@ -84,9 +114,13 @@ def watched(module, udid, command, output, *, deadline, kind, test, environment,
     watcher = threading.Thread(target=watch, daemon=True)
     watcher.start()
     try:
-        capture = module.capture(udid, command, output, deadline=deadline, kind=kind, bundle=bundle, cancel=cancel,
-                                 environment=environment, header=header,
-                                 probe=module.Probe(test, HOST_TIMEOUTS), say=lambda *_: None)
+        options = dict(deadline=deadline, kind=kind, bundle=bundle, cancel=cancel, environment=environment,
+                       header=header, say=lambda *_: None)
+        if one_test(tests):
+            capture = module.capture(udid, command, output, probe=module.Probe(tests[0], HOST_TIMEOUTS), **options)
+        else:
+            capture = module.capture_tests(udid, command, output,
+                                           selections=module.command_selections(command, HOST_TIMEOUTS), **options)
     finally:
         finished.set()
         watcher.join(timeout=5)
@@ -101,9 +135,12 @@ def heard(capture):
     return list(capture.unmuted) + [reason for reason in capture.reasons if reason.startswith(hold)]
 
 
-def host_wait(reasons):
-    """The skip reasons of an unmeasured run that waited for the host, as the runner words them."""
-    return [reason.removeprefix("host-imposed wait: ") for reason in reasons]
+def host_waits(capture, tests):
+    """(test, skip reason) for each wait the host imposed on an unmeasured run, as the runner words them. A run
+    of several tests gives each test's own reasons; a run of one gives them as the run's."""
+    if one_test(tests): waited = [(tests[0], capture.reasons)]
+    else: waited = [(each.test, each.reasons) for each in capture.tests if each.outcome == "unmeasured"]
+    return [(test, reason.removeprefix("host-imposed wait: ")) for test, reasons in waited for reason in reasons]
 
 
 def phrases(text):
