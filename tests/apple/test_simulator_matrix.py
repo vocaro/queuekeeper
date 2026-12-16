@@ -22,6 +22,10 @@ import host_isolation
 from host_isolation import stretched
 
 ENG = Path(__file__).resolve().parents[2] / "scripts/qk"
+# A stand-in for AXVerify's package, which a --voiceover run imports and an ordinary run never does.
+FAKE_AXVERIFY = Path(__file__).resolve().parents[1] / "test_support/fake_axverify"
+PROBE = "Package-Tests/Probe/testCaptureNavigation"
+ONLY = f"-only-testing:{PROBE}"
 
 
 class Followed:
@@ -409,6 +413,7 @@ class SimulatorMatrixTests(unittest.TestCase):
                             "PATH": f"{tools}:{Path(sys.executable).parent}:/usr/bin:/bin", "FAKE_STATE": str(self.state),
                             "HEAVY_SLOT_DIR": str(self.root / "slots"), "QUEUEKEEPER_GATE_LOCK_FILE": str(self.root / "gate"),
                             "QUEUEKEEPER_DEVICE_RECORD": str(self.record), "QUEUEKEEPER_DEVICE_OWNER": "matrix-tests",
+                            "PYTHONPATH": str(FAKE_AXVERIFY),
                             # Devices that should meet wait for each other this long, stretched by load.
                             "FAKE_MEET_LIMIT": str(stretched(60))}
 
@@ -1081,7 +1086,7 @@ class SimulatorMatrixTests(unittest.TestCase):
     def test_voiceover_silences_each_member_before_its_tests_and_fails_one_that_was_heard(self):
         iphone = self.add("Project iPhone 17 Pro 1")
         ipad = self.add("Project iPad Air 13-inch (M4) 1", IPAD)
-        status, output = self.run_matrix("--voiceover", FAKE_MEET="2", FAKE_VOICEOVER="1",
+        status, output = self.run_matrix("--voiceover", "--", ONLY, FAKE_MEET="2", FAKE_VOICEOVER="1",
                                          FAKE_UNMUTED="iPad-Air-13-inch-M4", FAKE_VOICEOVER_LEFT_ON="iPad-Air-13-inch-M4")
         self.assertEqual(status, 1, output)
         simctl = (self.state / "simctl.log").read_text().splitlines()
@@ -1092,54 +1097,72 @@ class SimulatorMatrixTests(unittest.TestCase):
             calls = self.devicectl(udid)
             self.assertEqual(calls[0], f"settings audio --device {udid} --volume 0")
             self.assertGreaterEqual(len([call for call in calls if call.startswith("info audio")]), 20)
-            self.assertRegex(output, rf"MUTED {kind}: VoiceOver's sound cues off; SpringBoard published the volume "
-                             r"after \d+s; the volume read 0 20 times in a row "
-                             r"in \d+s; hold ended at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
-            self.assertLess(output.index(f"MUTED {kind}"), output.index(f"TEST {kind}"))
+            self.assertLess(output.index(f"TEST {kind}"), output.index(f"VOICEOVER {kind}"))
+            # The runner's transcript is kept beside the log.
+            self.assertTrue((self.root / f".build/simulator-tests/logs/{kind}.transcript.txt").is_file())
             # The probe's phrases reach the run's own output.
             self.assertIn(f"{kind} VOICEOVER_EVENT 2026-11-06T00:00:00.000Z touch: One Button", output)
         self.assertIn("PASS iPhone-17-Pro: Executed 3 tests", output)
         self.assertIn("VOICEOVER iPhone-17-Pro: 1 lines; VoiceOver off and the volume 0 after the tests", output)
         # The negative control: the iPad's volume came back while its tests ran and they left VoiceOver on.
-        self.assertRegex(output, r"FAIL iPad-Air-13-inch-M4: the simulator was heard or left speaking: \S+ UNMUTED "
-                                 r"the volume was 60; muted again; VoiceOver was left on; it has been switched off")
-        self.assertRegex(output, r"VOICEOVER iPad-Air-13-inch-M4: [^\n]*; first volume watch check at "
-                                 r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
+        self.assertRegex(output, r"FAIL iPad-Air-13-inch-M4: the simulator was heard or left speaking; the probe's test "
+                                 r"failed; VoiceOver was not off after the run; the mute was not held")
+        self.assertRegex(output, r"VOICEOVER iPad-Air-13-inch-M4: \d+ lines; \S+ UNMUTED the volume was 60; muted again")
         self.assertFalse(self.devices()["Project iPad Air 13-inch (M4) 1"]["voiceover"])
         self.assert_every_device_returned()
 
-    def test_volume_watch_keeps_the_time_of_its_first_attempt_even_without_a_reading(self):
-        run = matrix.Run(SimpleNamespace(logs=self.root))
-        device = SimpleNamespace(udid="simulator")
-        held = "2026-11-06T00:00:20.000Z"
-        first = "2026-11-06T00:01:30.000Z"
-        unread = "2026-11-06T00:01:35.000Z"
-        event = mock.Mock()
-        event.wait.side_effect = [False, False, True]
-        thread = mock.Mock()
-        watch = SimpleNamespace(Event=lambda: event, Thread=thread)
-        with mock.patch.object(matrix, "threading", watch), \
-             mock.patch.object(matrix.speech, "silence_cues", return_value=True), \
-             mock.patch.object(matrix.speech, "hold_mute", return_value=matrix.speech.MuteHold(20, [], 0)), \
-             mock.patch.object(matrix.speech, "state", side_effect=[RuntimeError("no volume reading"),
-                              {"volume": 0}, {"enabled": False}, {"volume": 0}]), \
-             mock.patch.object(matrix.speech, "now", side_effect=[held, first, unread]) as clock, \
-             mock.patch.object(run, "say") as say:
-            self.assertTrue(run.silence("phone", device, self.root / "phone.log"))
-            with run.heard("phone", device):
-                thread.call_args.kwargs["target"]()
-        self.assertEqual(clock.call_count, 3)
-        self.assertTrue(say.call_args_list[0].args[0].endswith(f"hold ended at {held}"))
-        say.assert_called_with("VOICEOVER phone: 0 lines; VoiceOver off and the volume 0 after the tests; "
-                               f"1 volume checks got no reading; first volume watch check at {first}")
-
     def test_voiceover_whose_cues_cannot_be_switched_off_runs_no_test_on_that_member(self):
         # The iPad's write is taken and the switch still reads unset, so its VoiceOver would play cues.
-        status, output = self.run_matrix("--voiceover", FAKE_DEFAULTS_IGNORED="iPad-Air-13-inch-M4")
+        status, output = self.run_matrix("--voiceover", "--", ONLY, FAKE_DEFAULTS_IGNORED="iPad-Air-13-inch-M4")
         self.assertEqual(status, 1, output)
         self.assertIn("FAIL iPad-Air-13-inch-M4: VoiceOver's sound cues could not be switched off", output)
         self.assertIn("PASS iPhone-17-Pro: Executed 3 tests", output)
         self.assertEqual(len([call for call in self.calls() if call[0] == "test-without-building"]), 1)
+        self.assert_every_device_returned()
+
+    def test_voiceover_without_axverify_fails_before_any_member_is_taken(self):
+        self.add("Project iPhone 17 Pro 1")
+        status, output = self.run_matrix("--voiceover", "--", ONLY, PYTHONPATH="")
+        self.assertEqual(status, 2, output)
+        self.assertIn("AXVerify is not installed here", output)
+        self.assertIn("axverify.queuekeeper_extension", output)
+        self.assertFalse((self.state / "simctl.log").exists(), "no member was taken or booted")
+        self.assertFalse((self.state / "xcodebuild.log").exists(), "nothing was built")
+
+    def test_voiceover_with_an_incompatible_axverify_fails_before_any_member_is_taken(self):
+        self.add("Project iPhone 17 Pro 1")
+        status, output = self.run_matrix("--voiceover", "--", ONLY, FAKE_RUNNER_API="2")
+        self.assertEqual(status, 2, output)
+        self.assertIn("needs AXVerify's axverify.voiceover.simulator_runner with API_VERSION 1, and the AXVerify here "
+                      "has 2 (axverify 0.0.0-test)", output)
+        self.assertFalse((self.state / "simctl.log").exists(), "no member was taken or booted")
+
+    def test_voiceover_with_several_probes_keeps_queuekeepers_own_capture_and_needs_no_axverify(self):
+        self.add("Project iPhone 17 Pro 1")
+        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        status, output = self.run_matrix("--voiceover", "--", "-only-testing:A/B/c", "-only-testing:A/B/d", PYTHONPATH="")
+        self.assertEqual(status, 0, output)
+        self.assertRegex(output, r"MUTED iPhone-17-Pro: VoiceOver's sound cues off")
+        self.assertIn("VOICEOVER iPhone-17-Pro: 0 lines; VoiceOver off and the volume 0 after the tests", output)
+        self.assertFalse((self.state / "axverify-imported").exists())
+
+    def test_an_ordinary_run_never_loads_axverify_and_a_voiceover_run_does(self):
+        self.add("Project iPhone 17 Pro 1")
+        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        status, output = self.run_matrix()
+        self.assertEqual(status, 0, output)
+        self.assertFalse((self.state / "axverify-imported").exists())
+        status, output = self.run_matrix("--voiceover", "--", ONLY)
+        self.assertEqual(status, 0, output)
+        self.assertTrue((self.state / "axverify-imported").exists())
+
+    def test_a_voiceover_probe_that_waited_for_the_host_is_unmeasured(self):
+        self.add("Project iPhone 17 Pro 1")
+        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        status, output = self.run_matrix("--voiceover", "--", ONLY, FAKE_UNMEASURED="iPad-Air-13-inch-M4")
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertIn("UNMEASURED iPad-Air-13-inch-M4: Executed 3 tests", output)
+        self.assertIn("PASS iPhone-17-Pro: Executed 3 tests", output)
         self.assert_every_device_returned()
 
     def test_voiceover_runs_one_test_process_on_each_member(self):
@@ -1169,7 +1192,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         # One an earlier run left is not passed off as this run's.
         logs.mkdir(parents=True)
         (logs / "iPad-Air-13-inch-M4.voiceover.log").write_text("an earlier run's\n")
-        status, output = self.run_matrix("--voiceover", "--voiceover-log", FAKE_VOICEOVER="1",
+        status, output = self.run_matrix("--voiceover", "--voiceover-log", "--", ONLY, FAKE_VOICEOVER="1",
                                          FAKE_TEST_FAIL="iPad-Air-13-inch-M4")
         self.assertEqual(status, 1, output)
         self.assert_streams_ended(iphone, ipad)
@@ -1181,7 +1204,6 @@ class SimulatorMatrixTests(unittest.TestCase):
             self.assertNotIn("an earlier run's", text)
             self.assertIn(f"VOICEOVER LOG {kind}: streaming into {kept}", output)
             self.assertIn(f"VOICEOVER LOG {kind}: 6 lines in {kept}", output)
-            self.assertLess(output.index(f"MUTED {kind}"), output.index(f"TEST {kind}"))
         # A failed member's stream ends as a passed one's does.
         self.assertIn("FAIL iPad-Air-13-inch-M4: the tests failed", output)
         self.assertIn("PASS iPhone-17-Pro: Executed 3 tests", output)
@@ -1189,7 +1211,7 @@ class SimulatorMatrixTests(unittest.TestCase):
 
     def test_voiceover_log_speech_keeps_only_the_speech_requests(self):
         iphone = self.add("Project iPhone 17 Pro 1")
-        status, output = self.run_series("--voiceover", "--voiceover-log", "speech")
+        status, output = self.run_series("--voiceover", "--voiceover-log", "speech", "--", ONLY)
         self.assertEqual(status, 0, output)
         self.assert_streams_ended(iphone)
         kept = self.root / ".build/simulator-tests/logs/iPhone-17-Pro.voiceover.log"
@@ -1203,7 +1225,7 @@ class SimulatorMatrixTests(unittest.TestCase):
 
     def test_voiceover_log_is_kept_for_each_run_of_a_series(self):
         iphone = self.add("Project iPhone 17 Pro 1")
-        status, output = self.run_series("--voiceover", "--voiceover-log", "--repeat", "2")
+        status, output = self.run_series("--voiceover", "--voiceover-log", "--repeat", "2", "--only", PROBE)
         self.assertEqual(status, 0, output)
         for run in (1, 2):
             self.assertIn("SEND req:", (self.root / f".build/simulator-tests/logs/iPhone-17-Pro-run{run}.voiceover.log")
@@ -1222,7 +1244,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         ipad = self.add("Project iPad Air 13-inch (M4) 1", IPAD)
         command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project",
-                   "--voiceover", "--voiceover-log"]
+                   "--voiceover", "--voiceover-log", "--", ONLY]
         # Three devices never meet, so both runs test until the stop.
         process = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    env={**self.environment, "FAKE_MEET": "3", "FAKE_MEET_LIMIT": str(stretched(600))},
@@ -1406,7 +1428,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         ipad = self.add("Project iPad Air 13-inch (M4) 1", IPAD)
         results = self.root / "lane-results"
         status, output = self.run_matrix(
-            "--voiceover", wait_for_fake_boot=True, FAKE_VOICEOVER="1", FAKE_VOICEOVER_LEFT_ON="iPad-Air-13-inch-M4",
+            "--voiceover", "--", ONLY, wait_for_fake_boot=True, FAKE_VOICEOVER="1", FAKE_VOICEOVER_LEFT_ON="iPad-Air-13-inch-M4",
             FAKE_XCTEST_INTERRUPTION=json.dumps({"iPad-Air-13-inch-M4": "crash"}), QUEUEKEEPER_RESULTS_DIR=str(results))
         self.assertEqual(status, lane_results.UNMEASURED, output)
         self.assertIn("UNMEASURED iPad-Air-13-inch-M4: the simulator's testmanagerd crashed during testing", output)
@@ -1416,7 +1438,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         kept = json.loads((results / "simulator-tests/iPad-Air-13-inch-M4.json").read_text())
         self.assertEqual((kept["status"], kept["tests"][0]["outcome"]), (lane_results.UNMEASURED, "unmeasured"))
         self.assertNotIn("failures", [entry.name for entry in results.iterdir()])
-        self.assertIn("VoiceOver was left on; it has been switched off", output)
+        self.assertIn("VoiceOver was not off after the run", output)
         self.assertIn(f"settings voiceover --device {ipad} --disable", self.devicectl(ipad))
         self.assertFalse(self.devices()["Project iPad Air 13-inch (M4) 1"]["voiceover"])
         self.assert_every_device_returned()

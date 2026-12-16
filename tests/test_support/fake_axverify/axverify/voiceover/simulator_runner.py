@@ -1,0 +1,109 @@
+"""The runner's interface (API_VERSION 1), over Queuekeeper's own mute helpers and the tests' stand-in simulators.
+
+capture runs the probe's command on the booted member as AXVerify's does: sound cues off and the mute held before
+it, the volume read each second while it runs, a stop at the deadline or on `cancel`, VoiceOver switched off after.
+It judges the run by the command's exit status instead of reading a test's end from its log, and it writes the
+same two files, KIND.log and KIND.transcript.txt. FAKE_RUNNER_API gives another API_VERSION."""
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import signal
+import subprocess
+import threading
+import time
+from types import SimpleNamespace
+
+from queuekeeper_apple.simulators import speech
+
+API_VERSION = int(os.environ.get("FAKE_RUNNER_API", "1"))
+OUTCOMES = ("captured", "failed", "unmeasured", "canceled")
+
+
+@dataclass(frozen=True)
+class Probe:
+    test: str
+    host_timeouts: tuple = ()
+
+
+@dataclass
+class Capture:
+    outcome: str
+    status: int
+    reasons: list
+    lines: list
+    transcript: Path
+    log: Path
+    bundle: Path
+    phrases: list
+    source: str
+    unmuted: list
+    unread: list
+    started: bool
+    seconds: float
+
+
+def finish(outcome, status, reasons, **kept):
+    return Capture(outcome, status, reasons, [], kept["transcript"], kept["log"], kept.get("bundle"), kept.get("phrases", []),
+                   "xcodebuild's output", kept.get("unmuted", []), kept.get("unread", []), kept["started"], kept.get("seconds", 0.0))
+
+
+def capture(udid, command, output, *, deadline, probe, kind=None, bundle=None, grace=120, cancel=None, environment=None,
+            header=(), silence=True, **_):
+    output = Path(output)
+    kind = kind or udid
+    log, transcript = output / f"{kind}.log", output / f"{kind}.transcript.txt"
+    log.unlink(missing_ok=True)
+    cancel = cancel or threading.Event()
+    kept = dict(log=log, transcript=transcript, bundle=bundle)
+    notes = [f"{speech.now()} PROBE {probe.test}", *(f"{speech.now()} {line}" for line in header)]
+    def written(result, *lines):
+        transcript.write_text("\n".join([*notes, *lines]) + "\n")
+        return result
+    if silence:
+        try: off, why = speech.silence_cues(udid), "it did not read back off"
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error: off, why = False, str(error).strip()
+        if not off:
+            reason = f"VoiceOver's sound cues could not be switched off ({why}), so the probe did not start"
+            return written(finish("unmeasured", 125, [reason], started=False, **kept), reason)
+        try: speech.hold_mute(udid)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+            reason = f"the simulator could not be muted ({error}), so the probe did not start"
+            return written(finish("unmeasured", 125, [reason], started=False, **kept), reason)
+    if cancel.is_set():
+        return written(finish("canceled", 130, ["the run was canceled before the probe started"], started=False, **kept))
+    session = SimpleNamespace(udid=udid, unmuted=[], unread=[])
+    with log.open("wb") as written_log:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=written_log, stderr=subprocess.STDOUT,
+                                   start_new_session=True, env={**os.environ, **(environment or {})})
+    began, ended = time.monotonic(), None
+    while process.poll() is None:
+        if cancel.is_set(): ended = "canceled"
+        elif time.monotonic() - began >= deadline: ended = "deadline"
+        if ended:
+            speech.stop(process)
+            break
+        speech.keep_muted(session)
+        cancel.wait(1)
+    speech.keep_muted(session)
+    problems = []
+    try:
+        if speech.state(udid, "voiceover")["enabled"]:
+            still = speech.state(udid, "voiceover", "--disable")["enabled"]
+            problems.append("VoiceOver was not off after the run")
+            if still: problems.append("VoiceOver could not be switched off")
+        if speech.state(udid, "audio")["volume"] != 0 or session.unmuted:
+            problems.append("the mute was not held")
+    except (RuntimeError, ValueError, KeyError) as error:
+        problems.append(f"VoiceOver's state is unknown: {error}")
+    text = log.read_text(errors="replace") if log.exists() else ""
+    phrases = [line.removeprefix("VOICEOVER_EVENT ") for line in text.splitlines() if line.startswith("VOICEOVER_EVENT ")]
+    kept.update(started=True, phrases=phrases, unmuted=session.unmuted, unread=session.unread, seconds=time.monotonic() - began)
+    if ended == "canceled": result = finish("canceled", 130, ["the run was canceled", *problems], **kept)
+    elif ended == "deadline" and not problems: result = finish("unmeasured", 124, [f"the run reached its deadline of {deadline:g} s"], **kept)
+    elif process.returncode == 0 and not problems and "Test skipped - Unmeasured:" in text:
+        reasons = [f"host-imposed wait: {line.split('Unmeasured: ', 1)[1]}" for line in text.splitlines()
+                   if "Test skipped - Unmeasured: " in line]
+        result = finish("unmeasured", 3, reasons, **kept)
+    elif process.returncode == 0 and not problems: result = finish("captured", 0, [], **kept)
+    else: result = finish("failed", 1, ["the probe's test failed", *problems], **kept)
+    return written(result, *(f"{speech.now()} {line}" for line in phrases + session.unmuted))
