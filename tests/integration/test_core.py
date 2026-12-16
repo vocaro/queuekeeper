@@ -8,6 +8,7 @@ import os
 import pwd
 import re
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -3278,6 +3279,28 @@ class ResourceTests(unittest.TestCase):
             # The policy goes to stderr, leaving stdout to the command.
             self.assertEqual(policy.call_args.args, (root.resolve(), error))
         return result, policy, json.loads(receipt.read_text()) if receipt.exists() else None
+
+    def test_admit_refuses_a_bare_word_that_asks_qk_before_any_request_is_made(self):
+        # `qk admit status` is a slip for `qk admissions now`, not a command named status (vocaro/queuekeeper#537).
+        for words in (["status"], ["now"], ["queue", "status"], ["admissions", "now"]):
+            with self.subTest(words=words), patch.object(cli, "admit_report") as reported, \
+                    patch.object(resources, "Admission") as requested, contextlib.redirect_stderr(StringIO()) as said:
+                root = Path(self.temp.name)
+                (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Admit"}))
+                with self.assertRaises(SystemExit) as stopped: cli.main(["--project", str(root), "admit", *words])
+                self.assertEqual(stopped.exception.code, cli.USAGE)
+                self.assertFalse(reported.called or requested.called)
+                self.assertIn("qk admissions now", said.getvalue())
+                self.assertIn(f"qk admit -- {shlex.join(words)}", said.getvalue())
+
+    def test_admit_still_runs_a_command_named_status_after_the_separator_and_a_bare_real_executable(self):
+        self.assertIsNone(cli.admit_slip([sys.executable, "-c", "pass"], {"status", "queue"}))
+        self.assertIsNone(cli.admit_slip(["./status"], {"status"}))
+        self.assertIsNone(cli.admit_slip(["ls"], {"ls"}))
+        self.assertIsNone(cli.admit_slip(["build-it"], {"status"}))
+        with patch.object(cli, "admit_report", return_value=0) as reported:
+            self.assertEqual(self.admit("--", "status")[0], 0)
+        self.assertTrue(reported.called)
 
     def test_admit_stops_a_command_at_its_time_limit_and_leaves_it_unmeasured(self):
         hung = ["--", sys.executable, "-c", "import time; time.sleep(60)"]
