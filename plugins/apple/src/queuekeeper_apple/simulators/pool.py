@@ -32,7 +32,7 @@ import argparse
 import contextlib
 import ctypes
 import ctypes.util
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import errno
 import json
@@ -122,6 +122,10 @@ BOOT_ERROR_SHOWN = 2000
 # views (AccessibilitySnapshot.readsSystemViews). Apple documents no such key: verified on the iOS 27.2
 # simulator, runtime build 24B8117, and checked again by the OS-drift procedure.
 APP_ACCESSIBILITY_DOMAIN, APP_ACCESSIBILITY_KEY = "com.apple.Accessibility", "ApplicationAccessibilityEnabled"
+# Seconds the setting is written and read again for while it does not read as asked, and between tries. On a busy
+# host it read unset once just after it was written, on two members in each of two gates, with the cause not known
+# (vocaro/queuekeeper#542).
+APP_ACCESSIBILITY_LIMIT, APP_ACCESSIBILITY_RETRY = 60, 2
 
 
 def qualified(prefix, name):
@@ -531,6 +535,8 @@ class Lease:
     kept: bool = False
     cloned: str = None
     reset: str = None
+    # Why a boot that finished gave no member to use.
+    unusable: str = field(default=None, compare=False)
 
 
 class Pool(Holds):
@@ -1401,10 +1407,11 @@ def take_booted(pool, device_type, runtime, *, purpose, boot_timeout, stopped, f
             raise
         if status is None:
             return lease, None
-        pool.release(lease, outcome=failed(status))
+        pool.release(lease, outcome=f"It booted, but {lease.unusable}" if lease.unusable else failed(status))
         tried.add(lease.udid)
         if attempt < attempts:
-            pool.log(f"{lease.key} did not finish booting (status {status}), so another member is taken "
+            pool.log(f"{lease.key} " + (f"booted, but {lease.unusable}" if lease.unusable else
+                                        f"did not finish booting (status {status})") + ", so another member is taken "
                      f"(attempt {attempt + 1} of {attempts})")
     return lease, status
 
@@ -1429,7 +1436,8 @@ def member(name, device_type, runtime, *, purpose, owner=None, boot_timeout=600,
                                 attempts=attempts, keep_state=keep_state, erase=erase,
                                 app_accessibility=app_accessibility)
     if booted == lane_results.UNMEASURED:
-        raise BootTimedOut(f"{lease.key} did not finish booting within {boot_timeout}s")
+        raise BootTimedOut(f"{lease.key} booted, but {lease.unusable}" if lease.unusable else
+                           f"{lease.key} did not finish booting within {boot_timeout}s")
     if booted is not None:
         raise RuntimeError(f"{lease.key} failed to boot (status {booted})")
     status = "stopped"
@@ -1442,29 +1450,40 @@ def member(name, device_type, runtime, *, purpose, owner=None, boot_timeout=600,
         raise ReleaseUnconfirmed(f"{lease.key} could not be confirmed shut down; its reservation is kept for recovery")
 
 
-def set_app_accessibility(run, udid, enabled, *, kept):
+def set_app_accessibility(run, udid, enabled, *, kept, say=None, clock=time.monotonic, sleep=time.sleep):
     """Give a booted member's app processes UIKit's and SwiftUI's own accessibility, or not; None when the
     setting reads as asked, else why not. run is simctl's stand-in, as Pool.run.
 
     Asked for, the setting is written on every boot and read back as 1: a reset copies the template's data,
     which never holds it, and an erase clears it, so neither carries it from one take to the next. Not asked
     for, nothing is written, since the reset and the erase leave it unset, except on a member that kept its
-    state, where an earlier holder's setting is deleted, so that a lane reads system views only when it asks."""
+    state, where an earlier holder's setting is deleted, so that a lane reads system views only when it asks.
+
+    A setting that does not read as asked is written and read again for APP_ACCESSIBILITY_LIMIT seconds. say is
+    given each such try, with both commands' exit status, seconds and error."""
     domain, key = APP_ACCESSIBILITY_DOMAIN, APP_ACCESSIBILITY_KEY
-    if enabled:
-        written = run("spawn", udid, "defaults", "write", domain, key, "-bool", "true", timeout=30)
-    elif kept:
-        # A key that is already absent fails the delete, which the reading below then confirms.
-        written = run("spawn", udid, "defaults", "delete", domain, key, timeout=30)
-    else:
-        return None
-    read = run("spawn", udid, "defaults", "read", domain, key, timeout=30)
-    value = read.stdout.strip() if read.returncode == 0 else None
-    if value == ("1" if enabled else None):
-        return None
-    if enabled and written.returncode != 0:
-        return f"simctl spawn defaults write exited {written.returncode}: {written.stderr.strip()}"
-    return f"{domain} {key} reads {value!r} after it was " + ("written true" if enabled else "deleted")
+    if enabled: change = ("write", domain, key, "-bool", "true")
+    # A key that is already absent fails the delete, which the reading below then confirms.
+    elif kept: change = ("delete", domain, key)
+    else: return None
+    def defaults(verb, *arguments):
+        began = clock()
+        result = run("spawn", udid, "defaults", verb, *arguments, timeout=30)
+        return result, (f"`defaults {verb}` exited {result.returncode} after {clock() - began:.1f} s: "
+                        f"{' '.join((result.stderr or '').split()) or 'no error text'}")
+    started, tries = clock(), 0
+    while True:
+        tries += 1
+        _, changed = defaults(*change)
+        read, reading = defaults("read", domain, key)
+        value = read.stdout.strip() if read.returncode == 0 else None
+        if value == ("1" if enabled else None): return None
+        why = f"{domain} {key} reads {value!r} after it was {'written true' if enabled else 'deleted'}"
+        if say is not None: say(f"try {tries}: {why}; {changed}; {reading}")
+        seconds = clock() - started
+        if seconds + APP_ACCESSIBILITY_RETRY >= APP_ACCESSIBILITY_LIMIT:
+            return f"{why}, {tries} tries in {seconds:.1f} s; the last: {changed}; {reading}"
+        sleep(APP_ACCESSIBILITY_RETRY)
 
 
 def boot_failure(command, result, *, seconds, limit, state):
@@ -1555,8 +1574,8 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
     down: an erase clears the setting, the mute leaves the cues audible through the Mac, and a spawned
     write in the booted member timed out on every take of a loaded host. A setting that cannot be written
     is logged, not a failed boot: a lane without VoiceOver plays no cues. With app_accessibility its app
-    processes get UIKit's and SwiftUI's own accessibility (set_app_accessibility); a setting that does not read as asked fails the boot with status 1, since the
-    lane asked for it, and is logged."""
+    processes get UIKit's and SwiftUI's own accessibility (set_app_accessibility); a setting that does not read as
+    asked ends the boot UNMEASURED, since the lane asked for it and nothing was tested, and is logged."""
     listed = {}
     try:
         listed = pool.entries()
@@ -1583,11 +1602,14 @@ def boot(pool, lease, timeout, *, app_accessibility=False):
         pool.log(f"{lease.key}: " + boot_failure("bootstatus -b", finished, seconds=time.monotonic() - began,
                                                  limit=timeout, state=observed_state(pool.run, lease.udid)))
         return lane_results.UNMEASURED if finished.returncode == 124 else finished.returncode
-    why = set_app_accessibility(pool.run, lease.udid, app_accessibility, kept=lease.kept)
+    why = set_app_accessibility(pool.run, lease.udid, app_accessibility, kept=lease.kept,
+                                say=lambda words: pool.log(f"APP ACCESSIBILITY {lease.key}: {words}"))
     if why is not None:
         pool.log(f"APP ACCESSIBILITY {lease.key}: " + ("could not be switched on, so a hosted test reads no system "
                  "views: " if app_accessibility else "an earlier holder's setting could not be removed: ") + why)
-        if app_accessibility: return 1
+        if app_accessibility:
+            lease.unusable = f"its app accessibility could not be switched on: {why}"
+            return lane_results.UNMEASURED
     return None
 
 
@@ -1662,8 +1684,8 @@ def main(argv, project=None):
                        "template, for a lane that wants pristine data")
     take.add_argument("--app-accessibility", action="store_true", help="switch UIKit's and SwiftUI's own "
                       "accessibility on in the member's app processes, for tests hosted in an app that read system "
-                      "views; a setting that does not read on fails "
-                      "the take")
+                      "views; a setting that does not read on leaves "
+                      "the take unmeasured")
     take.add_argument("--boot-timeout", type=int, default=600, help="seconds the boot may take (default 600); "
                       f"past it the member is released and the command exits {lane_results.UNMEASURED}")
     take.add_argument("--boot-attempts", type=int, default=BOOT_ATTEMPTS, metavar="N",
@@ -1774,9 +1796,9 @@ def main(argv, project=None):
                 attempts=args.boot_attempts, label=args.label, keep_state=args.keep_state, erase=args.erase,
                 app_accessibility=args.app_accessibility)
             if status is not None:
-                print(f"queuekeeper simulator-pool: {lease.key} did not finish booting (status {status})" +
-                      (", or its app accessibility could not be switched on (APP ACCESSIBILITY, above)"
-                       if args.app_accessibility and status == 1 else ""), file=sys.stderr)
+                print(f"queuekeeper simulator-pool: {lease.key} " + (
+                    f"booted, but {lease.unusable}" if lease.unusable else
+                    f"did not finish booting (status {status})"), file=sys.stderr)
                 return status if status != 124 else lane_results.UNMEASURED
             entry = pool.record.entry(lease.key) or {}
             pool.log_hold("take", lease.key, entry, after=entry.get("expectedReleaseBy"), expectedReleaseBefore=None)

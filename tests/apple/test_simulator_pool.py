@@ -1258,7 +1258,39 @@ class PoolTests(unittest.TestCase):
         # The erase of each default take cleared it, so each take wrote it again.
         self.assertEqual(self.app_accessibility_calls(udid), ["write", "read"] * 3)
 
-    def test_app_accessibility_that_does_not_read_on_fails_the_boot(self):
+    def impatient(self):
+        """App accessibility written and read twice, with no time between."""
+        for name, seconds in (("APP_ACCESSIBILITY_LIMIT", 0.02), ("APP_ACCESSIBILITY_RETRY", 0.01)):
+            patched = mock.patch.object(simulator_pool, name, seconds)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def test_app_accessibility_is_written_and_read_again_until_it_holds(self):
+        now, said, answers = [0.0], [], [(1, "", "The domain/default pair does not exist\n"), (124, "", "timed out after 30 s"),
+                                         (0, "1\n", "")]
+        def run(*arguments, timeout):
+            now[0] += 0.5
+            if arguments[3] == "write": return subprocess.CompletedProcess(arguments, 0, "", "")
+            return subprocess.CompletedProcess(arguments, *answers.pop(0))
+        def sleep(seconds): now[0] += seconds
+        ask = lambda: simulator_pool.set_app_accessibility(run, "UDID", True, kept=False, say=said.append,
+                                                           clock=lambda: now[0], sleep=sleep)
+        self.assertIsNone(ask())
+        unset = "com.apple.Accessibility ApplicationAccessibilityEnabled reads None after it was written true"
+        wrote = "`defaults write` exited 0 after 0.5 s: no error text"
+        self.assertEqual(said, [
+            f"try 1: {unset}; {wrote}; `defaults read` exited 1 after 0.5 s: The domain/default pair does not exist",
+            f"try 2: {unset}; {wrote}; `defaults read` exited 124 after 0.5 s: timed out after 30 s"])
+        # It gives up within its limit, and says what the last try met.
+        answers[:] = [(1, "", "does not exist")] * 100
+        now[0] = 0.0
+        why = ask()
+        self.assertEqual(why, f"{unset}, 20 tries in 58.0 s; the last: {wrote}; `defaults read` exited 1 after 0.5 s: "
+                              "does not exist")
+        self.assertLessEqual(now[0], simulator_pool.APP_ACCESSIBILITY_LIMIT)
+
+    def test_app_accessibility_that_does_not_read_on_leaves_the_boot_unmeasured(self):
+        self.impatient()
         # Negative controls: a write that fails, and one that leaves the key unset or off.
         for failure in ({"spawn": lambda rest: (1, "", "spawn failed")},
                         {"spawn": lambda rest: (0, "", "") if rest[2] == "write" else
@@ -1270,8 +1302,9 @@ class PoolTests(unittest.TestCase):
                 self.simctl.add("Project Duo 1")
                 self.simctl.fail.update(failure)
                 lease = self.pool.take(DUO, RUNTIME, purpose="Hosted snapshots")
-                self.assertEqual(simulator_pool.boot(self.pool, lease, 600, app_accessibility=True), 1)
-                lines = [line for line in self.log if line.startswith("APP ACCESSIBILITY")]
+                self.assertEqual(simulator_pool.boot(self.pool, lease, 600, app_accessibility=True),
+                                 lane_results.UNMEASURED)
+                lines = [line for line in self.log if line.startswith("APP ACCESSIBILITY") and ": try " not in line]
                 self.assertEqual(len(lines), 1, self.log)
                 self.assertIn("Project Duo 1: could not be switched on, so a hosted test reads no system views", lines[0])
                 self.assertTrue(self.pool.release(lease, outcome="done"))
@@ -1299,9 +1332,10 @@ class PoolTests(unittest.TestCase):
         # The negative control: a key that will not go is logged, and the boot still counts, as nobody asked for it.
         self.simctl("spawn", udid, "defaults", "write", *self.APP_ACCESSIBILITY, "-bool", "true")
         self.simctl.fail["spawn"] = lambda rest: (0, "1\n" if rest[2] == "read" else "", "")
+        self.impatient()
         lease = self.pool.take(DUO, RUNTIME, purpose="Unit tests", keep_state=True)
         self.assertIsNone(simulator_pool.boot(self.pool, lease, 600))
-        lines = [line for line in self.log if line.startswith("APP ACCESSIBILITY")]
+        lines = [line for line in self.log if line.startswith("APP ACCESSIBILITY") and ": try " not in line]
         self.assertEqual(len(lines), 1, self.log)
         self.assertIn("an earlier holder's setting could not be removed", lines[0])
         self.assertTrue(self.pool.release(lease, outcome="done"))
@@ -1317,13 +1351,14 @@ class PoolTests(unittest.TestCase):
                     self.assertEqual((status, output.getvalue().strip()), (0, udid))
                     self.assertEqual(self.app_accessibility_calls(udid)[before:], expected)
                     self.assertTrue(self.make("me").release(self.make("me").held(udid), outcome="done"))
-            # The negative control: a setting that does not read on fails the take and releases the member.
+            # The negative control: a setting that does not read on leaves the take unmeasured and releases the member.
+            self.impatient()
             self.simctl.fail["spawn"] = lambda rest: (0, "", "") if rest[2] == "write" else (1, "", "does not exist")
             with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as error:
                 status = simulator_pool.main(["--pool", "Project", "--owner", "me", "take", "--device", "iPhone-Duo",
                                               "--runtime", "iOS-27-1", "--app-accessibility"])
-            self.assertEqual((status, output.getvalue()), (1, ""))
-            self.assertIn("its app accessibility could not be switched on", error.getvalue())
+            self.assertEqual((status, output.getvalue()), (lane_results.UNMEASURED, ""))
+            self.assertIn("booted, but its app accessibility could not be switched on: ", error.getvalue())
             self.assertEqual(devices.Record(self.path).entry("Project Duo 1")["state"], "released")
 
     def test_a_take_that_keeps_state_reserves_and_boots_without_erasing(self):

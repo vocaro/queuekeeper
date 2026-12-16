@@ -4379,8 +4379,10 @@ verify the speech probe separately.
 
 **App accessibility.** A hosted test that reads UIKit's and SwiftUI's own accessibility in process, such
 as an accessibility snapshot of system views, asks for it with `--app-accessibility` on
-`qk simulator-tests` or `qk simulator-pool take`. Queuekeeper sets it after each boot and fails the
-device if it does not read back. It does nothing for a hostless test bundle.
+`qk simulator-tests` or `qk simulator-pool take`. Queuekeeper sets it after each boot and reads it back,
+trying again for up to a minute; each try that did not hold is an `APP ACCESSIBILITY` line with both
+commands' exit status, seconds and error. If it still does not read back, the device is unmeasured (exit 3),
+since no test ran. It does nothing for a hostless test bundle.
 
 **VoiceOver.** Tests that switch VoiceOver on, such as a speech probe's, run with `--voiceover` on
 `qk simulator-tests`. Each member's VoiceOver sound cues are switched off and its volume held at 0

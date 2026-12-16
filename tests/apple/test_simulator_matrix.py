@@ -412,10 +412,10 @@ class SimulatorMatrixTests(unittest.TestCase):
                             # Devices that should meet wait for each other this long, stretched by load.
                             "FAKE_MEET_LIMIT": str(stretched(60))}
 
-    def run_matrix(self, *arguments, wait_for_fake_boot=False, timed_out_boot=None, **environment):
+    def run_matrix(self, *arguments, wait_for_fake_boot=False, timed_out_boot=None, impatient=False, **environment):
         command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
                    "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project", *arguments]
-        if wait_for_fake_boot or timed_out_boot is not None:
+        if wait_for_fake_boot or timed_out_boot is not None or impatient:
             # Wait for the stand-in itself, bounded by the enclosing unittest run. The timeout
             # outcome is injected for one bootstatus so its sibling cannot time out under load.
             driver = textwrap.dedent("""\
@@ -438,6 +438,12 @@ class SimulatorMatrixTests(unittest.TestCase):
                         command = [fake_xcrun, *command[1:]]
                         options["timeout"] = None
                     return supervise(command, **options)
+
+                # A setting that never reads as asked is then given up after two tries with no time between.
+                sys.path.insert(0, str(queuekeeper.parents[1] / "plugins/apple/src"))
+                sys.path.insert(0, str(queuekeeper.parents[1] / "plugins/mobile/src"))
+                from queuekeeper_apple.simulators import pool
+                pool.APP_ACCESSIBILITY_LIMIT, pool.APP_ACCESSIBILITY_RETRY = 0.02, 0.01
 
                 with patch.object(processes, "supervise", wait_for_boot):
                     runpy.run_path(str(queuekeeper), run_name="__main__")
@@ -1057,11 +1063,11 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertFalse([entry for entry in seen if "TEST_RUNNER_ACCESSIBILITY_SNAPSHOT_SYSTEM_VIEWS" in entry], seen)
         self.assert_every_device_returned()
 
-    def test_app_accessibility_that_does_not_read_on_fails_that_device_before_its_tests(self):
+    def test_app_accessibility_that_does_not_read_on_leaves_that_device_unmeasured_before_its_tests(self):
         # The negative control: the iPad's write is taken and the key still reads unset.
-        status, output = self.run_matrix("--app-accessibility", FAKE_DEFAULTS_IGNORED="iPad-Air-13-inch-M4")
-        self.assertEqual(status, 1, output)
-        self.assertIn("FAIL iPad-Air-13-inch-M4: its app accessibility could not be switched on, so no test ran: "
+        status, output = self.run_matrix("--app-accessibility", FAKE_DEFAULTS_IGNORED="iPad-Air-13-inch-M4", impatient=True)
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertIn("UNMEASURED iPad-Air-13-inch-M4: its app accessibility could not be switched on, so no test ran: "
                       f"{self.APP_ACCESSIBILITY} reads None after it was written true", output)
         self.assertIn("PASS iPhone-17-Pro: Executed 3 tests", output)
         tests = [call for call in self.calls() if call[0] == "test-without-building"]
