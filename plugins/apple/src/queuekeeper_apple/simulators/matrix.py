@@ -11,8 +11,10 @@ free, the next is cloned from that template, or created, and kept in the pool, a
 past the pruning rule's limits are pruned.
 With --app-accessibility each member's app processes get UIKit's and SwiftUI's own accessibility, for tests
 hosted in an app that read system views. With --voiceover each
-member's VoiceOver sound cues are switched off and its volume held at 0 before its tests, for a probe that
-switches VoiceOver on, and its volume is watched while they run; --voiceover-log also keeps VoiceOver's own log of
+member's one probe test, which switches VoiceOver on, runs under AXVerify's simulator runner
+(axverify.voiceover.simulator_runner, imported only then; see voiceover_capture.py), which switches the member's
+VoiceOver sound cues off, holds its volume at 0 before the probe, watches the volume while it runs and
+classifies the run; --voiceover-log also keeps VoiceOver's own log of
 each member, streamed from just after its boot until its tests end, beside its xcodebuild log. With --xcodegen SPEC
 the Xcode project is generated from SPEC before the build. Every device boots while the tests build, and is shut down and released however the run ends. The
 build is one `xcodebuild build-for-testing` for the first device's destination; each device
@@ -71,6 +73,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -86,7 +89,7 @@ from queuekeeper.parallel import LANE_VARIABLE, RESULTS_VARIABLE, TAIL, combined
 from queuekeeper_mobile import shards
 from queuekeeper_mobile.runner import RunBase
 from .. import stale_modules
-from . import pool as simulator_pool, speech, voiceover_log
+from . import pool as simulator_pool, speech, voiceover_capture, voiceover_log
 from .pool import DEVICE_TYPE, RUNTIME, qualified
 
 # Seconds simctl boot itself may take; bootstatus has --boot-timeout.
@@ -179,9 +182,10 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
                         "accessibility on in each member's app processes once it has booted, for tests hosted in an "
                         "app that read system views; a device whose setting does not read on fails")
     parser.add_argument("--voiceover", action="store_true", help="for tests that switch VoiceOver on, such as a "
-                        "speech probe's: switch each member's VoiceOver sound cues off and hold its volume at 0 before "
-                        "its tests, read it each second while they run, switch off a VoiceOver they left on, and print "
-                        "their VOICEOVER_ lines; a member that could not be silenced, or was heard, fails")
+                        "speech probe's, named by one -only-testing: AXVerify's simulator runner switches each member's "
+                        "VoiceOver sound cues off and holds its volume at 0 before the probe, reads it each second "
+                        "while it runs, switches off a VoiceOver it left on, and the VOICEOVER_ lines are printed; a "
+                        "member that could not be silenced, or was heard, fails. Needs AXVerify (see the user guide)")
     parser.add_argument("--voiceover-log", nargs="?", const="full", choices=voiceover_log.KEEP, help="with "
                         "--voiceover: stream each member's VoiceOver log (its vot and MauiAUSP processes, at debug "
                         "level) from just after its boot until its tests end into KIND.voiceover.log in --logs, beside "
@@ -793,6 +797,8 @@ class Run(RunBase):
         # Each test run's own, for a series: what finished it, its seconds (RunBase.details, durations), its test
         # counts and its loads.
         self.tallies, self.loads = {}, {}
+        # AXVerify's runner module, loaded for a --voiceover run before any member is taken (main).
+        self.runner = None
         self.daemon_crashes = set()
         self.isolated = {}
         self.isolated_selector = None
@@ -861,7 +867,14 @@ class Run(RunBase):
         elif self.args.app_accessibility:
             self.say(f"APP ACCESSIBILITY {kind}: on ({simulator_pool.APP_ACCESSIBILITY_DOMAIN} "
                      f"{simulator_pool.APP_ACCESSIBILITY_KEY} reads 1)")
-        return self.silence(kind, device, log) if self.args.voiceover else True
+        return self.silence(kind, device, log) if self.args.voiceover and not self.delegated() else True
+
+    def delegated(self):
+        """With --voiceover, whether the probe's capture is AXVerify's runner's: when the test arguments name one
+        probe with a single -only-testing:, which the runner needs to confirm that one test ran. A run that names
+        several, as AXVerify's own voiceover-simulator lane does, keeps Queuekeeper's own capture (silence, heard)
+        until the runner takes more than one test (vocaro/queuekeeper#526). False without --voiceover."""
+        return bool(getattr(self.args, "voiceover", False)) and voiceover_capture.probe_test(self.args.passed) is not None
 
     def silence(self, kind, device, log):
         """With --voiceover, VoiceOver's sound cues off and the volume held at 0 before any test runs: a
@@ -931,6 +944,36 @@ class Run(RunBase):
                      + f"{unread}; {watch_evidence}")
             if problems and kind in self.results:
                 self.finish(kind, 1, "the simulator was heard or left speaking: " + "; ".join(problems))
+
+    def captured(self, kind, device, command, log, bundle, environment):
+        """With --voiceover, the probe's test run under AXVerify's runner in place of processes.run: it switches
+        the member's sound cues off and holds its volume at 0 before the probe, watches the volume while the probe
+        runs, switches off a VoiceOver the probe left on and classifies the run. Returns (status, Capture), the
+        status being what the rest of the test's reading takes for xcodebuild's own: 0 for a valid capture or a
+        host-imposed wait, 1 for a failure. A probe that never started fails the member, and None is returned. A
+        run stopped at its deadline raises processes.TimedOut, and one canceled by a stop signal raises
+        processes.Interrupted, once the member's state is as the runner left it. The probe's VOICEOVER_ lines are
+        said after its result, so that a run whose result is its output carries the transcript."""
+        module = self.runner or voiceover_capture.runner()
+        test = voiceover_capture.probe_test(self.args.passed)
+        found = voiceover_capture.watched(
+            module, device.udid, command, self.logs, deadline=self.args.test_timeout, kind=kind, test=test,
+            environment=environment, header=[f"DEVICE {kind} ({device.udid})"], bundle=bundle)
+        capture = found.capture
+        if capture.started:
+            lines = voiceover_capture.phrases(log.read_text(errors="replace") if log.exists() else "")
+            self.say(*(f"{kind} {line}" for line in lines),
+                     f"VOICEOVER {kind}: {len(lines)} lines; {voiceover_capture.summary(capture)}")
+        self.say(f"  Transcript: {capture.transcript}")
+        if capture.outcome == "canceled":
+            kept(kind, log, self.read_bundle(bundle), None, None)
+            raise processes.Interrupted(found.stopped or signal.SIGTERM, "while the VoiceOver capture ran its probe")
+        if not capture.started:
+            self.finish(kind, 1, "; ".join(capture.reasons), log)
+            return None, capture
+        if capture.status == voiceover_capture.STATUS_DEADLINE:
+            raise processes.TimedOut("the probe reached its deadline")
+        return (0 if capture.outcome in ("captured", "unmeasured") else 1), capture
 
     def build(self, destination):
         """The .xctestrun the build wrote, or None after reporting why there is none."""
@@ -1029,11 +1072,15 @@ class Run(RunBase):
         self.say(f"TEST {kind} ({device.udid}); log: {log}")
         started = time.monotonic()
         shard = kind if selection is not None else None
-        cleanup = None
+        cleanup = capture = None
+        added = {**forwarded(args.forward_env, os.environ), **system_views(args.app_accessibility, os.environ)}
         try:
-            status = processes.run(command, cwd=Path.cwd(), log_path=log, timeout=args.test_timeout,
-                                   env={**os.environ, **forwarded(args.forward_env, os.environ),
-                                        **system_views(args.app_accessibility, os.environ)})
+            if self.delegated():
+                status, capture = self.captured(kind, device, command, log, bundle, added)
+                if status is None: return
+            else:
+                status = processes.run(command, cwd=Path.cwd(), log_path=log, timeout=args.test_timeout,
+                                       env={**os.environ, **added})
         except processes.TimedOut:
             kept(kind, log, self.read_bundle(bundle, shard), None, None)
             if selection is not None: return lane_results.UNMEASURED, 0, 0, [], f"{kind}'s tests exceeded {args.test_timeout}s"
@@ -1065,9 +1112,14 @@ class Run(RunBase):
         # The bundle names each skipped XCTest test once, so the console's lines for them would repeat it.
         if recorded is not None: console = [line for line in console if "Test skipped - Unmeasured:" not in line]
         unmeasured = [*console, *from_bundle]
+        if capture is not None and capture.status == lane_results.UNMEASURED and not unmeasured:
+            # The runner's host-imposed wait, when the bundle and the console show no skip to read it from.
+            unmeasured = [f"{kind}: -[{voiceover_capture.probe_test(args.passed)}] : {UNMEASURED_SKIP} {reason}"
+                          for reason in voiceover_capture.host_wait(capture.reasons)]
         cases, interruption = None, None
         # Parallel XCTest workers use clones, so their destination is not one simulator.
-        if cleanup is None and status and failed and recorded is not None and executed >= failed and not args.workers:
+        if (cleanup is None and status and failed and recorded is not None and executed >= failed and not args.workers
+                and not (capture is not None and voiceover_capture.heard(capture))):
             interruption = daemon_interruption(bundle, device.udid, record, failed, text)
         executed = max(executed or 0, failed)
         kept_status = None if cleanup is not None else status
@@ -1107,7 +1159,12 @@ class Run(RunBase):
             self.say(*unmeasured)
             return
         if status != 0:
-            return self.finish(kind, 1, f"the tests failed with status {status}, {counted}", log, seconds)
+            why = f"the tests failed with status {status}, {counted}"
+            if capture is not None:
+                # What the runner found, which a heard or speaking simulator is among.
+                why = ("the simulator was heard or left speaking" if voiceover_capture.heard(capture) else why) \
+                    + "; " + "; ".join(capture.reasons)
+            return self.finish(kind, 1, why, log, seconds)
         if executed == 0 and not unmeasured:
             # A filter that selects nothing, or only ordinary skips, passes xcodebuild and establishes nothing.
             self.finish(kind, 1, f"no tests ran ({counted})", log, seconds)
@@ -1237,7 +1294,7 @@ class Run(RunBase):
             xctestrun = built.result()
             if xctestrun is None:
                 return self.finish(kind, 1, "not tested: the build failed")
-            with self.heard(kind, device) if self.args.voiceover else contextlib.nullcontext():
+            with self.heard(kind, device) if self.args.voiceover and not self.delegated() else contextlib.nullcontext():
                 self.test(kind, device, xctestrun)
         finally:
             if stream is not None: self.stream_ended(kind, stream)
@@ -1552,6 +1609,12 @@ def main(argv, project=None):
               file=sys.stderr)
         return 2
     run = Run(args)
+    if run.delegated():
+        # Before any member is taken: a run that cannot capture would hold them, boot them and build for nothing.
+        try: run.runner = voiceover_capture.runner()
+        except voiceover_capture.Unavailable as error:
+            print(f"queuekeeper simulator-tests: {error}", file=sys.stderr)
+            return 2
     run.logs.mkdir(parents=True, exist_ok=True)
     # Names only: a value can be private, and the log travels.
     if args.forward_env:

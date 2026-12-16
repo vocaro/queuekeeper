@@ -4383,12 +4383,29 @@ as an accessibility snapshot of system views, asks for it with `--app-accessibil
 device if it does not read back. It does nothing for a hostless test bundle.
 
 **VoiceOver.** Tests that switch VoiceOver on, such as a speech probe's, run with `--voiceover` on
-`qk simulator-tests`. Each member's VoiceOver sound cues are switched off and its volume held at 0
-before its tests, its volume is watched while they run, a VoiceOver they left on is switched off, and
-their `VOICEOVER_` lines are printed. A member that could not be silenced, or was heard, fails.
-The hold counts readings of 0 only once the member's SpringBoard has published its volume, which
-each SpringBoard does at 60 when it starts, sometimes well after the boot has finished. A template's
-warm-up holds the mute the same way before it switches VoiceOver on.
+`qk simulator-tests`, which hands each member's probe to [AXVerify](https://github.com/vocaro/AXVerify)'s
+simulator runner (`axverify.voiceover.simulator_runner`) when the test arguments name one probe with a single
+`-only-testing:` (or `--only` with `--repeat`): the runner confirms that exactly one test ran. A run that names none or
+several keeps Queuekeeper's own capture, as before, and needs no AXVerify, until the runner takes more than one test. Queuekeeper keeps admission,
+leases, the template, the boot, the build, the result bundle and the lane's records; the runner switches the member's
+VoiceOver sound cues off and holds its volume at 0 before the probe, watches the volume while the probe runs,
+switches off a VoiceOver it left on, and classifies the run. The probe's `VOICEOVER_` lines are printed, `KIND.log`
+is the probe's output, and `KIND.transcript.txt` beside it is the runner's transcript, merged by time. A member
+that could not be silenced runs no probe and fails, and one that was heard fails. A probe that skipped with an
+`Unmeasured:` reason, or that the `--test-timeout` stopped with nothing else wrong, is unmeasured (exit 3); a
+stop signal (SIGTERM, SIGINT, SIGHUP) stops the probe's process group, switches off its VoiceOver and ends the
+run by that signal as before. The hold counts readings of 0 only once the member's SpringBoard has published its
+volume, which each SpringBoard does at 60 when it starts, sometimes well after the boot has finished. A template's
+warm-up holds the mute the same way before it switches VoiceOver on, with Queuekeeper's own helpers, so ordinary
+runs and warm-ups need no AXVerify.
+
+Only `--voiceover` imports AXVerify, and it does so before any member is taken. If AXVerify is not importable, or its
+runner's `API_VERSION` is not the one Queuekeeper was written for (1), `qk simulator-tests` prints what to do and
+exits 2. AXVerify is found as any plugin of a project's own is: list its extension in the project's
+`queuekeeper.json`, `{"module": "axverify.queuekeeper_extension", "path": "../AXVerify/src/python"}`, which puts
+AXVerify's `src/python` on the import path of every `qk` command of the project. On a farm Mac the same entry
+works from that Mac's own checkout of AXVerify, linked beside the project and brought up to date before each run
+as every plugin's folder is; a project without the entry can export `PYTHONPATH` to that folder instead.
 `--voiceover` runs one test process on each member, so it does not combine with `--workers`, `--shards`
 or `--build-only`.
 
