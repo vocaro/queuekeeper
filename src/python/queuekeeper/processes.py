@@ -438,6 +438,12 @@ def logged(log, line):
     with contextlib.suppress(OSError, ValueError): os.write(log.fileno(), f"{line}\n".encode())
 
 
+def clock(moment=None):
+    """The wall-clock time of moment (time.time() by default), to the second with its UTC offset, as the supervise
+    lines that time a stop carry it, so that a slow stop says which stage the wait was in (vocaro/queuekeeper#532)."""
+    return time.strftime("%H:%M:%S%z", time.localtime(moment))
+
+
 def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None, on_start=None,
               kill_after=KILL_AFTER, cancel=None, progress=None, space=None, pace=None, stop_when=None):
     """Wait for the owned root and observed descendants, including separate process groups.
@@ -687,8 +693,11 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             if cancel is not None and exited is None and expired is None and cancel.is_set():
                 # Carried out as a timeout is, and reported as the caller's cancel.
                 expired, canceled = time.monotonic(), True
-                print(f"supervise: canceled; sending SIGTERM to the command (PID {child.pid}) and its observed "
-                      f"descendants, then SIGKILL after {kill_after:g}s", file=sys.stderr, flush=True)
+                # The time the caller saw its reason (Removal.seen), when it keeps one, apart from this one.
+                seen = getattr(cancel, "seen", None)
+                logged(stdout, f"supervise: canceled; sending SIGTERM to the command (PID {child.pid}) and its observed "
+                       f"descendants, then SIGKILL after {kill_after:g}s (sent at {clock()}"
+                       + (f", the reason was seen at {clock(seen)}" if seen else "") + ")")
             signum = requested()
             if signum is not None and stopped is None:
                 stopped = time.monotonic()
@@ -704,6 +713,8 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 due = time.monotonic() - ending - kill_after
                 if killed is None and due >= 0 and not held(due, identities):
                     killed = time.monotonic()
+                    logged(stdout, f"supervise: sending SIGKILL at {clock()}, {killed - ending:.0f}s after the stop began "
+                           f"(grace {kill_after:g}s)")
                 kill = killed is not None
                 number = signal.SIGKILL if kill else signum if signum is not None else signal.SIGTERM
                 # The stop's or timeout's signal once for each process, then SIGKILL until it is gone.
@@ -732,6 +743,9 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 # between two samples, so its groups and sessions must hold nothing. A passing
                 # command has no census: a daemon it starts on purpose must not stop the host.
                 left = []
+                if ending is not None:
+                    logged(stdout, f"supervise: the command and its observed descendants ended at {clock()}, "
+                           f"{time.monotonic() - ending:.0f}s after the stop began")
                 if result or ending is not None:
                     # A group or session the last sample still found the root in closed once poll found it gone.
                     final_closures = dict.fromkeys(sorted(spaces - closed.keys()), time.time())

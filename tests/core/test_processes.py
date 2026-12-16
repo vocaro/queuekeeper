@@ -731,6 +731,11 @@ class ProcessTests(unittest.TestCase):
             self.assertLess(time.monotonic() - began, 25)
             self.assertIn("was canceled", str(raised.exception))
             self.assertIn("supervise: canceled; sending SIGTERM", said.getvalue())
+            # A slow stop says which stage it waited in: when the cancel was sent, SIGKILL, and the tree's end.
+            log = (Path(directory) / "run.log").read_text()
+            for stage in ("supervise: canceled; sending SIGTERM", "the command and its observed descendants ended at"):
+                self.assertIn(stage, log)
+            self.assertIn("s after the stop began", said.getvalue())
             # Negative control: a cancel never set changes nothing.
             self.assertEqual(processes.run([sys.executable, "-c", "raise SystemExit(3)"], cwd=directory,
                                            log_path=Path(directory) / "other.log", cancel=threading.Event()), 3)
