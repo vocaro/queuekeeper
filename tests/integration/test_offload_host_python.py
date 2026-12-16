@@ -30,8 +30,7 @@ class DeviceSetupInterpreter(unittest.TestCase):
         for name, text in (("old", OLD), ("current", CURRENT)):
             folder = self.directory / name
             folder.mkdir()
-            (folder / "python3").write_text(text)
-            (folder / "python3").chmod(0o755)
+            host_isolation.executable(folder / "python3", text)
             self.folders[name] = str(folder)
         # No Python here is supported, so this process is the Python 3.9 that a login shell's python3 started, and
         # only the stand-in "current" accepts the version check.
