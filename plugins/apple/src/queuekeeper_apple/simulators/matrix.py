@@ -1637,6 +1637,8 @@ def main(argv, project=None):
         # Hold the folders before taking any device and until any reference has been kept.
         with (
             processes.forwarding_signals(),
+            # A stop must not reach the simctl and devicectl commands that switch VoiceOver off and release the members.
+            processes.self_stopping() if args.voiceover else contextlib.nullcontext(),
             folders_held([args.derived_data, run.logs], run.say),
             contextlib.ExitStack() as stack,
             ThreadPoolExecutor(max_workers=1) as builder,
