@@ -1312,6 +1312,42 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertIn("VOICEOVER LOG iPhone-17-Pro: 6 lines in", output)
         self.assert_every_device_returned()
 
+    def test_a_supervised_stop_lets_a_voiceover_run_switch_voiceover_off_and_release_its_members(self):
+        # The supervisor signaled the run's own devicectl and simctl too, and sent SIGKILL 10 s later: VoiceOver stayed
+        # on, and the simulator booted and reserved (vocaro/queuekeeper#545). Here a shutdown outlasts the grace.
+        iphone = self.add("Project iPhone 17 Pro 1")
+        ipad = self.add("Project iPad Air 13-inch (M4) 1", IPAD)
+        command = [sys.executable, str(ENG), "simulator-tests", "--unadmitted", "--scheme", "Package-Tests", "--runtime", "iOS-27-0",
+                   "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4", "--pool", "Project", "--voiceover", "--", ONLY]
+        supervisor = textwrap.dedent("""\
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            from queuekeeper import processes
+            with processes.forwarding_signals():
+                processes.supervise(sys.argv[2:], cwd=".", kill_after=1)
+            """)
+        process = subprocess.Popen([sys.executable, "-c", supervisor, str(ENG.parents[1] / "src/python"), *command], cwd=self.root,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                   env={**self.environment, "FAKE_MEET": "3", "FAKE_MEET_LIMIT": str(stretched(600)),
+                                        "FAKE_SHUTDOWN_DELAY": "3"},
+                                   preexec_fn=host_isolation.default_signals)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        followed = Followed(process)
+        testing = lambda: len(list(self.state.glob("testing-*")))
+        waiting.wait_until(lambda: testing() >= 2 or process.poll() is not None,
+                           progress=waiting.combined(waiting.files(self.state), lambda: len(followed.lines),
+                                                     waiting.cpu(self.root / "bin", exclude=["test-without-building"])))
+        self.assertEqual(testing(), 2, f"the devices never started testing: {followed.text()}")
+        for udid in (iphone, ipad):
+            subprocess.run(["xcrun", "devicectl", "device", "settings", "voiceover", "--device", udid, "--enable"],
+                           env=self.environment, check=True, capture_output=True)
+        process.send_signal(signal.SIGTERM)
+        output = followed.communicate(timeout=stretched(60))
+        self.assertIn("carries out its own stop", output)
+        self.assertNotIn("sending SIGKILL", output)
+        self.assertEqual([device["voiceover"] for device in self.devices().values()], [False, False], output)
+        self.assert_every_device_returned()
+
     def test_a_stop_shuts_every_member_down_at_once_so_the_release_fits_before_sigkill(self):
         # supervise SIGKILLs a stopped run KILL_AFTER seconds after its SIGTERM. Members released one after another took
         # the sum of their shutdowns and the later ones stayed Booted and reserved (vocaro/queuekeeper#513).

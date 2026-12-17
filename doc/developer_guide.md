@@ -1791,6 +1791,16 @@ command starts outlives it unseen.
 - **Nested owners.** When SIGKILL falls due and an observed process is an admission owner, the
   outer supervisor waits up to `SETTLE_WAIT` (30 s) more for it to stop its own command and settle
   its entry.
+- **Processes that stop themselves.** Some commands must run more commands after a stop, to put back
+  what they changed. Such a process enters `processes.self_stopping()` inside `forwarding_signals()`,
+  before it changes anything, which registers its PID and start beside the guard
+  (`GUARD.self-stopping/PID`). Every supervisor above it then signals it and leaves the processes
+  below it alone, and SIGKILL waits up to `SELF_STOP_WAIT` (120 s) for it, then for the ordinary
+  grace from its end, so that what started it can end too. It must end its own commands: those still
+  running after it are signaled then. `qk simulator-tests --voiceover` does this, since a stop that
+  reached its own `simctl` and `devicectl` left VoiceOver on and the simulator booted and reserved
+  (#545). Raising the grace alone would not help, because commands started after the stop are
+  signaled too.
 
 **The final census.** A nonzero exit, a stop or a timeout counts only after a census. At each
 sample the supervisor records the process group and session (`os.getsid`, since `ps -o sess` prints

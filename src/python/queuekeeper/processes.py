@@ -43,6 +43,10 @@ DEFAULT_LIMIT = 7200
 # and KILL_WAIT of its own, then settles its guard entry, which SIGKILL would strand. It also
 # bounds an owner that never settles.
 SETTLE_WAIT = 30
+# Seconds after a stop began that SIGKILL waits at most for a process that carries out its own stop (self_stopping).
+# Its ordinary grace starts once that process ends. On 2026-12-16 a --voiceover run of two simulators took 18 s to
+# clean up on a Mac whose load peaked at 779; like FOREGROUND_KILL_AFTER, the bound itself is chosen, not measured.
+SELF_STOP_WAIT = 120
 # Seconds between supervise's readings of free disk space while a command it watches for space runs (space).
 SPACE_POLL = 10
 # Seconds between supervise's readings of a running lane's place against its timing baseline (pace).
@@ -277,6 +281,56 @@ def owners(identities, environment):
     return sorted(pid for pid, start in identities.items() if (pid, " ".join(start.split())) in recorded)
 
 
+def self_stop_directory(environment):
+    """Where the processes that carry out their own stop are registered, beside the environment's admission guard."""
+    from queuekeeper.resources import guard_path
+    return Path(f"{guard_path(environment)}.self-stopping")
+
+
+@contextlib.contextmanager
+def self_stopping():
+    """Say, to every supervise above this process, that this process carries out its own stop: it ends the commands
+    below it itself, and then runs more to put back what they changed, as a --voiceover run switches VoiceOver off
+    and releases its simulators. A stop then goes to this process and not to the processes below it, and SIGKILL waits
+    up to SELF_STOP_WAIT for it. Enter it inside forwarding_signals, before changing anything, and leave it only once
+    everything is put back. Signaled as they started, such a run's own simctl and devicectl failed, and VoiceOver
+    stayed on (vocaro/queuekeeper#545).
+
+    The registration is a file named by PID that holds the process's start. One that cannot be written leaves
+    the ordinary stop in place, and says so."""
+    from queuekeeper.resources import process_start
+    directory = self_stop_directory(os.environ)
+    path, part = directory / str(os.getpid()), directory / f".{os.getpid()}.part"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        # What a killed process left.
+        for left in directory.iterdir():
+            if left.name.isdecimal() and " ".join((process_start(int(left.name)) or "").split()) != left.read_text():
+                left.unlink(missing_ok=True)
+        part.write_text(" ".join(process_start(os.getpid()).split()))
+        part.replace(path)
+    except (OSError, AttributeError) as error:
+        print(f"supervise: a stop of PID {os.getpid()} will also signal the commands it runs to clean up: it could not "
+              f"be registered: {error}", file=sys.stderr, flush=True)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError): path.unlink(missing_ok=True)
+
+
+def self_stoppers(identities, environment):
+    """Those of these {PID: start} processes that carry out their own stop (self_stopping)."""
+    directory = self_stop_directory(environment)
+    try: names = {entry.name for entry in os.scandir(directory)}
+    except OSError: return set()
+    found = set()
+    for pid, start in identities.items():
+        if str(pid) not in names: continue
+        with contextlib.suppress(OSError):
+            if (directory / str(pid)).read_text() == " ".join(start.split()): found.add(pid)
+    return found
+
+
 def held_locks(environment):
     """The descriptors of the admission locks that the environment's token names and this process
     holds, for the command to inherit: each open on the lock file its entry names, which names the
@@ -484,6 +538,9 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     an admission owner the guard records: a nested admission stops its own command and then
     settles its entry, which SIGKILL would strand. After the first SIGTERM or stop signal, such an
     owner's new children are left to it.
+    A process that registered that it carries out its own stop (self_stopping) is signaled, but nothing below it is
+    while it runs, not even by the first signal. SIGKILL waits for it until SELF_STOP_WAIT seconds after the stop
+    began, and then for the ordinary grace, at most KILL_AFTER, from its end.
 
     The command inherits the admission lock descriptors that the token in env names and this
     process holds (held_locks), so that nested work reuses the admission.
@@ -553,6 +610,8 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     signaled, killed = False, None
     # Each process seen as an admission owner, as (PID, start), and the PIDs SIGKILL was reported waiting for.
     recognized, reported = set(), set()
+    # When a process that carries out its own stop was last seen while SIGKILL waited for it, and those reported.
+    eased, announced = None, set()
     # Each process the process record holds, as (PID, start).
     noted = set()
 
@@ -579,6 +638,35 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
         parents = {known[pid][0] for pid in pids} & identities.keys()
         found = recognize({pid: identities[pid] for pid in parents}) if parents else set()
         return {pid for pid in pids if known[pid][0] not in found}
+
+    def left_to_stop(identities, since):
+        """The processes below one that carries out its own stop, to leave to it. While one runs, SIGKILL's grace is
+        held back (overdue), until SELF_STOP_WAIT seconds after since, when the stop began."""
+        nonlocal eased
+        stoppers = self_stoppers(identities, environment)
+        if not stoppers: return stoppers, set()
+        now = time.monotonic()
+        if now - since < SELF_STOP_WAIT: eased = now
+        if stoppers - announced:
+            announced.update(stoppers)
+            logged(stdout, f"supervise: PID {', '.join(map(str, sorted(stoppers)))} carries out its own stop; the "
+                   f"processes below it are left to it, and SIGKILL waits for it up to {SELF_STOP_WAIT:g}s")
+        below = set()
+        for pid in identities:
+            above, seen = known[pid][0] if pid in known else None, {pid}
+            while above is not None and above not in seen:
+                if above in stoppers:
+                    below.add(pid)
+                    break
+                seen.add(above)
+                above = known[above][0] if above in known else None
+        return stoppers, below
+
+    def overdue_by(since):
+        """Seconds SIGKILL is past due, below 0 until it is, for a stop that began at since."""
+        due = since + kill_after
+        if eased is not None: due = max(due, eased + min(kill_after, KILL_AFTER))
+        return time.monotonic() - due
 
     def held(beyond, identities):
         """Whether SIGKILL, due this many seconds ago, waits for an admission owner among these processes."""
@@ -710,7 +798,8 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 if expired is not None or stopped is not None else None
             if ending is not None:
                 # A later signal does not hasten SIGKILL: a task stop can deliver its SIGTERM twice.
-                due = time.monotonic() - ending - kill_after
+                stoppers, below = left_to_stop(identities, ending)
+                due = overdue_by(ending)
                 if killed is None and due >= 0 and not held(due, identities):
                     killed = time.monotonic()
                     logged(stdout, f"supervise: sending SIGKILL at {clock()}, {killed - ending:.0f}s after the stop began "
@@ -719,14 +808,17 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 number = signal.SIGKILL if kill else signum if signum is not None else signal.SIGTERM
                 # The stop's or timeout's signal once for each process, then SIGKILL until it is gone.
                 if root_active and (kill or not group_forwarded):
-                    try: os.killpg(child.pid, number)
+                    # The root's group can hold commands of a process that carries out its own stop, so then the
+                    # signal goes to the root alone here and to each of the others by PID.
+                    try: (os.kill if stoppers and not kill else os.killpg)(child.pid, number)
                     except (ProcessLookupError, PermissionError): pass
                     group_forwarded = True
-                fresh = {pid for pid in live if (pid, known[pid][2]) not in forwarded}
+                fresh = {pid for pid in live - below if (pid, known[pid][2]) not in forwarded}
                 for pid in live if kill else unowned(fresh, identities) if signaled else fresh:
                     try: os.kill(pid, number)
                     except (ProcessLookupError, PermissionError): pass
-                forwarded.update((pid, known[pid][2]) for pid in live)
+                # Not those left to a process above them: one that outlives it is signaled then.
+                forwarded.update((pid, known[pid][2]) for pid in live - below)
                 signaled = True
             result = child.poll()
             cause = (f"Stopped by {signal.Signals(signum).name}" if signum is not None
@@ -796,14 +888,15 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 overdue = time.monotonic() - exited - (0 if helpers or lingered is not None else LINGER)
                 if overdue >= 0:
                     # SIGTERM once for each process, then SIGKILL, which cannot be caught, until it is gone.
-                    fresh = {pid for pid in live if (pid, known[pid][2]) not in stopping}
+                    if lingered is None: lingered = time.monotonic()
+                    _stoppers, below = left_to_stop(identities, lingered)
+                    fresh = {pid for pid in live - below if (pid, known[pid][2]) not in stopping}
                     if stopping: fresh = unowned(fresh, identities)
                     if fresh: print(describe(fresh, known, child.pid, kill_after, helpers), file=sys.stderr, flush=True)
                     stopping.update((pid, known[pid][2]) for pid in fresh)
                     # Timed from that SIGTERM, not from LINGER: a sample a busy host delays past
                     # LINGER and kill_after together must still send SIGTERM first (#90).
-                    if lingered is None: lingered = time.monotonic()
-                    due = time.monotonic() - lingered - kill_after
+                    due = overdue_by(lingered)
                     kill = due >= 0 and not held(due, identities)
                     for pid in live if kill else fresh:
                         try: os.kill(pid, signal.SIGKILL if kill else signal.SIGTERM)

@@ -3000,7 +3000,9 @@ limit, and Queuekeeper follows every process it starts.
 - **A lane's `timeout`** stops the command the same way. The run is unmeasured (exit 3), never
   green.
 - **A stop.** SIGTERM, SIGINT and SIGHUP stop the command and everything it started, with SIGKILL
-  10 seconds later. A stop while still waiting for admission leaves nothing behind.
+  10 seconds later. A stop while still waiting for admission leaves nothing behind. A
+  `qk simulator-tests --voiceover` run has up to 120 seconds instead, to switch VoiceOver off and
+  release its simulators, and the run ends as soon as it has.
 - **Uncertain runs.** After a failure, stop or timeout, Queuekeeper looks for anything still
   running in the command's process groups and sessions. If something survives, the run is marked
   uncertain and its slots stay held until that is settled, so leftover load is never hidden. A

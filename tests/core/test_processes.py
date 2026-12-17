@@ -110,6 +110,33 @@ if role == "owner":
 while not (here / f"sampled-{role}").exists(): time.sleep(0.01)
 if role == "owner": guard.unlink(missing_ok=True)
 """
+# Runs a command in its own process group and, on SIGTERM, a cleanup that goes on until the test lets it end;
+# with "registers" it says that it carries out its own stop. Each of the two records a SIGTERM it gets.
+CLEANS_UP = READY + f"""import contextlib, subprocess
+sys.path.insert(0, {str(SOURCE)!r})
+from queuekeeper import processes
+child = '''import os, signal, sys, time
+from pathlib import Path
+here, name = Path(sys.argv[1]), sys.argv[2]
+def stop(*_): (here / f"signaled-{{name}}").touch(); os._exit(1)
+signal.signal(signal.SIGTERM, stop)
+(here / f"{{name}}.tmp").write_text(str(os.getpid()))
+(here / f"{{name}}.tmp").replace(here / name)
+while not (here / f"end-{{name}}").exists() and here.exists(): time.sleep(0.01)
+(here / f"finished-{{name}}").touch()'''
+stopped = []
+signal.signal(signal.SIGTERM, lambda *_: stopped.append(True))
+with processes.self_stopping() if "ROLE" == "registers" else contextlib.nullcontext():
+    work = subprocess.Popen([sys.executable, "-c", child, str(here), "work"])
+    while not (here / "work").exists(): time.sleep(0.01)
+    (here / f"ready-{{os.getpid()}}").touch()
+    while not stopped: time.sleep(0.01)
+    if "ROLE" == "registers" and not (here / "strands").exists():
+        (here / "end-work").touch()
+        work.wait()
+    if not (here / "strands").exists():
+        subprocess.run([sys.executable, "-c", child, str(here), "cleanup"])
+"""
 # A lane's script that runs a nested admission, outlives a stop and records how the admission ended.
 LANE = """
 import signal, subprocess, sys
@@ -909,6 +936,88 @@ class ProcessTests(unittest.TestCase):
             self.assertIn((plain, signal.SIGTERM), sent, "a new child of another process was not sent the stop")
             self.assertNotIn((owner, signal.SIGTERM), sent, "a new child of an admission owner was sent the stop")
             self.assertIn((owner, signal.SIGKILL), sent)
+
+    def stop_cleaning_up(self, role, root=True, strands=False, forever=False):
+        """Stop CLEANS_UP, as the supervised root or below ROOT, and let its cleanup end only once SIGKILL's
+        ordinary grace has passed and two more samples have seen it. Return the files it left and the stderr."""
+        processes._stops.clear()
+        self.addCleanup(processes._stops.clear)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        here, real, begun, seen = Path(directory.name), processes.snapshot, time.monotonic(), []
+        if strands: (here / "strands").touch()
+        kill_after, script = 0.3, CLEANS_UP.replace("ROLE", role)
+        def observed():
+            if time.monotonic() - begun > stretched(60): self.fail("supervision was still waiting after 60 s, stretched by load")
+            current = real()
+            if processes.requested() is None and (here / "work").exists() and list(here.glob("ready-*")) \
+                    and (root or (here / "children").exists()) and int((here / "work").read_text()) in current:
+                processes.request_stop(signal.SIGTERM)
+            if (here / "cleanup").exists() and int((here / "cleanup").read_text()) in current:
+                seen.append(time.monotonic())
+                if len(seen) > 2 and seen[-1] - seen[0] > 3 * kill_after and not forever: (here / "end-cleanup").touch()
+            return current
+        command = [sys.executable, "-c", script, str(here)] if root else [sys.executable, "-c", ROOT, str(here), script]
+        with patch.object(processes, "snapshot", observed), \
+             patch.dict(os.environ, {"QUEUEKEEPER_GATE_LOCK_FILE": str(here / "gate")}), \
+             contextlib.redirect_stderr(StringIO()) as error, self.assertRaises(processes.Interrupted):
+            processes.supervise(command, cwd=here, kill_after=kill_after)
+        registered = here / "gate.warm-push-guard.self-stopping"
+        return {path.name for path in here.iterdir()}, error.getvalue(), \
+            [path.name for path in registered.iterdir()] if registered.exists() else []
+
+    def test_a_process_that_carries_out_its_own_stop_finishes_its_cleanup_past_the_ordinary_grace(self):
+        # A stopped --voiceover run's own simctl and devicectl were signaled as they started, and SIGKILL followed in
+        # 10 s: VoiceOver stayed on and the simulator stayed booted and reserved (vocaro/queuekeeper#545).
+        for root in [True, False]:
+            with self.subTest(root=root):
+                left, error, registered = self.stop_cleaning_up("registers", root)
+                self.assertLessEqual({"finished-work", "finished-cleanup"}, left, error)
+                self.assertFalse({"signaled-work", "signaled-cleanup"} & left, error)
+                self.assertIn("carries out its own stop", error)
+                self.assertNotIn("sending SIGKILL", error)
+                self.assertEqual(registered, [], "the registration outlived its process")
+
+    def test_the_commands_of_a_process_that_registered_nothing_are_still_stopped_with_it(self):
+        for root in [True, False]:
+            with self.subTest(root=root):
+                left, error, _registered = self.stop_cleaning_up("plain", root)
+                self.assertIn("signaled-work", left, error)
+                self.assertNotIn("finished-cleanup", left, error)
+                self.assertNotIn("carries out its own stop", error)
+
+    def test_a_command_left_by_a_process_that_carried_out_its_own_stop_is_stopped_once_it_has_ended(self):
+        left, error, _registered = self.stop_cleaning_up("registers", strands=True)
+        self.assertIn("signaled-work", left, error)
+
+    def test_sigkill_ends_a_process_whose_own_stop_outlasts_its_bound(self):
+        with patch.object(processes, "SELF_STOP_WAIT", 1):
+            left, error, _registered = self.stop_cleaning_up("registers", forever=True)
+        self.assertNotIn("finished-cleanup", left, error)
+        self.assertIn("sending SIGKILL", error)
+
+    def test_a_registration_counts_only_for_the_process_that_made_it(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"QUEUEKEEPER_GATE_LOCK_FILE": str(Path(directory) / "gate")}):
+            me, start = os.getpid(), resources.process_start(os.getpid())
+            self.assertEqual(processes.self_stoppers({me: start}, os.environ), set())
+            registered = processes.self_stop_directory(os.environ)
+            registered.mkdir()
+            # What a killed process left behind: no process of that PID and start runs.
+            (registered / "1").write_text("Thu Jan 1 00:00:00 1970")
+            with processes.self_stopping():
+                self.assertEqual(processes.self_stoppers({me: start, 1: "another start"}, os.environ), {me})
+                self.assertEqual(processes.self_stoppers({me: "Thu Jan  1 00:00:00 1970"}, os.environ), set())
+                self.assertFalse((registered / "1").exists(), "a dead process's registration was kept")
+            self.assertEqual(processes.self_stoppers({me: start}, os.environ), set())
+
+    def test_a_registration_that_cannot_be_written_says_so_and_runs_on(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stderr(StringIO()) as error, \
+             patch.dict(os.environ, {"QUEUEKEEPER_GATE_LOCK_FILE": str(Path(directory) / "gate")}):
+            processes.self_stop_directory(os.environ).write_text("in the way")
+            with processes.self_stopping(): ran = True
+        self.assertTrue(ran)
+        self.assertIn("it could not be registered", error.getvalue())
 
     def orphaning(self, directory, how, **options):
         """Supervise ORPHANS, sampling only once it has orphaned its grandchild, as if that all
