@@ -159,8 +159,3 @@ def hold_mute(udid, *, state_reader=None, publisher=None, readings=MUTE_HELD, li
             state(udid, "audio", "--volume", "0")
         if held < readings: sleep(1)
     return MuteHold(clock() - began, unmuted, ready - began)
-
-
-# Nothing here reads this. AXVerify's and vocaro-engineering's plugins still assign it, and a vocaro-engineering test
-# reads it when none has; it goes once they stop (vocaro/queuekeeper#526).
-ACTIVATION = None
