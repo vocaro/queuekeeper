@@ -91,7 +91,6 @@
     "queuekeeper_apple.settings",
     "queuekeeper_apple.shims",
     "queuekeeper_apple.simulators",
-    "queuekeeper_apple.simulators.capture",
     "queuekeeper_apple.simulators.duo_pose",
     "queuekeeper_apple.simulators.lifecycle",
     "queuekeeper_apple.simulators.matrix",
