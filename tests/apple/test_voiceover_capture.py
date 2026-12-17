@@ -53,7 +53,7 @@ class LoadingTests(unittest.TestCase):
 
 
 class ChoiceTests(unittest.TestCase):
-    """Whose capture a run's test arguments get."""
+    """Which test arguments a --voiceover run takes."""
     several = types.SimpleNamespace(capture_tests=None)
 
     def chosen(self, *passed, runner=several):
@@ -67,7 +67,7 @@ class ChoiceTests(unittest.TestCase):
 
     def test_one_test_needs_only_the_single_test_call(self):
         older = types.SimpleNamespace()
-        self.assertEqual(self.chosen("-only-testing:T/C/m", runner=older), (older, None))
+        self.assertEqual(self.chosen("-only-testing:T/C/m", runner=older), older)
 
     def test_one_test_without_the_runner_is_refused(self):
         with self.assertRaises(voiceover_capture.Unavailable):
@@ -76,23 +76,22 @@ class ChoiceTests(unittest.TestCase):
     def test_several_tests_or_one_whole_class_use_a_runner_that_takes_several(self):
         for passed in (["-only-testing:T/C/m", "-only-testing:T/D"], ["-only-testing:T/C"]):
             with self.subTest(passed=passed):
-                self.assertEqual(self.chosen(*passed), (self.several, None))
+                self.assertEqual(self.chosen(*passed), self.several)
 
-    def test_several_tests_keep_the_own_capture_without_such_a_runner(self):
-        for runner, why in ((types.SimpleNamespace(), "takes one test in a run"),
+    def test_several_tests_without_such_a_runner_are_refused(self):
+        for runner, why in ((types.SimpleNamespace(), "needs a newer AXVerify"),
                             (voiceover_capture.Unavailable("no AXVerify"), "no AXVerify")):
-            with self.subTest(why=why):
-                found = self.chosen("-only-testing:T/C", runner=runner)
-                self.assertIsNone(found.runner)
-                self.assertIn(why, found.why)
+            with self.subTest(why=why), self.assertRaisesRegex(voiceover_capture.Unavailable, why):
+                self.chosen("-only-testing:T/C", runner=runner)
 
-    def test_a_selection_the_runner_does_not_take_keeps_the_own_capture(self):
-        for passed in ([], ["-only-testing:T"], ["-only-testing:T/C/m", "-only-testing:T"], ["-only-testing:T/"],
-                       ["-only-testing:T/S/Nested/m"]):
-            with self.subTest(passed=passed):
-                found = self.chosen(*passed, runner=AssertionError("the runner was loaded"))
-                self.assertIsNone(found.runner)
-                self.assertTrue(found.why)
+    def test_a_selection_the_runner_does_not_take_is_refused_by_name(self):
+        for passed, why in (([], "needs the tests named"),
+                            (["-only-testing:T"], "-only-testing:T:"),
+                            (["-only-testing:T/C/m", "-only-testing:T"], "-only-testing:T:"),
+                            (["-only-testing:T/"], "-only-testing:T/:"),
+                            (["-only-testing:T/S/Nested/m"], "-only-testing:T/S/Nested/m:")):
+            with self.subTest(passed=passed), self.assertRaisesRegex(voiceover_capture.Unavailable, why):
+                self.chosen(*passed, runner=AssertionError("the runner was loaded"))
 
 
 class ResultTests(unittest.TestCase):

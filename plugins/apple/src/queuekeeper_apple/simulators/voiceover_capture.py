@@ -70,28 +70,24 @@ def one_test(tests):
     return len(tests) == 1 and tests[0].count("/") == 2
 
 
-class Choice(NamedTuple):
-    """What chosen returns: the runner module, or None when Queuekeeper's own capture runs the tests, and why."""
-    runner: object
-    why: str | None
-
-
 def chosen(passed):
-    """Whose capture a --voiceover run with these test arguments uses. One test needs the runner, so Unavailable
-    is raised without it. Several tests, or a whole class, use the runner's `capture_tests` where AXVerify has it,
-    and Queuekeeper's own capture otherwise, as does a selection `capture_tests` does not take."""
+    """The runner module for a --voiceover run with these test arguments. Unavailable, saying what to do, when they
+    name no test or name something the runner does not take, when AXVerify cannot be used, or when several tests or a
+    whole class are named and its runner is too old to have `capture_tests`."""
     tests = selected(passed)
-    if one_test(tests): return Choice(runner(), None)
-    if not tests: return Choice(None, "no -only-testing names the tests")
+    if not tests:
+        raise Unavailable("--voiceover needs the tests named: give -only-testing:TARGET/CLASS/METHOD or "
+                          "-only-testing:TARGET/CLASS, as often as needed, after the --")
     for test in tests:
         parts = test.split("/")
         if len(parts) not in (2, 3) or not all(parts):
-            return Choice(None, f"{test} names neither TARGET/CLASS nor TARGET/CLASS/METHOD")
-    try: module = runner()
-    except Unavailable as error: return Choice(None, str(error))
-    if not hasattr(module, "capture_tests"):
-        return Choice(None, "the AXVerify here takes one test in a run; update its checkout to capture several")
-    return Choice(module, None)
+            raise Unavailable(f"--voiceover cannot run -only-testing:{test}: name each class, TARGET/CLASS, or test, "
+                              "TARGET/CLASS/METHOD")
+    module = runner()
+    if not one_test(tests) and not hasattr(module, "capture_tests"):
+        raise Unavailable("--voiceover needs a newer AXVerify for several tests or a whole class: the one here takes "
+                          "one test in a run. Update its checkout, or name one TARGET/CLASS/METHOD")
+    return module
 
 
 class Result(NamedTuple):

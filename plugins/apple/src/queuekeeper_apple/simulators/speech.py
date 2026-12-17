@@ -1,4 +1,9 @@
-"""Simulator speech observation, mute restoration and transcript acceptance mechanisms."""
+"""Simulator speech observation, mute restoration and transcript acceptance mechanisms.
+
+The pool and its template warm-up use the mute and sound-cue helpers. `qk simulator-tests --voiceover` uses none of
+this module: AXVerify's runner does its capture (voiceover_capture.py). What serves a capture, `report`, `events`,
+`staged`, `stop`, `simulator_app`, `keep_muted` and `ACTIVATION`, stays only for EPUBLib's and BreezEPUB's
+scripts/run-voiceover-simulator.py, and can go once both use AXVerify's (vocaro/queuekeeper#526)."""
 from datetime import datetime, timezone
 import json
 import os

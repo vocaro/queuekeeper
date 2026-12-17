@@ -4409,14 +4409,12 @@ which follows `BOOTED` by some seconds, says what was done; nothing it says chan
 
 **VoiceOver.** Tests that switch VoiceOver on, such as a speech probe's, run with `--voiceover` on `qk
 simulator-tests`, which hands each member's probe to [AXVerify](https://github.com/vocaro/AXVerify)'s simulator
-runner (`axverify.voiceover.simulator_runner`) when `-only-testing:` (or `--only` with `--repeat`) names them.
-One `TARGET/CLASS/METHOD` needs AXVerify, and the runner confirms that exactly that test ran. Several tests, or
+runner (`axverify.voiceover.simulator_runner`). Name the tests with `-only-testing:` (or `--only` with `--repeat`).
+For one `TARGET/CLASS/METHOD` the runner confirms that exactly that test ran. Several tests, or
 a whole `TARGET/CLASS`, run together under the runner's `capture_tests`: every selected test must run and pass,
 a selection that matched no test fails the run, and at least one test must record speech through its `finished:`
 line. The runner reads XCTest's output, so a Swift Testing suite selected this way counts as not run.
-Queuekeeper's own capture still runs the tests when no filter names them, when a filter names a whole target, or
-when several are named and AXVerify is missing, incompatible or too old to have `capture_tests`. A `VOICEOVER:
-Queuekeeper's own capture runs these tests` line then says why. Queuekeeper keeps admission, leases, the
+A run that names no test, or names a whole target, exits 2 and says what to name. Queuekeeper keeps admission, leases, the
 template, the boot, the build, the result bundle and the lane's records; the runner switches the member's
 VoiceOver sound cues off and holds its volume at 0 before the probe, watches the volume while the probe runs,
 switches off a VoiceOver it left on, and classifies the run. The probe's `VOICEOVER_` lines are printed,
@@ -4431,8 +4429,9 @@ the mute the same way before it switches VoiceOver on, with Queuekeeper's own he
 warm-ups need no AXVerify.
 
 Only `--voiceover` imports AXVerify, and it does so before any member is taken. If AXVerify is not importable, or its
-runner's `API_VERSION` is not the one Queuekeeper was written for (1), a run of one test prints what to do and
-exits 2. AXVerify is found as any plugin of a project's own is: list its extension in the project's
+runner's `API_VERSION` is not the one Queuekeeper was written for (1), or it is too old to have the
+`capture_tests` that several tests or a whole class need, the run prints what to do and exits 2.
+AXVerify is found as any plugin of a project's own is: list its extension in the project's
 `queuekeeper.json`, `{"module": "axverify.queuekeeper_extension", "path": "../AXVerify/src/python"}`, which puts
 AXVerify's `src/python` on the import path of every `qk` command of the project. On a farm Mac the same entry
 works from that Mac's own checkout of AXVerify, linked beside the project and brought up to date before each run

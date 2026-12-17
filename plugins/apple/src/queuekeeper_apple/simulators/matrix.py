@@ -80,7 +80,6 @@ import sys
 import tempfile
 import threading
 import time
-from types import SimpleNamespace
 from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 import uuid
@@ -90,7 +89,7 @@ from queuekeeper.parallel import LANE_VARIABLE, RESULTS_VARIABLE, TAIL, combined
 from queuekeeper_mobile import shards
 from queuekeeper_mobile.runner import RunBase
 from .. import stale_modules
-from . import pool as simulator_pool, speech, spotlight, voiceover_capture, voiceover_log
+from . import pool as simulator_pool, spotlight, voiceover_capture, voiceover_log
 from .pool import DEVICE_TYPE, RUNTIME, qualified
 
 # Seconds simctl boot itself may take; bootstatus has --boot-timeout.
@@ -843,7 +842,6 @@ class Run(RunBase):
         self.tallies, self.loads = {}, {}
         # AXVerify's runner module, loaded for a --voiceover run before any member is taken (main).
         self.runner = None
-        self.daemon_crashes = set()
         self.isolated = {}
         self.isolated_selector = None
 
@@ -920,82 +918,7 @@ class Run(RunBase):
         elif self.args.app_accessibility:
             self.say(f"APP ACCESSIBILITY {kind}: on ({simulator_pool.APP_ACCESSIBILITY_DOMAIN} "
                      f"{simulator_pool.APP_ACCESSIBILITY_KEY} reads 1)")
-        return self.silence(kind, device, log) if self.args.voiceover and not self.delegated() else True
-
-    def delegated(self):
-        """Whether the tests run under AXVerify's runner, which main chose and loaded for a --voiceover run
-        (voiceover_capture.chosen). A --voiceover run it did not choose the runner for keeps Queuekeeper's own
-        capture (silence, heard). False without --voiceover."""
-        return self.runner is not None
-
-    def silence(self, kind, device, log):
-        """With --voiceover, VoiceOver's sound cues off and the volume held at 0 before any test runs: a
-        simulator's VoiceOver speaks through the Mac's own output, and its cues play past the mute. False,
-        with the device failed, when either could not be done."""
-        try:
-            off, why = speech.silence_cues(device.udid), "it did not read back off"
-        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            off, why = False, str(error).strip() or type(error).__name__
-        if not off:
-            self.finish(kind, 1, f"VoiceOver's sound cues could not be switched off ({why}), so no test ran", log)
-            return False
-        try:
-            hold = speech.hold_mute(device.udid)
-        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
-            self.finish(kind, 1, f"it could not be muted ({error}), so no test ran", log)
-            return False
-        held_at = speech.now()
-        again = f", muted again after reading {', '.join(map(str, hold.unmuted))}" if hold.unmuted else ""
-        self.say(f"MUTED {kind}: VoiceOver's sound cues off; SpringBoard published the volume after {round(hold.published)}s; "
-                 f"the volume read 0 {speech.MUTE_HELD} times in a row in {round(hold.seconds)}s{again}; hold ended at {held_at}")
         return True
-
-    @contextlib.contextmanager
-    def heard(self, kind, device):
-        """With --voiceover, the volume read each second while the device's tests run and muted again when
-        it comes back, then VoiceOver switched off if they left it on; the device fails when either
-        happened. Its log's VOICEOVER_ lines are printed after its result, so that a run whose result is
-        its output carries the transcript."""
-        session = SimpleNamespace(udid=device.udid, unmuted=[], unread=[], first_check=None)
-        done = threading.Event()
-        def watch():
-            while not done.wait(1):
-                if session.first_check is None: session.first_check = speech.now()
-                speech.keep_muted(session)
-        watcher = threading.Thread(target=watch, daemon=True)
-        watcher.start()
-        try:
-            yield
-        finally:
-            done.set()
-            watcher.join(timeout=30)
-            problems = list(session.unmuted)
-            restored = None
-            try:
-                if speech.state(device.udid, "voiceover")["enabled"]:
-                    still = speech.state(device.udid, "voiceover", "--disable")["enabled"]
-                    restored = f"VoiceOver was left on; it {'is still on' if still else 'has been switched off'}"
-                    # A daemon crash can prevent the probe's teardown; verified cleanup still leaves it unmeasured.
-                    if still or kind not in self.daemon_crashes:
-                        problems.append(restored)
-                        restored = None
-                volume = speech.state(device.udid, "audio")["volume"]
-                if volume != 0: problems.append(f"the volume read {volume} after the tests")
-            except (RuntimeError, ValueError, KeyError) as error:
-                problems.append(f"VoiceOver's state is unknown: {error}")
-            log = self.logs / f"{kind}.log"
-            lines = [line for line in (log.read_text(errors="replace").splitlines() if log.exists() else [])
-                     if line.startswith(("VOICEOVER_EVENT ", "VOICEOVER_TREE "))]
-            unread = f"; {len(session.unread)} volume checks got no reading" if session.unread else ""
-            watch_evidence = (f"first volume watch check at {session.first_check}" if session.first_check is not None
-                              else "no volume watch check ran")
-            notes = problems + ([restored] if restored else [])
-            self.say(*(f"{kind} {line}" for line in lines),
-                     f"VOICEOVER {kind}: {len(lines)} lines; " + ("; ".join(notes) if notes else
-                                                                 "VoiceOver off and the volume 0 after the tests")
-                     + f"{unread}; {watch_evidence}")
-            if problems and kind in self.results:
-                self.finish(kind, 1, "the simulator was heard or left speaking: " + "; ".join(problems))
 
     def captured(self, kind, device, command, log, bundle, environment):
         """With --voiceover, the selected tests run under AXVerify's runner in place of processes.run: it switches
@@ -1128,7 +1051,7 @@ class Run(RunBase):
         cleanup = capture = None
         added = {**forwarded(args.forward_env, os.environ), **system_views(args.app_accessibility, os.environ)}
         try:
-            if self.delegated():
+            if self.runner is not None:
                 status, capture = self.captured(kind, device, command, log, bundle, added)
                 if status is None: return
             else:
@@ -1178,7 +1101,6 @@ class Run(RunBase):
         kept_status = None if cleanup is not None else status
         if interruption:
             cases, tests = interruption
-            self.daemon_crashes.add(kind)
             executed, skipped, failed = executed - failed, skipped + failed, 0
             kept_status = lane_results.UNMEASURED
             unmeasured.extend(f"{kind}: -[{test}] : {UNMEASURED_SKIP} {TESTMANAGERD_CRASH}" for test in tests)
@@ -1347,8 +1269,7 @@ class Run(RunBase):
             xctestrun = built.result()
             if xctestrun is None:
                 return self.finish(kind, 1, "not tested: the build failed")
-            with self.heard(kind, device) if self.args.voiceover and not self.delegated() else contextlib.nullcontext():
-                self.test(kind, device, xctestrun)
+            self.test(kind, device, xctestrun)
         finally:
             if stream is not None: self.stream_ended(kind, stream)
 
@@ -1662,15 +1583,13 @@ def main(argv, project=None):
               file=sys.stderr)
         return 2
     run = Run(args)
-    own_capture = None
     if args.voiceover:
         # Before any member is taken: a run that cannot capture would hold them, boot them and build for nothing.
-        try: run.runner, own_capture = voiceover_capture.chosen(args.passed)
+        try: run.runner = voiceover_capture.chosen(args.passed)
         except voiceover_capture.Unavailable as error:
             print(f"queuekeeper simulator-tests: {error}", file=sys.stderr)
             return 2
     run.logs.mkdir(parents=True, exist_ok=True)
-    if own_capture: run.say(f"VOICEOVER: Queuekeeper's own capture runs these tests, not AXVerify's: {own_capture}")
     # Names only: a value can be private, and the log travels.
     if args.forward_env:
         names = sorted(forwarded(args.forward_env, os.environ))
