@@ -49,7 +49,8 @@ seconds, KIND.log, and its result bundle's summary, timings and per-test issue m
 come back from another Mac with the lane's dispatch, and are kept by commit beside its receipt, where
 the logs folder's are overwritten by the next run. `qk results keep` writes the
 same two files for a script that runs xcodebuild itself. A failed run's tests and
-issues also go into the lane's failure records, so the lane and queue summaries can name them.
+issues also go into the lane's failure records, so the lane and queue summaries can name them. A --voiceover
+member's transcript is kept there too, as KIND.transcript.txt.
 
 With --repeat N the tests are built once and run N times, each run on a member of each device's kind taken from the
 pool afresh, by the same take, and so the same reset, as any other run: erased with --erase, a copy of the warmed
@@ -567,6 +568,23 @@ def runner_never_ready(record, console):
     return failure["failureText"]
 
 
+# What Xcode 27.2's result bundle gives as the failure of a test that was running when its xcodebuild was stopped.
+TESTING_CANCELED = "Testing was canceled"
+STOPPED_TEST = "the run was stopped before this test ended"
+
+
+def cut_off(cases):
+    """The names of these test cases that only a stop of their run made failures, each now unmeasured: the bundle gives
+    them no message but TESTING_CANCELED. One with a failure of its own before the stop stays failed."""
+    stopped = []
+    for case in cases:
+        messages = [issue["message"] for issue in case.get("issues", ()) if not issue.get("expected")]
+        if case["outcome"] == "failed" and messages and all(message == TESTING_CANCELED for message in messages):
+            case.update(outcome="unmeasured", reason=STOPPED_TEST)
+            stopped.append(case["test"])
+    return stopped
+
+
 TESTMANAGERD_DISCONNECT = "Lost connection to testmanagerd"
 TESTMANAGERD_CRASH = "the simulator's testmanagerd crashed during testing"
 DIAGNOSTIC_EVENT = re.compile(r"^(\d\d):(\d\d):(\d\d\.\d+) ([^\s\[]+)\[(\d+):\d+\] (.*)$")
@@ -709,6 +727,29 @@ def keep_failures(kind, results, tests, text):
     (folder / "failures.json").write_text(json.dumps({"failedTests": failed}, indent=1) + "\n")
 
 
+def keep_unfinished(kind, results, tests):
+    """Name the tests a stop cut off, for the lane summary's `not finished` lines (lane_report.unfinished)."""
+    folder = results / "unfinished" / KEPT / kind
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "unfinished.json").write_text(json.dumps({"unfinishedTests": tests}, indent=1) + "\n")
+
+
+def keep_transcript(kind, transcript):
+    """Copy a --voiceover member's transcript beside its other kept results, which come back from another Mac and are
+    kept by commit, while the logs folder stays there and the next run overwrites it (vocaro/queuekeeper#547).
+    Return the copy's path in results/, or None outside a lane or when nothing was copied."""
+    results = os.environ.get(RESULTS_VARIABLE)
+    if not results: return None
+    name = Path(KEPT) / f"{kind}.transcript.txt"
+    try:
+        (Path(results) / KEPT).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(transcript, Path(results) / name)
+    except (OSError, TypeError) as error:
+        print(f"queuekeeper simulator-tests: {kind}'s transcript was not kept in {results}: {error}", file=sys.stderr, flush=True)
+        return None
+    return Path("results") / name
+
+
 def kept(kind, log, record, status, seconds, results=None, unread=None, by="qk simulator-tests", *,
          cases=None, console_failures=True):
     """Keep what a reader cites of one test run in its lane's results/, KEPT/KIND.log and KIND.json, and
@@ -717,13 +758,15 @@ def kept(kind, log, record, status, seconds, results=None, unread=None, by="qk s
     bundle's summary, with each class's or suite's seconds and each test's outcome, seconds and issues. record is
     the bundle's (bundle_record), None when it could not be read, and then bundleUnread says why, as unread
     when given, as it does for a bundle with no test case; a log that is missing keeps no lines, and its JSON
-    says so. status is None for a run stopped at its limit. by names the command that kept it.
+    says so. status is None for a run that was stopped, at its limit or by a signal, and then a test only the stop
+    ended is unmeasured, not failed (cut_off). by names the command that kept it.
     A caller can supply cases already read, including any selected activity timings. With console_failures off,
     only the test cases supply failures, as when a daemon crash has already reclassified them."""
     results = results if results is not None else os.environ.get(RESULTS_VARIABLE)
     if not results: return None
     folder = Path(results) / KEPT
     tests = test_cases(record) if record is not None and cases is None else cases
+    unfinished = cut_off(tests) if status is None and tests else []
     timings = None
     if record is not None:
         timings = suite_seconds(None, record) if tests else {}
@@ -741,6 +784,7 @@ def kept(kind, log, record, status, seconds, results=None, unread=None, by="qk s
             "suiteSeconds": timings,
             "tests": tests, "bundleUnread": unread or (UNREAD if tests is None else None if tests else NO_CASES)},
             indent=1) + "\n")
+        if unfinished: keep_unfinished(kind, Path(results), unfinished)
         if status != 0: keep_failures(kind, Path(results), tests, (text or "") if console_failures else "")
     except OSError as error:
         print(f"queuekeeper simulator-tests: {kind}'s results were not kept in {folder}: {error}", file=sys.stderr, flush=True)
@@ -972,6 +1016,8 @@ class Run(RunBase):
             self.say(*(f"{kind} {line}" for line in lines),
                      f"VOICEOVER {kind}: {len(lines)} lines; {voiceover_capture.summary(capture)}")
         self.say(f"  Transcript: {capture.transcript}")
+        copied = keep_transcript(kind, capture.transcript)
+        if copied: self.say(f"  Transcript copy, which comes back from another Mac: {copied}")
         if capture.outcome == "canceled":
             kept(kind, log, self.read_bundle(bundle), None, None)
             raise processes.Interrupted(found.stopped or signal.SIGTERM, "while the VoiceOver capture ran its probe")

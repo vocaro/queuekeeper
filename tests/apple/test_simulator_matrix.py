@@ -1159,9 +1159,28 @@ class SimulatorMatrixTests(unittest.TestCase):
                 self.assertNotIn("own capture", output)
                 transcript = self.root / ".build/simulator-tests/logs/iPhone-17-Pro.transcript.txt"
                 self.assertIn(f"  Transcript: {transcript}", output)
+                self.assertNotIn("Transcript copy", output)  # Outside a lane there is no results/ to keep it in.
                 for argument in only: self.assertIn(f"SELECTED {argument.split(':', 1)[1]}", transcript.read_text())
                 self.assertIn("VOICEOVER iPhone-17-Pro: 1 lines; VoiceOver off and the volume 0 after the tests", output)
                 self.assert_every_device_returned()
+
+    def test_a_voiceover_lane_keeps_each_transcript_in_its_results(self):
+        # The logs folder stays on the Mac that ran the lane, and the next run there overwrites it (vocaro/queuekeeper#547).
+        results, logs = self.root / "lane-results", self.root / ".build/simulator-tests/logs"
+        status, output = self.run_matrix("--voiceover", "--", ONLY, FAKE_VOICEOVER="1", QUEUEKEEPER_RESULTS_DIR=str(results))
+        self.assertEqual(status, 0, output)
+        for kind in ("iPhone-17-Pro", "iPad-Air-13-inch-M4"):
+            copy = f"simulator-tests/{kind}.transcript.txt"
+            self.assertEqual((results / copy).read_text(), (logs / f"{kind}.transcript.txt").read_text())
+            self.assertIn(f"  Transcript copy, which comes back from another Mac: results/{copy}", output)
+
+    def test_a_transcript_that_cannot_be_kept_is_said_and_changes_no_result(self):
+        results = self.root / "lane-results"
+        results.write_text("in the way")
+        status, output = self.run_matrix("--voiceover", "--", ONLY, FAKE_VOICEOVER="1", QUEUEKEEPER_RESULTS_DIR=str(results))
+        self.assertEqual(status, 0, output)
+        self.assertIn("iPhone-17-Pro's transcript was not kept in", output)
+        self.assertNotIn("Transcript copy", output)
 
     def test_voiceover_with_several_tests_fails_a_member_that_was_heard_and_reports_a_host_wait(self):
         self.add("Project iPhone 17 Pro 1")
@@ -2182,6 +2201,37 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertEqual(record, {"run": "iPad-Air-13-inch-M4-2", "keptBy": "qk simulator-tests", "status": None, "seconds": None, "log": None,
                                   "resultLines": None, "summary": None, "suiteSeconds": None, "tests": None,
                                   "bundleUnread": matrix.UNREAD})
+
+    def test_a_test_only_the_stop_ended_is_kept_as_unmeasured_and_one_that_failed_before_it_as_failed(self):
+        # Xcode's bundle gives the test a stopped run was in as Failed, "Testing was canceled" (vocaro/queuekeeper#546).
+        def case(name, *messages):
+            return {"name": name, "nodeType": "Test Case", "nodeIdentifier": f"T/{name}", "result": "Failed",
+                    "children": [{"name": message, "nodeType": "Failure Message"} for message in messages]}
+        cut, broke = "Testing was canceled", "T.swift:3: XCTAssertTrue failed"
+        record = ({"failedTests": 3}, {"testNodes": [case("testCut()", cut), case("testBroke()", broke, cut), case("testSilent()")]})
+        def keep(status):
+            results = self.root / f"results-{status}"
+            matrix.kept("iPhone-17-Pro", self.root / "absent.log", record, status, None, results)
+            tests = json.loads((results / "simulator-tests/iPhone-17-Pro.json").read_text())["tests"]
+            failures = json.loads((results / "failures/simulator-tests/iPhone-17-Pro/failures.json").read_text())
+            return results, {test["test"]: test["outcome"] for test in tests}, [test["test"] for test in failures["failedTests"]]
+        results, outcomes, failed = keep(None)
+        self.assertEqual(outcomes, {"T/testCut()": "unmeasured", "T/testBroke()": "failed", "T/testSilent()": "failed"})
+        self.assertEqual(failed, ["T/testBroke()", "T/testSilent()"])
+        self.assertEqual(lane_report.unfinished(results), ["T/testCut()"])
+        # A run Queuekeeper did not stop keeps the bundle's word.
+        results, outcomes, failed = keep(65)
+        self.assertEqual(outcomes["T/testCut()"], "failed")
+        self.assertIn("T/testCut()", failed)
+        self.assertEqual(lane_report.unfinished(results), [])
+
+    def test_a_stopped_run_whose_only_failure_is_the_stop_keeps_no_failure_record(self):
+        record = ({"failedTests": 1}, {"testNodes": [{"name": "testCut()", "nodeType": "Test Case", "nodeIdentifier": "T/testCut()",
+                  "result": "Failed", "children": [{"name": "Testing was canceled", "nodeType": "Failure Message"}]}]})
+        results = self.root / "lane-results"
+        matrix.kept("iPhone-17-Pro", self.root / "absent.log", record, None, None, results)
+        self.assertFalse((results / "failures").exists())
+        self.assertEqual(lane_report.unfinished(results), ["T/testCut()"])
 
     def test_shards_and_workers_cannot_be_asked_for_together(self):
         status, output = self.run_matrix("--shards", "2", "--workers", "2")

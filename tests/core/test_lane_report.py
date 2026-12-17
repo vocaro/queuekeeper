@@ -694,6 +694,21 @@ class Summary(unittest.TestCase):
         self.assertEqual(status, 65)
         self.assertIn("  failed: Pages/testTurn()", lines)
 
+    def test_a_test_a_stop_cut_off_is_not_finished_rather_than_failed(self):
+        script = textwrap.dedent("""\
+            import json, os, pathlib
+            directory = pathlib.Path(os.environ['QUEUEKEEPER_RESULTS_DIR']) / 'unfinished/one'
+            directory.mkdir(parents=True)
+            (directory / 'unfinished.json').write_text(json.dumps({'unfinishedTests': ['Pages/testTurn()']}))
+            raise SystemExit(3)
+            """)
+        self.configure(lane={"command": [sys.executable, "-c", script]})
+        status, lines = self.qk("lane")
+        self.assertEqual(status, lane_results.UNMEASURED)
+        self.assertIn("  not finished: Pages/testTurn()", lines)
+        self.assertFalse([line for line in lines if line.startswith("  failed:")], lines)
+        self.assertEqual(lane_report.summary("\n".join(lines), "lane")["names"], [])
+
     def test_a_command_that_exits_4_itself_after_its_tests_is_only_failed(self):
         self.configure(lane=self.printing(UNITTEST_FAILED, 4))
         status, lines = self.qk("lane")
