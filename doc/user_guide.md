@@ -2207,7 +2207,13 @@ Each run keeps per-test outcomes, seconds and issue messages in `simulator-tests
 results. The per-device or per-shard JSON records messages in each test's `issues` list, including
 any source location the result bundle gives. The kept log also includes Swift Testing's issue
 comments when Xcode prints them. For known issues the bundle can give just the
-`withKnownIssue` scope's message.
+`withKnownIssue` scope's message. A `--voiceover` lane also keeps each device's transcript there, as
+`KIND.transcript.txt`, so it comes back from another Mac. The device's full log and result bundle
+stay in the logs folder of the Mac that ran it, and the next run there overwrites them.
+
+When a run is stopped or reaches its time limit, Xcode records the test it was in as failed, with
+`Testing was canceled`. The summary lists such a test as `not finished:`, not `failed:`, and the JSON
+gives it as `unmeasured`. A test that recorded a failure of its own before the stop is still failed.
 
 To collect measurements from a simulator test, give it a local output directory through an
 Xcode test-runner variable:

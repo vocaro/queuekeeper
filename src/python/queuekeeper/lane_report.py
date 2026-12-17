@@ -236,6 +236,18 @@ def records(results):
     return kept
 
 
+def unfinished(results):
+    """Each test a run's records under its results say a stop cut off, once. They are no failures: the test gave no
+    result (vocaro/queuekeeper#546)."""
+    names = []
+    for path in sorted(results.rglob("unfinished.json")) if results.is_dir() else ():
+        try: record = json.loads(path.read_text())
+        except (OSError, ValueError): continue
+        found = record.get("unfinishedTests") if isinstance(record, dict) else None
+        names += [name for name in found if isinstance(name, str)] if isinstance(found, list) else []
+    return list(dict.fromkeys(names))
+
+
 def recorded_failing(kept):
     """Each failing test the records name, once, as (name, FILE:LINE or None). A test's name differs among a record's
     lists, as Class/test() and Module.Class/test, so its last two parts identify it."""
@@ -642,6 +654,9 @@ class Report:
             if not names: names = failing(joined)
         lines += [failed_line(name, place) for name, place in names[:SHOWN]]
         if len(names) > SHOWN: lines.append(f"  ... and {len(names) - SHOWN} more")
+        cut_off = unfinished(directory / "results") if verdict != "passed" else []
+        lines += [f"  not finished: {name}" for name in cut_off[:SHOWN]]
+        if len(cut_off) > SHOWN: lines.append(f"  not finished: {len(cut_off) - SHOWN} more tests")
         if quoted is not None:
             lines.append(f"  the log is {directory / 'run.log'}")
         elif verdict == "failed" and not names:
@@ -650,7 +665,7 @@ class Report:
         # The command's own last words, when they are all the run left: nothing here counts or names a test, and
         # queuekeeper gives no reason of its own (vocaro/queuekeeper#137).
         if known and verdict in ("failed", "unmeasured") and self.group is None and self.complete and quoted is None \
-                and not why and not names and not kept and counts(joined) is None and not unmeasured_count(joined):
+                and not why and not names and not cut_off and not kept and counts(joined) is None and not unmeasured_count(joined):
             said = own_output(joined, verdict == "unmeasured")
             if said: lines += [OUTPUT_HEAD, *(f"    {line}" for line in said)]
         if verdict != "passed": lines += unreached_lines(directory, self.lane, self.group)
