@@ -1,26 +1,17 @@
-"""Simulator speech observation, mute restoration and transcript acceptance mechanisms.
+"""The mute and sound-cue helpers that keep a simulator's VoiceOver unheard.
 
-The pool and its template warm-up use the mute and sound-cue helpers. `qk simulator-tests --voiceover` uses none of
-this module: AXVerify's runner does its capture (voiceover_capture.py). What serves a capture, `report`, `events`,
-`staged`, `stop`, `simulator_app`, `keep_muted` and `ACTIVATION`, stays only for EPUBLib's and BreezEPUB's
-scripts/run-voiceover-simulator.py, and can go once both use AXVerify's (vocaro/queuekeeper#526)."""
-from datetime import datetime, timezone
+The pool and its template warm-up use them. AXVerify's simulator runner captures and judges a `--voiceover` run
+(voiceover_capture.py); nothing here does."""
 import json
 import os
 from pathlib import Path
 import plistlib
-import re
-import signal
 import subprocess
 import time
 from typing import NamedTuple
 from xml.parsers.expat import ExpatError
 from . import __name__ as _package_name
 
-TEST_ENDED = re.compile(r"^Test Case '.*testCaptureNavigation\]' (passed|failed) \(([\d.]+) seconds\)", re.M)
-FAILURES = re.compile(r"^.* error: (?:-\[.*?\] : )?(.*)$", re.M)
-# The apps that show a simulator live, by process name: Device Hub from Xcode 27, Simulator.app before.
-SIMULATOR_VIEWS = {"DeviceHub": "Device Hub", "Simulator": "Simulator.app"}
 # VoiceOver's Sounds switch (Settings > Accessibility > VoiceOver > Audio > Sounds & Haptics), which
 # its process reads at start from its own preferences domain. Its sound cues play through the
 # simulator's system-sound server, which ignores the volume the mute sets, so a muted simulator still
@@ -36,10 +27,6 @@ CUE_ATTEMPTS = 3
 
 class NoAnswer(RuntimeError):
     """A command reached its limit, which says nothing of what it would have answered."""
-
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
 
 def run(*command, timeout=60):
     """One bounded command: its output, or a RuntimeError that names it."""
@@ -174,125 +161,6 @@ def hold_mute(udid, *, state_reader=None, publisher=None, readings=MUTE_HELD, li
     return MuteHold(clock() - began, unmuted, ready - began)
 
 
-def keep_muted(session, state_reader=None):
-    state = state_reader or globals()["state"]
-    """A simulator whose display server restarts comes back at its default volume, VoiceOver still on."""
-    try:
-        # Briefly: a slow answer must not hold up the watch on the other simulators.
-        volume = state(session.udid, "audio", timeout=5)["volume"]
-        if volume != 0:
-            state(session.udid, "audio", "--volume", "0")
-            session.unmuted.append(f"{now()} UNMUTED the volume was {volume}; muted again")
-    except (RuntimeError, ValueError, KeyError):
-        session.unread.append(f"{now()} VOLUME gave no reading for this check")
-
-
-def simulator_app():
-    """The name of a running app that shows simulators live, or None; it starts nothing.
-
-    Xcode 27 has no Simulator.app: its Device Hub runs as a `DeviceHub` process.
-    """
-    for process, name in SIMULATOR_VIEWS.items():
-        if subprocess.run(["pgrep", "-x", process], capture_output=True).stdout.strip():
-            return name
-    return None
-
-
-def stop(process):
-    if process.poll() is not None:
-        return
-    os.killpg(process.pid, signal.SIGINT)
-    try:
-        process.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=5)
-
-
-def events(text):
-    return [line.removeprefix("VOICEOVER_EVENT ") for line in text.splitlines() if line.startswith("VOICEOVER_EVENT ")]
-
-
-# What checks a run that turned VoiceOver on, by its `evidence_failures(log, vot[, guest])`: the toolkit's
-# VoiceOver framework names its activation module here, since the extension never imports the toolkit.
+# Nothing here reads this. AXVerify's and vocaro-engineering's plugins still assign it, and a vocaro-engineering test
+# reads it when none has; it goes once they stop (vocaro/queuekeeper#526).
 ACTIVATION = None
-
-
-def staged(bundle):
-    """The probe's output as an unfinished result bundle holds it, for an xcodebuild that will not end."""
-    found = [events(path.read_text(errors="replace"))
-             for path in bundle.glob("Staging/*/Diagnostics/**/StandardOutputAndStandardError.txt")]
-    return max(found, key=len, default=[])
-
-
-def report(session, *, state_reader=None, test_ended=TEST_ENDED, failure_pattern=FAILURES, activation_module=None):
-    state = state_reader or globals()["state"]
-    activation = activation_module or ACTIVATION
-    """Confirm a simulator's VoiceOver is off, write its transcript and print the outcome."""
-    log = session.log.read_text(errors="replace") if session.log.exists() else ""
-    heard, source = events(log), "xcodebuild's output"
-    if len(session.recovered) > len(heard):
-        heard, source = session.recovered, "the unfinished result bundle"
-    ended = test_ended.search(log)
-    failures = sorted(set(failure_pattern.findall(log)))
-    counts = re.findall(r"Executed (\d+) tests?[, ]", log)
-    if not counts or any(count != "1" for count in counts):
-        failures.append("the filtered run did not confirm exactly one executed test")
-    if session.activation and activation is None:
-        failures.append("the run turned VoiceOver on, and nothing that checks its activation is registered "
-                        "(simulators.speech.ACTIVATION)")
-    elif session.activation:
-        vot = session.vot.read_text(errors="replace") if session.vot.exists() else ""
-        # The guest build the runner read from the booted member (activation.guest_identity).
-        guest = getattr(session, "guest_build", None)
-        failures += activation.evidence_failures(log, vot, guest) if guest else activation.evidence_failures(log, vot)
-    if "Restarting after unexpected exit, crash, or test timeout" in log:
-        failures.append("the test runner exited unexpectedly")
-    # The probe's last line: without it some steps never ran, whatever the test session reports.
-    complete = any(" finished: " in line for line in heard)
-    if session.process is None:
-        outcome, status = "the probe was not started", 125
-    elif ended and ended[1] == "passed" and complete and not failures:
-        outcome, status = f"the probe passed in {float(ended[2]):.0f} s", 0
-    elif ended:
-        outcome, status = f"the probe failed after {float(ended[2]):.0f} s", 1
-    else:
-        outcome, status = f"the probe {'ran every step but its test never ended' if complete else 'did not finish'}", 124 if session.late else 1
-    lines = [f"RESULT {outcome}"] + [f"FAILURE {failure}" for failure in failures]
-    if session.note:
-        lines.append(f"STOPPED {session.note}; the speech is from {source}")
-    try:
-        # After a stopped or crashed probe VoiceOver stays on, at whatever volume the simulator has.
-        if state(session.udid, "voiceover")["enabled"]:
-            enabled = state(session.udid, "voiceover", "--disable")["enabled"]
-            lines.append(f"VOICEOVER was left on; it {'is still on' if enabled else 'has been switched off'}")
-            status = max(status, 1)
-        else:
-            lines.append("VOICEOVER off after the run")
-        volume = state(session.udid, "audio")["volume"]
-        unread = f"; {len(session.unread)} checks during it got no reading" if session.unread else ""
-        lines.append(f"VOLUME {volume} after the run{unread}")
-        # A simulator that was heard, or could have been, is not a clean run.
-        if volume != 0 or session.unmuted:
-            status = max(status, 1)
-    except (RuntimeError, ValueError, KeyError) as error:
-        lines.append(f"VOICEOVER state unknown: {error}")
-        status = max(status, 1)
-    if session.started is not None:
-        lines.append(f"XCODEBUILD ran for {(session.finished or time.monotonic()) - session.started:.0f} s")
-    # Ordered by time alone: phrases of one instant keep the order they were spoken in.
-    transcript = sorted(session.transcript + heard + session.unmuted + session.unread + [f"{now()} {line}" for line in lines],
-                        key=lambda line: line.split(" ", 1)[0])
-    path = session.log.with_name(session.log.stem + ".transcript.txt")
-    path.write_text("\n".join(transcript) + "\n")
-    print(f"{session.kind}: " + "; ".join(lines + session.unmuted))
-    print(f"  Transcript: {path}\n  Log: {session.log}\n  Result bundle: {session.bundle}")
-    if session.stream is not None:
-        print(f"  VoiceOver's log: {session.vot}")
-    return status

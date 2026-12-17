@@ -6,6 +6,7 @@ It judges the run by the command's exit status instead of reading a test's end f
 same two files, KIND.log and KIND.transcript.txt. capture_tests does the same for several selections and gives each
 the run's outcome. FAKE_RUNNER_API gives another API_VERSION, and FAKE_RUNNER_ONE_TEST a runner without capture_tests."""
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import signal
@@ -54,6 +55,31 @@ class TestsCapture(Capture):
     tests: list = field(default_factory=list)
 
 
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def keep_muted(session):
+    """Mute the member again when its volume came back, and note it."""
+    try:
+        volume = speech.state(session.udid, "audio", timeout=5)["volume"]
+        if volume != 0:
+            speech.state(session.udid, "audio", "--volume", "0")
+            session.unmuted.append(f"{now()} UNMUTED the volume was {volume}; muted again")
+    except (RuntimeError, ValueError, KeyError):
+        session.unread.append(f"{now()} VOLUME gave no reading for this check")
+
+
+def stop(process):
+    """Interrupt the command's process group, then terminate and kill it if it stays."""
+    for number, wait in ((signal.SIGINT, 10), (signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+        if process.poll() is not None: return
+        os.killpg(process.pid, number)
+        try: return process.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            if number == signal.SIGKILL: raise
+
+
 def finish(outcome, status, reasons, **kept):
     return Capture(outcome, status, reasons, [], kept["transcript"], kept["log"], kept.get("bundle"), kept.get("phrases", []),
                    "xcodebuild's output", kept.get("unmuted", []), kept.get("unread", []), kept["started"], kept.get("seconds", 0.0))
@@ -88,7 +114,7 @@ def capture(udid, command, output, *, deadline, probe, kind=None, bundle=None, g
     log.unlink(missing_ok=True)
     cancel = cancel or threading.Event()
     kept = dict(log=log, transcript=transcript, bundle=bundle)
-    notes = [f"{speech.now()} PROBE {probe.test}", *(f"{speech.now()} {line}" for line in header)]
+    notes = [f"{now()} PROBE {probe.test}", *(f"{now()} {line}" for line in header)]
     def written(result, *lines):
         transcript.write_text("\n".join([*notes, *lines]) + "\n")
         return result
@@ -113,11 +139,11 @@ def capture(udid, command, output, *, deadline, probe, kind=None, bundle=None, g
         if cancel.is_set(): ended = "canceled"
         elif time.monotonic() - began >= deadline: ended = "deadline"
         if ended:
-            speech.stop(process)
+            stop(process)
             break
-        speech.keep_muted(session)
+        keep_muted(session)
         cancel.wait(1)
-    speech.keep_muted(session)
+    keep_muted(session)
     problems = []
     try:
         if speech.state(udid, "voiceover")["enabled"]:
@@ -139,4 +165,4 @@ def capture(udid, command, output, *, deadline, probe, kind=None, bundle=None, g
         result = finish("unmeasured", 3, reasons, **kept)
     elif process.returncode == 0 and not problems: result = finish("captured", 0, [], **kept)
     else: result = finish("failed", 1, ["the probe's test failed", *problems], **kept)
-    return written(result, *(f"{speech.now()} {line}" for line in phrases + session.unmuted))
+    return written(result, *(f"{now()} {line}" for line in phrases + session.unmuted))
