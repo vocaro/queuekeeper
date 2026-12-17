@@ -1156,7 +1156,6 @@ class SimulatorMatrixTests(unittest.TestCase):
                 status, output = self.run_matrix("--voiceover", "--", *only, FAKE_VOICEOVER="1")
                 self.assertEqual(status, 0, output)
                 self.assertNotIn("MUTED ", output)
-                self.assertNotIn("own capture", output)
                 transcript = self.root / ".build/simulator-tests/logs/iPhone-17-Pro.transcript.txt"
                 self.assertIn(f"  Transcript: {transcript}", output)
                 self.assertNotIn("Transcript copy", output)  # Outside a lane there is no results/ to keep it in.
@@ -1194,23 +1193,20 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertIn("PASS iPhone-17-Pro: Executed 3 tests", output)
         self.assert_every_device_returned()
 
-    def test_voiceover_with_several_tests_and_an_axverify_that_takes_one_says_it_keeps_its_own_capture(self):
+    def test_voiceover_that_axverify_cannot_run_is_refused_before_any_member_is_taken(self):
         self.add("Project iPhone 17 Pro 1")
-        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
-        status, output = self.run_matrix("--voiceover", "--", "-only-testing:A/B/c", "-only-testing:A/D", FAKE_RUNNER_ONE_TEST="1")
-        self.assertEqual(status, 0, output)
-        self.assertIn("VOICEOVER: Queuekeeper's own capture runs these tests, not AXVerify's: the AXVerify here takes one", output)
-        self.assertIn("MUTED iPhone-17-Pro: VoiceOver's sound cues off", output)
-
-    def test_voiceover_with_several_probes_and_no_axverify_keeps_queuekeepers_own_capture(self):
-        self.add("Project iPhone 17 Pro 1")
-        self.add("Project iPad Air 13-inch (M4) 1", IPAD)
-        status, output = self.run_matrix("--voiceover", "--", "-only-testing:A/B/c", "-only-testing:A/B/d", PYTHONPATH=without_axverify())
-        self.assertEqual(status, 0, output)
-        self.assertRegex(output, r"MUTED iPhone-17-Pro: VoiceOver's sound cues off")
-        self.assertIn("own capture runs these tests, not AXVerify's: --voiceover needs AXVerify's", output)
-        self.assertIn("VOICEOVER iPhone-17-Pro: 0 lines; VoiceOver off and the volume 0 after the tests", output)
-        self.assertFalse((self.state / "axverify-imported").exists())
+        several = ["-only-testing:A/B/c", "-only-testing:A/D"]
+        for only, added, why in (
+                ([], {}, "--voiceover needs the tests named"),
+                (["-only-testing:A"], {}, "--voiceover cannot run -only-testing:A: name each class"),
+                (several, {"FAKE_RUNNER_ONE_TEST": "1"}, "--voiceover needs a newer AXVerify"),
+                (several, {"PYTHONPATH": without_axverify()}, "AXVerify is not installed here")):
+            with self.subTest(why=why):
+                status, output = self.run_matrix("--voiceover", "--", *only, **added)
+                self.assertEqual(status, 2, output)
+                self.assertIn(why, output)
+                self.assertNotIn("BOOT ", output)
+                self.assertNotIn("BUILD ", output)
 
     def test_an_ordinary_run_never_loads_axverify_and_a_voiceover_run_does(self):
         self.add("Project iPhone 17 Pro 1")
