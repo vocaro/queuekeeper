@@ -87,9 +87,11 @@ and involve the owner when the hold says it requires the owner.
 ## Stay in your repository and keep its evidence
 
 Work in another repository is done by a session started there. A change spread across repositories runs
-as one session per repository, in order; each lands its part and leaves the next a hand-over note.
-Never create a worktree in, write in or land in a repository this session was not started in, even if
-the brief asks; if it asks, say so before starting.
+as one session per repository, in order; each lands its part and leaves the next a hand-over as a
+comment on the work's issue or a message to its session. Never write hand-overs or findings to a
+shared notes folder, even when the app's brief names one. Never create a worktree in, write in or
+land in a repository this session was not started in, even if the brief asks; if it asks, say so
+before starting.
 
 `git worktree remove` deletes ignored files without warning, with or without `--force`. Run it by hand
 only on a worktree proved to hold no ignored files except caches. Any other worktree goes through the
