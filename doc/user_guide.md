@@ -2212,10 +2212,10 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   cannot be told from a short filter: the run is unmeasured (exit 3) and the lane's summary quotes
   the reason on an `Unmeasured:` line in place of `no test counts in its log`. A selector must
   match the identifier `xcodebuild test-without-building -enumerate-tests` lists, such as
-  `TARGET/Suite/method()` for a Swift Testing test. A parameterized test's identifier carries its
-  parameter labels, `method(_:)`, but whether Xcode 27.2 lists it under that spelling was not
-  confirmed (EPUBLib saw one listed test where two were named), so check the listing
-  before relying on it, since a test the listing leaves out does not run in a sharded run.
+  `TARGET/Suite/method()` for a Swift Testing test. A parameterized test is listed once, with its
+  parameter labels and not its cases: Xcode 27.2 (27B52) lists `@Test(arguments: [1, 2, 3]) func parameterized(_ n: Int)`
+  as `TARGET/Suite/parameterized(_:)`, and `-only-testing:TARGET/Suite/parameterized(_:)` runs all three cases.
+  This was checked with a macOS destination and the flat JSON enumeration `qk` uses, not on an iOS simulator.
   A sharded run logs `TIMING` lines for each shard's result bundle read, the wait for the
   enumeration process after the shards finish, and each member's release. Release timings
   distinguish the shutdown command from other work, including state confirmation and updating
