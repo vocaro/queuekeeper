@@ -283,7 +283,10 @@ def warm_failure(details):
     if not settled: return why
     spoke = details.get("voiceOverWarmed")
     if spoke is None: spoke = str(details.get("voiceOver") or "").startswith("spoke")
-    if not spoke: return f"its VoiceOver was not warmed: {details.get('voiceOver') or 'nothing was recorded of it'}"
+    if not spoke:
+        seen = details.get("voiceOverObserved")
+        return f"its VoiceOver was not warmed: {details.get('voiceOver') or 'nothing was recorded of it'}" + \
+            (f" ({seen})" if seen else "")
     return None
 
 
