@@ -1104,6 +1104,60 @@ class ProcessTests(unittest.TestCase):
                 processes.supervise([sys.executable, "-c", f"open({str(Path(directory) / 'ran')!r}, 'w')"], cwd=directory)
             self.assertFalse((Path(directory) / "ran").exists())
 
+    def test_a_stop_that_arrives_during_a_slow_listing_is_acted_on_before_the_listing_ends(self):
+        # A listing of the processes stalled for most of a minute on 2026-12-17, and the SIGTERM that arrived in it was
+        # acted on 27 s later (vocaro/queuekeeper#76). The listing here ends only once the command has had its SIGTERM.
+        self.addCleanup(processes._stops.clear)
+        processes._stops.clear()
+        with tempfile.TemporaryDirectory() as directory:
+            here, real, listings, outcome = Path(directory), processes.snapshot, [], {}
+            command = ("import os, signal, sys, time\n"
+                       "def term(*_):\n"
+                       "    open(sys.argv[1] + '/terminated', 'w').write(str(time.time())); os._exit(0)\n"
+                       "signal.signal(signal.SIGTERM, term)\n"
+                       "open(sys.argv[1] + '/ready', 'w').close()\n"
+                       "time.sleep(60)\n")
+            def slow():
+                current = real()
+                listings.append(1)
+                if len(listings) < 3 or not (here / "ready").exists(): return current
+                if "stopped" not in outcome:
+                    outcome["stopped"] = time.time()
+                    threading.Timer(0.3, processes.request_stop, [signal.SIGTERM]).start()
+                # The stalled listing: it returns once the command has had its SIGTERM, or the test's bound passes.
+                deadline = time.monotonic() + stretched(20)
+                while not (here / "terminated").exists() and time.monotonic() < deadline: time.sleep(0.02)
+                outcome["acted"] = (here / "terminated").exists()
+                return current
+            with patch.object(processes, "snapshot", slow), contextlib.redirect_stderr(StringIO()) as error, \
+                 self.assertRaises(processes.Interrupted):
+                processes.supervise([sys.executable, "-c", command, directory], cwd=directory, kill_after=5)
+            self.assertTrue(outcome.get("acted"), "the SIGTERM waited behind the listing")
+            terminated = float((here / "terminated").read_text())
+            self.assertLess(terminated - outcome["stopped"], stretched(5))
+            self.assertIn("SIGTERM received; forwarding it to the command", error.getvalue())
+
+    def test_a_listing_left_running_by_one_run_is_not_the_next_runs_first_listing(self):
+        # supervise keeps the listing it hurried past in a dict of its own run, so that a run on the same thread
+        # does not wait for it and take a listing from before it started.
+        release, told, calls = threading.Event(), [], []
+        def snapshot():
+            calls.append(1)
+            if len(calls) == 1: release.wait(stretched(20))
+            return {"call": len(calls)}
+        self.addCleanup(release.set)
+        previous = {"before": True}
+        with patch.object(processes, "snapshot", snapshot):
+            ended = {}
+            self.assertIs(processes.census_unless_hurried(told.append, lambda: True, previous, ended), previous)
+            self.assertTrue(ended)
+            # The run ended with that listing outstanding; the next run's dict is its own.
+            began = time.monotonic()
+            listed = processes.census_unless_hurried(told.append, lambda: False, None, {})
+            self.assertEqual(listed, {"call": 2})
+            self.assertLess(time.monotonic() - began, stretched(10))
+            self.assertEqual(len(told), 1)
+
 
 class SnapshotTests(unittest.TestCase):
     """vocaro/queuekeeper#257: supervision's samples read the kernel's process table, which ps reads, rather than
