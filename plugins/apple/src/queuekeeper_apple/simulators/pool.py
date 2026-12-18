@@ -146,6 +146,32 @@ def simctl(*arguments, timeout=600):
 default_owner = device_record.default_owner
 
 
+# How many of the processes a take was started under its reservation names (take_callers).
+TAKE_CALLERS = 4
+
+
+def take_callers(limit=TAKE_CALLERS):
+    """The processes this one was started under, nearest first, each {"pid", "start"}, up to limit of them and none
+    past launchd: the script or session that keeps a taken member, which the take itself, ended at once, cannot
+    stand for when a census of leftover processes asks whose the booted member is (offload_host.HOLDER_CALLERS).
+    A shell's $(...) may put a short-lived subshell between them, hence more than the parent. [] when ps cannot
+    list the processes: the callers only help that census, so a reservation never fails over them."""
+    try:
+        listing = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart="], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if listing.returncode != 0: return []
+    listed = {}
+    for parts in (line.split() for line in listing.stdout.splitlines()):
+        if len(parts) > 2 and parts[0].isdigit() and parts[1].isdigit():
+            listed[int(parts[0])] = (int(parts[1]), " ".join(parts[2:]))
+    callers, parent = [], os.getppid()
+    while parent > 1 and parent in listed and len(callers) < limit:
+        callers.append({"pid": parent, "start": listed[parent][1]})
+        parent = listed[parent][0]
+    return callers
+
+
 def default_devices(directory=None):
     """The UDIDs CoreSimulator's device set names as Xcode's default device for each runtime.
 
@@ -943,7 +969,9 @@ class Pool(Holds):
         if start is not None:
             details[device_record.HOLDER] = {"pid": os.getpid(), "start": start}
             if self.alone: details[device_record.ALONE] = True
-        if taken and not self.alone: details[offload_host.TAKEN] = self.name
+        if taken and not self.alone:
+            details[offload_host.TAKEN] = self.name
+            if start is not None and (callers := take_callers()): details[device_record.HOLDER_CALLERS] = callers
         entry = self.record.reserve(key, owner=self.owner, revision=revision, device=device, purpose=purpose,
                                     release_by=self._release_by(), details=details)
         return entry["revision"]

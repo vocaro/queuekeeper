@@ -145,6 +145,8 @@ SILENCED = ("requested", "owner")
 # as one of a live run's processes, another Mac's census of leftover processes counts the
 # member's simulator as that run's (offload_host.leftovers).
 HOLDER = "holderProcess"
+# The processes a take was started under, nearest first (offload_host.HOLDER_CALLERS).
+HOLDER_CALLERS = "holderCallers"
 # Set beside HOLDER when that process alone holds the reservation, as a run's pool records it and
 # `qk simulator-pool take` never does: reap may release such an entry before its expected release once
 # its processes are gone and nothing accounts for its owner (offload_host.ALONE; historical issue 156).

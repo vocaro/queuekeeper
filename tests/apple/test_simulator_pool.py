@@ -633,6 +633,34 @@ class PoolTests(unittest.TestCase):
         self.assertTrue(run.release(lease, outcome="done"))
         self.assertEqual(len(lines()), count)
 
+    def test_a_take_names_the_processes_it_was_started_under_so_a_census_finds_the_run_that_keeps_it(self):
+        # A BreezEPUB probe took a member under a live admission, and the take ended at once, so build-host's census
+        # called the probe's booted member a leftover (vocaro/queuekeeper#151, 2026-12-12).
+        udid = self.simctl.add("Project Duo 1")
+        self.assertEqual(self.pool_command("take", "--device", "iPhone-Duo", "--runtime", "iOS-27-1")[1].strip(), udid)
+        entry = devices.Record(self.path).entry("Project Duo 1")
+        self.assertEqual(devices.HOLDER_CALLERS, offload_host.HOLDER_CALLERS)
+        callers = entry[devices.HOLDER_CALLERS]
+        self.assertEqual(callers[0]["pid"], os.getppid())
+        self.assertEqual(" ".join(callers[0]["start"].split()), " ".join(resources.process_start(os.getppid()).split()))
+        self.assertLessEqual(len(callers), simulator_pool.TAKE_CALLERS)
+        self.assertNotIn(1, [caller["pid"] for caller in callers])
+        # The census reads each caller as a holder, by PID and start, beside the take's own.
+        with mock.patch.dict(os.environ, {"QUEUEKEEPER_DEVICE_RECORD": str(self.path)}):
+            held, problem = offload_host.reservations()
+        self.assertIsNone(problem)
+        self.assertIn((udid, os.getppid(), " ".join(callers[0]["start"].split())), held)
+        self.assertEqual(self.pool_command("release", udid)[0], 0)
+        # A run's own pool holds its member only while its own process runs, so it names no callers.
+        run = simulator_pool.Pool("Project", owner="me", record=devices.Record(self.path), run=self.simctl,
+                                  log=self.log.append, warm=None, alone=True)
+        lease = run.take(DUO, RUNTIME, purpose="A run")
+        self.assertNotIn(devices.HOLDER_CALLERS, devices.Record(self.path).entry(lease.key))
+        self.assertTrue(run.release(lease, outcome="done"))
+        # A ps that cannot list the processes leaves the callers out and fails no take.
+        with mock.patch.object(simulator_pool.subprocess, "run", side_effect=OSError("ps")):
+            self.assertEqual(simulator_pool.take_callers(), [])
+
     def test_a_hold_log_that_cannot_be_written_fails_no_command(self):
         slots = self.slots()
         (slots / offload_host.HOLD_LOG).mkdir()

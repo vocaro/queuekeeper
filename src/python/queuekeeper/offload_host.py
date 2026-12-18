@@ -152,6 +152,11 @@ PASSWORD_TRIES = 3
 # The process that holds a simulator pool member's reservation, {"pid", "start"}, as
 # simulators/pool.py records it when it reserves the member.
 HOLDER = "holderProcess"
+# The processes `qk simulator-pool take` was started under, nearest first, each {"pid", "start"}: the take ends as soon
+# as its session has the member, and the script or session that keeps the member is one of these, so a booted member
+# counts as a live run's while one of them is in that run's tree (vocaro/queuekeeper#151). A run counts only its own
+# descendants, so an ancestor above the run, such as a login shell, never accounts for a member.
+HOLDER_CALLERS = "holderCallers"
 # Set on a reservation that holds its member only while its holderProcess runs, as a run's own pool does
 # (simulators/pool.py, Pool(alone=True)), and never on `qk simulator-pool take`'s, whose session holds the
 # member by its word once that command has ended. Only such a reservation may be released before its expected
@@ -2830,6 +2835,7 @@ def reservations():
         udid = str(entry.get("device") or "").upper()
         if not DEVICE.fullmatch(udid): continue
         holders = [entry.get(HOLDER)]
+        if isinstance(entry.get(HOLDER_CALLERS), list): holders += entry[HOLDER_CALLERS]
         if entry.get("activeRun"):
             holders.append({"pid": entry.get("hostProcessIdentifier"), "start": entry.get("hostProcessStart")})
         found += [(udid, pid, start) for pid, start in identities(holders) if start is not None]
