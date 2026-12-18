@@ -1803,6 +1803,13 @@ repository's Git directory, so any worktree can ask whether that commit already 
 `qk admit -- COMMAND` writes the same receipt, without a log, to `.build/queuekeeper/admit/`, and
 the next admitted command replaces it: copy it when it is evidence.
 
+The next `qk run` of the lane replaces `.build/queuekeeper/LANE`, but not a run that did not pass:
+when a run ends failed, unmeasured, stopped or not started, it copies its log, receipt and results
+into `.build/queuekeeper/.runs/LANE/TIME-PID/` and says where on a `kept:` line before its
+`receipt:` line (the results are hard links where the disk allows). The latest run of the lane is
+still in `.build/queuekeeper/LANE`, which the queue, the dashboard and `qk remote` read. A passing
+run is not copied. Kept runs stay until the worktree is removed. The paragraph on runs of a lane that overlap, below, says which goes.
+
 When the run's own receipt identifies its Queuekeeper checkout, the summary gives its revision
 and the digest of any working changes. The merge queue retains this line in its lane log, so you
 can compare it with a previous gate even after the local receipt has been replaced. For a dispatched

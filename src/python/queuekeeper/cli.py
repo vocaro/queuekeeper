@@ -1005,8 +1005,10 @@ SCRIPT_RUNNERS = re.compile(r"(python|pypy)(\d+(\.\d+)*)?|(ba|z|da|k)?sh")
 
 # Where a run of a lane on this Mac keeps its log, receipt and results while another run of that lane from the same
 # checkout holds .build/queuekeeper/LANE: .build/queuekeeper/RUNS/LANE/TIME-PID/, as each dispatch keeps its own
-# (remote.DISPATCHES). Which stay is decided by state, never by age or count (superseded, historical issue 559).
-RUNS = ".runs"
+# (remote.DISPATCHES), and where a run that did not pass leaves a copy of its log, receipt and results when it ends
+# (lane_report.Report.keep, vocaro/queuekeeper#554). Which stay is decided by state, never by age or count
+# (superseded, historical issue 559): only a pass goes.
+RUNS = lane_report.RUNS
 
 
 def lane_directory(stack, root, lane):
@@ -1024,9 +1026,10 @@ def lane_directory(stack, root, lane):
     stack.callback(os.close, lock)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return base / lane
     except BlockingIOError:
         own = runs / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}")
+    else:
+        return base / lane
     own.mkdir(exist_ok=True)
     print(f"queuekeeper: another run of {lane} from this checkout is running on this Mac, so this run keeps its log, "
           f"receipt and results in {own}, not {base / lane}", file=sys.stderr, flush=True)
