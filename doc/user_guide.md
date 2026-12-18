@@ -1345,8 +1345,11 @@ entered anything in the file; and a change to `res/`, `AndroidManifest.xml`, a G
 file, or the input of generated code (`.proto`, Room schemas, KSP) is read by no class and runs the whole lane. A lane
 that tests on several emulators records on the first and selects on all. Recording needs JaCoCo's command line in
 `QUEUEKEEPER_JACOCO_CLI`; see [the plugin's guide](../plugins/android/src/queuekeeper_android/README.md#recording-a-function-map).
-The queue's choice of test names for a lane that is not `qk unittest` is not part of Queuekeeper yet, so such a lane
-records its map but still gates whole.
+A narrowed gate runs `qk run LANE -- --skip-class pkg.Class ...` for each class of the map that the batch does not
+reach, and `qk emulator-tests` hands them to the runner as `-e notClass`, joined with any `notClass` of your own
+`--argument`. It names the classes to leave out, never the ones to run, so a class the map has never seen runs, and a
+class that could not be traced always runs. A package or build file the map cannot place (see above) runs the whole
+lane. `--skip-class` takes no `--record-coverage`, and the same fallbacks and partial gate apply as for `qk unittest`.
 
 **A Swift package lane narrows the same way** (vocaro/queuekeeper#491). A lane whose command is `qk xctest` and
 that sets `testMap` records by the Apple plugin, with the same keep, limit, fallbacks and partial gate:

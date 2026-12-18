@@ -142,7 +142,10 @@ Queuekeeper's own, so the project's Gradle files need no change. The first devic
 instrumentation of its own (`-e coverage true`), which writes one execution file per class, and any other kind runs as
 it does without recording. Turning the files into a map needs JaCoCo's command line: name `jacococli.jar`, the
 `-nodeps` one, in `QUEUEKEEPER_JACOCO_CLI`; one already in `~/.gradle/caches` is found. Without it the run passes and
-records no map, and the gate stays whole. `--record-coverage` takes no `--shards`, `--repeat` or `--class`.
+records no map, and the gate stays whole. `--record-coverage` takes no `--shards`, `--repeat`, `--class` or `--skip-class`.
+
+A gate narrowed by the map runs `qk emulator-tests --skip-class pkg.Class` for each class the batch does not reach, which the
+runner receives as `-e notClass` (merged with a `notClass` given to `--argument`). Classes the map has not seen run.
 
 Each covered method becomes a function spanning the lines of its class file's line table, in the file in the
 checkout (Kotlin code inlined from another file is credited to that file, by the class's SMAP). A signature, a closing

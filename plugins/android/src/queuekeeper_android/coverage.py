@@ -292,6 +292,22 @@ def build_map(manifest, folder, root, listing=None):
                     entry["functions"].append(item)
     return classes
 
+# What the build or a test reads whole, which no function range places: Gradle's files and version catalog, the
+# manifest, resources and assets, ProGuard rules, and the input of generated code.
+WHOLE_NAMES = {"AndroidManifest.xml", "gradle.properties", "local.properties", "libs.versions.toml", "gradlew",
+               "proguard-rules.pro", "consumer-rules.pro"}
+WHOLE_SUFFIXES = (".gradle", ".gradle.kts", ".pro", ".proto", ".aidl", ".rs", ".toml")
+WHOLE_FOLDERS = {"res", "assets", "schemas", "raw", "jniLibs", "resources"}
+
+
+def runs_whole(path):
+    """Whether a change to path (relative to the checkout) can change the build or what a test reads, which no function
+    range places. The map's own rule would run the whole lane for most of these too, as no class entered them; this
+    names them so that a class which happens to read one cannot narrow the lane."""
+    parts = path.split("/")
+    return parts[-1] in WHOLE_NAMES or parts[-1].endswith(WHOLE_SUFFIXES) or any(part in WHOLE_FOLDERS for part in parts[:-1]) \
+        or parts[:2] == ["gradle", "wrapper"]
+
 
 class Recorder(plugins.Recorder):
     """The recorder of a lane that runs `qk emulator-tests` (see this file's header)."""
@@ -314,6 +330,12 @@ class Recorder(plugins.Recorder):
                 or not isinstance(manifest.get("classfiles"), list) or not isinstance(manifest.get("root"), str):
             raise ValueError(f"{folder / MANIFEST} is not a recording of classes")
         return build_map(manifest, folder, manifest["root"])
+
+    def runs_whole(self, path):
+        return runs_whole(path)
+
+    def selection(self, lane, run, skip):
+        return [word for name in skip for word in ("--skip-class", name)]
 
 
 def register():
