@@ -2825,7 +2825,7 @@ def perform(argv, report):
                                 return BUSY
                             timing_lane = None
                             if (whole and group is None and args.lane in config["lanes"] and args.lane != PROVISION
-                                    and "timeout" in lane and (resource == "exclusive" or lane.get("wholeHost"))):
+                                    and "timeout" in lane):
                                 timing_lane = {"project": project_name(root, config), "lane": args.lane,
                                                "staleSince": lane_timing.stale_since(lane_timing.carried(), args.lane)}
                             admission = admitted_here(stack, args.lane, lane_label(root, config, args.lane),
