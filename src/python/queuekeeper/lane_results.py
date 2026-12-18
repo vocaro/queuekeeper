@@ -7,7 +7,7 @@ import re
 # XCTest prints each suite's total on the line after its result, its skips within it. swift test
 # and xcodebuild run each bundle under its own top suite, All tests, or Selected tests when filtered.
 SKIPPED = r"(?:, with (\d+) tests? skipped)?"
-SUITE_TOTAL = re.compile(r"^Test Suite '([^'\n]*)' (?:passed|failed) at [^\n]*\n\s*Executed (\d+) tests?\b" + SKIPPED, re.M)
+SUITE_TOTAL = re.compile(r"^[ \t]*Test Suite '([^'\n]*)' (?:passed|failed) at [^\n]*\n\s*Executed (\d+) tests?\b" + SKIPPED, re.M)
 # A wrapper's own line counts like XCTest's, or names its skips beside a count that already leaves them out, as
 # qk simulator-tests's line for a device does: `PASS iPhone-17-Pro: Executed 57 tests, 5 skipped in 106s`
 # (vocaro/queuekeeper#250). The second group is skips within the count, the third skips beside it.
