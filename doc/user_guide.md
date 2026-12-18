@@ -2210,7 +2210,9 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   nothing and pass with no tests. If the listing holds fewer tests than the filter names, or a filter
   names a class, suite or bundle and the listing is shorter than the shards, a short listing
   cannot be told from a short filter: the run is unmeasured (exit 3) and the lane's summary quotes
-  the reason on an `Unmeasured:` line in place of `no test counts in its log`. A selector must
+  the reason on an `Unmeasured:` line in place of `no test counts in its log`. A `-only-testing:` selector
+  that no listing could match, one that is empty, has an empty part between slashes or has unbalanced
+  parentheses, is refused as a usage error (exit 2) before any build, when `--shards` is given. A selector must
   match the identifier `xcodebuild test-without-building -enumerate-tests` lists, such as
   `TARGET/Suite/method()` for a Swift Testing test. A parameterized test's identifier carries its
   parameter labels, `method(_:)`, but whether Xcode 27.2 lists it under that spelling was not
