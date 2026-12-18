@@ -405,6 +405,29 @@ class Guard(Repository):
             with self.subTest(command=command):
                 self.assertIsNone(self.decision(command))
 
+    def test_a_followed_file_piped_into_a_reader_that_quits_at_its_first_match_is_refused(self):
+        # As a subagent watched its admitted test run: grep exits on the summary, the run's last line, and tail -f
+        # waits for a next write that never comes (vocaro/queuekeeper#548's session, 2026-12-17).
+        summary = '"queuekeeper unittest: .* tests"'
+        for command in (f"tail -f /private/tmp/scratchpad/i548-t5.txt | grep -m1 {summary}",
+                        f"tail -f out.txt | grep -m1 {summary}; tail -n 6 out.txt",
+                        "tail -F run.log | grep -q 'exit 0'", "tail -n 0 -f run.log |& head -1",
+                        "tail -f run.log | grep --line-buffered FAIL | head -n 1",
+                        "tail --follow=name run.log | egrep --max-count=1 'OK|FAILED'",
+                        "tail -f run.log | sed -n '/passed/{p;q;}'", "tail -f run.log | awk '/passed/ {print; exit}'",
+                        "tail -f run.log | grep -E -m 1 done", "tail -f run.log | rg -qe done",
+                        "sh -c 'tail -f run.log | grep -m1 done'"):
+            with self.subTest(command=command):
+                why = self.decision(command, queue_advice=False)
+                self.assertIsNotNone(why)
+                self.assertIn("qk progress", why)
+        for command in ("tail -f run.log | grep --line-buffered FAIL", "tail -n 20 run.log | head -5",
+                        "cat run.log | grep -m1 done", "grep -m1 done run.log", "tail -f run.log | grep -e -m done",
+                        "tail -f run.log || grep -m1 done run.log", "tail -f run.log; grep -m1 done run.log",
+                        "tail -f run.log >| copy.log; head -1 copy.log", "tail -n 6 run.log | head -1"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+
     def test_other_tools_and_the_owners_switch_pass(self):
         found = self.hook("pre-tool-use", {"tool_name": "Write", "tool_input": {"command": "git push origin main"}})
         self.assertIsNone(found)

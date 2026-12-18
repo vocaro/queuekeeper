@@ -13,8 +13,11 @@ nothing and exits 0.
   `gh pr merge`; in a pull-request-queue project, adding the queue's label too (labeling, vocaro/queuekeeper#391).
   It gives next steps from the target checkout's integration mode (vocaro/queuekeeper#374, #437). It also refuses a
   `while` or `until` loop that sleeps while it polls for a Queuekeeper run or a background command's output file
-  (polling): such a loop outlives its run when its test matches something else, such as another session's run. It
-  reads the command's words, follows `cd`, `git -C` and `sh -c`, and lets through anything it cannot parse."""
+  (polling): such a loop outlives its run when its test matches something else, such as another session's run. And
+  it refuses `tail -f` piped into a reader that quits at its first match, such as `grep -m1` or `head` (following):
+  tail learns its reader is gone only when it next writes, so it waits forever once the match was the file's last
+  line, as a run's summary is. It reads the command's words, follows `cd`, `git -C` and `sh -c`, and lets through
+  anything it cannot parse."""
 from dataclasses import dataclass
 import json
 import os
@@ -198,15 +201,21 @@ GIT_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-pat
 def segments(command):
     """command's simple commands, each a list of words with their quotes taken off, or None when a quote is left open.
     ;, &, |, parentheses and a newline outside quotes end a command; # at a word's start begins a comment."""
+    found = separated(command)
+    return None if found is None else [words for words, _ in found]
+
+
+def separated(command):
+    """segments(command), each with what ended it: "|" for a pipe (| or |&), or "" for anything else."""
     found, current, word, quote, index = [], [], None, None, 0
     def finish_word():
         nonlocal word
         if word is not None: current.append(word)
         word = None
-    def finish_command():
+    def finish_command(by=""):
         nonlocal current
         finish_word()
-        if current: found.append(current)
+        if current: found.append((current, by))
         current = []
     while index < len(command):
         character = command[index]
@@ -226,7 +235,16 @@ def segments(command):
             quote = character
             word = word or ""
         elif character == "&" and word and word[-1] in "<>": word += character
-        elif character in ";&|()\n": finish_command()
+        elif character == "|":
+            # >| is a redirection that overwrites, which ends the command as before but pipes nothing.
+            if word and word.endswith(">"): finish_command()
+            elif command[index + 1:index + 2] == "|":
+                index += 1
+                finish_command()
+            else:
+                if command[index + 1:index + 2] == "&": index += 1
+                finish_command("|")
+        elif character in ";&()\n": finish_command()
         elif character in " \t\r": finish_word()
         elif character == "#" and word is None:
             while index < len(command) and command[index] != "\n": index += 1
@@ -510,6 +528,74 @@ def polling(command, depth=0):
     return None
 
 
+# A reader that ends at its first match or after a few lines, by its name and the options that make it do so: a
+# `tail -f` piped into one outlives it (following).
+QUITTERS = {"grep": ("-m", "--max-count", "-q", "--quiet", "--silent", "-l", "--files-with-matches"),
+            "egrep": None, "fgrep": None, "rg": ("-m", "--max-count", "-q", "--quiet", "-l", "--files-with-matches")}
+QUITTERS["egrep"] = QUITTERS["fgrep"] = QUITTERS["grep"]
+# The short options of grep and rg that take a value.
+VALUED = "efABCDgtT"
+# sed's q and Q commands and awk's exit, which end the reader early.
+SED_QUIT = re.compile(r"(?:^|[;{}\s/])[qQ]\s*\d*\s*(?:[;}]|$)")
+AWK_EXIT = re.compile(r"\bexit\b")
+
+
+def follows(words):
+    """Whether words, a plain command, is a tail that follows its file: -f, -F or --follow."""
+    if not words or Path(words[0]).name != "tail": return False
+    for word in words[1:]:
+        if word == "--": break
+        if word.startswith("--follow"): return True
+        if word.startswith("-") and not word.startswith("--") and ("f" in word[1:] or "F" in word[1:]): return True
+    return False
+
+
+def quits_early(words):
+    """Whether words, a plain command, ends before its input does: head, grep -m or -q, sed with q, awk with exit."""
+    if not words: return False
+    name = Path(words[0]).name
+    if name == "head": return True
+    if name == "sed": return any(SED_QUIT.search(word) for word in words[1:] if not word.startswith("-"))
+    if name in ("awk", "gawk", "nawk"): return any(AWK_EXIT.search(word) for word in words[1:])
+    options = QUITTERS.get(name)
+    if not options: return False
+    valued = False
+    for word in words[1:]:
+        if valued:
+            valued = False
+            continue
+        if word == "--": break
+        if word.startswith("--"):
+            if word.split("=", 1)[0] in options: return True
+        elif word.startswith("-") and len(word) > 1:
+            # A short option's value is the rest of its word, as in -m1, or else the next word, as in -e -m: only
+            # the letters before the first that takes a value are options.
+            for position, letter in enumerate(word[1:], 1):
+                if f"-{letter}" in options: return True
+                if letter in VALUED:
+                    valued = position == len(word) - 1
+                    break
+    return False
+
+
+def following(command, depth=0):
+    """The reader a `tail -f` is piped into when that reader quits at its first match or after a few lines, or None.
+    tail learns that its reader is gone only when it next writes, so when the match was the file's last line, as a
+    run's summary is, the pipe never ends and holds a background command open for good."""
+    found = separated(command)
+    if found is None or depth > 3: return None
+    tail_seen = False
+    for words, by in found:
+        words = plain(words)
+        while words and words[0] in LOOP_WORDS: words = words[1:]
+        if words and Path(words[0]).name in SHELLS and "-c" in words[1:-1]:
+            inner = following(words[words.index("-c", 1) + 1], depth + 1)
+            if inner: return inner
+        if tail_seen and quits_early(words): return " ".join(words[:2])
+        tail_seen = (tail_seen or follows(words)) and by == "|"
+    return None
+
+
 # gh's commands that put labels on a pull request or issue as they make or edit it, and the options that name them.
 LABELING = {("pr", "edit"): ("--add-label",), ("issue", "edit"): ("--add-label",),
             ("pr", "create"): ("--label", "-l"), ("issue", "create"): ("--label", "-l")}
@@ -612,6 +698,13 @@ def pre_tool_use(payload):
                 "done. Follow a landing with `qk queue wait ID` or the same `qk land --wait`, see how far a run has got "
                 "with `qk progress`, and leave a command you started in the background alone: you are told when it "
                 f"ends. {switch}")
+    if not denied and (reader := following(command)):
+        return (f"Queuekeeper refused this: `tail -f` is piped into `{reader}`, which stops at its first match, but tail "
+                "notices only when it next writes, so when the match was the file's last line, as a run's summary is, "
+                "the command never ends and stays a running background task. To learn when a run ends, start the run "
+                "itself as a background command: you are told when it ends. See how far it has got with `qk progress`, "
+                "and read its output file with `grep` or `tail -n` once it has ended. Follow a landing with "
+                f"`qk queue wait ID` or the same `qk land --wait`. {switch}")
     if not denied: return None
     why = denied.reason
     mode, uncertain = refusal_integration(denied)

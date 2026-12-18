@@ -69,7 +69,7 @@ merging, to make `"direct-main"` work, unless the owner says to.
 
 - `qk agents setup --guard` writes `.claude/settings.json`, and Claude Code reads it at once, so
   the guard applies to the session running setup from then on. It refuses pushing to `main` and
-  a `sleep` loop that polls for a run in every mode, `gh pr merge` in the pull-request modes, and
+  a `sleep` loop that polls for a run and `tail -f` into `grep -m1` or `head` in every mode, `gh pr merge` in the pull-request modes, and
   adding the queue's label in `"pull-request-queue"`. A pull request that carries the setup
   itself is then merged by a person.
 - The rule setup writes into `AGENTS.md`, or `CLAUDE.md`, sits between two marker lines, so it
@@ -5182,6 +5182,13 @@ with `pgrep`, `ps`, `grep` or another check naming `qk` or `queuekeeper`, or for
 background command's output file. Such a loop never ends when its check matches another
 session's run. The refusal points the agent to `qk queue wait ID`, `qk progress`, and the
 notice a background command gives when it ends.
+
+It refuses `tail -f`, `-F` or `--follow` piped into a reader that stops at its first match or
+after a few lines: `grep` (or `egrep`, `fgrep`, `rg`) with `-m`, `-q` or `-l`, `head`, `sed`
+with `q`, or `awk` with `exit`. `tail` notices that its reader has gone only when it next writes,
+so when the match was the file's last line, as a run's summary is, the command never ends and
+stays a running background task in Claude Code, holding open the session or subagent that started
+it. `tail -f` into a reader that keeps reading, such as `grep --line-buffered`, passes.
 
 It reads each command of a line, follows `cd`, `git -C` and `sh -c`, and judges a push or merge
 after a `git switch` or `git checkout` in the same line by the branch switched to. Where it
