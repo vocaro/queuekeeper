@@ -903,6 +903,13 @@ The worker tries the cheap explanations before the expensive one:
    flake is recorded in the queue's status, in a `Flaky-test:` trailer on the landed commit, and on
    the issue tracker. A test the batch itself adds is never treated as a flake: the entry that adds
    it is sent back.
+   Filing uses `gh` on the Mac where the worker runs. When `gh auth status` fails there (for example
+   over SSH, where the login keychain is locked), the worker gives `gh` the github.com token that
+   `git credential fill` yields, as `GH_TOKEN` in `gh`'s own environment only; the token is never logged
+   or written. If neither gives `gh` a login, `qk land` warns at its start, and a flake the tracker
+   could not take is kept as `trackerError` on the entry's `flakes` and in its `test.flaky` event.
+   Git's `osxkeychain` helper cannot read the keychain in an SSH session either, so on such a Mac run
+   `gh auth login` in a Terminal, use a credential store that is not the keychain, or set `GH_TOKEN`.
 2. **One obvious culprit.** If every failed test points at the same entry, the worker confirms it
    by running those tests on the batch without that entry. If they pass, that entry is sent back
    and the rest gate again at once.
