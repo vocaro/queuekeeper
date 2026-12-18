@@ -189,6 +189,46 @@ class Reading(unittest.TestCase):
     def test_a_changed_test_reaches_its_own_class(self):
         self.assertIn("com.x.FooTest", self.reach(lambda lines: ["changed\n"], "app/src/androidTest/java/com/x/FooTest.java"))
 
+    def choose(self, path, edit):
+        classes = self.read()
+        classes["com.x.OtherTest"] = {"functions": [["app/src/main/java/com/x/Bar.java", "com.x.Bar.run()V", 3, 4]],
+                                      "opaque": False}
+        found = function_map.assemble(function_map.normalize(classes))
+        found["commit"] = self.first
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        lines = file.read_text().splitlines(keepends=True) if file.exists() else []
+        file.write_text("".join(edit(lines)))
+        git(self.root, "add", "-A", "-f")
+        git(self.root, "commit", "-q", "-m", "change")
+        return function_map.choose_recorded(self.root, "androidTest", git(self.root, "rev-parse", "HEAD"),
+                                            coverage.Recorder(), lambda unread: False, found=found)
+
+    def test_a_change_inside_a_function_runs_its_classes_and_skips_the_classes_that_never_entered_it(self):
+        choice = self.choose("app/src/main/java/com/x/Foo.java", lambda lines: [*lines[:6], "changed\n", *lines[7:]])
+        self.assertEqual(choice["names"], ["com.x.FooTest"])
+        self.assertEqual(choice["arguments"], ["--skip-class", "com.x.OtherTest"])
+
+    def test_a_change_the_map_cannot_place_runs_the_whole_lane(self):
+        for path in ("app/src/main/AndroidManifest.xml", "app/build.gradle.kts", "app/src/main/res/values/a.xml",
+                     "gradle/wrapper/gradle-wrapper.properties", "app/src/main/java/com/x/Unseen.kt"):
+            with self.subTest(path=path), self.assertRaises(function_map.Whole):
+                self.choose(path, lambda lines: ["x\n"])
+
+    def test_the_build_s_own_files_run_whole_and_sources_do_not(self):
+        for path in ("app/src/main/AndroidManifest.xml", "app/build.gradle", "build.gradle.kts", "settings.gradle.kts",
+                     "gradle/libs.versions.toml", "gradle/wrapper/gradle-wrapper.jar", "gradle.properties",
+                     "app/proguard-rules.pro", "app/src/main/res/layout/a.xml", "app/src/main/assets/a.json",
+                     "app/schemas/db/1.json", "app/src/main/proto/a.proto"):
+            self.assertTrue(coverage.runs_whole(path), path)
+        for path in ("app/src/main/java/com/x/Foo.kt", "app/src/androidTest/java/com/x/FooTest.java", "README.md"):
+            self.assertFalse(coverage.runs_whole(path), path)
+
+    def test_a_narrowed_run_skips_the_classes_the_map_says_the_change_misses(self):
+        self.assertEqual(coverage.Recorder().selection(self.lane, ["a.A"], ["a.B", "a.C"]),
+                         ["--skip-class", "a.B", "--skip-class", "a.C"])
+        self.assertEqual(coverage.Recorder().selection(self.lane, ["a.A"], []), [])
+
 
 class Running(unittest.TestCase):
     def test_the_build_turns_coverage_on_from_a_script_of_its_own_not_the_projects_files(self):
@@ -204,6 +244,28 @@ class Running(unittest.TestCase):
                                          Path(project))
             args = emulator_tests.parse(["--record-coverage", "x", "--pool", "P", "--owner", "me"], Path(project))
             self.assertEqual(args.record_coverage, Path("x"))
+
+    def test_skipped_classes_reach_the_runner_as_one_notclass_argument(self):
+        with tempfile.TemporaryDirectory() as project:
+            args = emulator_tests.parse(["--pool", "P", "--owner", "me", "--skip-class", "a.B", "--skip-class", "a.C",
+                                         "--skip-class", "a.B", "--argument", "notClass=a.D"], Path(project))
+            self.assertEqual(args.arguments, {"notClass": "a.D,a.B,a.C"})
+            plain = emulator_tests.parse(["--pool", "P", "--owner", "me"], Path(project))
+            self.assertNotIn("notClass", plain.arguments)
+            with self.assertRaises(SystemExit):
+                emulator_tests.parse(["--record-coverage", "x", "--pool", "P", "--owner", "me", "--skip-class", "a.B"],
+                                     Path(project))
+            fake = type("Process", (), {"stdout": [], "wait": lambda self: 0, "kill": lambda self: None,
+                                        "__enter__": lambda self: self, "__exit__": lambda self, *each: None})()
+            run = emulator_tests.Run(type("Args", (), {"arguments": args.arguments, "test_timeout": 60, "logs": Path(project)})(), Path(project))
+            with patch.object(emulator_tests.subprocess, "Popen", return_value=fake) as popen, \
+                    patch.object(emulator_tests.sdk, "tool", return_value="adb"), \
+                    patch.object(emulator_tests.sdk, "environment", return_value={}):
+                run.instrument("pixel_8", "emulator-5554", "a.test", "R", log=Path(project) / "log")
+            command = popen.call_args.args[0]
+            self.assertEqual(command[command.index("notClass") - 1:command.index("notClass") + 2],
+                             ["-e", "notClass", "a.D,a.B,a.C"])
+            self.assertEqual(command[-1], "a.test/R")
 
     def test_the_folder_of_compiled_classes_is_the_modules_variants(self):
         with tempfile.TemporaryDirectory() as root:

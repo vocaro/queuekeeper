@@ -13,7 +13,10 @@ there and runs `am instrument -r -w`, reading each test's outcome as it streams 
 - `--record-coverage FOLDER` records which functions each test class enters, for a lane's function map (coverage.py,
   vocaro/queuekeeper#492): the build has JaCoCo coverage on, and the first kind runs each class in an instrumentation
   of its own, whose execution file goes into FOLDER. The other kinds run as they do without it. It takes no `--shards`,
-  `--repeat` or `--class`.
+  `--repeat`, `--class` or `--skip-class`.
+- `--skip-class CLASS` leaves a test class out, as the runner's `notClass` argument does (repeatable). The merge queue
+  passes it for a lane that sets `testMap`: one for each class of the recorded map that a batch's changes do not reach
+  (vocaro/queuekeeper#492). It names the classes to leave out, never the ones to run, so a class the map has never seen runs.
 - Each kind's outcome is reported separately, on a line lane_results counts: `Executed N tests, with K tests skipped`.
   The run fails when any kind failed, and is unmeasured when any was: a boot past its limit, an instrumentation that
   died with a test running, or a run that ran no test measures nothing.
@@ -342,6 +345,8 @@ def parse(argv, project):
     parser.add_argument("--repeat", type=int, default=1, help="run the whole set this many times, from one build")
     parser.add_argument("--class", dest="tests", action="append", default=[], metavar="CLASS[#METHOD]",
                         help="run only these tests (repeatable)")
+    parser.add_argument("--skip-class", dest="skipped", action="append", default=[], metavar="CLASS",
+                        help="leave this test class out, as the runner's notClass does (repeatable)")
     parser.add_argument("--record-coverage", type=Path, default=None, metavar="FOLDER",
                         help="record each test class's JaCoCo coverage in FOLDER, for a lane's function map")
     parser.add_argument("--argument", action="append", default=[], metavar="KEY=VALUE",
@@ -355,12 +360,17 @@ def parse(argv, project):
     args = parser.parse_args(argv)
     if args.shards < 1 or args.repeat < 1: parser.error("--shards and --repeat are at least 1")
     if args.shards > 1 and args.tests: parser.error("--shards packs every class; it takes no --class")
-    if args.record_coverage and (args.shards > 1 or args.repeat > 1 or args.tests):
-        parser.error("--record-coverage records a whole run of one emulator: it takes no --shards, --repeat or --class")
+    if args.record_coverage and (args.shards > 1 or args.repeat > 1 or args.tests or args.skipped):
+        parser.error("--record-coverage records a whole run of one emulator: it takes no --shards, --repeat, --class "
+                     "or --skip-class")
     try:
         args.arguments = dict(pair.split("=", 1) for pair in args.argument)
     except ValueError:
         parser.error("--argument takes KEY=VALUE")
+    if args.skipped:
+        # The runner takes the classes to leave out as one list, which also filters its listing for --shards.
+        args.arguments["notClass"] = ",".join(dict.fromkeys([*filter(None, args.arguments.get("notClass", "").split(",")),
+                                                             *args.skipped]))
     try:
         config = json.loads((project / "queuekeeper.json").read_text())
     except (OSError, ValueError):
