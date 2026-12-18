@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src/python"))
-from queuekeeper import cli, lane_timing, lane_wait, offload_host, remote, resources, wait_history
+from queuekeeper import processes, cli, lane_timing, lane_wait, offload_host, remote, resources, wait_history
 from queuekeeper_mac_desktop import foreground
 import host_isolation
 
@@ -537,6 +537,27 @@ class Waits(Named):
             self.assertIsNone(cli.screen_wait("gate", 30, []))
         self.assertIsNone(seen[0])
         self.assertRegex(seen[1], r"^an unlocked screen: .*this Mac \(t\)'s is locked")
+
+    def test_a_stop_ends_the_wait_for_disk_space_or_the_screen_at_once(self):
+        """A SIGTERM while a lane waits for space or an unlocked screen ended nothing until its poll's sleep did, so the
+        supervisor's SIGKILL came first, 10 s later (#532)."""
+        stopped = []
+        with patch.object(cli.disk, "short_of_space", return_value="low"), \
+                patch.object(cli, "space_reclaimed", return_value=""), \
+                patch.object(cli.offload_host, "screen", return_value={"state": "locked", "reason": "locked"}), \
+                patch.object(cli, "this_mac", return_value="this Mac (t)"), \
+                patch.object(cli, "SPACE_POLL", 60), patch.object(cli, "SCREEN_POLL", 60), \
+                patch.object(cli.processes, "_stops", stopped), contextlib.redirect_stderr(StringIO()):
+            for wait, arguments in ((cli.space_wait, ("gate", 600, [])), (cli.screen_wait, ("gate", 600, []))):
+                stopped.clear()
+                began = time.monotonic()
+                # The signal comes while the wait sleeps, as the supervisor's SIGTERM does.
+                timer = threading.Timer(0.3, stopped.append, [processes.signal.SIGTERM])
+                timer.start()
+                self.addCleanup(timer.cancel)
+                with self.assertRaises(cli.processes.Interrupted):
+                    wait(*arguments)
+                self.assertLess(time.monotonic() - began, 5)
 
     def test_a_foreground_someone_holds_is_recorded(self):
         record = Mock()
