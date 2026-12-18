@@ -1352,13 +1352,15 @@ records its map but still gates whole.
 that sets `testMap` records by the Apple plugin, with the same keep, limit, fallbacks and partial gate:
 
 - **Recording** builds the package's tests with profiling in a build folder of their own
-  (`.build/queuekeeper/recording`, or `--scratch-path`) and runs each XCTest class in an `xctest` process of
-  its own, so a whole recorded run is slower than an ordinary one and does not share its build. `llvm-cov`
-  then turns each class's profile into the functions it entered, with the lines each spans. Nothing is added to
-  the project's tests. Swift Testing tests are not recorded: they are in no class of the map and always run.
-- **A narrowed run skips classes, never names the ones to run.** The gate runs `qk run LANE -- --skip-class
-  Module.Class ...` for each class of the map that the batch does not reach, so a class the map has never
-  seen, such as a new one, runs.
+  (`.build/queuekeeper/recording`, or `--scratch-path`) and runs each test unit in a process of its own, so a
+  whole recorded run is slower than an ordinary one and does not share its build. A unit is an XCTest class
+  (`xctest`), a Swift Testing suite (`swift test --filter` for the suite's tests), or a Swift Testing function
+  outside any suite, which is a unit by itself and is named `Module.function()`. `llvm-cov` then turns each
+  unit's profile into the functions it entered, with the lines each spans. Nothing is added to the project's
+  tests.
+- **A narrowed run skips units, never names the ones to run.** The gate runs `qk run LANE -- --skip-class
+  Module.Name ...` for each unit of the map (class, suite or function) that the batch does not reach, so a unit
+  the map has never seen, such as a new one, runs.
 - **A change is placed by line range.** A line strictly inside the lines of recorded functions reaches the
   classes that entered them. A line outside every function (a stored property's default, a type's layout,
   a conformance, an `import`), a function's first or last line, a deleted file, and a file no class entered
@@ -2150,11 +2152,12 @@ reports its skips; the Swift Testing tests run once beside them.
 - `--split-swift-testing` puts Swift Testing suites into the shards too, one test at a time, for
   suites that interfere when run together (such as main-actor suites sharing a window or fonts).
 - `--skip-build` reuses the last build.
-- `--skip-class Module.Class`, repeated, leaves a class out; Swift Testing tests are never left out by it.
+- `--skip-class Module.Name`, repeated, leaves a unit out: an XCTest class, a Swift Testing suite, or a Swift
+  Testing function outside any suite as `Module.function()`. A name that is none of them leaves nothing out.
   The merge queue passes these for a lane that sets `testMap` ([Test classes chosen by a function
   map](#test-classes-chosen-by-a-function-map)).
-- `--record-map DIR` builds with profiling, runs each class in a process of its own and leaves each class's
-  profile and a `manifest.json` in `DIR`; `qk run` adds it to a whole run of a `testMap` lane.
+- `--record-map DIR` builds with profiling, runs each unit (class, suite or function outside a suite) in a
+  process of its own and leaves each unit's profile and a `manifest.json` in `DIR`; `qk run` adds it to a whole run of a `testMap` lane.
 
 A process that fails, or runs other than the tests it was given, fails the run. A skip whose reason
 begins `Unmeasured:` leaves a passing run unmeasured (exit 3). A filter that selects nothing exits 5.

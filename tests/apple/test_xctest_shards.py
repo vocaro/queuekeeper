@@ -20,6 +20,8 @@ import host_isolation
 TESTS = ["Alpha.DoublingTests/testTwo", "Alpha.DoublingTests/testThree", "Alpha.SkippingTests/testSkips",
          "Beta.FailingTests/testFailsOnRequest", "Beta.ZeroTests/testZero"]
 SWIFT_TESTING = ["Alpha.doublingInSwiftTesting()"]
+MORE_SWIFT_TESTING = ["Alpha.doublingInSwiftTesting()", "Alpha.TripleSuite/a()", "Alpha.TripleSuite/b()",
+                      "Alpha.OtherSuite/c()"]
 SWIFT = textwrap.dedent("""
     import json, os, pathlib, sys
     here = pathlib.Path(os.environ["FAKE_ROOT"])
@@ -35,9 +37,12 @@ SWIFT = textwrap.dedent("""
     elif arguments[:1] == ["test"]:
         import re
         filters = [argument.split("=", 1)[1] for argument in arguments if argument.startswith("--filter=")]
+        skips = [argument.split("=", 1)[1] for argument in arguments if argument.startswith("--skip=")]
+        with open(here / "profiles.jsonl", "a") as profiles: profiles.write(json.dumps(["swift test", os.environ.get("LLVM_PROFILE_FILE")]) + "\\n")
         # Swift Testing matches a filter against an id that goes on past the listed one, as its source location.
         chosen = [test for test in json.loads(os.environ["FAKE_SWIFT_TESTING"])
-                  if not filters or any(re.search(pattern, test + "/x.swift:1:2") for pattern in filters)]
+                  if (not filters or any(re.search(pattern, test + "/x.swift:1:2") for pattern in filters))
+                  and not any(re.search(pattern, test + "/x.swift:1:2") for pattern in skips)]
         chosen = chosen[:len(chosen) - int(os.environ.get("FAKE_SWIFT_TESTING_DROP", "0"))]
         suites = sorted({test.split("/")[0].split(".", 1)[1] for test in chosen if "/" in test})
         if "--event-stream-output-path" in arguments:
@@ -241,13 +246,44 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(xctest[0], "Gamma.LongTests")
         self.assertIn("== second: shard 1 of 1, Gamma", output)
 
-    def test_a_skipped_class_is_left_out_and_a_swift_testing_suite_is_not(self):
+    def test_a_skipped_class_is_left_out(self):
         status, output = self.run_eng("--skip-build", "--skip-class", "Alpha.DoublingTests", "--skip-class", "Alpha")
         self.assertEqual(status, 0, output)
         selectors = sorted(s for call in self.calls() if call[0] == "xcrun" for s in call[1].split(","))
         self.assertEqual(selectors, ["Alpha.SkippingTests", "Beta.FailingTests", "Beta.ZeroTests"])
-        # The Swift Testing test still ran: Alpha.doublingInSwiftTesting() is no class of the map.
+        # Alpha alone names no unit: the Swift Testing test still ran.
         self.assertEqual(lane_results.counted(output), (4, 1))
+
+    def test_a_skipped_swift_testing_suite_or_function_is_left_out(self):
+        status, output = self.run_eng("--skip-build", "--skip-class", "Alpha.TripleSuite", "--skip-class",
+                                      "Alpha.doublingInSwiftTesting()", FAKE_SWIFT_TESTING=json.dumps(MORE_SWIFT_TESTING))
+        self.assertEqual(status, 0, output)
+        run = [call for call in self.calls() if call[0] == "swift" and call[1] == "test" and "list" not in call[:3]]
+        self.assertEqual(len(run), 1)
+        # What it skips is named by its ids, a suite by its prefix and a function by its own.
+        self.assertEqual(sorted(word for word in run[0] if word.startswith("--skip=")),
+                         [r"--skip=^Alpha\.TripleSuite/", r"--skip=^Alpha\.doublingInSwiftTesting\(\)"])
+        # The other suite's test ran, and each class: 5 of the XCTest classes' tests and its one.
+        self.assertEqual(lane_results.counted(output), (6, 1))
+
+    def test_a_recording_run_profiles_each_swift_testing_suite_and_function_in_a_process_of_its_own(self):
+        folder = self.root / "recorded"
+        status, output = self.run_eng("-j", "1", "--record-map", str(folder), FAKE_SWIFT_TESTING=json.dumps(MORE_SWIFT_TESTING))
+        self.assertEqual(status, 0, output)
+        manifest = json.loads((folder / xctest_shards.MANIFEST).read_text())["classes"]
+        self.assertEqual(sorted(manifest), ["Alpha.DoublingTests", "Alpha.OtherSuite", "Alpha.SkippingTests", "Alpha.TripleSuite",
+                                            "Alpha.doublingInSwiftTesting()", "Beta.FailingTests", "Beta.ZeroTests"])
+        entry = manifest["Alpha.TripleSuite"]
+        # The suite's own process, whose children each write a profile of their own; the binary that holds its code.
+        self.assertEqual(entry["profile"], "Alpha.TripleSuite-%p.profraw")
+        self.assertTrue(entry["binary"].endswith("Alpha.xctest/Contents/MacOS/Alpha"), entry)
+        written = [json.loads(line) for line in (self.root / "profiles.jsonl").read_text().splitlines()]
+        self.assertIn(["swift test", str(folder.resolve() / "Alpha.TripleSuite-%p.profraw")], written)
+        # Each unit once, in a process that names only it, and none left to a shared one.
+        runs = [call for call in self.calls() if call[0] == "swift" and call[1] == "test" and "list" not in call[:3]]
+        self.assertEqual(len(runs), 3)
+        self.assertTrue(all("--no-parallel" in run and sum(word.startswith("--filter=") for word in run) >= 1 for run in runs), runs)
+        self.assertEqual(lane_results.counted(output)[0], 9)
 
     def test_a_recording_run_profiles_each_class_in_a_process_of_its_own(self):
         folder = self.root / "recorded"
@@ -260,7 +296,8 @@ class RunnerTests(unittest.TestCase):
         xctest = [call[1] for call in calls if call[0] == "xcrun"]
         self.assertEqual(sorted(xctest), ["Alpha.DoublingTests", "Alpha.SkippingTests", "Beta.FailingTests", "Beta.ZeroTests"])
         manifest = json.loads((folder / xctest_shards.MANIFEST).read_text())
-        self.assertEqual(sorted(manifest["classes"]), sorted(xctest))
+        # The Swift Testing function outside a suite is a unit too.
+        self.assertEqual(sorted(manifest["classes"]), sorted([*xctest, "Alpha.doublingInSwiftTesting()"]))
         entry = manifest["classes"]["Beta.ZeroTests"]
         self.assertEqual(entry["profile"], "Beta.ZeroTests.profraw")
         self.assertTrue(entry["binary"].endswith("Beta.xctest/Contents/MacOS/Beta"), entry)

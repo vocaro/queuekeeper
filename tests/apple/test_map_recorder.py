@@ -83,7 +83,9 @@ class Recorder(unittest.TestCase):
 TOOLS = textwrap.dedent("""
     import json, os, sys
     _, tool, *rest = sys.argv
-    if tool == "llvm-profdata": open(rest[rest.index("-o") + 1], "w").write("merged")
+    if tool == "llvm-profdata":
+        open(rest[rest.index("-o") + 1], "w").write("merged")
+        open(os.environ["FAKE_ROOT"] + "/merges.jsonl", "a").write(json.dumps(rest) + "\\n")
     elif tool == "llvm-cov":
         profile = next(word for word in rest if word.startswith("-instr-profile=")).split("=", 1)[1]
         print(open(os.environ["FAKE_EXPORT"]).read())
@@ -127,6 +129,23 @@ class Read(unittest.TestCase):
         # What the core takes as a map.
         found = function_map.assemble(function_map.normalize(recorded))
         self.assertEqual(found["ranges"], [[4, 6]])
+
+    def test_a_swift_testing_suite_merges_the_profile_of_each_process_its_run_started(self):
+        (self.folder / "Toy.CacheSuite-11.profraw").write_text("raw")
+        (self.folder / "Toy.CacheSuite-12.profraw").write_text("")
+        (self.folder / "Toy.CacheSuite-13.profraw").write_text("raw")
+        self.manifest({"Toy.CacheSuite": {"profile": "Toy.CacheSuite-%p.profraw", "binary": "/b/Toy",
+                                          "package": str(self.package)},
+                       "Toy.free()": {"profile": "Toy.free()-%p.profraw", "binary": "/b/Toy", "package": str(self.package)}})
+        recorded = self.recorder().read({}, self.results)
+        self.assertEqual(recorded["Toy.CacheSuite"]["functions"],
+                         [("Sources/Toy/Toy.swift", "$s4Toy5CacheV5evictyS2iF", 4, 6)])
+        self.assertFalse(recorded["Toy.CacheSuite"]["opaque"])
+        # A function outside a suite whose process left no profile always runs.
+        self.assertEqual(recorded["Toy.free()"], {"functions": [], "opaque": True})
+        merged = [json.loads(line) for line in (self.root / "merges.jsonl").read_text().splitlines()]
+        self.assertEqual([sorted(Path(each).name for each in call if each.endswith(".profraw")) for call in merged],
+                         [["Toy.CacheSuite-11.profraw", "Toy.CacheSuite-13.profraw"]])
 
     def test_a_class_with_no_profile_always_runs(self):
         self.manifest({"Toy.GoneTests": {"profile": "Toy.GoneTests.profraw", "binary": "/b/Toy", "package": str(self.package)}})

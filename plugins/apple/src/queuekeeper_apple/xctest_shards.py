@@ -318,29 +318,36 @@ def planned(directory, options, filters, jobs, timings, label, split=False, skip
     """[(name, command, expected tests, estimate, units)] for one built package: its Swift Testing run
     first, as its length is unknown and it runs its tests concurrently itself, then its XCTest shards,
     longest first; and the classes' recorded seconds. With split, the Swift Testing suites are packed
-    into the shards with the classes, and each shard runs its suites in a process of their own. A class in skipped,
-    Module.Class, is left out, and a Swift Testing suite is not (the function map's selection leaves out only classes
-    it has seen run). With alone, each class has a process of its own, as a recording run needs for one profile each."""
+    into the shards with the classes, and each shard runs its suites in a process of their own. A unit in skipped, an
+    XCTest class or a Swift Testing suite as Module.Name, or a Swift Testing function outside a suite as
+    Module.function(), is left out (the function map's selection leaves out only units it has seen run). With alone,
+    each unit, a class, a suite or a function outside a suite, has a process of its own, as a recording run needs for
+    one profile each."""
     xctests = listed(directory, options, "--disable-swift-testing")
     everything = listed(directory, options)
     found = bundles(directory, options) if xctests else {}
     patterns = [re.compile(pattern) for pattern in filters]
     known = set(xctests)
-    chosen = lambda test: (not patterns or any(pattern.search(test) for pattern in patterns)) \
-        and not (test in known and unit(test) in skipped)
+    chosen = lambda test: (not patterns or any(pattern.search(test) for pattern in patterns)) and unit(test) not in skipped
     selected = [test for test in xctests if chosen(test)]
     swift_testing = [test for test in everything if test not in known and chosen(test)]
     try: seconds = json.loads(timings.read_text())
     except (OSError, ValueError): seconds = {}
-    packable = selected + (swift_testing if split else [])
+    packable = selected + (swift_testing if split or alone else [])
     packed, classes = shards(packable, seconds, len({unit(test) for test in packable}) if alone else jobs * SHARDS_PER_JOB)
     work = []
-    if swift_testing and not split:
-        command, _ = swift(directory, options, "test", "--skip-build", "--disable-xctest",
-                           *[f"--filter={pattern}" for pattern in filters])
-        work.append((f"{label}Swift Testing", command, len(swift_testing), None, []))
     sizes = {}
-    for test in everything: sizes[unit(test)] = sizes.get(unit(test), 0) + 1
+    every = {}
+    for test in everything:
+        sizes[unit(test)] = sizes.get(unit(test), 0) + 1
+        every.setdefault(unit(test), []).append(test)
+    if swift_testing and not (split or alone):
+        # A skipped suite or function is left out by its id, as a shard's filter names it.
+        left_out = [name for name in every if name in skipped and name not in {unit(test) for test in xctests}]
+        command, _ = swift(directory, options, "test", "--skip-build", "--disable-xctest",
+                           *[f"--filter={pattern}" for pattern in filters],
+                           *[f"--skip={pattern}" for pattern in swift_testing_filters(left_out, every, sizes)])
+        work.append((f"{label}Swift Testing", command, len(swift_testing), None, []))
     in_swift_testing = {unit(test) for test in swift_testing}
     for number, (estimate, names) in enumerate(packed, 1):
         # One process per bundle the shard's classes are in, as xctest loads one bundle, and one for its suites.
@@ -371,24 +378,32 @@ RECORDING_SCRATCH = ".build/queuekeeper/recording"
 MANIFEST = "manifest.json"
 
 
-def profiled(work, folder, directories):
-    """work with each process writing its profile under folder, and folder's manifest: for each XCTest class a process
-    of its own ran, its profile file, the test bundle's binary it ran and the package. A process that ran more than one
-    class, or Swift Testing, writes a profile no class owns, which the manifest does not name."""
+def profiled(work, folder, options):
+    """work with each process writing its profile under folder, and folder's manifest: for each unit a process of its
+    own ran, an XCTest class or a Swift Testing suite (a function outside a suite is a unit by itself), its profile
+    file, the test bundle's binary that holds its code and the package. A process that ran more than one unit writes a
+    profile no unit owns, which the manifest does not name. The process of a Swift Testing unit is a `swift test` whose
+    children inherit the profile's name, which has %p so that none writes over another's."""
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
-    classes, made = {}, []
-    for number, (name, command, expected, estimate, directory, units) in enumerate(work):
+    units, made, found = {}, [], {}
+    for number, (name, command, expected, estimate, directory, owned) in enumerate(work):
         owner = {unit(part) for part in command[3].split(",")} if command[:3] == ["xcrun", "xctest", "-XCTest"] else set()
         if len(owner) == 1:
-            owned = owner.pop()
-            file = f"{owned}.profraw"
+            owner = owner.pop()
             bundle = Path(command[4])
-            classes[owned] = {"profile": file, "binary": str(bundle / "Contents" / "MacOS" / bundle.stem),
-                              "package": str(directory)}
+        elif len(owned) == 1 and command[0] == "swift":
+            # The bundle that holds a module's tests: one for the package, or one per module.
+            if directory not in found: found[directory] = bundles(directory, options)
+            owner, bundle = owned[0], bundle_for(owned[0].split(".", 1)[0], found[directory])
+        else: owner = None
+        if owner:
+            file = f"{owner}-%p.profraw" if command[0] == "swift" else f"{owner}.profraw"
+            units[owner] = {"profile": file, "binary": str(bundle / "Contents" / "MacOS" / bundle.stem),
+                            "package": str(directory)}
         else: file = f"other-{number}.profraw"
-        made.append((name, ["env", f"LLVM_PROFILE_FILE={folder / file}", *command], expected, estimate, directory, units))
-    (folder / MANIFEST).write_text(json.dumps({"version": 1, "classes": classes}, indent=1, sort_keys=True) + "\n")
+        made.append((name, ["env", f"LLVM_PROFILE_FILE={folder / file}", *command], expected, estimate, directory, owned))
+    (folder / MANIFEST).write_text(json.dumps({"version": 1, "classes": units}, indent=1, sort_keys=True) + "\n")
     return made
 
 
@@ -416,12 +431,13 @@ def main(argv):
     parser.add_argument("--filter", action="append", default=[], help="a regular expression a test's id, "
                         "Module.Class/test, must match, as swift test's; repeat for any of several")
     parser.add_argument("--skip-class", action="append", default=[], metavar="MODULE.CLASS",
-                        help="leave out an XCTest class, as Module.Class; repeat for each. The merge queue's function "
-                        "map names the classes a change does not reach so (vocaro/queuekeeper#491)")
+                        help="leave out an XCTest class, a Swift Testing suite or a Swift Testing function outside a suite, as "
+                        "Module.Name or Module.function(); repeat for each. The merge queue's function map names the "
+                        "units a change does not reach so (vocaro/queuekeeper#491)")
     parser.add_argument("--record-map", type=Path, metavar="DIR",
-                        help="record which functions each XCTest class enters, for the function map (queuekeeper_apple."
-                        "map_recorder): build with profiling, run each class in a process of its own, and leave each "
-                        "class's profile and a manifest in DIR")
+                        help="record which functions each unit enters (an XCTest class, a Swift Testing suite or function), for the function map (queuekeeper_apple."
+                        "map_recorder): build with profiling, run each unit in a process of its own, and leave each "
+                        "unit's profile and a manifest in DIR")
     parser.add_argument("--timeout", type=float, default=parallel.PROCESS_LIMIT, metavar="SECONDS",
                         help=f"seconds one test process may run before it is stopped and left unmeasured "
                         f"(default {parallel.PROCESS_LIMIT})")
@@ -467,8 +483,8 @@ def main(argv):
     # Each package's Swift Testing run first, then every package's shards together, longest first.
     work.sort(key=lambda entry: (entry[3] is not None, -(entry[3] or 0)))
     if recording:
-        try: work = profiled(work, recording.resolve(), directories)
-        except OSError as error:
+        try: work = profiled(work, recording.resolve(), options)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
             print(f"queuekeeper xctest: --record-map {recording}: {error}", flush=True)
             return 1
     began = time.monotonic()
