@@ -90,6 +90,23 @@ Test Suite 'EPUBViewingTests.xctest' passed at 2026-11-11 20:14:18.001.
 """
 
 
+# The end of the iPad's log that a lane's script printed for a failed step, as EPUBLib's `ui-tests-simulator -- reader-controls`
+# left it in run.log on 2026-12-16: indented, its suite lines nested, its totals naming skips and failures
+# (vocaro/queuekeeper#548).
+REAL_TAIL = """Step: reader-controls: failed (its runner exited 1) after 1041 s
+    Test Case '-[ControlsProbeIOS.WordSelectionTouches testLongPressSelectsTheWordInPages]' failed (346.249 seconds).
+    Test Suite 'WordSelectionTouches' failed at 2026-12-16 23:45:57.974.
+    \t Executed 4 tests, with 20 failures (0 unexpected) in 745.391 (745.395) seconds
+    Test Suite 'ControlsProbeIOS.xctest' failed at 2026-12-16 23:45:57.975.
+    \t Executed 10 tests, with 1 test skipped and 20 failures (0 unexpected) in 950.232 (950.281) seconds
+    Test Suite 'Selected tests' failed at 2026-12-16 23:45:57.976.
+    \t Executed 10 tests, with 1 test skipped and 20 failures (0 unexpected) in 950.232 (950.282) seconds
+    
+    ** TEST EXECUTE FAILED **
+Simulator tests (wall-clock 1041s, 2 at a time): iPhone-17-Pro FAIL, iPad-Air-13-inch-M4 FAIL
+"""
+
+
 class Parsing(unittest.TestCase):
     def assert_counts(self, text, passed, failed, skipped, unmeasured=0):
         found = lane_report.counts(text)
@@ -241,6 +258,16 @@ Failing tests:
             self.assertIsNone(lane_report.counts(text), text)
         self.assertEqual(lane_report.said_tests(None, 0), "no test counts in its log")
         self.assertNotIn("0 passed", lane_report.said_tests(None, 0))
+
+    def test_an_indented_nested_tail_counts_the_bundle_once_and_does_not_say_0_failed(self):
+        self.assertEqual(lane_results.counted(REAL_TAIL), (10, 1))
+        found = lane_report.counts(REAL_TAIL)
+        self.assertEqual((found["ran"], found["failed"]), (9, None))
+        self.assertNotIn("0 failed", lane_report.said_tests(found, 0))
+
+    def test_totals_that_say_failures_and_name_no_test_never_read_as_0_failed(self):
+        text = "\t Executed 10 tests, with 2 failures (0 unexpected) in 20.0 (20.1) seconds\n"
+        self.assertIsNone(lane_report.counts(text)["failed"])
 
     def test_records_name_a_test_once_across_their_lists_with_its_place(self):
         kept = [(Path("a"), {"failedTests": [{"test": "ReaderTests/testPage()", "failures": [{"message": "m"}]}],
@@ -528,6 +555,36 @@ class Summary(unittest.TestCase):
                                       "  tests: 7 passed, 1 failed, 2 skipped, 0 unmeasured", LOAD,
                                       "  failed: Pages/testTurn() at /P.swift:9",
                                       f"  details: {self.lane_dir / 'results/failures/one/failures.txt'}"])
+
+    def lines_of(self, log, status, records=None):
+        directory = self.root / "dispatch"
+        (directory / "results").mkdir(parents=True)
+        (directory / "run.log").write_text(log)
+        for name, tests in (records or {}).items():
+            kept = directory / "results/simulator-tests"
+            kept.mkdir(exist_ok=True)
+            (kept / f"{name}.json").write_text(json.dumps({"run": name, "tests": tests}))
+        report = lane_report.Report()
+        report.root, report.lane = self.root, "ui-tests"
+        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "worker")):
+            return report.lines(status, None)
+
+    def test_a_failed_ui_lane_whose_log_is_the_real_tail_counts_both_devices(self):
+        device = [{"test": f"T/test{n}()", "outcome": "failed" if n < 2 else "skipped" if n == 2 else "passed"}
+                  for n in range(10)]
+        lines = self.lines_of(REAL_TAIL, 1, {"iPhone-17-Pro": device, "iPad-Air-13-inch-M4": device})
+        self.assertEqual(lines[1], "  tests: 14 passed, 4 failed, 2 skipped, 0 unmeasured")
+
+    def test_a_passing_ui_lane_with_no_device_totals_in_its_log_counts_from_its_devices_results(self):
+        device = [{"test": f"T/test{n}()", "outcome": "passed"} for n in range(10)]
+        lines = self.lines_of("built\n", 0, {"iPhone-17-Pro": device, "iPad-Air": device})
+        self.assertEqual(lines[1], "  tests: 20 passed, 0 failed, 0 skipped, 0 unmeasured")
+
+    def test_a_failed_lane_does_not_say_0_failed_beside_the_tests_it_names(self):
+        log = "Test Case '-[EPUBUITests.ReaderControlsTests testB]' failed (3.0 seconds).\nRan 3 tests in 0.1s\n\nOK\n"
+        lines = self.lines_of(log, 1)
+        self.assertNotIn("0 failed", lines[1])
+        self.assertIn("  failed: -[EPUBUITests.ReaderControlsTests testB]", lines)
 
     def test_a_remote_sharded_lane_names_failures_recorded_outside_its_log(self):
         directory = self.root / "dispatch"

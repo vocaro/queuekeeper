@@ -40,6 +40,8 @@ SHOWN = 20
 # (vocaro/queuekeeper#140).
 XCTEST_FAILED = re.compile(r"^Test [Cc]ase '([^'\n]+)' failed\b", re.M)
 XCTEST_TOTAL = re.compile(r"Executed \d+ tests?, with [^\n(]*\((\d+) unexpected\)")
+# The same total's failures, expected or not: a log of a failed run whose totals say some failed names none of them.
+XCTEST_FAILURES = re.compile(r"Executed \d+ tests?, with (?:\d+ tests? skipped and )?(\d+) failures?")
 # FILE:LINE: error: -[Module.Class test] : message
 XCTEST_ISSUE = re.compile(r"^([^\s:][^:\n]*):(\d+): error: -\[([^\]\n]+)\] : ", re.M)
 # Swift Testing's lines for a failed test and an issue it recorded, not its line for the whole run (Swift 6.4).
@@ -116,7 +118,7 @@ def failed_tests(text):
         errors += items.get("error", 0) + items.get("errors", 0)
     total += sum(int(n) for n in DEVICE_FAILED.findall(text))
     cases, tests = XCTEST_FAILED.findall(text), set(SWIFT_TESTING_FAILED.findall(text))
-    if not cases and any(int(n) for n in XCTEST_TOTAL.findall(text)): return None, errors
+    if not cases and any(int(n) for n in XCTEST_TOTAL.findall(text) + XCTEST_FAILURES.findall(text)): return None, errors
     if not tests and SWIFT_TESTING_FAILED_RUN.search(text): return None, errors
     failed = total + len(cases) + len(tests)
     # A sibling simulator can have a total even if this device or shard left neither results nor a test count.
@@ -290,6 +292,27 @@ def recorded_counts(kept):
     if not bundles: return None
     total = {key: sum(bundle.get(key) or 0 for bundle in bundles) for key in ("passed", "failed", "skipped")}
     return {**total, "unmeasured": 0, "ran": total["passed"] + total["failed"]} if any(total.values()) else None
+
+
+def device_counts(results):
+    """The counts of the per-device results qk simulator-tests keeps under results/simulator-tests/KIND.json, summed over
+    the devices, or None when none holds a test: a lane's log can quote only the end of one device's log, and a passing
+    run leaves no failure record (vocaro/queuekeeper#548). Each record's tests have an outcome."""
+    total, found = {"passed": 0, "failed": 0, "skipped": 0, "unmeasured": 0}, False
+    for path in sorted(results.rglob("simulator-tests/*.json")) if results.is_dir() else ():
+        try: record = json.loads(path.read_text())
+        except (OSError, ValueError): continue
+        tests = record.get("tests") if isinstance(record, dict) else None
+        if not isinstance(tests, list): continue
+        for test in tests:
+            outcome = test.get("outcome") if isinstance(test, dict) else None
+            if outcome in ("passed", "expected failure"): total["passed"] += 1
+            elif outcome in total: total[outcome] += 1
+            elif isinstance(outcome, str): total["unmeasured"] += 1
+            else: continue
+            found = True
+    if not found: return None
+    return {**total, "ran": total["passed"] + total["failed"]}
 
 
 def said_tests(found, unmeasured, absent=()):
@@ -625,7 +648,16 @@ class Report:
         elif self.complete:
             parts = {name: counts(text) for name, text in texts.items()}
             present = [part for part in parts.values() if part]
-            found = combined(present, status if known else None) or recorded_counts(kept)
+            found = combined(present, status if known else None)
+            # A log that quotes the end of one device's log leaves the other devices out and may not tell failed from
+            # passed; the devices' kept results hold every test (vocaro/queuekeeper#548).
+            devices = device_counts(directory / "results")
+            if devices and (found is None or devices["ran"] > found["ran"]
+                            or (self.group is None and not found["failed"] and devices["failed"])): found = devices
+            found = found or recorded_counts(kept)
+            # A summary never says 0 failed beside the failing tests it names.
+            if found and verdict == "failed" and found["failed"] == 0 and (recorded_failing(kept) or failing(joined)):
+                found = {**found, "failed": None, "passed": None}
             absent = [name for name, part in parts.items() if part is None] if present and self.group else ()
             lines.append(f"  tests: {said_tests(found, sum(map(unmeasured_count, texts.values())), absent)}")
         else:
