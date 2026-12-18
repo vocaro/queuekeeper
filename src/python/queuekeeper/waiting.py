@@ -5,6 +5,7 @@ guard. On 2026-11-07, at load averages of 70 to 112, a ExampleApp script test wh
 outlived a fixed 30 s `communicate` while it was still working (an example project 5ffdf3d5).
 """
 import ast
+import collections
 import functools
 import os
 from pathlib import Path
@@ -53,41 +54,71 @@ def busy_now():
         return None
 
 
+# The one-minute loads this process read lately, as (monotonic seconds, load), kept so that a bound is stretched by
+# the highest of them over LOAD_WINDOW seconds rather than by the one just read: that reading fell from 951 to 307 in
+# 27 s on worker while the CPU stayed 100% busy (vocaro/queuekeeper#43). Kept in the process, so no call costs more
+# than the getloadavg and the busy share's read it made before.
+LOAD_WINDOW = 120.0
+_recent = collections.deque()
+_recent_lock = threading.Lock()
+
+
+def forget_loads():
+    """Empty the record of recent loads, for a test that sets the load itself."""
+    with _recent_lock:
+        _recent.clear()
+
+
+def _peak_load(load, now=None):
+    """The highest one-minute load among those read in the last LOAD_WINDOW seconds and load, now read."""
+    now = time.monotonic() if now is None else now
+    with _recent_lock:
+        _recent.append((now, load))
+        while _recent[0][0] < now - LOAD_WINDOW:
+            _recent.popleft()
+        return max(seen for _, seen in _recent)
+
+
 def stretch_reading():
     """What a stretched bound is stretched by now: a dict of the one-minute load (`load`, None when it cannot be
-    read), the core count (`cores`), the CPU's busy share in percent (`busy`, read only when the load is under one
-    per core, else None) and the factor these give (`factor`), which a run records as the reading its bounds used.
+    read), the highest such load this process read in the last LOAD_WINDOW seconds (`peak`), the core count
+    (`cores`), the CPU's busy share in percent (`busy`, None when it cannot be read) and the factor these give
+    (`factor`), which a run records as the reading its bounds used.
 
-    The factor is the load per core, at least 1. The load decides it rather than the busy share, which admission
-    judges by (the owner's decision, 2026-11-06, historical issue 200), because a busy share stops at 100% and a
-    bound must stretch by how far the CPU is oversubscribed beyond that: at loads of 145 to 590 on 18 cores, work
-    that takes seconds on an idle Mac outlived bounds of 20 to 120 s (#81). The busy share checks a low load
-    instead: at SATURATED or more, the load is doubted and the factor is DOUBTED_STRETCH (vocaro/queuekeeper#43),
-    as it is for a load that cannot be read."""
+    The factor is the peak load per core, at least 1. The load decides it rather than the busy share, which
+    admission judges by (the owner's decision, 2026-11-06, historical issue 200), because a busy share stops at 100%
+    and a bound must stretch by how far the CPU is oversubscribed beyond that: at loads of 145 to 590 on 18 cores,
+    work that takes seconds on an idle Mac outlived bounds of 20 to 120 s (#81). The peak, not the load just read,
+    because that reading drops abruptly under full load. The busy share checks a low load instead: at SATURATED or
+    more, the load is doubted and the factor is DOUBTED_STRETCH (vocaro/queuekeeper#43), as it is when the load
+    cannot be read. The busy share is read only when the peak is under one per core."""
     cores = os.cpu_count() or 1
     try:
         load = os.getloadavg()[0]
     except OSError:
         load = None
-    busy = busy_now() if load is not None and load < cores else None
-    if load is None or (busy is not None and busy >= SATURATED):
+    peak = None if load is None else _peak_load(load)
+    factor = DOUBTED_STRETCH if load is None else max(1, peak / cores)
+    busy = busy_now() if load is not None and peak < cores else None
+    if busy is not None and busy >= SATURATED:
         factor = DOUBTED_STRETCH
-    else:
-        factor = max(1, load / cores)
-    return {"load": None if load is None else round(load, 2), "cores": cores, "busy": busy, "factor": factor}
+    return {"load": None if load is None else round(load, 2), "peak": None if peak is None else round(peak, 2),
+            "cores": cores, "busy": busy, "factor": factor}
 
 
 def stretch_words(reading):
     """A reading from stretch_reading, as a run's evidence says it."""
     load = "a one-minute load that could not be read" if reading["load"] is None \
         else f"a one-minute load of {reading['load']:g} on {reading['cores']} cores"
+    if reading.get("peak") is not None and reading["peak"] > reading["load"]:
+        load += f" (up to {reading['peak']:g} in the last {LOAD_WINDOW:g} s)"
     busy = "" if reading["busy"] is None else f" with the CPU {reading['busy']:g}% busy"
     return f"stretched {reading['factor']:g} times, by {load}{busy}"
 
 
 def stretched(seconds):
     """These seconds stretched by the host's one-minute load per core, as a bound on a stall is (#128), or by
-    DOUBTED_STRETCH when that load reads under one per core beside a saturated CPU (stretch_reading).
+    DOUBTED_STRETCH when that peak reads under one per core beside a saturated CPU (stretch_reading).
 
     A test's wall-clock bound that only catches a hang, such as a subprocess's `timeout=`, an `--limit`, a
     wait for an event or a ceiling on elapsed time, takes this, and so does the life of a stand-in process

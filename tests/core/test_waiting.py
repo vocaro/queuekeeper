@@ -20,6 +20,8 @@ def quiet(test):
     patcher = patch.object(waiting, "busy_now", return_value=None)
     patcher.start()
     test.addCleanup(patcher.stop)
+    waiting.forget_loads()
+    test.addCleanup(waiting.forget_loads)
 
 
 class WaitUntilTests(unittest.TestCase):
@@ -117,7 +119,12 @@ class StretchReadingTests(unittest.TestCase):
     """A bound stretches by the load per core, and by DOUBTED_STRETCH when a low load sits beside a saturated CPU
     (vocaro/queuekeeper#43)."""
 
+    def setUp(self):
+        waiting.forget_loads()
+        self.addCleanup(waiting.forget_loads)
+
     def reading(self, load, busy, cores=10):
+        waiting.forget_loads()
         loaded = patch.object(waiting.os, "getloadavg", **({"side_effect": OSError("no load")} if load is None
                                                              else {"return_value": (load,) * 3}))
         with loaded, patch.object(waiting.os, "cpu_count", return_value=cores), \
@@ -130,7 +137,8 @@ class StretchReadingTests(unittest.TestCase):
         for busy in (100.0, 99.0, waiting.SATURATED):
             with self.subTest(busy=busy):
                 reading, bound, _ = self.reading(7.45, busy)
-                self.assertEqual(reading, {"load": 7.45, "cores": 10, "busy": busy, "factor": waiting.DOUBTED_STRETCH})
+                self.assertEqual(reading, {"load": 7.45, "peak": 7.45, "cores": 10, "busy": busy,
+                                           "factor": waiting.DOUBTED_STRETCH})
                 self.assertEqual(bound, 5 * waiting.DOUBTED_STRETCH)
         self.assertEqual(waiting.stretch_words(reading),
                          "stretched 24 times, by a one-minute load of 7.45 on 10 cores with the CPU 95% busy")
@@ -150,6 +158,28 @@ class StretchReadingTests(unittest.TestCase):
                 self.assertAlmostEqual(reading["factor"], factor)
                 self.assertAlmostEqual(bound, 5 * factor)
         self.assertEqual(waiting.stretch_words(reading), "stretched 95.1 times, by a one-minute load of 951 on 10 cores")
+
+    def test_a_sudden_drop_with_the_cpu_saturated_keeps_the_bound_stretched(self):
+        """Worker's 951 and then 307 27 s later (vocaro/queuekeeper#43): the peak holds, and the busy share alone
+        would not (307 on 10 cores is 30.7, so the peak's 95.1 is what must not be lost)."""
+        clock = [1000.0]
+        with patch.object(waiting.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(waiting.os, "cpu_count", return_value=10), patch.object(waiting, "busy_now", return_value=100.0):
+            for load, at in ((951.0, 1000.0), (307.0, 1027.0)):
+                clock[0] = at
+                with patch.object(waiting.os, "getloadavg", return_value=(load,) * 3):
+                    reading = waiting.stretch_reading()
+            self.assertEqual((reading["load"], reading["peak"]), (307.0, 951.0))
+            self.assertAlmostEqual(reading["factor"], 95.1)
+            self.assertIn("up to 951 in the last 120 s", waiting.stretch_words(reading))
+            clock[0] = 1000 + waiting.LOAD_WINDOW + 1
+            with patch.object(waiting.os, "getloadavg", return_value=(307.0,) * 3):
+                self.assertAlmostEqual(waiting.stretch_reading()["factor"], 30.7)
+
+    def test_an_idle_mac_keeps_a_factor_of_one(self):
+        reading, bound, _ = self.reading(0.4, 3.0)
+        self.assertEqual((reading["factor"], bound), (1, 5))
+        self.assertEqual(waiting.stretch_words(reading), "stretched 1 times, by a one-minute load of 0.4 on 10 cores with the CPU 3% busy")
 
     def test_a_load_that_cannot_be_read_is_doubted(self):
         reading, bound, read = self.reading(None, None)

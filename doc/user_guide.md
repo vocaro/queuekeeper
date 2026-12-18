@@ -2609,8 +2609,11 @@ import os
 timeout = 30 * max(1, os.getloadavg()[0] / os.cpu_count())
 ```
 
-`waiting.stretched` uses the same factor. It also doubts a load under one per core while the CPU
-is 95% or more busy, and then stretches the bound 24 times; the standard-library version does not.
+`waiting.stretched` uses the highest one-minute load its process read in the last two minutes
+rather than the one just read, because a saturated Mac's load can fall by hundreds within seconds.
+It also doubts a peak under one per core while the CPU is 95% or more busy, and then stretches the
+bound 24 times; the standard-library version does neither. The reading used, with that peak, is what a
+run's evidence records.
 Keep `# wall-clock: REASON` for bounds that are the behavior under test or a cleanup's grace
 period, not for hang guards.
 
@@ -4820,7 +4823,7 @@ both by itself, so nobody needs to look at the Mac:
   recording each check in the entry's `recovery` and its claim in `automaticRecovery`, and takes the
   screen itself. `qk remote foreground` keeps exiting 2 until that run comes.
 - **Each VoiceOver transition is watched for a measured time.** The wait is five seconds stretched by
-  the host's load, or three times the slowest of the last 50 transitions to the same state on that Mac
+  the host's load (its highest in the last two minutes), or three times the slowest of the last 50 transitions to the same state on that Mac
   if that is longer, and at most 120 seconds. Each transition that is seen is added to
   `voiceover-transitions.jsonl` beside the device record.
 
