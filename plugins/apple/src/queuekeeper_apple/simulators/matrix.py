@@ -232,6 +232,10 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
         args.set_aside_shards, args.shards = args.shards, None
     if args.only:
         args.passed = [*[a for a in args.passed if not selecting(a)], *(f"-only-testing:{test}" for test in args.only)]
+    if args.shards:
+        for argument in dict.fromkeys(args.passed):
+            if argument.startswith("-only-testing:") and (why := malformed_selector(argument.split(":", 1)[1])):
+                parser.error(f"--shards cannot count the tests of {argument}: {why}; no build was run")
     if len(set(args.device)) != len(args.device): parser.error("name each device type once")
     if args.xcodegen is not None and not args.xcode_project:
         parser.error("--xcodegen generates an Xcode project: name it with --xcode-project")
@@ -308,6 +312,15 @@ SELECTING = ("-only-testing", "-skip-testing")
 
 def selecting(argument):
     return argument.startswith(SELECTING)
+
+
+def malformed_selector(name):
+    """Why a -only-testing selector can name no test whatever the build lists, or None: an empty selector or path
+    part, or unbalanced parentheses. What a well-formed selector names needs the listing (vocaro/queuekeeper#549)."""
+    if not name.strip(): return "the selector is empty"
+    if any(not part.strip() for part in name.split("/")): return "the selector has an empty part between slashes"
+    if name.count("(") != name.count(")"): return "the selector's parentheses do not match"
+    return None
 
 
 def enumerated(listing):

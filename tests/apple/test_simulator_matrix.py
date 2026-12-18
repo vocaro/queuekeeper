@@ -2276,6 +2276,20 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertFalse((results / "failures").exists())
         self.assertEqual(lane_report.unfinished(results), ["T/testCut()"])
 
+    def test_a_malformed_selector_is_refused_before_any_build_when_sharding(self):
+        # vocaro/queuekeeper#549: a selector no listing could match needs no build to refuse.
+        for selector in ("", "T//testA()", "T/A/", "/A/testA()", "T/A/testA("):
+            with self.subTest(selector=selector):
+                status, output = self.run_matrix("--shards", "2", "--", f"-only-testing:{selector}",
+                                                 FAKE_TESTS=json.dumps(self.SHARDED))
+                self.assertEqual(status, 2, output)
+                self.assertIn(f"cannot count the tests of -only-testing:{selector}", output)
+                self.assertIn("no build was run", output)
+                self.assertFalse((self.state / "xcodebuild.log").exists(), "nothing was built")
+        # A selector naming a suite or a bundle is well formed: only the listing says how many tests it holds.
+        status, output = self.run_matrix("--shards", "2", "--", "-only-testing:T/A", FAKE_TESTS=json.dumps(self.SHARDED))
+        self.assertNotIn("cannot count the tests", output)
+
     def test_shards_and_workers_cannot_be_asked_for_together(self):
         status, output = self.run_matrix("--shards", "2", "--workers", "2")
         self.assertEqual(status, 2, output)
