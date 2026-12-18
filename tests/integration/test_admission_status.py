@@ -1058,6 +1058,36 @@ class WaiterTests(Namespace):
         self.assertEqual([(row["event"], row["outcome"]) for row in entries if row["identity"] == request],
                          [("withdrawn", "withdrawn")])
 
+    def test_the_session_form_for_dispatched_runs_refuses_a_local_request_that_names_an_owner(self):
+        held = self.hold_slots()
+        release = threading.Event()
+        queue = self.directory / resources.QUEUE
+        admission = resources.Admission("Owned local request", place=resources.Place(), timeout=stretched(30))
+        observe = admission._observe
+
+        def wait_after_observing():
+            observe()
+            if not release.wait(stretched(30)): raise TimeoutError("test did not release its waiter")
+
+        with patch.object(admission, "_observe", side_effect=wait_after_observing):
+            thread, outcome = self.waiting(admission)
+            try:
+                waiter, = self.read()["waiters"]
+                self.assertTrue(waiter["withdrawable"])
+                before, verdict, said = queue.read_bytes(), {}, []
+                self.assertEqual(resources.withdraw(None, out=said.append, session=os.getsid(0), verdict=verdict), 1)
+                self.assertEqual(verdict["state"], "refused")
+                self.assertIn("names an owner", said[0])
+                self.assertEqual(queue.read_bytes(), before)
+                self.assertFalse((self.directory / "admission-withdrawals" / f"{admission.identity}.json").exists())
+                self.assertTrue(thread.is_alive())
+                self.assertEqual(resources.withdraw(admission.identity, out=lambda _: None), 0)
+            finally:
+                for fd in held: os.close(fd)
+                release.set()
+                thread.join(stretched(30))
+        self.assertIsInstance(outcome.get("error"), resources.Withdrawn)
+
     def test_an_accepted_withdrawal_wins_over_a_local_timeout_before_a_farm_offer(self):
         held = self.hold_slots()
         for fd in held: self.addCleanup(os.close, fd)
@@ -1234,11 +1264,11 @@ class WaiterTests(Namespace):
         self.assertIn("was withdrawn while waiting; nothing ran", said.getvalue())
         self.assertFalse((self.directory / resources.QUEUE).exists())
 
-    def test_withdrawing_an_unknown_request_says_a_wait_placed_on_another_mac_is_not_supported_yet(self):
+    def test_withdrawing_an_unknown_request_points_a_wait_placed_on_another_mac_to_its_dispatch_id(self):
         said = []
         self.assertEqual(resources.withdraw("0" * 32, out=said.append), 1)
         self.assertIn("another Mac", said[0])
-        self.assertIn("#411", said[0])
+        self.assertIn("dispatch", said[0])
 
     def test_a_request_that_has_admitted_is_reported_without_changing_its_guard(self):
         with resources.Admission("Already running") as admission:

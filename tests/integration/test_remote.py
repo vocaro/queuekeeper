@@ -4672,6 +4672,97 @@ class RemoteTests(unittest.TestCase):
             holder.wait(timeout=stretched(60))
             holder.stdout.close()
 
+    @contextlib.contextmanager
+    def dispatched_admit(self, *command):
+        """`qk remote admit -- COMMAND` from a dispatcher process of its own, in this test's session, with the project's
+        provision lane left out so that only the command asks the other Mac for admission, and its dispatch id once
+        the dispatcher has recorded it. The dispatcher is stopped, and the run it sent, at the block's end."""
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        project["lanes"].pop("provision", None)
+        settings.write_text(json.dumps(project))
+        log = Path(self.temp.name) / "withdraw-dispatch.log"
+        with log.open("w") as output:
+            dispatcher = subprocess.Popen([sys.executable, str(self.toolkit / "bin/qk"), "--project", str(self.project),
+                                           "remote", "admit", "--timeout", "120", "--", *command],
+                                          stdout=output, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + stretched(120)
+            while not self.dispatch_records_here() and dispatcher.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertEqual(len(self.dispatch_records_here()), 1, log.read_text())
+            yield dispatcher, self.dispatch_records_here()[0].stem, log
+        finally:
+            if dispatcher.poll() is None: dispatcher.terminate()
+            try: dispatcher.wait(timeout=stretched(120))
+            except subprocess.TimeoutExpired:
+                dispatcher.kill()
+                dispatcher.wait()
+
+    def dispatch_records_here(self):
+        directory = remote.dispatch_records()
+        return sorted(directory.glob("*.json")) if directory.exists() else []
+
+    def waiting_there(self):
+        """The requests waiting in the other Mac's queue, which its admission keeps."""
+        try: queue = json.loads((Path(os.environ["FAKE_SLOTS"]) / resources.QUEUE).read_text())
+        except (OSError, ValueError): return []
+        return [waiter for waiter in queue.get("waiters", []) if waiter.get("request")]
+
+    def wait_for(self, condition, what):
+        deadline = time.monotonic() + stretched(120)
+        while not condition() and time.monotonic() < deadline: time.sleep(0.1)
+        self.assertTrue(condition(), what)
+
+    def test_a_dispatch_s_request_waiting_in_another_macs_queue_is_withdrawn_by_its_dispatch_id(self):
+        with self.busy_mac(kind="--whole-host"), \
+                self.dispatched_admit(sys.executable, "-c", "print('work ran')") as (dispatcher, journal, log):
+            self.wait_for(self.waiting_there, "the request never waited there")
+            self.assertIn(f"qk admissions withdraw {journal}", log.read_text())
+            # Someone else's: refused, and nothing changes there.
+            with patch.object(resources, "withdrawal_owner", return_value={"shellSession": 1, "sessionStart": "x"}):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("is not owned by this session", output)
+            # Another Mac that cannot be reached: said, and nothing changes here.
+            with patch.dict(os.environ, {"FAKE_UNREACHABLE": "1"}):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("fake could not be asked", output)
+            self.assertIn("Nothing was changed here", output)
+            self.assertEqual(len(self.dispatch_records_here()), 1)
+            self.assertIsNone(dispatcher.poll())
+            self.assertEqual(len(self.waiting_there()), 1)
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 0, output + error)
+            self.assertIn("Withdrawn: fake ended the request", output)
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertNotIn("work ran", log.read_text())
+            self.wait_for(lambda: not self.waiting_there(), "the request still waits there")
+
+    def test_a_dispatch_s_request_already_admitted_there_is_reported_and_left_alone(self):
+        marker = Path(self.temp.name) / "admitted.pid"
+        command = ["import os, pathlib, time; "
+                   f"pathlib.Path({str(marker)!r}).write_text(str(os.getpid())); time.sleep({stretched(60)})"]
+        pid = None
+        with self.dispatched_admit(sys.executable, "-c", *command) as (dispatcher, journal, log):
+            try:
+                self.wait_for(lambda: marker.exists() and marker.read_text().strip().isdigit(), "the command never ran")
+                pid = int(marker.read_text())
+                status, output, error = self.qk("admissions", "withdraw", journal)
+                self.assertEqual(status, 1, output + error)
+                self.assertIn(f"{journal} has already been admitted on fake. It was left alone.", output)
+                os.kill(pid, 0)
+                self.assertIsNone(dispatcher.poll())
+            finally:
+                self.reap(pid)
+
+    def test_a_dispatch_id_this_mac_does_not_know_is_refused_without_asking_another_mac(self):
+        with patch.object(remote, "ssh", side_effect=AssertionError("asked another Mac")):
+            status, output, error = self.qk("admissions", "withdraw", "20260101T000000Z-1-abcdef01")
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("is known. Nothing was changed.", output)
+
     def farm_mac_waits_until_released(self):
         """Give the toolkit the fake other Mac receives an --if-free wait no test outlasts, so that the wait ends when
         the test ends what holds that Mac, not at FREE_WAIT (#335). The fake gets the text, so nothing patched in this

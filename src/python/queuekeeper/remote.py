@@ -1885,15 +1885,18 @@ def dispatch_records():
     return resources.log_path().parent / "dispatchers"
 
 
-def remember_dispatch(journal, host):
+def remember_dispatch(journal, host, decline=False):
     """Record this process as a journaled run's dispatcher, and return the record's path, or None when it cannot be
-    recorded: a run this Mac cannot then find again ends at its bound on another Mac, as any unattended run does."""
+    recorded: a run this Mac cannot then find again ends at its bound on another Mac, as any unattended run does.
+    The record names who may withdraw the run's waiting request (withdraw_dispatch), and whether the run is an offer
+    that declines when it cannot start, which the dispatcher then offers elsewhere."""
     try:
         path, start = dispatch_records() / f"{journal}.json", resources.process_start(os.getpid())
         if start is None: raise OSError("this process's start time cannot be read")
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(".partial")
-        partial.write_text(json.dumps({"journal": journal, "host": host, "pid": os.getpid(), "start": start}))
+        partial.write_text(json.dumps({"journal": journal, "host": host, "pid": os.getpid(), "start": start,
+                                       "withdrawOwner": resources.withdrawal_owner(), "decline": bool(decline)}))
         partial.rename(path)
         return path
     except OSError as error:
@@ -1955,6 +1958,69 @@ def stop_dead_dispatches():
         if state == "stopping":
             print(f"remote: dispatcher {pid} of {journal} has died; told {host} to stop its run", file=sys.stderr,
                   flush=True)
+
+
+# Seconds `qk admissions withdraw` allows another Mac to answer a dispatch's withdrawal: the run's own wait for the
+# receiving admission (offload_host.WITHDRAW_SECONDS) and the connection.
+WITHDRAW_ASK_SECONDS = 90
+
+
+def withdraw_dispatch(journal, out=print):
+    """Withdraw the request a dispatch of this session waits with in another Mac's queue, by the id `qk remote`
+    printed for it, and return what `qk admissions withdraw` exits with: 0 for a request withdrawn there before it was
+    admitted, 1 for any other outcome, and nothing is changed here in any case.
+
+    The record this Mac keeps of the dispatch (remember_dispatch) must name this session as its owner, and its
+    dispatcher must still run. The receiving Mac's run decides under its admission lock, against its own admission, so
+    a request admitted in the meantime is reported and left alone; a Mac that cannot be asked, or whose toolkit does
+    not take the request, leaves the run as it was and says so. The run then ends there as a withdrawn wait does, and
+    the dispatcher reports its result."""
+    path = dispatch_records() / f"{journal}.json"
+    try:
+        record = json.loads(path.read_text())
+        host = record["host"]
+        if record["journal"] != journal or not isinstance(host, str) or not host: raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        out(f"No dispatch {journal} of this Mac is known. Nothing was changed.")
+        return 1
+    if dispatcher_dead(record.get("pid"), record.get("start")):
+        out(f"The dispatcher of {journal} has ended, so its run on {host} stops by itself. Nothing was changed.")
+        return 1
+    owner = resources.withdrawal_owner()
+    if not owner or record.get("withdrawOwner") != owner:
+        out(f"Dispatch {journal} is not owned by this session. Nothing was changed.")
+        return 1
+    if record.get("decline"):
+        out(f"Dispatch {journal} is an offer that declines when {host} cannot start it at once, and the dispatcher "
+            "then offers it elsewhere, so it has no wait there to withdraw. Nothing was changed.")
+        return 1
+    source = plan_program(Path(offload_host.__file__).read_text())
+    request = json.dumps({"reattach": {"root": ROOT, "id": journal, "withdraw": True}})
+    try:
+        done = ssh(host, host_command(source, request), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                   timeout=WITHDRAW_ASK_SECONDS)
+        answer = final_object(done) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError) as error:
+        answer, done = None, error
+    state = answer.get("withdraw") if isinstance(answer, dict) else None
+    if state == "withdrawn":
+        out(f"Withdrawn: {host} ended the request of {journal} before it was admitted, and nothing ran there. "
+            "Its dispatcher reports the run as ended without running.")
+        return 0
+    if state == "admitted":
+        out(f"{journal} has already been admitted on {host}. It was left alone.")
+    elif state == "none":
+        out(f"{journal} has no request waiting on {host}: it may not have reached its queue yet. Nothing was changed.")
+    elif state in ("ended", "gone"):
+        out(f"{journal} is no longer running on {host}. Nothing was changed.")
+    elif state in ("unsupported", "refused", "unanswered"):
+        out(f"{host} did not withdraw {journal}: {answer.get('message') or state}. Nothing was changed; it may still "
+            "be admitted there.")
+    else:
+        out(f"{host} could not be asked about {journal}"
+            + (f" ({done})" if isinstance(done, Exception) else f" (ssh exited {done.returncode})")
+            + ". Nothing was changed here; its request may still wait there and be admitted.")
+    return 1
 
 
 def lost(host, status, said, dispatched, slept, output, journal=None, gone=False):
@@ -2033,6 +2099,7 @@ class Frames:
         self.host, self.progress = host, progress
         self.result, self.stray, self.receiving = None, None, None
         self.framed, self.journaled, self.gone, self.again = False, False, False, False
+        self.said_withdraw = False
         # Whether offload_host.py started there, and the last line of anything else, such as the shell's.
         self.returned = []  # The files asked back that have arrived, in order.
         self.held = dict.fromkeys(("log", "output", "status", "wait", "member"), 0)
@@ -2607,7 +2674,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         plan["admissionOfferSeconds"] = left
     command = [*SSH, *moved(host), host, login(host_command(source, json.dumps(plan)))]
     stopping = None
-    record = remember_dispatch(journal, host) if detached is not None else None
+    record = remember_dispatch(journal, host, decline) if detached is not None else None
     # A lane's log comes as it grows. An `qk admit` command's output comes on stdout, live, already.
     group = config.get("lanes", {}).get(lane, {}).get("parallel") or ()
     # Only a whole single lane's passing run measures its slowest step, so only one is judged against it.
@@ -2656,7 +2723,12 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                     continue
                 if line is None: break
                 kind = frames.take(line)
-                if kind == b"J ": tell(channel, b"attached")
+                if kind == b"J ":
+                    tell(channel, b"attached")
+                    if not frames.said_withdraw and not decline:
+                        frames.said_withdraw = True
+                        print(f"remote: while it waits in {host}'s queue, `qk admissions withdraw {journal}` withdraws "
+                              "it", file=sys.stderr, flush=True)
                 elif kind == b"R ": tell(channel, b"received")
             channel.wait()
             hang_up(channel)
