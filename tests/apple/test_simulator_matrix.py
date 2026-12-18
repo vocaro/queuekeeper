@@ -1951,6 +1951,27 @@ class SimulatorMatrixTests(unittest.TestCase):
         record[0]["testFailures"][0]["failureText"] = "The test runner hung."
         self.assertFalse(matrix.runner_preparation_timed_out(record, ""))
 
+    def test_an_app_hosted_runner_that_never_got_ready_is_unmeasured_too(self):
+        # vocaro/queuekeeper#553: XCTest names the host app's process, not xctest.
+        record = json.loads(json.dumps(self.runner_timeout_record()).replace(
+            "xctest (40891) encountered an error", "BreezEPUB (8955) encountered an error"))
+        status, output = self.run_ipad_bundle(record)
+        self.assertEqual(status, 3, output)
+        self.assertIn("UNMEASURED iPad-Air-13-inch-M4: Executed 0 tests in 1 shards", output)
+        self.assertTrue(matrix.runner_preparation_timed_out(record, ""))
+        self.assertFalse(matrix.runner_preparation_timed_out(record, "Test Case '-[A b]' started."))
+
+    def test_a_real_failure_that_mentions_encountering_an_error_stays_failed(self):
+        base = json.dumps(self.runner_timeout_record())
+        for name in ("testLoad() encountered an error", "BreezEPUB encountered an error",
+                     "BreezEPUB (8955) encountered an error and stopped"):
+            with self.subTest(name=name):
+                record = json.loads(base.replace("xctest (40891) encountered an error", name))
+                self.assertFalse(matrix.runner_preparation_timed_out(record, ""))
+        record = json.loads(base.replace("xctest (40891) encountered an error", "BreezEPUB (8955) encountered an error"))
+        record[0]["testFailures"][0]["failureText"] = "XCTAssertEqual failed: (1) is not equal to (2)"
+        self.assertFalse(matrix.runner_preparation_timed_out(record, ""))
+
     def test_a_listing_too_small_or_naming_a_bundle_is_unmeasured_not_packed(self):
         for listing, why in ((["T", "U"], "names a bundle"), (["T/A/testA()"], "fewer than the 2 shards"),
                              (["T/A/testA()", "T"], "names a bundle")):
