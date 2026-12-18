@@ -1085,7 +1085,8 @@ take exclusive admission for the measurement. See [Choosing the request](#choosi
   XCTest's `Critical process SpringBoard crashed` or the same for `backboardd`, and that simulator has
   a crash report of the process from during the run, the lane ends unmeasured
   ([the Apple plugin](../plugins/apple/src/queuekeeper_apple/README.md#a-simulators-springboard-or-backboardd-that-crashes)
-  reads both). The worker waits for the Mac to settle and gates again, outside `noVerdictRuns`. A second
+  reads both). XCTest also blames a simulator for another simulator's crash, so a report of another simulator's
+  process from during the run counts too, when this simulator's launchd says the process ran once since boot. The worker waits for the Mac to settle and gates again, outside `noVerdictRuns`. A second
   such crash in the same lane at the same commit, the same changes on the same `main`, does not gate a
   third time: the queue holds for a session, and the hold names the process, both crash reports and
   both logs. Read the reports for why the process crashed, such as the Mac's load or a change that

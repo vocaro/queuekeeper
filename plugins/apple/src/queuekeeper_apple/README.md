@@ -70,7 +70,11 @@ that simulator, named by its UDID in the result bundle, has a crash report of th
 `~/Library/Logs/DiagnosticReports` captured during the run. The run's message names the report. The
 plugin reads the results that `qk simulator-tests` and `qk results keep` keep, so a lane must keep
 them. Any other failed test or issue, a result whose tests could not be read, or no such report keeps
-the run failed. `QUEUEKEEPER_DIAGNOSTIC_REPORTS` replaces the folder, with folders separated by colons.
+the run failed. XCTest also blames a simulator for another simulator's crash: with no report naming it, the run
+is still unmeasured when a report of the process of another simulator was captured during the run and this
+simulator's launchd (`xcrun simctl spawn UDID launchctl print user/UID/com.apple.SpringBoard`) says it has run
+once since boot. A run count that is not 1, or cannot be read (the simulator is shut down), keeps the run failed.
+`QUEUEKEEPER_DIAGNOSTIC_REPORTS` replaces the folder, with folders separated by colons.
 The merge queue gates such a lane once more and holds when it crashes again
 ([No verdict is not a failure](../../../../doc/user_guide.md#no-verdict-is-not-a-failure)).
 

@@ -847,7 +847,9 @@ events, and goes on to later entries. Newly arrived entries have their own retry
   lane failed only because a simulator's system process crashed. The Apple plugin
   (`queuekeeper_apple.system_crash`) answers when every failure the kept results, failure records and
   log name is XCTest's `Critical process SpringBoard|backboardd crashed` and a crash report of that
-  process names the simulator's UDID and was captured inside the run. The lane ends unmeasured with
+  process names the simulator's UDID and was captured inside the run; or one names another simulator and the
+  simulator's own `xcrun simctl spawn UDID launchctl print user/UID/SERVICE` reads `runs = 1`
+  (`system_crash.launchd`, replaceable in tests; any other or unread count keeps the lane failed). The lane ends unmeasured with
   `hostFault` and `systemCrash` in its receipt, which `gate_system_crash` reads, here or from another
   Mac's dispatch. `Worker.system_crash` keeps each occurrence in the batch's entries' `systemCrashes`
   and emits `gate.system-crash`. The first for a lane and tested commit, told apart by its tree since each round picks the batch
