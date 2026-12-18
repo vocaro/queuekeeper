@@ -538,7 +538,9 @@ RUNNER_PREPARATION_TIMEOUT = "The test runner timed out while preparing to run t
 # The same startup timer ends a run with this one when the runner makes no progress (vocaro/queuekeeper#501).
 RUNNER_CONNECTION_HUNG = "The test runner hung before establishing connection."
 RUNNER_NEVER_READY = (RUNNER_PREPARATION_TIMEOUT, RUNNER_CONNECTION_HUNG)
-RUNNER_ERROR = re.compile(r"xctest \([0-9]+\) encountered an error")
+# XCTest names the process that hosts the tests: xctest for a package, the app for an app-hosted bundle
+# (vocaro/queuekeeper#553). Only the exact runner-preparation text and the single synthetic failure make it count.
+RUNNER_ERROR = re.compile(r"[^()\n]+ \([0-9]+\) encountered an error")
 TEST_ACTIVITY = re.compile(r"^(?:Test [Cc]ase |\S+ Test (?!run\b))", re.M)
 
 
