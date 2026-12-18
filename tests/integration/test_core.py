@@ -2874,6 +2874,31 @@ class ResourceTests(unittest.TestCase):
                 else:
                     self.assertNotIn("timingLane", entry)
 
+    def test_a_one_slot_lane_that_sets_its_timeout_records_its_timing_lane_so_it_can_backfill_and_be_expected(self):
+        """vocaro/queuekeeper#540: only a whole-host lane carried a timing lane, so no one-slot lane could backfill beside a
+        waiting whole-host lane (#533) and no holder's end could be estimated."""
+        root = Path(self.temp.name)
+        guard = Path(os.environ["QUEUEKEEPER_GATE_LOCK_FILE"] + ".warm-push-guard")
+        probe = [sys.executable, "-c", f"import pathlib; print('guard', pathlib.Path({str(guard)!r}).read_text())"]
+        (root / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "OneSlot", "lanes": {
+            "timed": {"command": probe, "resource": "heavy", "timeout": 600},
+            "untimed": {"command": probe, "resource": "heavy"}}}))
+        os.environ["HEAVY_SETTLE_SECONDS"] = "0"
+        for lane, extra, recorded in [("timed", [], True), ("untimed", [], False), ("timed", ["--", "filter"], False)]:
+            with self.subTest(lane, extra=extra), patch.object(cli, "refresh_policy", return_value="policy"), \
+                    patch.object(cli, "source_identity", return_value={}), \
+                    patch.dict(os.environ, {lane_timing.STALE_VARIABLE: '{"*": 25, "timed": 20}'}), \
+                    contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()):
+                self.assertEqual(cli.main(["--project", str(root), "run", lane, *extra]), 0)
+                printed = (root / f".build/queuekeeper/{lane}/run.log").read_text()
+                owners = json.loads(printed.split("guard ", 1)[1].splitlines()[0])["owners"]
+                [entry] = [owner for owner in owners.values() if owner.get("label", "").endswith(lane)]
+                self.assertFalse(entry.get("wholeHost"))
+                if recorded:
+                    self.assertEqual(entry["timingLane"], {"project": "OneSlot", "lane": "timed", "staleSince": 25})
+                else:
+                    self.assertNotIn("timingLane", entry)
+
     def test_a_display_lane_runs_under_a_wake_and_then_the_display_assertion_and_its_receipt_shows_them(self):
         # A caffeinate on PATH that records each call and, for -d, runs the command in its own process, as
         # the real one does, so that no test wakes or holds this Mac's display.
