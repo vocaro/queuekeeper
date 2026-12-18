@@ -1938,15 +1938,56 @@ def named_in(path, output):
     return re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", output) is not None
 
 
-def gh_runner(checkout):
-    """gh in checkout, whose origin names the project's repository, never prompting, bounded by GH_TIMEOUT."""
+NO_GH_LOGIN = ("gh has no login here (in an SSH session or with a locked login keychain it cannot read its token) "
+               "and git's credential helper gave no github.com token, so a flaky test the queue finds goes unfiled: "
+               "run `gh auth login` in a Terminal on this Mac, unlock its keychain (`security unlock-keychain`), or set GH_TOKEN")
+
+
+def gh_login(checkout, run=subprocess.run, environ=None):
+    """(how gh gets its login, the token to pass it or None): ("environment", None) when GH_TOKEN or GITHUB_TOKEN is
+    set; ("gh", None) when `gh auth status` succeeds; ("git credential", token) when it does not and `git credential
+    fill` gives github.com a password, which is then GH_TOKEN for gh's own environment only, never logged or
+    written (vocaro/queuekeeper#544); (None, None) when no source gives one. run is subprocess.run's signature, for
+    tests' fakes."""
+    environ = os.environ if environ is None else environ
+    if environ.get("GH_TOKEN") or environ.get("GITHUB_TOKEN"): return "environment", None
+    # Neither a terminal prompt nor a credential manager's window or browser may open for the lookup.
+    env = {**environ, **GH_ENV, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    try:
+        if run(["gh", "auth", "status"], cwd=checkout, capture_output=True, text=True, timeout=GH_TIMEOUT,
+               stdin=subprocess.DEVNULL, env=env).returncode == 0: return "gh", None
+    except (OSError, subprocess.TimeoutExpired): return None, None
+    try:
+        filled = run(["git", "credential", "fill"], cwd=checkout, capture_output=True, text=True, timeout=GH_TIMEOUT,
+                     input="protocol=https\nhost=github.com\n\n", env=env)
+    except (OSError, subprocess.TimeoutExpired): return None, None
+    if filled.returncode: return None, None
+    for line in filled.stdout.splitlines():
+        if line.startswith("password=") and line[len("password="):].strip(): return "git credential", line[len("password="):].strip()
+    return None, None
+
+
+def gh_runner(checkout, login=None):
+    """gh in checkout, whose origin names the project's repository, never prompting, bounded by GH_TIMEOUT. When gh
+    has no login of its own but git's credential helper has a github.com token, gh gets it as GH_TOKEN in its own
+    environment (gh_login); login(checkout) is that lookup, read once, and tests give their own."""
+    looked = []
     def gh(*arguments):
+        if not looked: looked.append((login or gh_login)(checkout)[1])
+        extra = {"GH_TOKEN": looked[0]} if looked[0] else {}
         try:
             return subprocess.run(["gh", *arguments], cwd=checkout, capture_output=True, text=True, timeout=GH_TIMEOUT,
-                                  stdin=subprocess.DEVNULL, env={**os.environ, **GH_ENV})
+                                  stdin=subprocess.DEVNULL, env={**os.environ, **GH_ENV, **extra})
         except FileNotFoundError: return subprocess.CompletedProcess(["gh"], 127, "", "gh is not installed")
         except subprocess.TimeoutExpired: return subprocess.CompletedProcess(["gh"], 124, "", f"gh took over {GH_TIMEOUT}s")
     return gh
+
+
+def login_warning(checkout, login=None):
+    """What `qk land` says first when no source gives gh a login (NO_GH_LOGIN), or None when one does or gh is not
+    installed at all, which the tracker's own error reports."""
+    if not shutil.which("gh"): return None
+    return None if (login or gh_login)(checkout)[0] else NO_GH_LOGIN
 
 
 def flake_words(flake):
@@ -2000,7 +2041,8 @@ def hardening(checkout, flake, gh=None):
     listed = gh("issue", "list", "--state", "open", "--search", f"\"{name}\" in:title,body,comments", "--json",
                 "number,url,title", "--limit", "10")
     if listed.returncode:
-        return None, "gh issue list failed: " + (listed.stderr.strip().splitlines() or ["no message"])[0]
+        hint = f" ({NO_GH_LOGIN})" if re.search(r"auth|login|token|credential|401", listed.stderr, re.I) else ""
+        return None, "gh issue list failed: " + (listed.stderr.strip().splitlines() or ["no message"])[0] + hint
     try: found = json.loads(listed.stdout or "[]")
     except ValueError as error: return None, f"gh issue list printed no issue list ({error})"
     if found and isinstance(found[0], dict) and found[0].get("url"):
@@ -2851,6 +2893,10 @@ def _land(root, args, directory=None, details=None):
             raise ValueError(f"--repo lands a commit you name: `qk land --repo {args.repo} BRANCH`, since HEAD "
                              "there is another session's")
     if details is not None: details["root"] = target
+    unfiled = login_warning(target)
+    if unfiled:
+        print(f"queuekeeper: warning: {unfiled}", file=sys.stderr)
+        if details is not None: details["warnings"] = [*details.get("warnings", []), unfiled]
     deadline = time.monotonic() + args.limit
     pull_request = None
     if getattr(args, "pr", None) is not None:
@@ -7561,7 +7607,7 @@ class Worker:
                      + (f"tracker: {flake['issue']}" if "issue" in flake else f"the tracker has no record: {flake['trackerError']}"))
         for flake in flakes:
             self.queue.emit("test.flaky", test=flake.get("test"), commit=flake.get("commit"), issue=flake.get("issue"),
-                            landed=not touching, entries=[entry["id"] for entry in applied])
+                            trackerError=flake.get("trackerError"), landed=not touching, entries=[entry["id"] for entry in applied])
         for entry in applied:
             current = self.queue.read(entry["id"]) or entry
             self.queue.record(entry, flakes=current.get("flakes", []) + flakes)

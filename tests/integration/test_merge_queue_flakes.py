@@ -1691,6 +1691,54 @@ class FlakyParts(unittest.TestCase):
                 self.assertTrue(said.startswith(why), said)
 
 
+    def test_gh_gets_git_credentials_token_only_when_it_has_no_login_of_its_own(self):
+        # vocaro/queuekeeper#544: a fake token, never a real one.
+        def runner(auth, filled):
+            calls = []
+            def run(command, **kwargs):
+                calls.append(command)
+                if command[:3] == ["gh", "auth", "status"]: return subprocess.CompletedProcess(command, auth, "", "")
+                return subprocess.CompletedProcess(command, filled[0], filled[1], "")
+            return run, calls
+        token = "username=x\npassword=fake-token\n"
+        for environ, auth, filled, expected, asked in (
+                ({"GH_TOKEN": "t"}, 1, (0, token), ("environment", None), []),
+                ({}, 0, (0, token), ("gh", None), [["gh", "auth", "status"]]),
+                ({}, 1, (0, token), ("git credential", "fake-token"), [["gh", "auth", "status"], ["git", "credential", "fill"]]),
+                ({}, 1, (1, ""), (None, None), [["gh", "auth", "status"], ["git", "credential", "fill"]]),
+                ({}, 1, (0, "username=x\n"), (None, None), [["gh", "auth", "status"], ["git", "credential", "fill"]])):
+            with self.subTest(environ=environ, auth=auth, filled=filled):
+                run, calls = runner(auth, filled)
+                self.assertEqual(mq.gh_login(Path("."), run, environ), expected)
+                self.assertEqual(calls, asked)
+
+    def test_the_token_reaches_gh_only_in_its_environment(self):
+        seen = []
+        def run(command, **kwargs):
+            seen.append(kwargs["env"].get("GH_TOKEN"))
+            return subprocess.CompletedProcess(command, 0, "", "")
+        with patch.object(mq.subprocess, "run", run):
+            gh = mq.gh_runner(Path("."), lambda checkout: ("git credential", "fake-token"))
+            gh("issue", "list")
+            gh("issue", "list")
+        self.assertEqual(seen, ["fake-token", "fake-token"])
+        with patch.object(mq.subprocess, "run", run), patch.dict(os.environ, {}, clear=False):
+            seen.clear()
+            mq.gh_runner(Path("."), lambda checkout: ("gh", None))("issue", "list")
+        self.assertEqual(seen, [os.environ.get("GH_TOKEN")])
+
+    def test_land_warns_when_no_source_gives_gh_a_login(self):
+        with patch.object(mq.shutil, "which", return_value="/usr/bin/gh"):
+            self.assertEqual(mq.login_warning(Path("."), lambda checkout: (None, None)), mq.NO_GH_LOGIN)
+            self.assertIsNone(mq.login_warning(Path("."), lambda checkout: ("gh", None)))
+        with patch.object(mq.shutil, "which", return_value=None):
+            self.assertIsNone(mq.login_warning(Path("."), lambda checkout: (None, None)))
+
+    def test_a_login_failure_names_the_way_out(self):
+        gh, _ = self.gh({"issue list": (1, "", "error: authentication required\n")})
+        self.assertIn("gh auth login", mq.hardening(Path("."), self.FLAKE, gh)[1])
+
+
 # A lane that is no qk unittest: its own runner, which writes JUnit XML into the lane's results folder and reruns the
 # one test it is given (vocaro/queuekeeper#109).
 JUNIT_LANE = """import os, pathlib, sys

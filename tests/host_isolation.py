@@ -419,7 +419,7 @@ ONE_TOOL = ("set only in the environment of one git, gh or Android SDK command t
 INHERITED = {
     **dict.fromkeys(("GIT_INDEX_FILE", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_AUTHOR_NAME",
                      "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GH_PROMPT_DISABLED",
-                     "GH_NO_UPDATE_NOTIFIER", "ANDROID_HOME", "ANDROID_AVD_HOME", "JAVA_HOME"), ONE_TOOL),
+                     "GH_NO_UPDATE_NOTIFIER", "GCM_INTERACTIVE", "ANDROID_HOME", "ANDROID_AVD_HOME", "JAVA_HOME"), ONE_TOOL),
     "PATH": "the owner's search path, which this module puts its stand-ins before; a run adds to it only folders of "
             "the same tools (the Android SDK's, the Apple plugin's shims), and a test that runs a tool puts its own first",
     "PYTHONPATH": "the composition of the checkout under test (checkout.activate), which pythonpath reads on purpose so "
