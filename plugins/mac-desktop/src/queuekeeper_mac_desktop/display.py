@@ -3,10 +3,25 @@
 A lane that says it waits for what the display's refresh times, such as a scroll view's animation. Its command
 runs under a one-second caffeinate -u, which wakes a sleeping display, behind a lock too, and then caffeinate -d,
 which keeps an awake one on but wakes none, and no other assertion. It unlocks nothing: a lane whose tests need an unlocked screen says "unlockedScreen" too."""
-from queuekeeper import plugins
+import contextlib
+import ctypes
+import ctypes.util
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+
+from queuekeeper import plugins, processes
 from queuekeeper.config import unadmitted
 
 KEY = "display"
+# Seconds between readings of the display's power while the lane runs, between tries to wake a display that is off, and
+# the time one off stretch may last before the lane is stopped, as it can then only end unmeasured (vocaro/queuekeeper#551).
+POLL, WAKE_EVERY, GIVE_UP = 10, 20, 120
+# "asleep" or "awake", to read in place of CoreGraphics, for tests, which never put a real display to sleep.
+RECORDING = "QUEUEKEEPER_DISPLAY_POWER_RECORDING"
 AWAKE = ["sh", "-c", 'caffeinate -u -t 1; exec caffeinate -d -- "$@"', "sh"]
 
 
@@ -27,6 +42,104 @@ class Display(plugins.LaneKey):
         it, which ends when the command does, so the command keeps the run's PID and status and the assertion
         ends with it, however it ends (this Mac, macOS 27.0.1, 2026-10-28)."""
         return [*AWAKE, *command] if lane.get(KEY) else command
+
+    def watch(self, lane, receipt):
+        """A Watch on the display's power for the lane's run."""
+        return Watch()
+
+
+def asleep():
+    """CoreGraphics' CGDisplayIsAsleep for the main display, through ctypes: True or False. Raises OSError, AttributeError
+    or ValueError when CoreGraphics cannot be loaded or called."""
+    path = ctypes.util.find_library("CoreGraphics")
+    if not path: raise OSError("CoreGraphics cannot be found")
+    graphics = ctypes.cdll.LoadLibrary(path)
+    graphics.CGMainDisplayID.restype = ctypes.c_uint32
+    graphics.CGDisplayIsAsleep.argtypes = [ctypes.c_uint32]
+    graphics.CGDisplayIsAsleep.restype = ctypes.c_bool
+    return bool(graphics.CGDisplayIsAsleep(graphics.CGMainDisplayID()))
+
+
+def power(read=None):
+    """Whether this Mac's main display is on now: {"state": "on" | "off" | "unknown"}, with a reason when unknown.
+    read gives True when the display is asleep (asleep() by default). Any failure to load or call CoreGraphics is
+    unknown, which lets the lane go on. The environment's RECORDING, "asleep" or "awake", is read in place of
+    CoreGraphics, for tests, which never put a real display to sleep."""
+    recorded = os.environ.get(RECORDING)
+    if recorded:
+        if recorded not in ("asleep", "awake"):
+            return {"state": "unknown", "reason": f"{RECORDING} must be asleep or awake"}
+        return {"state": "off" if recorded == "asleep" else "on"}
+    try:
+        return {"state": "off" if (read or asleep)() else "on"}
+    except (OSError, AttributeError, ValueError, TypeError) as error:
+        return {"state": "unknown", "reason": f"the display's power could not be read: {error}"}
+
+
+def wake():
+    """Ask for one second of user activity, which turns a display that is off on again, without holding the run's
+    supervision for that second."""
+    def ask():
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["caffeinate", "-u", "-t", "1"], capture_output=True, timeout=5)
+    threading.Thread(target=ask, daemon=True).start()
+
+
+class Watch:
+    """The display's power while a "display": true lane runs, read once per POLL and shared by the commands of one
+    lane or group. A display that goes off is woken again, at most once per WAKE_EVERY, and the lane is stopped
+    (processes.DisplayAsleep) when it stays off for GIVE_UP seconds. Each time off, and whether it was woken, is kept
+    for the receipt as displayOff. read, wake, now and say are replaceable, so that no test touches a real display."""
+
+    def __init__(self, read=power, wake=wake, now=time.monotonic, clock=time.strftime, say=None,
+                 poll=POLL, wake_every=WAKE_EVERY, give_up=GIVE_UP):
+        self.read, self.wake, self.now, self.clock = read, wake, now, clock
+        self.say = say or (lambda line: print(f"queuekeeper: {line}", file=sys.stderr, flush=True))
+        self.poll, self.wake_every, self.give_up = poll, wake_every, give_up
+        self.next_read, self.events, self.open = now(), [], None
+        self.next_wake, self.stopped, self.lock = 0, None, threading.Lock()
+
+    def __call__(self):
+        with self.lock:
+            now = self.now()
+            if self.stopped is None and now >= self.next_read:
+                self.next_read = now + self.poll
+                self.step(now)
+            return self.stopped
+
+    def step(self, now):
+        state = self.read()["state"]
+        if state == "unknown": return  # An unreadable display lets the command continue.
+        if state == "off":
+            if self.open is None:
+                self.open = {"off": self.clock("%H:%M:%S"), "wakes": 0}
+                self.began = now
+                self.events.append(self.open)
+                self.say(f"display went off at {self.open['off']} while the lane runs; waking it")
+            if now - self.began >= self.give_up:
+                self.stopped = processes.DisplayAsleep(
+                    f"the display has been off for {now - self.began:.0f} s and did not wake: the run can only end "
+                    "unmeasured", self.events)
+                self.open["stopped"] = True
+                return
+            if now >= self.next_wake:
+                self.next_wake = now + self.wake_every
+                self.open["wakes"] += 1
+                self.wake()
+        elif self.open is not None:
+            self.open["on"] = self.clock("%H:%M:%S")
+            self.say(f"display came back on at {self.open['on']} after {now - self.began:.0f} s "
+                     f"({self.open['wakes']} wake request{'s' * (self.open['wakes'] != 1)})")
+            self.open = None
+
+    def finish(self, receipt):
+        """Write the display's off stretches to the receipt as displayOff, and say them in the closing lines, once."""
+        if self.events and "displayOff" not in receipt:
+            receipt["displayOff"] = [dict(event) for event in self.events]
+            words = "; ".join(f"off at {e['off']}, " + (f"back on at {e['on']}" if "on" in e else
+                              "stopped the lane while off" if e.get("stopped") else "still off when the lane ended")
+                              for e in self.events)
+            self.say(f"display: {words}")
 
 
 def warnings(root, config):

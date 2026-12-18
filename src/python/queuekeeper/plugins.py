@@ -445,6 +445,12 @@ class LaneKey:
         """The command the lane runs, given the one it would run otherwise."""
         return command
 
+    def watch(self, lane, receipt):
+        """None, or a watch for the run of a lane that says the key: a callable that supervise polls as a stop
+        condition (it returns None, or a processes.TimedOut to stop the command) and that has finish(receipt), which
+        the lane's conclusion calls once to write what the watch saw into the receipt and say it in the closing lines."""
+        return None
+
 
 # key -> LaneKey: the keys plugins add to a lane.
 LANE_KEYS = {}
@@ -484,6 +490,17 @@ def lane_command(lane, command):
     for key, added in LANE_KEYS.items():
         if key in lane: command = added.command(lane, command)
     return command
+
+
+def lane_watches(lanes, receipt):
+    """The watches the keys a plugin added give for the lanes of one run (LaneKey.watch), each once per key."""
+    found = []
+    for key, added in LANE_KEYS.items():
+        for lane in lanes:
+            if lane.get(key) and (watch := added.watch(lane, receipt)) is not None:
+                found.append(watch)
+                break
+    return found
 
 
 def reads_screen(lane):
