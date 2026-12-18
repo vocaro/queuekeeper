@@ -27,6 +27,7 @@ import subprocess
 import tempfile
 import time
 
+from queuekeeper import waiting
 from ..sources import BUILD_ROOT, ROOT, source_path
 from . import lifecycle, runtime_identity, speech
 from .speech import CUE_DOMAIN, CUE_KEY
@@ -46,6 +47,10 @@ VOICES_LIMIT = 900
 # (pool.REMAKE_LIMIT, vocaro/queuekeeper#203); `qk simulator-pool template` remakes it with the full limits.
 TAKE_BOOT = 300
 TAKE_VOICEOVER_LIMIT = 180
+# VoiceOver's wait stretches by the host's load per core, as other waits on a loaded Mac do (queuekeeper.waiting),
+# but never past VOICEOVER_LIMIT: a take does not wait longer than the full warm-up would (vocaro/queuekeeper#550).
+# A template whose VoiceOver stayed silent keeps its `vot` log here, named for its udid.
+SILENT_LOGS = BUILD_ROOT / "simulator-template-logs"
 TAKE_VOICES_LIMIT = 300
 # VoiceOver starts only once speech.hold_mute has held the mute, as before a --voiceover run's tests:
 # MUTE_HELD readings of 0 in a row, one a second, within MUTE_LIMIT seconds of SpringBoard publishing the volume.
@@ -236,7 +241,7 @@ def settle_voices(udid, *, simctl, tool, limit, boot_timeout, clock=time.monoton
 
 def warm(udid, runtime, *, simctl, devicectl=devicectl, stream=log_stream, boot_timeout=600,
          voiceover_limit=VOICEOVER_LIMIT, voices_limit=VOICES_LIMIT, tool=None, clock=time.monotonic,
-         sleep=time.sleep):
+         sleep=time.sleep, stretch=lambda: waiting.stretch_reading()["factor"]):
     """Warm the held, shut-down template udid on runtime; what the pool records of it.
 
     It raises WarmFailed when the boot fails or reaches its limit, or the guest's runtime build cannot
@@ -251,7 +256,9 @@ def warm(udid, runtime, *, simctl, devicectl=devicectl, stream=log_stream, boot_
     a clone of a template it did not confirm would boot with VoiceOver on. Whatever VoiceOver did, the system's
     voices are then used twice with a reboot between, each use within voices_limit, by tool, the voices
     program (voices_tool builds it when tool is None); `voices` records both uses and whether they
-    settled the template. The caller shuts the template down, however this ends."""
+    settled the template. voiceover_limit stretches by stretch() (the host's load per core, at least 1), up to
+    VOICEOVER_LIMIT, and a silent VoiceOver records what was observed in voiceOverObserved. The caller shuts the
+    template down, however this ends."""
     started = clock()
     booted = simctl("boot", udid, timeout=120)
     if isinstance(booted, lifecycle.SimctlTimeout):
@@ -276,7 +283,7 @@ def warm(udid, runtime, *, simctl, devicectl=devicectl, stream=log_stream, boot_
         raise WarmFailed(f"its runtime build could not be read: {error}") from None
     record.update(runtimeBuild=found["buildversion"], runtimeVersion=found["version"])
     start_voiceover(udid, record, simctl=simctl, devicectl=devicectl, stream=stream, voiceover_limit=voiceover_limit,
-                    clock=clock, sleep=sleep)
+                    clock=clock, sleep=sleep, stretch=stretch)
     try:
         tool = tool or voices_tool()
     except ToolUnbuilt as error:
@@ -287,7 +294,24 @@ def warm(udid, runtime, *, simctl, devicectl=devicectl, stream=log_stream, boot_
     return record
 
 
-def start_voiceover(udid, record, *, simctl, devicectl, stream, voiceover_limit, clock, sleep):
+def host_load():
+    """The host's one-minute load average, or None when it cannot be read."""
+    try: return round(os.getloadavg()[0], 1)
+    except OSError: return None
+
+
+def keep_silent_log(udid, text):
+    """Write a silent VoiceOver's log where the next look finds it; its path, or None when it cannot be written."""
+    try:
+        SILENT_LOGS.mkdir(parents=True, exist_ok=True)
+        path = SILENT_LOGS / f"{udid}-vot.log"
+        path.write_text(text)
+        return path
+    except OSError:
+        return None
+
+
+def start_voiceover(udid, record, *, simctl, devicectl, stream, voiceover_limit, clock, sleep, stretch=lambda: 1):
     """Switch VoiceOver on until it speaks, muted and with its sound cues off, then off again, on the
     booted template udid, writing what happened into record (warm says what)."""
     # The mute leaves VoiceOver's sound cues audible; with the switch off they do not play at all, and
@@ -316,10 +340,13 @@ def start_voiceover(udid, record, *, simctl, devicectl, stream, voiceover_limit,
         process = stream(udid, path)
         try:
             switched = clock()
+            load_before = host_load()
             devicectl("settings", "voiceover", "--device", udid, "--enable")
-            spoke = None
-            while spoke is None and clock() - switched < voiceover_limit:
+            spoke, limit, factor = None, voiceover_limit, 1
+            while spoke is None and clock() - switched < limit:
                 sleep(1)
+                factor = max(1, stretch())
+                limit = min(voiceover_limit * factor, max(voiceover_limit, VOICEOVER_LIMIT))
                 if SPEECH in path.read_text(errors="replace"):
                     spoke = round(clock() - switched, 1)
                 volume = (reading(devicectl, udid, "audio") or {}).get("volume")
@@ -328,15 +355,24 @@ def start_voiceover(udid, record, *, simctl, devicectl, stream, voiceover_limit,
                     unmuted.append(volume)
         finally:
             devicectl("settings", "voiceover", "--device", udid, "--disable")
+            waited, load_after = round(clock() - switched, 1), host_load()
+            logged = path.read_text(errors="replace") if path.exists() else ""
             process.terminate()
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
+    if spoke is None:
+        kept = keep_silent_log(udid, logged)
+        record["voiceOverObserved"] = (
+            f"waited {waited} s of a limit of {round(limit)} s ({voiceover_limit} s stretched {factor:g} times, to at most "
+            f"{max(voiceover_limit, VOICEOVER_LIMIT)} s); VoiceOver's log held {len(logged.splitlines())} lines, none of "
+            f"them speech; one-minute load {load_before} when it was switched on and {load_after} when the wait ended"
+            + (f"; the log is kept at {kept}" if kept else ""))
     off = confirmed_off(devicectl, udid)
     record["voiceOver"] = (f"spoke {spoke} s after it was switched on" if spoke is not None else
-                           f"silent for {voiceover_limit} s, so it is not warmed") + \
+                           f"silent for {round(limit)} s, so it is not warmed") + \
         ("" if off else "; it could not be confirmed off")
     record["voiceOverWarmed"] = spoke is not None
     record["voiceOverOff"] = off

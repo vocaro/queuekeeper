@@ -122,7 +122,9 @@ class Device:
 class WarmTests(unittest.TestCase):
     def warm(self, device, clock, **options):
         options.setdefault("tool", TOOL)
-        with mock.patch.object(template.runtime_identity, "runtime_for_device", return_value=IDENTITY):
+        options.setdefault("stretch", lambda: 1)
+        with mock.patch.object(template.runtime_identity, "runtime_for_device", return_value=IDENTITY), \
+                mock.patch.object(template, "SILENT_LOGS", Path(tempfile.mkdtemp())):
             return template.warm(UDID, RUNTIME, simctl=device.simctl, devicectl=device.devicectl,
                                  stream=device.stream, clock=clock, sleep=clock.sleep, **options)
 
@@ -290,6 +292,22 @@ class WarmTests(unittest.TestCase):
         self.assertEqual(record["voiceOver"], "silent for 30 s, so it is not warmed")
         self.assertFalse(device.voiceover)
         self.assertGreaterEqual(clock(), 30)
+        self.assertIn("waited 30", record["voiceOverObserved"])
+        self.assertIn("none of them speech", record["voiceOverObserved"])
+
+    def test_a_loaded_host_stretches_voiceovers_wait_but_not_past_the_full_limit(self):
+        for factor, waited in ((4, 120), (1000, template.VOICEOVER_LIMIT)):
+            with self.subTest(factor=factor):
+                clock = Clock()
+                record = self.warm(Device(clock, speaks_after=None), clock, voiceover_limit=30, stretch=lambda: factor)
+                self.assertGreaterEqual(clock(), waited)
+                self.assertIn(f"waited {waited}", record["voiceOverObserved"])
+                self.assertEqual(record["voiceOver"], f"silent for {waited} s, so it is not warmed")
+
+    def test_a_stretched_wait_still_catches_a_voiceover_that_speaks_late(self):
+        clock = Clock()
+        record = self.warm(Device(clock, speaks_after=100), clock, voiceover_limit=30, stretch=lambda: 4)
+        self.assertTrue(record["voiceOverWarmed"], record)
 
     def test_a_boot_that_fails_or_reaches_its_limit_is_no_template(self):
         for name, options, message in (("boot", {"boot": 164}, "simctl boot exited 164"),
