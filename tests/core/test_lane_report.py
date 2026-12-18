@@ -371,14 +371,15 @@ class Summary(unittest.TestCase):
     def printing(self, text, status=0):
         return {"command": self.command(f"import sys\nprint({text!r})\nsys.exit({status})")}
 
-    def qk(self, *arguments, identity=None):
-        """qk run in this process, on a stream that joins stdout and stderr as a pipe to one file does."""
+    def qk(self, *arguments, identity=None, notice=False):
+        """qk run in this process, on a stream that joins stdout and stderr as a pipe to one file does. Without notice,
+        the summary's `kept:` line, which a run that did not pass adds (vocaro/queuekeeper#554), is left out."""
         stream = StringIO()
         with patch.object(cli, "refresh_policy", return_value="policy"), \
                 patch.object(cli, "source_identity", return_value=identity or {}), \
                 contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
             status = cli.main(["--project", str(self.root), "run", "--here", *arguments])
-        return status, stream.getvalue().splitlines()
+        return status, [line for line in stream.getvalue().splitlines() if notice or not line.startswith("  kept: ")]
 
     def test_a_failing_lane_ends_with_its_verdict_counts_failing_tests_and_receipt(self):
         self.configure(lane=self.printing(UNITTEST_FAILED, 1))
@@ -927,7 +928,7 @@ class Summary(unittest.TestCase):
         (self.root / "ended").touch()
         lines = first.communicate(timeout=stretched(300))[0].splitlines()
         self.assertEqual((first.returncode, second.returncode), (1, 0), "\n".join([*lines, *beside]))
-        [own] = (self.root / ".build/queuekeeper" / cli.RUNS / "lane").glob("*-*")
+        [own] = (self.root / ".build/queuekeeper" / cli.RUNS / "lane").glob(f"*-{second.pid}")
         self.assertEqual(own.name.rsplit("-", 1)[1], str(second.pid))
         self.assertIn(f"queuekeeper: another run of lane from this checkout is running on this Mac, so this run keeps "
                       f"its log, receipt and results in {own}, not {self.lane_dir}", beside)
@@ -973,10 +974,49 @@ class Summary(unittest.TestCase):
         # Every pass but the last finished one goes, whatever their number; nothing else does.
         self.assertEqual(sorted(path for path in runs.iterdir() if path.is_dir()),
                          sorted([failed, unmeasured, unreadable, zero_but_failed, running, passed[-1], own]))
-        self.assertEqual(stream.getvalue().splitlines()[1:], [
+        self.assertEqual(sorted(line for line in stream.getvalue().splitlines() if "removed" in line), [
             f"queuekeeper: removed {path}: it passed, and a later run of lane has finished since" for path in passed[:-1]])
         # Released with the run that held it, the lane's directory is the next run's.
         with contextlib.ExitStack() as later: self.assertEqual(cli.lane_directory(later, self.root, "lane"), self.lane_dir)
+
+    def test_a_run_that_did_not_pass_keeps_its_log_receipt_and_results_past_the_lanes_next_run(self):
+        body = """
+            import os, pathlib, sys
+            results = pathlib.Path(os.environ['QUEUEKEEPER_RESULTS_DIR'])
+            results.mkdir(parents=True, exist_ok=True)
+            (results / (sys.argv[1] + '.txt')).write_text(sys.argv[1])
+            print('output of ' + sys.argv[1])
+            sys.exit(int(sys.argv[2]))
+            """
+        self.configure(lane={"command": self.command(body)})
+        runs = self.root / ".build/queuekeeper" / cli.RUNS / "lane"
+        status, lines = self.qk("lane", "--", "first", "1", notice=True)
+        self.assertEqual(status, 1)
+        [kept] = [path for path in runs.iterdir() if path.is_dir()]
+        self.assertIn(f"  kept: this run's log, receipt and results are also in {kept}, where the lane's next run leaves them", lines)
+        self.assertEqual(lines[-1], f"  receipt: {self.lane_dir / 'source.json'}")
+        # A passing run replaces the lane's directory as before, and keeps nothing of its own.
+        status, lines = self.qk("lane", "--", "second", "0")
+        self.assertEqual(status, 0)
+        self.assertFalse([line for line in lines if line.startswith("  kept:")])
+        self.assertEqual([path for path in runs.iterdir() if path.is_dir()], [kept])
+        self.assertEqual(json.loads((self.lane_dir / "source.json").read_text())["outcome"], "passed")
+        self.assertEqual((self.lane_dir / "results" / "second.txt").read_text(), "second")
+        # The first run's log, receipt and results are whole.
+        self.assertEqual(json.loads((kept / "source.json").read_text())["outcome"], "failed")
+        self.assertIn("output of first", (kept / "run.log").read_text())
+        self.assertEqual((kept / "results" / "first.txt").read_text(), "first")
+
+    def test_kept_runs_are_never_removed_by_their_number(self):
+        runs = self.root / ".build/queuekeeper" / cli.RUNS / "lane"
+        old = [runs / f"20200115T0800{number:02d}Z-1" for number in range(25)]
+        for path in old:
+            path.mkdir(parents=True)
+            (path / "source.json").write_text(json.dumps({"outcome": "failed", "exitStatus": 1}))
+        with contextlib.ExitStack() as first, contextlib.ExitStack() as second, contextlib.redirect_stderr(StringIO()):
+            cli.lane_directory(first, self.root, "lane")
+            cli.lane_directory(second, self.root, "lane")
+        self.assertTrue(all(path.is_dir() for path in old))
 
     def test_a_pass_stays_with_no_later_run_finished_or_while_its_process_runs(self):
         runs = self.root / ".build/queuekeeper" / cli.RUNS / "lane"

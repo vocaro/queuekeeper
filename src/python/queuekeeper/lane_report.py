@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 import threading
 import time
@@ -101,6 +102,9 @@ LOAD_SAMPLE = 60
 # The end of the one line a summary is when nothing ran, and the starts of the line that ends any other.
 NOTHING_RAN = "; no tests ran"
 SUMMARY_ENDS = ("  details: ", "  receipt: ")
+# Where a lane's runs on this Mac besides the one holding .build/queuekeeper/LANE keep theirs, below
+# .build/queuekeeper.
+RUNS = ".runs"
 
 
 def failed_tests(text):
@@ -589,6 +593,26 @@ class Report:
         self.local_toolkit = toolkit_line(receipt)
         self.local_timeout_warning = receipt.get("timeoutWarning")
 
+    def keep(self, directory):
+        """The folder under RUNS where a copy of directory's log, receipt and results now is, named for this process and
+        the time as an overlapping run's is, so that the lane's next run, which empties and rewrites directory, cannot
+        replace them; None when directory is already such a folder, or nothing could be copied. The files of results/
+        are hard-linked where they can be, since the next run removes that folder's files and never rewrites them
+        (vocaro/queuekeeper#554)."""
+        directory = Path(directory)
+        if directory.parent.parent.name == RUNS: return None
+        target = directory.parent / RUNS / directory.name / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}")
+        def copy(source, destination):
+            if "results" in Path(source).relative_to(directory).parts[:1]:
+                try: return os.link(source, destination)
+                except OSError: pass
+            return shutil.copy2(source, destination)
+        try:
+            shutil.copytree(directory, target, copy_function=copy)
+        except (OSError, shutil.Error):
+            return None
+        return target
+
     def explain(self, error, *, complete=True):
         """Why the run ended as it did. Without complete, its log was cut off and counts nothing."""
         self.why, self.complete = str(error), complete
@@ -625,13 +649,17 @@ class Report:
         # One line when nothing ran: the refusal or reason queuekeeper printed just before it says the rest.
         if directory is None: return [f"qk run {self.lane}: {verdict}{ending}{NOTHING_RAN}"]
         lines = [f"qk run {self.lane}: {verdict}{ending}, {where}"]
+        # A run that did not pass keeps its log, receipt and results where the lane's next run leaves them (keep).
+        retained = self.keep(directory) if verdict != "passed" and self.here is not None else None
+        retained_line = [f"  kept: this run's log, receipt and results are also in {retained}, where the lane's next run "
+                         "leaves them"] if retained else []
         if verdict == "failed" and status == lane_results.NOT_STARTED and self.group is None:
             try: unstarted = not_started(json.loads((directory / "source.json").read_text()))
             except (OSError, ValueError): unstarted = None
             if unstarted is not None:
                 return [f"qk run {self.lane}: could not start{ending}, {where}",
                         f"  tests: none ran, as its command never started: {unstarted}",
-                        f"  receipt: {directory / 'source.json'}"]
+                        *retained_line, f"  receipt: {directory / 'source.json'}"]
         why = self.why or (str(error) if error is not None else None) or \
             (stopped_there(directory) if self.here is None and verdict == "unmeasured" else None)
         if self.group is None: logs = {self.lane: directory / "run.log"}
@@ -703,6 +731,7 @@ class Report:
         if verdict != "passed": lines += unreached_lines(directory, self.lane, self.group)
         # What the lane's sandbox refused, from the kernel's log, so that a write or connection it needs can be added.
         if verdict != "passed": lines += sandbox.summary_lines(lane_receipt(directory).get("sandbox"))
+        lines += retained_line
         if kept:
             more = f" (and {len(kept) - 1} more under {directory / 'results'})" if len(kept) > 1 else ""
             lines.append(f"{SUMMARY_ENDS[0]}{kept[0][0].with_name('failures.txt')}{more}")
