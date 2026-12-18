@@ -572,6 +572,8 @@ def this_mac():
 
 # Seconds between readings while a lane needs the screen unlocked.
 SCREEN_POLL = 30
+# Seconds between looks for a stop while a wait sleeps (stoppable_sleep).
+STOP_POLL = 0.2
 # Limit a reading made while the supervisor is also responsible for a running command.
 SCREEN_RUN_READ_LIMIT = 2
 # A test's own report that a lock left it unmeasured, such as ExampleProject's `Unmeasured: the screen is locked`.
@@ -628,6 +630,19 @@ def drawing_recorded(receipt, lane, inherited):
     print(f"queuekeeper: {offload_host.display_line(displays, where, found['at'])}", file=sys.stderr, flush=True)
 
 
+def stoppable_sleep(seconds, what):
+    """Sleep for seconds, as time.sleep does, but end it by raising processes.Interrupted as soon as a stop signal
+    has arrived: request_stop only records the signal, so a plain sleep of a poll's length (SPACE_POLL, SCREEN_POLL)
+    held a stopped lane's wait until the supervisor's SIGKILL, 10 s after its SIGTERM (vocaro/queuekeeper#532)."""
+    end = time.monotonic() + max(seconds, 0)
+    while True:
+        if processes.requested() is not None:
+            raise processes.Interrupted(processes.requested(), f"while {what}")
+        left = end - time.monotonic()
+        if left <= 0: return
+        time.sleep(min(STOP_POLL, left))
+
+
 def screen_wait(name, seconds, said):
     """None once this Mac's screen reads unlocked, within seconds, for a lane that needs it unlocked; otherwise why
     not, after the wait. Each new reading that refuses is said once (said keeps the last); the lane waits instead
@@ -643,7 +658,7 @@ def screen_wait(name, seconds, said):
             said.append(key)
         left = deadline - time.monotonic()
         if left <= 0: return refused
-        time.sleep(min(SCREEN_POLL, left))
+        stoppable_sleep(min(SCREEN_POLL, left), "waiting for an unlocked screen")
 
 
 def screen_relocked(name, context, said):
@@ -713,7 +728,7 @@ def space_wait(name, seconds, paths, floor=None):
             said = time.monotonic()
         left = deadline - time.monotonic()
         if left <= 0: return refused
-        time.sleep(min(SPACE_POLL, left))
+        stoppable_sleep(min(SPACE_POLL, left), "waiting for disk space")
 
 
 def space_reduced(name, context, paths, floor):
