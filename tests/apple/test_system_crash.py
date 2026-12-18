@@ -113,5 +113,51 @@ class Crash(unittest.TestCase):
         self.assertIsNone(self.crash())
 
 
+ONCE = "com.apple.SpringBoard = {\n\tstate = running\n\truns = 1\n\tpid = 4242\n}\n"
+OTHER = "99999999-0000-4000-8000-000000000000"
+
+
+class Elsewhere(Crash):
+    """XCTest blames a simulator for another simulator's crash (vocaro/queuekeeper#552)."""
+
+    def blamed(self, output, **made):
+        kept(self.results, [case("ReadingTests/testRelaunch()", CRASH)])
+        report(self.reports, udid=made.pop("udid", OTHER), **made)
+        asked = []
+        def read(udid, service):
+            asked.append((udid, service))
+            return output
+        found = system_crash.crash(self.results, LOG, self.began, time.time(), read)
+        return found, asked
+
+    def test_another_simulators_crash_with_one_run_here_is_the_macs_fault(self):
+        found, asked = self.blamed(ONCE)
+        self.assertEqual(asked, [(UDID, "com.apple.SpringBoard")])
+        self.assertEqual((found["simulator"], found["otherSimulator"]), (UDID, OTHER))
+        self.assertIn("the Mac's fault, not the commits'", found["words"])
+
+    def test_any_other_or_unreadable_run_count_keeps_the_run_failed(self):
+        for name, output in {"two runs": ONCE.replace("runs = 1", "runs = 2"), "none": None, "no count": "state = running",
+                             "unclear": ONCE + ONCE}.items():
+            with self.subTest(name):
+                shutil.rmtree(self.results, ignore_errors=True)
+                self.assertIsNone(self.blamed(output)[0])
+
+    def test_another_simulators_report_outside_the_run_keeps_the_run_failed(self):
+        self.assertIsNone(self.blamed(ONCE, at=self.began - 30)[0])
+
+    def test_without_any_report_the_launchd_is_not_asked(self):
+        kept(self.results, [case("ReadingTests/testRelaunch()", CRASH)])
+        asked = []
+        self.assertIsNone(system_crash.crash(self.results, LOG, self.began, time.time(), lambda *a: asked.append(a)))
+        self.assertEqual(asked, [])
+
+    def test_a_report_of_its_own_needs_no_run_count(self):
+        kept(self.results, [case("ReadingTests/testRelaunch()", CRASH)])
+        report(self.reports)
+        self.assertIsNone(system_crash.crash(self.results, LOG, self.began, time.time(), lambda *a: 1 / 0)
+                          .get("otherSimulator"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,12 +14,17 @@ A failed run is a system process's crash (crash, queuekeeper.plugins.SYSTEM_CRAS
   DiagnosticReports folder (REPORTS, or QUEUEKEEPER_DIAGNOSTIC_REPORTS, folders separated by colons) named for the
   process, naming the simulator's UDID, as its coalition com.apple.CoreSimulator.SimDevice.UDID does, and captured
   between the run's start and its end.
+  XCTest also blames a simulator for another simulator's crash (vocaro/queuekeeper#552). With no report naming the
+  simulator, the run is still a system process's crash when a report of the process of ANOTHER simulator was captured
+  inside the run and this simulator's launchd says that process has run once since boot (runs), so it never crashed.
+  A run count that is not 1, or cannot be read, keeps the run failed.
 """
 from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
 from queuekeeper import lane_report
 from .simulators import matrix
@@ -32,6 +37,12 @@ VARIABLE = "QUEUEKEEPER_DIAGNOSTIC_REPORTS"
 # How long after the run's end a report may still say it was captured, for a clock read a moment apart.
 SLACK = 5
 ISSUE = "vocaro/queuekeeper#12"
+COALITION = "com.apple.CoreSimulator.SimDevice."
+OTHER = re.compile(re.escape(COALITION) + r"([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})")
+RUNS = re.compile(r"^\s*runs = (\d+)\s*$", re.MULTILINE)
+SERVICES = {"SpringBoard": "com.apple.SpringBoard", "backboardd": "com.apple.backboardd"}
+# How long reading a simulator's launchd may take.
+LAUNCHD_LIMIT = 60
 
 
 def key(name):
@@ -134,19 +145,71 @@ def report(process, udid, began, ended):
     return None
 
 
-def crash(results, log, began, ended):
+def launchd(udid, service):
+    """The text of `launchctl print user/UID/SERVICE` run in the simulator udid, or None when it cannot be read.
+    Tests replace this with recorded output."""
+    try:
+        result = subprocess.run(["xcrun", "simctl", "spawn", udid, "launchctl", "print", f"user/{os.getuid()}/{service}"],
+                                capture_output=True, text=True, timeout=LAUNCHD_LIMIT)
+    except (OSError, subprocess.SubprocessError): return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def runs(udid, process, read=None):
+    """How many times the simulator udid's launchd has started process since boot, or None when unread or unclear."""
+    service = SERVICES.get(process)
+    text = (read or launchd)(udid, service) if service else None
+    found = RUNS.findall(text or "")
+    return int(found[0]) if len(found) == 1 else None
+
+
+def other_report(process, udid, began, ended):
+    """(path, capture time, UDID) of a crash report of process of a simulator other than udid captured between began
+    and ended, the latest, or None."""
+    latest = None
+    for folder in folders():
+        try: paths = sorted(folder.glob(f"{process}-*.ips")) + sorted(folder.glob(f"{process}_*.crash"))
+        except OSError: continue
+        for path in paths:
+            try:
+                if path.stat().st_mtime < began: continue
+                text = path.read_text(errors="replace")
+            except OSError: continue
+            named = OTHER.search(text)
+            if not named or named.group(1).lower() == udid.lower() or udid.lower() in text.lower(): continue
+            at, name = captured(text, path)
+            if name not in (None, process) or at is None: continue
+            if began <= at <= ended + SLACK and (latest is None or at > latest[1]): latest = (path, at, named.group(1))
+    return latest
+
+
+def crash(results, log, began, ended, read=None):
     """What corroborates that the failed run whose results folder is results, whose log is log and which ran from
     began to ended, epoch times, failed only for a simulator's system process that crashed, or None
     (queuekeeper.plugins.SYSTEM_CRASHES): {"words", "process", "simulator", "report", "captured", "tests"}."""
     failed = crashes_only(results, log)
     if not failed: return None
-    reports = {}
-    for process, udid in set(failed.values()):
+    reports, elsewhere = {}, {}
+    for process, udid in sorted(set(failed.values())):
         found = report(process, udid, began, ended)
-        if found is None: return None
+        if found is None:
+            # No report names this simulator: only another's crash, with this one's process run once, explains it.
+            other = other_report(process, udid, began, ended)
+            if other is None or runs(udid, process, read) != 1: return None
+            elsewhere[(process, udid)] = other
+            continue
         reports[(process, udid)] = found
-    (process, udid), (path, at) = min(reports.items(), key=lambda item: item[1][1])
     tests = sorted(failed)
+    if elsewhere and not reports:
+        (process, udid), (path, at, other) = min(elsewhere.items(), key=lambda item: item[1][1])
+        words = (f"{', '.join(tests)} failed only because XCTest blamed the simulator {udid} for the {process} crash "
+                 f"of another simulator {other}, whose crash report {path} from inside the run corroborates, while "
+                 f"this simulator's {process} ran once since boot: that is the Mac's fault, not the commits' "
+                 f"({ISSUE}, vocaro/queuekeeper#552)")
+        return {"words": words, "process": process, "simulator": udid, "report": str(path), "captured": at,
+                "tests": tests, "otherSimulator": other}
+    if elsewhere: reports.update({key_: (path, at) for key_, (path, at, _) in elsewhere.items()})
+    (process, udid), (path, at) = min(reports.items(), key=lambda item: item[1][1])
     words = (f"{', '.join(tests)} failed only because the simulator {udid}'s {process} crashed, which its crash "
              f"report {path} from inside the run corroborates: that is the Mac's fault, not the commits' ({ISSUE})")
     return {"words": words, "process": process, "simulator": udid, "report": str(path), "captured": at,
