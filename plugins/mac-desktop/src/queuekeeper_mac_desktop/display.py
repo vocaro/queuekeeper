@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from queuekeeper import plugins, processes
+from queuekeeper import offload_host, plugins, processes
 from queuekeeper.config import unadmitted
 
 KEY = "display"
@@ -60,20 +60,28 @@ def asleep():
     return bool(graphics.CGDisplayIsAsleep(graphics.CGMainDisplayID()))
 
 
-def power(read=None):
+def power(read=None, console=None):
     """Whether this Mac's main display is on now: {"state": "on" | "off" | "unknown"}, with a reason when unknown.
     read gives True when the display is asleep (asleep() by default). Any failure to load or call CoreGraphics is
-    unknown, which lets the lane go on. The environment's RECORDING, "asleep" or "awake", is read in place of
-    CoreGraphics, for tests, which never put a real display to sleep."""
+    unknown, which lets the lane go on. So is an asleep reading while no one is logged in at the console (console,
+    offload_host.console_user by default, gives root or None): CoreGraphics then reads asleep for a display that
+    powerd and WindowServer hold on, and no wake request changes it (build-host, 2026-12-18 08:34, which stopped a
+    gate's suite as off for 198 s; vocaro/queuekeeper#551). The environment's RECORDING, "asleep" or "awake", is read
+    in place of CoreGraphics, for tests, which never put a real display to sleep."""
     recorded = os.environ.get(RECORDING)
     if recorded:
         if recorded not in ("asleep", "awake"):
             return {"state": "unknown", "reason": f"{RECORDING} must be asleep or awake"}
         return {"state": "off" if recorded == "asleep" else "on"}
     try:
-        return {"state": "off" if (read or asleep)() else "on"}
+        if not (read or asleep)(): return {"state": "on"}
     except (OSError, AttributeError, ValueError, TypeError) as error:
         return {"state": "unknown", "reason": f"the display's power could not be read: {error}"}
+    user = (console or offload_host.console_user)()
+    if user in (None, "root"):
+        return {"state": "unknown", "reason": "CoreGraphics reads the display asleep while no one is logged in at the "
+                                              "console, where that reading does not say whether the display is on"}
+    return {"state": "off"}
 
 
 def wake():
@@ -98,6 +106,7 @@ class Watch:
         self.poll, self.wake_every, self.give_up = poll, wake_every, give_up
         self.next_read, self.events, self.open = now(), [], None
         self.next_wake, self.stopped, self.lock = 0, None, threading.Lock()
+        self.unknown = set()
 
     def __call__(self):
         with self.lock:
@@ -108,8 +117,14 @@ class Watch:
             return self.stopped
 
     def step(self, now):
-        state = self.read()["state"]
-        if state == "unknown": return  # An unreadable display lets the command continue.
+        reading = self.read()
+        state = reading["state"]
+        if state == "unknown":  # An unreadable display lets the command continue; each reason is said once.
+            reason = reading.get("reason") or "the display's power could not be read"
+            if reason not in self.unknown:
+                self.unknown.add(reason)
+                self.say(f"display: {reason}; the lane goes on unwatched while it stays so")
+            return
         if state == "off":
             if self.open is None:
                 self.open = {"off": self.clock("%H:%M:%S"), "wakes": 0}
