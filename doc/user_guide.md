@@ -2978,6 +2978,12 @@ A whole-host request that waits for slots beyond the guaranteed ones counts behi
 guaranteed ones busy". Each group that backfilled says how many of its requests ran beside a waiting
 whole-host lane, how many overran their usual time and by how much in all; with or without
 `--wait-breakdown`, an overrun is the time a backfilled run held its slot past its usual time.
+With `--wait-breakdown`, each group also says how many of its requests were refused backfill, by cause,
+and about how long they waited for each, in proportion to their refused attempts. A request counts once under
+each cause that refused it. The causes are that the request is not a `qk run` lane with timing history, that
+its lane has too few passing runs to know its usual time, that a running job's end cannot be estimated, and
+that its usual time plus the margin runs past when the kept slots free. Records written before this report
+say nothing of a cause and add to none.
 
 Each Mac's `checkpoints` list shows checkpoint runs recorded by compatible workflows, including those still
 preparing their first lane or waiting for a slot. An unavailable reading is unknown. A held slot

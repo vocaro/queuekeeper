@@ -2074,6 +2074,30 @@ class ResourceTests(unittest.TestCase):
                                                                         f"ahead of it: ExampleLibrary gate; {refusal}")):
                         with asked: self.fail("backfilled")
 
+    def test_a_refused_backfill_logs_its_cause_in_the_waiting_request_s_record(self):
+        """vocaro/queuekeeper#540: the journal says why each request was refused backfill, not only the placement text."""
+        with self.backfill_setup(1000):
+            for at in range(30, 35): lane_timing.record("ExampleProject", "suite", 900, at=at)
+            cases = [("suite", {"project": "ExampleProject", "lane": "suite"}, "runsPastFree"),
+                     ("unrecorded", {"project": "ExampleProject", "lane": "unrecorded"}, "tooLittleHistory"),
+                     ("admit", None, "noTimingLane")]
+            for name, lane, cause in cases:
+                with self.subTest(cause), contextlib.redirect_stderr(StringIO()):
+                    asked = resources.Admission(f"ExampleProject {name}", timeout=0, timing_lane=lane)
+                    with self.assertRaises(TimeoutError), asked: self.fail("backfilled")
+                    withdrawn, = [line for line in self.log_lines()
+                                  if line["identity"] == asked.identity and line["event"] == "withdrawn"]
+                    self.assertEqual(withdrawn["wait"]["backfillRefusals"], {cause: 1})
+
+    def test_a_holder_whose_end_cannot_be_estimated_is_logged_as_the_cause_of_a_refused_backfill(self):
+        with self.backfill_setup(1000, holder_history=False):
+            for at in range(30, 35): lane_timing.record("ExampleProject", "check", 60, at=at)
+            asked = resources.Admission("ExampleProject check", timeout=0,
+                                        timing_lane={"project": "ExampleProject", "lane": "check"})
+            with contextlib.redirect_stderr(StringIO()), self.assertRaises(TimeoutError), asked: self.fail("backfilled")
+            withdrawn, = [line for line in self.log_lines() if line["identity"] == asked.identity and line["event"] == "withdrawn"]
+            self.assertEqual(withdrawn["wait"]["backfillRefusals"], {"holderEndUnknown": 1})
+
     def test_no_backfill_beside_a_holder_whose_end_cannot_be_estimated(self):
         with self.backfill_setup(1000, holder_history=False):
             for at in range(30, 35): lane_timing.record("ExampleProject", "check", 60, at=at)
@@ -4674,6 +4698,26 @@ class AdmissionLogTests(unittest.TestCase):
         self.assertIn("admitted waits p50 2s, p95 10s, max 10s", summary)
         self.assertIn("detailed blockers for 1 of 3 requests with refusals", summary)
         self.assertTrue(all("p95" not in line for line in resources.summarize(entries)))
+
+    def test_wait_breakdown_counts_the_requests_refused_backfill_by_cause_across_joined_slices(self):
+        """vocaro/queuekeeper#540: a request refused backfill is counted once under each cause that refused it."""
+        base = {"kind": "heavy", "pid": 7, "wholeHost": False, "holders": 1, "load": 1.0, "label": "Alpha check"}
+
+        def line(minutes, event, seconds, causes, identity, **more):
+            wait = {"refusals": {"wholeHost": 4}, "blockers": {"wholeHostAhead": 4}, "first": "wholeHost",
+                    "last": "wholeHost", "load": {"last": 1.0, "max": 2.0}, **({"backfillRefusals": causes} if causes else {})}
+            return {**base, "time": f"2026-12-07T10:{minutes:02d}:00+00:00", "event": event, "waited": seconds,
+                    "identity": identity, "wait": wait,
+                    **({"outcome": "timed-out"} if event == "withdrawn" else {}), **more}
+        lines = [line(1, "withdrawn", 30, {"runsPastFree": 4}, "a"),
+                 line(2, "admitted", 30, {"runsPastFree": 1, "holderEndUnknown": 3}, "b"),
+                 line(10, "admitted", 40, None, "c", pid=8)]
+        entries = [resources.read_entry(json.dumps(each)) for each in lines]
+        self.assertNotIn(None, entries)
+        summary, = resources.summarize(entries, wait_breakdown=True)
+        self.assertIn("refused backfill by a running job whose end cannot be estimated 1 (22s), "
+                      "its usual time plus the margin runs past when the kept slots free 1 (38s)", summary)
+        self.assertNotIn("refused backfill", resources.summarize(entries)[0])
 
     def test_wait_breakdown_joins_the_slices_of_one_wait_and_shows_each_whole_host_label(self):
         # A gate that waits while placed on other Macs logs each slice of about 30 s as a request that timed out (#232).
