@@ -400,6 +400,15 @@ class ScreenLocked(TimedOut):
         self.reading = reading
 
 
+class DisplayAsleep(TimedOut):
+    """A lane that declared "display": true was stopped because its display stayed off past the time Queuekeeper
+    allows, after it tried to wake it: the lane could only end unmeasured (vocaro/queuekeeper#551)."""
+
+    def __init__(self, message, events=()):
+        super().__init__(message)
+        self.events = list(events)
+
+
 class Stalled(TimedOut):
     """A lane's explicit quiet bound stopped it, and ownership cleanup confirmed every process ended."""
 

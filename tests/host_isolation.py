@@ -246,6 +246,8 @@ os.environ[offload_host.SCROLL_BARS_RECORDING] = str(ROOT / "scroll-bars.json")
     "_spdisplays_pixels": "2560 x 1440", "_spdisplays_resolution": "2560 x 1440",
 }]}]}))
 os.environ[offload_host.DISPLAY_RECORDING] = str(ROOT / "displays.json")
+# A "display": true lane's watch reads its display awake, so that no test reads or wakes this Mac's real display.
+os.environ["QUEUEKEEPER_DISPLAY_POWER_RECORDING"] = "awake"
 # Nor does any `doctor` or `queue doctor` a test runs read this Mac's memory, which the suite's own load can leave short
 # (vocaro/queuekeeper#215): it reads 64 GB, no swap, normal pressure and no process. A test of the reading clears it.
 (ROOT / "host-health.json").write_text(json.dumps({"memoryBytes": 64 * 1024 ** 3, "swapUsedBytes": 0, "swapTotalBytes": 0,
@@ -396,7 +398,7 @@ ISOLATION = {name: os.environ[name] for name in (
     "HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE", "HEAVY_QUIET_SECONDS", "HEAVY_BUSY_LIMIT", "QUEUEKEEPER_START_FREE_GB",
     "QUEUEKEEPER_RUN_FREE_GB", "QUEUEKEEPER_DISK_LOW_GB", "QUEUEKEEPER_DISK_GOAL_GB",
     "QUEUEKEEPER_CRASH_DIALOG_RECORD", "QUEUEKEEPER_DIAGNOSTIC_REPORTS", 'QUEUEKEEPER_DEVICE_LOG_WATCH', offload_host.SCROLL_BARS_RECORDING,
-    offload_host.DISPLAY_RECORDING, offload_host.HEALTH_RECORDING, "QUEUEKEEPER_EVIDENCE_RETRY", cli.REAP_SWITCH, offload_host.PINS_DIRECTORY, 'QUEUEKEEPER_QUIT_OPENED_APPS', 'QUEUEKEEPER_DEVICE_UPKEEP',
+    offload_host.DISPLAY_RECORDING, "QUEUEKEEPER_DISPLAY_POWER_RECORDING", offload_host.HEALTH_RECORDING, "QUEUEKEEPER_EVIDENCE_RETRY", cli.REAP_SWITCH, offload_host.PINS_DIRECTORY, 'QUEUEKEEPER_QUIT_OPENED_APPS', 'QUEUEKEEPER_DEVICE_UPKEEP',
     'QUEUEKEEPER_OWNER_NOTICE', 'QUEUEKEEPER_FINDER_WINDOWS', TOLD,
     remote.RESPONSIBLE, "QUEUEKEEPER_DEVICE_LISTING", "QUEUEKEEPER_ADB_LISTING", "QUEUEKEEPER_DEVICE_PROBE",
     "QUEUEKEEPER_DEVICE_RECORD")}

@@ -606,6 +606,17 @@ class ScreenWatch:
                 return processes.ScreenLocked(self.locked)
 
 
+class Watches:
+    """The stop conditions of one admitted lane or group as one: the first that says stop (processes.supervise's stop_when)."""
+
+    def __init__(self, watches):
+        self.watches = list(watches)
+
+    def __call__(self):
+        for watch in self.watches:
+            if (reason := watch()) is not None: return reason
+
+
 def drawing_recorded(receipt, lane, inherited):
     """Record the host's scroll-bar kind and display modes at lane start. A lane's log says them once per Mac:
     nested work and provision before a dispatch record the readings silently."""
@@ -2535,6 +2546,7 @@ def perform(argv, report):
             needs = unlocked_screen(config["lanes"], args.lane)
             reads_screen = needs or any(plugins.reads_screen(config["lanes"][name]) for name in (group or [args.lane]))
             screen_watch = None
+            lane_watches = []  # The watches a plugin's keys add (plugins.lane_watches), finished when the lane concludes.
             policy_commit = refresh_policy(root) if resource != "self" else None
             directory = lane_directory(held, root, args.lane)
             receipt = {"project": source_identity(root), "toolkit": source_identity(TOOLKIT_ROOT),
@@ -2571,6 +2583,7 @@ def perform(argv, report):
                 why = remote.uncounted(root, args.lane)
                 if why: print(f"queuekeeper: {why}", file=sys.stderr, flush=True)
             def concluded(status, **fields):
+                for watch in lane_watches: watch.finish(receipt)
                 # The verdict in this checkout, and kept by commit for every worktree.
                 conclude(directory, receipt, status, **fields)
                 report.recorded_here(receipt)
@@ -2858,6 +2871,9 @@ def perform(argv, report):
                                       file=sys.stderr, flush=True)
                                 return BUSY
                             if needs: screen_watch = ScreenWatch(receipt["screen"])
+                            lane_watches.extend(plugins.lane_watches(
+                                [config["lanes"][name] for name in (group or [args.lane])], receipt))
+                            if lane_watches: screen_watch = Watches([screen_watch] * (screen_watch is not None) + lane_watches)
                             unprovisioned = provisioned_here(root, config, args.lane, receipt, inherited, directory,
                                                              admission.interrupted, tree if tree != root else None)
                             if unprovisioned is not None: return unprovisioned
@@ -2873,6 +2889,11 @@ def perform(argv, report):
                             # A failed build ran no test an alert could have disturbed.
                             if alerts is not None and not compile_failed(receipt): result = alerts.judged(result)
             except processes.TimedOut as error:
+                if isinstance(error, processes.DisplayAsleep):
+                    print(f"queuekeeper: {args.lane} unmeasured on {this_mac()}: {error}", file=sys.stderr, flush=True)
+                    concluded(lane_results.UNMEASURED, unmeasured=[str(error)], error=str(error))
+                    report.explain(error, complete=False)
+                    return lane_results.UNMEASURED
                 if isinstance(error, processes.ScreenLocked):
                     unmeasured_screen(args.lane, receipt, error.reading)
                     concluded(lane_results.UNMEASURED, unmeasured=[str(error)], error=str(error))
@@ -3011,7 +3032,7 @@ def perform(argv, report):
         # A timeout whose cleanup could not confirm every process ended keeps its reservation, and is still a
         # backstop a busy host reached, not a verdict on the commit (processes.Unconfirmed).
         if isinstance(error, processes.Unconfirmed) and error.timed_out:
-            if isinstance(error.stop_reason, processes.ScreenLocked):
+            if isinstance(error.stop_reason, (processes.ScreenLocked, processes.DisplayAsleep)):
                 report.explain(error, complete=False)
                 return lane_results.UNMEASURED
             print("queuekeeper: unmeasured: the lane reached its limit", file=sys.stderr)

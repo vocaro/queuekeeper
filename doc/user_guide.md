@@ -3740,6 +3740,15 @@ To run a headless member under its own requirements, call `qk run MEMBER` direct
 lane whose tests can't measure behind a lock also says `"unlockedScreen": true`; one that can says
 `"unlockedScreen": false`. `qk doctor` warns about a display lane that says neither.
 
+While a `"display": true` lane runs, Queuekeeper reads whether the display is on every 10 seconds
+(CoreGraphics' `CGDisplayIsAsleep` for the main display). When it goes off, the run says so, asks for
+a second of user activity (`caffeinate -u -t 1`) to wake it, and asks again every 20 seconds. If the
+display comes back, the run goes on; the receipt's `displayOff` lists each time it went off and came back,
+and the closing lines repeat it. If it stays off for 120 seconds, Queuekeeper stops the lane, which can only end
+unmeasured (exit 3, naming the display), and releases its admission. A display that cannot be read, such as when CoreGraphics or the WindowServer cannot be reached, lets the lane go on.
+`caffeinate -d` prevents only idle display sleep, so a closed lid, a lock or a person's action still turns the
+display off; why a display turned off during a run is not always known.
+
 A lock that leaves a run unmeasured puts its next gate run on `qk run --unlocked-screen`, which
 places it as if it declared `"unlockedScreen": true`. If the lane's tests need the screen, declare
 that requirement so the first run uses it too. Queuekeeper cannot unlock a screen.

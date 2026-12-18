@@ -266,6 +266,8 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
             notice = lane_timing.notice_line(name, lane, "timing fail threshold")
         except processes.ScreenLocked as error:
             status, detail, screen_after = lane_results.UNMEASURED, str(error), error.reading
+        except processes.DisplayAsleep as error:
+            status, detail = lane_results.UNMEASURED, str(error)
         except processes.TimedOut as error:
             # A lane's timeout is its backstop, so a run a busy host slowed past it is unmeasured.
             status, detail = lane_results.UNMEASURED, str(error)
