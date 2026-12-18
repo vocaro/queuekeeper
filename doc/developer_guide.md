@@ -606,14 +606,21 @@ classes it is given: that is how a new class, or one the recorder cannot see, st
 
 **The Apple plugin's recorder** (`queuekeeper_apple/map_recorder.py`) records a `qk xctest` lane. `qk xctest
 --record-map DIR` (`xctest_shards.profiled`) builds with `-profile-generate -profile-coverage-mapping` in
-`.build/queuekeeper/recording`, runs each XCTest class in a process of its own under `env LLVM_PROFILE_FILE=DIR/CLASS.profraw`
-and writes `DIR/manifest.json` (class, profile, test bundle binary, package). `read` runs `llvm-profdata merge` and
+`.build/queuekeeper/recording`, runs each unit in a process of its own under `env LLVM_PROFILE_FILE=DIR/UNIT.profraw`
+and writes `DIR/manifest.json` (unit, profile, test bundle binary, package). A unit is an XCTest class
+(`xcrun xctest`), a Swift Testing suite (`swift test --skip-build --disable-xctest --no-parallel --filter ^Module.Suite/`)
+or a Swift Testing function outside a suite (by itself, as `swift test list` names it, `Module.function()`); `unit()`
+is the one rule for all three. A `swift test` starts other processes that inherit the profile's name, so a
+suite's is `UNIT-%p.profraw` and `read` merges every file that matches. The binary is the test bundle's for the
+unit's module, which holds the code Swift Testing runs too. `read` runs `llvm-profdata merge` and
 `llvm-cov export` for each class, four at a time, and keeps the functions with a nonzero count whose file is in the
 checkout and outside `.build`, with the first and last line of their code regions. A class whose process left no
-profile is opaque. Its selection is `--skip-class Module.Class` for each class the batch does not reach. One class
+profile is opaque. Its selection is `--skip-class Module.Name` for each unit the batch does not reach; `planned`
+leaves a skipped class out of the shards, and a skipped suite or function out of the Swift Testing run by `--skip`
+(or the shards, with `--split-swift-testing`), named by the same prefixes `swift_testing_filters` makes. One unit
 per process makes an observer inside the tests, which the project would have to carry, unnecessary. Not done: a
 `qk simulator-tests` lane (there the classes share one `xcodebuild` process per device, which needs the observer or
-a run per class), Swift Testing, and a measurement of what a recorded lane saves with its build counted.
+a run per class), and a measurement of what a recorded lane saves with its build counted.
 
 ### Gates beside each other
 

@@ -1,16 +1,19 @@
 """The Apple plugin's recorder for the function map (queuekeeper.function_map, vocaro/queuekeeper#491): which functions
-each XCTest class of a `qk xctest` lane enters, from LLVM's own profile of the class's run.
+each unit of a `qk xctest` lane's tests enters, from LLVM's own profile of the unit's run. A unit is an XCTest class, a
+Swift Testing suite, or a Swift Testing function outside any suite (by itself, as `Module.function()`).
 
-`qk xctest --record-map DIR` builds the package's tests with profiling and runs each class in a process of its own,
-each writing one raw profile (xctest_shards.profiled). Here, once that run has passed, each class's profile is merged
-(`llvm-profdata`) and read against the test bundle's binary (`llvm-cov export`), which gives the functions with a nonzero
-count and the lines each spans. A class is one process, so no observer inside the tests is needed, and no change to the
-project. Swift Testing is not recorded: its tests are in no class of the map, so a narrowed run keeps running them.
+`qk xctest --record-map DIR` builds the package's tests with profiling and runs each unit in a process of its own: an
+XCTest class in `xcrun xctest`, a Swift Testing suite in a `swift test --filter` for its tests. Each writes its raw
+profile (xctest_shards.profiled; a `swift test` names its with %p, as it starts other processes, and all are merged).
+Here, once that run has passed, each unit's profile is merged (`llvm-profdata`) and read against the test bundle's
+binary (`llvm-cov export`), which gives the functions with a nonzero count and the lines each spans. A unit is one
+process, so no observer inside the tests is needed, and no change to the project.
 
-Selection leaves out classes by name (`--skip-class`), never names the ones to run: a class the map has never seen, such
-as a new one, runs. A change to a file the build reads whole (runs_whole) runs the whole lane.
+Selection leaves out units by name (`--skip-class`, which takes a class, a suite or a function's name as
+`Module.Name`), never names the ones to run: a unit the map has never seen, such as a new one, runs. A change to a file the build reads whole (runs_whole) runs the whole lane.
 """
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -96,12 +99,15 @@ class AppleRecorder(plugins.Recorder):
 
         def one(item):
             name, entry = item
-            profile = folder / entry["profile"]
-            # A class whose process left no profile did not run anything the compiler instrumented, or could not write
-            # one: it cannot be told apart from a class that enters everything, so it always runs.
-            if not profile.is_file() or profile.stat().st_size == 0: return name, {"functions": [], "opaque": True}
-            data = profile.with_suffix(".profdata")
-            tool("llvm-profdata", "merge", "-sparse", str(profile), "-o", str(data))
+            # A profile named with %p is one of each process the unit's run started: all are merged.
+            profiles = sorted(folder.glob(entry["profile"].replace("%p", "*"))) if "%p" in entry["profile"] \
+                else [folder / entry["profile"]]
+            profiles = [profile for profile in profiles if profile.is_file() and profile.stat().st_size > 0]
+            # A unit whose process left no profile did not run anything the compiler instrumented, or could not write
+            # one: it cannot be told apart from a unit that enters everything, so it always runs.
+            if not profiles: return name, {"functions": [], "opaque": True}
+            data = folder / f"{hashlib.sha1(name.encode()).hexdigest()}.profdata"
+            tool("llvm-profdata", "merge", "-sparse", *map(str, profiles), "-o", str(data))
             try: exported = json.loads(tool("llvm-cov", "export", f"-instr-profile={data}",
                                             f"-ignore-filename-regex={IGNORED}", entry["binary"]))
             except json.JSONDecodeError as error: raise ValueError(f"{name}: llvm-cov wrote no JSON: {error}") from None
