@@ -3782,7 +3782,9 @@ While a `"display": true` lane runs, Queuekeeper reads whether the display is on
 a second of user activity (`caffeinate -u -t 1`) to wake it, and asks again every 20 seconds. If the
 display comes back, the run goes on; the receipt's `displayOff` lists each time it went off and came back,
 and the closing lines repeat it. If it stays off for 120 seconds, Queuekeeper stops the lane, which can only end
-unmeasured (exit 3, naming the display), and releases its admission. A display that cannot be read, such as when CoreGraphics or the WindowServer cannot be reached, lets the lane go on.
+unmeasured (exit 3, naming the display), and releases its admission. A display that cannot be read, such as when CoreGraphics or the WindowServer cannot be reached, lets the lane go on,
+and so does an asleep reading while no one is logged in at the Mac's console: at the login window CoreGraphics reads
+the display asleep even while it is on, and no wake request changes that. The run says once why it went on unwatched.
 `caffeinate -d` prevents only idle display sleep, so a closed lid, a lock or a person's action still turns the
 display off; why a display turned off during a run is not always known.
 

@@ -78,6 +78,17 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(self.run_for(watch, 600))
         self.assertEqual(self.woken, [])
 
+    def test_an_unknown_reading_says_its_reason_once_and_stops_nothing(self):
+        clock, said = Clock(), []
+        reading = {"state": "unknown", "reason": "no one is logged in at the console"}
+        watch = display.Watch(read=lambda: reading, wake=lambda: self.fail("woken"), now=clock,
+                              clock=lambda _format: "t", say=said.append)
+        for _ in range(40):
+            clock.now += 10
+            self.assertIsNone(watch())
+        self.assertEqual(said, ["display: no one is logged in at the console; the lane goes on unwatched while it stays so"])
+        self.assertEqual(watch.events, [])
+
     def test_a_display_still_off_at_the_end_is_said_so(self):
         watch = self.watch("on", "off")
         self.run_for(watch, 30)
@@ -110,6 +121,19 @@ class PowerTests(unittest.TestCase):
         with patch.dict(os.environ, {display.RECORDING: ""}), patch.object(display.ctypes.util, "find_library",
                                                                           return_value=None):
             self.assertEqual(display.power()["state"], "unknown")
+
+    def test_an_asleep_reading_with_no_one_at_the_console_is_unknown(self):
+        # build-host, 2026-12-18 08:34: at the login window CoreGraphics read asleep for a display powerd held on, and
+        # the watch stopped a gate's suite as off for 198 s (vocaro/queuekeeper#551).
+        with patch.dict(os.environ, {display.RECORDING: ""}):
+            for user in ("root", None):
+                found = display.power(read=lambda: True, console=lambda: user)
+                self.assertEqual(found["state"], "unknown", user)
+                self.assertIn("no one is logged in at the console", found["reason"])
+            self.assertEqual(display.power(read=lambda: True, console=lambda: "someone"), {"state": "off"})
+            # An awake reading needs no console user.
+            def never(): raise AssertionError("the console was read")
+            self.assertEqual(display.power(read=lambda: False, console=never), {"state": "on"})
 
     def test_the_recording_replaces_coregraphics(self):
         def never(): raise AssertionError("CoreGraphics was read")
