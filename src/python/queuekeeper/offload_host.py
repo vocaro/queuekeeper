@@ -270,6 +270,9 @@ UPDATE_LOCK = "toolkit-update.lock"
 # The journals of dispatches a connection's end does not stop, under qk remote's root, each in a directory named
 # for its dispatch; the frames in one, and the file a later connection's stop leaves there for the run.
 JOURNALS, FRAMES, STOP_FILE = "dispatches", "frames", "stop"
+# The marker a withdrawal leaves in a journal's directory for the run's warden, which answers in the second file; the
+# seconds the withdrawal waits for that answer, and the seconds its `qk admissions withdraw` here may take.
+WITHDRAW_FILE, WITHDRAWN_FILE, WITHDRAW_SECONDS, WITHDRAW_COMMAND_SECONDS = "withdraw", "withdrawn", 50, 40
 # Seconds an uncollected journal stays: past any run's bound, for a dispatcher that never came back.
 JOURNAL_KEPT = 7 * 24 * 60 * 60
 # Seconds the end of a run waits on a connection that takes no bytes, and then for the dispatcher's `received`.
@@ -290,6 +293,8 @@ _attached, _received, _overran = threading.Event(), threading.Event(), threading
 _silent = threading.Event()
 # The run's Journal, when its plan keeps one, and when its connection ended, by time.monotonic.
 _journal, _detached_at = None, None
+# The command of the run's step now running (step) and the qk that starts its steps (main), which a withdrawal needs.
+_step, _qk = None, None
 
 
 class Refusal(RuntimeError):
@@ -426,6 +431,7 @@ class Journal:
         announced = False
         while not self.closed.wait(0.5):
             if (self.directory / STOP_FILE).exists(): request_stop("a stop was requested for the dispatch journal")
+            if (self.directory / WITHDRAW_FILE).exists(): self.withdraw()
             if _detached_at is None: continue
             if not announced:
                 announced = True
@@ -434,6 +440,36 @@ class Journal:
                 _overran.set()
                 request_stop(f"the run outlasted its {self.limit:g} s unattended bound")
                 say(f"the run outlasted the {self.limit:g} s it may run with nobody attending; stopping it")
+
+    def withdraw(self):
+        """Withdraw the request the run's step waits with in this Mac's admission, only while it still waits, and
+        write what happened for the withdrawal that asked (withdraw_journal). `qk admissions withdraw --session-of`
+        decides under the admission lock, against the run's admission, so a run already admitted is left alone."""
+        (self.directory / WITHDRAW_FILE).unlink(missing_ok=True)
+        step, qk = _step, _qk
+        outcome = {"withdraw": "none", "message": "the run has not started a command yet"}
+        if step is not None and qk is not None and step.poll() is None:
+            try:
+                done = subprocess.run([*qk, "admissions", "withdraw", "--session-of", str(step.pid)],
+                                      capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                      timeout=WITHDRAW_COMMAND_SECONDS)
+                lines = done.stdout.strip().splitlines()
+                try: outcome = json.loads(lines[-1]) if lines else None
+                except ValueError: outcome = None
+                if not isinstance(outcome, dict) or outcome.get("withdraw") not in ("withdrawn", "admitted", "none",
+                                                                                    "refused"):
+                    outcome = {"withdraw": "unsupported", "message": "this Mac's Queuekeeper does not withdraw a "
+                              "dispatched run's request: " + (done.stderr.strip().splitlines() or ["no reply"])[-1][:200]}
+            except (OSError, subprocess.SubprocessError) as error:
+                outcome = {"withdraw": "unanswered", "message": str(error)}
+        # Beside the journal's directory, not in it: a withdrawn run ends at once, and its dispatcher then removes the
+        # directory, perhaps before the withdrawal has read what the run found.
+        found = self.directory.with_name(self.directory.name + "." + WITHDRAWN_FILE)
+        partial = found.with_name(found.name + ".partial")
+        try:
+            partial.write_text(json.dumps(outcome))
+            partial.rename(found)
+        except OSError: pass
 
     def finish(self):
         """After the last frame: wait for it to reach the connection, while bytes are moving, and for the dispatcher
@@ -473,6 +509,37 @@ def stop_journal(directory):
     return "ended"
 
 
+def withdraw_journal(directory):
+    """Withdraw the admission request of the run that journals in directory, only while it waits, and say what the
+    run's own process there found: what `reattach` says of a withdrawal. `withdrawn` is a request ended before it
+    was admitted, `admitted` one admitted already and left alone, `none` a run with no request waiting, `gone` and
+    `ended` a journal not here or a run over, and `unanswered` or `unsupported` that this Mac could not say."""
+    try:
+        stream = (directory / FRAMES).open("rb", buffering=0)
+    except FileNotFoundError:
+        return {"withdraw": "gone"}
+    with stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return {"withdraw": "ended"}
+        except BlockingIOError:
+            pass
+    found = directory.with_name(directory.name + "." + WITHDRAWN_FILE)
+    found.unlink(missing_ok=True)
+    try: (directory / WITHDRAW_FILE).touch()
+    except OSError as error: return {"withdraw": "unanswered", "message": str(error)}
+    limit = time.monotonic() + WITHDRAW_SECONDS
+    while time.monotonic() < limit:
+        try:
+            outcome = json.loads(found.read_text())
+            found.unlink(missing_ok=True)
+            if isinstance(outcome, dict): return outcome
+        except (OSError, ValueError): pass
+        time.sleep(0.2)
+    (directory / WITHDRAW_FILE).unlink(missing_ok=True)
+    return {"withdraw": "unanswered", "message": "the run did not answer in time"}
+
+
 def reattach(request):
     """Send a dispatch's journal from its start, then what the run adds to it until its process has ended, and close
     with an `E` frame, for a dispatcher whose connection ended. Standard input carries its words as a run's does:
@@ -484,6 +551,9 @@ def reattach(request):
     directory = Path.home() / request["root"] / JOURNALS / request["id"]
     if request.get("stop"):
         print(json.dumps({"stop": stop_journal(directory)}))
+        return
+    if request.get("withdraw"):
+        print(json.dumps(withdraw_journal(directory)))
         return
     received = threading.Event()
 
@@ -4692,6 +4762,7 @@ def step(command, directory, environment, lock, log, wait=None, work=False, laun
     """Run one queuekeeper command in directory; a stop sends it SIGTERM, which it carries out as a supervised stop. wait is
     the path of the lane's wait record, sent back as it changes (relay_wait). launches, the slot's Launches, samples
     what launchd starts from the slot while it runs, and once more when it has ended."""
+    global _step
     if log is not None: log.unlink(missing_ok=True)
     started = time.monotonic()
     child = subprocess.Popen(command, cwd=directory, env=environment, stdin=subprocess.DEVNULL,
@@ -4707,6 +4778,7 @@ def step(command, directory, environment, lock, log, wait=None, work=False, laun
     if wait is not None:
         threads.append(threading.Thread(target=relay_wait, args=(wait, done, work, (child.pid, started)), daemon=True))
     for thread in threads: thread.start()
+    _step = child
     forwarded, killed, sampled = None, False, time.monotonic()
     while child.poll() is None:
         if launches is not None and time.monotonic() - sampled >= LAUNCH_SAMPLE_SECONDS:
@@ -4728,6 +4800,7 @@ def step(command, directory, environment, lock, log, wait=None, work=False, laun
         # Wakes when the command ends, rather than up to 0.1 s later.
         with contextlib.suppress(subprocess.TimeoutExpired): child.wait(0.1)
     if launches is not None: launches.sample()
+    _step = None
     done.set()
     for thread in threads: thread.join(DRAIN_SECONDS)
     return child.returncode
@@ -4790,7 +4863,7 @@ def stop_signal(number, _frame):
 
 
 def main(plan):
-    global _journal
+    global _journal, _qk
     offer_seconds = plan.get("admissionOfferSeconds")
     offer_deadline = time.monotonic() + offer_seconds if offer_seconds is not None else None
     # sshd's hangup when the connection goes, which is no stop of a run that keeps a journal.
@@ -4873,6 +4946,7 @@ def main(plan):
         if isinstance(plan.get("origin"), dict): environment["QUEUEKEEPER_ADMISSION_ORIGIN"] = json.dumps(plan["origin"])
         if (root / "git-credentials").is_file(): credentials(environment, root / "git-credentials")
         qk = [supported_python()[0] or sys.executable, str(kit / "bin/qk"), "--project", str(checkout)]
+        _qk = qk
         # The provision lane is admitted here as every lane is, and runs here, never offered on. Offered work that
         # declines when it cannot start now has it decline too, rather than wait for a slot with the checkout held.
         provision = [*qk, "run", "--here", *(["--if-free"] if plan.get("decline") else []), "provision"]

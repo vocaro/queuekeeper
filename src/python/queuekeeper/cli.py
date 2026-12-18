@@ -2007,7 +2007,7 @@ def perform(argv, report):
         "       %(prog)s recover [--host HOST] [OWNER]\n       %(prog)s remove OWNER --why TEXT\n       %(prog)s limits\n"
         "       %(prog)s usage [--since WHEN] [--until WHEN] [--there LOG ...]\n"
         "       %(prog)s waits [--since WHEN] [--until WHEN] [--kind KIND ...] [--there LOG ...]\n"
-        "       %(prog)s now [--json] [--here]\n       %(prog)s withdraw REQUEST",
+        "       %(prog)s now [--json] [--here]\n       %(prog)s withdraw REQUEST|DISPATCH",
         help="summarize this host's heavy-work admission "
         "log: for each kind and label, the requests admitted and withdrawn, how long they waited and held, and how "
         "admissions ended; qk admissions recover lists the guard's dead or uncertain entries, and qk admissions "
@@ -2019,7 +2019,8 @@ def perform(argv, report):
         "waits shows how often and how long each project's lanes waited, for an unlocked screen, admission, another "
         "Mac's foreground or disk space, on each Mac, from each Mac's wait history; qk admissions "
         "now shows who holds and who waits for admission on each Mac now, how long and why; qk admissions "
-        "withdraw REQUEST ends this session's waiting request on this Mac",
+        "withdraw REQUEST ends this session's waiting request on this Mac, or, given the dispatch id `qk remote` printed, "
+        "the request it sent to another Mac that still waits there",
         description="Summarize the admission log, or, with recover, list the guard's dead or uncertain entries and "
         "recover one: its owner, named by PID or identity, has ended, and nothing of the commands its process "
         "record leaves unsettled still runs. A live owner's entry, an entry without a process record and a "

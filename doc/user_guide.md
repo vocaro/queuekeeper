@@ -2893,7 +2893,18 @@ and can be withdrawn between offers. A withdrawal
 accepted before the next offer ends the request, and nothing runs. Once the work is offered to
 another Mac, or waits or runs there, the command changes nothing, says that withdrawing it there is
 not supported yet (vocaro/queuekeeper#411) and exits 1; `qk admissions now` marks such a request
-as offered. A merge-queue gate or a farm dispatch uses its own lifecycle.
+as offered. A merge-queue gate uses its own lifecycle.
+
+A run this session sent to another Mac with `qk remote admit` or `qk remote run` that still waits
+in that Mac's queue is withdrawn by the dispatch id `qk remote` prints (`remote: while it waits in
+HOST's queue, qk admissions withdraw ID withdraws it`), also run from the same agent or shell
+session. This Mac asks the other Mac over ssh, using the dispatch's own journal there, and the run
+there withdraws its request under its admission lock: if the request was waiting it ends, nothing
+runs, and the dispatch finishes with exit 75; if it was admitted first, the command says so, exits 1
+and leaves the run alone. It exits 1 and changes nothing when the id is unknown, belongs to another
+session, was an offer that declines and is offered elsewhere, or when the other Mac cannot be reached
+or runs an older Queuekeeper that does not take the request; the request may then still be admitted
+there.
 
 When the wait times out, the request fails with nothing run and no lock reclaimed, naming the
 reason, the Mac and what held it. When no Mac admits the work, the message gives another Mac's
