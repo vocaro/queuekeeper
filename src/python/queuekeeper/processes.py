@@ -54,6 +54,14 @@ PACE_POLL = 1
 # The signals forwarding_signals carries out as a supervised stop. SIGKILL cannot be caught.
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 _stops = []
+# Seconds between two looks at whether a stop arrived while supervise waits for a listing of the processes (census_unless_hurried).
+LISTING_POLL = 0.05
+# Seconds a stop may wait before supervise acts on it without saying so: past it, the signal's arrival and what
+# supervise was doing then are logged (vocaro/queuekeeper#76).
+LATE_STOP = 1
+# When each stop signal arrived (time.time()) and what supervise was doing then, parallel to _stops.
+_arrivals = []
+_doing = [""]
 # The signals a POSIX shell starts a `cmd &` job with ignored when it has no job control, as a non-interactive
 # zsh or sh does. Every process inherits an ignored signal through exec (historical issue 47).
 BACKGROUND_IGNORED = (signal.SIGINT, signal.SIGQUIT)
@@ -181,21 +189,51 @@ def snapshot():
     return result
 
 
+def measured_snapshot():
+    """(listing, error, timing): snapshot() and how it went, as timed_snapshot reports it. One of listing and error is
+    None. It runs wherever it is called, so that a thread of its own can take it without the thread-local detail
+    leaving it."""
+    census_detail().clear()
+    began, thread = time.monotonic(), time.thread_time()
+    listed = error = None
+    try: listed = snapshot()
+    except BaseException as raised: error = raised
+    return listed, error, {"wallSeconds": max(0.0, time.monotonic() - began),
+                           "threadCpuSeconds": max(0.0, time.thread_time() - thread),
+                           "failed": error is not None, **census_detail()}
+
+
 def timed_snapshot(report):
     """snapshot(), with its timing told to report: the wall seconds around it, this thread's CPU seconds in
     it, the path that ran (kernel, or ps with why), and the seconds of the underlying call. Wall time well
     beyond the thread's CPU and the call means the supervisor was not running, which is scheduler delay;
     wall time in the call itself is the kernel or ps being slow, or the call being descheduled."""
-    census_detail().clear()
-    began, thread = time.monotonic(), time.thread_time()
-    failed = True
-    try:
-        listed = snapshot()
-        failed = False
-        return listed
-    finally:
-        report({"wallSeconds": max(0.0, time.monotonic() - began), "threadCpuSeconds": max(0.0, time.thread_time() - thread),
-                "failed": failed, **census_detail()})
+    listed, error, timing = measured_snapshot()
+    report(timing)
+    if error is not None: raise error
+    return listed
+
+
+def census_unless_hurried(report, hurry, previous, pending):
+    """timed_snapshot(report), except that when hurry() becomes true while the listing is still running it returns
+    previous, the last listing, and the listing goes on in a thread of its own: its result is the next call's. A
+    listing can stall for a minute on a loaded Mac (vocaro/queuekeeper#76), and a stop that waited behind one was
+    acted on 27 s late. With no previous listing there is nothing to act on, so it waits. report is told each
+    listing's timing from the calling thread, when the listing has finished. pending, a dict the caller keeps for one
+    run and drops with it, holds the listing still running, so that no later run picks it up."""
+    job = pending.get("job")
+    if job is None:
+        job = pending["job"] = {"done": threading.Event()}
+        def run():
+            job["listed"], job["error"], job["timing"] = measured_snapshot()
+            job["done"].set()
+        threading.Thread(target=run, daemon=True, name="census").start()
+    while not job["done"].wait(LISTING_POLL):
+        if previous is not None and hurry(): return previous
+    pending.clear()
+    report(job["timing"])
+    if job["error"] is not None: raise job["error"]
+    return job["listed"]
 
 
 def descendants(current, roots):
@@ -439,6 +477,7 @@ def request_stop(signum, _frame=None):
     """Record a stop for supervision to carry out. It never raises: an exception raised between
     publishing an admission and entering its context would strand the admission's entry."""
     _stops.append(signum)
+    _arrivals.append((time.time(), _doing[0]))
 
 
 def requested():
@@ -467,6 +506,7 @@ def forwarding_signals():
         if _stops:
             number = _stops[0]
             _stops.clear()
+            _arrivals.clear()
             with contextlib.suppress(OSError, ValueError):
                 sys.stdout.flush()
                 sys.stderr.flush()
@@ -599,6 +639,8 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     census_timing = progress.record_census if progress is not None else (lambda _timing: None)
     # Each observed descendant's (parent, group, start) when first seen, for its identity and report.
     known, born, exited, stopping = {}, None, None, set()
+    # The latest listing of the processes; None before the first.
+    current, pending_listing = None, {}
     # When the first SIGTERM went to descendants that outlived the root, which starts their kill_after.
     lingered = None
     # Each descendant's command line once the root has exited, by (PID, start): read once, for xcode_helper.
@@ -698,7 +740,9 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             # Before the sample, so that a process born after it is born after this moment too: lstart
             # drops the fraction of its second.
             moment = time.time()
-            current = timed_snapshot(census_timing)
+            _doing[0] = "listing the processes"
+            current = census_unless_hurried(census_timing, lambda: requested() is not None or (cancel is not None and cancel.is_set()),
+                              current, pending_listing)
             row = current.get(child.pid)
             if born is None and child.returncode is None and row is not None and row[:2] == (os.getpid(), child.pid):
                 born = row[2]
@@ -723,6 +767,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             for space in reopened:
                 del closed[space]
             closed.update(dict.fromkeys(newly_closed, moment))
+            _doing[0] = "writing the process record"
             if admission is not None:
                 # Record a renewed use in the same line as any new process that shows it.
                 fresh, opened = sorted(set(identities.items()) - noted), sorted(sampled - spaces)
@@ -733,6 +778,23 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                          closed=closed_updates)
                 noted.update(fresh)
             spaces |= sampled
+            _doing[0] = "checking its stop conditions"
+            signum = requested()
+            if signum is not None and stopped is None:
+                # Before the checks below, which a stop does not wait behind once it is here (they all run only
+                # while nothing has stopped the command); one that blocked while it arrived is named.
+                stopped = time.monotonic()
+                # First, in case SIGKILL follows before the processes are gone.
+                if on_stop is not None: on_stop()
+                print(f"supervise: {signal.Signals(signum).name} received; forwarding it to the command "
+                      f"(PID {child.pid}) and its observed descendants, then SIGKILL after {kill_after:g}s",
+                      file=sys.stderr, flush=True)
+                if _stops and len(_arrivals) >= len(_stops):
+                    arrived, busy = _arrivals[-len(_stops)]
+                    if time.time() - arrived >= LATE_STOP:
+                        print(f"supervise: the signal arrived at {clock(arrived)}, {time.time() - arrived:.1f}s before "
+                              f"this was acted on, while supervise was {busy or 'between checks'}",
+                              file=sys.stderr, flush=True)
             if stop_when is not None and root_active and expired is None and stopped is None and child.poll() is None:
                 reason = stop_when()
                 # A sample delayed past the command's own exit must not replace its verdict.
@@ -740,6 +802,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                     expired, stop_reason = time.monotonic(), reason
                     logged(stdout, f"supervise: {reason}; sending SIGTERM to the command (PID {child.pid}) "
                            f"and its observed descendants, then SIGKILL after {kill_after:g}s")
+            _doing[0] = "observing the command's progress"
             if progress is not None and root_active and expired is None and stopped is None:
                 # A nested admission's polling is control work, not evidence its command progresses.
                 observation = progress.last
@@ -762,6 +825,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                                f"and its observed descendants, then SIGKILL after {kill_after:g}s")
             # Before the timeout, which is the backstop past it: a sample that a loaded host stalls for longer than
             # the timeout, as ps can, still stops a run past its fail threshold as too slow (vocaro/queuekeeper#283).
+            _doing[0] = "reading its timing baseline"
             if pace is not None and root_active and expired is None and stopped is None \
                     and time.monotonic() - paced >= PACE_POLL:
                 paced = time.monotonic()
@@ -779,6 +843,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 expired = time.monotonic()
                 logged(stdout, f"supervise: timed out after {timeout:g}s; sending SIGTERM to the command (PID {child.pid}) "
                        f"and its observed descendants, then SIGKILL after {kill_after:g}s")
+            _doing[0] = "reading the free disk space"
             if room is not None and root_active and expired is None and stopped is None \
                     and time.monotonic() - spaced >= SPACE_POLL:
                 spaced = time.monotonic()
@@ -795,14 +860,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 logged(stdout, f"supervise: canceled; sending SIGTERM to the command (PID {child.pid}) and its observed "
                        f"descendants, then SIGKILL after {kill_after:g}s (sent at {clock()}"
                        + (f", the reason was seen at {clock(seen)}" if seen else "") + ")")
-            signum = requested()
-            if signum is not None and stopped is None:
-                stopped = time.monotonic()
-                # First, in case SIGKILL follows before the processes are gone.
-                if on_stop is not None: on_stop()
-                print(f"supervise: {signal.Signals(signum).name} received; forwarding it to the command "
-                      f"(PID {child.pid}) and its observed descendants, then SIGKILL after {kill_after:g}s",
-                      file=sys.stderr, flush=True)
+            _doing[0] = "carrying out a stop"
             ending = min(moment for moment in (expired, stopped) if moment is not None) \
                 if expired is not None or stopped is not None else None
             if ending is not None:
@@ -910,8 +968,10 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                     for pid in live if kill else fresh:
                         try: os.kill(pid, signal.SIGKILL if kill else signal.SIGTERM)
                         except (ProcessLookupError, PermissionError): pass
+            _doing[0] = ""
             time.sleep(0.05)
     finally:
+        _doing[0] = ""
         stop(child)
 
 
