@@ -807,6 +807,7 @@ class StretchedTests(unittest.TestCase):
         cores = os.cpu_count() or 1
         # With no busy share to doubt a low load by (waiting.stretch_reading, vocaro/queuekeeper#43).
         for load, expected in ((0.0, 2), (cores / 2, 2), (cores, 2), (3 * cores, 6)):
+            waiting.forget_loads()
             with self.subTest(load=load), patch.object(host_isolation.os, "getloadavg", return_value=(load,) * 3), \
                     patch.object(waiting, "busy_now", return_value=None):
                 self.assertAlmostEqual(stretched(2), expected)

@@ -25,6 +25,8 @@ def idle(test):
                     patch.object(state.waiting, "busy_now", return_value=None)):
         patcher.start()
         test.addCleanup(patcher.stop)
+    state.waiting.forget_loads()
+    test.addCleanup(state.waiting.forget_loads)
 
 
 def system(public="true\n", processes=(), comm=None):
@@ -110,12 +112,15 @@ class StretchTests(unittest.TestCase):
         quiet = patch.object(state.waiting, "busy_now", return_value=None)
         quiet.start()
         self.addCleanup(quiet.stop)
+        state.waiting.forget_loads()
+        self.addCleanup(state.waiting.forget_loads)
 
     def test_a_low_load_beside_a_saturated_cpu_stretches_to_the_limit(self):
         # worker on 2026-11-12: a 5 s Command-F5 bound ended KEY_LATE with the load at or below 10 on 10 cores,
         # the CPU 100% busy and the load around it 490 to 630 (vocaro/queuekeeper#43).
         for load, busy, expected in [(7.45, 100.0, 5 * state.STRETCH_LIMIT), (10, 99.0, 5),
                                      (7.45, 50.0, 5), (7.45, None, 5), (250, 100.0, 5 * state.STRETCH_LIMIT)]:
+            state.waiting.forget_loads()
             with self.subTest(load=load, busy=busy), patch.object(state.os, "getloadavg", return_value=(load,) * 3), \
                     patch.object(state.os, "cpu_count", return_value=10), \
                     patch.object(state.waiting, "busy_now", return_value=busy):
@@ -211,6 +216,7 @@ class StretchTests(unittest.TestCase):
 
     def test_bounds_stretch_with_load_per_core_up_to_the_limit(self):
         for load, cores, expected in [(0.5, 10, 5), (10, 10, 5), (217, 10, 108.5), (5000, 10, 5 * state.STRETCH_LIMIT)]:
+            state.waiting.forget_loads()
             with self.subTest(load=load), patch.object(state.os, "getloadavg", return_value=(load,) * 3), \
                     patch.object(state.os, "cpu_count", return_value=cores):
                 self.assertAlmostEqual(state.stretched(5), expected)
@@ -220,6 +226,7 @@ class StretchTests(unittest.TestCase):
     def test_command_f5_waits_by_the_hosts_load_not_a_fixed_five_seconds(self):
         # Another Mac's incident: loads 217/126/205 on 10 cores; the fixed 5 s timed out (#137).
         for load, expected in [((217, 126, 205), 108.5), ((1, 1, 1), state.WAIT)]:
+            state.waiting.forget_loads()
             with self.subTest(load=load), patch.object(state.os, "getloadavg", return_value=load), \
                     patch.object(state.os, "cpu_count", return_value=10), \
                     patch.object(state.subprocess, "run") as command:
