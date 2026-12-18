@@ -1281,6 +1281,9 @@ class Admission:
         # share; the latest attempt's busy share and the seconds it spans; and the highest memory pressure level
         # read beside its refusals.
         self.refusals, self.blockers = Counter(), Counter()
+        # The refused attempts that a whole-host lane's kept slots refused backfill, by the cause the latest attempt
+        # named (BACKFILL_REFUSAL_WORDS); backfill_cause is the latest attempt's, None when it was not refused so.
+        self.backfill_refusals, self.backfill_cause = Counter(), None
         self.holders = self.loads = self.memory = None
         self.busies, self.busy = None, (None, None)
         self.guard = guard_path(os.environ)
@@ -1538,7 +1541,8 @@ class Admission:
             fields["wait"] = {"refusals": dict(self.refusals), "blockers": dict(self.blockers),
                               "first": next(iter(self.refusals)), "last": self.refusal,
                               "load": {"last": last, "max": peak}, "busy": {"last": busy_last, "max": busy_peak},
-                              "memory": self.memory}
+                              "memory": self.memory,
+                              **({"backfillRefusals": dict(self.backfill_refusals)} if self.backfill_refusals else {})}
         return fields
 
     def _count(self):
@@ -1552,6 +1556,7 @@ class Admission:
             else:
                 blocker += "CpuUnder" if busy < self.busy_limit else "CpuAtLimit"
         self.blockers[blocker] += 1
+        if self.backfill_cause: self.backfill_refusals[self.backfill_cause] += 1
         level = memory_level()
         if level is not None: self.memory = max(level, self.memory or 0)
 
@@ -1874,6 +1879,7 @@ class Admission:
         from . import lane_timing
         history = self._baseline(self.timing_lane)
         if history is None:
+            self.backfill_cause = "tooLittleHistory" if self.timing_lane else "noTimingLane"
             return ("its lane has too few passing runs on this Mac to say when it ends" if self.timing_lane else
                     "only a `qk run` lane with timing history on this Mac may, and this request has none")
         now = datetime.now(timezone.utc)
@@ -1882,6 +1888,7 @@ class Admission:
             if identity in self.stranded: continue
             end = self._expected_free(owner, now)
             if end is None:
+                self.backfill_cause = "holderEndUnknown"
                 held = str(owner.get("label") or "an unnamed owner")[:LABEL_LIMIT]
                 return f"when {held} frees its slot cannot be estimated (no timing history, or it has outrun its usual time)"
             ends.append(end)
@@ -1891,6 +1898,7 @@ class Admission:
         margin = max(BACKFILL_MARGIN_SECONDS, BACKFILL_MARGIN_SHARE * usual)
         done = now + timedelta(seconds=usual + margin)
         if done > free:
+            self.backfill_cause = "runsPastFree"
             return (f"its usual time here, {lane_timing.words(usual)}, and a margin of {lane_timing.words(margin)} end "
                     f"after {free.isoformat(timespec='seconds')}, when every held slot is expected free")
         self.backfill = {"expectedSeconds": round(usual, 3), "marginSeconds": round(margin, 3),
@@ -1917,7 +1925,7 @@ class Admission:
     def _attempt(self):
         self.directory.mkdir(parents=True, exist_ok=True)
         self.blocker = self.blocking_holder = None
-        self.backfill = None
+        self.backfill = self.backfill_cause = None
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             load = one_minute_load()
@@ -2460,6 +2468,14 @@ def duration(seconds):
     return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
+# Why a one-slot request was refused backfill beside a waiting whole-host lane (Admission._backfill_refusal), as the
+# journal's `wait.backfillRefusals` names it and `qk admissions --wait-breakdown` says it.
+BACKFILL_REFUSAL_WORDS = {
+    "noTimingLane": "not a `qk run` lane with timing history",
+    "tooLittleHistory": "too few passing runs of its lane to know its usual time",
+    "holderEndUnknown": "a running job whose end cannot be estimated",
+    "runsPastFree": "its usual time plus the margin runs past when the kept slots free",
+}
 BLOCKER_WORDS = {
     "ordinaryAhead": "one-slot work queued ahead",
     "wholeHostAhead": "whole-host work queued ahead",
@@ -2513,6 +2529,13 @@ def join_slices(entries):
                 for kind, count in blockers[1].items(): both["blockers"][kind] = both["blockers"].get(kind, 0) + count
             else:
                 both.pop("blockers", None)
+            causes = [each["backfillRefusals"] for each in (before, after) if isinstance(each.get("backfillRefusals"), dict)]
+            if causes:
+                both["backfillRefusals"] = {}
+                for each in causes:
+                    for cause, count in each.items(): both["backfillRefusals"][cause] = both["backfillRefusals"].get(cause, 0) + count
+            else:
+                both.pop("backfillRefusals", None)
             for field in ("load", "busy"):
                 peaks = [each[field]["max"] for each in (before, after)
                          if isinstance(each.get(field), dict) and each[field].get("max") is not None]
@@ -2581,6 +2604,15 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
             name = words.get(kind, kind)
             group["behind"][name] += 1
             group["queued"][name] += first["waited"] * count / total
+        causes = wait.get("backfillRefusals")
+        if wait_breakdown and isinstance(causes, dict):
+            counted_causes = {cause: count for cause, count in causes.items()
+                              if cause in BACKFILL_REFUSAL_WORDS and type(count) is int and count > 0}
+            if counted_causes and sum(refusals.values()):
+                share = first["waited"] / sum(refusals.values())
+                for cause, count in counted_causes.items():
+                    group["backfillRefused"][cause] += 1
+                    group["backfillWaited"][cause] += share * count
         if wait["load"]["max"] is not None: group["peaks"].append(wait["load"]["max"])
         busy = (wait.get("busy") or {}).get("max")
         if isinstance(busy, (int, float)): group["busyPeaks"].append(busy)
@@ -2597,7 +2629,8 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
                                             "waited": [], "admittedWaits": [], "held": [], "recorded": 0,
                                             "behind": Counter(), "blockerCoverage": Counter(),
                                             "queued": Counter(), "loads": [], "peaks": [], "busies": [],
-                                            "busyPeaks": [], "backfills": 0, "overruns": []})
+                                            "busyPeaks": [], "backfills": 0, "backfillRefused": Counter(),
+                                            "backfillWaited": Counter(), "overruns": []})
             group["waited"].append(first["waited"])
             saw(group, first)
             if first["event"] == "withdrawn":
@@ -2644,6 +2677,10 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
             text += f"; backfilled beside a waiting whole-host lane {backfills}"
             text += (f", {len(overruns)} overran their usual time by {duration(sum(overruns))} in all, max "
                      f"{duration(max(overruns))}" if overruns else ", none overran its usual time")
+        if refused := group["backfillRefused"]:
+            text += "; refused backfill by " + ", ".join(
+                f"{BACKFILL_REFUSAL_WORDS[cause]} {refused[cause]} ({duration(group['backfillWaited'][cause])})"
+                for cause in sorted(refused, key=lambda cause: (-refused[cause], cause)))
         if admitted_waits := group["admittedWaits"]:
             median = duration(lane_timing.percentile(admitted_waits, 50))
             p95 = duration(lane_timing.percentile(admitted_waits, 95))
