@@ -369,6 +369,27 @@ def implausible_listing(tests, count):
     return None
 
 
+def named_tests(arguments):
+    """How many tests the run's -only-testing arguments name, when each names one test (Bundle/Suite/test), or None:
+    a bundle, a class or a suite can hold any number, and no argument names none."""
+    only = list(dict.fromkeys(argument.split(":", 1)[1] for argument in arguments
+                              if argument.startswith("-only-testing:")))
+    return len(only) if only and all(len(name.split("/")) >= 3 for name in only) else None
+
+
+def sharing(tests, shards, named):
+    """(the shards the listing is shared among, why it cannot be shared). A listing shorter than the shards is a
+    short filter, which gives each test its own shard, when the filter names that many tests and each names one.
+    A listing shorter than the filter names cannot be told from one that left a test out, as a parameterized
+    test's may be, so it is no ground to run (vocaro/queuekeeper#549)."""
+    if tests and named is not None and len(tests) < shards:
+        if len(tests) < named:
+            return shards, (f"the filter names {named} tests, but the listing holds {len(tests)}: a short listing "
+                            "cannot be told from a short filter, and a test the listing leaves out would not run")
+        shards = len(tests)
+    return shards, implausible_listing(tests, shards)
+
+
 class ListingHistory:
     """The last listing followed by passing shards of this selection in the same logs folder."""
 
@@ -834,6 +855,7 @@ class Run(RunBase):
         self.args = args
         self.shards = {}
         self.listing_history = self.listing_problem = None
+        self.sharing = getattr(args, "shards", None)
         self.release_unconfirmed = False
         # The members this run holds that no release has begun, and the lock that guards them.
         self.holding, self.holding_lock = [], threading.Lock()
@@ -1194,8 +1216,11 @@ class Run(RunBase):
                 self.say(f"LISTED {len(enabled)} tests to share among {self.args.shards} members of each device; "
                          f"log: {log}")
                 if enabled:
-                    self.listing_problem = (implausible_listing(enabled, self.args.shards)
-                                            or self.listing_history.shortfall(len(enabled)))
+                    self.sharing, problem = sharing(enabled, self.args.shards, named_tests(self.args.passed))
+                    self.listing_problem = problem or self.listing_history.shortfall(len(enabled))
+                    if self.sharing < self.args.shards and not self.listing_problem:
+                        self.say(f"LISTED {len(enabled)} tests, as many as the filter names: "
+                                 f"sharing them among {self.sharing} of the {self.args.shards} members")
                 elif isinstance(data.get("values"), list) and not data.get("errors"):
                     if why := self.listing_history.shortfall(0):
                         # Nothing can start on this listing. Wait for Xcode to distinguish a successful
@@ -1238,7 +1263,10 @@ class Run(RunBase):
             return record((lane_results.UNMEASURED, 0, 0, [], f"{label}: {why}"))
         if not tests: return record((1, 0, 0, [], "no tests were listed"))
         seconds = self.read_timings(SHARD_TIMINGS)
-        shares = packed(tests, partial, seconds, self.args.shards)
+        if number >= self.sharing:
+            self.say(f"SHARD {label}: the filter names no test for it; it runs none")
+            return record((0, 0, 0, [], None))
+        shares = packed(tests, partial, seconds, self.sharing)
         if not shares[number]:
             self.say(f"SHARD {label}: no tests to run; the shard is unmeasured")
             return record((lane_results.UNMEASURED, 0, 0, [], f"{label} had no tests to run"))
@@ -1256,6 +1284,9 @@ class Run(RunBase):
         status = combined([r[0] for r in results])
         if status == 0 and unmeasured: status = lane_results.UNMEASURED
         self.finish(kind, status, counted + (f"; {'; '.join(problems)}" if problems else ""))
+        if self.listing_problem and status == lane_results.UNMEASURED:
+            # The line a lane's summary quotes as the project's own reason (lane_results.unmeasured_reasons).
+            self.say(f"Unmeasured: {self.listing_problem}")
         if unmeasured: self.say(*unmeasured)
 
     def device(self, kind, device, built):

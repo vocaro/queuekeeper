@@ -1962,6 +1962,32 @@ class SimulatorMatrixTests(unittest.TestCase):
                 self.assertNotIn("PASS iPhone-17-Pro", output)
                 self.assertIn("UNMEASURED iPhone-17-Pro: Executed 0 tests in 2 shards", output)
 
+    def test_a_filter_naming_fewer_tests_than_shards_runs_that_many_shards(self):
+        # vocaro/queuekeeper#549: the listing is short because the filter is, not because the listing came back short.
+        status, output = self.run_matrix("--shards", "2", "--", "-only-testing:T/A/testA()", FAKE_TESTS=json.dumps(self.SHARDED))
+        self.assertEqual(status, 0, output)
+        runs = self.shard_runs()
+        self.assertEqual(len(runs), 2, output)
+        for call in runs:
+            self.assertEqual([a for a in call if a.startswith("-only-testing:")], ["-only-testing:T/A/testA()"])
+        self.assertIn("sharing them among 1 of the 2 members", output)
+        self.assertIn("PASS iPhone-17-Pro: Executed 1 tests in 2 shards", output)
+        self.assertNotIn("Unmeasured:", output)
+        self.assert_every_device_returned()
+
+    def test_a_listing_shorter_than_its_filter_names_is_unmeasured_and_says_why(self):
+        # Two selectors, one listed test: a listing that left one out cannot be told from a filter naming one twice.
+        status, output = self.run_matrix("--shards", "2", "--", "-only-testing:T/A/testA()",
+                                         "-only-testing:T/A/testMissing(_:)", FAKE_TESTS=json.dumps(self.SHARDED))
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertEqual(self.shard_runs(), [])
+        self.assertIn("Unmeasured: the filter names 2 tests, but the listing holds 1", output)
+        # A filter naming a class cannot say how many tests it holds, so a short listing stays unmeasured.
+        status, output = self.run_matrix("--shards", "4", "--", "-only-testing:T/B", FAKE_TESTS=json.dumps(self.SHARDED))
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertEqual(self.shard_runs(), [])
+        self.assertIn("Unmeasured: the listing holds 1 tests, fewer than the 4 shards", output)
+
     def test_a_short_listing_never_runs_shards_or_replaces_the_passing_reference(self):
         options = ("--shards", "2", "--xcode-project", "Hosted/Host.xcodeproj", "--xcodegen", "Hosted/project.yml")
         cases = [f"T/Suite{i}/test()" for i in range(12)]

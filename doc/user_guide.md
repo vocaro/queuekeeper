@@ -2190,6 +2190,17 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   in this logs folder is unmeasured (exit 3) and is left unpacked. A new `Tests-Removed` trailer
   naming the configured lane or `*` permits an intentional drop. A changed selection, such as
   a different scheme or test filter, learns its own reference.
+  A filter whose every `-only-testing:` names one test (`TARGET/CLASS/method()`) and names fewer tests
+  than `--shards` shares the listed tests among that many members, at least one; the others run
+  nothing and pass with no tests. If the listing holds fewer tests than the filter names, or a filter
+  names a class, suite or bundle and the listing is shorter than the shards, a short listing
+  cannot be told from a short filter: the run is unmeasured (exit 3) and the lane's summary quotes
+  the reason on an `Unmeasured:` line in place of `no test counts in its log`. A selector must
+  match the identifier `xcodebuild test-without-building -enumerate-tests` lists, such as
+  `TARGET/Suite/method()` for a Swift Testing test. A parameterized test's identifier carries its
+  parameter labels, `method(_:)`, but whether Xcode 27.2 lists it under that spelling was not
+  confirmed (EPUBLib saw one listed test where two were named), so check the listing
+  before relying on it, since a test the listing leaves out does not run in a sharded run.
   A sharded run logs `TIMING` lines for each shard's result bundle read, the wait for the
   enumeration process after the shards finish, and each member's release. Release timings
   distinguish the shutdown command from other work, including state confirmation and updating
