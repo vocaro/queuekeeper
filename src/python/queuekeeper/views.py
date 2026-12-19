@@ -14,6 +14,7 @@ once called a cable-attached iPad disconnected while `qk devices status` said it
 Each view takes no arguments it does not need and returns a dict with "schemaVersion". A field is added, never
 renamed or removed, without raising SCHEMA."""
 import os
+from pathlib import Path
 import time
 
 from . import __version__, environment_views, health, host_health, landing_estimate, lane_timing, plugins, readings, resources, round_feed, \
@@ -70,7 +71,7 @@ def macs(read=None, read_conditions=None, *, previous=None, now=None):
         environment = environment_views.received(found, now, old)
         # Paused Macs were absent from the ordinary admissions view. Include them only for registered environments.
         if found.get("paused") and not environment: continue
-        if environment and environment.get("state") == "observed" and not environment.get("profiles") and not environment.get("attempts"):
+        if environment and environment.get("state") == "observed" and not environment.get("profiles") and not environment.get("attempts") and not environment.get("userPools"):
             environment = None
             if found.get("paused"): continue
         found = {key: value for key, value in found.items() if key != "environmentInventory"}
@@ -130,13 +131,25 @@ def fleet(last=None, read_macs=None, read_devices=None):
 def environment_hosts(found):
     """Keep only the environment facts with their physical parent, not a second admissions reading."""
     if not found.get("read"): return None
-    return [{key: host[key] for key in ("name", "role", "id", "environmentView") if key in host}
+    return [{key: host[key] for key in ("name", "role", "mac", "id", "environmentView") if key in host}
             for host in found.get("hosts", []) if "environmentView" in host]
 
 
 def gate_environment(hosts, found, repository, round_, peers=()):
     """One gate's observed guest or wait, when the receiver can identify it."""
     return environment_views.gate(hosts, found, repository, round_, peers)
+
+
+def environment_requests(entry):
+    """The declared requests alone do not establish placement."""
+    return [{"lane": lane, **request._asdict(), "state": "requested"}
+            for lane, value in (entry.get("isolationRequirements") or {}).items()
+            if (request := environment_views.requirement(value))]
+
+
+def environment_history(entry):
+    """One public row per dispatch, including entries older than the snapshot window."""
+    return environment_views.history(entry)
 
 
 def age_environment_hosts(hosts, *, lost=False):
@@ -298,21 +311,57 @@ def queue(root, state=None, journal=None, fleet=None, findings=None, unasked=Non
         fleet, findings = kept.get("fleet") or {}, readings.doctor_of(kept, root)
         unasked = True if unasked is None else unasked
     found = readings.for_health({"at": (fleet or {}).get("at"), "detail": dict((fleet or {}).get("detail") or {})}) if fleet else None
-    verdict = health.assess(state, journal, now=now, readings=found, record=(fleet or {}).get("devices"), findings=findings,
-                            unasked=bool(unasked))
     waiting = [{**one, "landing": landing(one.get("landingEstimate"), now)} for one in state.get("waiting") or []]
     current = state.get("round") or {}
     gates = {role: {**gate, "ssh": lane_wait.host_of(gate.get("mac"))} for role, gate in
              sorted((current.get("gates") or {}).items(), key=lambda item: (ORDER.get(item[0], 9), item[0]))}
+    repository = Path(root).name
+    hosts = [{**host, "environmentView": environment_views.age(host["environmentView"], now)}
+             if host.get("environmentView") else host for host in (fleet or {}).get("environmentHosts", [])]
+    peers = [dict(gate, role=role, repository=repository, round=current.get("round")) for role, gate in gates.items()]
+    for peer in peers:
+        gate = gates[peer["role"]]
+        if not gate.get("environment"):
+            requests = {one["isolationRequirements"][gate["lane"]] for one in waiting
+                        if one.get("id") in (gate.get("entries") or []) and gate.get("lane") in (one.get("isolationRequirements") or {})}
+            if len(requests) == 1 and (request := environment_views.requirement(requests.pop())):
+                gate["environment"] = request._asdict()
+        if match := gate_environment(hosts, {**gate, "role": peer["role"]}, repository, current.get("round"), peers):
+            gate["isolation"] = match
+            if match.get("attempt"): gate["environmentAttempt"] = match["attempt"]
+    if current: state = {**state, "round": {**current, "gates": gates}}
+    verdict = health.assess(state, journal, now=now, readings=found, record=(fleet or {}).get("devices"), findings=findings,
+                            unasked=bool(unasked))
     inside = set(current.get("entries") or []) | {one for gate in gates.values() for one in gate.get("entries") or []}
     testing = [one for one in waiting if one.get("id") in inside or one.get("state") in ("testing", "passed")]
     pending = sorted((one for one in waiting if one not in testing), key=lambda one: one.get("submitted") or 0)
     usual = health.usual_range(journal)
     blocks = landing_estimate.stack([{**gate, "role": role} for role, gate in gates.items()], testing, pending,
                                     (usual or {}).get("low") or 300, now)
+    attention = health.attention(state, journal, now)
+    for gate in gates.values():
+        match = gate.get("isolation")
+        if not match or not (match.get("next") or match["state"] == "waiting"): continue
+        for entry in waiting:
+            if entry.get("id") not in (gate.get("entries") or []): continue
+            attention.append({"level": "warning", "entry": entry["id"], "session": entry.get("agentSession"),
+                              "title": gate.get("lane"), "text": "", "isolation": match,
+                              "log": Path(gate["log"]).name if gate.get("log") else None})
+    for entry in waiting + (state.get("recent") or []):
+        history = environment_history(entry)
+        if not history: continue
+        last = history[-1]
+        if last["outcome"] == "passed": continue
+        item = next((one for one in attention if one.get("entry") == entry.get("id")), None)
+        if item is not None:
+            if "isolation" not in item and (not item.get("log") or item["log"] == last.get("log")):
+                item["isolation"] = last
+        elif entry in waiting and not any(entry["id"] in gate.get("entries", []) for gate in gates.values()):
+            attention.append({"level": "warning", "entry": entry["id"], "session": entry.get("agentSession"),
+                              "title": last["lane"], "text": "", "isolation": last, "log": last.get("log")})
     return {"schemaVersion": SCHEMA, **state, "waiting": waiting,
             "round": {**current, "gates": gates} if state.get("round") is not None else None,
-            "health": verdict, "attention": health.attention(state, journal, now), "usualGate": usual,
+            "health": verdict, "attention": attention, "usualGate": usual,
             "testing": [one.get("id") for one in testing], "pending": [one.get("id") for one in pending], "blocks": blocks}
 
 

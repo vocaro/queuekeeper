@@ -27,7 +27,8 @@ def from_kept(roots):
     fleet = found["fleet"] or {}
     queue.UNASKED = True
     with farm.LOCK:
-        farm.STATE.update(busy=True, detail=fleet.get("detail") or {}, devices=fleet.get("devices"), at=fleet.get("at") or 0.0)
+        farm.STATE.update(busy=True, reading={"hosts": fleet.get("environmentHosts") or []}, error=None,
+                          detail=fleet.get("detail") or {}, devices=fleet.get("devices"), at=fleet.get("at") or 0.0)
     with queue.DOCTOR_LOCK:
         for root in roots: queue.DOCTOR[root] = {"findings": found["doctor"][str(root)], "at": 0.0, "busy": True}
 
@@ -71,7 +72,7 @@ def pane_entry(row):
         unknown = str(estimate[0]).startswith("unknown")
         facts = [["landing time " if unknown else "lands ", *estimate]]
     return {**row, "paneFacts": [fact for fact in (
-        f"number {row['place']} in line" if row.get("place") else None, *facts, row.get("age") or row.get("time"),
+        f"number {row['place']} in line" if row.get("place") else None, *facts, *row.get("requests", []), row.get("age") or row.get("time"),
     ) if fact]}
 
 
@@ -88,6 +89,15 @@ def pane_sections(all_sections, mine, session, *, own_only=False):
     testing_count = len(testing.get("rows", []))
     waiting_groups = listed.get("groups", []) if own_only else groups
     waiting = next((group.get("rows", []) for group in waiting_groups if group["id"] == "next"), [])
+    # Queue progress is public. The extra lease references and diagnostics belong to gates testing this chat.
+    own_gates = {(gate.get("repository"), gate.get("id")) for group in listed.get("groups", []) for gate in group.get("gates", [])}
+    def compact(gate):
+        if "environment" not in gate: return gate
+        shown = {key: value for key, value in gate.items() if key not in ("environment", "entries", "shows")}
+        if (gate.get("repository"), gate.get("id")) in own_gates:
+            shown["facts"] = [*gate["facts"], gate["environment"]["text"]]
+        return shown
+    gates = [compact(gate) for gate in gates]
     if own_only:
         # Gate progress is queue-wide. Only the chat's own entry records go to Codex.
         gates = [{key: value for key, value in gate.items() if key not in ("entries", "shows")} for gate in gates]
@@ -103,17 +113,20 @@ def pane_sections(all_sections, mine, session, *, own_only=False):
     if not session and notices:
         from .now import quiet
         notice_line = quiet(notices)
+    mine_rows = [pane_entry(row) for group in listed.get("groups", []) for row in group.get("rows", [])]
+    finished = [pane_entry(row) for row in listed.get("finished", [])]
+    summary = listed.get("brief", listed.get("summary", "")) if mine_rows or not finished else "recently finished"
     return {
         "verdict": verdict or None, "verdictReason": reason,
         "needs": needs_rows, "notices": notices, "noticeLine": notice_line,
-        "mine": [pane_entry(row) for group in listed.get("groups", []) for row in group.get("rows", [])],
-        "mineSummary": listed.get("brief", listed.get("summary", "")),
+        "mine": mine_rows + finished, "mineSummary": summary,
         "gates": gates, "notes": notes,
         "roundSummary": " · ".join(filter(None, (
             f"{len(gates)} gate" + ("s" if len(gates) != 1 else "") if gates else "",
             f"{testing_count} testing" if testing_count else "",
         ))) or "idle",
-        "waiting": [dict(row, yours=bool(session and row.get("session") == session), linePlace=row.get("place", i))
+        "waiting": [dict({key: value for key, value in row.items() if key != "requests"},
+                         yours=bool(session and row.get("session") == session), linePlace=row.get("place", i))
                     for i, row in enumerate(waiting[:WAITING_SHOWN], 1)],
         "waitingSummary": f"{len(waiting)} in line",
         "waitingRemainder": f"and {len(waiting) - WAITING_SHOWN} more" if len(waiting) > WAITING_SHOWN else "",

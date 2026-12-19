@@ -2034,6 +2034,8 @@ def environment_view(at, maximum):
         registry = EnvironmentRegistry()
         data = registry.read()
         inventory = registry.summary(data)
+        for profile, item in zip(inventory["registrations"], data["registrations"]):
+            if probe := environment_probe(item, at): profile["probe"] = probe["state"]
     except (OSError, ValueError):
         return {"version": ENVIRONMENT_VERSION, "observedAt": at, "error": "cannot read the environment journal",
                 "reservedSlots": sorted(environment_slots(maximum)) if maximum is not None else None}
@@ -2045,6 +2047,7 @@ def environment_view(at, maximum):
         # Older attempts have no durable admission or job reference. Never infer one from a reused PID or slot.
         first, last = item["history"][0]["at"], item["history"][-1]["at"]
         return {**{key: item[key] for key in ("id", "provider", "profile", "profileRevision", "state", "slots")},
+                **({"dispatch": item["dispatch"]} if attempt_id(item.get("dispatch")) else {}),
                 **attempt_job(item), "beganAt": first, "changedAt": last}
     reserved = {slot for item in live for slot in item["slots"]}
     if maximum is not None:
@@ -2442,6 +2445,20 @@ def environment_doctor_detail(reading, item):
             "untrackedLeases": untracked if type(untracked) is int and untracked >= 0 else item["inUse"]}
 
 
+def environment_probe(item, at):
+    probe = item.get("doctorProbe")
+    checked = None
+    if isinstance(probe, dict) and probe.get("revision") == item["revision"] and \
+            isinstance(probe.get("reason"), str) and probe["reason"] in ENVIRONMENT_PROBE_REASONS and type(probe.get("at")) in (int, float):
+        age = at - probe["at"]
+        fresh = 0 <= age <= ENVIRONMENT_PROBE_MAX_AGE
+        checked = {"at": probe["at"], "state": ("verified" if probe["reason"] == "verified" else "failed")
+                   if fresh else "stale", "reason": ENVIRONMENT_PROBE_REASONS[probe["reason"]] if fresh else
+                   "the last probe observation has expired", "toolVersion": probe.get("toolVersion")
+                   if environment_label(probe.get("toolVersion")) else None}
+    return checked
+
+
 def environment_doctor_inventory(data, at=None):
     """Public diagnostic facts. Baseline fingerprints and PID/liveness identify records without private markers."""
     at = time.time() if at is None else at
@@ -2456,16 +2473,7 @@ def environment_doctor_inventory(data, at=None):
             attempts.append({"id": attempt["id"], "dispatch": attempt["dispatch"], "state": attempt["state"],
                              "profileRevision": attempt["profileRevision"], "ownerPid": owner["pid"] if owner else None,
                              "ownerState": "active" if alive is True else "abandoned" if alive is False else "unknown"})
-        probe = item.get("doctorProbe")
-        checked = None
-        if isinstance(probe, dict) and probe.get("revision") == item["revision"] and \
-                isinstance(probe.get("reason"), str) and probe["reason"] in ENVIRONMENT_PROBE_REASONS and type(probe.get("at")) in (int, float):
-            age = at - probe["at"]
-            fresh = 0 <= age <= ENVIRONMENT_PROBE_MAX_AGE
-            checked = {"at": probe["at"], "state": ("verified" if probe["reason"] == "verified" else "failed")
-                       if fresh else "stale", "reason": ENVIRONMENT_PROBE_REASONS[probe["reason"]] if fresh else
-                       "the last probe observation has expired", "toolVersion": probe.get("toolVersion")
-                       if environment_label(probe.get("toolVersion")) else None}
+        checked = environment_probe(item, at)
         identity = item["baselineId"]
         found.append({"provider": item["provider"], "profile": item["profile"], "revision": item["revision"],
                       "baselineIdentity": hashlib.sha256(identity.encode()).hexdigest() if identity else None,

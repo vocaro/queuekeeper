@@ -72,6 +72,15 @@ class CodexPane(unittest.TestCase):
         self.assertEqual(pane["verdict"]["summary"], "Testing 1 entry.")
         self.assertIsNone(command.pane_sections([{**verdict, "level": "ok"}], [], MINE)["verdictReason"])
 
+    def test_only_a_matching_chat_and_repository_receive_the_guest_reference(self):
+        def sections(name):
+            gate = {"repository": name, "id": "batch", "facts": ["gate"], "environment": {"text": "VM reader #beef"}}
+            return [{"kind": "lists", "groups": [{"id": "testing", "gates": [gate]}]}]
+        for scope in ("reader", "other"):
+            pane = command.pane_sections(sections("reader"), sections(scope), MINE, own_only=True)
+            self.assertEqual("VM reader #beef" in json.dumps(pane), scope == "reader")
+        self.assertNotIn("#beef", json.dumps(command.pane_sections(sections("reader"), [], "", own_only=True)))
+
     def test_the_round_is_queue_wide_even_without_entries_from_this_chat(self):
         gate = {"title": "Current batch", "state": "waiting", "entries": ["other"], "shows": ["other"]}
         testing = {"id": "testing", "rows": [{"id": "other", "title": "Another entry", "session": OTHER}],

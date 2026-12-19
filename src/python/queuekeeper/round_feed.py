@@ -37,8 +37,11 @@ def feed(journal, now, most=ROUNDS):
             running.setdefault(event["round"], {})[(event.get("lane"), event.get("role"))] = at
         elif kind == "gate.ended" and isinstance(event.get("round"), str):
             running.get(event["round"], {}).pop((event.get("lane"), event.get("role")), None)
-            lanes.setdefault(event["round"], []).append({
-                "lane": event.get("lane"), "role": event.get("role"), "status": event.get("status"),
+            # A whole-lane retry has its own log prefix but belongs to the same batch.
+            name = event["round"]
+            if event.get("isolation"): name = name.removesuffix("-whole-rerun")
+            lanes.setdefault(name, []).append({
+                "lane": event.get("lane"), "role": event.get("role"), **trends.gate_result(event),
                 "seconds": event.get("seconds"), "log": os.path.basename(event["log"]) if isinstance(event.get("log"), str) else None})
         elif kind == "test.flaky" and isinstance(event.get("commit"), str):
             flaky.setdefault(event["commit"], []).append({"test": event.get("test"), "issue": event.get("issue")})

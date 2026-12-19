@@ -124,24 +124,31 @@ def admission(reading, role, identifier, names=None):
 def data(repository, query, flow=None):
     """The Farm tab's answer (facts) with what the page draws in its words (present)."""
     answer = facts(repository, query, flow)
-    if repository and (detail := answer.get("admission")): guest_gate(detail, [repository])
+    if repository and (detail := answer.get("admission")): guest_gate(detail, {repository.name: repository})
     return present(answer, getattr(repository, "name", None))
 
 
 def guest_gate(detail, repositories):
     """An active gate can supply its exact link and log; the durable attempt supplies the job identity."""
-    from . import load
-    job = (detail.get("guest") or {}).get("job") or {}
-    repository = next((one for one in repositories if one.name == job.get("repository")), None)
-    if repository is None or not job.get("round") or not job.get("lane"): return
+    from . import each, load
+    guest = detail.get("guest")
+    if not guest or guest["state"] == "released": return
+    job = guest.get("job") or {}
+    if not job.get("repository") and not guest.get("dispatch"): return
+    # A remote receiver may know only the dispatch. The queue view has already matched
+    # dispatch, parent and attempt, even when no job label traveled with the workload.
+    matches = []
     queue = load("queue")
-    current = queue.data(repository, {}).get("round") or {}
-    if current.get("name") != job["round"]: return
-    guest = detail["guest"]
-    gates = [gate for gate in current.get("gates") or [] if gate.get("environmentAttempt") == guest["id"]]
-    if not gates and guest["state"] != "released":
-        gates = [gate for gate in current.get("gates") or [] if gate.get("lane") == job["lane"] and not gate.get("waiting")]
-    if len(gates) == 1: detail["gate"] = gates[0]
+    candidates = repositories if guest.get("dispatch") else {
+        name: repo for name, repo in repositories.items() if name == job["repository"]}
+    for name, state, _ in each(candidates, queue.view):
+        current = (state or {}).get("round") or {}
+        for role, gate in (current.get("gates") or {}).items():
+            match = gate.get("isolation") or {}
+            if match.get("attempt") == guest["id"] and match.get("parentId") == guest.get("parentId"):
+                matches.append((queue.gate(role, gate), {"repository": name, "round": current["round"], "lane": gate.get("lane")}))
+    if len(matches) == 1:
+        detail["gate"], detail["job"] = matches[0]
 
 
 def facts(repository, query, flow=None):
@@ -400,7 +407,7 @@ def admission_words(found):
                                     "or moved to another Mac."}
     guest = found.get("guest")
     if found.get("state") == "guest":
-        job = guest.get("job") or {}
+        job = found.get("job") or guest.get("job") or {}
         shown_guest = guest_words(guest, found, {"state": found.get("inventoryState")})
         gate = found.get("gate") or {}
         rows = [("Host", found.get("host"), None), ("Profile", guest["profile"], None),
@@ -450,7 +457,7 @@ def flow_words(model, repository, hosts=()):
     placements = {}
     for gate in model.get("gates") or []:
         if placement := views.gate_environment(hosts, gate, gate.get("repository"), gate.get("round"), model["gates"]):
-            placements[key(gate)] = placement
+            if placement.get("kind") != "clean-user": placements[key(gate)] = placement
     single = len(model.get("queues") or []) == 1
     def mac_of(gate):
         return next((at for at, mac in enumerate(macs) if any(key(one) == key(gate) for one in mac.get("gates") or [])), len(macs))

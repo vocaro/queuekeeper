@@ -126,8 +126,7 @@ For more details, see the [project configuration guide](doc/user_guide.md#config
 
 ## Dashboards
 
-Queuekeeper shows the queues and the build farm in two places: a web dashboard of everything, and a
-pane in Claude beside the session at work.
+Queuekeeper shows the queues and the build farm on the web and in panes beside the chat in Claude and Codex.
 
 ### Web dashboard
 
@@ -147,10 +146,15 @@ and what landed or came back below main. Under it, **Testing now** shows each ru
 and **Waiting** lists what comes next, in order, with when each may land. New arrivals tested on top of the
 current batch are labeled **Testing ahead**.
 
+For an [isolated lane](doc/user_guide.md#requiring-a-clean-user-or-vm), follow the requested profile,
+parent Mac and attempt from admission through disposal. Select a live VM in **Now** to find it on
+**Farm**. After disposal, **Activity** and **Logs** keep the profile generation and attempt reference.
+Both conversation panes show your chat’s isolated work without a web server.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/dashboard-queue-light.png">
-    <img src="assets/dashboard-queue.png" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast, an entry that came back and a flaky test needing attention, the Queues picture with each project's queue as a column of entries stacked over main and its last landings below, then each run being tested with a ring of how far it has gone and the entry it tests, and three entries waiting, each with when it may land." width="100%">
+    <img src="assets/dashboard-queue.png" alt="The dashboard's Now view across four projects: a one-sentence health verdict with a forecast, an entry that came back and a flaky test needing attention, the Queues picture with each project's queue as a column of entries stacked over main and its last landings below, then a VM running the reader-ui profile on studio.local, a gate waiting for a VM and native gates and the entry it tests, and three entries waiting, each with when it may land." width="100%">
   </picture>
 </p>
 
@@ -208,7 +212,7 @@ claude plugin install queuekeeper@queuekeeper
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/claude-pane-light.png">
-    <img src="assets/claude-pane.png" alt="The Claude pane in the Claude desktop app's side panel, showing all repositories: the verdict in a framed card with a bar to when the queue should clear, a folded line for a flaky test tracked by an issue, this session's two entries, the current round's gates, each in a frame with how long it has run, its usual range shaded and labeled under its bar, how far it has got and when it should end, and the entries waiting, one line each, this session's marked as yours." width="50%">
+    <img src="assets/claude-pane.png" alt="The Claude pane in the Claude desktop app's side panel, showing all repositories: the verdict in a framed card with a bar to when the queue should clear, a folded line for a flaky test tracked by an issue, this session's two entries, a VM testing on studio.local with its profile generation and attempt reference, the gate testing ahead, and the entries waiting, one line each, this session's marked as yours." width="50%">
   </picture>
 </p>
 

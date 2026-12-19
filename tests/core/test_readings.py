@@ -17,6 +17,17 @@ class Readings(unittest.TestCase):
         place.unlink(missing_ok=True)
         self.addCleanup(place.unlink, missing_ok=True)
 
+    def test_parallel_doctor_and_inventory_writes_keep_both_readings(self):
+        from concurrent.futures import ThreadPoolExecutor
+        hosts = [{"role": "here", "environmentView": {"state": "observed"}}]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [pool.submit(readings.store_doctor, f"/repo{i}", [], NOW) for i in range(8)]
+            jobs.append(pool.submit(readings.store_environments, hosts))
+            for job in jobs: job.result()
+        found = readings.kept()
+        self.assertEqual(found["fleet"]["environmentHosts"], hosts)
+        self.assertEqual(len(found["doctor"]), 8)
+
     def test_what_is_stored_is_kept_for_the_next_process_whole(self):
         self.assertEqual(readings.kept(), {})
         readings.store_fleet({"here": {"memory": "normal"}}, {"devices": []}, at=NOW)

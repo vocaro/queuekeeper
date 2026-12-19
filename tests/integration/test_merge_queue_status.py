@@ -550,7 +550,7 @@ class RoundAccount(Fixture):
             mq.status(self.repo, as_json=as_json)
         return json.loads(out.getvalue()) if as_json else out.getvalue()
 
-    def watch(self, began=None):
+    def watch(self, began=None, **options):
         """A GateWatch of a gate lane, and the path of the lane's wait record."""
         queue = mq.Queue(self.repo)
         worker = mq.Worker(queue)
@@ -558,13 +558,28 @@ class RoundAccount(Fixture):
         log = queue.logs / "round-gate.log"
         log.write_text("")
         with patch.object(mq.Worker, "head", return_value="a" * 40):
-            watch = mq.GateWatch(worker, "gate", time.time() - 90 if began is None else began, log)
+            watch = mq.GateWatch(worker, "gate", time.time() - 90 if began is None else began, log, **options)
         self.addCleanup(watch.stopped.set)
         record = mq.lane_wait.path_of(worker.checkout, "gate")
         patcher = patch.dict(os.environ, {mq.lane_wait.VARIABLE: str(record)})
         patcher.start()
         self.addCleanup(patcher.stop)
         return queue, watch
+
+    def test_late_gate_watch_cannot_attach_a_previous_dispatch_to_a_retry(self):
+        request = mq.isolation.addition("clean-vm:reader-ui")
+        queue, first = self.watch(environment=request, dispatch="a" * 32)
+        pending = {"dispatch": first.dispatch, "parentId": "parent", "physicalHost": "studio", "source": "private"}
+        receipt = self.repo / "selection.json"
+        receipt.write_text(json.dumps(pending))
+        with patch.object(mq.isolation_receipts, "path_of", return_value=receipt):
+            gate = self.gate_after_look(queue, first)
+            self.assertEqual(gate["environmentParent"], "parent")
+            self.assertNotIn("source", gate)
+            self.watch(environment=request, dispatch="b" * 32)
+            gate = self.gate_after_look(queue, first)
+            self.assertNotIn("environmentParent", gate)
+            self.assertEqual(gate["environmentDispatch"], "b" * 32)
 
     def gate_after_look(self, queue, watch):
         with patch.object(mq.remote, "dispatched", return_value=None): watch.look()

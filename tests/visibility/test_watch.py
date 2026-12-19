@@ -54,6 +54,18 @@ class View(unittest.TestCase):
                                      "  stacked: gate lane on no Mac yet, 40s",
                                      "    waiting: admission on another Mac, for 30s", "    no output for 20 minutes"])
 
+    def test_guest_phases_and_uncertain_history_wrap_without_private_fields(self):
+        from test_support.environment_views import receipt
+        gate = {"lane": "gate", "isolation": {"kind": "clean-vm", "profile": "reader", "physicalHost": "worker",
+                "state": "preparing", "attempt": "f" * 32, "fresh": False}}
+        recent = entry("y", "failed", "Read", environmentAttempts=[receipt(state="pending")])
+        lines = self.frame({"round": {"gates": {"batch": gate}}, "recent": [recent]}, width=40)
+        self.assertTrue(all(len(line) <= 40 for line in lines))
+        said = " ".join(" ".join(lines).split())
+        for words in ("VM reader", "Last seen", "Preparing", "#ffffffff", "Cleanup uncertain", "no verdict", "qk doctor"):
+            self.assertIn(words, said)
+        self.assertNotIn("secret", said)
+
     def test_entries_show_their_state_their_age_and_where_they_landed(self):
         lines = self.frame({"waiting": [entry("a", "queued", "Add a")], "ungated": ["z"],
                             "recent": [entry("y", "failed", "Break y", settled=NOW - 7300),

@@ -82,7 +82,7 @@ def log_answer(logs, name, directory, journal, now=None):
                 for failure in queue_logs.failures(found, reruns, queue_logs.flaky(journal, log))]
     summary = (found or {}).get("summary")
     return {"schemaVersion": SCHEMA, "name": name, "round": log.get("round"), "commit": log.get("commit"), "lane": log.get("lane"),
-            "status": log.get("status"), "seconds": log.get("seconds"), "mac": log.get("mac"),
+            **trends.gate_result(log), "seconds": log.get("seconds"), "mac": log.get("mac"),
             "outcome": log["outcome"], "size": log["size"], "lines": (found or {}).get("lines"),
             "indexed": found is not None, "summary": summary, "tests": log_index.tests(summary), "failures": failures,
             "reruns": [{"name": one["name"], "test": one["test"], "attempt": one["attempt"], "status": one.get("status")} for one in reruns]}

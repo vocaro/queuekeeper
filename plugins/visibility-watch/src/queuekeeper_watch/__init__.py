@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import sys
 import time
+import textwrap
 
 from queuekeeper import plugins, views
 
@@ -49,10 +50,34 @@ def headline(state):
     return "Idle: nothing is waiting"
 
 
-def gate_lines(state, now):
+def environment_lines(record, width):
+    name = "Clean user" if record.get("kind") == "clean-user" else "VM"
+    status = {"running": "Testing", "disposing": "Verifying disposal", "released": "Disposal confirmed",
+              "quarantined": "Cleanup quarantined, no verdict", "unconfirmed": "Cleanup uncertain",
+              "blocked": "Earlier cleanup uncertain", "unavailable": "No capable executor"}.get(
+                  record["state"], record["state"].capitalize())
+    parts = [f"{name} {record.get('profile', '')}"]
+    if record.get("physicalHost"): parts.append("on " + record["physicalHost"])
+    if record.get("profileRevision"): parts.append(f"generation {record['profileRevision']}")
+    if record.get("fresh") is False: parts.append("Last seen")
+    parts.append(status)
+    if record.get("reason"): parts.append(record["reason"])
+    if record.get("outcome"): parts.append(record["outcome"].replace("-", " "))
+    if "elapsedSeconds" in record: parts.append(span(record["elapsedSeconds"]))
+    if reference := record.get("attempt") or record.get("dispatch"): parts.append("#" + reference[:8])
+    if record.get("next"): parts.append(record["next"])
+    words = " · ".join(parts)
+    return ["    " + line for line in (textwrap.wrap(words, max(1, width - 4)) if width else [words])]
+
+
+def gate_lines(state, now, width=None):
     lines = []
     for role, gate in sorted(((state.get("round") or {}).get("gates") or {}).items()):
         began = gate.get("began")
+        if record := gate.get("isolation"):
+            lines.append(f"  {role}: {gate.get('lane')} lane" + (f", {span(now - began)}" if began else ""))
+            lines.extend(environment_lines(record, width))
+            continue
         lines.append(f"  {role}: {gate.get('lane')} lane on {gate.get('mac') or 'no Mac yet'}"
                      + (f", {span(now - began)}" if isinstance(began, (int, float)) else ""))
         if gate.get("waiting"):
@@ -76,11 +101,23 @@ def frame(name, state, recent_events, now=None, width=None):
     last events, oldest first, said as the journal view says them. A line longer than width is cut to it."""
     now = time.time() if now is None else now
     lines = [f"{name}  {time.strftime('%H:%M:%S', time.localtime(now))}", headline(state)]
-    gates = gate_lines(state, now)
+    gates = gate_lines(state, now, width)
     if gates: lines += ["", "Gates", *gates]
-    if state.get("waiting"): lines += ["", "Queue", *(entry_line(entry, now) for entry in state["waiting"])]
+    if state.get("waiting"):
+        lines += ["", "Queue"]
+        for entry in state["waiting"]:
+            lines.append(entry_line(entry, now))
+            if entry.get("state") == "queued":
+                for request in views.environment_requests(entry): lines.extend(environment_lines(request, width))
+            if entry.get("environmentAttempts") and not any(entry.get("id") in gate.get("entries", [])
+                    for gate in ((state.get("round") or {}).get("gates") or {}).values()):
+                for record in views.environment_history(entry)[-1:]: lines.extend(environment_lines(record, width))
     if state.get("ungated"): lines += ["", f"Ungated on main until the next gate covers them: {', '.join(state['ungated'])}"]
-    if state.get("recent"): lines += ["", "Recent", *(entry_line(entry, now) for entry in reversed(state["recent"][-RECENT:]))]
+    if state.get("recent"):
+        lines += ["", "Recent"]
+        for entry in reversed(state["recent"][-RECENT:]):
+            lines.append(entry_line(entry, now))
+            for record in views.environment_history(entry): lines.extend(environment_lines(record, width))
     if recent_events:
         lines += ["", "Events", *(f"  {words[11:]}" for words in reversed(views.lines("journal", {"events": recent_events})))]
     if width: lines = [line if len(line) <= width else line[:max(0, width - 1)] + "…" for line in lines]
@@ -119,7 +156,11 @@ def main(argv, project=None):
     with contextlib.suppress(KeyboardInterrupt):
         while True:
             size = shutil.get_terminal_size() if live else None
-            lines = frame(place["name"], views.queue(root, kept=False), journal.read(),
+            state = views.snapshot(root)
+            isolated = any(gate.get("environment") or gate.get("environmentAttempt")
+                           for gate in ((state.get("round") or {}).get("gates") or {}).values())
+            fleet = views.kept(root)["fleet"] if isolated else None
+            lines = frame(place["name"], views.queue(root, state=state, fleet=fleet, kept=False), journal.read(),
                           width=size.columns if size else None)
             if size: lines = lines[:max(1, size.lines - 1)]
             print((CLEAR if live else "") + "\n".join(lines), flush=True)

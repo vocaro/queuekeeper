@@ -54,6 +54,8 @@ def described(directory, found, journal, now=None):
             names = {}
     for log in found:
         said = log_index.named(log["name"])
+        if not said and log["name"] in ended and ended[log["name"]].get("isolation"):
+            said = {"lane": ended[log["name"]].get("lane")}
         if not said: continue
         log.update(said)
         if log["lane"] == "rerun":
@@ -62,7 +64,7 @@ def described(directory, found, journal, now=None):
         if log["name"] in began: log["running"] = True
         event = ended.get(log["name"])
         if event:
-            log.update(status=event.get("status"), seconds=event.get("seconds"), mac=trends.mac_name(event.get("mac"), names),
+            log.update(**trends.gate_result(event), seconds=event.get("seconds"), mac=trends.gate_mac(event, names),
                        ended=event.get("time"))
     return judged(found, now)
 
@@ -182,7 +184,10 @@ def read(directory, journal, name, offset=None, before=None, at=None, line=None,
     if end == size and len(chunk) == CHUNK and b"\n" in chunk[:-1]: chunk = chunk[:chunk.rindex(b"\n") + 1]
     text = chunk.decode(errors="replace")
     carry = log_index.carry_at(path, offset, found)
-    log = next((one for one in logs if one["name"] == name), {"name": name, "size": size})
+    log = next((one for one in logs if one["name"] == name), None)
+    if log is None:
+        # An entry can link to an older attempt beyond the list window.
+        log = described(directory, [{"name": name, "size": size, "modified": path.stat().st_mtime}], journal, now)[0]
     reruns = reruns_of(logs, log)
     recorded = flaky(journal, log) if log.get("round") else {}
     answer = {"name": name, "size": size, "offset": offset, "next": offset + len(chunk), "line": line_start(found, offset)[1],
