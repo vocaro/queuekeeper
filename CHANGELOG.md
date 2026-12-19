@@ -12,6 +12,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- A foreground run on another Mac now expects to release the screen its `--time-limit` (or its lane's `timeout`) after it is admitted, not after it took the screen. While it waited for admission behind another project's gate, its lease's expected release ran out, and a driver that stops at that release ended with no time to work. Runs waiting for the screen see the later release. A window the owner agreed on a workstation is never moved (vocaro/queuekeeper#225).
 - The optional local `clean-user` service interface supports one-time account assignment, guarded retirement and journal recovery through a separately deployed account service. `qk farm users add ... --ownership managed` and `qk doctor --isolation` can use that service. A missing provider gives exit 78. The native pilot driver is unverified and the service deployment requires operator approval; no helper is installed by Queuekeeper (vocaro/queuekeeper#565).
 
 - `qk doctor --check-only` reports isolated lane placement, registration and lease evidence without changing isolation state. Use `qk doctor --isolation --host HOST --profile PROFILE --probe` for an admitted disposable probe, or `--repair` for explicit recovery of abandoned attempts. Add `--json` for structured results. A required lane with no eligible host fails doctor. Queue doctor gives the same recovery action. Provider operations remain unavailable until their implementations are enabled (vocaro/queuekeeper#568).

@@ -47,6 +47,9 @@ class Foreground(plugins.Foreground):
             return BUSY
         return None
 
+    def foreground_admitted(self, expected=None):
+        foreground.admitted(foreground.EXPECTED if expected is None else expected)
+
     def overrun_sentence(self, due):
         """What a holder past its expected release, due, has run over, or None."""
         late = foreground.overrun(due)

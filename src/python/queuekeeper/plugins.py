@@ -117,6 +117,10 @@ class Foreground:
         the run may hold it; a hold that long warns unless why gives the reason."""
         return None
 
+    def foreground_admitted(self, expected=None):
+        """The work foreground_held took another Mac's foreground for has been admitted and starts now: its expected
+        seconds count from here, not from when it took the foreground and began to wait for admission."""
+
     def overrun_sentence(self, due):
         """What to say of a holder whose expected release, due as ISO 8601 text, has passed, or None."""
         return None

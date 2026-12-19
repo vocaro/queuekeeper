@@ -5228,8 +5228,10 @@ recorded prompt dates and leaves the macOS consent decision with the owner.
 - **A hold's expected release is what the run can take.** An ad hoc `qk admit --foreground` or
   `qk remote admit --foreground` run expects to release its hold by its own `--time-limit` (2 hours
   by default), and a lane by its `timeout`; only a lane with no timeout falls back to 3 hours. A waiter
-  judges the holder by that. `qk remote foreground` and a waiting run say how long a holder has run past
-  its expected release.
+  judges the holder by that. The time counts again from admission: a run takes the screen first, so its
+  expected release moves later once it is admitted, and a driver that stops at its lease's release has its
+  whole limit to work in. An agreed window on this Mac never moves. `qk remote foreground` and a waiting
+  run say how long a holder has run past its expected release.
 - **Keep one hold short.** A hold expected to last over an hour (`--time-limit` or a lane `timeout`
   above 3,600 seconds) prints a warning at admission, since every other foreground run on that Mac waits
   behind it. Nothing is refused, so recipes keep working. Do work that never uses the screen, such as
