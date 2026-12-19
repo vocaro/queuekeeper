@@ -3270,6 +3270,76 @@ tested. Listing never performs verification. Removing a registration is refused 
 work is active or ownership of a reservation is uncertain. Removal leaves accounts,
 templates, managed bases and tools in place.
 
+### Setting up Tart on a VM host
+
+Only a Mac whose operator wants to host Tart needs this setup. Run it outside a project
+lane or admission. The `--host` selects the physical Mac, and the path and checks below
+refer to that Mac's Queuekeeper login, including when it is a secondary Mac. The profile
+names the intended VM profile. This command prepares only the Tart tool; a VM baseline
+is a separate setup step.
+
+```sh
+qk farm vm setup books-ui-v1 --host worker --plan
+```
+
+Queuekeeper looks for a compatible existing Tart first. It searches the login's
+`Applications`, `.local/bin` and `bin` folders, `/Applications`, and the standard
+Homebrew installation folders under `/opt/homebrew` and `/usr/local`. A manual install
+is supported, including the [upstream release archive](https://tart.run/quick-start/).
+Keep `tart.app` intact and use its `Contents/MacOS/tart` executable. The Mac must have
+Apple Silicon, virtualization support and macOS 13 or later. Discovery reads the CLI's
+version and help, and reports the executable path, SHA-256, origin, commands and run
+options. It does not start or enumerate guests.
+
+To point Queuekeeper at a different existing installation, create `tart-settings.json`
+beside `mac-settings.json` on the receiving Mac, normally in
+`~/Library/Application Support/queuekeeper/`, for example:
+
+```json
+{"executable": "/Applications/tart.app/Contents/MacOS/tart", "allowInstall": false}
+```
+
+Use an absolute executable path. The configured path takes precedence and is the only
+copy considered when it is set. `allowInstall: false` permanently declines Queuekeeper
+archive installation until the operator changes the setting. `enabled: false` disables
+Tart setup and discovery. No project configuration can set these policies. If discovery
+reports a missing or incompatible copy, install or update one yourself and run the plan
+again. Queuekeeper never replaces, updates or removes an external Tart installation.
+
+For an optional Queuekeeper-owned installation, explicitly request the direct archive:
+
+```sh
+qk farm vm setup books-ui-v1 --host worker --install-tart --plan
+qk farm vm setup books-ui-v1 --host worker --install-tart --apply PLAN_ID
+```
+
+Copy `planId` from the first command's JSON into the second command. Review the action,
+release, expected SHA-256, signing team and destination first. Both calls need the same
+options. With a healthy existing copy the action is `use-existing` and no download is
+made, even with `--install-tart`. Otherwise the only supported automatic release is
+Tart 2.43.0. Queuekeeper verifies the archive against the independently published digest,
+extracts ordinary files into a private staging directory, checks the whole bundle's
+Developer ID signature and Gatekeeper assessment, and validates the embedded CLI. It
+requires no Homebrew or other package manager. A changed plan or failed verification
+refuses activation, leaving any prior working copy selected. Repeat the plan after an
+interruption; the host serializes installations. A manual, disabled or unavailable plan
+is a diagnostic; applying it exits 2. A plan itself performs no download.
+
+Use `--network outbound` in both commands if the intended profile needs outbound
+networking. The plan identifies Softnet separately and reports whether the receiving
+login finds it. The archive path neither installs Softnet nor changes network or
+security settings. A later VM setup must establish the actual network isolation and
+any helper's approval before a guest runs.
+
+Queuekeeper-owned software stays under `~/Library/Application Support/queuekeeper/tart/`
+on the selected Mac. The `versions` directory contains its complete versioned bundles,
+and `active.json` selects one generation. For removal, first stop all Tart setup and
+VM work using that installation, including work on any profile sharing the Mac. Then
+remove `active.json` and the Queuekeeper-owned generation directories under `versions`
+on that Mac. Leave the setup lock file and operator settings in place, and do not remove
+external copies or Tart's VM storage. Registration discovery, doctor and ordinary work
+never install Tart. Installing the tool creates no guest or environment registration.
+
 ### Setting up a Mac
 
 The owner prepares each added Mac once:

@@ -1332,6 +1332,32 @@ receiver's locked revision, contract, source and capacity checks. A lost confirm
 leaves the reservation held. These checks grant no permission to execute a lane.
 Use `core.test_farm_environments` for synthetic examples.
 
+### Tart tool setup
+
+`farm_vm` dispatches an explicit `qk farm vm setup` request to the selected parent.
+Like other operator commands it executes before project plugins load. It finds the
+Mac desktop provider's own `tart_host.py` through the toolkit composition and uses
+`remote.ask` to send that standalone program into the receiving Mac's login shell.
+The local command runs the same program. Both ends check operator markers and the
+receiver checks the physical hardware UUID before reading its settings. No request
+accepts a project-provided executable or release. Ordinary registration and capacity
+surveys do not invoke the program.
+
+`Tart.plan` is read-only discovery. It reports the operator policy, platform,
+installation identity and observed CLI capabilities, or the fixed approved release.
+`planId` hashes the canonical JSON of those facts, including the profile, host and
+explicit installation request. `Tart.apply` recomputes it under a per-host setup lock
+before downloading and again before activation. A second setup that observed an older
+state can request a fresh plan. Both the archive digest and the signing requirement
+are pinned in `tart_host.RELEASE` with their upstream sources. Update both when adding
+a release; tests use only synthetic archives, never the real download. The archive
+is unpacked without links or special files, and the app's metadata, signature,
+Gatekeeper assessment and CLI are checked before the new generation is selected with
+an atomic pointer replacement. The prior generation remains on disk. Neither the
+installer nor discovery owns or modifies guest storage. An execution provider must
+still verify its actual environment, network and other capabilities before a run.
+Use `mac_desktop.test_tart_host` for synthetic discovery, installation and dispatch.
+
 ### Checking reads on a farm with several Macs
 
 When the owner has configured two or more other Macs, compare these snapshots from the sending
