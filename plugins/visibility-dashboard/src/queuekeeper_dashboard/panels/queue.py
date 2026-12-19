@@ -13,7 +13,7 @@ from .. import now as sections
 
 TITLE, ORDER = "Now", 10  # the Now tab, whose address is still `queue`
 ENTRY = ("id", "state", "subject", "note", "branch", "submitted", "settled", "landedAs", "why", "front", "noGate")
-GATE = ("lane", "mac", "began", "waiting", "waitingSince", "stuck", "entries")
+GATE = ("lane", "mac", "began", "waiting", "waitingSince", "stuck", "entries", "environmentAttempt", "environment")
 # The ends an entry can come to that the Queues picture shows below main, newest first, LANDED of them a repository.
 SETTLED, LANDED = ("landed", "failed", "conflict"), 5
 # An entry that came back is Home's to mention for this long.
@@ -321,10 +321,11 @@ def combine(parts, now=None, session=None):
     macs_ = []
     for _, found in read:
         for mac in (found.get("flow") or {}).get("macs") or []:
-            if not any(kept["name"] == mac["name"] for kept in macs_): macs_.append({**mac, "gates": []})
+            if not any((kept.get("role") or kept["name"]) == (mac.get("role") or mac["name"]) for kept in macs_):
+                macs_.append({**mac, "gates": []})
     for name, found in read:
         for mac in (found.get("flow") or {}).get("macs") or []:
-            kept = next(kept for kept in macs_ if kept["name"] == mac["name"])
+            kept = next(kept for kept in macs_ if (kept.get("role") or kept["name"]) == (mac.get("role") or mac["name"]))
             kept["gates"] += [{"repository": name, "role": role} for role in mac.get("gates") or []]
     submitted = lambda one: one.get("submitted") or 0
     answer = {"health": verdict(parts),

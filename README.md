@@ -158,11 +158,13 @@ current batch are labeled **Testing ahead**.
 Codex or a person, through its project's queue and the round's gates to the Macs they run on and to
 main. Below it are each Mac's slots and the work running and waiting on it, for every project, with its
 load and memory flagged only when they hold work back, and phone and tablet connections and reservations.
+On Macs with VM profiles, the map follows an assigned gate to its guest. The cards show profile readiness,
+VM slots, active guests and cleanup still awaiting confirmation.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/dashboard-farm-light.svg">
-    <img src="assets/dashboard-farm.svg" alt="The dashboard's Farm tab: the Flow map with its dots moving from Claude, Codex and a person through each project's queue, the rounds' gates and two Macs to main, with two gates waiting for a Mac and an arc back to the agent whose entry came back; then two Macs, each drawn as a laptop or desktop with a badge for its state, its slots in use, its CPU, a shortage of memory, and running and waiting work, plus an iPhone connection and reservation." width="100%">
+    <img src="assets/dashboard-farm.svg" alt="The dashboard's Farm tab: the Flow map with moving dots from agents through queues and gates to two physical Macs, including a gate routed to a VM guest and one waiting for VM capacity. Below, host cards show slots, CPU, memory, registered VM profiles and two guest attempts under the remote Mac, running and waiting work, and an iPhone reservation." width="100%">
   </picture>
 </p>
 

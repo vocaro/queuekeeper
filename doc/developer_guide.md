@@ -3109,6 +3109,13 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
   and the MCP server do.
 - **The Farm tab** reads the Macs and devices through `views.fleet`, which keeps what it read for every process
   (`readings.store_fleet`) and lets the last conditions stand when the Macs cannot be read again.
+  A receiver with a VM registry adds `environmentInventory` to its admission survey. The statement of physical
+  slot charges comes from the same journal snapshot as the profile and attempt facts; a durable reservation overlays
+  an otherwise free slot. `environment_views` validates the receiver's public data, applies the placement rules,
+  and supplies `environmentView` under the existing host in `views.macs`. The kept fleet carries those same facts
+  in `environmentHosts`, with their original observation time. An unreachable parent retains a stale reading;
+  a released attempt occupies no live capacity. Gates match the attempt's durable identity or its unique recorded
+  repository, round and lane. Provider identity, source paths, login data and private receipt fields stay on the host.
 - **The dashboard's own plumbing** reads through views too: `views.snapshot` and `views.journal` for each
   repository's queue, `views.kept` for the readings `qk dashboard now` takes without asking a Mac, `views.place`
   for the repository a folder is in, `views.about` for the About page's commit, and `views.range_words` to say a

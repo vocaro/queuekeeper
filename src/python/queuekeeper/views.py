@@ -16,7 +16,7 @@ renamed or removed, without raising SCHEMA."""
 import os
 import time
 
-from . import __version__, health, host_health, landing_estimate, lane_timing, plugins, readings, resources, round_feed, \
+from . import __version__, environment_views, health, host_health, landing_estimate, lane_timing, plugins, readings, resources, round_feed, \
     trends as figures
 
 SCHEMA = 1
@@ -37,7 +37,7 @@ def devices():
             "devices": [{**row, "standing": health.device_standing(row)} for row in found.get("devices") or []]}
 
 
-def macs(read=None, read_conditions=None):
+def macs(read=None, read_conditions=None, *, previous=None, now=None):
     """The farm's Macs: each one's admission reading (resources.admissions_now: name, role, state, reasons, limits,
     slots, holders, waiters), with what the core judges of it. Each holder and waiter carries its admissionKind,
     ordinary, wholeHost or exclusive (resources.admission_kind), and its slug, a short ref-safe name for it
@@ -52,7 +52,8 @@ def macs(read=None, read_conditions=None):
     read and read_conditions read the admission reading and the conditions, by default as `qk` does; a reading that
     fails leaves the answer's read false with its error, and conditions that fail leave them None."""
     from . import merge_queue
-    read = read or (lambda: resources.admissions_now(here_only=any(os.environ.get(name) for name in ISOLATED)))
+    read = read or (lambda: resources.admissions_now(here_only=any(os.environ.get(name) for name in ISOLATED), include_paused=True))
+    if previous is None: previous = (readings.kept().get("fleet") or {}).get("environmentHosts") or []
     error, reading, conditions = None, None, None
     try: reading = read()
     except Exception as failure:  # noqa: BLE001 - a reading that fails is unknown, never idle
@@ -60,19 +61,34 @@ def macs(read=None, read_conditions=None):
     try: conditions = (read_conditions or readings.read_detail)()
     except Exception:  # noqa: BLE001 - the Macs' conditions are then not known
         conditions = None
+    now = time.time() if now is None else now
     hosts = []
     for found in (reading or {}).get("hosts") or []:
+        old = next((item.get("environmentView") for item in previous if
+                    (found.get("id") and found["id"] == item.get("id")) or
+                    (found.get("role") == item.get("role") == "here")), None)
+        environment = environment_views.received(found, now, old)
+        # Paused Macs were absent from the ordinary admissions view. Include them only for registered environments.
+        if found.get("paused") and not environment: continue
+        if environment and environment.get("state") == "observed" and not environment.get("profiles") and not environment.get("attempts"):
+            environment = None
+            if found.get("paused"): continue
+        found = {key: value for key, value in found.items() if key != "environmentInventory"}
         condition = (conditions or {}).get(found.get("role"))
         holders = [{**one, "admissionKind": resources.admission_kind(one), "slug": merge_queue.admission_slug(one)}
                    for one in found.get("holders") or []]
-        waiters = [{**one, "admissionKind": resources.admission_kind(one), "slug": merge_queue.admission_slug(one),
+        waiters = [{**{key: value for key, value in one.items() if key not in ("environment", "environmentJob")},
+                    **environment_views.waiter_fields(one), "admissionKind": resources.admission_kind(one), "slug": merge_queue.admission_slug(one),
                     "brief": resources.waiting_brief(one["reason"]) if one.get("reason") else None}
                    for one in found.get("waiters") or []]
         hosts.append({**found, **({"holders": holders} if "holders" in found else {}),
                       **({"waiters": waiters} if "waiters" in found else {}),
+                      **({"environmentView": environment} if environment else {}),
                       "condition": condition, "standing": host_health.standing(found.get("state"), condition),
                       "holdingBack": host_health.holding_back(condition) if condition else [],
                       "overLimit": host_health.over_limit(condition)})
+    if any(host.get("paused") for host in hosts):
+        hosts = [host for host in hosts if host.get("state") != "notConfigured"]
     return {"schemaVersion": SCHEMA, "error": error, "read": reading is not None, "hosts": hosts, "conditions": conditions,
             "unread": [found["name"] for found in hosts if found.get("state") not in ("observed", "notConfigured")],
             "heldBack": {found["name"]: found["holdingBack"] for found in hosts if found["holdingBack"]}}
@@ -88,16 +104,45 @@ def fleet(last=None, read_macs=None, read_devices=None):
     kept}, kept saying whether the conditions were kept."""
     found = (read_macs or macs)()
     if found["read"] and found["conditions"] is None and last:
-        found = macs(lambda: {"hosts": found["hosts"]}, lambda: last)
+        hosts = []
+        for host in found["hosts"]:
+            condition = last.get(host.get("role"))
+            hosts.append({**host, "condition": condition, "standing": host_health.standing(host.get("state"), condition),
+                          "holdingBack": host_health.holding_back(condition) if condition else [],
+                          "overLimit": host_health.over_limit(condition)})
+        found = {**found, "hosts": hosts, "conditions": last,
+                 "heldBack": {host["name"]: host["holdingBack"] for host in hosts if host["holdingBack"]}}
     try: inventory = (read_devices or devices)()
     except Exception as error:  # noqa: BLE001 - the devices are then unknown, with why
         inventory = {"schemaVersion": SCHEMA, "error": str(error) or type(error).__name__, "devices": []}
     kept = False
+    environments = environment_hosts(found)
     if found["conditions"] is not None:
-        try: readings.store_fleet(found["conditions"], inventory)
+        try: readings.store_fleet(found["conditions"], inventory, environment_hosts=environments)
         except OSError: pass
         else: kept = True
+    elif environments:
+        try: readings.store_environments(environments)
+        except OSError: pass
     return {"schemaVersion": SCHEMA, "macs": found, "devices": inventory, "kept": kept}
+
+
+def environment_hosts(found):
+    """Keep only the environment facts with their physical parent, not a second admissions reading."""
+    if not found.get("read"): return None
+    return [{key: host[key] for key in ("name", "role", "id", "environmentView") if key in host}
+            for host in found.get("hosts", []) if "environmentView" in host]
+
+
+def gate_environment(hosts, found, repository, round_, peers=()):
+    """One gate's observed guest or wait, when the receiver can identify it."""
+    return environment_views.gate(hosts, found, repository, round_, peers)
+
+
+def age_environment_hosts(hosts, *, lost=False):
+    """Let last-known guests stand, but never present an expired reading as current."""
+    return [{**host, "environmentView": environment_views.age(host["environmentView"], time.time(), lost=lost)}
+            if "environmentView" in host else host for host in hosts]
 
 
 def snapshot(root, recent=20):
@@ -113,7 +158,11 @@ def kept(*roots, begin=None):
     for each of roots. When they are old for roots, a reading starts in a process of its own (by begin, if given),
     which the next to ask has."""
     found = readings.ask(list(roots), begin=begin)
-    return {"schemaVersion": SCHEMA, "fleet": found.get("fleet"),
+    fleet = found.get("fleet")
+    if fleet and fleet.get("environmentHosts"):
+        fleet = {**fleet, "environmentHosts": [{**host, "environmentView": environment_views.age(host["environmentView"], time.time())}
+                                               for host in fleet["environmentHosts"]]}
+    return {"schemaVersion": SCHEMA, "fleet": fleet,
             "doctor": {str(root): readings.doctor_of(found, root) for root in roots}}
 
 
@@ -350,12 +399,28 @@ def lines(name, answer):
         found = []
         for host in answer["hosts"]:
             slots = host.get("slots") or []
-            used = sum(1 for slot in slots if slot.get("holder"))
+            used = sum(1 for slot in slots if slot.get("holder") or slot.get("environmentReserved"))
             line = f"{host['name']}: {host.get('state')}; standing {host['standing']}"
             if slots: line += f"; {used} of {(host.get('limits') or {}).get('slotsMax') or len(slots)} slots held"
             if host["holdingBack"]: line += f"; held back by {', '.join(host['holdingBack'])}"
             if host.get("reasons"): line += f"; {'; '.join(host['reasons'])}"
             found.append(line)
+            if environment := host.get("environmentView"):
+                found.append(f"  VM inventory: {environment['state']}" + (f"; {environment['reason']}" if environment.get("reason") else ""))
+                capacity = environment.get("capacity")
+                if capacity: found.append(f"  VM slots: {capacity['used']} of {capacity['limit']} (last observed)")
+                for profile in environment.get("profiles", []):
+                    contract = profile["contract"]
+                    found.append(f"  VM {profile['profile']}: {profile['state']}; {profile['inUse']} of {profile['capacity']} leases; "
+                                 f"revision {profile['revision']}; {contract.get('os') or 'OS unknown'}, {contract.get('toolchain') or 'toolchain unknown'}")
+                    if profile.get("reason"): found.append(f"    {profile['reason']}")
+                    if profile.get("next"): found.append(f"    Next check: {profile['next']}")
+                for attempt in environment.get("attempts", []):
+                    if attempt["state"] == "released": continue
+                    job = attempt.get("job") or {}
+                    owner = " / ".join(job[key] for key in ("repository", "round", "lane") if key in job) or "job unknown"
+                    found.append(f"    guest {attempt['id']}: {attempt['profile']} {attempt['state']}, {owner}, "
+                                 f"{resources.duration(attempt['elapsedSeconds'])}; admission {attempt.get('admission') or 'unknown'}")
         return found
     if name == "about":
         return [f"Queuekeeper {answer['version']}" + (f" at {answer['commit'][:12]} from {answer['checkout']}" if answer["commit"] else "")]

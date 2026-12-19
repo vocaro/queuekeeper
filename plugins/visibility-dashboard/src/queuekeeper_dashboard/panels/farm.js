@@ -11,12 +11,16 @@
     const svg = QK.svg, W = 900, PITCH = 62, NODE = 50, TOP = 28, single = model.single;
     const X = { agents: [0, 168], queue: [214, 136], round: [396, 176], farm: [618, 176], main: [840, 60] };
     const { queues, agents, gates, macs, back } = model;
-    const rows = Math.max(2, agents.length, gates.length, macs.length, single ? 0 : queues.length), body = rows * PITCH - (PITCH - NODE);
+    const CHILD = 38, macHeight = one => NODE + (one.children || []).length * CHILD;
+    const farmHeight = macs.reduce((sum, one) => sum + macHeight(one) + PITCH - NODE, 0) - (PITCH - NODE);
+    const rows = Math.max(2, agents.length, gates.length, macs.length, single ? 0 : queues.length);
+    const body = Math.max(rows * PITCH - (PITCH - NODE), farmHeight);
     const height = TOP + body + (back ? 30 : 8), first = count => TOP + (body - (count * PITCH - (PITCH - NODE))) / 2;
     const fit = (value, most) => (value = String(value || "")).length > most ? value.slice(0, most - 1) + "…" : value;
     const text = (x, y, value, kind, anchor) => svg("text", { x, y, class: kind || null, "text-anchor": anchor || null }, value);
     const box = (x, y, width, tall, kind) => svg("rect", { x, y, width, height: tall, rx: 8, class: "node " + (kind || "") });
-    const link = (to, tip, ...children) => svg("a", { href: QK.target(to, context) }, svg("title", null, tip), ...children);
+    const link = (to, tip, ...children) => svg("a", { href: QK.target(to, context),
+      "data-vm-focus": to.to === "admission" ? "map-" + to.host + "-" + to.admission : null }, svg("title", null, tip), ...children);
     const edges = [], dots = [], nodes = [];
     function edge(x1, y1, x2, y2, kind, live) {
       const middle = (x1 + x2) / 2, name = "flow-edge-" + (edges.length + 1), seconds = 1.6 + edges.length % 3 * 0.4;
@@ -70,21 +74,35 @@
     });
     // The Macs, each with a cell for every slot it can open
     if (!macs.length) nodes.push(box(fx, first(1), fw, NODE, "idle"), text(fx + 12, first(1) + 30, model.noMacs, "sub"));
-    macs.forEach((one, index) => {
-      const y = first(macs.length) + index * PITCH;
+    let farmY = TOP + (body - farmHeight) / 2;
+    const hostAnchors = [];
+    macs.forEach(one => {
+      const y = farmY;
+      hostAnchors.push(y + NODE / 2);
+      farmY += macHeight(one) + PITCH - NODE;
       const cells = one.read ? Array.from({ length: one.cells }, (_, cell) => svg("rect", { x: fx + 12 + cell * 13, y: y + 30, width: 10, height: 10,
         rx: 2.5, class: "cell" + (cell < one.used ? " held" : "") })) : [text(fx + 12, y + 40, one.stateSaid, "sub warning")];
       nodes.push(link(model.farm, one.name, box(fx, y, fw, NODE, one.running ? "running" : ""),
         text(fx + 12, y + 20, fit(one.short, 16), "name"),
         one.read ? text(fx + fw - 10, y + 20, one.usedSaid, "sub", "end") : null, cells));
       one.edges.forEach(found => edge(rx + rw, gateY[found.gate] + NODE / 2, fx, y + NODE / 2, "test", found.live));
+      (one.children || []).forEach((child, index) => {
+        const cy = y + NODE + index * CHILD, cx = fx + (child.kind === "guest" ? 20 : 10), cw = fx + fw - cx;
+        const drawn = [box(cx, cy + 3, cw, CHILD - 5, child.kind === "guest" ? "guest" : "profile"),
+          text(cx + 9, cy + 16, fit(child.title, 21), "name"), text(cx + 9, cy + 30, fit(child.sub, 25), "sub")];
+        nodes.push(child.link ? link(child.link, child.tip, drawn) : svg("g", null, svg("title", null, child.tip), drawn));
+        child.edges.forEach(found => edge(rx + rw, gateY[found.gate] + NODE / 2, cx, cy + CHILD / 2, "test", found.live));
+      });
     });
     // Main, where what passes lands
     const mainY = TOP + body / 2 - 35;
     nodes.push(link(model.main, "Landed today", box(mx, mainY, mw, 70, "main"),
       text(mx + mw / 2, mainY + 18, "main", "name good", "middle"), text(mx + mw / 2, mainY + 46, model.landed, "big small", "middle"),
       text(mx + mw / 2, mainY + 62, "landed", "sub", "middle")));
-    edge(macs.length ? fx + fw : rx + rw, TOP + body / 2, mx, TOP + body / 2, "land", false);
+    const mid = TOP + body / 2;
+    const from = macs.some(one => (one.children || []).length) ? hostAnchors.reduce((nearest, y) =>
+      Math.abs(y - mid) < Math.abs(nearest - mid) ? y : nearest, hostAnchors[0]) : mid;
+    edge(macs.length ? fx + fw : rx + rw, from, mx, mid, "land", false);
     // What came back, as an arc from the rounds to whoever sent it
     if (back) {
       // It leaves the foot of the rounds' lowest node, which may stand above the foot of a taller column, runs level
@@ -103,6 +121,7 @@
 QK.panel("farm", {
   render(element, data, context) {
     const h = QK.h;
+    const focused = element.contains(document.activeElement) ? document.activeElement.getAttribute("data-vm-focus") : null;
     if (data.admission) {
       const one = data.admission;
       return QK.fill(element,
@@ -184,6 +203,28 @@ QK.panel("farm", {
       return h("div", { class: "slots" }, found.cells.map(cell => h("span", {
         class: "slot" + (cell.held ? " held " + hue(cell.project) : "") + (cell.guaranteed ? " always" : ""), title: cell.title })));
     }
+    function environments(found) {
+      const inventory = found.environments;
+      if (!inventory) return null;
+      const profiles = inventory.profiles.map(profile => h("li", { class: "vm-profile" },
+        h("div", { class: "vm-heading" }, h("span", { class: "vm-glyph", "aria-hidden": "true" }, "▣"),
+          h("b", { class: "wrap" }, "VM ", profile.name), h("span", { class: "pill" + (profile.warning ? " warning" : "") }, profile.status)),
+        h("p", { class: "sub wrap" }, profile.sub, " · ", profile.capacity),
+        profile.verified ? h("p", { class: "sub wrap" }, profile.verified) : null,
+        profile.reason ? h("p", { class: "sub wrap warning" }, profile.reason) : null,
+        profile.next ? h("p", { class: "sub wrap" }, h("code", null, profile.next)) : null,
+        profile.guests.length ? h("ul", { class: "vm-guests" }, profile.guests.map(guest => h("li", null,
+          h("a", { href: QK.target(guest.link, context), class: "vm-guest", "data-vm-focus": "card-" + found.role + "-" + guest.id }, h("b", null, guest.title),
+            h("span", { class: "sub wrap" }, guest.jobSaid), h("span", { class: guest.warning ? "warning" : "sub" }, guest.status),
+            h("span", { class: "sub" }, guest.elapsed))))) : h("p", { class: "sub" }, profile.empty)));
+      const list = h("ul", { class: "vm-profiles" }, profiles);
+      const folds = context.state.vmProfiles || (context.state.vmProfiles = new Set());
+      const fold = h("details", { open: folds.has(found.role) }, h("summary", { "data-vm-focus": "fold-" + found.role }, inventory.foldTitle), list);
+      fold.addEventListener("toggle", () => { if (fold.open) folds.add(found.role); else folds.delete(found.role); });
+      return h("section", { class: "vm-inventory" }, h("h3", { class: "label" }, inventory.slots),
+        inventory.reason ? h("p", { class: "sub wrap warning" }, inventory.reason) : null,
+        inventory.next ? h("p", { class: "sub wrap" }, h("code", null, inventory.next)) : null, inventory.fold ? fold : list);
+    }
     function mac(found) {
       return h("div", { class: "card mac" },
         h("div", { class: "machead" }, icon(found.icon),
@@ -193,6 +234,7 @@ QK.panel("farm", {
         found.read ? [cells(found), h("div", { class: "sub" }, found.guaranteedSaid)]
           : found.reasons.map(reason => h("p", { class: "sub wrap" }, reason)),
         condition(found.condition),
+        environments(found),
         found.holders.length ? [h("h3", { class: "label" }, "Running"), h("ul", { class: "rows pairs work" }, found.holders.map(work))] : null,
         found.waiters.length ? [h("h3", { class: "label" }, "Waiting"), h("ul", { class: "rows pairs work" }, found.waiters.map(work))] : null,
         found.empty && !found.holders.length && !found.waiters.length ? h("p", { class: "sub" }, found.empty) : null);
@@ -201,7 +243,7 @@ QK.panel("farm", {
     // The Flow map heads the tab: every repository's, or this one's.
     const flow = data.flow ? h("div", { class: "card" }, h("h2", null, "Flow", h("span", { class: "muted" }, data.flow.heading)),
       h("div", { class: "flow-map" }, flowMap(data.flow, context, context.repository ? {} : hues))) : null;
-    QK.fill(element, flow, data.macs ? h("div", { class: "columns" }, data.macs.map(mac))
+    QK.fill(element, flow, data.macs ? h("div", { class: "columns farm-macs" }, data.macs.map(mac))
         : h("div", { class: "card" }, h("h2", null, "Macs"), h("p", { class: data.error ? "danger wrap" : "muted" }, data.macsMissing)),
       h("div", { class: "card" }, h("h2", null, "Devices", record.checked ? h("span", { class: "muted" }, QK.said(record.checked)) : null),
         record.reading ? h("p", { class: "sub" }, record.reading) : [
@@ -216,6 +258,10 @@ QK.panel("farm", {
               h("span", { class: "pill", title: device.reservationTitle }, device.reservationSaid))))) : record.empty ? h("p", { class: "sub" }, record.empty) : null,
         ]),
       data.read ? h("p", { class: "sub" }, QK.said(data.read)) : null);
+    if (focused) {
+      const replacement = [...element.querySelectorAll("[data-vm-focus]")].find(one => one.getAttribute("data-vm-focus") === focused);
+      if (replacement) replacement.focus({ preventScroll: true });
+    }
   },
 });
 })();

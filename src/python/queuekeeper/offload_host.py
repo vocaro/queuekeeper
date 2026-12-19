@@ -1990,8 +1990,55 @@ def attempt_event(item, state, detail):
 
 def attempt_public(item):
     """Attach by dispatch or attempt ID without disclosing private ownership or provider identity."""
-    return {key: item[key] for key in ("id", "dispatch", "parentId", "provider", "profile", "profileRevision",
-            "revision", "state", "result", "history")}
+    return {**{key: item[key] for key in ("id", "dispatch", "parentId", "provider", "profile", "profileRevision",
+                                         "revision", "state", "result", "history")}, **attempt_job(item)}
+
+
+def attempt_job(item):
+    """Optional durable admission and job references; old attempts may have neither."""
+    job = item.get("job")
+    return {**{key: item[key] for key in ("admission", "request") if attempt_id(item.get(key))},
+            "job": {key: value for key, value in (job if isinstance(job, dict) else {}).items()
+                    if key in ("repository", "round", "lane") and environment_label(value)}}
+
+
+def environment_job(origin, lane=None):
+    """Only identifiers needed to relate a guest to a queue, with no checkout or login information."""
+    origin = origin if isinstance(origin, dict) else {}
+    round_ = re.match(r"round ([a-zA-Z0-9_.-]+)(?: |$)", str(origin.get("queue") or ""))
+    return {key: value for key, value in (("repository", origin.get("repository")),
+            ("round", round_[1] if round_ else None), ("lane", lane)) if environment_label(value)}
+
+
+def environment_view(at, maximum):
+    """Read one journal snapshot for admission and visibility. No provider calls or private fields."""
+    directory = admission_directory()
+    if not ((directory / ENVIRONMENTS).exists() or (directory / ENVIRONMENT_ATTEMPT_MARKER).exists()): return {}
+    try:
+        registry = EnvironmentRegistry()
+        data = registry.read()
+        inventory = registry.summary(data)
+    except (OSError, ValueError):
+        return {"version": ENVIRONMENT_VERSION, "observedAt": at, "error": "cannot read the environment journal",
+                "reservedSlots": sorted(environment_slots(maximum)) if maximum is not None else None}
+    attempts = list(data.get("attempts", {}).values())
+    live = [item for item in attempts if item["state"] != "released"]
+    recent = sorted((item for item in attempts if item["state"] == "released"),
+                    key=lambda item: item["history"][-1]["at"], reverse=True)[:20]
+    def public(item):
+        # Older attempts have no durable admission or job reference. Never infer one from a reused PID or slot.
+        first, last = item["history"][0]["at"], item["history"][-1]["at"]
+        return {**{key: item[key] for key in ("id", "provider", "profile", "profileRevision", "state", "slots")},
+                **attempt_job(item), "beganAt": first, "changedAt": last}
+    reserved = {slot for item in live for slot in item["slots"]}
+    if maximum is not None:
+        excess = sum(slot >= maximum for slot in reserved)
+        reserved = {slot for slot in reserved if slot < maximum}
+        reserved.update([slot for slot in range(maximum) if slot not in reserved][:excess])
+    try: placement = environment_placement(data) if inventory["registrations"] else None
+    except (OSError, ValueError): placement = {"error": "cannot read the environment resource budget"}
+    return {**inventory, "observedAt": at, "attempts": [public(item) for item in [*live, *recent]],
+            "placement": placement, "reservedSlots": sorted(reserved)}
 
 
 class EnvironmentRegistry:
@@ -3368,6 +3415,14 @@ def admissions_now(at=None):
             waiting.append(waiter_reading({}, record, record.get("queueKind") or "ordinary", None, process, at, hold))
         reading["waiters"] = sorted(waiting, key=lambda waiter: -(waiter["waitedSeconds"] or 0))
     reading["checkpoints"] = checkpoint_readings(directory, reasons)
+    if inventory := environment_view(at, maximum):
+        reading["environmentInventory"] = inventory
+        # The journal remains authoritative after a supervisor disappears. Overlay its charges on the same slots,
+        # never add a second slot for a guest whose ordinary admission still holds that slot.
+        if reading["slots"] is not None:
+            for slot in reading["slots"]:
+                if slot["slot"] in (inventory.get("reservedSlots") or []) and not slot["holder"]:
+                    slot["environmentReserved"] = True
     if reasons: reading["state"] = "partial"
     return bounded(reading)
 
@@ -3403,6 +3458,10 @@ def waiter_reading(waiter, record, kind, position, process, at, hold):
     withdrawable = (process == "running" and bool(record.get("withdrawOwner") or waiter.get("withdrawOwner"))
                     and waiter.get("request") == request and waiter.get("withdrawRequested") is not True
                     and not offered)
+    environment = record.get("environment")
+    try: provider, profile = environment_key(environment["provider"], environment["profile"])
+    except (KeyError, TypeError, ValueError): environment = None
+    else: environment = {"provider": provider, "profile": profile}
     return {"identity": waiter.get("identity") or record.get("identity"), "request": request, "kind": kind,
             **({"withdrawable": True} if withdrawable else {}), **({"offered": True} if offered else {}),
             "model": record.get("model") is True, "label": str(waiter.get("label") or record.get("label") or "an unnamed request")[:160],
@@ -3415,7 +3474,8 @@ def waiter_reading(waiter, record, kind, position, process, at, hold):
             # before its first refusal; one that has not is away, its place kept.
             "away": not record and (kept or seen is None or at - seen > NOW_STALE),
             "lastAskedSeconds": None if asked is None else round(max(0.0, at - asked), 1),
-            "holdsBack": None if record or seen is None else at - seen < hold, **({"lane": lane} if lane else {})}
+            "holdsBack": None if record or seen is None else at - seen < hold, **({"lane": lane} if lane else {}),
+            **({"environment": environment} if environment else {})}
 
 
 def origin_of(found):
@@ -3433,6 +3493,8 @@ def bounded(reading):
     for key in ("waiters", "holders", "slots", "checkpoints"):
         while reading.get(key) and len(json.dumps(reading)) > NOW_BYTES:
             reading[key] = reading[key][:len(reading[key]) // 2]
+    if len(json.dumps(reading)) > NOW_BYTES and reading.get("environmentInventory"):
+        reading["environmentInventory"] = {"version": ENVIRONMENT_VERSION, "error": "environment inventory exceeded the survey limit"}
     reading["state"] = "partial"
     reading["reasons"] = [*reading["reasons"], f"the reading was cut to {NOW_BYTES} bytes"]
     return reading

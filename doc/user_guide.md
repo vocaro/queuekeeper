@@ -5713,6 +5713,16 @@ qk serve ../other-project # show another repository too
 | Activity | Each round, newest first, with how each entry ended and links to every lane's log |
 | Logs | A log with its failures marked and its passing suites folded; reached from any lane, failure or entry |
 
+On the Farm tab, a Mac with registered VM profiles shows the host's VM budget, each profile's
+verification, contract and readiness, and its disposable guests. A guest's host slots are the same
+slots already shown on the Mac. Select a guest in its card or the Flow map to see its opaque attempt
+reference, phase, elapsed time and available admission, gate and log links. A gate waiting for a VM
+has no guest destination yet. A quarantined guest retains its reservation until disposal is confirmed.
+When a receiver is unreachable or its last inventory is stale, the tab labels its last-known guests
+and usage accordingly. The latest reading also retains references to recent released attempts, which
+no longer occupy slots. Check profile and budget refusals with `qk farm vm list --json`. These views
+read the host's registration and journal without starting a guest or probing a desktop.
+
 - It shows every repository whose queue has run while the feature was on. The picker in the
   header narrows any tab to one.
 - It is light or dark as the browser's setting is.
