@@ -12,6 +12,7 @@ from unittest.mock import patch
 import host_isolation
 from queuekeeper import cli, environment_attempts, isolated_execution as execution, isolation, merge_queue, offload_host as host, remote, resources
 from test_support.environments import AdmissionMac, Provider
+from queuekeeper import isolation_receipts
 
 
 REQUIREMENT = {'kind': 'clean-vm', 'profile': 'books-ui-v1'}
@@ -34,10 +35,14 @@ with host_isolation.unrecorded():
 
 
 class Receiver(Provider):
+    provider_version = "fixture-v1"
+
     def __init__(self, base):
         super().__init__()
         self.base = base
         self.wrong = False
+        self.missing = False
+        self.uncertain = False
         self.write_back = False
         self.interrupt = False
         self.markers = []
@@ -66,7 +71,7 @@ class Receiver(Provider):
     def dispose(self, attempt, *, timeout):
         self.compare(attempt)
         self.step("dispose", timeout)
-        self.resource = None
+        if not self.uncertain: self.resource = None
 
     def run_workload(self, attempt, workload, *, timeout, canceled, emit):
         self.compare(attempt)
@@ -98,6 +103,7 @@ class Receiver(Provider):
         directory = self.directory / 'project/.build/queuekeeper/install'
         files = execution.collect_files(directory, root=self.directory)
         if self.write_back: files['../project-tracked'] = b'overwrite'
+        if self.missing: files.pop('source.json', None)
         return {'attempt': 'stale' if self.wrong else attempt['id'], 'workload': self.workload.identity(), 'files': files}
 
 
@@ -193,13 +199,30 @@ def register():
             self.assertEqual(self.invoke('run', '--here', 'install'), 78)
             load.assert_not_called()
         with patch.object(remote, 'isolated_placement', return_value=self.place(self.mac)), \
-                self.assertRaises(isolation.Unavailable):
+                patch.object(execution, 'provider_for', return_value=None), self.assertRaises(isolation.Unavailable):
             merge_queue.check_landing(self.root, self.project, self.project, lambda: ['work.py'])
         plan = {'root': str(self.root), 'project': {'directory': self.root.name, 'repository': '.git',
                 'commit': self.git(self.root, 'rev-parse', 'HEAD')}, 'work': ['run', '--here', 'install']}
         with self.assertRaises(host.Refusal): host.refuse_isolated_dispatch(plan)
         self.assertEqual(self.backend.events, [])
         self.assertFalse((self.root / 'seen').exists())
+
+    def test_queue_executes_the_whole_lane_and_keeps_parent_receipt(self):
+        dispatch = 'a' * 32
+        with patch.object(remote, 'isolated_placement', return_value=self.place(self.mac)),                 contextlib.redirect_stdout(StringIO()), host_isolation.unrecorded():
+            self.assertEqual(merge_queue.check_landing(self.root, self.project, self.project, lambda: ['work.py']),
+                             {'install': isolation.requirement('install', REQUIREMENT)})
+            self.assertEqual(execution.queue_main(str(self.root), str(cli.TOOLKIT_ROOT), 'install',
+                                                  'clean-vm:books-ui-v1', dispatch, '{}'), 0, self.backend.output)
+        receipt = json.loads(isolation_receipts.path_of(self.root, dispatch).read_text())
+        self.assertEqual(receipt['state'], 'released')
+        self.assertEqual(receipt['cleanup'], 'confirmed')
+        self.assertEqual(receipt['parentId'], self.mac['id'])
+        self.assertEqual(receipt['profileRevision'], self.first['revision'])
+        self.assertEqual(receipt['providerVersion'], 'fixture-v1')
+        self.assertEqual(receipt['tests']['executed'], 1)
+        self.assertFalse((self.root / 'seen').exists())
+        self.assertEqual(self.backend.events.count('dispose'), 1)
 
     def test_wrong_result_and_write_back_have_no_verdict_and_dispose(self):
         self.backend.wrong = True
@@ -208,6 +231,34 @@ def register():
         self.assertEqual(self.invoke('run', '--here', 'install'), 3)
         self.assertEqual(self.backend.events.count('dispose'), 2)
         self.assertFalse((self.root / 'project-tracked').exists())
+
+    def test_missing_receipt_has_no_verdict_even_after_disposal(self):
+        self.backend.missing = True
+        self.assertEqual(self.invoke('run', '--here', 'install'), 3)
+        self.assertEqual(self.backend.events.count('dispose'), 1)
+        path, = (remote.store(self.root) / 'isolated-attempts').glob('*.json')
+        receipt = json.loads(path.read_text())
+        self.assertEqual(receipt['cleanup'], 'confirmed')
+        self.assertEqual(receipt['outcome'], 'no-verdict')
+
+    def test_uncertain_teardown_prevents_a_duplicate_dispatch(self):
+        self.backend.uncertain = True
+        self.assertEqual(self.invoke('run', '--here', 'install'), 3)
+        self.assertEqual(self.invoke('run', '--here', 'install'), 3)
+        self.assertEqual(self.backend.events.count('create'), 1)
+        attempt, = self.registry.read()['attempts'].values()
+        self.assertEqual(attempt['state'], 'quarantined')
+        self.assertIsNone(attempt['result'])
+
+    def test_assertion_failure_remains_a_judged_failure(self):
+        script = self.root / 'work.py'
+        script.write_text(script.read_text() + "\nif sys.argv[1] == 'test': raise AssertionError('synthetic failure')\n")
+        self.commit(self.root)
+        self.assertIn(self.invoke('run', '--here', 'install'), (1, 2))
+        path, = (remote.store(self.root) / 'isolated-attempts').glob('*.json')
+        receipt = json.loads(path.read_text())
+        self.assertEqual(receipt['outcome'], 'failed')
+        self.assertEqual(receipt['cleanup'], 'confirmed')
 
     def test_killed_job_keeps_available_evidence_and_disposes(self):
         self.backend.interrupt = True

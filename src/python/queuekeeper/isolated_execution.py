@@ -5,6 +5,7 @@ plugin, executable or environment variable can install an executor. The remote t
 must deliver to a trusted receiver, independently of the candidate's toolkit.
 """
 from dataclasses import dataclass
+from types import SimpleNamespace
 import hashlib
 import json
 import os
@@ -16,11 +17,11 @@ import subprocess
 import sys
 import tempfile
 
-from . import config, isolation, offload_host as host, pins, processes, remote, resources
+from . import config, isolation_receipts, isolation, offload_host as host, pins, processes, remote, resources
 
 MAX_TREE = 256 * 1024 * 1024
 MAX_EXPORT = 16 * 1024 * 1024
-EXPORTS = ('run.log', 'compile.log', 'provision.log', 'source.json')
+EXPORTS = isolation_receipts.EXPORTS
 GUEST = 'QUEUEKEEPER_ISOLATED_GUEST'
 # Set only by the trusted bootstrap in the process running inside the provisioned identity.
 _guest_lane = None
@@ -294,6 +295,7 @@ def guest_selected(root, name, required):
 def guest_config(root, project):
     if _guest_lane and _guest_lane[0] == root:
         project['lanes'][_guest_lane[1]].pop('isolation', None)
+        project.get('queue', {}).get('reuseGate', {}).pop(_guest_lane[1], None)
     return project
 
 
@@ -408,17 +410,20 @@ class ExecutionAdapter:
             if not expected: raise isolation.Invalid('isolated workload identity is missing from its journal')
             evidence = retain(attempt, expected, result)
             status = (attempt['commandResult'] or {}).get('exitCode')
-            if status == 0:
+            if status in (0, 1, 2):
                 receipt = json.loads(result['files']['source.json'])
-                if (expected['expect'] is not None and
+                if (status == 0 and expected['expect'] is not None and
                         (receipt.get('tests') or {}).get('executed') != expected['expect']):
                     raise isolation.Invalid('isolated result lacks the expected test count')
-                if (receipt.get('outcome') != 'passed' or receipt.get('checkoutMoved') or receipt.get('checkoutChanged')
+                if ((status == 0 and receipt.get('outcome') != 'passed') or receipt.get('checkoutMoved') or receipt.get('checkoutChanged')
                         or any(receipt.get(key, {}).get('revision') != value for key, value in
                                [('project', expected['project']), ('toolkit', expected['toolkit'])])
                         or {name: pin['commit'] for name, pin in receipt.get('siblings', {}).items()} !=
                            expected['siblings']):
                     raise isolation.Invalid('isolated passing receipt does not establish the selected trees')
+                if not any(name in result['files'] for name in ('run.log', 'compile.log')):
+                    raise isolation.Invalid('isolated result lacks its workload log')
+                evidence.update(valid=True, source={key: receipt[key] for key in ('outcome', 'tests') if key in receipt})
             return evidence
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             # The provider completed collection, but its evidence cannot establish a verdict.
@@ -499,30 +504,27 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
                         attempt.record = ended
                     else:
                         attempt.dispose(300, abandoned=True)
-                    raise NoVerdict(f"isolated execution ended without a verdict: {error}") from error
+                    ended = attempt.record
+                    print(f"queuekeeper: isolated execution ended without a verdict: {type(error).__name__}", file=sys.stderr)
+                    if ended['state'] != 'released':
+                        raise NoVerdict('isolated environment needs verified recovery') from error
                 claim.confirm_end()
         except TimeoutError as error:
             if claim.attempt is None: raise remote.Busy(str(error)) from error
             raise
-    return host.attempt_public(ended), ended.get('evidence')
+    version = getattr(backend, 'provider_version', None)
+    return {**host.attempt_public(ended), 'absenceConfirmed': ended['absenceConfirmed'],
+            'providerVersion': version if host.environment_label(version) else None,
+            'physicalHost': host.mac_name()}, ended.get('evidence')
 
 
-def execute(root, project, args, required, placement, toolkit):
+def execute(root, project, args, required, placement, toolkit, *, queue_dispatch=None, queue_entries=()):
     name, request = next(iter(required.items()))
     lanes = {**project['lanes'], name: {**project['lanes'][name], 'isolation': request._asdict()}}
     provider = 'tart' if request.kind == 'clean-vm' else 'users'
 
-    def delivery(mac):
-        return transport_for(mac) if mac['ssh'] else receive if provider_for(provider) is not None else None
-
     def survey():
-        found = remote.isolated_placement(lanes, name, screen=getattr(args, 'unlocked_screen', False), **placement)
-        capable = [item for item in found.ready if delivery(item[2]) is not None]
-        waiting = []
-        if found.waiting:
-            parents = [*remote.farm.read(), remote.farm.environment_parent('here')]
-            waiting = [mac['ssh'] for mac in parents if mac['ssh'] in found.waiting and delivery(mac) is not None]
-        return found, remote.EnvironmentPlacement(capable, waiting, found.refusals)
+        return placements(lanes, name, provider, placement, screen=getattr(args, 'unlocked_screen', False))
 
     immediate = getattr(args, 'if_free', False) or getattr(args, 'offload_only', False)
     try:
@@ -542,28 +544,83 @@ def execute(root, project, args, required, placement, toolkit):
             or getattr(args, 'template', False) or getattr(args, 'only', None) or getattr(args, 'sibling', None)
             or getattr(args, 'checkout_slot', None) is not None or getattr(args, 'checkout_wait', None) is not None
             or getattr(args, 'unlocked_screen', False) or os.environ.get(resources.TOKEN)
-            or os.environ.get(remote.QUEUE_GATE) or os.environ.get(remote.DISPATCHER)):
+            or (os.environ.get(remote.QUEUE_GATE) and queue_dispatch is None) or os.environ.get(remote.DISPATCHER)):
         raise isolation.Unavailable('this isolated executor cannot cover the requested run options or nesting. Nothing ran')
     if args.expect is not None and args.expect < 1: raise isolation.Invalid('--expect needs at least 1 test')
     workload = package(root, toolkit, project, name, request, args.passed or [], args.expect)
     _, _, mac, registration = found.ready[0]
-    deliver = delivery(mac)
+    deliver = delivery(mac, provider)
     if deliver is None: raise isolation.Unavailable("selected isolated executor became unavailable")
-    dispatch = os.urandom(16).hex()
+    dispatch = queue_dispatch or os.urandom(16).hex()
+    try:
+        path, record = isolation_receipts.begin(root, mac, registration, workload, dispatch, queue_entries)
+    except isolation_receipts.Pending as error:
+        print(f'queuekeeper: {error}', file=sys.stderr)
+        return 3
     try:
         public, evidence = deliver(root, mac, registration, workload, dispatch,
                                    if_free=immediate)
+    except isolation.Unavailable as error:
+        isolation_receipts.write(path, {**record, 'state': 'not-started', 'stage': 'receiver', 'exitStatus': 78})
+        raise
     except remote.Busy as error:
+        isolation_receipts.write(path, {**record, 'state': 'not-started', 'stage': 'admission', 'exitStatus': 75})
         print(f'queuekeeper: isolated admission busy: {error}', file=sys.stderr)
         return resources.BUSY
-    except (NoVerdict, processes.Unconfirmed, processes.TimedOut, processes.Interrupted, TimeoutError) as error:
+    except (NoVerdict, remote.Unavailable, processes.Unconfirmed, processes.TimedOut, processes.Interrupted, TimeoutError, OSError) as error:
+        isolation_receipts.write(path, {**record, 'stage': 'cleanup' if isinstance(error, processes.Unconfirmed) else 'delivery'})
         print(f'queuekeeper: isolated attempt {dispatch}: {error}', file=sys.stderr)
         return 3
-    if (public.get('dispatch') != dispatch or public.get('parentId') != mac['id'] or public.get('state') != 'released'
-            or public.get('provider') != provider or public.get('profile') != request.profile):
-        raise isolation.Unavailable('isolated receiver did not confirm the original attempt ended')
-    if evidence and evidence.get('directory'): print(f"queuekeeper: isolated evidence: {evidence['directory']}")
-    result = public.get('result')
-    if not isinstance(result, dict) or type(result.get('exitCode')) is not int: return 3
-    if not evidence or evidence.get('complete') is not True or evidence.get('valid') is False: return 3
-    return result['exitCode']
+    try:
+        status = isolation_receipts.finish(root, path, record, public, evidence, project['lanes'][name],
+                                           whole=not workload.arguments and workload.expect is None)
+    except isolation_receipts.Pending as error:
+        print(f'queuekeeper: {error}', file=sys.stderr)
+        return 3
+    print(f'queuekeeper: isolated dispatch {dispatch} on {mac["name"]}: exit {status}', flush=True)
+    if public.get('id') and isinstance(evidence, dict):
+        print(f'queuekeeper: isolated evidence on {mac["name"]}: attempt {public["id"]}', flush=True)
+    return status
+
+
+def delivery(mac, provider):
+    return transport_for(mac) if mac['ssh'] else receive if provider_for(provider) is not None else None
+
+
+def placements(lanes, name, provider, placement, *, screen=False):
+    observed = remote.isolated_placement(lanes, name, screen=screen, **placement)
+    capable = [item for item in observed.ready if delivery(item[2], provider) is not None]
+    waiting = []
+    if observed.waiting:
+        parents = [*remote.farm.read(), remote.farm.environment_parent('here')]
+        waiting = [mac['ssh'] for mac in parents if mac['ssh'] in observed.waiting and delivery(mac, provider) is not None]
+    return observed, remote.EnvironmentPlacement(capable, waiting, observed.refusals)
+
+
+def check_queue(project, required):
+    """Check availability before entering project startup, even for a mixed queue."""
+    for name, request in required.items():
+        provider = 'tart' if request.kind == 'clean-vm' else 'users'
+        lanes = {**project['lanes'], name: {**project['lanes'][name], 'isolation': request._asdict()}}
+        try: observed, found = placements(lanes, name, provider, {})
+        except (OSError, ValueError, remote.Unavailable) as error:
+            raise isolation.Unavailable(f'{name} requires isolation {request}: {error}. Nothing ran') from error
+        if not (found.ready or found.waiting):
+            raise isolation.Unavailable(f'{name} requires isolation {request}. {observed.words()}. '
+                                        'No isolation executor is available. Nothing ran')
+
+
+def queue_main(root, toolkit, name, requested, dispatch, scope):
+    """Entry point started only using the worker's trusted toolkit, bypassing project startup."""
+    root, toolkit = Path(root), Path(toolkit)
+    try:
+        project = isolation.working_tree(root)
+        required = isolation.requirements(project, [name], isolation.operator(root),
+                                          additions=[isolation.addition(requested)])
+        placement = json.loads(scope)
+        args = SimpleNamespace(expect=None, passed=[], if_free=placement.pop('if_free', False))
+        entries = placement.pop('entries', [])
+        return execute(root, project, args, required, placement, toolkit, queue_dispatch=dispatch, queue_entries=entries)
+    except (OSError, ValueError, remote.Unavailable, subprocess.SubprocessError) as error:
+        print(f'queuekeeper: isolated lane could not establish a verdict: {error}', file=sys.stderr)
+        return 3

@@ -1544,6 +1544,7 @@ def keep(kept, lane, receipt, results=None):
     # The receipt goes in before its results, so that no results stand beside an earlier run's receipt, by which
     # pruning would judge them.
     with results_lock(kept.parent, lane):
+        count_history.retain_environment_counts(kept, lane, receipt)
         keep_attempt(kept, lane)
         partial.replace(kept / f"{lane}.json")
         if fresh.is_dir(): fresh.rename(folder)

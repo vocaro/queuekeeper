@@ -1886,6 +1886,8 @@ def check_isolation(root, args):
     project = isolation.working_tree(root)
     policy = isolation.operator(root)
     if args.action == "pre-push":
+        if os.environ.get(pre_push.QUEUE_VARIABLE):
+            return pre_push.main(root, {}, args.remote)
         skip = os.environ.get(pre_push.VARIABLE) == "skip" or os.environ.get(pre_push.QUEUE_VARIABLE)
         if not skip and (policy or isolation.declared(project)):
             args.push = pre_push.pushed(root, sys.stdin.read().splitlines(), args.remote[0] if args.remote else "origin")

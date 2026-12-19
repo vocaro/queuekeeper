@@ -166,6 +166,7 @@ def entry_result(queue, entry):
             "artifacts": artifacts, "gates": gates,
             "resultsSummary": (entry.get("gate") or {}).get("results"),
             **({"gateExecution": execution} if (execution := entry.get("gateExecution")) else {}),
+            **({"environmentAttempts": entry["environmentAttempts"]} if entry.get("environmentAttempts") else {}),
             "docsOnly": entry.get("docsOnly"), "docsNamed": entry.get("docsNamed"), "ungated": entry.get("ungated"),
             "partialGate": entry.get("partialGate"),
             # How many test classes a lane's function map chose, and why the others were left out (function_map).

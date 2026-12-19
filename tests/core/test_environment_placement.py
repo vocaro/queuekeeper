@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import host_isolation
-from queuekeeper import cli, farm, merge_queue, offload_host as host, processes, remote, resources
+from queuekeeper import cli, farm, isolation, merge_queue, offload_host as host, processes, remote, resources
 from test_support.environments import AdmissionMac, BUDGET, VM, FREE, HERE, PEER, lane, reading
 
 
@@ -140,6 +140,18 @@ class Placement(unittest.TestCase):
             self.assertIsNone(merge_queue.Worker.stack_room(worker, [PEER["ssh"]], None, [], lanes, "run"))
             self.assertIn("no environment inventory", merge_queue.Worker.stack_room(
                 worker, [PEER["ssh"]], None, ["--here"], lanes, "run"))
+
+    def test_effective_operator_isolation_also_controls_retry_and_stack_placement(self):
+        lanes = lane(foreground=True)
+        request = isolation.requirement('run', lanes['run'].pop('isolation'))
+        worker = Mock(local_retry_lane='run', unlocked=set(), required_isolation={'run': request})
+        runner = Mock(lane_now=('run', None, None), required_isolation={'run': request})
+        with (patch.object(host, 'capacity', return_value=FREE),
+              patch.object(remote, 'capacity_there', return_value=reading(PEER))):
+            self.assertEqual(merge_queue.Worker.retry_macs(worker, {'lanes': lanes}, runner)[0], [])
+            self.assertIn('no environment inventory', merge_queue.Worker.stack_room(
+                worker, [PEER['ssh']], None, ['--here'], lanes, 'run'))
+            self.assertIsNone(merge_queue.Worker.stack_room(worker, [PEER['ssh']], None, [], lanes, 'run'))
 
 
 class ParentAdmission(AdmissionMac):
