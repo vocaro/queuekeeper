@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- `qk doctor --check-only` reports isolated lane placement, registration and lease evidence without changing isolation state. Use `qk doctor --isolation --host HOST --profile PROFILE --probe` for an admitted disposable probe, or `--repair` for explicit recovery of abandoned attempts. Add `--json` for structured results. A required lane with no eligible host fails doctor. Queue doctor gives the same recovery action. Provider operations remain unavailable until their implementations are enabled (vocaro/queuekeeper#568).
+
 - Isolated admissions now journal attempts with their physical parent and retain CPU, VM, memory and disk charges until the disposable resource's absence is confirmed. `qk doctor` on the parent reports unresolved attempts. A disconnected sender can follow the original attempt, and an uncertain teardown cannot publish a pass. Live isolated execution still exits 78 (vocaro/queuekeeper#560).
 - `qk farm vm setup PROFILE --host HOST --plan` discovers a compatible operator-owned Tart installation. Add `--install-tart` and apply the returned `planId` with `--apply PLAN_ID` to install a verified fixed release archive on that Mac when needed. Setup requires no Homebrew and does not prepare guests. The receiving Mac’s `tart-settings.json` can specify an absolute executable path or disable installation or discovery (vocaro/queuekeeper#561).
 - `qk farm vm` and `qk farm users` register and manage profiles on a named Mac or `here`. Use `qk farm list --environments` to see them. Registrations stay pending without a provider. Isolated lanes still exit 78 (vocaro/queuekeeper#558).

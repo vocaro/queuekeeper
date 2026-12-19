@@ -68,7 +68,7 @@ import threading
 import time
 import uuid
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, resources, git_state
 from . import count_history, window_placement
@@ -4872,7 +4872,7 @@ def environment_candidate(reading, mac, environment, guest_gui=False, parent_id=
         return item, Unfit(f"{mac}'s {request} has an incompatible runner protocol")
     if guest_gui and not contract["gui"]:
         return item, Unfit(f"{mac}'s {request} lacks guest GUI capability")
-    if item["paused"] or not item["verifiedAt"] or item["uncertain"]:
+    if item["paused"] or not item["verifiedAt"] or item["uncertain"] or item.get("repairPending"):
         return item, Unfit(f"{mac}'s {request} is {item['state']}")
     cost_refusal = offload_host.environment_cost_refusal(reading.get("environmentPlacement"), provider, request.profile)
     if cost_refusal:
@@ -4942,6 +4942,7 @@ class EnvironmentPlacement:
     ready: list
     waiting: list
     refusals: list
+    observations: list = field(default_factory=list)
 
     @property
     def status(self):
@@ -4956,14 +4957,15 @@ class EnvironmentPlacement:
 
 
 def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, screen=False,
-                       read_here=None, read_there=None, limit=SETTINGS_TIMEOUT):
+                       read_here=None, read_there=None, limit=SETTINGS_TIMEOUT, diagnostic=False):
     """Read eligible physical Macs, preserving the farm's order and ordinary headroom ranking.
     The logical contract has one meaning across parents, even when their resource costs differ."""
     lane = lanes[name]
     needs = lane_needs(lanes, name)
     if lane.get("here"): hosts = ()
-    read_here = read_here or offload_host.capacity
-    read_there = read_there or functools.partial(capacity_there, timeout=limit)
+    options = {"diagnostic": True} if diagnostic else {}
+    read_here = read_here or functools.partial(offload_host.capacity, **options)
+    read_there = read_there or functools.partial(capacity_there, timeout=limit, **options)
     configured = farm.read() if hosts is None or hosts else []
     parents = [mac for mac in configured if hosts is None or mac["ssh"] in hosts]
     if here: parents.append(farm.environment_parent("here"))
@@ -4973,16 +4975,18 @@ def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, scree
     active = [mac for mac in parents if mac["state"] == farm.ACTIVE and mac.get("id")]
     readings = read_macs([mac["ssh"] for mac in active if mac["ssh"]], read_there, limit, name=lambda ssh: ssh)
     if any(mac["ssh"] is None for mac in active): readings[None] = read_here()
-    ready, waiting, refusals, contracts = [], [], [], []
+    ready, waiting, refusals, contracts, observations = [], [], [], [], []
     for order, mac in enumerate(parents):
         label, host = mac["name"], mac["ssh"]
         if mac not in active:
             refusals.append(f"{label} is paused or its physical hardware UUID is unknown")
+            if diagnostic: observations.append({"host": label, "state": "unavailable", "reason": refusals[-1]})
             continue
         reading = readings[host]
         if not isinstance(reading, dict) or reading.get("error"):
             refusals.append(f"{label}'s capacity cannot be read: {reading if not isinstance(reading, dict) else reading['error']}")
             waiting.append(host)
+            if diagnostic: observations.append({"host": label, "state": "unknown", "reason": refusals[-1]})
             continue
         item, reason = environment_candidate(reading, label, needs["environment"],
                                              needs["guest_gui"] or screen, mac["id"])
@@ -4990,16 +4994,27 @@ def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, scree
         if not isinstance(reason, Unfit):
             reason = spare(reading, label, bool(lane.get("wholeHost")), lane.get("resource") == "exclusive",
                            screen, parent_id=mac["id"], **needs)
+        if diagnostic:
+            details = offload_host.environment_doctor_detail(reading, item)
+            budget = reading.get("environmentPlacement")
+            observations.append({"host": label, "state": "eligible" if reason is None else
+                                 "unavailable" if isinstance(reason, Unfit) else "busy",
+                                 "reason": str(reason) if reason else "matching registration and available capacity",
+                                 "registration": item, "details": details,
+                                 "diskMarginGiB": budget.get("diskMarginGiB") if isinstance(budget, dict) else None})
         if reason is None:
             ready.append((headroom(reading), order, mac, item))
         else:
             refusals.append(str(reason))
             if not isinstance(reason, Unfit): waiting.append(host)
     if contracts and any(contract != contracts[0][1] for _, contract in contracts):
-        return EnvironmentPlacement([], [], [*refusals, "conflicting verified environment contracts on "
-                                              + ", ".join(label for label, _ in contracts)])
+        conflict = "conflicting verified environment contracts on " + ", ".join(label for label, _ in contracts)
+        for observation in observations:
+            if observation["state"] in ("eligible", "busy"):
+                observation.update(state="unavailable", reason=conflict)
+        return EnvironmentPlacement([], [], [*refusals, conflict], observations)
     ready.sort(key=most_headroom)
-    return EnvironmentPlacement(ready, waiting, refusals)
+    return EnvironmentPlacement(ready, waiting, refusals, observations)
 
 
 def wait_isolated(survey, timeout, poll=30):
@@ -5056,7 +5071,7 @@ def read_macs(hosts, read_there, limit, *, name=farm.named):
             for host in hosts}
 
 
-def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SETTINGS_TIMEOUT, *, policy=None):
+def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SETTINGS_TIMEOUT, *, policy=None, include_isolation=True):
     """`qk doctor`'s warning for each admitted lane that no Mac of the farm takes by its own settings (unfit): its
     labels, as a group's are its lanes' too, that no Mac has, or its kind of work, whole-host gate, exclusive work,
     model run or foreground work, that every Mac declines. Run, such a lane ends as for a misconfigured Mac (exit
@@ -5092,6 +5107,7 @@ def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SE
         exclusive = lane.get("resource") == "exclusive"
         needs = {**lane_needs(lanes, name), "whole_host": bool(lane.get("wholeHost")), "exclusive": exclusive}
         if "environment" in needs:
+            if not include_isolation: continue
             placement = isolated_placement(lanes, name, read_here=None if read_here is settings_here else read_here,
                                            read_there=read_there, limit=limit)
             found.append(f"{name}: {placement.words()}. No isolation executor is available")

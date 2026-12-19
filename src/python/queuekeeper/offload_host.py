@@ -46,6 +46,7 @@ import base64
 import contextlib
 import ctypes
 from datetime import datetime, timezone
+import hashlib
 import fcntl
 import getpass
 import glob
@@ -1803,14 +1804,17 @@ def environment_registration(item, revision, held, uncertain):
                  re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", verified)))):
         raise ValueError("invalid environment registration")
     contract = environment_contract(provider, item.get("contract"), pending=verified is None)
-    if uncertain: state = "uncertain"
+    repairing = bool(item.get("doctorReplacement") or item.get("repairPending"))
+    if repairing: state = "repairing"
+    elif uncertain: state = "uncertain"
     elif item["paused"]: state = "draining" if held else "paused"
     elif not verified: state = "pending"
     elif held >= item["capacity"]: state = "full"
     else: state = "ready"
     return {"provider": provider, "profile": profile, "revision": item["revision"], "contract": contract,
             "ownership": item["ownership"], "capacity": item["capacity"], "verifiedAt": verified,
-            "paused": item["paused"], "state": state, "inUse": held, "uncertain": uncertain}
+            "paused": item["paused"], "state": state, "inUse": held, "uncertain": uncertain,
+            **({"repairPending": True} if repairing else {})}
 
 
 def environment_limits():
@@ -1841,13 +1845,19 @@ def environment_space():
     return usage.total // (1 << 30), usage.free // (1 << 30)
 
 
-def environment_placement(data):
+def environment_placement(data, *, repairing=None):
     """Read-only budget facts, also read under the registry lock on the receiving Mac.
     A lease of either provider consumes its declared costs until confirmed released."""
     policy = environment_limits()
     if policy is None: return {"version": ENVIRONMENT_PLACEMENT_VERSION, "error": f"no {ENVIRONMENT_LIMITS}"}
     memory, storage, guests = 0, 0, 0
     for item in data["registrations"]:
+        pending = item.get("doctorReplacement")
+        if pending and (item["provider"], item["profile"]) != repairing:
+            cost = pending["cost"]
+            memory += cost["memoryGiB"]
+            storage += cost["diskGiB"]
+            if item["provider"] == "tart": guests += 1
         for token in item["leases"]:
             cost = item.get("leaseCosts", {}).get(token)
             if cost is None:
@@ -2032,6 +2042,18 @@ class EnvironmentRegistry:
                     and all(isinstance(cost, dict) and set(cost) == {"slots", "memoryGiB", "diskGiB"}
                             and all(type(n) is int and n > 0 for n in cost.values()) for cost in costs.values())):
                 raise ValueError("invalid environment registration or uncertain reservation record")
+            repair = item.get("doctorReplacement")
+            if repair is not None:
+                owner = repair.get("owner") if isinstance(repair, dict) else None
+                cost = repair.get("cost") if isinstance(repair, dict) else None
+                if not (isinstance(repair, dict) and attempt_id(repair.get("nonce")) and
+                        isinstance(repair.get("recipe"), str) and re.fullmatch("[0-9a-f]{64}", repair["recipe"]) and
+                        not leases and item["ownership"] == "managed" and isinstance(cost, dict) and
+                        set(cost) == {"slots", "memoryGiB", "diskGiB"} and all(type(n) is int and n > 0 for n in cost.values()) and
+                        (owner is None or isinstance(owner, dict) and type(owner.get("pid")) is int and owner["pid"] > 0
+                         and all(isinstance(owner.get(k), str) and owner[k] for k in ("boot", "start"))
+                         and attempt_id(owner.get("token")))):
+                    raise ValueError("invalid pending environment replacement record")
             keys.add(key)
             tokens.update(leases)
         self.summary(data)  # validate the public fields before letting any writer change the file
@@ -2127,6 +2149,8 @@ class EnvironmentRegistry:
                 if self.adapter is not None: self.verify(item)
                 data["registrations"].append(item)
             elif not item: raise ValueError(f"no {provider} profile {profile} registered on this Mac")
+            elif item.get("doctorReplacement"):
+                raise ValueError("registration has a pending doctor repair; finish that repair first")
             elif operation in ("pause", "resume"):
                 item["paused"] = operation == "pause"
             elif operation in ("remove", "verify"):
@@ -2160,6 +2184,7 @@ class EnvironmentRegistry:
             item = self.find(data, key)
             if not item or type(revision) is not int or item["revision"] != revision or item["contract"] != contract:
                 raise ValueError("stale registration or conflicting environment contract")
+            if item.get("doctorReplacement"): raise ValueError("environment has a pending doctor repair")
             if item["paused"] or not item["verifiedAt"]: raise ValueError("environment is paused or pending")
             environment_contract(provider, contract)
             if "uncertain" in item["leases"].values(): raise ValueError("environment ownership is uncertain")
@@ -2288,6 +2313,83 @@ def environment_inventory():
         return {"environments": {"version": ENVIRONMENT_VERSION, "error": "cannot read this Mac's environments"}}
 
 
+ENVIRONMENT_PROBE_MAX_AGE = 86400
+ENVIRONMENT_PROBE_REASONS = {
+    "verified": "synthetic probe and disposal confirmed",
+    "missing-tool": "the required environment tool is missing; use explicit provider setup",
+    "stale-helper": "the installed helper is incompatible; ask the operator to update it",
+    "image-drift": "the baseline identity or contract changed; check the registered baseline",
+    "pending-approval": "an operator approval is required; complete it explicitly",
+    "capability-mismatch": "the disposable environment did not demonstrate its required capabilities",
+    "probe-failed": "the disposable probe failed",
+    "teardown-unconfirmed": "probe disposal is unconfirmed; recover the attempt before retrying",
+}
+
+
+def environment_doctor_detail(reading, item):
+    """Accept only public diagnostic facts, even from a receiver with a different toolkit."""
+    entries = reading.get("environmentDoctor")
+    if not item or not isinstance(entries, list): return {}
+    detail = next((entry for entry in entries if isinstance(entry, dict) and
+                  all(entry.get(key) == item[key] for key in ("provider", "profile", "revision"))), None)
+    if detail is None: return {}
+    identity = detail.get("baselineIdentity")
+    probe = detail.get("probe")
+    if isinstance(probe, dict) and probe.get("state") in ("verified", "failed", "stale") and \
+            probe.get("reason") in (*ENVIRONMENT_PROBE_REASONS.values(), "the last probe observation has expired") and \
+            type(probe.get("at")) in (int, float):
+        probe = {key: probe[key] for key in ("state", "reason", "at")} | {
+            "toolVersion": probe.get("toolVersion") if environment_label(probe.get("toolVersion")) else None}
+        # A sender's clock may disagree with the receiver's. Never promote a stale observation.
+        if not 0 <= time.time() - probe["at"] <= ENVIRONMENT_PROBE_MAX_AGE:
+            probe.update(state="stale", reason="the last probe observation has expired")
+    else: probe = None
+    attempts = []
+    for attempt in detail.get("attempts", []) if isinstance(detail.get("attempts"), list) else []:
+        if isinstance(attempt, dict) and attempt_id(attempt.get("id")) and environment_label(attempt.get("dispatch")) \
+                and attempt.get("state") in ATTEMPT_STATES and attempt["state"] != "released" and \
+                attempt.get("ownerState") in ("active", "abandoned", "unknown") and \
+                type(attempt.get("profileRevision")) is int:
+            attempts.append({key: attempt[key] for key in ("id", "dispatch", "state", "ownerState", "profileRevision")} |
+                            {"ownerPid": attempt.get("ownerPid") if type(attempt.get("ownerPid")) is int else None})
+    untracked = detail.get("untrackedLeases")
+    return {"baselineIdentity": identity if isinstance(identity, str) and re.fullmatch("[0-9a-f]{64}", identity) else None,
+            "probe": probe, "attempts": attempts,
+            "untrackedLeases": untracked if type(untracked) is int and untracked >= 0 else item["inUse"]}
+
+
+def environment_doctor_inventory(data, at=None):
+    """Public diagnostic facts. Baseline fingerprints and PID/liveness identify records without private markers."""
+    at = time.time() if at is None else at
+    found = []
+    for item in data["registrations"]:
+        attempts = []
+        for attempt in data.get("attempts", {}).values():
+            if (attempt["provider"], attempt["profile"]) != (item["provider"], item["profile"]) or \
+                    attempt["state"] == "released": continue
+            owner = attempt["owner"]
+            alive = supervisor_alive(owner) if owner else False
+            attempts.append({"id": attempt["id"], "dispatch": attempt["dispatch"], "state": attempt["state"],
+                             "profileRevision": attempt["profileRevision"], "ownerPid": owner["pid"] if owner else None,
+                             "ownerState": "active" if alive is True else "abandoned" if alive is False else "unknown"})
+        probe = item.get("doctorProbe")
+        checked = None
+        if isinstance(probe, dict) and probe.get("revision") == item["revision"] and \
+                isinstance(probe.get("reason"), str) and probe["reason"] in ENVIRONMENT_PROBE_REASONS and type(probe.get("at")) in (int, float):
+            age = at - probe["at"]
+            fresh = 0 <= age <= ENVIRONMENT_PROBE_MAX_AGE
+            checked = {"at": probe["at"], "state": ("verified" if probe["reason"] == "verified" else "failed")
+                       if fresh else "stale", "reason": ENVIRONMENT_PROBE_REASONS[probe["reason"]] if fresh else
+                       "the last probe observation has expired", "toolVersion": probe.get("toolVersion")
+                       if environment_label(probe.get("toolVersion")) else None}
+        identity = item["baselineId"]
+        found.append({"provider": item["provider"], "profile": item["profile"], "revision": item["revision"],
+                      "baselineIdentity": hashlib.sha256(identity.encode()).hexdigest() if identity else None,
+                      "probe": checked, "attempts": attempts,
+                      "untrackedLeases": len(item["leases"]) - len(attempts)})
+    return found
+
+
 def environment_capacity():
     """No host budget or resource probe is needed on a Mac without registrations."""
     if not (admission_directory() / ENVIRONMENTS).exists(): return {}
@@ -2298,6 +2400,13 @@ def environment_capacity():
         return {"environmentPlacement": environment_placement(data)}
     except (OSError, ValueError) as error:
         return {"environmentPlacement": {"version": ENVIRONMENT_PLACEMENT_VERSION, "error": str(error)}}
+
+
+def environment_diagnostics():
+    if not any((admission_directory() / name).exists() for name in (ENVIRONMENTS, ENVIRONMENT_ATTEMPT_MARKER)):
+        return {}
+    try: return {"environmentDoctor": environment_doctor_inventory(EnvironmentRegistry().read())}
+    except (OSError, ValueError): return {"environmentDoctorError": "cannot read the environment attempt journal"}
 
 
 def environment_request(request, adapter=None):
@@ -2634,7 +2743,7 @@ def capacity(own=None, *, diagnostic=False, before=None):
             "settingsFile": settings["file"], "settingsIgnored": settings["ignored"],
             **environment_inventory(),
             **environment_capacity(),
-            **({"blockers": blockers} if diagnostic else {})}
+            **({"blockers": blockers, **environment_diagnostics()} if diagnostic else {})}
 
 
 # The variable by which work sent here names the place it belongs to in this Mac's queue, as resources.PLACE has it:

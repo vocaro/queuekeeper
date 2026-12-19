@@ -1663,6 +1663,9 @@ def main(argv=None):
             # Operator commands must not start a project's plugins, including when its launcher
             # supplied --project. A lane's inherited markers still reach the operator check.
             if command[:1] == ["farm"]: return farm.main(words[first + 1:])
+            if command[:1] == ["doctor"] and "--isolation" in command:
+                from . import environment_doctor
+                return environment_doctor.main(words[first + 1:])
             compose_checkout()
         except Exception as error: return could_not_start(error)
         with contextlib.ExitStack() as environment:
@@ -1919,7 +1922,9 @@ def perform(argv, report, *, start_project=None):
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="action", required=True)
-    doctor = commands.add_parser("doctor")
+    doctor = commands.add_parser("doctor", epilog="For an isolation registration: qk doctor --isolation "
+        "--host HOST --profile PROFILE [--check-only | --probe | --repair] [--json]")
+    doctor.add_argument("--json", action="store_true", help="print structured findings (the default)")
     doctor_mode = doctor.add_mutually_exclusive_group()
     doctor_mode.add_argument("--check-only", action="store_true", help="report findings without applying repairs")
     doctor_mode.add_argument("--hooks", action="store_true", help="check and repair core.hooksPath alone, as a session-start "
@@ -2410,13 +2415,17 @@ def perform(argv, report, *, start_project=None):
             for check in callbacks(plugins.HOST_CHECKS): check(root, config, compared)
             if trial.active(): warnings.append(f"{trial.refusal('the fixes')}; its state is under {trial.folder()}")
             # Each lane no Mac of the farm takes by its own settings: its labels or its kind (vocaro/queuekeeper#224).
-            warnings += remote.unplaceable_lanes(config, policy=isolation.operator(root))
-            from . import environment_attempts
-            warnings += environment_attempts.doctor_warnings(repair=not check_only)
+            policy = isolation.operator(root)
+            warnings += remote.unplaceable_lanes(config, policy=policy, include_isolation=False)
+            from . import environment_attempts, environment_doctor
+            isolated = environment_doctor.inspect_lanes(config, policy)
+            warnings += [f"{row['lane']}: {row['reason']}" for row in isolated if row["severity"] == "warning"]
+            warnings += environment_attempts.doctor_warnings()
             # Each Mac where sandbox-exec applies no profile, when a lane has a sandbox (vocaro/queuekeeper#268).
             warnings += sandbox.doctor_warnings(config)
             for check in callbacks(plugins.DOCTOR): warnings += check(root, config)
             errors = list(pull_request_errors)
+            errors += [f"{row['lane']}: {row['reason']}" for row in isolated if row["severity"] == "error"]
             for check in callbacks(plugins.DOCTOR_CHECKS):
                 found, said = check(root, config)
                 errors += found
@@ -2448,7 +2457,8 @@ def perform(argv, report, *, start_project=None):
                                              *plugin_notes,
                                              *([launcher_note] if launcher_note else []),
                                              *([newer] if newer else [])])),
-                "testLanes": test_lanes, **({"affectedPaths": affected} if affected else {}),
+                "testLanes": test_lanes, **({"isolation": isolated} if isolated else {}),
+                **({"affectedPaths": affected} if affected else {}),
                 "startFree": start_floors(config), "farm": compared,
                 **({"wiredBytes": wired} if wired is not None else {})},
                 indent=2))

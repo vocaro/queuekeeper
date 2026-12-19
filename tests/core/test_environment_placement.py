@@ -11,30 +11,7 @@ from unittest.mock import Mock, patch
 
 import host_isolation
 from queuekeeper import cli, farm, merge_queue, offload_host as host, processes, remote, resources
-from test_support.environments import AdmissionMac, BUDGET, CONTRACT, VM
-
-
-PEER = {"name": "worker", "ssh": "worker.invalid", "id": "BBBB-2", "state": farm.ACTIVE}
-HERE = {"name": "here", "ssh": None, "id": "AAAA-1", "state": farm.ACTIVE}
-FREE = {"slots": 4, "slotsMax": 6, "busy": [], "busyLimit": 80, "cpuBusy": 20,
-        "takes": {"wholeHost": True, "exclusive": True, "model": True, "foreground": False},
-        "labels": [], "screen": {"state": "locked"}}
-
-
-def lane(kind="clean-vm", **options):
-    return {"run": {"command": ["test"], "isolation": {"kind": kind,
-                    "profile": "books-ui-v1" if kind == "clean-vm" else "cli-v1"}, **options}}
-
-
-def reading(parent, kind="clean-vm", **changes):
-    provider, profile = (VM if kind == "clean-vm" else ("users", "cli-v1"))
-    item = {"provider": provider, "profile": profile, "revision": 1, "ownership": "imported",
-            "verifiedAt": "2026-12-19T00:00:00Z", "capacity": 1, "paused": False,
-            "contract": dict(CONTRACT, gui=provider == "tart"), "state": "ready", "inUse": 0, "uncertain": 0}
-    placement = {**BUDGET, "version": 1, "vmInUse": 0, "memoryInUseGiB": 0, "memoryPressure": 1,
-                 "diskReservedGiB": 0, "diskTotalGiB": 200, "diskFreeGiB": 100}
-    return {**FREE, "environments": {"version": 1, "parentId": parent["id"], "revision": 1,
-                                     "registrations": [item]}, "environmentPlacement": placement, **changes}
+from test_support.environments import AdmissionMac, BUDGET, VM, FREE, HERE, PEER, lane, reading
 
 
 class Placement(unittest.TestCase):

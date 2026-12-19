@@ -194,13 +194,19 @@ def doctor_errors(root):
     --check-only` reads it, so that nothing is repaired: errors, each in the check's words, and unrun, each check that
     could not run ({check, error}), which finds nothing. The project's plugins are loaded first (cli.load_plugins), for
     a process that has not loaded them; loadError says why they could not be."""
-    from . import cli, merge_queue
+    from . import cli, environment_doctor, isolation, merge_queue
     try: cli.load_plugins(["--project", str(root)]); load_error = None
     except Exception as failure: load_error = str(failure) or type(failure).__name__  # noqa: BLE001
     errors, unrun = [], []
+    try: config = merge_queue.config_at(root, merge_queue.MAIN)
+    except Exception: config = {}  # noqa: BLE001 - these checks also read the Macs and the device record
+    if config.get("lanes"):
+        try:
+            rows = environment_doctor.inspect_lanes(config, isolation.operator(root))
+            errors += [f"{row['lane']}: {row['reason']}" for row in rows if row["severity"] == "error"]
+        except (ValueError, OSError) as failure:
+            unrun.append({"check": "isolation", "error": str(failure)})
     if plugins.DOCTOR_CHECKS:
-        try: config = merge_queue.config_at(root, merge_queue.MAIN)
-        except Exception: config = {}  # noqa: BLE001 - these checks read the Macs and the device record, not the config
         for check in plugins.DOCTOR_CHECKS:
             pure = plugins.DOCTOR_WITHOUT_REPAIRS.get(check)
             if pure is None: continue
