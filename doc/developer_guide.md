@@ -782,6 +782,11 @@ rerun's does, and is not taken for a real failure.
   entry or several change is judged as any flake. When such tests alone explain the failure, the
   one entry that adds or changes them is sent back and the rest gate again at once; any doubt
   bisects (vocaro/queuekeeper#129).
+- **A toolkit revision change.** Before bisecting a batch whose failed tests all name files no entry
+  changes, a recorded passing queue gate of the same lane and exact main at a different Queuekeeper
+  revision triggers a run of the failed lane on main. When the same tests fail there with the new
+  revision, the queue holds, giving both revisions and the logs, so a session can fix main or the
+  toolkit and resume it. Otherwise the batch is judged by its own gate.
 - **One culprit.** A failed test points at an entry when that entry changes a path the rerun's
   output names, the test's module, or a file it imports. When every failed test whose rerun failed
   points at one entry, the worker picks the other entries onto the base without it and reruns each

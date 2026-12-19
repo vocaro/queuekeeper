@@ -8208,6 +8208,57 @@ class Worker:
                 revisions.add(revision)
         return next(iter(revisions)) if len(revisions) == 1 else None
 
+    def main_failed_tests(self, log, lane):
+        """The failed (test, repository file) pairs, if the lane's summary names every one unambiguously."""
+        ended = lane_report.summary(Path(log).read_text(errors="replace"), lane)
+        if not ended or not ended["names"] or ended["more"] or ended["failed"] != len(ended["names"]):
+            return None
+        tracked = set(text(self.checkout, "ls-files", "-z").split("\0")) - {""}
+        found = set()
+        for name, place in ended["names"]:
+            node_path, separator, _ = name.partition("::")
+            path = node_path if separator and node_path.endswith(".py") else place.rsplit(":", 1)[0] if place else None
+            file = placed_file(path, tracked) if path and path.endswith((".swift", ".py")) else None
+            if file is None: return None
+            found.add((name, file))
+        return found
+
+    def main_toolkit_failure(self, applied, base, log, round_name):
+        """Before bisecting, check whether the failed tests already fail on main at the new toolkit revision (#555).
+        Only a recorded pass of this exact main and lane at another toolkit revision is evidence to spend a gate.
+        Every failure must name a test file none of the entries changes. A hold requires the same failures with the
+        same new toolkit on main; otherwise ordinary failure handling still has the batch's original gate evidence."""
+        lane, revision, head = self.failed_lane, self.failed_toolkit, self.head()
+        if len(applied) < 2 or not lane or not revision or head == base: return None
+        before = self.landed_gate_toolkit(base)
+        if not before or before == revision or text(self.checkout, "rev-parse", MAIN) != base: return None
+        try:
+            failures = self.main_failed_tests(log, lane)
+            changed = set().union(*(self.changed_by(entry) for entry in applied))
+            if not failures or changed & {file for _, file in failures}: return None
+            self.say(f"{lane} failed tests in files no entry changes, after Queuekeeper changed from {before[:12]} "
+                     f"to {revision[:12]}: running it on origin/main at {base[:12]}, without the batch")
+            probe = Beside(self, checkout=self.checkout, label="origin/main check", settles=False)
+            probe.gating = self.gating
+            try:
+                probe.reset(base)
+                status_, main_log = probe.gate([lane], f"{round_name}-toolkit-main", quick=[])
+                same = (status_ and status_ not in NO_VERDICT and status_ != WITHDRAWN
+                        and probe.failed_toolkit == revision and not probe.altered_files
+                        and probe.main_failed_tests(main_log, lane) == failures)
+            finally:
+                self.reset(head)
+        except (OSError, subprocess.SubprocessError, processes.TimedOut) as error:
+            self.say(f"whether {lane} fails on origin/main with the new toolkit could not be determined: {error}")
+            return None
+        if not same or text(self.checkout, "rev-parse", MAIN) != base:
+            self.say(f"{lane}'s failure on the batch was not confirmed on origin/main with the new toolkit "
+                     f"(exit {status_}); see {main_log}")
+            return None
+        return (f"{lane} fails the same tests on origin/main at {base[:12]} without any entry, after Queuekeeper "
+                f"changed from {before} to {revision}. No entry is sent back: fix main or the toolkit, then resume "
+                f"the queue; see {main_log} and the failed batch's {log}")
+
     def toolkit_comparison(self, base):
         """Compare the failed lane with its passing queue gate at base, or a kept whole pass as a weaker lead."""
         if not base or not self.failed_lane or not self.failed_toolkit: return ""
@@ -9034,6 +9085,12 @@ class Worker:
             if not flakes and runner.regate:
                 queue.mark(applied, QUEUED)
                 return QUEUED
+            if not flakes and not self.limit:
+                held = runner.main_toolkit_failure(applied, base, log, round_name)
+                if held:
+                    queue.mark(applied, QUEUED)
+                    queue.hold(worded(SESSION, held))
+                    return QUEUED
             if not flakes and len(applied) == 1 and self.partners_landed(config, applied[0], base, log, runner,
                                                                           self.early):
                 return FAILED

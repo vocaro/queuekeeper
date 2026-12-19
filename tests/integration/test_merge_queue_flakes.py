@@ -210,6 +210,28 @@ class SummaryFacts(Fixture):
         self.assertIn(f"A kept passing run of {lane} on origin/main at {base[:12]} used {manual}.",
                       runner.toolkit_comparison(base))
 
+    def test_a_batch_with_untouched_failed_tests_holds_when_main_fails_at_the_new_toolkit(self):
+        earlier, newer = "a" * 40, "b" * 40
+        self.commit(".gitignore", "baseline", ".build/\n")
+        [baseline] = self.add("baseline")
+        with patch.object(mq, "gate_toolkit", return_value=earlier), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 0)
+        base = self.state(baseline)["landedTip"]
+        self.commit("a", "a")
+        self.commit("b", "b")
+        entries = self.add("a", "b")
+        Path(f"{self.status}.screen").write_text(self.SWIFT)
+        self.status.write_text("1")
+        before = self.gates()
+        with patch.object(mq, "gate_toolkit", return_value=newer), contextlib.redirect_stdout(io.StringIO()):
+            self.work()
+        self.assertEqual(self.gates() - before, 2)
+        self.assertEqual([self.state(entry)["state"] for entry in entries], ["queued", "queued"])
+        held = mq.Queue(self.repo).held()
+        self.assertIn(f"fails the same tests on origin/main at {base[:12]} without any entry", held)
+        self.assertIn(f"changed from {earlier} to {newer}", held)
+        self.assertIn("toolkit-main", held)
+
     def test_a_file_named_twice_in_the_repository_is_not_guessed(self):
         # A second file of the same name leaves the bare name the summary gives two places.
         why = self.rejected(self.SWIFT, "Tests/Other/TableScrolledCellTests.swift", "import Testing\n")
