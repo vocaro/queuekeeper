@@ -1990,10 +1990,10 @@ what lands, leave it out of `queue.lanes`. Here the queue still runs only `gate`
   with a letter, with single hyphens between parts. Queuekeeper never interprets it as a host,
   login, path, URL or command. A project cannot authorize a provider or grant itself privileges.
 
-`qk run install` exits 78 before any lane setup, compilation or test. So does
-`qk remote run --host build-host install`. To add a requirement just once, use
+When no compatible executor is available, `qk run install` and
+`qk remote run --host build-host install` exit 78 before any lane setup, compilation or test. To add a requirement just once, use
 `qk run --isolation clean-vm:books-ui-v1 gate`. The same option works on `qk remote run`.
-Selecting an isolated lane for landing stops the submission before preflight. The queue uses
+Selecting an isolated lane for landing requires a compatible executor before preflight. The queue uses
 the base's requirements even if the branch removes them. It cannot skip a required check
 or fall back to a normal login.
 
@@ -2038,8 +2038,16 @@ home, with no host admission descriptors, SSH agent, credential configuration or
 Only bounded lane logs and receipts may return from the environment. There is no project file
 write-back. An uncertain end or mismatched evidence cannot give a passing verdict. A separate
 host-side agent command, preflight or independently selected native lane remains outside this
-boundary. The [clean-user service interface](#clean-user-service-pilot) is available for a local
-command-line pilot. Deployment and real account behavior are still unverified. Isolated queue gates are still under development.
+boundary. A mixed gate can select native and isolated top-level lanes independently. The
+[clean-user service interface](#clean-user-service-pilot) is available for a local command-line
+pilot. Deployment and real account behavior are still unverified.
+
+Each queued isolated lane runs whole, including failure-focused reruns and bisection. `queue.reuseGate`
+input probes and passing receipts are disabled for that lane. Queuekeeper retains the physical Mac,
+profile revision, dispatch and attempt, test counts, and verified cleanup in `qk queue result ID --json`.
+A provider or collection failure gives no verdict (exit 3). If a dispatch may still be live, inspect
+it on its physical Mac with `qk doctor --isolation` before retrying. The reservation stays charged
+until recovery confirms disposal. A provider must return a verified end before the gate can pass.
 
 ### Resource budgets for isolated lanes
 
@@ -5614,7 +5622,9 @@ When a landed entry has fresh, clean execution receipts from passing whole queue
 `gateExecution` gives the `testedRevision` and the `toolkitRevision` for each recorded lane,
 keyed by lane name. A tested revision can differ from the published commit when the queue
 carries a verdict over a move of `main`. The field is absent when no execution receipt
-establishes those revisions.
+establishes those revisions. For isolated lanes, `gateExecution` also holds the verified environment
+receipt, and `environmentAttempts` identifies separate attempts, including failures, their physical
+Macs and cleanup state.
 
 Every result has a `recovery` object that says what to do next:
 
