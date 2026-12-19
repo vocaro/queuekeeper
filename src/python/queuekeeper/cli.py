@@ -2411,6 +2411,8 @@ def perform(argv, report, *, start_project=None):
             if trial.active(): warnings.append(f"{trial.refusal('the fixes')}; its state is under {trial.folder()}")
             # Each lane no Mac of the farm takes by its own settings: its labels or its kind (vocaro/queuekeeper#224).
             warnings += remote.unplaceable_lanes(config, policy=isolation.operator(root))
+            from . import environment_attempts
+            warnings += environment_attempts.doctor_warnings(repair=not check_only)
             # Each Mac where sandbox-exec applies no profile, when a lane has a sandbox (vocaro/queuekeeper#268).
             warnings += sandbox.doctor_warnings(config)
             for check in callbacks(plugins.DOCTOR): warnings += check(root, config)

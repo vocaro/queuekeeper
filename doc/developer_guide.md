@@ -177,15 +177,49 @@ partial slot claims before the next attempt and keeps the same queue place. A
 permanent refusal gives the slots back and leaves the queue. There is no cloning at
 survey or claim time. Losing offers never acquire a lease.
 
-A future executor must mark allocation with `EnvironmentClaim.begin` and confirm
-teardown with `confirm_end`. An unused claim releases immediately. An unconfirmed end
-retains its registry reservation and charges and raises `processes.Unconfirmed`.
-Attempt journaling and recovery of a
-guest that may still run after its admission process dies belong to the environment
-recovery implementation. Until that and the applicable execution path are in place,
-`isolation.check` uses placement only to explain its refusal before project startup,
-and ordinary dispatch also refuses an isolated lane. No host foreground path is
-entered for an isolated request.
+The successful admission and its attempt are written together in the host's registry.
+`EnvironmentClaim.attempt` is the future executor's `environment_attempts.Attempt`.
+Use `prepare`, `run` and `dispose` in order. An unused claim releases immediately.
+An unconfirmed end retains its registry reservation and physical CPU, memory and disk
+charges and raises `processes.Unconfirmed`, even if the admission process's locks are gone.
+The ordinary dispatch path continues to refuse an isolated lane until an applicable
+executor exists. No host foreground path is entered for an isolated request.
+
+### Environment attempt recovery
+
+The host records the dispatch ID, generated attempt ID and resource name, random ownership
+marker, physical UUID, profile revision, reservation token, resource costs, slots, model reservation and
+supervisor's boot UUID, process start and random owner token before allocation.
+Every transition compares both the owner and the attempt revision; registry replacement
+makes the journal and the reservation indivisible. The `environment-attempts` indicator
+means an unreadable journal must retain the Mac's slots. Keep the registry outside disposable
+homes and checkouts. Older registrations without this indicator continue to support native work.
+
+`remote.environment_attempt` reads an attempt on its original physical parent by attempt or
+dispatch ID. A replay of a dispatch raises `ExistingAttempt` with the original public journal.
+The public result has no reservation token, resource name, identity, marker or private evidence.
+A released attempt can be read after its profile is removed or the sender disconnects.
+
+Provider operations take a finite timeout and must bound their subprocesses and helpers.
+The adapter receives a snapshot of the attempt, including the marker and baseline identity.
+Creation must verify that baseline. Observation must establish quiescence, exact ownership
+and state, or absence of the exact incarnation and any outstanding create/remove operation.
+An absence reading identifies the search by marker, generated name and known concrete identity.
+Looking up a generated name alone is insufficient. A new owner may recover an identity lost
+between creation and its journal write only when the provider proves the private marker.
+The provider must compare the marker and identity again at the point of running, collecting or
+removing an object. The registry lock is never held during lifecycle provider calls.
+
+`environment_attempts.recover` transfers ownership only after proving the old supervisor has
+ended, including reboot and PID reuse, or after the old supervisor has explicitly relinquished
+it. `Attempt.dispose` is shared by both recovery and normal teardown. It persists collected
+evidence in durable host storage before disposal, verifies absence afterwards, and publishes the result and releases
+the budget together. An abandoned run gives no verdict. If observation, collection or disposal
+is uncertain, the journal remains quarantined and charged. A later independent recovery can
+retry it. `environment_attempts.doctor` reports those attempts and can use the same recovery
+function with a trusted provider. Until a provider is available, doctor can release an
+abandoned unused reservation and report the rest. The executable path remains disabled.
+Use `core.test_environment_attempts` for synthetic lifecycle, interrupted transitions and recovery.
 
 ### Plugins
 
