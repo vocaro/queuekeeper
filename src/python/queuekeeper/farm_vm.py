@@ -1,0 +1,54 @@
+"""The operator's farm VM setup command. No project or project plugin participates."""
+import json
+import subprocess
+import sys
+
+from . import checkout, offload_host, remote
+
+
+VERSION = 1
+
+
+def arguments(actions):
+    setup = actions.add_parser("setup", help="discover Tart or explicitly install a reviewed release on one Mac")
+    setup.add_argument("profile")
+    setup.add_argument("--host", required=True, help="a farm Mac or here")
+    setup.add_argument("--network", choices=("none", "outbound"), default="none")
+    setup.add_argument("--install-tart", action="store_true", help="permit installation when no compatible copy exists")
+    phase = setup.add_mutually_exclusive_group(required=True)
+    phase.add_argument("--plan", action="store_true", help="read discovery and the plan without installing anything")
+    phase.add_argument("--apply", metavar="PLAN_ID", help="apply the exact plan previously reviewed")
+
+
+def setup(mac, args):
+    offload_host.environment_operator()
+    if not mac.get("id"): raise ValueError(f"cannot confirm {mac['name']}'s hardware UUID")
+    offload_host.environment_key("tart", args.profile)
+    # Use the toolkit's own optional provider program, never a project module or request-supplied path.
+    package = "queuekeeper_mac_desktop"
+    try:
+        program = checkout.package_root(package) / package / "tart_host.py"
+    except ModuleNotFoundError:
+        raise ValueError("Tart setup needs Queuekeeper's Mac desktop provider") from None
+    if not program.is_file(): raise ValueError("this toolkit has no Tart setup provider")
+    request = {"version": VERSION, "parentId": mac["id"], "profile": args.profile, "network": args.network,
+               "install": args.install_tart, "planId": args.apply}
+    timeout = 1800 if args.apply else 180
+    if mac["ssh"]:
+        found = remote.ask(mac["ssh"], request, timeout=timeout, program=program)
+    else:
+        try:
+            result = subprocess.run([sys.executable, str(program), json.dumps(request)], stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=timeout, check=True)
+            found = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise ValueError("Tart setup did not confirm an outcome; review a fresh --plan") from None
+    if isinstance(found, dict) and found.get("error"):
+        raise ValueError(f"{mac['name']}: {found['error']}")
+    if not (isinstance(found, dict) and found.get("version") == VERSION and found.get("parentId") == mac["id"] and
+            found.get("profile") == args.profile and found.get("network") == args.network and
+            found.get("installRequested") is args.install_tart and found.get("action") in
+            ("use-existing", "install", "manual", "disabled", "unavailable") and isinstance(found.get("planId"), str)):
+        raise ValueError(f"{mac['name']} did not confirm the Tart setup request")
+    print(json.dumps(found, indent=2))
+    return 0 if found["action"] == "use-existing" or args.apply is None else 2

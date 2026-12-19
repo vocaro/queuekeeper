@@ -450,6 +450,9 @@ def environment_arguments(operations, name, provider, source):
         "VM profiles" if name == "vm" else "test-account pools"))
     command.set_defaults(provider=provider)
     actions = command.add_subparsers(dest="action", required=True)
+    if name == "vm":
+        from . import farm_vm
+        farm_vm.arguments(actions)
     listing = actions.add_parser("list", help="read the physical Macs without starting an environment")
     listing.add_argument("--host", help="only this farm Mac or here (default: all)")
     listing.add_argument("--json", action="store_true")
@@ -476,6 +479,9 @@ def change_environment(args):
     offload_host.environment_operator()
     provider, profile = offload_host.environment_key(args.provider, args.profile)
     parent = environment_parent(args.host)
+    if args.action == "setup":
+        from . import farm_vm
+        return farm_vm.setup(parent, args)
     options = {"provider": provider, "profile": profile}
     if args.action == "add":
         contract = {"version": args.contract_version, "os": args.os, "toolchain": args.toolchain,
