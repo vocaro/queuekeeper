@@ -259,8 +259,8 @@ without a checkout and takes physical admission using `EnvironmentClaim`. `stage
 `guest_main` belong inside the provider's fresh identity. The provider must invoke the latter from
 the trusted staged toolkit in a fresh process with `guest_environment`. The guest's ordinary
 lane pipeline executes there, with its own local admission. A guest marker restricts nested
-commands and does not authorize bypassing requirement resolution. GUI work, series, unsupported
-nesting and uncommitted snapshots are currently refused.
+commands and does not authorize bypassing requirement resolution. Only a [qualified guest desktop](#guest-desktop-runner)
+can run isolated GUI work. Series, unsupported nesting and uncommitted snapshots are refused.
 
 The execution adapter records the workload identity in the attempt journal, binds collection to
 that identity and retains bounded
@@ -1654,6 +1654,66 @@ physical parent. The common executor checks the lane receipt, and the attempt re
 after stop and exact removal.
 Use `mac_desktop.test_tart_attempt` for synthetic guests and `core.test_isolated_execution`
 for local and remote workloads. No test boots a real guest.
+
+### Guest desktop runner
+
+The optional `desktop` recipe is private to the receiving Mac and covered by its recipe
+digest. See [operator qualification](user_guide.md#qualifying-a-guest-desktop).
+`tart_baseline` runs the same guarded scenario as an attempt before publishing a
+`desktopProtocol` label. A GUI declaration alone does not qualify. The sender filters
+offers before packaging. The receiver checks the committed lane, registration revision,
+private recipe and measured protocol and takes a guest GUI admission. A CLI request
+cannot use a qualified desktop profile. No host foreground hooks participate.
+
+`queuekeeper_mac_desktop.guest_desktop.Desktop` defines the exchange with the operator's
+pinned runner. The runner must own a persistent service in the actual console login,
+isolated from project code. Both commands below run through the owned clone's private
+`tart exec -i` channel. Queuekeeper installs neither a service nor permissions.
+
+- `RUNNER desktop-v1` reads one JSON request and returns one JSON reply (64 KiB limit).
+  Echo the protocol, attempt, lease, fresh challenge and operation, then the session,
+  runner PID, target and fixture as they become bound. No guest-supplied command or
+  path is executed by the parent. Report permission prompts as `prompt` with the grant
+  name. Return no private filenames, notification contents or account identifiers.
+- `reserve` atomically acquires the login's exclusive lease, saves restoration state,
+  checks the dedicated console UID, maintains the virtual display assertion, suppresses
+  notifications and binds a single owned process by bundle, UID, PID, start and window.
+  Refuse locked or sleeping sessions. Before each operation and throughout the workload,
+  fence input and capture against that binding, frontmost process and lease. Latch any
+  interruption even if focus returns. On loss stop work and refuse further input.
+  `inspect` and later readings require advancing frames and, for authorized profiles,
+  a successful automation event, an Accessibility query and a 16 by 16 RGB sample
+  from the visible target window captured by that runner. Discard samples after checking.
+- `stage` exclusively creates the supplied bytes in private guest scratch space. Verify
+  file identity, type, link count and digest again when using it. For Books, `library`
+  reads in-app state. `import` must recheck `ifLibrary` immediately before opening
+  `only`. `read` uses VoiceOver and fresh published speech tied to that book and window.
+  Reject an automation banner or speech synthesized from expected text. The picker
+  fixture instead reports its own panel and import observations in process without
+  requesting permissions. Only `cancel` may follow `open-documents`. Verify the
+  `open-scratch` candidate again before `select`.
+- After `before-work`, `RUNNER desktop-work-v1` accepts the ordinary guest request
+  with a bound `desktop` work request and trusted `bootstrap` source. Validate the
+  live lease before invoking the bootstrap with isolated Python in the guarded login.
+  Pass the request on stdin and relay the normal challenged output frames. Keep the
+  service and control requests outside project reach. Stop the process tree on guard
+  loss or disconnect. `after-work` independently confirms the work challenge, login,
+  exit status, uninterrupted guard and quiescence. During qualification the same
+  launcher runs a small UID and challenge probe in place of the project bootstrap.
+  Report a prompt during work in a challenged frame containing `prompt` and stop.
+  Only the guarded project bootstrap consumes the
+  desktop lane flags before native hooks could acquire a second foreground lease.
+- `restore` stops remaining work, restores VoiceOver first, removes only the journaled
+  fixture, checks the library, restores focus and notifications and releases the
+  assertion and lease. Journal intent before mutation and make restoration idempotent
+  by attempt and lease. A recovering parent may have only those identifiers. Refuse
+  changes without ownership. The parent tries restoration even after cancellation and
+  still disposes the clone on any error. A command exit alone cannot publish a pass.
+
+Use `mac_desktop.test_guest_desktop`, `mac_desktop.test_tart_baseline` and
+`mac_desktop.test_tart_attempt` for the synthetic protocol and failure cases. Real
+session guards, capture and speech require separate live qualification in
+[#569](https://github.com/vocaro/queuekeeper/issues/569).
 
 ### Checking reads on a farm with several Macs
 

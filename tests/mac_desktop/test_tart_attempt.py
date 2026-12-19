@@ -12,6 +12,7 @@ from unittest.mock import patch
 import host_isolation
 from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, resources, processes
 from queuekeeper_mac_desktop import tart_attempt, tart_baseline, tart_guest, tart_host
+from test_support.guest_desktop import Login, profile
 from test_support.environments import AdmissionMac, CONTRACT, DEFINITION, VM
 
 
@@ -175,11 +176,11 @@ class Clones(AdmissionMac):
         self.check_originals()
         return attempt.record
 
-    def packaged_project(self):
+    def packaged_project(self, **options):
         project = self.base / 'project'
         project.mkdir()
         config = {'schemaVersion': 1, 'name': 'vm-fixture', 'lanes': {'install': {
-            'command': ['/usr/bin/true'], 'isolation': self.workload.requirement._asdict(), 'timeout': 12}},
+            'command': ['/usr/bin/true'], 'isolation': self.workload.requirement._asdict(), 'timeout': 12, **options}},
             'queue': {'lanes': ['install']}}
         (project / 'queuekeeper.json').write_text(json.dumps(config))
         def git(*args):
@@ -213,6 +214,58 @@ class Clones(AdmissionMac):
         self.assertEqual(distant['result'], {'exitCode': 0})
         self.assertNotEqual(local['id'], distant['id'])
         self.check_originals()
+
+    def test_desktop_receiver_keeps_its_guest_lease_through_work_and_restoration(self):
+        project, workload = self.packaged_project(foreground=True, display=True, unlockedScreen=True, resource='heavy')
+        path = self.here / 'tart-baselines' / (VM[1] + '.json')
+        recipe = {**json.loads(path.read_text()), **profile('books'), 'contract': dict(CONTRACT, gui=True)}
+        path.write_text(json.dumps(recipe))
+        with self.registry._changing() as data:
+            item = self.registry.find(data, VM)
+            item.update(contract=recipe['contract'], baseline={'recipeId': tart_host.plan_id(recipe),
+                                                               'desktopProtocol': 'desktop-v1-books'})
+        registration = host.environment_registration(item, data['revision'], 0, 0)
+        mac = {'id': self.registry.parent, 'name': 'here', 'ssh': None}
+        transport = self.backend.guest
+
+        def guest(attempt, record, args, **options):
+            self.assertNotEqual(attempt['parentId'], attempt['name'])
+            if list(args) == ['/qk-guest', 'baseline-probe']:
+                facts = json.loads(transport(attempt, record, args, **options).stdout)
+                facts.update(gui=True, guiGrants=recipe['guiGrants'], accountState='signed-out')
+                return subprocess.CompletedProcess(args, 0, isolated_wire.pack(facts), b'')
+            if args == ['/qk-guest', 'desktop-v1']:
+                return login.endpoint(args, **options)
+            if args == ['/qk-guest', 'desktop-work-v1']:
+                request = json.loads(options['data'])
+                login.work = request['desktop']
+                self.assertEqual(login.work['session'], 'guest-login')
+                self.assertEqual(login.work['attempt'], attempt['id'])
+                self.assertEqual(login.work['lease'], record['desktopLease'])
+                self.assertIn('guest_main', request['bootstrap'])
+                self.assertEqual(login.calls[-1], 'before-work')
+                login.calls.append('work')
+                # Only the synthetic guest executable sees a workload.
+                return transport(attempt, record, ['/usr/bin/env', 'fixture'], **options)
+            return transport(attempt, record, args, **options)
+
+        with patch.object(execution, 'provider_for', return_value=self.backend), \
+                patch.object(self.backend, 'guest', side_effect=guest), contextlib.redirect_stdout(io.StringIO()):
+            for fault, change in [(None, {}), ('inspect', {'prompt': 'automation'}),
+                                  ('after-work', {'held': False}), ('restore', {'voiceRestored': False}),
+                                  ('interrupted', {})]:
+                login = Login('books', fault, **change)
+                self.mode('lost-connection' if fault == 'interrupted' else 'ok')
+                with self.subTest(fault=fault), contextlib.redirect_stderr(io.StringIO()) as errors:
+                    result, _ = execution.receive(project, mac, registration, workload, os.urandom(16).hex())
+                    self.assertTrue(result['absenceConfirmed'])
+                    self.assertEqual(result['result'], None if fault else {'exitCode': 0})
+                    self.assertEqual(login.calls[-1], 'restore')
+                    if fault == 'inspect':
+                        self.assertNotIn('work', login.calls)
+                        self.assertIn('review Automation', errors.getvalue())
+                    else: self.assertIn('work', login.calls)
+                    self.check_originals()
 
     def test_guest_bootstrap_stages_private_trees_and_frames_evidence(self):
         _, workload = self.packaged_project()

@@ -4996,7 +4996,8 @@ def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, scree
             continue
         item, reason = environment_candidate(reading, label, needs["environment"],
                                              needs["guest_gui"] or screen, mac["id"])
-        if item and item["verifiedAt"]: contracts.append((label, item["contract"]))
+        if item and item["verifiedAt"]:
+            contracts.append((label, (item["contract"], item.get("desktopProtocol"))))
         if not isinstance(reason, Unfit):
             reason = spare(reading, label, bool(lane.get("wholeHost")), lane.get("resource") == "exclusive",
                            screen, parent_id=mac["id"], **needs)

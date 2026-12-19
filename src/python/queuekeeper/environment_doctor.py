@@ -112,14 +112,14 @@ class ProbeRefusal(ValueError):
         super().__init__(host.ENVIRONMENT_PROBE_REASONS[self.code])
 
 
-def probe_facts(record, measured):
+def probe_facts(record, measured, *, picker=False):
     """A provider measures these facts inside the disposable resource using synthetic data."""
     if not isinstance(measured, dict) or measured.get("contract") != record["contract"] or \
             measured.get("identity") != record["identity"] or measured.get("runnerIdentity") != record["marker"] or \
             not host.environment_label(measured.get("toolVersion")):
         raise ProbeRefusal("capability-mismatch")
     for fact in ("standardUser", "noHostShares", "networkEnforced", "privacyVerified") + (
-            ("desktopVerified", "captureVerified") if record["contract"]["gui"] else ()):
+            ("desktopVerified", "pickerVerified" if picker else "captureVerified") if record["contract"]["gui"] else ()):
         if measured.get(fact) is not True: raise ProbeRefusal("capability-mismatch")
     return measured["toolVersion"]
 
@@ -148,7 +148,9 @@ def probe(registry, item, *, timeout=PROBE_TIMEOUT, admission_timeout=ADMISSION_
             attempt = claim.attempt
             try:
                 attempt.prepare(timeout)
-                tool = probe_facts(attempt.record, attempt.call("probe", timeout))
+                # A separately qualified pre-consent fixture must never probe screen recording.
+                picker = item.get("baseline", {}).get("desktopProtocol") == "desktop-v1-picker"
+                tool = probe_facts(attempt.record, attempt.call("probe", timeout), picker=picker)
                 code = "verified"
             except ProbeRefusal as refused: code = refused.code
             except Exception: code = "probe-failed"  # provider exceptions may hold private data

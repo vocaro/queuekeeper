@@ -51,12 +51,13 @@ sys.path.insert(0, sys.argv[1] + '/toolkit/src/python')
 from queuekeeper import checkout, isolated_execution, isolated_wire
 checkout.activate(Path(sys.argv[1]) / 'toolkit')
 workload = isolated_wire.decode(json.load(sys.stdin))
-raise SystemExit(isolated_execution.guest_main(workload, Path(sys.argv[1])))
+raise SystemExit(isolated_execution.guest_main(workload, Path(sys.argv[1]), desktop=sys.argv[2] == 'console'))
 '''
         def stream_output(stream, data):
             print(json.dumps({'challenge': request['challenge'], 'attempt': request['attempt'],
                               'stream': stream, 'data': wire.bytes_out(data)}), flush=True)
-        ran = wire.call([sys.executable, '-I', '-c', code, str(directory)],
+        ran = wire.call([sys.executable, '-I', '-c', code, str(directory),
+                         'console' if request.get('desktop') else 'cli'],
                         data=wire.pack(wire_workload), timeout=request['timeout'], limit=execution.MAX_EXPORT,
                         env=environment, cwd=directory / 'project', quiescent=True, on_output=stream_output)
         files = execution.collect_files(directory / 'project/.build/queuekeeper' / workload.lane, root=directory)

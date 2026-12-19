@@ -1,4 +1,4 @@
-"""Host-side disposable Tart CLI provider. Only the parent can certify removal."""
+"""Host-side disposable Tart provider. Only the parent can certify removal."""
 import codecs
 import contextlib
 import json
@@ -8,11 +8,12 @@ import pwd
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
 from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes
-from . import tart_baseline as baseline, tart_host as tart
+from . import guest_desktop, tart_baseline as baseline, tart_host as tart
 
 FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
 BOOT_LIMIT = 180
@@ -50,6 +51,19 @@ class TartAttempts:
         self.links = {}
         self.no_create = set()
         self.provider_version = None
+        self.desktop_protocol = None
+
+    def supports_desktop(self, registration):
+        return (registration['contract']['network'] == 'none' and
+                registration.get('desktopProtocol') in {'desktop-v1-' + mode for mode in guest_desktop.MODES})
+
+    def select_desktop(self, registration):
+        item, recipe = self.registration(registration['profile'])
+        if ('desktop' not in recipe or item['revision'] != registration['revision']
+                or item['baseline'].get('desktopProtocol') != registration['desktopProtocol']
+                or guest_desktop.protocol(recipe) != registration['desktopProtocol']):
+            raise isolation.Unavailable('guest desktop needs a matching qualified generation')
+        self.desktop_protocol = registration['desktopProtocol']
 
     def installation(self, profile, network):
         if network != 'none': raise isolation.Unavailable('Tart outbound needs an independently verified host filter')
@@ -152,6 +166,10 @@ class TartAttempts:
         if (item['revision'], item['baselineId'], item['source'], item['contract']) != (
                 attempt['profileRevision'], attempt['baselineId'], attempt['source'], attempt['contract']):
             raise ValueError('stale Tart baseline generation')
+        if attempt.get('workload'):
+            required = guest_desktop.protocol(recipe) if 'desktop' in recipe else None
+            if required != self.desktop_protocol or required != item['baseline'].get('desktopProtocol'):
+                raise isolation.Unavailable('Tart command and desktop profiles cannot be substituted')
         install = self.installation(attempt['profile'], attempt['contract']['network'])
         self.provider_version = install['version']
         source, name = attempt['source'], attempt['name']
@@ -273,6 +291,8 @@ class TartAttempts:
         groups = read('/usr/bin/id', '-Gn').split()
         if not uid.isdecimal() or int(uid) < 501 or not groups or {'admin', 'wheel'} & set(groups):
             raise ValueError('Tart guest agent must run as the approved standard test identity')
+        if 'desktop' in recipe and int(uid) != recipe['desktop']['uid']:
+            raise ValueError('Tart guest agent differs from the dedicated console login')
         if (read('/usr/bin/sw_vers', '-buildVersion') != recipe['osBuild'] or
                 read('/usr/bin/sw_vers', '-productVersion').removesuffix('.0') != recipe['contract']['os'][6:].removesuffix('.0')):
             raise ValueError('Tart guest OS or build differs')
@@ -285,7 +305,13 @@ class TartAttempts:
         expected = {key: recipe[key] for key in ('runnerVersion', 'accountState', 'guiGrants')}
         expected.update({key: recipe['contract'][key] for key in ('runnerProtocol', 'gui', 'network')},
                         hostShares=False, personalAccounts=False, reusableSigningKeys=False, testIdentity=True)
-        if json.loads(read(recipe['runnerPath'], 'baseline-probe')) != expected:
+        observed = json.loads(read(recipe['runnerPath'], 'baseline-probe'))
+        if 'desktop' in recipe and isinstance(observed, dict) and (
+                observed.get('prompt') is not None or observed.get('guiGrants') != recipe['guiGrants']):
+            error = guest_desktop.PermissionPrompt(observed.get('prompt'), recipe['desktop']['mode'] == 'picker')
+            print(f'queuekeeper: {error}', file=sys.stderr, flush=True)
+            raise error
+        if tart.plan_id(observed) != tart.plan_id(expected):
             raise ValueError('Tart guest integrations, network or test identity probe failed')
         if read('/usr/bin/env', '-i', 'PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin', 'python3', '-I', '-c',
                 'import sys; print(sys.version_info >= (3, 14))') != 'True':
@@ -332,6 +358,36 @@ class TartAttempts:
                 child.wait(timeout=5)
             raise
 
+    def desktop(self, attempt, record, deadline, canceled):
+        def endpoint(args, *, data, timeout, interactive, restoring):
+            if not restoring:
+                registry = self.registry.read()
+                item = self.registry.find(registry, ('tart', attempt['profile']))
+                current = registry['attempts'].get(attempt['id'])
+                if (not current or current['owner'] != attempt['owner'] or current['revision'] != attempt['revision']
+                        or current['lease'] != attempt['lease'] or not item
+                        or item['leases'].get(attempt['lease']) != 'active' or canceled()):
+                    raise ValueError('guest desktop lost its parent admission')
+            return self.guest(attempt, record, args, data=data, timeout=timeout, interactive=interactive,
+                              canceled=(lambda: False) if restoring else canceled)
+        return guest_desktop.Desktop(record['recipe'], attempt['id'], endpoint, deadline, lease=record.get('desktopLease'))
+
+    @contextlib.contextmanager
+    def console(self, attempt, record, deadline, canceled):
+        desktop = self.desktop(attempt, record, deadline, canceled)
+        record['desktopLease'] = desktop.binding['lease']
+        self.save(attempt, record)
+        try:
+            with desktop.guarded():
+                yield desktop
+        except guest_desktop.PermissionPrompt as error:
+            print(f'queuekeeper: {error}', file=sys.stderr, flush=True)
+            raise
+        finally:
+            if desktop.restored:
+                del record['desktopLease']
+                self.save(attempt, record)
+
     def run_workload(self, attempt, workload, *, timeout, canceled, emit):
         deadline = time.monotonic() + timeout
         record = self.record(attempt)
@@ -339,10 +395,25 @@ class TartAttempts:
         child = self.children.get(attempt['id'])
         if canceled() or child is None or child.poll() is not None:
             raise ValueError('Tart clone supervisor stopped before workload')
+        if 'desktop' in record['recipe']:
+            if self.desktop_protocol != guest_desktop.protocol(record['recipe']):
+                raise ValueError('no verified guest desktop executor')
+            with self.console(attempt, record, deadline, canceled) as desktop:
+                return self.run_guest(attempt, record, workload, deadline, canceled, emit, child, desktop)
+        return self.run_guest(attempt, record, workload, deadline, canceled, emit, child)
+
+    def run_guest(self, attempt, record, workload, deadline, canceled, emit, child, desktop=None):
         challenge = os.urandom(16).hex()
         script = Path(__file__).with_name('tart_guest.py').read_text()
-        payload = wire.pack({'challenge': challenge, 'attempt': attempt['id'], 'workload': wire.encode(workload),
-                             'timeout': max(0.1, remaining(deadline) - 1), 'developer': record['recipe']['xcodePath'] + '/Contents/Developer'})
+        request = {'challenge': challenge, 'attempt': attempt['id'], 'workload': wire.encode(workload),
+                   'timeout': max(0.1, remaining(deadline) - 1), 'developer': record['recipe']['xcodePath'] + '/Contents/Developer'}
+        if desktop:
+            request.update(desktop.work(script))
+            command = [record['recipe']['runnerPath'], 'desktop-work-v1']
+        else:
+            command = ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin',
+                       'python3', '-I', '-c', script]
+        payload = wire.pack(request)
         pending = bytearray()
         partial = bytearray()
         final = None
@@ -357,6 +428,8 @@ class TartAttempts:
                 del pending[:end + 1]
                 if (final is not None or frame.get('challenge') != challenge or frame.get('attempt') != attempt['id']):
                     raise ValueError('Tart guest sent an unbound output frame')
+                if desktop and frame.get('prompt') is not None:
+                    raise guest_desktop.PermissionPrompt(frame['prompt'], desktop.mode == 'picker')
                 if 'stream' not in frame:
                     final = frame
                     continue
@@ -369,13 +442,14 @@ class TartAttempts:
                 emit({'stream': channel, 'text': decoders[channel].decode(chunk)})
 
         try:
-            found = self.guest(attempt, record, ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin',
-                                                'python3', '-I', '-c', script], timeout=remaining(deadline),
+            found = self.guest(attempt, record, command, timeout=remaining(deadline),
                                data=payload, canceled=canceled, interactive=True, on_output=frames)
             if found.returncode or child.poll() is not None: raise ValueError('Tart guest workload transport failed')
             if (pending or final is None or final.get('workload') != workload.identity() or
                     type(final.get('exitCode')) is not int or not 0 <= final['exitCode'] < 256):
                 raise ValueError('Tart guest sent a stale or invalid result')
+            if desktop:
+                desktop.finished(request, final['exitCode'])
             for channel, decoder in decoders.items():
                 emitted = decoder.decode(b'', final=True)
                 if emitted: emit({'stream': channel, 'text': emitted})
@@ -399,15 +473,32 @@ class TartAttempts:
     def probe(self, attempt, *, timeout):
         record = self.record(attempt)
         self.owned(attempt, record)
-        if attempt['contract']['gui']: raise ValueError('guest desktop probing requires a GUI provider')
-        self.verify_guest(attempt, record, time.monotonic() + timeout)
+        deadline = time.monotonic() + timeout
+        self.verify_guest(attempt, record, deadline)
+        facts = {}
+        if attempt['contract']['gui']:
+            if 'desktop' not in record['recipe']: raise ValueError('unqualified guest desktop')
+            try:
+                with self.console(attempt, record, deadline, processes.requested) as desktop:
+                    desktop.probe_launcher()
+                    facts = {'desktopVerified': True, 'captureVerified': desktop.mode != 'picker',
+                             'pickerVerified': desktop.mode == 'picker'}
+            except guest_desktop.PermissionPrompt:
+                from queuekeeper.environment_doctor import ProbeRefusal
+                raise ProbeRefusal('pending-approval') from None
         return {'identity': attempt['identity'], 'runnerIdentity': attempt['marker'], 'contract': attempt['contract'],
                 'toolVersion': record['installation']['version'], 'standardUser': True, 'noHostShares': True,
-                'networkEnforced': True, 'privacyVerified': True}
+                'networkEnforced': True, 'privacyVerified': True, **facts}
 
     def collect_workload(self, attempt, *, timeout):
         record = self.record(attempt)
-        self.stop(attempt, record, time.monotonic() + timeout)
+        deadline = time.monotonic() + timeout
+        if record.get('desktopLease'):
+            # A supervisor may have died between reserve and restoration. Even a disconnected
+            # or refusing runner cannot prevent removal of the exact disposable clone.
+            with contextlib.suppress(Exception):
+                self.desktop(attempt, record, deadline, processes.requested).restore()
+        self.stop(attempt, record, deadline)
         directory = host.admission_directory() / 'environment-evidence' / attempt['id']
         if directory.is_dir():
             files = execution.collect_files(directory, root=directory.parent)

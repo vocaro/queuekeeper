@@ -14,8 +14,8 @@ import time
 import uuid
 import sys
 
-from queuekeeper import offload_host as host, remote, resources
-from . import tart_host as tart
+from queuekeeper import isolated_wire as wire, offload_host as host, remote, resources
+from . import guest_desktop, tart_host as tart
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
@@ -59,7 +59,7 @@ def recipe_at(directory, profile):
         raise ValueError("missing or unreadable operator baseline recipe") from None
     expected = {"contract", "capacity", "osBuild", "xcodeBuild", "xcodePath", "runnerPath", "runnerSha256",
                 "runnerVersion", "accountState", "guiGrants", "template", "ipsw"}
-    if not isinstance(value, dict) or set(value) != expected:
+    if not isinstance(value, dict) or set(value) not in (expected, expected | {"desktop"}):
         raise ValueError("invalid operator baseline recipe fields")
     host.environment_contract("tart", value["contract"])
     if (type(value["capacity"]) is not int or value["capacity"] < 1 or
@@ -73,6 +73,7 @@ def recipe_at(directory, profile):
             (value["guiGrants"] and (not value["contract"]["gui"] or value["accountState"] == "pre-consent")) or
             (value["template"] is not None and not label(value["template"]))):
         raise ValueError("invalid baseline recipe contract, tools, account state or grants")
+    if "desktop" in value: guest_desktop.protocol(value)
     image = value["ipsw"]
     if image is not None and (not isinstance(image, dict) or set(image) != {"path", "sha256"} or
                               not absolute(image["path"]) or not isinstance(image["sha256"], str) or
@@ -185,6 +186,7 @@ class Baselines:
                     network=recipe["contract"]["network"], accountState=recipe["accountState"],
                     guiGrants=recipe["guiGrants"], osBuild=recipe["osBuild"], xcodeBuild=recipe["xcodeBuild"],
                     xcodePath=recipe["xcodePath"], runnerVersion=recipe["runnerVersion"], runnerSha256=recipe["runnerSha256"])
+        if "desktop" in recipe: plan["desktop"] = recipe["desktop"]
         if item and item.get("doctorReplacement"):
             return dict(plan, action="pending", reason="registration has a pending doctor replacement")
         if request.get("network") not in (None, plan["network"]):
@@ -507,6 +509,19 @@ class Baselines:
                             "personalAccounts": False, "reusableSigningKeys": False, "testIdentity": True}
                 if tart.plan_id(observed) != tart.plan_id(expected):
                     raise ValueError("guest baseline probe did not meet the approved contract")
+                if "desktop" in recipe:
+                    uid = guest("/usr/bin/id", "-u")
+                    groups = guest("/usr/bin/id", "-Gn").split()
+                    if uid != str(recipe["desktop"]["uid"]) or not groups or {"wheel", "admin"} & set(groups):
+                        raise ValueError("desktop qualification requires the dedicated standard login")
+                    def endpoint(args, *, data, timeout, interactive, restoring):
+                        return wire.call([installation["executable"], "exec", "-i", name, *args],
+                                         data=data, timeout=timeout, limit=65536,
+                                         env={**os.environ, "TART_HOME": str(self.storage)})
+                    session = guest_desktop.Desktop(recipe, uuid.uuid4().hex, endpoint, time.monotonic() + 120)
+                    with session.guarded():
+                        session.probe_launcher()
+                    expected["desktopProtocol"] = guest_desktop.protocol(recipe)
                 return {**expected, "osBuild": recipe["osBuild"], "xcodeBuild": recipe["xcodeBuild"],
                         "xcodePath": recipe["xcodePath"], "runnerPath": recipe["runnerPath"], "runnerSha256": recipe["runnerSha256"]}
             finally:
