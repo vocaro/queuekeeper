@@ -243,12 +243,13 @@ Use `core.test_environment_attempts` for synthetic lifecycle, interrupted transi
 
 ### Isolated workload execution
 
-`isolated_execution` is the trusted direct-run path, called by `cli` before project pinning,
+`isolated_execution` is the trusted direct-run and queue path, called by `cli` before project pinning,
 startup or plugin loading. The adapter and remote transport selectors are owned by the toolkit.
 The clean-user selector can load the optional local account-service adapter. Remote delivery
-remains unavailable without a compatible trusted transport. The ordinary remote program also checks the
-incoming commit before running match probes, checkout setup or provision. Queue selection and
-preflight keep their earlier refusal until isolated gate evidence and reruns are supported.
+remains unavailable without a compatible trusted transport. The ordinary remote program checks the
+incoming commit before running match probes, checkout setup or provision. The queue resolves effective
+requirements before starting project code, then starts the isolated supervisor from its own trusted
+toolkit for each selected isolated lane.
 
 The sender resolves the requirement from data, verifies the clean working tree without Git
 filters, and packs exactly the selected commit, tree and blobs for the project, toolkit and pinned
@@ -269,8 +270,14 @@ callback and an output-frame callback, and `collect_workload` with the attempt I
 identity and regular-file byte transfers. The provider must confirm that it reads regular files
 without following links, has stopped the workload before collecting and bounds the transfer. A stale or invalid receipt cannot publish a verdict. The
 provider's cancellation callback reports stops to its supervisor. Use `core.test_isolated_execution`
-with the synthetic receiver for this path. The Tart and account providers will supply the actual
-allocation, transport, guest process supervision and recovery adapters.
+with the synthetic receiver for this path. `isolation_receipts` records the selected parent and dispatch
+before delivery. A released result must match the exact requirement and profile revision and carry
+verified evidence and absence from the receiver. A pending dispatch for the same lane and revision
+must be resolved at its original parent before a fresh attempt. The queue keeps per-attempt facts
+on its entries and uses the whole-lane receipt for count history and publication. The provider adapters
+implement allocation, transport, guest process supervision and recovery. Providers can report their
+installed version as an operator-authored `provider_version` string. The receipt also records the
+trusted toolkit revision and the registered OS and toolchain contract.
 
 ### Clean-user service lifecycle
 
