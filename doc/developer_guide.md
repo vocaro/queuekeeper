@@ -60,6 +60,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac |
 | `src/python/queuekeeper/remote.py`, `offload_host.py` | Placement and running work on another Mac |
 | `src/python/queuekeeper/config.py`, `schemas/queuekeeper.schema.json` | Project settings |
+| `src/python/queuekeeper/isolation.py` | Lane isolation requirements and checks before loading project code |
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |
 | `src/python/queuekeeper/plugins.py` | Plugin hooks. The core never imports a plugin directly |
 | `src/python/queuekeeper/events.py` | The event journal |
@@ -124,6 +125,30 @@ a rule naming a Mac.
 **Dispatch** pushes the exact commit over SSH into one of four warm checkouts per project on
 the target Mac, runs the lane there under that Mac's admission, and journals the run on that Mac
 so the sender can reattach after a dropped connection.
+
+### Lane isolation
+
+[Requiring a clean user or VM](user_guide.md#requiring-a-clean-user-or-vm) describes the contract.
+`isolation.declarations` checks the lane objects before `config.parse` imports any plugin.
+Keep these checks data-only. In particular, an ordinary group runs its members under one
+admission, and a quick check can bypass `qk run` entirely. `NOT_PREFLIGHT` also keeps a
+declared requirement out of the worker's unadmitted commands.
+
+For a run, `cli.main` defers pinning and project startup until the core parser has identified
+the lane and any one-run requirement. `isolation.operator` reads the initiating Mac's policy
+from its admission directory, keyed by the resolved main checkout so changing a project's
+name cannot relax it. `isolation.resolve` accepts only identical requirements. Check the whole
+selection before starting its first command. An invalid request gives exit 2 and a valid
+requirement gives exit 78 until an executor can cover the entire workload.
+
+For a landing, read the fetched base and the submitted commit as JSON before project
+startup. `merge_queue.check_landing` uses the queue's existing path and docs selection.
+The worker checks again on a new base and on the integrated batch. `Worker.gate` keeps
+the protected requirements alongside the checkout's own for the final check before quick
+commands, reuse probes and project launchers. A worker that can no longer meet a requirement
+holds the entry without a verdict. A lane merely defined outside the selection needs no
+provider. Exercise all of this with synthetic projects and the tests' private admission
+directory.
 
 ### Plugins
 

@@ -145,9 +145,58 @@
     },
     "lanes": {
       "type": "object",
+      "allOf": [
+        {
+          "properties": {
+            "provision": {"not": {"required": ["isolation"]}},
+            "docs": {
+              "if": {"required": ["isolation"]},
+              "then": {
+                "properties": {
+                  "command": {"not": {"enum": [["qk", "docs", "check"], ["python3", "scripts/qk", "docs", "check"]]}}
+                },
+                "not": {
+                  "description": "A short light docs check can run without admission.",
+                  "required": ["resource", "timeout"],
+                  "properties": {
+                    "resource": {"const": "light"},
+                    "timeout": {"maximum": 60},
+                    "foreground": {"const": false},
+                    "unlockedScreen": {"const": false},
+                    "wholeHost": {"const": false},
+                    "model": {"const": false},
+                    "width": false,
+                    "compileFirst": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
+        "if": {"required": ["isolation"]},
+        "then": {
+          "properties": {
+            "resource": {"not": {"const": "self"}},
+            "devices": false,
+            "deviceRunMinutes": false,
+            "command": {"not": {"contains": {"const": "device-pass"}}},
+            "compileFirst": {"not": {"contains": {"const": "device-pass"}}}
+          },
+          "if": {"properties": {"isolation": {"properties": {"kind": {"const": "clean-user"}}}}},
+          "then": {
+            "properties": {
+              "foreground": {"const": false},
+              "display": {"const": false},
+              "unlockedScreen": {"const": false},
+              "apps": false,
+              "holdReason": false
+            }
+          }
+        },
         "oneOf": [
           {
             "description": "A lane: a command and how it runs",
@@ -181,6 +230,7 @@
                 "exactTests",
                 "failedTests",
                 "labels",
+                "isolation",
                 "sandbox",
                 "timing",
                 "targetMinutes",
@@ -296,6 +346,20 @@
             "description": "The seconds the lane's own script allows one test, such as the XCTest allowance a script that runs xcodebuild test passes itself. A direct run on another Mac shows it in its clock line, which cannot read it from the script. A runner whose plugin reads its allowance from its arguments, such as qk simulator-tests, shows that instead. It sets no limit",
             "type": "integer",
             "minimum": 1
+          },
+          "isolation": {
+            "description": "Require an unused standard account (clean-user) or a disposable clone of an approved baseline (clean-vm). Only for an admitted top-level command outside groups, quick checks, preflight and device work. Selecting it exits 78 until an executor is available.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "profile"],
+            "properties": {
+              "kind": {"enum": ["clean-user", "clean-vm"]},
+              "profile": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\s\\S])"
+              }
+            }
           },
           "sandbox": {
             "description": "Run an admitted lane's command, and its compileFirst, under a macOS Seatbelt sandbox (sandbox-exec) made on the Mac that runs it: it writes only to the checkout it runs in, its git directory, its run's directory, the temporary and cache folders and the paths write names, and reaches the network only as network says, by default not at all. true takes the defaults. A self lane cannot have one, and the Apple plugin refuses one for a lane that runs Xcode or SwiftPM, which apply sandboxes of their own and cannot inside another",

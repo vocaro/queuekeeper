@@ -117,6 +117,21 @@ class PullRequestCheck(unittest.TestCase):
                          [("pending", "queuekeeper/gate"), ("success", "queuekeeper/gate")])
         self.assertIn("pr view 7 --json", self.log.read_text())
 
+    def test_a_requirement_on_the_merge_stops_every_lane_before_plugins_and_launchers(self):
+        data = json.loads((self.project / "queuekeeper.json").read_text())
+        data["lanes"]["gate"]["isolation"] = {"kind": "clean-vm", "profile": "cli-v1"}
+        self.write("queuekeeper.json", json.dumps(data))
+        self.head = self.commit("Require a fresh guest")
+        self.git(self.project, "push", "-q", "origin", f"{self.head}:refs/pull/7/head")
+        self.pull_request()
+        with self.lane(), patch.object(cli, "load_plugins") as load:
+            status, said = self.qk("7", "--lane", "build", "--lane", "gate")
+            load.assert_not_called()
+        self.assertEqual(status, 78, said)
+        self.assertIn("clean-vm:cli-v1", said)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.posted(), [])
+
     def test_each_lane_named_gets_its_own_context_and_a_failure_fails_the_check(self):
         with self.lane(0, 1): status, said = self.qk("--lane", "build", "--lane", "gate")
         self.assertEqual(status, 1, said)

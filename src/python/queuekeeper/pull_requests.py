@@ -29,7 +29,7 @@ import subprocess
 import sys
 import time
 
-from . import config as configuration, lane_results
+from . import config as configuration, isolation, lane_results
 
 CONTEXT = "queuekeeper/{}"
 # The context qk pr check posts under in a pull-request-queue project, apart from the queue's own queuekeeper/gate, so
@@ -148,7 +148,7 @@ def unchecked(root, lanes, context=CONTEXT):
                                if isinstance(check, dict)}]
 
 
-def check_open(root, lanes, say=say):
+def check_open(root, lanes, say=say, *, start_project=None):
     """`qk pr check --open`, and the queue launcher's look in a pull-request project: check each open pull request
     whose head has no status of lanes yet, one at a time (vocaro/queuekeeper#396). The worst exit of them, 0 for none."""
     context = check_context(root)
@@ -161,7 +161,10 @@ def check_open(root, lanes, say=say):
     worst = 0
     for number in numbers:
         say(f"pull request {number} has no status of its head yet: checking it")
-        try: status = check(root, number, lanes)
+        try: status = check(root, number, lanes, start_project=start_project) if start_project else check(root, number, lanes)
+        except (isolation.Invalid, isolation.Unavailable) as error:
+            print(f"qk pr check: pull request {number}: {error}", file=sys.stderr)
+            status = error.status
         except ValueError as error:
             print(f"qk pr check: pull request {number}: {error}", file=sys.stderr)
             status = FAILED
@@ -341,7 +344,7 @@ def elapsed(seconds):
     return f"{minutes}m{seconds:02d}s" if minutes else f"{seconds}s"
 
 
-def check(root, number, named):
+def check(root, number, named, *, start_project=None):
     request = pull_request(root, number)
     number, head = request["number"], request["headRefOid"]
     if request.get("state") not in (None, "OPEN"):
@@ -364,6 +367,10 @@ def check(root, number, named):
             say(conflict)
             return FAILED
         say(f"testing the merge {commit[:12]} in {checkout}")
+        from .merge_queue import isolation_data
+        protected = isolation_data(root, "refs/remotes/origin/" + request["baseRefName"])
+        isolation.check(isolation.working_tree(checkout), named or ["gate"], isolation.operator(root), protected=protected)
+        if start_project: start_project()
         lanes = lanes_of(checkout, named)
         worst = 0
         for lane in lanes:
@@ -385,7 +392,7 @@ def check(root, number, named):
         return worst
 
 
-def main(root, argv):
+def main(root, argv, *, start_project=None):
     """`qk pr check`."""
     parser = argparse.ArgumentParser(prog="qk pr", description="Check a GitHub pull request on this Mac's lanes and "
                                      "post each lane's result as a commit status")
@@ -407,7 +414,7 @@ def main(root, argv):
         return USAGE
     if args.action == "queue":
         from .merge_queue import queue_labeled
-        try: return queue_labeled(Path(top), say=lambda line: print(f"qk pr queue: {line}", flush=True), quiet=False)
+        try: return queue_labeled(Path(top), say=lambda line: print(f"qk pr queue: {line}", flush=True), quiet=False, start_project=start_project)
         except ValueError as error:
             print(f"qk pr queue: {error}", file=sys.stderr)
             return FAILED
@@ -415,12 +422,15 @@ def main(root, argv):
         if args.number: parser.error("--open checks every open pull request, so it takes no number")
         from . import config as configuration
         try:
-            lanes = args.lane or configuration.check_lanes(configuration.load(Path(top)))
-            return check_open(Path(top), lanes)
+            lanes = args.lane or configuration.check_lanes(isolation.working_tree(top))
+            return check_open(Path(top), lanes, start_project=start_project)
         except (OSError, ValueError) as error:
             print(f"qk pr check: {error}", file=sys.stderr)
             return FAILED
-    try: return check(Path(top), args.number, args.lane)
+    try: return check(Path(top), args.number, args.lane, start_project=start_project)
+    except (isolation.Invalid, isolation.Unavailable) as error:
+        print(f"qk pr check: {error}", file=sys.stderr)
+        return error.status
     except ValueError as error:
         print(f"qk pr check: {error}", file=sys.stderr)
         return FAILED

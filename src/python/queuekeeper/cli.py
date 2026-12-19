@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -23,7 +24,7 @@ from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJEC
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
-from . import views, visibility
+from . import isolation, views, visibility
 
 # The commands that reach the hosts, before each of which plugins.HOST_COMMAND runs.
 HOST_COMMANDS = {"run", "admit", "remote", "land", "queue", "disk"}
@@ -1596,10 +1597,13 @@ def one_project(words):
     to parse while a core command ran on the second (vocaro/queuekeeper#345)."""
     index, project = 0, None
     while index < len(words):
-        if words[index] == "--project" and index + 1 < len(words): project, index = words[index + 1], index + 2
-        elif words[index].startswith("--project="): project, index = words[index].split("=", 1)[1], index + 1
+        # Normalize argparse's unambiguous abbreviations too, so they select the same startup path.
+        option, equals, value = words[index].partition("=")
+        if len(option) < 3 or not "--project".startswith(option): break
+        if equals: project, index = value, index + 1
+        elif index + 1 < len(words): project, index = words[index + 1], index + 2
         else: break
-    return words if index < 2 or project is None else ["--project", project, *words[index:]]
+    return words if project is None else ["--project", project, *words[index:]]
 
 
 def main(argv=None):
@@ -1624,18 +1628,20 @@ def main(argv=None):
     if words[first:first + 1] == ["launcher-patch"]:
         return launcher_patch.main(words[first + 1:], project, TOOLKIT_ROOT)
     report = lane_report.Report()
-    try:
-        # The project's plugins first: they add commands, and what they add to a command's environment, such as
-        # the host-local path XcodeGen expands before generating a project (#373), is read once they are loaded.
+    # These core commands can select work without any project plugin extending their parsers.
+    # A submission has to fetch main and read the named commit before it can make that decision.
+    command = words[first:separator]
+    deferred = (command[:1] in (["run"], ["preflight"], ["pre-push"], ["land"], ["pr"]) or
+                command[:2] in (["remote", "run"], ["queue", "add"], ["queue", "run"]))
+
+    @functools.cache
+    def start_project():
         try:
-            # A trial's own namespaces first, before anything reads one (trial.py, vocaro/queuekeeper#34).
-            trial.apply()
-            compose_checkout()
             refused = pin_run(argv)
-            if refused is not None: return refused
-            # Before the plugins load: one loaded from its pinned folder finds further folders by these.
+            if refused is not None: raise StartFailed(refused)
             os.environ.update(pins.exported(pins.held()))
             load_plugins(argv)
+        except StartFailed: raise
         except plugins.MissingFolder as error:
             root = project_folder(argv).resolve()
             config = {}
@@ -1645,14 +1651,24 @@ def main(argv=None):
             print(f"{lane_results.TOOL_SAID}project {project_name(root, config)!r} has no folder at {error.path!r} "
                   f"for plugin {error.name}. Run the lane or {qk_said('admit', root)} from a worktree of the project.",
                   file=sys.stderr, flush=True)
-            return lane_results.TOOL_NOT_STARTED
+            raise StartFailed(lane_results.TOOL_NOT_STARTED) from error
         except Exception as error:  # noqa: BLE001
-            return could_not_start(error)
-        # qk run names the project's main checkout in os.environ for its lane's commands; afterwards it is as it was, so
-        # that a test calling qk in-process leaves no checkout behind for the next (vocaro/queuekeeper#186).
-        with patch_environment(plugins.command_environment()), \
-                patch_environment({PROJECT_CHECKOUT_VARIABLE: os.environ.get(PROJECT_CHECKOUT_VARIABLE)}):
-            try: status = perform(argv, report)
+            raise StartFailed(could_not_start(error)) from error
+        environment.enter_context(patch_environment(plugins.command_environment()))
+        environment.enter_context(patch_environment({PROJECT_CHECKOUT_VARIABLE: os.environ.get(PROJECT_CHECKOUT_VARIABLE)}))
+
+    try:
+        try:
+            trial.apply()
+            compose_checkout()
+        except Exception as error: return could_not_start(error)
+        with contextlib.ExitStack() as environment:
+            try:
+                if deferred: status = perform(argv, report, start_project=start_project)
+                else:
+                    start_project()
+                    status = perform(argv, report)
+            except StartFailed as stopped: return stopped.status
             finally: remote.UNANSWERED = None  # what a command remembered of the Macs away is its own (#207)
     except Exception as error:
         report.finish(None, error)
@@ -1848,11 +1864,37 @@ def project_folder(argv):
                 given[0].split("=", 1)[1] if given[:1] and given[0].startswith("--project=") else ".")
 
 
-def perform(argv, report):
-    """Run the command argv names, telling report of a lane run's progress for the summary that ends it. The
-    project's plugins are loaded already (load_plugins)."""
-    # The visibility features their owner turned on, which add commands too (visibility).
-    visibility.load()
+class StartFailed(Exception):
+    def __init__(self, status):
+        self.status = status
+
+
+def check_isolation(root, args):
+    """Only JSON and the operator's policy are needed to refuse a run, including one targeting another Mac."""
+    project = isolation.working_tree(root)
+    policy = isolation.operator(root)
+    if args.action == "pre-push":
+        skip = os.environ.get(pre_push.VARIABLE) == "skip" or os.environ.get(pre_push.QUEUE_VARIABLE)
+        if not skip and (policy or isolation.declared(project)):
+            args.push = pre_push.pushed(root, sys.stdin.read().splitlines(), args.remote[0] if args.remote else "origin")
+            commits, changed = args.push
+            if commits and changed != []:
+                selected, _ = pre_push.lanes_for(project, changed or [])
+                isolation.check(project, selected, policy)
+        return
+    if args.action == "preflight":
+        listed = project.get("queue", {}).get("preflight", [])
+        if not isinstance(listed, list): raise ValueError("queue.preflight must be a list of lane names")
+        isolation.check(project, [name for name in args.lanes if name in listed] if args.lanes else listed, policy)
+        return
+    isolation.check(project, [args.lane], policy,
+                    additions=[isolation.addition(word) for word in args.isolation],
+                    device=getattr(args, "device", None), screen=getattr(args, "unlocked_screen", False))
+
+
+def perform(argv, report, *, start_project=None):
+    """Run the command argv names. A command that selects lanes defers project startup until it checks isolation."""
+    if start_project is None: visibility.load()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--version", action="version", version=__version__)
@@ -1869,7 +1911,7 @@ def perform(argv, report):
         "changes no path, and refuse the push "
         f"when one fails or is unmeasured; a project's hook is `exec {qk_said('pre-push')} \"$@\"`")
     hook.add_argument("remote", nargs="*", help="the remote's name and URL, as Git gives a pre-push hook")
-    run = commands.add_parser("run", usage="%(prog)s [-h] [--expect N] [--repeat N [--erase|--template] [--only TEST]] "
+    run = commands.add_parser("run", usage="%(prog)s [-h] [--isolation KIND:PROFILE] [--expect N] [--repeat N [--erase|--template] [--only TEST]] "
         "lane [-- ARGUMENTS ...]\n       %(prog)s --status lane [--run-id ID]",
         help="run a configured lane, admitting a heavy or exclusive one, on the Mac that has spare capacity for "
         "it now and the most headroom under its own CPU limit, this Mac or one of the farm's, unless "
@@ -1919,10 +1961,11 @@ def perform(argv, report):
                      "started in this checkout, without contacting another Mac")
     run.add_argument("--run-id", metavar="ID", help="with --status, select the exact run shown in a previous lookup")
     run.add_argument("lane")
-    # Listed for help only: main passes everything after these to their own parsers.
-    for name, (described, _) in plugins.COMMANDS.items(): commands.add_parser(name, help=described)
-    for name, (described, add_arguments, _, _) in plugins.PARSED_COMMANDS.items():
-        add_arguments(commands.add_parser(name, help=described))
+    if start_project is None:
+        # Listed for help only: main passes everything after these to their own parsers.
+        for name, (described, _) in plugins.COMMANDS.items(): commands.add_parser(name, help=described)
+        for name, (described, add_arguments, _, _) in plugins.PARSED_COMMANDS.items():
+            add_arguments(commands.add_parser(name, help=described))
     commands.add_parser("unittest", help="run a unittest suite's modules in processes of their own, side by side: "
         "qk unittest [-s START] [-p PATTERN] [-j JOBS] [-k PATTERN] [-v] [NAME ...]; qk unittest -h for the rest. "
         "Started outside an admission it is admitted and placed first, as qk admit would run it; --unadmitted "
@@ -2037,7 +2080,7 @@ def perform(argv, report):
         "LANE says whether the whole lane passed there at a commit; qk remote foreground says whether its "
         "foreground is ready")
     operations = distant.add_subparsers(dest="operation", required=True)
-    remote_run = operations.add_parser("run", usage="%(prog)s [-h] [--host HOST] [--serial] [--expect N] "
+    remote_run = operations.add_parser("run", usage="%(prog)s [-h] [--host HOST] [--isolation KIND:PROFILE] [--serial] [--expect N] "
         "[--device KEY] [--device-owner SESSION] [--checkout-slot N] [--checkout-wait SECONDS] "
         "lane [-- ARGUMENTS ...]",
         help="run a configured lane on another Mac at HEAD, or at a snapshot commit of uncommitted work")
@@ -2086,6 +2129,10 @@ def perform(argv, report):
     remote_run.add_argument(SIBLING, action="append", default=[], metavar="NAME=WHERE", help="as qk run's; the "
         "commit must be one NAME's origin holds")
     remote_run.add_argument("lane")
+    for choice in (run, remote_run):
+        choice.add_argument("--isolation", action="append", default=[], metavar="KIND:PROFILE",
+                            help="require clean-user or clean-vm with the named profile for this run. "
+                            "All requirements must agree. No executor is available yet (exit 78).")
     kind = remote_admit.add_mutually_exclusive_group()
     kind.add_argument("--exclusive", action="store_true", help="hold every slot of another Mac")
     kind.add_argument("--model", action="store_true", help="hold one slot and the model lock of another Mac")
@@ -2163,8 +2210,9 @@ def perform(argv, report):
     screen.add_argument("--host", help="the farm's Mac to read, by its name in `qk farm list`, or an SSH "
                         "destination, when not the first that takes work now")
     screen.add_argument("--json", action="store_true", help="print the reading as JSON")
-    for name, (described, add_arguments, _) in plugins.HOST_READS.items():
-        add_arguments(reads.add_parser(name, help=described))
+    if start_project is None:
+        for name, (described, add_arguments, _) in plugins.HOST_READS.items():
+            add_arguments(reads.add_parser(name, help=described))
     # Everything after the first -- belongs to the command. Python 3.9's argparse rejects options
     # before it and drops a later --, so argparse never sees it.
     argv = sys.argv[1:] if argv is None else list(argv)
@@ -2181,8 +2229,8 @@ def perform(argv, report):
     if argv[first:first + 1] == ["timing"]: return lane_timing.main(Path(project or ".").resolve(), argv[first + 1:])
     if argv[first:first + 1] == ["pr"]:
         from . import pull_requests
-        return pull_requests.main(Path(project or ".").resolve(), argv[first + 1:])
-    if argv[first:first + 1] and argv[first] in plugins.COMMANDS:
+        return pull_requests.main(Path(project or ".").resolve(), argv[first + 1:], start_project=start_project)
+    if start_project is None and argv[first:first + 1] and argv[first] in plugins.COMMANDS:
         return plugins.COMMANDS[argv[first]][1](argv[first + 1:], project)
     # The farm's Macs are the owner's and this Mac's, and no project's.
     if argv[first:first + 1] == ["farm"]: return farm.main(argv[first + 1:])
@@ -2209,23 +2257,38 @@ def perform(argv, report):
         raise
     if args.action == "run" and args.status: parser.error("spell --status in full")
     if args.action == "run" and args.run_id is not None: parser.error("--run-id requires --status")
-    # Only the remote work itself reports its admission. Provisioning and nested commands do not.
-    device_window = plugins.DEVICES.take_window()
     args.passed = argv[split + 1:] if split < len(argv) else None
     if args.passed is not None and (args.action, getattr(args, "operation", None)) not in {
             ("run", None), ("admit", None), ("remote", "run"), ("remote", "admit")}:
         parser.error("only run and admit take arguments after --")
     if args.action == "admit" and args.passed is None and (slip := admit_slip(args.command, set(commands.choices))):
         parser.error(slip)
-    # What the project's tooling does before each command that reaches the hosts, such as offering another Mac
-    # the evidence an offload found it unreachable for (plugins.HOST_COMMAND).
-    check_only = args.action == "doctor" and args.check_only
-    diagnosing_queue = args.action == "queue" and args.operation == "doctor"
-    if args.action in HOST_COMMANDS and not diagnosing_queue:
-        for started in plugins.HOST_COMMAND: started()
     root = args.project.resolve()
-    # What a run that died left changed on this Mac, the next repairing command puts back.
-    if not (check_only or diagnosing_queue or args.action == "test-count"): plugins.recover()
+    check_only = args.action == "doctor" and args.check_only
+
+    @functools.cache
+    def start():
+        if start_project is not None:
+            start_project()
+            visibility.load()
+        # Only the remote work itself reports its admission. Provisioning and nested commands do not.
+        window = plugins.DEVICES.take_window()
+        diagnosing_queue = args.action == "queue" and args.operation == "doctor"
+        if args.action in HOST_COMMANDS and not diagnosing_queue:
+            for started in plugins.HOST_COMMAND: started()
+        # What a run that died left changed on this Mac, the next repairing command puts back.
+        if not (check_only or diagnosing_queue or args.action == "test-count"): plugins.recover()
+        return window
+
+    if start_project is not None and args.action in ("land", "queue"):
+        args.start_project = start
+    else:
+        if args.action in ("preflight", "pre-push", "run") or (args.action == "remote" and args.operation == "run"):
+            try: check_isolation(root, args)
+            except (OSError, ValueError) as error:
+                print(f"queuekeeper: {error}", file=sys.stderr)
+                return remote.MISCONFIGURED if isinstance(error, isolation.Unavailable) else USAGE
+        device_window = start()
     # What a lane's run holds until it ends, however it ends: its directory (lane_directory).
     held = contextlib.ExitStack()
     try:
@@ -2370,7 +2433,7 @@ def perform(argv, report):
                 **({"wiredBytes": wired} if wired is not None else {})},
                 indent=2))
             return int(bool(missing or errors or any(hosts["errors"] for hosts in compared)))
-        elif args.action == "pre-push": return pre_push.main(root, config, args.remote)
+        elif args.action == "pre-push": return pre_push.main(root, config, args.remote, push=getattr(args, "push", None))
         elif args.action == "admit": return admit_report(root, args, config, device_window)
         elif args.action == "remote": return remote.main(root, config, args)
         elif args.action == "docs":
@@ -3036,6 +3099,9 @@ def perform(argv, report):
                 admission.device_lane_passed(keys)
             return status
         return 0
+    except isolation.Unavailable as error:
+        print(f"queuekeeper: {error}", file=sys.stderr)
+        return remote.MISCONFIGURED
     except (remote.Lost, plugins.Unavailable) as error:
         print(f"queuekeeper: {error}", file=sys.stderr)
         report.explain(error)

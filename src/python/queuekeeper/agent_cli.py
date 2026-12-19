@@ -10,7 +10,7 @@ import sys
 
 
 def execute(root, operation, command, *, reference=None, identifiers=(), details=None):
-    from . import agent_results, merge_queue as queue, recovery, remote, plugins
+    from . import agent_results, merge_queue as queue, isolation, recovery, remote, plugins
 
     details = {} if details is None else details
     requested = list(dict.fromkeys(identifiers))
@@ -62,6 +62,10 @@ def execute(root, operation, command, *, reference=None, identifiers=(), details
             payload["waitsFor"] = list(error.waits_for)
             if error.closed: payload["recovery"] = recovery.for_closed(error.closed, str(error))
             if error.recovery: payload["recovery"] = error.recovery
+        except isolation.Unavailable as error:
+            status = remote.MISCONFIGURED
+            print(f"queuekeeper: {error}", file=sys.stderr)
+            payload = error_result("isolation-unavailable", str(error), "refused")
         except (remote.Lost, plugins.Unavailable) as error:
             status = queue.lane_results.UNMEASURED
             print(f"queuekeeper: {error}", file=sys.stderr)

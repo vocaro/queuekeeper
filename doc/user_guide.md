@@ -1758,6 +1758,7 @@ The most useful settings:
 | `unlockedScreen` | Runs only on a Mac whose screen is unlocked ([Screen lock](#screen-lock)) |
 | `holdReason` | A foreground lane's reason, in words, for a `timeout` over an hour; without one, admission warns of the long hold on every run |
 | `labels` | Runs only on a Mac whose settings give it every label, such as `["unity-license"]` |
+| `isolation` | Requires a [clean user or VM](#requiring-a-clean-user-or-vm). Selecting the lane currently stops with exit 78 |
 | `compileFirst` | A build command run before the tests, in the same admission ([Compiling before the tests](#compiling-before-the-tests)) |
 | `minimumTests` | Rarely needed: a typed floor beside the [count from history](#test-counts), which already fails a whole run that executes fewer tests than the lane's last pass on main |
 | `exactTests` | With `minimumTests`, a whole run must execute exactly that many, for a lane that picks its tests by name |
@@ -1960,6 +1961,63 @@ passing build's output goes to `compile.log` so `run.log` holds only the tests. 
 cannot have the step, and a group runs its members without theirs. `qk xctest` and
 `qk simulator-tests` compile first already. For `qk admit`, chain the two in one admitted job:
 `qk admit -- bash -c 'BUILD && TESTS'`.
+
+### Requiring a clean user or VM
+
+**Queuekeeper can check an isolation requirement but cannot run it yet.** An ordinary lane
+keeps running natively with no new installation. To declare a separate check without changing
+what lands, leave it out of `queue.lanes`. Here the queue still runs only `gate`.
+
+```json queuekeeper.json
+{
+  "schemaVersion": 1,
+  "name": "my-app",
+  "plugins": [],
+  "lanes": {
+    "gate": {"command": ["scripts/unit"], "timeout": 600},
+    "install": {
+      "command": ["scripts/check-install"], "timeout": 600,
+      "isolation": {"kind": "clean-user", "profile": "cli-v1"}
+    }
+  },
+  "queue": {"lanes": ["gate"]}
+}
+```
+
+- `clean-user` requires an unused standard macOS account. It shares the host OS and System keychain.
+- `clean-vm` requires a fresh disposable clone of a specific approved, powered-off baseline.
+- `profile` names the starting conditions. Use up to 63 lowercase ASCII letters and digits, starting
+  with a letter, with single hyphens between parts. Queuekeeper never interprets it as a host,
+  login, path, URL or command. A project cannot authorize a provider or grant itself privileges.
+
+`qk run install` exits 78 before any lane setup, compilation or test. So does
+`qk remote run --host build-host install`. To add a requirement just once, use
+`qk run --isolation clean-vm:books-ui-v1 gate`. The same option works on `qk remote run`.
+Selecting an isolated lane for landing stops the submission before preflight. The queue uses
+the base's requirements even if the branch removes them. It cannot skip a required check
+or fall back to a normal login.
+
+On the Mac starting the run or queue, the operator can also require isolation for a lane in
+`~/Library/Application Support/queuekeeper/isolation.json`, beside `farm.json`. Use the absolute
+path of each project's main checkout, which also covers its linked worktrees. For example,
+
+```json
+{
+  "/Users/alex/Development/my-app": {
+    "install": {"kind": "clean-user", "profile": "cli-v1"}
+  }
+}
+```
+
+Every source that specifies a requirement must agree on both kind and profile. Conflicts
+and invalid requests exit 2. Use admitted top-level commands. Split a group into separate
+entries in `queue.lanes` before requiring isolation on a member. Groups, `self`, implicit
+`provision` setup, preflight, quick checks (including the built-in docs check) and physical
+device jobs cannot request it. GUI work requires `clean-vm` if isolated.
+
+A [sandbox](#sandboxing-a-lane) still has its own rules. It limits access during the run and
+leaves prior state in place. Lane requirements cannot constrain commands run independently
+on the host.
 
 ### Sandboxing a lane
 
@@ -5032,7 +5090,7 @@ to their result.
 | 4 | Failed before any test started |
 | 70 | Queuekeeper itself could not start (a plugin did not load), so nothing ran |
 | 75 | Busy, held, or the wait reached its limit; from `qk queue status --idle`, the queue is not idle |
-| 78 | A Mac is misconfigured |
+| 78 | A Mac is misconfigured or no executor can meet the requested isolation |
 | 127 | A lane's command could not start |
 
 ### Output
