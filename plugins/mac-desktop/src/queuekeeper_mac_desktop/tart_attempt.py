@@ -1,0 +1,446 @@
+"""Host-side disposable Tart CLI provider. Only the parent can certify removal."""
+import codecs
+import contextlib
+import json
+import os
+from pathlib import Path
+import pwd
+import socket
+import stat
+import subprocess
+import tempfile
+import time
+
+from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes
+from . import tart_baseline as baseline, tart_host as tart
+
+FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
+BOOT_LIMIT = 180
+OWNER_FILE = 'qk-owner.json'
+
+
+def available():
+    return TartAttempts(host.EnvironmentRegistry(), Path(pwd.getpwuid(os.getuid()).pw_dir))
+
+
+def incarnation(path):
+    """Bind the directory and three independent VM files, including their device IDs."""
+    result = []
+    for entry in (path, *(path / name for name in baseline.FILES)):
+        info = entry.lstat()
+        if (info.st_uid != os.getuid() or (not stat.S_ISDIR(info.st_mode) if entry == path else
+                not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)):
+            raise ValueError('Tart resource has an unsafe incarnation')
+        result.append([info.st_dev, info.st_ino])
+    return result
+
+
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0: raise TimeoutError('Tart attempt phase timed out')
+    return seconds
+
+
+class TartAttempts:
+    def __init__(self, registry, home):
+        self.registry = registry
+        self.base = baseline.Baselines(registry, home)
+        self.records = registry.path.parent / 'tart-attempts'
+        self.children = {}
+        self.links = {}
+        self.no_create = set()
+        self.provider_version = None
+
+    def installation(self, profile, network):
+        if network != 'none': raise isolation.Unavailable('Tart outbound needs an independently verified host filter')
+        found = self.base.tool.plan({'parentId': self.registry.parent, 'profile': profile,
+                                    'network': network, 'install': False})
+        if found['action'] != 'use-existing': raise isolation.Unavailable('compatible operator-approved Tart unavailable')
+        if int(found['platform']['macOS'].split('.')[0]) < 14:
+            raise isolation.Unavailable('Tart guest-agent execution needs macOS 14 or newer on the parent')
+        install = found['installation']
+        if ('--net-fd' not in install['runOptions'] or 'exec' not in install['baselineCommands'] or
+                not set(FLAGS) <= set(install['baselineRunOptions'])):
+            raise isolation.Unavailable('Tart lacks required isolated execution options')
+        return install
+
+    def registration(self, profile):
+        item = self.registry.find(self.registry.read(), ('tart', profile))
+        if not item or not item.get('verifiedAt') or not item.get('baseline'):
+            raise isolation.Unavailable('Tart profile needs stopped-baseline qualification')
+        recipe = baseline.recipe_at(self.registry.path.parent, profile)
+        if (item['contract'] != recipe['contract'] or item['source'] != recipe['template'] or
+                item['baseline'].get('recipeId') != tart.plan_id(recipe)):
+            raise isolation.Unavailable('Tart profile recipe or generation changed; qualify again')
+        return item, recipe
+
+    def inspect(self, provider, source):
+        # Admission passes the private source, not the profile. All bindings for that
+        # source must describe the same baseline and ownership.
+        items = [item for item in self.registry.read()['registrations'] if item['provider'] == provider and
+                 item['source'] == source and item.get('verifiedAt') and item.get('baseline')]
+        if not items: raise isolation.Unavailable('Tart source has no qualified baseline')
+        item = items[0]
+        if any((other['baselineId'], other['ownership']) != (item['baselineId'], item['ownership']) for other in items):
+            raise isolation.Unavailable('Tart source has ambiguous baseline ownership')
+        install = self.installation(item['profile'], item['contract']['network'])
+        identity = self.base.inspect(install, source, timeout=300)
+        ownership = 'managed' if self.base.managed_origin(source, item['profile']) else 'imported'
+        return {'id': identity, 'stopped': True, 'ownership': ownership}
+
+    def private_directory(self, directory):
+        info = directory.lstat()
+        if (directory.resolve() != directory or not stat.S_ISDIR(info.st_mode) or
+                info.st_uid != os.getuid() or info.st_mode & 0o022):
+            raise ValueError('Tart inventory must be owned and protected from other users')
+
+    def record_path(self, attempt):
+        if not host.attempt_id(attempt['id']) or attempt['name'] != 'qk-' + attempt['id']:
+            raise ValueError('invalid Tart attempt identity')
+        return self.records / (attempt['id'] + '.json')
+
+    def save(self, attempt, record):
+        self.records.mkdir(mode=0o700, exist_ok=True)
+        self.private_directory(self.records)
+        with tempfile.NamedTemporaryFile(mode='w', dir=self.records, delete=False) as stream:
+            try:
+                json.dump(record, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.replace(stream.name, self.record_path(attempt))
+                execution.sync_directory(self.records)
+            finally:
+                with contextlib.suppress(FileNotFoundError): os.unlink(stream.name)
+
+    def record(self, attempt):
+        path = self.record_path(attempt)
+        if not path.exists() and not path.is_symlink(): return None
+        self.private_directory(self.records)
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('Tart ownership record is unsafe')
+        value = json.loads(path.read_text())
+        if (value['marker'] != attempt['marker'] or value['storage'] != str(self.base.storage) or
+                value['source'] != attempt['source'] or value['baseline'] != attempt['baselineId']):
+            raise ValueError('Tart ownership record differs from the attempt')
+        return value
+
+    def cli(self, install, *words, timeout):
+        return self.base.cli(install, *words, timeout=timeout)
+
+    def current_tool(self, record):
+        install = record['installation']
+        if tart.digest(Path(install['executable'])) != install['sha256']:
+            raise ValueError('Tart executable changed during the attempt')
+        return install
+
+    def inventory(self, install, *, timeout):
+        found = json.loads(self.cli(install, 'list', '--source', 'local', '--format', 'json', timeout=timeout))
+        if (not isinstance(found, list) or any(not isinstance(item, dict) or item.get('Source') != 'local' or
+                not isinstance(item.get('Name'), str) for item in found)):
+            raise ValueError('Tart did not return its local VM inventory')
+        names = {item['Name'] for item in found}
+        if len(names) != len(found): raise ValueError('Tart inventory contains ambiguous names')
+        return names
+
+    def create(self, attempt, *, timeout):
+        self.no_create.add(attempt['id'])
+        deadline = time.monotonic() + timeout
+        self.private_directory(self.base.storage)
+        self.private_directory(self.base.vms)
+        item, recipe = self.registration(attempt['profile'])
+        if (item['revision'], item['baselineId'], item['source'], item['contract']) != (
+                attempt['profileRevision'], attempt['baselineId'], attempt['source'], attempt['contract']):
+            raise ValueError('stale Tart baseline generation')
+        install = self.installation(attempt['profile'], attempt['contract']['network'])
+        self.provider_version = install['version']
+        source, name = attempt['source'], attempt['name']
+        path = self.base.vm(name)
+        if self.record(attempt) or path.exists() or path.is_symlink(): raise ValueError('Tart clone name already exists')
+        # Serialize allocation against operator-managed baseline setup. The durable intent
+        # precedes the CLI mutation, so a killed creator never grants ownership by name.
+        with self.base.tool.locked(timeout=remaining(deadline)):
+            source_facts = incarnation(self.base.vm(source))
+            if self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']:
+                raise ValueError('Tart baseline changed before cloning')
+            if path.exists() or path.is_symlink() or name in self.inventory(install, timeout=remaining(deadline)):
+                raise ValueError('Tart clone destination changed before allocation')
+            record = {'marker': attempt['marker'], 'storage': str(self.base.storage), 'source': source,
+                      'baseline': attempt['baselineId'], 'installation': install, 'recipe': recipe,
+                      'state': 'creating', 'incarnation': None}
+            self.save(attempt, record)
+            self.no_create.discard(attempt['id'])
+            try:
+                self.cli(install, 'clone', source, name, timeout=remaining(deadline))
+            except ValueError:
+                # cli waits for its child, so a failed clone with no installed directory
+                # cannot later publish that destination. A partial clone is quarantined.
+                if (not path.exists() and not path.is_symlink() and
+                        name not in self.inventory(install, timeout=remaining(deadline))):
+                    self.save(attempt, dict(record, state='absent'))
+                raise
+            facts = incarnation(path)
+            if any(fact in source_facts for fact in facts):
+                raise ValueError('Tart clone shares writable VM files with baseline')
+            path.chmod(0o700)
+            fd = os.open(path / OWNER_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'w') as marker:
+                json.dump({'marker': attempt['marker'], 'incarnation': facts}, marker)
+                marker.flush()
+                os.fsync(marker.fileno())
+            execution.sync_directory(path)
+            self.base.info(install, name, timeout=remaining(deadline))
+            record.update(state='owned', incarnation=facts)
+            self.save(attempt, record)
+            if (incarnation(self.base.vm(source)) != source_facts or
+                    self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']):
+                raise ValueError('Tart baseline changed during cloning')
+        self.boot(attempt, record, deadline)
+        return tart.plan_id(facts)
+
+    def owned(self, attempt, record):
+        path = self.base.vm(attempt['name'])
+        facts = incarnation(path)
+        identity = tart.plan_id(facts)
+        marker = path / OWNER_FILE
+        info = marker.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or
+                info.st_nlink != 1 or json.loads(marker.read_text()) != {'marker': attempt['marker'], 'incarnation': facts} or
+                record['state'] != 'owned' or record['incarnation'] != facts or attempt['identity'] not in (None, identity)):
+            raise ValueError('Tart clone ownership or incarnation changed')
+        return path, identity
+
+    def state(self, install, name, timeout):
+        result = json.loads(self.cli(install, 'get', name, '--format', 'json', timeout=timeout))
+        state = result.get('State')
+        if (result.get('OS') != 'darwin' or state not in ('running', 'stopped') or
+                result.get('Running') is not (state == 'running')):
+            raise ValueError('Tart cannot establish clone state')
+        return state
+
+    def observe(self, attempt, *, timeout):
+        self.private_directory(self.base.storage)
+        self.private_directory(self.base.vms)
+        record = self.record(attempt)
+        path = self.base.vm(attempt['name'])
+        if record and record['state'] == 'creating': raise ValueError('interrupted Tart allocation is uncertain')
+        if not path.exists() and not path.is_symlink():
+            if record is None and (attempt['identity'] is not None or attempt['id'] not in self.no_create):
+                raise ValueError('Tart allocation record is missing; exact absence is unconfirmed')
+            if record and attempt['name'] in self.inventory(self.current_tool(record), timeout=timeout):
+                raise ValueError('Tart still lists the attempt clone')
+            if record and record['incarnation']:
+                for entry in self.base.vms.iterdir():
+                    info = entry.lstat()
+                    if [info.st_dev, info.st_ino] == record['incarnation'][0]:
+                        raise ValueError('owned Tart clone was renamed')
+            if record and record['state'] == 'owned':
+                # Only the provider's completed remove can confirm absence. An external
+                # rename or move outside the inventory is otherwise ambiguous.
+                raise ValueError('owned Tart clone disappeared outside confirmed removal')
+            return {'state': 'absent', 'name': attempt['name'], 'marker': attempt['marker'],
+                    'identity': attempt['identity'], 'quiescent': True}
+        if not record: raise ValueError('Tart clone has no ownership record')
+        _, identity = self.owned(attempt, record)
+        state = self.state(self.current_tool(record), attempt['name'], timeout)
+        launch = record.get('launch')
+        if launch and launch['boot'] == host.environment_supervisor()['boot']:
+            if launch['pending'] or state == 'stopped' and host.supervisor_alive(launch) is not False:
+                raise ValueError('Tart launch cannot be confirmed quiescent')
+        return {'state': state, 'name': attempt['name'],
+                'marker': attempt['marker'], 'identity': identity, 'quiescent': True}
+
+    def guest(self, attempt, record, args, *, timeout, data=b'', canceled=lambda: False, interactive=False, on_output=None):
+        path, _ = self.owned(attempt, record)
+        info = (path / 'control.sock').lstat()
+        if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or path.stat().st_mode & 0o077):
+            raise ValueError('Tart private guest control socket is unavailable')
+        install = self.current_tool(record)
+        return wire.call([install['executable'], 'exec', *(['-i'] if interactive else []), attempt['name'], *args],
+                         data=data, timeout=timeout, canceled=canceled, env=self.environment(), on_output=on_output)
+
+    def environment(self):
+        return {'HOME': str(self.base.home), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
+                'TART_HOME': str(self.base.storage)}
+
+    def verify_guest(self, attempt, record, deadline):
+        recipe = record['recipe']
+        def read(*args):
+            result = self.guest(attempt, record, args, timeout=min(10, remaining(deadline)), canceled=processes.requested)
+            if result.returncode: raise ValueError('approved Tart guest runner or tool unavailable')
+            return result.stdout.decode().strip()
+        uid = read('/usr/bin/id', '-u')
+        groups = read('/usr/bin/id', '-Gn').split()
+        if not uid.isdecimal() or int(uid) < 501 or not groups or {'admin', 'wheel'} & set(groups):
+            raise ValueError('Tart guest agent must run as the approved standard test identity')
+        if (read('/usr/bin/sw_vers', '-buildVersion') != recipe['osBuild'] or
+                read('/usr/bin/sw_vers', '-productVersion').removesuffix('.0') != recipe['contract']['os'][6:].removesuffix('.0')):
+            raise ValueError('Tart guest OS or build differs')
+        if not read('/usr/bin/shasum', '-a', '256', recipe['runnerPath']).startswith(recipe['runnerSha256'] + ' '):
+            raise ValueError('Tart guest runner digest differs')
+        xcode = read(recipe['xcodePath'] + '/Contents/Developer/usr/bin/xcodebuild', '-version').splitlines()
+        if ('Build version ' + recipe['xcodeBuild'] not in xcode or
+                'Xcode ' + recipe['contract']['toolchain'].removeprefix('xcode-') not in xcode):
+            raise ValueError('Tart guest developer tools differ')
+        expected = {key: recipe[key] for key in ('runnerVersion', 'accountState', 'guiGrants')}
+        expected.update({key: recipe['contract'][key] for key in ('runnerProtocol', 'gui', 'network')},
+                        hostShares=False, personalAccounts=False, reusableSigningKeys=False, testIdentity=True)
+        if json.loads(read(recipe['runnerPath'], 'baseline-probe')) != expected:
+            raise ValueError('Tart guest integrations, network or test identity probe failed')
+        if read('/usr/bin/env', '-i', 'PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin', 'python3', '-I', '-c',
+                'import sys; print(sys.version_info >= (3, 14))') != 'True':
+            raise ValueError('Tart guest needs Python 3.14 or newer')
+
+    def boot(self, attempt, record, deadline):
+        self.owned(attempt, record)
+        install = self.current_tool(record)
+        if self.state(install, attempt['name'], remaining(deadline)) != 'stopped':
+            raise ValueError('Tart clone must be stopped before boot')
+        # A connected datagram endpoint with its peer never used as a network bridge:
+        # no NAT, IP transport, host shares, clipboard, audio or USB.
+        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.links[attempt['id']] = (left, right)
+        record['launch'] = {'boot': host.environment_supervisor()['boot'], 'pending': True}
+        self.save(attempt, record)
+        try:
+            child = subprocess.Popen([install['executable'], 'run', attempt['name'], *FLAGS, '--net-fd', str(left.fileno())],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     env=self.environment(), pass_fds=(left.fileno(),), start_new_session=True)
+        except OSError:
+            record.pop('launch')
+            self.save(attempt, record)
+            raise
+        self.children[attempt['id']] = child
+        record['launch'].update(pending=False, pid=child.pid, start=host.kernel_start(child.pid, precise=True))
+        self.save(attempt, record)
+        boot_deadline = min(deadline, time.monotonic() + BOOT_LIMIT)
+        challenge = os.urandom(16).hex()
+        try:
+            while not processes.requested() and child.poll() is None and time.monotonic() < boot_deadline:
+                try:
+                    found = self.guest(attempt, record, ['/bin/echo', challenge], timeout=min(5, remaining(boot_deadline)), canceled=processes.requested)
+                    if found.returncode == 0 and found.stdout.decode().strip() == challenge: break
+                except (OSError, ValueError, TimeoutError): pass
+                time.sleep(0.2)
+            else: raise TimeoutError('Tart boot or private guest control socket not confirmed')
+            self.verify_guest(attempt, record, deadline)
+        except Exception:
+            # A launch can still be acquiring Tart's VM lock. Reap the exact child
+            # before normal recovery observes and removes the clone.
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+            raise
+
+    def run_workload(self, attempt, workload, *, timeout, canceled, emit):
+        deadline = time.monotonic() + timeout
+        record = self.record(attempt)
+        self.owned(attempt, record)
+        child = self.children.get(attempt['id'])
+        if canceled() or child is None or child.poll() is not None:
+            raise ValueError('Tart clone supervisor stopped before workload')
+        challenge = os.urandom(16).hex()
+        script = Path(__file__).with_name('tart_guest.py').read_text()
+        payload = wire.pack({'challenge': challenge, 'attempt': attempt['id'], 'workload': wire.encode(workload),
+                             'timeout': max(0.1, remaining(deadline) - 1), 'developer': record['recipe']['xcodePath'] + '/Contents/Developer'})
+        pending = bytearray()
+        partial = bytearray()
+        final = None
+        decoders = {stream: codecs.getincrementaldecoder('utf-8')(errors='replace') for stream in ('stdout', 'stderr')}
+
+        def frames(stream, data):
+            nonlocal final
+            if stream != 'stdout': return  # local Tart diagnostics are not authenticated guest output
+            pending.extend(data)
+            while (end := pending.find(b'\n')) >= 0:
+                frame = json.loads(pending[:end])
+                del pending[:end + 1]
+                if (final is not None or frame.get('challenge') != challenge or frame.get('attempt') != attempt['id']):
+                    raise ValueError('Tart guest sent an unbound output frame')
+                if 'stream' not in frame:
+                    final = frame
+                    continue
+                channel = frame['stream']
+                if channel not in decoders: raise ValueError('Tart guest sent an invalid output stream')
+                chunk = wire.bytes_in(frame['data'])
+                if len(partial) + len(chunk) > execution.MAX_EXPORT:
+                    raise ValueError('Tart guest output exceeded its limit')
+                partial.extend(chunk)
+                emit({'stream': channel, 'text': decoders[channel].decode(chunk)})
+
+        try:
+            found = self.guest(attempt, record, ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin',
+                                                'python3', '-I', '-c', script], timeout=remaining(deadline),
+                               data=payload, canceled=canceled, interactive=True, on_output=frames)
+            if found.returncode or child.poll() is not None: raise ValueError('Tart guest workload transport failed')
+            if (pending or final is None or final.get('workload') != workload.identity() or
+                    type(final.get('exitCode')) is not int or not 0 <= final['exitCode'] < 256):
+                raise ValueError('Tart guest sent a stale or invalid result')
+            for channel, decoder in decoders.items():
+                emitted = decoder.decode(b'', final=True)
+                if emitted: emit({'stream': channel, 'text': emitted})
+            files = {name: wire.bytes_in(value) for name, value in final['files'].items()}
+            evidence = {'attempt': attempt['id'], 'workload': workload.identity(), 'files': files}
+            # Retain the bytes before the journal's collecting transition, including
+            # across a supervisor restart after the command has returned.
+            execution.retain(attempt, workload.identity(), evidence)
+        except Exception:
+            if partial:
+                evidence = {'attempt': attempt['id'], 'workload': workload.identity(), 'files': {'run.log': bytes(partial)}}
+                execution.retain(attempt, workload.identity(), evidence)
+            raise
+        return {'exitCode': final['exitCode']}
+
+    def collect(self, attempt, *, timeout):
+        """Doctor probes have no project artifacts; the host journal records their measurement."""
+        self.owned(attempt, self.record(attempt))
+        return {'complete': True}
+
+    def probe(self, attempt, *, timeout):
+        record = self.record(attempt)
+        self.owned(attempt, record)
+        if attempt['contract']['gui']: raise ValueError('guest desktop probing requires a GUI provider')
+        self.verify_guest(attempt, record, time.monotonic() + timeout)
+        return {'identity': attempt['identity'], 'runnerIdentity': attempt['marker'], 'contract': attempt['contract'],
+                'toolVersion': record['installation']['version'], 'standardUser': True, 'noHostShares': True,
+                'networkEnforced': True, 'privacyVerified': True}
+
+    def collect_workload(self, attempt, *, timeout):
+        record = self.record(attempt)
+        self.stop(attempt, record, time.monotonic() + timeout)
+        directory = host.admission_directory() / 'environment-evidence' / attempt['id']
+        if directory.is_dir():
+            files = execution.collect_files(directory, root=directory.parent)
+            return {'attempt': attempt['id'], 'workload': attempt['workload'], 'files': files}
+        if attempt['commandResult'] is not None: raise ValueError('Tart workload artifact transfer was not confirmed')
+        # An abandoned attempt can have no result. Preserve the fact in the common
+        # journal and dispose the guest; no command verdict may follow.
+        return {'attempt': attempt['id'], 'workload': attempt['workload'], 'files': {}}
+
+    def stop(self, attempt, record, deadline):
+        self.owned(attempt, record)
+        install = self.current_tool(record)
+        if self.state(install, attempt['name'], remaining(deadline)) == 'running':
+            self.owned(attempt, record)
+            self.cli(install, 'stop', attempt['name'], timeout=remaining(deadline))
+        child = self.children.pop(attempt['id'], None)
+        if child is not None: child.wait(timeout=remaining(deadline))
+        launch = record.get('launch')
+        if launch and not launch['pending']:
+            while host.supervisor_alive(launch) is not False:
+                time.sleep(min(0.2, remaining(deadline)))
+        if self.state(install, attempt['name'], remaining(deadline)) != 'stopped':
+            raise ValueError('Tart clone still running')
+        for link in self.links.pop(attempt['id'], ()): link.close()
+        return install
+
+    def dispose(self, attempt, *, timeout):
+        deadline = time.monotonic() + timeout
+        record = self.record(attempt)
+        install = self.stop(attempt, record, deadline)
+        path, _ = self.owned(attempt, record)
+        self.cli(install, 'delete', attempt['name'], timeout=remaining(deadline))
+        if (path.exists() or path.is_symlink() or
+                attempt['name'] in self.inventory(install, timeout=remaining(deadline))):
+            raise ValueError('Tart clone removal is uncertain')
+        self.save(attempt, dict(record, state='absent'))

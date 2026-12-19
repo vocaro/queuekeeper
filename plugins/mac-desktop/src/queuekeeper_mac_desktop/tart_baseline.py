@@ -112,7 +112,7 @@ def restore_image(selection, recipe):
     return found
 
 
-def fingerprint(path):
+def fingerprint(path, *, deadline=None):
     """Only independently writable standalone disks. Never follow a link into another guest."""
     if path.is_symlink() or not path.is_dir(): raise ValueError("baseline must be a local VM directory")
     facts = []
@@ -121,7 +121,7 @@ def fingerprint(path):
         before = file.lstat()
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
             raise ValueError("baseline has linked or unsupported VM files")
-        digest = tart.digest(file)
+        digest = tart.digest(file, deadline=deadline)
         after = file.lstat()
         if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                 after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
@@ -156,18 +156,21 @@ class Baselines:
         except (OSError, subprocess.SubprocessError):
             raise ValueError("Tart " + words[0] + " did not confirm success") from None
 
-    def info(self, installation, name):
-        try: value = json.loads(self.cli(installation, "get", name, "--format", "json"))
+    def info(self, installation, name, *, timeout=60):
+        try: value = json.loads(self.cli(installation, "get", name, "--format", "json", timeout=timeout))
         except ValueError: raise ValueError("VM missing or incompatible with Tart") from None
         if (not isinstance(value, dict) or value.get("OS") != "darwin" or value.get("State") != "stopped" or
                 value.get("Running") is not False or type(value.get("Memory")) is not int):
             raise ValueError("source must be a stopped macOS VM")
         return value
 
-    def inspect(self, installation, name):
-        self.info(installation, name)
-        identity = fingerprint(self.vm(name))
-        self.info(installation, name)
+    def inspect(self, installation, name, *, timeout=300):
+        deadline = time.monotonic() + timeout
+        self.info(installation, name, timeout=min(60, timeout))
+        identity = fingerprint(self.vm(name), deadline=deadline)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0: raise TimeoutError("Tart baseline inspection timed out")
+        self.info(installation, name, timeout=min(60, remaining))
         return identity
 
     def plan(self, request):

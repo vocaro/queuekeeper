@@ -245,9 +245,9 @@ Use `core.test_environment_attempts` for synthetic lifecycle, interrupted transi
 
 `isolated_execution` is the trusted direct-run and queue path, called by `cli` before project pinning,
 startup or plugin loading. The adapter and remote transport selectors are owned by the toolkit.
-The clean-user selector can load the optional local account-service adapter. Remote delivery
-remains unavailable without a compatible trusted transport. The ordinary remote program checks the
-incoming commit before running match probes, checkout setup or provision. The queue resolves effective
+The clean-user selector can load the optional local account-service adapter, and the Tart CLI
+provider uses the trusted remote transport. The ordinary remote program checks the incoming
+commit before running match probes, checkout setup or provision. The queue resolves effective
 requirements before starting project code, then starts the isolated supervisor from its own trusted
 toolkit for each selected isolated lane.
 
@@ -1618,6 +1618,42 @@ and source persist until a replacement has verified; a profile with live leases 
 drain before changing its source. Use `mac_desktop.test_tart_baseline` for synthetic
 plans, interrupted qualification, idempotence and replacement. Real guest qualification
 and permission measurements belong to the operator pilot.
+
+### Tart disposable command attempts
+
+`queuekeeper_mac_desktop.tart_attempt` implements the lifecycle of a clean VM command
+attempt. Discovery uses `Tart.plan` without requesting installation. The provider
+compares the private registration and recipe revision, fingerprints the stopped base
+using `Baselines.inspect`, and checks the separately writable config, disk and NVRAM
+incarnations of the clone before starting it. A private host-side record binds the
+lease marker, source fingerprint, concrete directory and file identities, Tart executable
+and boot supervisor. The record's outstanding creation and launch intents deliberately
+quarantine a crash whose mutation cannot be fenced. An interrupted delete does not
+certify absence. The provider never operates on a clone found solely by its name.
+
+The command-line path only supports the approved disconnected Ethernet link (`--net-fd`)
+and disables the audio, clipboard and USB integrations without adding host shares or VNC.
+Tart's `exec` uses its clone-local Unix control socket and the guest agent over virtio-vsock.
+The provider checks the socket's owner and the clone directory's privacy, challenges
+that channel, and independently validates the standard UID and groups, OS build, Xcode,
+pinned baseline runner and starting-state probe before shipping project bytes. The trusted
+`tart_guest` bootstrap stages the selected toolkit and workload and invokes `guest_main`
+in a new guest process. Keep the operator's inventory protected against concurrent manual
+VM changes. Network-none is enforced by the parent because it never attaches the other
+socket endpoint to a network. Outbound filtering and guest UI are separate capabilities.
+
+`isolated_wire` serializes trees and bounded byte transfers as data. `isolated_transport`
+uses a trusted receiving toolkit and a host-key-verified SSH connection to the physical
+parent. The original attempt and dispatch IDs identify the response. A sender keeps the
+connection's input open after the request so a disconnect cancels the receiving supervisor.
+The same `receive` path owns admission and allocation for local and remote work. The
+sender never invokes a guest's control socket itself. Output frames are bound to the
+attempt and retained as partial logs if the connection or job stops before the final
+receipt. Before returning a command status, the provider retains the returned evidence on the
+physical parent. The common executor checks the lane receipt, and the attempt releases only
+after stop and exact removal.
+Use `mac_desktop.test_tart_attempt` for synthetic guests and `core.test_isolated_execution`
+for local and remote workloads. No test boots a real guest.
 
 ### Checking reads on a farm with several Macs
 

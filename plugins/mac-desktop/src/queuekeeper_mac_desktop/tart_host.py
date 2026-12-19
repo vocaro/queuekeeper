@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 
 
@@ -64,10 +65,12 @@ def host_platform():
             "virtualization": command(["/usr/sbin/sysctl", "-in", "kern.hv_support"]) == "1"}
 
 
-def digest(path):
+def digest(path, *, deadline=None):
     checksum = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("Tart fingerprint timed out")
             checksum.update(block)
     return checksum.hexdigest()
 
@@ -253,11 +256,19 @@ class Tart:
             if path.is_symlink(): raise ValueError(f"managed Tart path must not be a symlink: {path}")
 
     @contextlib.contextmanager
-    def locked(self):
+    def locked(self, *, timeout=None):
         self.check_owned_paths()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.root / "setup.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if timeout is None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            else:
+                deadline = time.monotonic() + timeout
+                while True:
+                    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline: raise TimeoutError("Tart setup lock timed out") from None
+                        time.sleep(min(0.2, max(0, deadline - time.monotonic())))
             yield
 
     def apply(self, request):

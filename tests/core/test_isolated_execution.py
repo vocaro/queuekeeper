@@ -10,7 +10,7 @@ import sys
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper import cli, environment_attempts, isolated_execution as execution, isolation, merge_queue, offload_host as host, remote, resources
+from queuekeeper import cli, environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, merge_queue, offload_host as host, remote, resources
 from test_support.environments import AdmissionMac, Provider
 from queuekeeper import isolation_receipts
 
@@ -193,6 +193,29 @@ def register():
                 self.assertNotIn('GH_TOKEN', self.backend.environment)
                 self.assertNotIn('QUEUEKEEPER_RESOURCE_TOKEN', self.backend.environment)
         self.assertEqual(self.backend.events.count('dispose'), 2)
+
+    def test_remote_wire_dispatch_uses_the_receiving_parent(self):
+        mac = {**self.mac, 'ssh': 'synthetic'}
+        sent = []
+
+        def fake_ssh(command, *, data, keep_open, **options):
+            self.assertTrue(keep_open)
+            self.assertIn('StrictHostKeyChecking=yes', command)
+            request = json.loads(data)
+            sent.append(request['dispatch'])
+            with patch.object(isolated_wire, 'read_input', return_value=request), \
+                    patch.object(isolated_transport, 'watch_sender'), contextlib.redirect_stdout(StringIO()) as output:
+                isolated_transport.main(str(self.base))
+            return subprocess.CompletedProcess(command, 0, output.getvalue().encode(), b'')
+
+        with patch.object(isolated_wire, 'call', side_effect=fake_ssh):
+            status = self.invoke('remote', 'run', '--host', 'synthetic', '--expect', '1', 'install', mac=mac)
+        self.assertEqual(status, 0, self.backend.output)
+        record = self.registry.attempt(sent[0])
+        self.assertEqual(record['state'], 'released')
+        self.assertTrue(record['absenceConfirmed'])
+        self.assertEqual(record['parentId'], mac['id'])
+        self.assertEqual(self.backend.events.count('dispose'), 1)
 
     def test_no_executor_and_queue_refuse_before_startup(self):
         with patch.object(execution, 'provider_for', return_value=None), patch.object(cli, 'load_plugins') as load:

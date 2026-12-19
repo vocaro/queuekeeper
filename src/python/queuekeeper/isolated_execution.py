@@ -33,23 +33,34 @@ class NoVerdict(RuntimeError):
 
 def provider_for(provider):
     """Operator-owned adapter lookup, independent of project plugin declarations."""
+    if provider not in ('users', 'tart'): return None
+    import importlib.util
+    from . import checkout
+    package = 'queuekeeper_mac_desktop'
+    if package not in checkout.components(): return None
+    try: source = checkout.package_root(package) / package
+    except ModuleNotFoundError: return None
     if provider == 'users':
-        import importlib.util
-        from . import checkout
-        package = 'queuekeeper_mac_desktop'
-        if package not in checkout.components(): return None
-        try: path = checkout.package_root(package) / package / 'clean_users.py'
-        except ModuleNotFoundError: return None
+        path = source / 'clean_users.py'
         if path.is_file():
             spec = importlib.util.spec_from_file_location('_qk_clean_users', path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             return module.available()
+    else:
+        path = source / 'tart_attempt.py'
+        parent = importlib.util.find_spec(package)
+        if path.is_file() and parent and parent.origin and Path(parent.origin).resolve() == (source / '__init__.py').resolve():
+            module = importlib.import_module(package + '.tart_attempt')
+            if Path(module.__file__).resolve() == path.resolve(): return module.available()
     return None
 
 
 def transport_for(mac):
     """Operator-owned transport lookup. It must call receive on the original physical parent."""
+    if mac.get('ssh'):
+        from . import isolated_transport
+        return isolated_transport.send
     return None
 
 
@@ -522,6 +533,7 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
     name, request = next(iter(required.items()))
     lanes = {**project['lanes'], name: {**project['lanes'][name], 'isolation': request._asdict()}}
     provider = 'tart' if request.kind == 'clean-vm' else 'users'
+    guest_gui = remote.lane_needs(lanes, name)['guest_gui'] or getattr(args, 'unlocked_screen', False)
 
     def survey():
         return placements(lanes, name, provider, placement, screen=getattr(args, 'unlocked_screen', False))
@@ -538,8 +550,9 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
         print(f'queuekeeper: {name} is waiting for a compatible isolated executor. {found.words()}', file=sys.stderr)
         return resources.BUSY
     if not found.ready:
-        raise isolation.Unavailable(f'{name} requires isolation {request}. {observed.words()}. '
-                                    'No isolation executor is available. Nothing ran')
+        reason = ('Guest desktop execution requires a compatible GUI executor' if guest_gui else
+                  'No isolation executor is available')
+        raise isolation.Unavailable(f'{name} requires isolation {request}. {observed.words()}. {reason}. Nothing ran')
     if (getattr(args, 'serial', False) or getattr(args, 'repeat', None) or getattr(args, 'erase', False)
             or getattr(args, 'template', False) or getattr(args, 'only', None) or getattr(args, 'sibling', None)
             or getattr(args, 'checkout_slot', None) is not None or getattr(args, 'checkout_wait', None) is not None
@@ -589,6 +602,10 @@ def delivery(mac, provider):
 
 def placements(lanes, name, provider, placement, *, screen=False):
     observed = remote.isolated_placement(lanes, name, screen=screen, **placement)
+    # Physical placement can report a suitable GUI profile, but the current
+    # command-line providers cannot execute a guest desktop on any parent.
+    if screen or remote.lane_needs(lanes, name)['guest_gui']:
+        return observed, remote.EnvironmentPlacement([], [], observed.refusals)
     capable = [item for item in observed.ready if delivery(item[2], provider) is not None]
     waiting = []
     if observed.waiting:
