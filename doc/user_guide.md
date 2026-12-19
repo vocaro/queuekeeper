@@ -1990,9 +1990,10 @@ what lands, leave it out of `queue.lanes`. Here the queue still runs only `gate`
   with a letter, with single hyphens between parts. Queuekeeper never interprets it as a host,
   login, path, URL or command. A project cannot authorize a provider or grant itself privileges.
 
-When no compatible executor is available, `qk run install` and
-`qk remote run --host build-host install` exit 78 before any lane setup, compilation or test. To add a requirement just once, use
-`qk run --isolation clean-vm:books-ui-v1 gate`. The same option works on `qk remote run`.
+`qk run install` and `qk remote run --host build-host install` require a compatible
+executor on an eligible physical Mac. When none can satisfy the requirement they exit 78
+before lane setup, compilation or tests. To add a requirement just once, use
+`qk run --isolation clean-vm:cli-v1 gate`. The same option works on `qk remote run`.
 Selecting an isolated lane for landing requires a compatible executor before preflight. The queue uses
 the base's requirements even if the branch removes them. It cannot skip a required check
 or fall back to a normal login.
@@ -2040,7 +2041,8 @@ write-back. An uncertain end or mismatched evidence cannot give a passing verdic
 host-side agent command, preflight or independently selected native lane remains outside this
 boundary. A mixed gate can select native and isolated top-level lanes independently. The
 [clean-user service interface](#clean-user-service-pilot) is available for a local command-line
-pilot. Deployment and real account behavior are still unverified.
+pilot. Deployment and real account behavior are still unverified. The Tart command-line provider
+supports qualified `network: none` profiles. Guest desktop execution remains under development.
 
 Each queued isolated lane runs whole, including failure-focused reruns and bisection. `queue.reuseGate`
 input probes and passing receipts are disabled for that lane. Queuekeeper retains the physical Mac,
@@ -3640,6 +3642,39 @@ operator inspection. Never remove a template based on its name alone.
 
 Guest qualification supplies a baseline for the later execution provider. Isolated
 lanes continue to exit 78 until that provider can enforce the whole lane boundary.
+
+#### Running a command-line lane in a disposable VM
+
+After qualifying a `network: none` profile, declare the lane's isolation requirement as
+`{"kind": "clean-vm", "profile": "cli-v1"}`. Run it with `qk run --here install` or
+`qk remote run --host worker install` using a clean committed project and trusted toolkit.
+For a remote run the receiving Mac needs the same committed Queuekeeper revision at
+`$QUEUEKEEPER_CHECKOUTS_DIR/queuekeeper` (default `~/Development/queuekeeper`) and an
+already trusted SSH host key. The operator policy uses the project directory name under
+that directory, even when the receiving Mac has no checkout of the project. Use a prepared
+Tart guest with its guest agent running as the standard test user, Python 3.14 or newer on
+`/opt/homebrew/bin` or `/usr/local/bin`, the approved baseline runner and pinned Xcode tools.
+The guest does not register with the farm.
+
+Every attempt verifies the stopped baseline fingerprint and creates a uniquely named
+`qk-…` clone with independent writable files. The receiving Mac verifies its private
+Tart control socket and the guest's test identity, OS, Xcode, runner digest and starting
+conditions before sending the selected trees. The host passes a disconnected Ethernet
+socket to Tart. It enables no shared folders, clipboard, audio or USB accessories. A
+profile requiring outbound traffic is refused until a host filter can be independently
+verified. The command-line provider does not establish GUI or display readiness.
+
+The host's attempt journal in `environments.json` separates preparation (including boot), the
+lane's execution, and collection and teardown. The supervisor retains bounded logs
+and receipts, including available partial output if a job is interrupted, then stops and deletes
+its exact owned clone and confirms absence. Setup,
+transport or artifact failures yield no verdict. A confirmed test failure retains its
+exit status. A stopped or disconnected run cannot reuse the original guest for a retry.
+An uncertain create, rename or removal remains charged to the host. Check the original
+dispatch with `qk doctor --isolation --host HOST --profile PROFILE --check-only`, then use
+`--repair` to reconcile a provably abandoned owned clone. Never delete VMs by a name
+prefix. Keep the baseline stopped and do not rename a leased clone or change Tart's
+storage or executable while it is in use. The provider does not install or update Tart.
 
 ### Setting up a Mac
 

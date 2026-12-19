@@ -286,9 +286,9 @@ def target(mac, profile, provider, action, *, registry=None):
     if action != "check": host.environment_operator()
     registry = registry or host.EnvironmentRegistry(mac["id"])
     item = select(registry, profile, provider)
-    if action != "check" and registry.adapter is None and item["provider"] == "users":
+    if action != "check" and registry.adapter is None and (item["provider"] == "users" or item.get("baseline")):
         from .isolated_execution import provider_for
-        registry.adapter = provider_for("users")
+        registry.adapter = provider_for(item["provider"])
     result = {"host": mac["name"], "provider": item["provider"], "profile": profile, "profileRevision": item["revision"]}
     if action == "probe":
         ok, reason, identifier = probe(registry, item)

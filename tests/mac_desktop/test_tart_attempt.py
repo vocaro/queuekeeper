@@ -1,0 +1,328 @@
+"""Disposable Tart lifecycle and authenticated transport, using a fake executable and guest only."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import signal
+import subprocess
+from unittest.mock import patch
+
+import host_isolation
+from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, resources, processes
+from queuekeeper_mac_desktop import tart_attempt, tart_baseline, tart_guest, tart_host
+from test_support.environments import AdmissionMac, CONTRACT, DEFINITION, VM
+
+
+FAKE = r'''
+import base64, json, os, pathlib, shutil, socket, sys, time
+storage = pathlib.Path(os.environ['TART_HOME'])
+vms = storage / 'vms'
+mode = (storage / 'mode').read_text()
+words = sys.argv[1:]
+command = words.pop(0)
+if command == 'exec' and words[0] == '-i': words.pop(0)
+name = words.pop(0)
+vm = vms / name
+with (storage / 'calls').open('a') as stream: print(command, name, file=stream)
+if command == 'list':
+    print(json.dumps([{'Source': 'local', 'Name': item.name} for item in vms.iterdir() if item.is_dir()]))
+elif command == 'get':
+    assert vm.is_dir()
+    running = False
+    if (vm / 'pid').exists():
+        try: os.kill(int((vm / 'pid').read_text()), 0); running = (vm / 'control.sock').exists()
+        except ProcessLookupError: pass
+    print(json.dumps({'OS': 'darwin', 'State': 'running' if running else 'stopped', 'Running': running, 'Memory': 2048}))
+elif command == 'clone':
+    if mode == 'clone-fail': sys.exit(1)
+    shutil.copytree(vm, vms / words[0])
+elif command == 'run':
+    assert name.startswith('qk-') and '--net-fd' in words and '--no-graphics' in words
+    assert all(flag in words for flag in ('--no-clipboard', '--no-audio', '--no-usb-accessories'))
+    assert '--dir' not in words and '--net-softnet' not in words
+    assert socket.socket(fileno=int(words[words.index('--net-fd') + 1])).family == socket.AF_UNIX
+    if mode == 'boot-fail': sys.exit(1)
+    if mode == 'boot-timeout': time.sleep(30); sys.exit(1)
+    os.chdir(vm)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind('control.sock')
+        (vm / 'pid').write_text(str(os.getpid()))
+        while not (vm / 'stop').exists(): time.sleep(.02)
+        (vm / 'control.sock').unlink()
+elif command == 'stop':
+    (vm / 'stop').touch()
+    while (vm / 'control.sock').exists(): time.sleep(.02)
+elif command == 'delete':
+    if mode != 'delete-fail': shutil.rmtree(vm)
+elif command == 'exec':
+    assert (vm / 'control.sock').exists()
+    tool = words[0]
+    if tool == '/bin/echo': print(words[1])
+    elif words == ['/usr/bin/id', '-u']: print('501')
+    elif words == ['/usr/bin/id', '-Gn']: print('staff admin' if mode == 'wrong-identity' else 'staff')
+    elif tool == '/usr/bin/sw_vers': print('24E248' if words[1] == '-buildVersion' else '15.4')
+    elif tool == '/usr/bin/shasum':
+        if mode == 'missing-runner': sys.exit(1)
+        print('a' * 64 + '  /qk-guest')
+    elif tool.endswith('/xcodebuild'): print('Xcode 16.3\nBuild version 16E140')
+    elif tool == '/qk-guest':
+        print(json.dumps({'runnerVersion': '1.0', 'accountState': 'pre-consent', 'guiGrants': [],
+                          'runnerProtocol': 1, 'gui': False, 'network': 'outbound' if mode == 'network-fail' else 'none',
+                          'hostShares': False, 'personalAccounts': False, 'reusableSigningKeys': False, 'testIdentity': True}))
+    elif tool == '/usr/bin/env' and words[-1].startswith('import sys;'): print('True')
+    elif tool == '/usr/bin/env':
+        request = json.load(sys.stdin)
+        work = request['workload']
+        identity = {key: work[key]['commit'] for key in ('project', 'toolkit')}
+        identity.update(lane=work['lane'], siblings={s['name']: s['tree']['commit'] for s in work['siblings']},
+                        isolation=work['requirement']['kind'] + ':' + work['requirement']['profile'],
+                        arguments=work['arguments'], expect=work['expect'])
+        assert (vm / 'disk.img').read_text() == 'baseline disk.img'
+        assert not (vm / 'user-marker').exists()
+        (vm / 'disk.img').write_text('synthetic system marker')
+        (vm / 'user-marker').write_text('synthetic user marker')
+        print(json.dumps({'challenge': request['challenge'], 'attempt': request['attempt'],
+                          'stream': 'stdout', 'data': 'dGVzdCBvdXRwdXQK'}), flush=True)
+        if mode == 'lost-connection': sys.exit(1)
+        if mode == 'work-cancel': time.sleep(30); sys.exit(1)
+        status = 1 if mode == 'assertion' else 0
+        receipt = {'project': {'revision': identity['project']}, 'toolkit': {'revision': identity['toolkit']},
+                   'siblings': {}, 'outcome': 'failed' if status else 'passed', 'tests': {'executed': 1}}
+        files = {'source.json': base64.b64encode(json.dumps(receipt).encode()).decode(),
+                 'run.log': 'dGVzdCBvdXRwdXQK'}
+        if mode == 'export-fail': files['../escape'] = 'YQ=='
+        print(json.dumps({'challenge': 'wrong' if mode == 'wrong-result' else request['challenge'],
+                          'attempt': request['attempt'], 'workload': identity, 'exitCode': status,
+                          'files': files}))
+    else: sys.exit(1)
+else: sys.exit(1)
+'''
+
+
+class Clones(AdmissionMac):
+    def setUp(self):
+        super().setUp()
+        self.storage = self.base / 'inventory'
+        (self.storage / 'vms').mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, {'TART_HOME': str(self.storage)}))
+        self.backend = tart_attempt.TartAttempts(self.registry, self.base)
+        self.template = self.vm(DEFINITION['source'])
+        self.unrelated = self.vm('unrelated')
+        self.mode('ok')
+        self.program = host_isolation.executable(self.base / 'fake-tart', '#!' + sys.executable + '\n' + FAKE)
+        self.installation = {'executable': str(self.program), 'sha256': tart_host.digest(self.program), 'version': '2.43.0',
+                             'runOptions': ['--net-fd'], 'baselineCommands': ['exec'],
+                             'baselineRunOptions': list(tart_attempt.FLAGS)}
+        self.enterContext(patch.object(self.backend.base.tool, 'plan', return_value={
+            'action': 'use-existing', 'installation': self.installation, 'platform': {'macOS': '15.4'}}))
+        recipe = {'contract': CONTRACT, 'capacity': 2, 'osBuild': '24E248', 'xcodeBuild': '16E140',
+                  'xcodePath': '/Xcode.app', 'runnerPath': '/qk-guest', 'runnerSha256': 'a' * 64,
+                  'runnerVersion': '1.0', 'accountState': 'pre-consent', 'guiGrants': [], 'template': self.template.name,
+                  'ipsw': None}
+        recipe_dir = self.here / 'tart-baselines'
+        recipe_dir.mkdir()
+        (recipe_dir / (VM[1] + '.json')).write_text(json.dumps(recipe))
+        with self.registry._changing() as data:
+            item = self.registry.find(data, VM)
+            item.update(baselineId=tart_baseline.fingerprint(self.template), baseline={'recipeId': tart_host.plan_id(recipe)})
+        self.registration = self.registry.find(self.registry.read(), VM)
+        self.workload = execution.Workload(execution.Tree('a' * 40, b''), execution.Tree('b' * 40, b''), (),
+                                           'install', isolation.Requirement('clean-vm', VM[1]), (), 1)
+        self.registry.adapter = execution.ExecutionAdapter(self.backend, self.workload)
+        def start(pid, **kwargs):
+            try: os.kill(pid, 0)
+            except ProcessLookupError: raise LookupError('gone') from None
+            return str(pid)
+        self.enterContext(patch.object(host, 'kernel_start', side_effect=start))
+        self.addCleanup(self.stop_synthetic_children)
+
+    def stop_synthetic_children(self):
+        for child in self.backend.children.values():
+            if child.poll() is None: child.kill(); child.wait(timeout=5)
+        for links in self.backend.links.values():
+            for link in links: link.close()
+
+    def vm(self, name):
+        path = self.storage / 'vms' / name
+        path.mkdir()
+        for file in tart_baseline.FILES: (path / file).write_text('baseline ' + file)
+        return path
+
+    def mode(self, name): (self.storage / 'mode').write_text(name)
+
+    def check_originals(self):
+        for path in (self.template, self.unrelated):
+            self.assertEqual((path / 'disk.img').read_text(), 'baseline disk.img')
+            self.assertFalse((path / 'user-marker').exists())
+
+    def attempt(self, mode, *, expect_error=False):
+        self.mode(mode)
+        claim = self.claim(self.registration)
+        with resources.Admission('vm fixture', environment=claim, timeout=10):
+            attempt = claim.attempt
+            try:
+                attempt.prepare(12, workload=self.workload.identity())
+                with contextlib.redirect_stdout(io.StringIO()): attempt.run(12)
+            except Exception:
+                if not expect_error: raise
+                attempt.record = environment_attempts.recover(self.registry, attempt.record['id'], timeout=12)
+            else:
+                if expect_error: self.fail('expected provider failure')
+                attempt.dispose(12)
+            claim.confirm_end()
+        self.check_originals()
+        return attempt.record
+
+    def packaged_project(self):
+        project = self.base / 'project'
+        project.mkdir()
+        config = {'schemaVersion': 1, 'name': 'vm-fixture', 'lanes': {'install': {
+            'command': ['/usr/bin/true'], 'isolation': self.workload.requirement._asdict(), 'timeout': 12}},
+            'queue': {'lanes': ['install']}}
+        (project / 'queuekeeper.json').write_text(json.dumps(config))
+        def git(*args):
+            subprocess.run(['/usr/bin/git', '-C', str(project), *args], check=True, capture_output=True,
+                           env=host_isolation.reduced(os.environ))
+        git('init', '-q')
+        git('add', '-A')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture')
+        workload = execution.package(project, execution.config.TOOLKIT_ROOT, config, 'install', self.workload.requirement, [], 1)
+        return project, workload
+
+    def test_local_and_remote_receiver_use_the_tart_provider(self):
+        project, workload = self.packaged_project()
+        receiving = self.base / 'receiving'
+        receiving.mkdir()  # A receiver needs a policy mapping, not a project checkout.
+        mac = {'id': self.registry.parent, 'name': 'here', 'ssh': None}
+        registration = host.environment_registration(self.registration, self.registry.read()['revision'], 0, 0)
+        with patch.object(execution, 'provider_for', return_value=self.backend), contextlib.redirect_stdout(io.StringIO()):
+            local, _ = execution.receive(project, mac, registration, workload, '1' * 32)
+            real_call = isolated_wire.call
+            def synthetic_ssh(command, **options):
+                if command[0] != 'ssh': return real_call(command, **options)
+                request = json.loads(options['data'])
+                with patch.object(isolated_wire, 'read_input', return_value=request), \
+                        patch.object(isolated_transport, 'watch_sender'), contextlib.redirect_stdout(io.StringIO()) as output:
+                    isolated_transport.main(str(receiving))
+                return subprocess.CompletedProcess(command, 0, output.getvalue().encode(), b'')
+            with patch.object(isolated_wire, 'call', side_effect=synthetic_ssh):
+                distant, _ = isolated_transport.send(project, {**mac, 'ssh': 'synthetic'}, registration, workload, '2' * 32)
+        self.assertEqual(local['result'], {'exitCode': 0})
+        self.assertEqual(distant['result'], {'exitCode': 0})
+        self.assertNotEqual(local['id'], distant['id'])
+        self.check_originals()
+
+    def test_guest_bootstrap_stages_private_trees_and_frames_evidence(self):
+        _, workload = self.packaged_project()
+        developer = '/Xcode.app/Contents/Developer'
+        payload = isolated_wire.pack({'challenge': 'fixture-challenge', 'attempt': 'fixture-attempt',
+                                      'workload': isolated_wire.encode(workload), 'timeout': 30, 'developer': developer})
+
+        def synthetic_guest_command(command, **options):
+            cwd = options['cwd']
+            selected = isolated_wire.decode(json.loads(options['data']))
+            self.assertEqual(selected.identity(), workload.identity())
+            self.assertEqual(execution.revision(cwd, 'HEAD'), workload.project.commit)
+            self.assertEqual(execution.revision(cwd.parent / 'toolkit', 'HEAD'), workload.toolkit.commit)
+            self.assertTrue(Path(options['env']['HOME']).is_dir())
+            self.assertEqual(options['env']['DEVELOPER_DIR'], developer)
+            self.assertNotIn('SSH_AUTH_SOCK', options['env'])
+            self.assertTrue(options['quiescent'])
+            logs = cwd / '.build/queuekeeper/install'
+            logs.mkdir(parents=True)
+            (logs / 'run.log').write_text('synthetic command output')
+            (logs / 'source.json').write_text(json.dumps({'outcome': 'passed'}))
+            options['on_output']('stdout', b'synthetic output\n')
+            return subprocess.CompletedProcess(command, 0, b'', b'')
+
+        with patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(payload))), \
+                patch.object(sys, 'path', list(sys.path)), patch.object(isolated_wire, 'call', side_effect=synthetic_guest_command), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            tart_guest.main()
+        frames = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(isolated_wire.bytes_in(frames[0]['data']), b'synthetic output\n')
+        self.assertEqual(frames[-1]['exitCode'], 0)
+        self.assertEqual(frames[-1]['workload'], workload.identity())
+        self.assertEqual(isolated_wire.bytes_in(frames[-1]['files']['run.log']), b'synthetic command output')
+
+    def test_fresh_clone_after_interruption_and_real_assertion(self):
+        first = self.attempt('lost-connection', expect_error=True)
+        self.assertIsNone(first['result'])
+        self.assertEqual((Path(first['evidence']['directory']) / 'run.log').read_text(), 'test output\n')
+        second = self.attempt('ok')
+        self.assertEqual(second['result'], {'exitCode': 0})
+        self.assertNotEqual(first['name'], second['name'])
+        failed = self.attempt('assertion')
+        self.assertEqual(failed['result'], {'exitCode': 1})
+        self.assertEqual({item.name for item in self.backend.base.vms.iterdir()}, {self.template.name, self.unrelated.name})
+        self.assertTrue(all(any(event['state'] == state for event in second['history']) for state in ('ready', 'running', 'disposing')))
+
+    def test_provider_failures_retire_without_a_verdict(self):
+        for mode in ('clone-fail', 'boot-fail', 'wrong-identity', 'missing-runner', 'network-fail', 'wrong-result', 'export-fail'):
+            with self.subTest(mode=mode):
+                result = self.attempt(mode, expect_error=True)
+                self.assertEqual(result['state'], 'released')
+                self.assertIsNone(result['result'])
+
+    def test_workload_cancellation_discards_the_guest(self):
+        def canceled():
+            return signal.SIGTERM if any((path / 'user-marker').exists() for path in self.backend.base.vms.iterdir()) else None
+        with patch.object(processes, 'requested', side_effect=canceled):
+            ended = self.attempt('work-cancel', expect_error=True)
+        self.assertEqual(ended['state'], 'released')
+        self.assertIsNone(ended['result'])
+        self.assertEqual(self.attempt('ok')['result'], {'exitCode': 0})
+
+    def test_boot_timeout_fences_the_supervised_process(self):
+        with patch.object(tart_attempt, 'BOOT_LIMIT', 0.4):
+            result = self.attempt('boot-timeout', expect_error=True)
+        self.assertEqual(result['state'], 'released')
+        self.assertIsNone(result['result'])
+        self.assertFalse(self.backend.children)
+
+    def test_uncertain_delete_retains_the_reservation(self):
+        self.mode('delete-fail')
+        claim = self.claim(self.registration)
+        with self.assertRaises(processes.Unconfirmed), resources.Admission('vm fixture', environment=claim, timeout=10):
+            attempt = claim.attempt
+            attempt.prepare(12, workload=self.workload.identity())
+            with contextlib.redirect_stdout(io.StringIO()): attempt.run(12)
+            attempt.dispose(12)
+        kept = self.registry.attempt(attempt.record['id'])
+        self.assertEqual(kept['state'], 'quarantined')
+        self.assertIsNone(kept['result'])
+        self.assertTrue((self.backend.base.vms / kept['name']).is_dir())
+        self.check_originals()
+        self.mode('ok')
+        recovered = environment_attempts.recover(self.registry, kept['id'], timeout=12)
+        self.assertEqual(recovered['state'], 'released')
+        self.assertIsNone(recovered['result'])
+
+    def test_renamed_clone_is_not_deleted_as_an_unrelated_vm(self):
+        claim = self.claim(self.registration)
+        with self.assertRaises(processes.Unconfirmed), resources.Admission('vm fixture', environment=claim, timeout=10):
+            attempt = claim.attempt
+            attempt.prepare(12, workload=self.workload.identity())
+            with contextlib.redirect_stdout(io.StringIO()): attempt.run(12)
+            record = attempt.record
+            self.backend.cli(self.installation, 'stop', record['name'], timeout=5)
+            self.backend.children[record['id']].wait(timeout=5)
+            original = self.backend.base.vm(record['name'])
+            renamed = self.backend.base.vm('renamed-clone')
+            original.rename(renamed)
+            attempt.dispose(12)
+        self.assertTrue(renamed.is_dir())
+        self.assertNotIn('delete ', (self.storage / 'calls').read_text())
+        self.check_originals()
+        renamed.rename(original)
+        recovered = environment_attempts.recover(self.registry, record['id'], timeout=12)
+        self.assertEqual(recovered['state'], 'released')
+
+    def test_altered_baseline_never_clones(self):
+        (self.template / 'disk.img').write_text('changed')
+        with self.assertRaises(ValueError), resources.Admission('vm fixture', environment=self.claim(self.registration), timeout=10):
+            self.fail('altered baseline admitted')
+        self.assertNotIn('clone ', (self.storage / 'calls').read_text())
