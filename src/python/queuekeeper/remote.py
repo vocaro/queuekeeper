@@ -3154,6 +3154,27 @@ def foreground_hosts(away=None, *, exclude=None):
     return tuple(hosts)
 
 
+def environments(mac, operation, **options):
+    """Read or edit the receiver's registry, never a copy in farm.json. Verify identity at both ends."""
+    if not mac.get("id"): raise ValueError(f"cannot confirm {mac['name']}'s hardware UUID")
+    if operation != "list": offload_host.environment_operator()
+    request = {"environments": dict(options, operation=operation, parentId=mac["id"],
+                                    version=offload_host.ENVIRONMENT_VERSION)}
+    found = (ask(mac["ssh"], request, timeout=CENSUS_TIMEOUT) if mac["ssh"] else offload_host.answer(request))
+    if isinstance(found, dict) and found.get("error"): raise ValueError(f"{mac['name']}: {found['error']}")
+    if not (isinstance(found, dict) and found.get("parentId") == mac["id"]
+            and type(found.get("version")) is int and found["version"] == offload_host.ENVIRONMENT_VERSION
+            and type(found.get("revision")) is int and found["revision"] >= 0
+            and isinstance(found.get("registrations"), list)):
+        raise ValueError(f"{mac['name']} did not confirm its hardware UUID and environment registry version")
+    registrations = []
+    for item in found["registrations"]:
+        if not isinstance(item, dict): raise ValueError("invalid environment response")
+        registrations.append(offload_host.environment_registration(
+            item, found["revision"], item.get("inUse"), item.get("uncertain")))
+    return {**{k: found[k] for k in ("version", "parentId", "revision")}, "registrations": registrations}
+
+
 def mark_foreground(host, on=True):
     """Have the settings of the Mac at host say that it takes foreground work, or with on false say nothing of it,
     and return what it then takes (offload_host.mark_foreground). With host None, this Mac's own. A Mac that

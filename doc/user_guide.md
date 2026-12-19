@@ -2017,7 +2017,7 @@ device jobs cannot request it. GUI work requires `clean-vm` if isolated.
 
 A [sandbox](#sandboxing-a-lane) still has its own rules. It limits access during the run and
 leaves prior state in place. Lane requirements cannot constrain commands run independently
-on the host.
+on the host. An operator can [register environments](#registering-environments) separately.
 
 ### Sandboxing a lane
 
@@ -3210,6 +3210,65 @@ with no Mac that takes work runs every lane on this Mac.
 
 Messages and receipts name a farm Mac by its name in `qk farm list`. Older records may call
 another Mac the *build host*; they still count.
+
+### Registering environments
+
+**Registrations are optional.** They describe where a [clean user or VM](#requiring-a-clean-user-or-vm)
+could be provided. This release has no execution provider. A new registration stays
+`pending` and a lane that requires isolation still exits 78. Native work needs no registration,
+tool installation or extra account.
+
+Run the following as the operator, outside a lane or admission. Use `here` for this Mac or
+the name of a Mac in `qk farm list` for a remote registration.
+
+```sh
+qk farm vm add books-ui-v1 --host worker --tart-template books-base --gui
+qk farm users add cli-v1 --host here --pool cli-tests --capacity 2
+qk farm list --environments
+qk farm vm list --json
+qk farm users list --host here --json
+```
+
+Register the same profile on a second Mac to make both hosts known. Each host keeps its
+own template or pool name and capacity. A rename of the Mac leaves its registration in
+place. The profile follows the same naming rules as a lane's `isolation.profile`. Use local
+names for the template and pool, never paths or credentials. No command here installs
+Tart, creates an account or starts a VM.
+
+- The contract describes the starting conditions that a profile promises on every host.
+  `--contract-version` and `--runner-protocol` default to 1. `--os macos-15.4` and
+  `--toolchain xcode-16.3` specify version identifiers. If omitted, these stay unknown
+  until verification. `--network` takes `none` (the default) or `outbound`. Only a VM
+  can request `--gui`.
+- `--capacity` limits simultaneous reservations on this Mac and defaults to 1. A profile
+  adds no admission slots. Ownership defaults to `imported`. Use `--ownership managed`
+  only for a source managed by Queuekeeper. The provider must confirm ownership.
+- The receiving Mac keeps `environments.json` beside its `mac-settings.json` under
+  `~/Library/Application Support/queuekeeper/`. A registration binds its hardware UUID,
+  provider and profile. Adding the same binding twice is refused.
+
+`qk farm list --environments --json` reads this Mac and every listed Mac, including paused
+ones. Its versioned `hosts` list shows registrations under each parent. It omits template
+and pool names, local baseline identities and reservation tokens. A host that cannot answer
+has an error. Missing answers and conflicting contracts appear in `problems` and give
+exit 2. Plain `qk farm list --json` still reads only the sender's farm file.
+
+Both `vm` and `users` accept the same operations.
+
+```sh
+qk farm vm pause books-ui-v1 --host worker
+qk farm vm verify books-ui-v1 --host worker
+qk farm vm resume books-ui-v1 --host worker
+qk farm vm remove books-ui-v1 --host worker
+```
+
+Pausing lets current work drain and blocks new reservations. Pausing the parent Mac
+blocks new offers to all its profiles from this sender. Resuming a profile leaves a
+parent pause in effect. Verification needs an available provider and a free profile.
+An imported VM template must exist and be stopped. Only a disposable copy may be
+tested. Listing never performs verification. Removing a registration is refused while
+work is active or ownership of a reservation is uncertain. Removal leaves accounts,
+templates, managed bases and tools in place.
 
 ### Setting up a Mac
 

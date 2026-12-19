@@ -1302,6 +1302,36 @@ covers placement and setup as a user sees them; this is the mechanism, in `remot
 `offload_host.py` and `farm.py`. `qk run`, `qk admit`, `qk remote run` and `qk remote admit` all
 send work the same way.
 
+### Environment registrations
+
+The [farm commands](user_guide.md#registering-environments) run before project plugins load.
+Check for inherited lane, admission, dispatch and queue markers before sending a change
+and again at the receiver. This keeps commands submitted through Queuekeeper out of the
+operator interface. It does not protect an operator's files from arbitrary programs
+running under the same login.
+
+`farm.environment_inventory` reads the local Mac and the other parents, including paused
+ones. `remote.environments` checks the hardware UUID in both directions. The receiver's
+`offload_host.EnvironmentRegistry` uses a separate file in the same directory as Mac
+settings. Each change reads it under an exclusive lock and atomically replaces it. The
+file revision advances on every write. The registration revision changes only when its
+definition, verification or pause changes. Removing and adding a profile cannot revive
+an old revision.
+
+Only the physical host knows the baseline identity and live reservation tokens.
+`capacity` and `toolchain` can include a versioned public summary. Reading it starts
+no provider. A missing field is compatible with an older host. A bad registry leaves
+native capacity intact. Compare the portable contract across hosts, allowing each
+parent its own capacity, ownership and source.
+
+The receiver takes a trusted adapter for tests. Its `inspect` identifies the source,
+and its `disposable` context owns a temporary copy through cleanup. Only that copy
+offers `verify`. No request supplies an adapter or verification result. A reservation
+must go through the sender's parent pause check (`farm.reserve_environment`) and the
+receiver's locked revision, contract, source and capacity checks. A lost confirmation
+leaves the reservation held. These checks grant no permission to execute a lane.
+Use `core.test_farm_environments` for synthetic examples.
+
 ### Checking reads on a farm with several Macs
 
 When the owner has configured two or more other Macs, compare these snapshots from the sending
