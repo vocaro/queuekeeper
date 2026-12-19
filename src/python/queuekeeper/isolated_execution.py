@@ -31,7 +31,19 @@ class NoVerdict(RuntimeError):
 
 
 def provider_for(provider):
-    """Operator-owned adapter lookup. Real providers are installed in subsequent changes."""
+    """Operator-owned adapter lookup, independent of project plugin declarations."""
+    if provider == 'users':
+        import importlib.util
+        from . import checkout
+        package = 'queuekeeper_mac_desktop'
+        if package not in checkout.components(): return None
+        try: path = checkout.package_root(package) / package / 'clean_users.py'
+        except ModuleNotFoundError: return None
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location('_qk_clean_users', path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module.available()
     return None
 
 

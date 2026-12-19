@@ -3171,7 +3171,12 @@ def environments(mac, operation, **options):
     if operation != "list": offload_host.environment_operator()
     request = {"environments": dict(options, operation=operation, parentId=mac["id"],
                                     version=offload_host.ENVIRONMENT_VERSION)}
-    found = (ask(mac["ssh"], request, timeout=CENSUS_TIMEOUT) if mac["ssh"] else offload_host.answer(request))
+    if not mac["ssh"] and options.get("provider") == "users" and operation in ("add", "verify"):
+        from .isolated_execution import provider_for
+        adapter = provider_for("users")
+        found = offload_host.environment_request(request["environments"], adapter) if adapter else offload_host.answer(request)
+    else:
+        found = (ask(mac["ssh"], request, timeout=CENSUS_TIMEOUT) if mac["ssh"] else offload_host.answer(request))
     if isinstance(found, dict) and found.get("error"): raise ValueError(f"{mac['name']}: {found['error']}")
     if not (isinstance(found, dict) and found.get("parentId") == mac["id"]
             and type(found.get("version")) is int and found["version"] == offload_host.ENVIRONMENT_VERSION

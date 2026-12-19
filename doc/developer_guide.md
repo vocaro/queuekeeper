@@ -238,14 +238,15 @@ A stage must use the provider's own durable cleanup and recovery for any disposa
 resource. Doctor persists the staging intent before calling the provider and compares the exact
 owner and registration revision before changing the binding. Active leases prevent replacement.
 Only a validated managed replacement can become the new generation. The old baseline is retained.
-The executable and real provider paths remain disabled until the corresponding implementations land.
+Provider paths require explicit operator setup and verification before they can run a workload.
 Use `core.test_environment_attempts` for synthetic lifecycle, interrupted transitions and recovery.
 
 ### Isolated workload execution
 
 `isolated_execution` is the trusted direct-run path, called by `cli` before project pinning,
 startup or plugin loading. The adapter and remote transport selectors are owned by the toolkit.
-Neither selector has a real implementation yet. The ordinary remote program also checks the
+The clean-user selector can load the optional local account-service adapter. Remote delivery
+remains unavailable without a compatible trusted transport. The ordinary remote program also checks the
 incoming commit before running match probes, checkout setup or provision. Queue selection and
 preflight keep their earlier refusal until isolated gate evidence and reruns are supported.
 
@@ -270,6 +271,104 @@ without following links, has stopped the workload before collecting and bounds t
 provider's cancellation callback reports stops to its supervisor. Use `core.test_isolated_execution`
 with the synthetic receiver for this path. The Tart and account providers will supply the actual
 allocation, transport, guest process supervision and recovery adapters.
+
+### Clean-user service lifecycle
+
+`plugins/mac-desktop/src/queuekeeper_mac_desktop/clean_users.py` implements the local protocol
+client. It uses a fixed root-owned Unix socket with kernel peer authentication. It is disabled in
+private admission namespaces and for other providers. Registration verification asks the service
+for an independently journaled disposable qualification. An available service has an approved
+pool generation, a bounded capacity and a profile contract. This initial path provisions on demand.
+
+`clean_user_service.Lifecycle` provides the service's durable one-time assignment, operation fence
+and independent private ledger. `Authority` admits the configured supervisor UID only, binding
+requests to the fixed receiving Mac, pool generation, journal lease, current owner token and attempt
+revision. Keep the service's policy, installation and ledger outside project-controlled paths and
+outside the supervisor's write authority. The service-side database is the source of the generated
+account name and assignment. A lost provisioning reply cannot trigger a second claim. A partial
+create may remain quarantined and charged. An exact recovered incarnation can be retired by the
+normal recovery path. `serve_connection` implements a bounded-length versioned JSON protocol.
+The deployment must bind the fixed socket, set connection deadlines and enforce the operation
+limits on its native driver, including cancellation and loss of the peer.
+
+The optional native pilot driver in `clean_user_mac.py` is part of the operator-reviewed
+service deployment. No signed service, installer or actual accounts are included. It implements
+`provision`, `observe`, `run`, `probe`, `quiesce`, `collect`, `retire` and its separately journaled
+`qualify`. The driver must durably bind generated account names to directory UUIDs and UIDs before
+setting up any home, and compare those facts plus home inode, owner, groups, generation and private
+marker on every mutation. It must ensure the UID is unique, standard, non-privileged, token-free,
+non-volume-owning, non-protected and has no login session. Never accept the supplied workload as
+an executable, account name or deletion path. Only launch the installed trusted bootstrap as the
+assigned actual standard identity, with no inherited descriptors, environment or credentials.
+`clean_user_guest` checks the real/effective identity, directory-service home and home inode before
+staging, then enters the exact toolkit copy with the ordinary guest execution context.
+
+Before collecting evidence the driver fences all job processes and non-GUI login services for the
+assigned UID, verifies session absence and quiescence, and collects only `isolated_execution.EXPORTS`
+using the bounded regular-file checks. Immediately before retirement recheck every account guard,
+including the directory UUID, home inode, symlink and current group/token state. Verify the exact
+account and private home are both absent and that no outstanding operation can recreate them. If
+any observation fails, preserve the ledger and hold admission for explicit recovery. Used accounts
+are never returned to a fresh pool.
+
+The native pilot uses a reserved UID range, local directory records with disabled authentication,
+`sysadminctl` retirement with the home retained until its inode is checked, and a fixed non-GUI
+runner started with only the assigned effective identity. It refuses managed machines and
+uncertain login or APFS state. An interrupted retirement with only part of the account removed
+requires operator reconciliation; the ledger and charge stay in place.
+
+Apple documents automatic secure token and APFS volume ownership grants, including when a managed
+host has a bootstrap token. A native service must establish that these are absent and refuse when it
+cannot prove them. Evaluate the supported System Settings and `sysadminctl` account lifecycle for
+the target macOS version. A raw directory-service deletion by name is insufficient. For service
+installation, review Apple's signed [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)
+and [secure token and volume ownership](https://support.apple.com/guide/deployment/use-secure-and-bootstrap-tokens-dep24dbdcf9e/web)
+guidance. Perform native validation only in the [operator-approved pilot](user_guide.md#clean-user-service-pilot).
+
+The pilot service entry point is `clean_user_service.serve_installed`. A deployment must install
+Queuekeeper and Python 3.14 or newer in root-controlled, readable locations. It must provide root-only
+`/private/var/db/queuekeeper-clean-users/ledger` and `native` directories, a root-controlled `homes`
+directory traversable by the assigned accounts, and the mode-0600 policy at
+`/Library/Preferences/org.queuekeeper.clean-users.json`. The policy pins the physical parent,
+supervisor UID and socket group, exact registry file, installed toolkit and disjoint dedicated UID
+range. A pool is enabled explicitly and has a random 32-hex generation and a numeric capacity.
+For example, this is the shape of the policy (replace the sample identifiers and versions with
+those of the disposable installation):
+
+```json
+{
+  "parentId": "AAAA-1",
+  "supervisorUID": 501,
+  "supervisorGroup": 20,
+  "registry": "/Users/worker/Library/Application Support/queuekeeper/environments.json",
+  "toolkit": "/Library/Queuekeeper/Toolkit",
+  "uidMin": 60000,
+  "uidMax": 60999,
+  "pools": {
+    "cli-tests": {
+      "enabled": true,
+      "generation": "0123456789abcdef0123456789abcdef",
+      "capacity": 2,
+      "contract": {
+        "version": 1, "os": "macos-26.2", "toolchain": "python-3.14.2",
+        "runnerProtocol": 1, "network": "none", "gui": false
+      }
+    }
+  }
+}
+```
+
+The pilot driver refuses an OS/Python contract mismatch, uses a fixed Seatbelt network policy,
+and runs a disposable probe before qualification. Match the QK registration capacity to the
+service pool. The reserved UID range is consumed once for each account, including a probe, and
+retired UID records remain in the private ledger. Exhaustion requires explicit operator review.
+Do not remove a UID record, qualification intent or stale socket as a shortcut to reuse. After a
+partial native mutation, compare the current directory record, exact UUID, UID, home inode and
+live processes with both service journals before deciding an independent recovery action.
+
+The automated `mac_desktop.test_clean_users` suite drives synthetic identities, an isolated private
+ledger and fake service. It performs no native user or privilege operations. The native driver has not been exercised against actual account services. Its signing and
+service deployment, and the real-Mac qualification, require separate operator review.
 
 ### Plugins
 

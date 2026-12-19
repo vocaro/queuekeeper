@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- The optional local `clean-user` service interface supports one-time account assignment, guarded retirement and journal recovery through a separately deployed account service. `qk farm users add ... --ownership managed` and `qk doctor --isolation` can use that service. A missing provider gives exit 78. The native pilot driver is unverified and the service deployment requires operator approval; no helper is installed by Queuekeeper (vocaro/queuekeeper#565).
+
 - `qk doctor --check-only` reports isolated lane placement, registration and lease evidence without changing isolation state. Use `qk doctor --isolation --host HOST --profile PROFILE --probe` for an admitted disposable probe, or `--repair` for explicit recovery of abandoned attempts. Add `--json` for structured results. A required lane with no eligible host fails doctor. Queue doctor gives the same recovery action. Provider operations remain unavailable until their implementations are enabled (vocaro/queuekeeper#568).
 
 - Isolated admissions now journal attempts with their physical parent and retain CPU, VM, memory and disk charges until the disposable resource's absence is confirmed. `qk doctor` on the parent reports unresolved attempts. A disconnected sender can follow the original attempt, and an uncertain teardown cannot publish a pass. Live isolated execution still exits 78 (vocaro/queuekeeper#560).
