@@ -3319,6 +3319,16 @@ tested. Listing never performs verification. Removing a registration is refused 
 work is active or ownership of a reservation is uncertain. Removal leaves accounts,
 templates, managed bases and tools in place.
 
+The parent also keeps an attempt journal in `environments.json`. The journal binds the
+attempt to its dispatch, original registration revision, supervisor and disposable resource.
+It retains the resource's charge against the parent until verified disposal, including when
+a connection drops or the supervisor dies. An abandoned attempt cannot publish a passing
+result. If the provider cannot prove ownership, collect evidence or establish disposal, the
+attempt remains quarantined. `qk doctor` on that parent reports unresolved attempts and can
+recover unused reservations. Keep the registry and its `environment-attempts` indicator
+intact. On a host that has journaled attempts, an unreadable registry holds its admission
+slots until the journal is readable again. Live repair awaits the applicable provider.
+
 ### Setting up Tart on a VM host
 
 Only a Mac whose operator wants to host Tart needs this setup. Run it outside a project

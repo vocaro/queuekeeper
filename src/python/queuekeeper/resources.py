@@ -1198,25 +1198,36 @@ class Withdrawn(RuntimeError):
 class EnvironmentClaim:
     """The receiving host's claim for a surveyed registration. It never creates a guest or account.
 
-    The future executor must call begin before allocating anything, and confirm_end only after
-    proving teardown. A canceled, unused offer can release its reservation immediately.
+    Every successful admission has a durable attempt, before any provider action is possible.
+    The executor uses the attempt's prepare, run and dispose methods, then releases admission.
     """
-    def __init__(self, registry, registration, *, parent_id, guest_gui=False, labels=()):
+    def __init__(self, registry, registration, *, parent_id, guest_gui=False, labels=(), attempt_id=None, dispatch=None):
         if not parent_id or registry.parent != parent_id:
             raise ValueError("the environment offer belongs to a different physical Mac")
         self.registry, self.registration = registry, registration
         self.parent_id = parent_id
         self.guest_gui, self.labels = guest_gui, tuple(labels)
-        self.token, self.confirmed = None, True
+        self.token, self.attempt = None, None
         from . import offload_host
+        self.attempt_id = os.urandom(16).hex() if attempt_id is None else attempt_id
+        self.dispatch = self.attempt_id if dispatch is None else dispatch
+        if not offload_host.attempt_id(self.attempt_id) or not offload_host.environment_label(self.dispatch):
+            raise ValueError("invalid environment attempt or dispatch identifier")
+        self.replay()
         policy = offload_host.environment_limits()
         key = f"{registration['provider']}:{registration['profile']}"
         cost = policy["profiles"].get(key) if policy else None
         if cost is None: raise ValueError(f"no resource budget for {key}")
         self.width = cost["slots"]
 
+    def replay(self):
+        from . import offload_host
+        existing = self.registry.attempt(self.attempt_id) or self.registry.attempt(self.dispatch)
+        if existing is not None: raise offload_host.ExistingAttempt(offload_host.attempt_public(existing))
+
     def acquire(self, admission):
         from . import offload_host, remote
+        from .environment_attempts import Attempt
         if offload_host.hardware_id() != self.parent_id:
             raise ValueError("the receiving Mac cannot confirm the offered physical hardware UUID")
         settings = offload_host.mac_settings()
@@ -1227,23 +1238,32 @@ class EnvironmentClaim:
         if not admission.descriptors: raise ValueError("environment reservation needs physical host slots")
         item = self.registration
         width = admission.maximum if admission.exclusive or admission.whole_host else len(admission.descriptors)
+        slots = list(range(admission.maximum)) if admission.exclusive or admission.whole_host else [
+            slot for slot, _fd in admission.descriptors]
         self.token = self.registry._reserve(item["provider"], item["profile"], item["revision"], item["contract"],
-                                            admitted_width=width, guest_gui=self.guest_gui)
-        self.confirmed = True
+                                            admitted_width=width, guest_gui=self.guest_gui,
+                                            attempt={"id": self.attempt_id, "dispatch": self.dispatch,
+                                                     "owner": offload_host.environment_supervisor(), "slots": slots,
+                                                     "model": admission.model})
+        self.attempt = Attempt(self.registry, self.registry.attempt(self.attempt_id))
 
     def begin(self):
-        if self.token is None: raise ValueError("environment allocation requires a host admission and reservation")
-        self.confirmed = False
+        if self.attempt is None: raise ValueError("environment allocation requires a host admission and reservation")
+        self.attempt.begin()
 
     def confirm_end(self):
-        self.confirmed = True
+        if self.attempt is None or self.attempt.record["state"] != "released":
+            raise ValueError("environment teardown needs provider-confirmed evidence and absence")
 
     def release(self):
         if self.token is not None:
-            self.registry._finish(self.token, confirmed=self.confirmed)
+            # If reading the opening record failed, a durable reservation may remain for recovery.
+            from .processes import Unconfirmed
+            if self.attempt is None:
+                raise Unconfirmed("environment opening is unconfirmed; the host reservation remains held")
+            self.attempt.abandon()
             self.token = None
-            if not self.confirmed:
-                from .processes import Unconfirmed
+            if self.attempt.record["state"] != "released":
                 raise Unconfirmed("environment teardown is unconfirmed; the host reservation remains held")
 
 
@@ -1687,6 +1707,8 @@ class Admission:
         """Whether a slot this request did not take is held now: probed and let go at once, under the coordination
         lock."""
         mine = {slot for slot, _fd in self.descriptors}
+        from . import offload_host
+        if offload_host.environment_slots(self.maximum) - mine: return True
         for slot in range(self.maximum):
             if slot in mine: continue
             try:
@@ -1984,6 +2006,7 @@ class Admission:
         self.backfill = self.backfill_cause = None
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
+            if self.environment is not None: self.environment.replay()
             load = one_minute_load()
             if load is not None:
                 self.loads = [load, load, load] if self.loads is None else [self.loads[0], load, max(self.loads[2], load)]
@@ -2028,6 +2051,10 @@ class Admission:
             if state is None:
                 return False
             reserved, model_counted = self._count_stranded()
+            from . import offload_host
+            guest_slots, guest_model = offload_host.environment_reservations(self.maximum)
+            reserved.update(guest_slots)
+            model_counted = model_counted or guest_model
             # The first request queued ahead of this one that holds it back now, if any. Its own record ends the
             # search, and so does the place its sender holds here for it: what is queued behind either holds nothing
             # back from it (vocaro/queuekeeper#211).
@@ -2111,7 +2138,8 @@ class Admission:
             # A whole-host lane runs alone: it waits for the slots beyond the guaranteed ones to drain too, as it
             # waits for the guaranteed ones (the owner's decision, 2026-12-13, vocaro/queuekeeper#536). A stranded
             # entry counted as one of them holds it back no more than it holds back one-slot work (#89).
-            beyond = self._busy_beyond(reserved) if self.whole_host else []
+            beyond = (self._busy_beyond(reserved) + [slot for slot in guest_slots if slot >= self.slots]) \
+                if self.whole_host else []
             if beyond:
                 self._release()
                 self.blocker = "extraSlots"

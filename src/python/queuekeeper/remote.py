@@ -3186,6 +3186,23 @@ def environments(mac, operation, **options):
     return {**{k: found[k] for k in ("version", "parentId", "revision")}, "registrations": registrations}
 
 
+
+def environment_attempt(mac, identifier):
+    """Reattach to the same parent and attempt after a lost reply, without a new reservation."""
+    if not mac.get("id") or not offload_host.environment_label(identifier):
+        raise ValueError("invalid parent hardware UUID or environment attempt identifier")
+    request = {"environments": {"operation": "attempt", "parentId": mac["id"],
+                                "version": offload_host.ENVIRONMENT_VERSION, "attempt": identifier}}
+    found = ask(mac["ssh"], request, timeout=CENSUS_TIMEOUT) if mac["ssh"] else offload_host.answer(request)
+    if isinstance(found, dict) and found.get("error"): raise ValueError(f"{mac['name']}: {found['error']}")
+    item = found.get("attempt") if isinstance(found, dict) else None
+    if not (isinstance(item, dict) and found.get("parentId") == item.get("parentId") == mac["id"]
+            and found.get("version") == offload_host.ENVIRONMENT_VERSION
+            and offload_host.attempt_id(item.get("id")) and identifier in (item["id"], item.get("dispatch"))
+            and item.get("state") in offload_host.ATTEMPT_STATES):
+        raise ValueError("the receiver did not confirm the environment attempt")
+    return item
+
 def mark_foreground(host, on=True):
     """Have the settings of the Mac at host say that it takes foreground work, or with on false say nothing of it,
     and return what it then takes (offload_host.mark_foreground). With host None, this Mac's own. A Mac that

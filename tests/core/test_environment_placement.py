@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import host_isolation
 from queuekeeper import cli, farm, merge_queue, offload_host as host, processes, remote, resources
-from test_support.environments import CONTRACT, DEFINITION, PrivateMac, VM
+from test_support.environments import AdmissionMac, BUDGET, CONTRACT, VM
 
 
 PEER = {"name": "worker", "ssh": "worker.invalid", "id": "BBBB-2", "state": farm.ACTIVE}
@@ -19,9 +19,6 @@ HERE = {"name": "here", "ssh": None, "id": "AAAA-1", "state": farm.ACTIVE}
 FREE = {"slots": 4, "slotsMax": 6, "busy": [], "busyLimit": 80, "cpuBusy": 20,
         "takes": {"wholeHost": True, "exclusive": True, "model": True, "foreground": False},
         "labels": [], "screen": {"state": "locked"}}
-COST = {"slots": 2, "memoryGiB": 4, "diskGiB": 8}
-BUDGET = {"vmCount": 1, "memoryGiB": 8, "diskMarginGiB": 10,
-          "profiles": {"tart:books-ui-v1": COST, "tart:other": COST, "users:cli-v1": COST}}
 
 
 def lane(kind="clean-vm", **options):
@@ -168,32 +165,7 @@ class Placement(unittest.TestCase):
                 worker, [PEER["ssh"]], None, ["--here"], lanes, "run"))
 
 
-class ParentAdmission(PrivateMac):
-    def setUp(self):
-        super().setUp()
-        self.enterContext(patch.dict(os.environ, {"HEAVY_SLOTS": "4", "HEAVY_SLOTS_MAX": "6",
-            "HEAVY_SETTLE_SECONDS": "0", "HEAVY_POLL_SECONDS": "0.01", "QUEUEKEEPER_GATE_LOCK_FILE": str(self.base / "gate")}))
-        self.enterContext(patch.object(host, "output", return_value=str(16 << 30)))
-        self.enterContext(patch.object(host, "environment_space", return_value=(200, 100)))
-        self.enterContext(patch.object(host, "memory_level", return_value=1))
-        self.enterContext(patch.object(resources, "cpu_busy", return_value=(10.0, 15.0)))
-        self.enterContext(patch.object(resources, "memory_level", return_value=1))
-        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
-        self.here.mkdir(exist_ok=True)
-        self.policy = self.here / host.ENVIRONMENT_LIMITS
-        self.policy.write_text(json.dumps(BUDGET))
-        self.first = self.add(VM)
-        self.second = self.add(("tart", "other"))
-        self.provider.copy.verify.reset_mock()
-        self.provider.cleaned.clear()
-
-    def add(self, key):
-        found = self.registry.change("add", *key, dict(DEFINITION, capacity=2))
-        return self.registry.find(found, key)
-
-    def claim(self, item):
-        return resources.EnvironmentClaim(self.registry, item, parent_id=self.registry.parent)
-
+class ParentAdmission(AdmissionMac):
     def test_host_admission_counts_guest_width_and_blocks_whole_host_and_other_profiles(self):
         with resources.Admission("guest", environment=self.claim(self.first), timeout=0) as active:
             self.assertEqual([slot for slot, _ in active.descriptors], [0, 1])

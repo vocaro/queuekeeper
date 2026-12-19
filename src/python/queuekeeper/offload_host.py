@@ -1743,8 +1743,19 @@ def limits(sources=None):
 ENVIRONMENTS = "environments.json"
 ENVIRONMENT_VERSION = 1
 ENVIRONMENT_LIMITS = "environment-limits.json"
+ENVIRONMENT_ATTEMPT_MARKER = "environment-attempts"
 ENVIRONMENT_PLACEMENT_VERSION = 1
 ENVIRONMENT_RUNNER_PROTOCOL = 1
+ATTEMPT_STATES = ("reserved", "preparing", "ready", "running", "collecting", "disposing", "released", "quarantined")
+ATTEMPT_EDGES = {
+    "reserved": {"preparing", "released"},
+    "preparing": {"preparing", "ready", "collecting", "quarantined"},
+    "ready": {"running", "collecting", "quarantined"},
+    "running": {"collecting", "quarantined"},
+    "collecting": {"collecting", "disposing", "released", "quarantined"},
+    "disposing": {"collecting", "disposing", "released", "quarantined"},
+    "quarantined": {"collecting", "quarantined"},
+}
 ENVIRONMENT_PROFILE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 
 
@@ -1891,6 +1902,98 @@ class EnvironmentBusy(ValueError):
     """A registered environment or its parent is temporarily full."""
 
 
+class ExistingAttempt(ValueError):
+    """A replay should follow the existing attempt, never allocate a second resource."""
+
+    def __init__(self, attempt):
+        self.attempt = attempt
+        super().__init__(f"environment dispatch already has attempt {attempt['id']}")
+
+
+def attempt_id(value):
+    return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{32}", value))
+
+
+def environment_supervisor():
+    """An individual host-side supervisor, bound to a process incarnation and boot."""
+    pid = os.getpid()
+    boot = output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], timeout=5)
+    if not boot: raise ValueError("cannot establish the environment supervisor's boot identity")
+    return {"pid": pid, "boot": boot, "start": kernel_start(pid, precise=True), "token": os.urandom(16).hex()}
+
+
+def supervisor_alive(owner):
+    """True, False (proved gone), or None (unknown). A missing reading never transfers ownership."""
+    boot = output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], timeout=5)
+    if not boot: return None
+    if boot != owner["boot"]: return False
+    try: return kernel_start(owner["pid"], precise=True) == owner["start"]
+    except LookupError: return False
+    except OSError: return None
+
+
+def validate_attempts(data):
+    attempts = data.get("attempts", {})
+    if not isinstance(attempts, dict): raise ValueError("invalid environment attempt journal")
+    identifiers, tokens = set(), set()
+    for key, item in attempts.items():
+        if not isinstance(item, dict): raise ValueError("invalid environment attempt")
+        owner = item.get("owner")
+        if not ({"identity", "evidence", "commandResult", "result", "owner", "source", "baselineId", "contract"} <= item.keys()
+                and attempt_id(key) and item.get("id") == key and item.get("parentId") == data["parentId"]
+                and attempt_id(item.get("lease")) and item["lease"] not in tokens
+                and environment_label(item.get("dispatch")) and identifiers.isdisjoint((key, item["dispatch"]))
+                and item.get("name") == "qk-" + key and attempt_id(item.get("marker"))
+                and type(item.get("profileRevision")) is int and 0 < item["profileRevision"] <= data["revision"]
+                and type(item.get("revision")) is int and item["revision"] > 0
+                and item.get("state") in ATTEMPT_STATES
+                and isinstance(item.get("slots"), list) and item["slots"]
+                and all(type(slot) is int and slot >= 0 for slot in item["slots"])
+                and len(set(item["slots"])) == len(item["slots"])
+                and type(item.get("model")) is bool
+                and (owner is None or (isinstance(owner, dict) and type(owner.get("pid")) is int and owner["pid"] > 0
+                     and all(isinstance(owner.get(k), str) and owner[k] for k in ("boot", "start"))
+                     and attempt_id(owner.get("token"))))
+                and (item.get("identity") is None and item["state"] not in ("ready", "running", "disposing")
+                     or isinstance(item.get("identity"), str) and item["identity"])
+                and type(item.get("absenceConfirmed")) is bool
+                and (item.get("result") is None or (item["state"] == "released" and item["absenceConfirmed"]
+                     and isinstance(item.get("evidence"), dict) and item["evidence"].get("complete") is True
+                     and isinstance(item["result"], dict) and type(item["result"].get("exitCode")) is int))
+                and isinstance(item.get("history"), list) and len(item["history"]) == item["revision"]
+                and all(isinstance(event, dict) and event.get("revision") == index
+                        and event.get("state") in ATTEMPT_STATES and isinstance(event.get("detail"), str)
+                        and isinstance(event.get("at"), str) for index, event in enumerate(item["history"], 1))
+                and item["history"][-1]["state"] == item["state"]):
+            raise ValueError("invalid environment attempt journal record")
+        registration = EnvironmentRegistry.find(data, environment_key(item.get("provider"), item.get("profile")))
+        lease = registration and registration["leases"].get(item["lease"])
+        if item["state"] == "released":
+            unused = len(item["history"]) >= 2 and item["history"][-2].get("state") == "reserved"
+            if lease or owner is not None or not (unused or item["absenceConfirmed"]):
+                raise ValueError("released environment has no confirmed end")
+        elif (not lease or item["profileRevision"] > registration["revision"]
+              or item.get("source") != registration["source"] or item.get("baselineId") != registration["baselineId"]
+              or item.get("contract") != registration["contract"]
+              or (item["state"] == "quarantined" and lease != "uncertain")):
+            raise ValueError("environment attempt has no matching reservation")
+        identifiers.update((key, item["dispatch"]))
+        tokens.add(item["lease"])
+
+
+def attempt_event(item, state, detail):
+    item["revision"] += 1
+    item["state"] = state
+    item["history"].append({"revision": item["revision"], "state": state, "detail": detail,
+                            "at": datetime.now(timezone.utc).isoformat()})
+
+
+def attempt_public(item):
+    """Attach by dispatch or attempt ID without disclosing private ownership or provider identity."""
+    return {key: item[key] for key in ("id", "dispatch", "parentId", "provider", "profile", "profileRevision",
+            "revision", "state", "result", "history")}
+
+
 class EnvironmentRegistry:
     """Host-side definitions. The adapter belongs to the host, never to a request or project plugin.
     Without one an import stays pending and nothing can take a reservation."""
@@ -1905,6 +2008,8 @@ class EnvironmentRegistry:
     def read(self):
         try: data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
+            if (self.path.parent / ENVIRONMENT_ATTEMPT_MARKER).exists():
+                raise ValueError("this Mac's environment attempt journal is missing") from None
             return {"version": ENVIRONMENT_VERSION, "parentId": self.parent, "revision": 0, "registrations": []}
         except (OSError, ValueError):
             raise ValueError("cannot read environments.json on this Mac") from None
@@ -1930,6 +2035,9 @@ class EnvironmentRegistry:
             keys.add(key)
             tokens.update(leases)
         self.summary(data)  # validate the public fields before letting any writer change the file
+        validate_attempts(data)
+        if (self.path.parent / ENVIRONMENT_ATTEMPT_MARKER).exists() and "attempts" not in data:
+            raise ValueError("this Mac's environment attempt journal is missing")
         return data
 
     def changing(self):
@@ -1944,6 +2052,7 @@ class EnvironmentRegistry:
             data = self.read()
             data["revision"] += 1
             yield data
+            validate_attempts(data)
             # Never truncate the last good record, even if validation, writing or replacement fails.
             with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, prefix=".environments.",
                                              encoding="utf-8", delete=False) as staged:
@@ -1953,6 +2062,9 @@ class EnvironmentRegistry:
                     staged.flush()
                     os.fsync(staged.fileno())
                     os.replace(staged.name, self.path)
+                    directory = os.open(self.path.parent, os.O_RDONLY)
+                    try: os.fsync(directory)
+                    finally: os.close(directory)
                 finally:
                     with contextlib.suppress(FileNotFoundError): os.unlink(staged.name)
 
@@ -2037,10 +2149,14 @@ class EnvironmentRegistry:
         environment_operator()
         return self._reserve(provider, profile, revision, contract)
 
-    def _reserve(self, provider, profile, revision, contract, *, admitted_width=None, guest_gui=False):
+    def _reserve(self, provider, profile, revision, contract, *, admitted_width=None, guest_gui=False, attempt=None):
         """Only the host's admission code supplies admitted_width, with its slot locks already held."""
         key = environment_key(provider, profile)
         with self._changing() as data:
+            if attempt is not None:
+                existing = next((a for a in data.get("attempts", {}).values()
+                                 if {a["id"], a["dispatch"]} & {attempt["id"], attempt["dispatch"]}), None)
+                if existing is not None: raise ExistingAttempt(attempt_public(existing))
             item = self.find(data, key)
             if not item or type(revision) is not int or item["revision"] != revision or item["contract"] != contract:
                 raise ValueError("stale registration or conflicting environment contract")
@@ -2064,7 +2180,60 @@ class EnvironmentRegistry:
             token = os.urandom(16).hex()
             item["leases"][token] = "active"
             if admitted_width is not None: item.setdefault("leaseCosts", {})[token] = cost
+            if attempt is not None:
+                record = dict(attempt, parentId=self.parent, provider=provider, profile=profile,
+                              profileRevision=revision, lease=token, source=item["source"], baselineId=item["baselineId"],
+                              contract=contract, name="qk-" + attempt["id"], marker=os.urandom(16).hex(),
+                              identity=None, evidence=None, result=None, commandResult=None, absenceConfirmed=False,
+                              revision=0, history=[])
+                attempt_event(record, "reserved", "host admission reserved")
+                data.setdefault("attempts", {})[record["id"]] = record
+        if attempt is not None:
+            # Persist this indicator after the reservation but before any provider can allocate.
+            # If the registry later goes missing, even native admission must retain possible guest slots.
+            marker = self.path.parent / ENVIRONMENT_ATTEMPT_MARKER
+            with marker.open("ab") as flag: os.fsync(flag.fileno())
+            directory = os.open(self.path.parent, os.O_RDONLY)
+            try: os.fsync(directory)
+            finally: os.close(directory)
         return token
+
+    def attempt(self, identifier):
+        return next((item for item in self.read().get("attempts", {}).values()
+                     if identifier in (item["id"], item["dispatch"])), None)
+
+    def _transition(self, previous, state, detail, **fields):
+        """Compare owner and revision under the registry lock. Never hold it over provider work."""
+        with self._changing() as data:
+            item = data.get("attempts", {}).get(previous["id"])
+            if not item or item["revision"] != previous["revision"] or item["owner"] != previous["owner"]:
+                raise ValueError("stale environment attempt owner or revision")
+            if item["state"] == "released": raise ValueError("environment attempt already released")
+            taking = state == item["state"] and fields.keys() == {"owner"} and fields["owner"] is not None
+            if not taking and state not in ATTEMPT_EDGES[item["state"]]:
+                raise ValueError("invalid environment attempt transition")
+            if item["owner"] is None and fields.get("owner") is None:
+                raise ValueError("environment attempt needs a current supervisor")
+            if fields.keys() - {"owner", "identity", "evidence", "commandResult", "result", "absenceConfirmed"}:
+                raise ValueError("an environment attempt's reservation and generation are immutable")
+            if "identity" in fields and item["identity"] not in (None, fields["identity"]):
+                raise ValueError("an environment attempt's resource identity cannot change")
+            if state == "released" and item["state"] != "reserved" and fields.get("absenceConfirmed") is not True:
+                raise ValueError("the exact environment's absence must be confirmed before release")
+            item.update(fields)
+            attempt_event(item, state, detail)
+            registration = self.find(data, (item["provider"], item["profile"]))
+            if state == "quarantined": registration["leases"][item["lease"]] = "uncertain"
+            if state == "released":
+                del registration["leases"][item["lease"]]
+                registration.get("leaseCosts", {}).pop(item["lease"], None)
+            return item
+
+    def recover_owner(self, previous, owner):
+        if previous["state"] == "released": return previous
+        if previous["owner"] is not None and supervisor_alive(previous["owner"]) is not False:
+            raise ValueError("environment supervisor is still live or cannot be confirmed gone")
+        return self._transition(previous, previous["state"], "recovery acquired ownership", owner=owner)
 
     def finish(self, token, *, confirmed):
         """A pause never prevents draining. Without a confirmed end the reservation stays held."""
@@ -2075,12 +2244,38 @@ class EnvironmentRegistry:
         with self._changing() as data:
             for item in data["registrations"]:
                 if token in item["leases"]:
+                    if any(a["lease"] == token for a in data.get("attempts", {}).values()):
+                        raise ValueError("a journaled lease must be released through attempt recovery")
                     if confirmed is True:
                         del item["leases"][token]
                         item.get("leaseCosts", {}).pop(token, None)
                     else: item["leases"][token] = "uncertain"
                     return
             raise ValueError("no such environment reservation on this Mac")
+
+
+def environment_reservations(maximum):
+    """The durable physical CPU and model charges, even after the admission process lost its locks."""
+    directory = admission_directory()
+    journalled = (directory / ENVIRONMENT_ATTEMPT_MARKER).exists()
+    closed = (set(range(maximum)), True) if journalled else (set(), False)
+    if not (directory / ENVIRONMENTS).exists(): return closed
+    try: data = EnvironmentRegistry().read()
+    except (OSError, ValueError): return closed
+    reserved, model = set(), False
+    for item in data.get("attempts", {}).values():
+        if item["state"] != "released":
+            reserved.update(item["slots"])
+            model = model or item["model"]
+    # A lower slotsMax must not turn a formerly occupied slot into free capacity.
+    excess = sum(slot >= maximum for slot in reserved)
+    reserved = {slot for slot in reserved if slot < maximum}
+    reserved.update([slot for slot in range(maximum) if slot not in reserved][:excess])
+    return reserved, model
+
+
+def environment_slots(maximum):
+    return environment_reservations(maximum)[0]
 
 
 def environment_inventory():
@@ -2110,11 +2305,17 @@ def environment_request(request, adapter=None):
     if not isinstance(request, dict) or type(request.get("version")) is not int or request["version"] != ENVIRONMENT_VERSION:
         raise ValueError("unsupported environment request version")
     keys = {"version", "operation", "parentId"}
-    if request.get("operation") != "list": keys.update(("provider", "profile"))
+    if request.get("operation") == "attempt": keys.add("attempt")
+    elif request.get("operation") != "list": keys.update(("provider", "profile"))
     if request.get("operation") == "add": keys.add("definition")
     if set(request) != keys or not request["parentId"]: raise ValueError("invalid environment request or missing parent UUID")
     registry = EnvironmentRegistry(request.get("parentId"), adapter)
     if request.get("operation") == "list": return registry.summary(registry.read())
+    if request.get("operation") == "attempt":
+        if not environment_label(request["attempt"]): raise ValueError("invalid environment attempt identifier")
+        item = registry.attempt(request["attempt"])
+        if item is None: raise ValueError("no such environment attempt")
+        return {"version": ENVIRONMENT_VERSION, "parentId": registry.parent, "attempt": attempt_public(item)}
     return registry.change(request.get("operation"), request.get("provider"), request.get("profile"),
                            request.get("definition"))
 
@@ -2415,7 +2616,7 @@ def capacity(own=None, *, diagnostic=False, before=None):
         if ahead:
             blockers.append({"state": "queued", "kind": kind, "pid": ahead["pid"],
                              "identity": ahead.get("identity"), "processStart": ahead["start"]})
-    return {"slots": found["slots"], "slotsMax": found["slotsMax"], "busy": busy_slots(directory, found["slotsMax"]),
+    return {"slots": found["slots"], "slotsMax": found["slotsMax"], "busy": sorted(set(busy_slots(directory, found["slotsMax"])) | environment_slots(found["slotsMax"])),
             "load": load, "cpuBusy": cpu_busy(directory, record=not diagnostic), "busyLimit": found["busyLimit"],
             "wholeHost": [label(owner) for owner in running
                           if owner.get("wholeHost") and not owner.get("exclusive") and not width_of(owner)],
@@ -2571,7 +2772,7 @@ def cpu_use(pids):
     return totals
 
 
-def kernel_start(pid):
+def kernel_start(pid, *, precise=False):
     """When pid started, as `ps -o lstart=` prints it with its spacing collapsed, from the kernel's own record of the
     process (sysctl KERN_PROC_PID), which reads none of its arguments and starts no process: LookupError when no such
     process runs, OSError when the kernel cannot say. As resources.kernel_start reads it, which this module, run on
@@ -2593,6 +2794,9 @@ def kernel_start(pid):
     if int.from_bytes(found.raw[40:44], sys.byteorder, signed=True) != pid:
         raise OSError(f"sysctl KERN_PROC_PID {pid} described another process")
     started = int.from_bytes(found.raw[0:8], sys.byteorder, signed=True)
+    if precise:
+        micros = int.from_bytes(found.raw[8:12], sys.byteorder, signed=True)
+        return f"{started}.{micros:06d}"
     return " ".join(time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(started)).split())
 
 
