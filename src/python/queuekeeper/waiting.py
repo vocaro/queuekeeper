@@ -91,7 +91,8 @@ def stretch_reading():
     work that takes seconds on an idle Mac outlived bounds of 20 to 120 s (#81). The peak, not the load just read,
     because that reading drops abruptly under full load. The busy share checks a low load instead: at SATURATED or
     more, the load is doubted and the factor is DOUBTED_STRETCH (vocaro/queuekeeper#43), as it is when the load
-    cannot be read. The busy share is read only when the peak is under one per core."""
+    cannot be read. The busy share is read only when the peak is under one per core. Tests that need a fixed stretch should patch
+    stretch_reading rather than os.getloadavg, since the peak retains earlier readings."""
     cores = os.cpu_count() or 1
     try:
         load = os.getloadavg()[0]
