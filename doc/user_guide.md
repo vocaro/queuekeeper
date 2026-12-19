@@ -3388,7 +3388,7 @@ Only a Mac whose operator wants to host Tart needs this setup. Run it outside a 
 lane or admission. The `--host` selects the physical Mac, and the path and checks below
 refer to that Mac's Queuekeeper login, including when it is a secondary Mac. The profile
 names the intended VM profile. This command prepares only the Tart tool; a VM baseline
-is a separate setup step.
+is a separate setup step when neither `--from-template` nor `--from-ipsw` is given.
 
 ```sh
 qk farm vm setup books-ui-v1 --host worker --plan
@@ -3451,6 +3451,125 @@ remove `active.json` and the Queuekeeper-owned generation directories under `ver
 on that Mac. Leave the setup lock file and operator settings in place, and do not remove
 external copies or Tart's VM storage. Registration discovery, doctor and ordinary work
 never install Tart. Installing the tool creates no guest or environment registration.
+
+### Preparing and qualifying a Tart baseline
+
+Guest setup is an operator action on the physical Mac that will host the guest. Install
+or discover Tart separately. Guest qualification needs a compatible Tart with `exec`
+and the advertised network and device-isolation switches, plus its guest agent in the
+prepared template. It does not require macOS 27. On another Mac use a Queuekeeper
+checkout that supports guest setup, or run the commands on that Mac with `--host here`.
+
+Set the host's [environment resource budget](#resource-budgets-for-isolated-lanes)
+first. Choose a VM count consistent with the Mac's resources and applicable macOS
+licensing. The operator also approves a recipe in `tart-baselines/PROFILE.json`
+beside `mac-settings.json` on that Mac. It contains no credentials. For example,
+an operator using a prepared standalone VM with macOS 15.4 and Xcode 16.3 could use:
+
+```json
+{
+  "contract": {"version": 1, "os": "macos-15.4", "toolchain": "xcode-16.3",
+               "runnerProtocol": 1, "network": "none", "gui": false},
+  "capacity": 1,
+  "osBuild": "24E248",
+  "xcodeBuild": "16E140",
+  "xcodePath": "/Applications/Xcode.app",
+  "runnerPath": "/usr/local/bin/qk-guest",
+  "runnerSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "runnerVersion": "1.0",
+  "accountState": "pre-consent",
+  "guiGrants": [],
+  "template": "cli-base",
+  "ipsw": null
+}
+```
+
+Replace the example builds, runner path and digest with those of the actual approved
+guest tools. The runner must implement `baseline-probe`, a read-only command which
+measures the guest's starting conditions. The response must be JSON with the pinned
+`runnerVersion` and `runnerProtocol`, `accountState`, `guiGrants`, `gui`, and `network`,
+along with `hostShares`, `personalAccounts`, and `reusableSigningKeys` all false, and
+`testIdentity` true. It must check those conditions in the guest before responding.
+The setup provider independently reads the OS version and build, the Xcode build and
+the runner executable's digest before invoking that command. An absent or incompatible
+runner leaves the registration pending. The runner contract also binds the absolute
+developer tool and executable paths. Setup does not download or install these guest tools.
+
+Use a test-only login and leave Apple accounts signed out. A `pre-consent` recipe
+requires an empty `guiGrants` list. A `signed-out` recipe with `gui: true` can specify
+the approved `accessibility`, `screen-capture` and `automation` grants. Enter approvals
+as needed inside the guest, and have the guest runner verify the grants for the actual
+driver and identity. Signing in automatically does not grant privacy approvals.
+
+For a prepared template, register it with the matching contract, then review and
+apply qualification:
+
+```sh
+qk farm vm add cli-v1 --host worker --tart-template cli-base --os macos-15.4 --toolchain xcode-16.3
+qk farm vm setup cli-v1 --host worker --from-template cli-base --plan
+qk farm vm setup cli-v1 --host worker --from-template cli-base --apply PLAN_ID
+```
+
+The first command records a pending registration. The setup plan identifies the exact
+source, host, recipe, Tart executable and required resources. It reads the stopped VM's
+standalone disk, configuration and NVRAM to fingerprint its generation. A suspended,
+linked, running or changed base is refused. The apply step takes exclusive host
+admission for the qualification, clones the source to a generated name, boots only the
+clone, checks the guest and verifies the clone has been removed before advertising a
+ready registration. No host directories are shared. Networking is disconnected for
+`none`; `outbound` requires the separately approved Softnet helper. Guest audio, USB
+accessories and clipboard sharing are disabled. The source is inspected again after
+disposal. A second identical setup reports `ready` without another boot. Keep a
+qualified base stopped and reserve its name for cloning. A job must verify the same
+baseline identity before making its own disposable copy.
+
+To create a new baseline from an Apple restore image, use a recipe with the approved OS
+and build and `template: null`, and then run:
+
+```sh
+qk farm vm setup cli-v1 --host worker --from-ipsw latest --plan
+qk farm vm setup cli-v1 --host worker --from-ipsw latest --apply PLAN_ID
+```
+
+Apple's Virtualization framework resolves `latest` to the supported URL and build in
+the plan. Applying a changed URL, version, build or recipe requires another review.
+For an operator-supplied local IPSW set `ipsw` in the recipe to an object with an
+absolute `path` and independently checked `sha256`, and use `--from-ipsw approved`
+in both commands. Queuekeeper checks compatibility and pins the digest, copies the
+approved image into private staging and verifies that copy before Tart uses it.
+
+Creation leaves a new QK-owned stopped candidate and reports `attended` with its
+template name. A new profile is registered as pending. The plan detects whether the host and guest are both macOS 27 or newer
+and the discovered Tart actually offers first-boot provisioning. Tart's password
+option travels through arguments, so setup always leaves password entry to the
+operator in the guest. Complete Setup Assistant, install the approved guest agent,
+runner and pinned developer tools there, configure only the approved test identity
+and permissions, and shut it down. Edit the recipe's `template` to the generated name,
+then repeat the `--from-template` plan and apply steps. An imported original is never
+booted or deleted by Queuekeeper. A QK-owned candidate's restore provenance is recorded
+alongside the recipe under `tart-baselines/`.
+
+Replacement waits for current leases to drain. A failed probe leaves the prior
+generation registered and its files intact. Approve a different stopped template
+name to replace it, and qualify that candidate first. If a create or cleanup is
+interrupted and the host cannot establish the generated resource's absence, the
+`baselineSetups` journal in `environments.json` retains its admission charge. The next
+plan reports recovery is required. Keep the journal and `baseline-setups` indicator
+intact. After the Mac has restarted, the operator can review a recovery plan and
+apply it if the recorded resource is provably absent or still has its exact identity:
+
+```sh
+qk farm vm setup cli-v1 --host worker --recover-setup --plan
+qk farm vm setup cli-v1 --host worker --recover-setup --apply PLAN_ID
+```
+
+Recovery uses the original setup's charge, removes only a confirmed stopped probe,
+and preserves a stopped managed candidate with verified restore provenance. An
+unfenced supervisor, missing concrete identity, changed or renamed resource needs
+operator inspection. Never remove a template based on its name alone.
+
+Guest qualification supplies a baseline for the later execution provider. Isolated
+lanes continue to exit 78 until that provider can enforce the whole lane boundary.
 
 ### Setting up a Mac
 

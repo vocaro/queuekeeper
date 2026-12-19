@@ -1744,6 +1744,7 @@ def limits(sources=None):
 ENVIRONMENTS = "environments.json"
 ENVIRONMENT_VERSION = 1
 ENVIRONMENT_LIMITS = "environment-limits.json"
+BASELINE_SETUP_MARKER = "baseline-setups"
 ENVIRONMENT_ATTEMPT_MARKER = "environment-attempts"
 ENVIRONMENT_PLACEMENT_VERSION = 1
 ENVIRONMENT_RUNNER_PROTOCOL = 1
@@ -1851,6 +1852,10 @@ def environment_placement(data, *, repairing=None):
     policy = environment_limits()
     if policy is None: return {"version": ENVIRONMENT_PLACEMENT_VERSION, "error": f"no {ENVIRONMENT_LIMITS}"}
     memory, storage, guests = 0, 0, 0
+    for setup in data.get("baselineSetups", {}).values():
+        memory += setup["cost"]["memoryGiB"]
+        storage += setup["cost"]["diskGiB"]
+        guests += 1
     for item in data["registrations"]:
         pending = item.get("doctorReplacement")
         if pending and (item["provider"], item["profile"]) != repairing:
@@ -2066,7 +2071,7 @@ class EnvironmentRegistry:
     def read(self):
         try: data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            if (self.path.parent / ENVIRONMENT_ATTEMPT_MARKER).exists():
+            if any((self.path.parent / marker).exists() for marker in (ENVIRONMENT_ATTEMPT_MARKER, BASELINE_SETUP_MARKER)):
                 raise ValueError("this Mac's environment attempt journal is missing") from None
             return {"version": ENVIRONMENT_VERSION, "parentId": self.parent, "revision": 0, "registrations": []}
         except (OSError, ValueError):
@@ -2106,6 +2111,29 @@ class EnvironmentRegistry:
             tokens.update(leases)
         self.summary(data)  # validate the public fields before letting any writer change the file
         validate_attempts(data)
+        setups = data.get("baselineSetups", {})
+        if not isinstance(setups, dict) or any(not environment_label(name) or
+                not name.startswith(("qk-probe-", "qk-base-")) or not isinstance(setup, dict) or
+                not isinstance(setup.get("profile"), str) or not ENVIRONMENT_PROFILE.fullmatch(setup["profile"]) or
+                not isinstance(setup.get("slots"), list) or not setup["slots"] or
+                not all(type(slot) is int and slot >= 0 for slot in setup["slots"]) or
+                len(set(setup["slots"])) != len(setup["slots"]) or
+                type(setup.get("model")) is not bool or not isinstance(setup.get("cost"), dict) or
+                set(setup["cost"]) != {"slots", "memoryGiB", "diskGiB"} or
+                not all(type(value) is int and value > 0 for value in setup["cost"].values()) or
+                not isinstance(setup.get("storage"), str) or not os.path.isabs(setup["storage"]) or
+                setup.get("network") not in ("none", "outbound") or
+                "identity" not in setup or (setup["identity"] is not None and (
+                    not isinstance(setup["identity"], list) or len(setup["identity"]) != 2 or
+                    not all(type(number) is int and number >= 0 for number in setup["identity"]))) or
+                not isinstance(setup.get("owner"), dict) or
+                type(setup["owner"].get("pid")) is not int or setup["owner"]["pid"] <= 0 or
+                not all(isinstance(setup["owner"].get(key), str) and setup["owner"][key] for key in ("boot", "start")) or
+                not attempt_id(setup["owner"].get("token"))
+                for name, setup in setups.items()):
+            raise ValueError("invalid baseline setup journal")
+        if (self.path.parent / BASELINE_SETUP_MARKER).exists() and "baselineSetups" not in data:
+            raise ValueError("this Mac's baseline setup journal is missing")
         if (self.path.parent / ENVIRONMENT_ATTEMPT_MARKER).exists() and "attempts" not in data:
             raise ValueError("this Mac's environment attempt journal is missing")
         return data
@@ -2207,6 +2235,8 @@ class EnvironmentRegistry:
                     # This only forgets the binding, regardless of ownership.
                     data["registrations"].remove(item)
                 else:
+                    if self.adapter is None and item.get("baseline") is not None:
+                        raise ValueError("use the Tart baseline setup command to qualify this template")
                     try: self.verify(item)
                     except (ValueError, OSError, RuntimeError) as error:
                         item["verifiedAt"] = None
@@ -2333,12 +2363,15 @@ class EnvironmentRegistry:
 def environment_reservations(maximum):
     """The durable physical CPU and model charges, even after the admission process lost its locks."""
     directory = admission_directory()
-    journalled = (directory / ENVIRONMENT_ATTEMPT_MARKER).exists()
+    journalled = any((directory / marker).exists() for marker in (ENVIRONMENT_ATTEMPT_MARKER, BASELINE_SETUP_MARKER))
     closed = (set(range(maximum)), True) if journalled else (set(), False)
     if not (directory / ENVIRONMENTS).exists(): return closed
     try: data = EnvironmentRegistry().read()
     except (OSError, ValueError): return closed
     reserved, model = set(), False
+    for setup in data.get("baselineSetups", {}).values():
+        reserved.update(setup["slots"])
+        model = model or setup["model"]
     for item in data.get("attempts", {}).values():
         if item["state"] != "released":
             reserved.update(item["slots"])

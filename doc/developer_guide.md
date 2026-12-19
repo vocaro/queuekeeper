@@ -1479,6 +1479,40 @@ installer nor discovery owns or modifies guest storage. An execution provider mu
 still verify its actual environment, network and other capabilities before a run.
 Use `mac_desktop.test_tart_host` for synthetic discovery, installation and dispatch.
 
+### Tart baseline setup
+
+The guest setup branch of `farm_vm` uses the receiving toolkit's own Mac desktop
+provider, `tart_baseline.py`, and verifies the requested parent UUID there. The
+receiving Mac's operator recipe supplies the private image, tool and permission
+contract. Plans pin the registration revision, physical resources, recipe digest,
+provider identity and stopped template fingerprint or Apple restore image identity.
+The provider recognizes the first-boot option through actual Tart and OS capability
+checks, then leaves credentials and tool preparation to the operator within the guest.
+
+`Baselines.inspect` fingerprints the three private files of a standalone baseline
+and requires a stopped VM. The disposable qualification obtains exclusive physical
+host admission and checks the environment budget again. A pending baseline cannot
+take an ordinary environment lease, so setup records its own generated resource
+and physical charge in `baselineSetups` under the registry writer lock before
+creating a resource. `environment_reservations` and `environment_placement` account
+for this charge. A missing journal after its indicator was written is fail-closed.
+The setup record is removed only after a stopped managed candidate is confirmed,
+or after a qualification clone is confirmed absent. The original is never started.
+The explicit recovery plan compares the saved boot and directory incarnation; a
+subsequent boot fences the earlier process. Recovery holds the existing setup charge
+and refuses an unconfirmed incarnation. It cannot publish a qualification result.
+
+The guest runner's pinned digest and explicit protocol provide the probe's interface.
+It uses Tart's guest transport with no host filesystem sharing and an isolated network
+configuration. Output is compared with the approved typed facts and is not copied from
+the runner into the registry. After teardown and a further baseline identity check, the
+registry's normal atomic write records the measured contract and generation. A later
+execution provider must compare that baseline ID before cloning. The old registration
+and source persist until a replacement has verified; a profile with live leases must
+drain before changing its source. Use `mac_desktop.test_tart_baseline` for synthetic
+plans, interrupted qualification, idempotence and replacement. Real guest qualification
+and permission measurements belong to the operator pilot.
+
 ### Checking reads on a farm with several Macs
 
 When the owner has configured two or more other Macs, compare these snapshots from the sending

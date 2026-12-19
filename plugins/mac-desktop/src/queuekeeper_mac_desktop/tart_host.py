@@ -154,8 +154,12 @@ def probe(executable, origin, network):
         raise ValueError("Tart does not advertise the commands and network options needed by this setup")
     if digest(resolved) != identity or executable.resolve(strict=True) != resolved:
         raise ValueError("Tart executable changed during discovery")
+    baseline_commands = [name for name in ("exec",) if re.search(r"(?m)^\s+" + name + r"\s", help_text)]
+    baseline_options = [flag for flag in ("--no-graphics", "--no-audio", "--no-usb-accessories", "--no-clipboard")
+                        if re.search(re.escape(flag) + r"(?:\s|[=,]|$)", options)]
     return {"origin": origin, "executable": str(resolved), "sha256": identity, "version": version,
-            "commands": capabilities, "runOptions": flags}
+            "commands": capabilities, "runOptions": flags, "baselineCommands": baseline_commands,
+            "baselineRunOptions": baseline_options}
 
 
 class Tart:
