@@ -253,8 +253,7 @@ def repair(registry, item, *, timeout=PROBE_TIMEOUT):
     for attempt in attempts:
         if registry.adapter is None and attempt["state"] != "reserved":
             raise ValueError(f"attempt {attempt['id']} needs its provider to confirm disposal; complete explicit setup")
-        owner = registry.recover_owner(attempt, host.environment_supervisor())
-        try: environment_attempts.Attempt(registry, owner).dispose(timeout, abandoned=True)
+        try: environment_attempts.recover(registry, attempt["id"], timeout=timeout)
         except processes.Unconfirmed:
             raise ValueError(f"attempt {attempt['id']} remains quarantined; operator must confirm exact ownership and disposal") from None
         recovered.append(attempt["id"])
@@ -287,6 +286,9 @@ def target(mac, profile, provider, action, *, registry=None):
     if action != "check": host.environment_operator()
     registry = registry or host.EnvironmentRegistry(mac["id"])
     item = select(registry, profile, provider)
+    if action != "check" and registry.adapter is None and item["provider"] == "users":
+        from .isolated_execution import provider_for
+        registry.adapter = provider_for("users")
     result = {"host": mac["name"], "provider": item["provider"], "profile": profile, "profileRevision": item["revision"]}
     if action == "probe":
         ok, reason, identifier = probe(registry, item)

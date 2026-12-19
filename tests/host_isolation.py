@@ -427,6 +427,7 @@ INHERITED = {
                      "GH_NO_UPDATE_NOTIFIER", "GCM_INTERACTIVE", "ANDROID_HOME", "ANDROID_AVD_HOME", "JAVA_HOME"), ONE_TOOL),
     "HOME": "isolated Git object reads use an empty home for that subprocess alone; a suite in an isolated guest "
             "keeps its own private home",
+    "LANG": "the clean-user service sets the C locale for individual administrative tool reads, never for a lane",
     "PATH": "the owner's search path, which this module puts its stand-ins before; a run adds to it only folders of "
             "the same tools (the Android SDK's, the Apple plugin's shims), and a test that runs a tool puts its own first",
     "PYTHONPATH": "the composition of the checkout under test (checkout.activate), which pythonpath reads on purpose so "
