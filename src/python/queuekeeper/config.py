@@ -7,7 +7,7 @@ import shlex
 import sys
 from pathlib import Path, PurePosixPath
 
-from . import plugins as hooks, lane_timing, pins, sandbox, function_map
+from . import plugins as hooks, isolation, lane_timing, pins, sandbox, function_map
 
 TOOLKIT_ROOT = Path(__file__).resolve().parents[3]
 # The plugins a project gets when its queuekeeper.json names none, and that a command with no project loads.
@@ -201,7 +201,7 @@ LANE_KEYS = frozenset({"command", "resource", "minimumTests", "timeout", "foregr
                        "budgetMinutes", "wholeHost", "width", "apps", "unlockedScreen", "devices", "compileFirst",
                        "deviceRunMinutes", "stall", "unity", "arguments", "idioms", "dimensions", "exactTests",
                        "failedTests", "labels", "sandbox", "timing", "targetMinutes", "notice", "disk", "inputs",
-                       "environmentInputs",
+                       "environmentInputs", "isolation",
                        "testAllowance", "unmovedMinutes", "testMap", "holdReason"})
 # The lane keys above that a plugin shipped here adds (hooks.LANE_KEYS), by its module: a project that uses one
 # without the plugin is told which to switch on.
@@ -266,6 +266,7 @@ def parse(source):
         raise ValueError(f"Unknown configuration keys: {sorted(set(value) - allowed - set(PLUGIN_CONFIG_KEYS))}")
     if not isinstance(value.get("name"), str) or not value["name"]:
         raise ValueError("Project name must be a nonempty string")
+    isolation.declarations(value)
     declared = plugins(value.get("plugins", list(PLUGINS)))
     if "plugins" in value: value["plugins"] = declared
     siblings(value.get("siblings", {}))
@@ -637,7 +638,7 @@ PREFLIGHT_LIMIT = 300
 PROJECT_CHECKOUT_VARIABLE = "QUEUEKEEPER_PROJECT_CHECKOUT"
 # The lane keys a preflight lane cannot have: it is one command, run before the queue takes an entry, in a scratch
 # worktree on the Mac that ran qk land, with no admission.
-NOT_PREFLIGHT = ("parallel", "foreground", "unlockedScreen", "wholeHost", "width", "model", "compileFirst")
+NOT_PREFLIGHT = ("parallel", "foreground", "unlockedScreen", "wholeHost", "width", "model", "compileFirst", "isolation")
 # The longest timeout, in seconds, of a lane the merge queue's worker may run unadmitted as a quick check
 # (quick_check): the minute a preflight lane or `qk docs check` may run so (merge_queue.DOCS_CHECK_LIMIT). On
 # 2026-11-23 ExampleLayout's docs lane, `python3 scripts/eng docs check` with a 10 s timeout, waited 25m29s for
@@ -752,7 +753,16 @@ FULL_RUN = {"landings": 5, "minutes": 240}
 
 def full_run(config):
     """main's queue.fullRun as the worker reads it: {"landings": N, "minutes": M}, or None where it is false."""
-    declared = config.get("queue", {}).get("fullRun", {})
+    queue = config.get("queue", {})
+    if not isinstance(queue, dict): raise ValueError("queue must be an object")
+    declared = queue.get("fullRun", {})
+    if "fullRun" in queue and declared is not False and (
+            not isinstance(declared, dict) or not declared or set(declared) - set(FULL_RUN)
+            or any(type(value) is not int or value < 1 for value in declared.values())):
+        raise ValueError("queue.fullRun is false, never to gate main whole after landings whose gates their paths "
+                         "narrowed, or an object of landings, how many of them may wait for it, and minutes, how "
+                         f"long the oldest may, each a positive integer ({FULL_RUN['landings']} and "
+                         f"{FULL_RUN['minutes']} where unset)")
     return None if declared is False else {**FULL_RUN, **declared}
 
 
@@ -1015,14 +1025,7 @@ def merge_queue(queue, lanes):
                                          for path, keys in added.items()):
         raise ValueError("queue.addOnlyJson maps repository-relative .json files to arrays of object keys, "
                          "an empty array for the file's root object")
-    if "fullRun" in queue:
-        declared = queue["fullRun"]
-        if declared is not False and (not isinstance(declared, dict) or not declared or set(declared) - set(FULL_RUN)
-                                      or any(type(value) is not int or value < 1 for value in declared.values())):
-            raise ValueError("queue.fullRun is false, never to gate main whole after landings whose gates their paths "
-                             "narrowed, or an object of landings, how many of them may wait for it, and minutes, how "
-                             f"long the oldest may, each a positive integer ({FULL_RUN['landings']} and "
-                             f"{FULL_RUN['minutes']} where unset)")
+    full_run({"queue": queue})
     if "unread" in queue:
         if queue["unread"] is not False and not unread_object(queue["unread"], lanes):
             raise ValueError("queue.unread is false to gate every batch and carry nothing over, or an object of "

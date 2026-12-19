@@ -36,6 +36,7 @@ each waiting commit, so a branch that moves or goes takes nothing with it:
 import ast
 import collections
 import contextlib
+import copy
 import errno
 import fcntl
 import fnmatch
@@ -61,7 +62,7 @@ from xml.etree import ElementTree
 
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
-from . import function_map, lane_width
+from . import function_map, isolation, lane_width
 from . import postflight
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_ownership
@@ -1003,6 +1004,34 @@ def has_config(root, commit):
     return git(root, "cat-file", "-e", f"{commit}:queuekeeper.json").returncode == 0
 
 
+def isolation_data(root, revision):
+    """Read just data. In particular config_at would import plugins before we know what the batch needs.
+    A missing file or broken JSON is for main_config's existing adoption and repair paths to diagnose."""
+    if not revision: return {}
+    try: source = config_source(root, revision)
+    except ValueError:
+        if has_config(root, revision): raise
+        return {}
+    try: value = json.loads(source)
+    except json.JSONDecodeError: return {}
+    return value if isinstance(value, dict) else {}
+
+
+def check_landing(root, protected, candidate, changed):
+    """Check the lanes that main selects, with the definitions that would run. Only a project with
+    requirements needs to look up paths at this point. No preflight, reuse probe or launcher may run first."""
+    policy = isolation.operator(root)
+    if not (policy or isolation.declared(protected) or isolation.declared(candidate)): return
+    try:
+        settings = protected if gate_lanes(protected) else as_batch(copy.deepcopy(candidate))
+        paths = changed()
+        selected = docs_lanes(settings, paths) or lanes_of(settings, paths)
+        isolation.check(candidate, selected, policy, protected=protected)
+    except (AttributeError, KeyError, TypeError) as error:
+        # These selectors usually see validated data. A malformed lane list must not start the project either.
+        raise isolation.Invalid(f"Cannot select lanes for isolation from queuekeeper.json: {error}") from error
+
+
 def main_config(root, tip):
     """The settings qk land judges an entry at tip by while origin/main has a queuekeeper.json: origin/main's, parsed by
     this code. When this code cannot read origin/main's, the refusal says the fault is in origin/main's file, not the
@@ -1595,6 +1624,9 @@ def preflight_before_queued(root, queue, tip, config):
         print(f"queue: could not check its {spoken(names).removeprefix('the ')}, as its commits do not apply onto "
               "origin/main alone; the round runs them", file=sys.stderr)
         return
+    if replayed != tip:
+        check_landing(root, config, isolation_data(root, replayed),
+                      lambda: text(root, "diff", "--name-only", "--no-renames", base, replayed).splitlines())
     for name in names: preflight_lane_before_queued(root, queue, tip, replayed, base, name)
 
 
@@ -2902,19 +2934,21 @@ def _land(root, args, directory=None, details=None):
     if getattr(args, "pr", None) is not None:
         if args.reference: raise ValueError("qk land --pr NUMBER names the pull request, so it takes no commit")
         from . import pull_requests
-        config = config_at(target, MAIN) if fetch_main(target, say=lambda words: None) else {}
+        config = isolation_data(target, MAIN) if fetch_main(target, say=lambda words: None) else {}
         if config.get("integration") != PULL_REQUEST_QUEUE:
             raise ValueError(f"qk land --pr queues pull requests of a project with \"integration\": "
                              f"\"{PULL_REQUEST_QUEUE}\" on origin/main, and {config.get('name', 'this project')} has "
                              f"\"{config.get('integration', 'direct-main')}\" (user guide, Pull requests or the merge "
                              "queue)")
+        configuration.pull_request_settings(config.get("pullRequests", {}))
         pull_request = pull_requests.for_queue(target, args.pr, configuration.queue_label(config))
     while True:
         try:
             identifier = add(target, pull_request["head"] if pull_request else args.reference or "HEAD", args.note,
                              quiet_wait=args.wait, front=getattr(args, "front", False),
                              no_gate=getattr(args, "no_gate", False), why=getattr(args, "why", None),
-                             alone=getattr(args, "alone", False), pull_request=pull_request)
+                             alone=getattr(args, "alone", False), pull_request=pull_request,
+                             start_project=getattr(args, "start_project", None))
             break
         except Refused as error:
             if details is not None:
@@ -3118,7 +3152,7 @@ def check_reserved_paths(waiting, paths, branch, tip):
 
 
 def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False, why=None, *, alone=False,
-        pull_request=None):
+        pull_request=None, start_project=None):
     """Put the commits reference has and origin/main lacks in the queue, and return at once with the
     entry's ID, or None when there is nothing to queue. Whether it may be queued is what a round would
     find: origin/main's settings, and origin/main's lanes or, until it has any, the commit's, or the commit's
@@ -3144,6 +3178,12 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     present = fetch_main(root, say=lambda words: print(f"queue: {words}", file=sys.stderr))
     tip = text(root, "rev-parse", "--verify", f"{reference}^{{commit}}")
     submitted_tip = tip
+    protected = isolation_data(root, MAIN) if present else {}
+    candidate = isolation_data(root, tip)
+    check_landing(root, protected, candidate,
+                  lambda: text(root, "diff", "--name-only", "--no-renames", f"{MAIN}...{tip}").splitlines()
+                  if present else [])
+    if start_project: start_project()
     if not present:
         config = first_config(root, tip, no_gate)
         print(f"queue: origin has no main yet, so this landing creates it from {tip[:12]}, gated alone by its own "
@@ -3266,6 +3306,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     claims_before_queued(root, base, tip)
     # What a round would find, before anything is queued or replaced: a refused entry leaves the queue as it was. First
     # qk unittest's own checks before a run, which a gate holding it would fail in seconds and bisect blind (#290).
+    check_landing(root, gating, candidate if tip == submitted_tip else isolation_data(root, tip), lambda: changed)
     checked_before_running(root, tip, gating)
     # A landing that creates main has nothing to integrate onto, nor preflight lanes, which only main may name.
     if present:
@@ -5198,6 +5239,8 @@ class Worker:
         self.ran_on = None  # another Mac that ran the last lane the gate ran, or None (gate)
         self.environment = environment()  # what the lanes, the hook and the carry-over checks run in
         self.pin_names, self.evaluated_pins = {}, {}
+        self.protected = {}
+        self.start_project = None
         self.measured = None  # the passing gate run of the last round, which its landed entries record
         # An ordinary round's entries, start and workload, which its pass records for landing estimates (keep).
         self.round_timing = None
@@ -6186,6 +6229,11 @@ class Worker:
         self.gate_host_fault = None
         self.gate_remote_host_fault = None
         self.gate_system_crash = None
+        # Check every lane together, including gates beside this one, before the first quick command,
+        # setup, reuse probe or invocation of the batch's scripts/qk.
+        try: candidate = isolation.working_tree(self.checkout)
+        except json.JSONDecodeError: candidate = {}
+        isolation.check(candidate, lanes, isolation.operator(self.queue.main_checkout), protected=self.protected)
         removal = Removal(self.queue, self.gating, cancel, first=self.first_ungated)
         if quick is None: quick = self.checks
         for identifier in self.gating: self.queue.record({"id": identifier}, stopsWhenRemoved=REMOVAL_POLL)
@@ -8367,6 +8415,12 @@ class Worker:
         return batch[:next((index for index, entry in enumerate(batch) if entry.get("noGate") or entry.get("alone")),
                            len(batch))]
 
+    def load_project(self):
+        if self.start_project:
+            self.start_project()
+            self.start_project = None
+            self.environment = environment()
+
     def round(self):
         queue = self.queue
         # What a push whose answer never came left, before anything is pushed or gated again.
@@ -8383,7 +8437,23 @@ class Worker:
         self.reused_gates = {}
         self.narrowed = {}
         passed = [entry for entry in batch if entry["state"] == PASSED] if not self.stacked else []
-        if not fetch_main(queue.main_checkout, self.say): return self.first_landing(batch[0])
+        present = fetch_main(queue.main_checkout, self.say)
+        self.protected = isolation_data(queue.main_checkout, MAIN) if present else {}
+        if self.stacked and present:
+            # A stack started during a bisect must still be on its exact base. Discard a stale one
+            # before judging its already integrated tree by a main it will never run against.
+            base = text(queue.main_checkout, "rev-parse", MAIN)
+            if self.stacked.isolating and base != self.stacked.base:
+                self.drop_stacked(f"origin/main is {base[:12]}, not the tip {self.stacked.base[:12]} it was gated on")
+                return True
+            check_landing(queue.main_checkout, self.protected, isolation_data(queue.main_checkout, self.stacked.tip),
+                          lambda: self.stacked.paths)
+        else:
+            for entry in batch:
+                check_landing(queue.main_checkout, self.protected, isolation_data(queue.main_checkout, entry["tip"]),
+                              lambda: self.own_paths(entry))
+        self.load_project()
+        if not present: return self.first_landing(batch[0])
         # An environment's fault is no entry's: nothing is run, nor is an entry sent back, until it is mended.
         _, why = lane_python(self.environment.get("PATH") or os.defpath)
         if why: raise Hold(SESSION, why)
@@ -9849,6 +9919,9 @@ class Worker:
         queuekeeper.json cannot be read, when the batch's can: the batch fixes it, and a refusal of main's file must not
         leave only a push by hand to land the fix (vocaro/queuekeeper#295). A batch whose file cannot be read either,
         as one that leaves main's as it is, holds the queue for main's."""
+        self.protected = isolation_data(self.checkout, base)
+        check_landing(self.queue.main_checkout, self.protected, isolation_data(self.checkout, head),
+                      lambda: text(self.checkout, "diff", "--name-only", "--no-renames", base, head).splitlines())
         self.reset(base)
         unreadable = None
         try: config = self.judged(f"main at {base[:12]}") if has_config(self.checkout, base) else None
@@ -9968,13 +10041,16 @@ class Worker:
         owed = owed_full_run(queue.root, queue.all())
         if not owed or not fetch_main(queue.main_checkout, self.say): return
         base = text(queue.main_checkout, "rev-parse", MAIN)
-        config = config_at(queue.main_checkout, MAIN)
-        wanted = full_run(config)
+        raw = isolation_data(queue.main_checkout, base)
+        wanted = full_run(raw)
         owed = [entry for entry in owed if entry.get("fullRunFailed") != base
                 and git(queue.root, "merge-base", "--is-ancestor", entry["landedAs"], base).returncode == 0]
         if wanted is None or not owed: return
         waited = time.time() - owed[0].get("settled", time.time())
         if len(owed) < wanted["landings"] and waited < wanted["minutes"] * 60: return
+        check_landing(queue.main_checkout, raw, raw, lambda: [])
+        self.load_project()
+        self.protected = config = config_at(queue.main_checkout, base)
         named = ", ".join(entry["id"] for entry in owed[:5]) + (f" and {len(owed) - 5} more" if len(owed) > 5 else "")
         self.say(f"full run on main at {base[:12]}: {len(owed)} landing{'s' if len(owed) != 1 else ''} whose gate "
                  f"{'their' if len(owed) != 1 else 'its'} paths narrowed {'have' if len(owed) != 1 else 'has'} had no "
@@ -10288,6 +10364,7 @@ class Beside(Worker):
         self.checkout = checkout or worker.queue.home / f"{worker.queue.main_checkout.name}{BESIDE_SUFFIX}"
         self.code, self.environment = worker.code, worker.environment
         self.pin_names = worker.pin_names
+        self.protected = worker.protected
         self.unlocked = worker.unlocked  # the worker's own, which a lock either half meets adds to (screen_locked)
         self.regated = worker.regated  # the worker's own, so that each commit gates again at most once (rerun)
         self.unreachable = []  # the newer entries that apply to origin/main only after the older half (left_out)
@@ -10586,6 +10663,7 @@ class Stack:
     def begin(self):
         """Put the entries on base in runner's checkout and start their lanes; False when none applies there."""
         self.runner.prepare()
+        self.runner.protected = isolation_data(self.runner.checkout, self.base)
         applied = self.runner.integrate(self.entries, self.base, below=self.below)
         if not applied: return False
         self.entries, self.tip = applied, self.runner.head()
@@ -10998,33 +11076,35 @@ PULL_REQUEST_STATUSES = {"entry.queued": ("pending", "queued for the merge queue
                          "entry.removed": ("error", "taken out of the merge queue")}
 
 
-def scan_labeled(root):
+def scan_labeled(root, start_project=None):
     """queue_labeled for a worker, whose own run it never stops: a failure is said and passed over."""
-    try: queue_labeled(root, say=lambda words: print(f"queue: {time.strftime('%H:%M:%S')} {words}", flush=True))
+    try: queue_labeled(root, say=lambda words: print(f"queue: {time.strftime('%H:%M:%S')} {words}", flush=True),
+                       start_project=start_project)
     except Exception as error:  # noqa: BLE001 -- looking for labeled pull requests never stops the worker
         print(f"queue: could not look for labeled pull requests: {error}", flush=True)
 
 
-def look_at_pull_requests(root):
+def look_at_pull_requests(root, start_project=None):
     """The queue launcher's look at a project's pull requests, every two minutes: a pull-request-queue project queues
     those labeled (scan_labeled); a pull-request project, which has no queue, checks each whose head has no status yet
     (pull_requests.check_open, vocaro/queuekeeper#396), holding the worker's lock meanwhile, so that the next look
     waits for it. Any other project asks GitHub nothing. Never stops the launcher."""
-    try: config = config_at(root, MAIN)
+    try: config = isolation_data(root, MAIN)
     except (ValueError, OSError, subprocess.SubprocessError): return
-    if config.get("integration") == PULL_REQUEST_QUEUE: return scan_labeled(root)
+    if config.get("integration") == PULL_REQUEST_QUEUE: return scan_labeled(root, start_project)
     if config.get("integration") != "pull-request": return
     from . import pull_requests
     try:
+        configuration.pull_request_settings(config.get("pullRequests", {}))
         lanes = configuration.check_lanes(config)
         if not set(lanes) <= set(config.get("lanes", {})): return
         pull_requests.check_open(root, lanes, say=lambda words: print(
-            f"queue: {time.strftime('%H:%M:%S')} {words}", flush=True))
+            f"queue: {time.strftime('%H:%M:%S')} {words}", flush=True), start_project=start_project)
     except Exception as error:  # noqa: BLE001 -- checking pull requests never stops the launcher
         print(f"queue: could not check open pull requests: {error}", flush=True)
 
 
-def queue_labeled(root, say=print, quiet=True):
+def queue_labeled(root, say=print, quiet=True, *, start_project=None):
     """In a pull-request-queue project, queue each open pull request on main that carries the queue's label and has
     no entry at its head yet, waiting, landed, failed or in conflict (vocaro/queuekeeper#376): the label is then the
     person's only step. An entry removed at that head does not count, so a label taken off and put back queues it
@@ -11033,10 +11113,10 @@ def queue_labeled(root, say=print, quiet=True):
     quiet leaves out a project that is not pull-request-queue and a scan that queued nothing."""
     from . import pull_requests
     # origin/main as last fetched says whether to ask GitHub at all, so that no other project's look reaches out.
-    try: config = config_at(root, MAIN)
+    try: config = isolation_data(root, MAIN)
     except (ValueError, OSError, subprocess.SubprocessError): config = {}
     if config.get("integration") == PULL_REQUEST_QUEUE:
-        try: config = config_at(root, MAIN) if fetch_main(root, say=lambda words: None) else {}
+        try: config = isolation_data(root, MAIN) if fetch_main(root, say=lambda words: None) else {}
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             if not quiet: say(f"cannot read origin/main's queuekeeper.json: {error}")
             return 1
@@ -11044,6 +11124,7 @@ def queue_labeled(root, say=print, quiet=True):
         if not quiet: say(f"{config.get('name', 'this project')} does not land pull requests through the queue "
                           f"(\"integration\": \"{PULL_REQUEST_QUEUE}\"), so nothing is asked of GitHub")
         return 0
+    configuration.pull_request_settings(config.get("pullRequests", {}))
     label = configuration.queue_label(config)
     try: found = pull_requests.labeled(root, label)
     except ValueError as error:
@@ -11059,7 +11140,7 @@ def queue_labeled(root, say=print, quiet=True):
                for number, value in refused.items() if isinstance(value, (dict, str))}
     skipped = []
     held = {(entry.get("branch"), entry.get("tip")) for entry in queue.all() if entry.get("state") != REMOVED}
-    queued = 0
+    queued = blocked = 0
     for request in found:
         number, head = request["number"], request["head"]
         if (f"pull/{number}", head) in held: continue
@@ -11068,8 +11149,9 @@ def queue_labeled(root, say=print, quiet=True):
             continue
         try:
             request = pull_requests.for_queue(root, number, label)
-            identifier = add(root, request["head"], quiet_wait=True, pull_request=request)
+            identifier = add(root, request["head"], quiet_wait=True, pull_request=request, start_project=start_project)
         except (ValueError, subprocess.SubprocessError, OSError) as error:
+            if isinstance(error, (isolation.Invalid, isolation.Unavailable)): blocked = error.status
             refused[str(number)] = {"head": head, "why": str(error).split(":")[0][:120]}
             skipped.append(f"#{number}")
             with contextlib.suppress(Exception):
@@ -11086,10 +11168,10 @@ def queue_labeled(root, say=print, quiet=True):
     if not queued and not quiet:
         say(f"no pull request labeled {label} is waiting to be queued"
             + (f"; skipped until pushed again: {', '.join(skipped)}" if skipped else ""))
-    return 0
+    return blocked
 
 
-def run(root, *, if_waiting=False):
+def run(root, *, if_waiting=False, start_project=None):
     """Be the repository's worker until nothing waits. A second worker exits at once. Anything
     unexpected holds the queue, with every entry still waiting, rather than guessing at a verdict; the hold's
     reason says whom it is for (worded). A cause that clears by itself, a remote out of reach past its backoff,
@@ -11104,7 +11186,7 @@ def run(root, *, if_waiting=False):
             lock = None
             if not free: return 0
             # The launcher's look, every two minutes, is when a label a person added is noticed (queue_labeled).
-            if if_waiting and not queue.held(): look_at_pull_requests(root)
+            if if_waiting and not queue.held(): look_at_pull_requests(root, start_project)
             if if_waiting and (queue.held() or not queue.waiting()): return 0
             if queue.waiting():
                 identity = landing_identity(root)
@@ -11123,11 +11205,13 @@ def run(root, *, if_waiting=False):
             # Nor is its account of its round this worker's (ROUND_FILE).
             with contextlib.suppress(OSError): queue.round_file.unlink()
             worker = Worker(queue, progress)
+            worker.start_project, start_project = start_project, None
             progress = None
             try:
                 with processes.forwarding_signals():
                     worker.drain()
                     worker.full_run()
+                    worker.load_project()
                     worker.catch_up()
                     # A pull request labeled while this worker ran is this worker's to take as well (queue_labeled),
                     # looked for while it still holds the lock, so that `qk queue status` never reads no worker then.
@@ -11159,6 +11243,7 @@ def run(root, *, if_waiting=False):
                     cause = (f"{error}, after {tries} more tr{'y' if tries == 1 else 'ies'} of the round over "
                              f"{sum(CLEARING_WAITS[:tries])}s did not clear it{passed_push(queue)}")
                 queue.hold(worded(kind, cause))
+                if isinstance(error, (isolation.Invalid, isolation.Unavailable)): return error.status
                 return 1
         # An entry added after the last look, while its adder found this worker running, is this
         # worker's to take: its adder's own worker has already exited.
@@ -11469,14 +11554,16 @@ def main(root, args):
             details = {"root": root}
             def submit():
                 details["id"] = add(root, args.reference, args.note, quiet_wait=True,
-                                    front=args.front, no_gate=args.no_gate, why=args.why, alone=args.alone)
+                                    front=args.front, no_gate=args.no_gate, why=args.why, alone=args.alone,
+                                    start_project=getattr(args, "start_project", None))
                 return 0
             return agent_cli.execute(root, "queue.add", submit, reference=args.reference, details=details)
         return agent_cli.execute(root, "queue.wait",
                                  lambda: wait(root, args.id[0], args.limit) if len(args.id) == 1
                                  else wait_for(root, args.id, args.limit), identifiers=args.id)
     if args.operation == "add":
-        try: add(root, args.reference, args.note, front=args.front, no_gate=args.no_gate, why=args.why, alone=args.alone)
+        try: add(root, args.reference, args.note, front=args.front, no_gate=args.no_gate, why=args.why, alone=args.alone,
+                 start_project=getattr(args, "start_project", None))
         except Refused as error:
             print(f"queuekeeper: {error}", file=sys.stderr)
             return 1
@@ -11512,4 +11599,4 @@ def main(root, args):
         sys.stdout.write(plistlib.dumps(agent).decode())
         print(launcher_words(queue.launcher_loads(agent), "this LaunchAgent"), file=sys.stderr)
         return 0
-    return run(root, if_waiting=args.if_waiting)
+    return run(root, if_waiting=args.if_waiting, start_project=getattr(args, "start_project", None))

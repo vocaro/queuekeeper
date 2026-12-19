@@ -132,7 +132,12 @@ def launcher(checkout):
 
 def run_lane(checkout, name, log):
     """Run name in checkout as `qk run --here NAME` does, admitted like any lane, its output in log; its exit."""
+    from . import isolation
     with Path(log).open("a") as handle:
+        try: isolation.check(isolation.working_tree(checkout), [name], isolation.operator(checkout))
+        except ValueError as error:
+            print(f"queuekeeper: {error}", file=handle)
+            return error.status if isinstance(error, isolation.Unavailable) else 2
         return subprocess.run([*launcher(checkout), "run", "--here", name], cwd=checkout, stdin=subprocess.DEVNULL,
                               stdout=handle, stderr=subprocess.STDOUT).returncode
 

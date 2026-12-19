@@ -83,7 +83,7 @@ def run(root, lane):
     return subprocess.run(command, cwd=root, env=git_state.environment(), stdin=subprocess.DEVNULL).returncode
 
 
-def main(root, config, arguments, stream=None, environ=None, run=run):
+def main(root, config, arguments, stream=None, environ=None, run=run, *, push=None):
     environ = os.environ if environ is None else environ
     if environ.get(VARIABLE) == "skip":
         say(f"skipped ({VARIABLE}=skip): nothing was verified")
@@ -92,7 +92,7 @@ def main(root, config, arguments, stream=None, environ=None, run=run):
         say("the merge queue ran the lanes for this push; nothing more runs")
         return 0
     remote = arguments[0] if arguments else "origin"
-    commits, changed = pushed(root, (sys.stdin if stream is None else stream).read().splitlines(), remote)
+    commits, changed = push or pushed(root, (sys.stdin if stream is None else stream).read().splitlines(), remote)
     if not commits: return 0
     if changed == []:
         say("nothing runs: the push changes no path, so its files are ones the remote already has")
