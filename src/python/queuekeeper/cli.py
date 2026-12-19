@@ -24,7 +24,7 @@ from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJEC
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
-from . import isolation, views, visibility
+from . import isolated_execution, isolation, views, visibility
 
 # The commands that reach the hosts, before each of which plugins.HOST_COMMAND runs.
 HOST_COMMANDS = {"run", "admit", "remote", "land", "queue", "disk"}
@@ -1613,6 +1613,12 @@ def main(argv=None):
     # fails to load never stops a session, and a hook that runs before each command starts fast (agent_hooks).
     first = 2 if words[:1] == ["--project"] else 1 if words[:1] and words[0].startswith("--project=") else 0
     project = words[1] if first == 2 else words[0].split("=", 1)[1] if first == 1 else None
+    if os.environ.get(isolated_execution.GUEST):
+        try:
+            isolated_execution.guest_nested(Path(project or ".").resolve(), words[first] if len(words) > first else "")
+        except (ValueError, RuntimeError) as error:
+            print(f"queuekeeper: {error}", file=sys.stderr)
+            return USAGE
     if words[first:first + 1] == ["hook"]: return agent_hooks.main(words[first + 1:], project)
     if words[first:first + 1] == ["agents"]: return agent_setup.main(words[first + 1:], project)
     separator = words.index("--") if "--" in words else len(words)
@@ -1910,9 +1916,20 @@ def check_isolation(root, args):
             if not isinstance(hosts, (list, tuple)) or not all(isinstance(host, str) for host in hosts):
                 raise ValueError(f"{remote.GATE_OFFER_HOSTS} needs a list of SSH destinations")
             placement["hosts"] = [host for host in hosts if host != exclude]
-    isolation.check(project, [args.lane], policy, placement=placement,
+    required = isolation.requirements(project, [args.lane], policy,
                     additions=[isolation.addition(word) for word in args.isolation],
                     device=getattr(args, "device", None), screen=getattr(args, "unlocked_screen", False))
+    if isolated_execution.guest_selected(root, args.lane, required): return
+    if os.environ.get(isolated_execution.GUEST):
+        if required or args.action != "run" or args.offload_only or args.offload_wait:
+            raise isolation.Invalid("a nested isolated command cannot request another environment or offload")
+        args.here = True
+        lane = project.get("lanes", {}).get(args.lane, {})
+        if (any(lane.get(key) for key in ("devices", "foreground", "display", "unlockedScreen", "apps", "parallel"))
+                or lane.get("resource") == "self"):
+            raise isolation.Invalid("unsupported nested isolated lane")
+    if required:
+        return isolated_execution.execute(root, project, args, required, placement, TOOLKIT_ROOT)
 
 
 def perform(argv, report, *, start_project=None):
@@ -2287,6 +2304,12 @@ def perform(argv, report, *, start_project=None):
     if args.action == "admit" and args.passed is None and (slip := admit_slip(args.command, set(commands.choices))):
         parser.error(slip)
     root = args.project.resolve()
+    if os.environ.get(isolated_execution.GUEST) and args.action == "admit":
+        if (args.foreground or getattr(args, "device", None) or getattr(args, "offload_only", False)
+                or getattr(args, "offload_wait", False)):
+            print("queuekeeper: unsupported nested isolated admission", file=sys.stderr)
+            return USAGE
+        args.here = True
     check_only = args.action == "doctor" and args.check_only
 
     @functools.cache
@@ -2307,7 +2330,9 @@ def perform(argv, report, *, start_project=None):
         args.start_project = start
     else:
         if args.action in ("preflight", "pre-push", "run") or (args.action == "remote" and args.operation == "run"):
-            try: check_isolation(root, args)
+            try:
+                isolated_status = check_isolation(root, args)
+                if isolated_status is not None: return isolated_status
             except (OSError, ValueError) as error:
                 print(f"queuekeeper: {error}", file=sys.stderr)
                 return remote.MISCONFIGURED if isinstance(error, isolation.Unavailable) else USAGE
@@ -2341,7 +2366,7 @@ def perform(argv, report, *, start_project=None):
             return remote.prune_results_main(args.checkout or root, args.dry_run)
         if args.action == "remote" and args.operation == "release-results":
             return remote.release_results(root, args.lane, args.dispatch)
-        config = working_configuration(root)
+        config = isolated_execution.guest_config(root, working_configuration(root))
         # A project that needs a newer Queuekeeper than this Mac's is told so by each command that reads it (#351);
         # doctor gives it as a warning instead.
         short = release_shortfall(config, __version__)

@@ -1,6 +1,6 @@
 """Lane requirements that must be decided from data, before any project code runs.
 
-No executor is available yet. Keep resolving a request separate from deciding whether a run can start.
+Keep resolving a request separate from deciding whether a run can start.
 """
 import json
 from pathlib import Path
@@ -135,10 +135,10 @@ def declarations(project):
     return found
 
 
-def check(project, selected, policy, *, protected=None, additions=(), device=False, screen=False, placement=None):
+def requirements(project, selected, policy, *, protected=None, additions=(), device=False, screen=False):
     """Check the entire selection before starting even its first command. The base supplies requirements
     even when a batch runs a different lane definition. A group runs its members without another qk run."""
-    if not (policy or additions or declared(project) or declared(protected or {})): return
+    if not (policy or additions or declared(project) or declared(protected or {})): return {}
     own = declarations(project)
     base = declarations(protected) if protected else {}
     lanes = project.get("lanes", {})
@@ -157,7 +157,13 @@ def check(project, selected, policy, *, protected=None, additions=(), device=Fal
             for member in lane.get("parallel", []):
                 if member in policy or member in base:
                     raise Invalid(f"{name} runs {member}, which requires isolation. {SPLIT}")
+    return required
+
+
+def check(project, selected, policy, *, protected=None, additions=(), device=False, screen=False, placement=None):
+    required = requirements(project, selected, policy, protected=protected, additions=additions, device=device, screen=screen)
     if required:
+        lanes = project["lanes"]
         from . import remote
         name, request = next(iter(required.items()))
         # For now placement is a diagnosis only. Even a ready offer must stop before any project code.

@@ -149,7 +149,7 @@ for variable in (cli.parallel.RESULTS_VARIABLE, cli.parallel.LANE_VARIABLE, "QUE
                  cli.SELF_LANE, 'QUEUEKEEPER_APP_REGISTRATIONS_RUN',
                  'QUEUEKEEPER_DEVICE_WINDOW', 'QUEUEKEEPER_DEVICE_OWNER', "QUEUEKEEPER_ROOT",
                  "QUEUEKEEPER_COPY", "QUEUEKEEPER_INSTALLED",
-                 cli.PROJECT_CHECKOUT_VARIABLE, cli.resources.UNMOVED_VARIABLE):
+                 cli.PROJECT_CHECKOUT_VARIABLE, cli.resources.UNMOVED_VARIABLE, cli.isolated_execution.GUEST):
     os.environ.pop(variable, None)
 # Nor does a lane a test runs take itself to be inside the sandbox of the lane that runs the suite, and so start its
 # command under no sandbox of its own: the tests of a lane's sandbox would pass without one.
@@ -172,6 +172,7 @@ for variable in [name for name in os.environ if name in ("DEVELOPER_DIR", "GIT_C
     os.environ.pop(variable)
 # Launcher patch inspection reads local Git objects only. Keep its fetch restriction scoped to those Git calls.
 os.environ.pop("GIT_NO_LAZY_FETCH", None)
+os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
 # The wired-memory probe selects the C locale for vm_stat alone.
 os.environ.pop("LC_ALL", None)
 # Nor does a test run as a trial because the suite was started inside one (vocaro/queuekeeper#34): every cli.main a test
@@ -422,6 +423,8 @@ INHERITED = {
     **dict.fromkeys(("GIT_INDEX_FILE", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_AUTHOR_NAME",
                      "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GH_PROMPT_DISABLED",
                      "GH_NO_UPDATE_NOTIFIER", "GCM_INTERACTIVE", "ANDROID_HOME", "ANDROID_AVD_HOME", "JAVA_HOME"), ONE_TOOL),
+    "HOME": "isolated Git object reads use an empty home for that subprocess alone; a suite in an isolated guest "
+            "keeps its own private home",
     "PATH": "the owner's search path, which this module puts its stand-ins before; a run adds to it only folders of "
             "the same tools (the Android SDK's, the Apple plugin's shims), and a test that runs a tool puts its own first",
     "PYTHONPATH": "the composition of the checkout under test (checkout.activate), which pythonpath reads on purpose so "

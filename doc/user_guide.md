@@ -2025,6 +2025,21 @@ A [sandbox](#sandboxing-a-lane) still has its own rules. It limits access during
 leaves prior state in place. Lane requirements cannot constrain commands run independently
 on the host. An operator can [register environments](#registering-environments) separately.
 
+Start isolated work using the operator-controlled Queuekeeper launcher, with `qk --project PATH run LANE`
+when a project launcher belongs to the candidate. A command that already ran on the host cannot be
+isolated retroactively. The isolated execution interface stages committed Git trees in a private environment. It includes
+the project, the trusted Queuekeeper revision and every declared pinned sibling. It will refuse
+uncommitted direct-run changes, missing inputs, unsupported links and command nesting it cannot
+cover. The provider runs plugin loading, provisioning, preparation hooks, compilation, the lane's
+command and cleanup in that environment. The physical Mac owns admission, allocation, evidence
+collection and confirmed disposal. The workload gets a new local admission context and its own
+home, with no host admission descriptors, SSH agent, credential configuration or host checkout.
+
+Only bounded lane logs and receipts may return from the environment. There is no project file
+write-back. An uncertain end or mismatched evidence cannot give a passing verdict. A separate
+host-side agent command, preflight or independently selected native lane remains outside this
+boundary. Real providers and isolated queue gates are still under development.
+
 ### Resource budgets for isolated lanes
 
 To make a verified registration eligible for placement, the operator also declares its

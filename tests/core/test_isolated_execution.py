@@ -1,0 +1,250 @@
+"""The complete trusted isolation route uses a disposable synthetic provider only."""
+import contextlib
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import pickle
+import subprocess
+import sys
+from unittest.mock import patch
+
+import host_isolation
+from queuekeeper import cli, environment_attempts, isolated_execution as execution, isolation, merge_queue, offload_host as host, remote, resources
+from test_support.environments import AdmissionMac, Provider
+
+
+REQUIREMENT = {'kind': 'clean-vm', 'profile': 'books-ui-v1'}
+GUEST_SCRIPT = '''
+import json, os, pickle, sys
+from pathlib import Path
+import host_isolation
+from queuekeeper import isolated_execution
+root = Path(sys.argv[1])
+with (root / 'workload').open('rb') as stream: workload = pickle.load(stream)
+environment = json.loads((root / 'environment').read_text())
+# Keep the test's own stand-ins and private host operations. All project paths and pins
+# are the staged ones, and no synthetic supervisor admission descriptor is passed.
+for name in ('PATH', 'HEAVY_SLOT_DIR', 'QUEUEKEEPER_GATE_LOCK_FILE'):
+    environment.pop(name, None)
+os.environ.update(environment)
+with host_isolation.unrecorded():
+    raise SystemExit(isolated_execution.guest_main(workload, root))
+'''
+
+
+class Receiver(Provider):
+    def __init__(self, base):
+        super().__init__()
+        self.base = base
+        self.wrong = False
+        self.write_back = False
+        self.interrupt = False
+        self.markers = []
+        self.output = ""
+        self.resource = None
+        self.events = []
+
+    def step(self, operation, timeout):
+        assert 0 < timeout <= 86400
+        self.events.append(operation)
+
+    def create(self, attempt, *, timeout):
+        self.step("create", timeout)
+        self.resource = {"name": attempt["name"], "marker": attempt["marker"],
+                         "identity": "synthetic-incarnation", "state": "stopped"}
+        return self.resource["identity"]
+
+    def observe(self, attempt, *, timeout):
+        self.step("observe", timeout)
+        absent = {"state": "absent", **{name: attempt[name] for name in ("name", "marker", "identity")}}
+        return dict(self.resource or absent, quiescent=True)
+
+    def compare(self, attempt):
+        assert self.resource and all(self.resource[name] == attempt[name] for name in ("name", "marker", "identity"))
+
+    def dispose(self, attempt, *, timeout):
+        self.compare(attempt)
+        self.step("dispose", timeout)
+        self.resource = None
+
+    def run_workload(self, attempt, workload, *, timeout, canceled, emit):
+        self.compare(attempt)
+        self.step('run', timeout)
+        self.workload = workload
+        self.directory = self.base / attempt['id']
+        self.directory.mkdir()
+        environment = execution.stage(self.directory, workload)
+        self.environment = environment
+        (self.directory / 'workload').write_bytes(pickle.dumps(workload))
+        (self.directory / 'environment').write_text(json.dumps(environment))
+        toolkit = self.directory / 'toolkit'
+        ran = subprocess.run([sys.executable, '-c', GUEST_SCRIPT, str(self.directory)], cwd=self.directory / 'project',
+                             env=host_isolation.reduced(environment, PYTHONPATH=str(toolkit / 'src/python') + os.pathsep +
+                                                        str(toolkit / 'tests')), capture_output=True, text=True,
+                             timeout=timeout)
+        self.output = ran.stdout + ran.stderr
+        emit({"stream": "stdout", "text": ran.stdout})
+        emit({"stream": "stderr", "text": ran.stderr})
+        # Fixture markers are ignored by Git, and evidence comes from the normal CLI path.
+        sentinel = self.directory / 'project' / 'seen'
+        self.markers = sentinel.read_text().splitlines() if sentinel.exists() else []
+        if self.interrupt: raise TimeoutError('synthetic stopped job')
+        return {'exitCode': ran.returncode}
+
+    def collect_workload(self, attempt, *, timeout):
+        self.compare(attempt)
+        self.step('collect', timeout)
+        directory = self.directory / 'project/.build/queuekeeper/install'
+        files = execution.collect_files(directory, root=self.directory)
+        if self.write_back: files['../project-tracked'] = b'overwrite'
+        return {'attempt': 'stale' if self.wrong else attempt['id'], 'workload': self.workload.identity(), 'files': files}
+
+
+class Boundary(AdmissionMac):
+    def setUp(self):
+        super().setUp()
+        self.root = self.base / 'candidate'
+        self.root.mkdir()
+        self.sibling = self.base / 'inputs'
+        self.sibling.mkdir()
+        self.git(self.sibling, 'init', '-q')
+        (self.sibling / 'data').write_text('pinned')
+        self.commit(self.sibling)
+        self.pin = self.git(self.sibling, 'rev-parse', 'HEAD')
+        self.git(self.root, 'init', '-q')
+        self.project = {'schemaVersion': 1, 'name': 'synthetic', 'plugins': [{'module': 'sentinel', 'path': 'hooks'}],
+                        'siblings': {'inputs': {'revision': self.pin, 'variable': 'SIBLING_INPUT'}},
+                        'lanes': {'install': {'command': [sys.executable, 'work.py', 'test'], 'timeout': 120,
+                                               'compileFirst': [sys.executable, 'work.py', 'build'],
+                                               'isolation': REQUIREMENT},
+                                  'provision': {'command': [sys.executable, 'work.py', 'setup']}},
+                        'queue': {'lanes': ['install']}}
+        (self.root / 'queuekeeper.json').write_text(json.dumps(self.project))
+        (self.root / '.gitignore').write_text('seen\n.build/\n__pycache__/\n')
+        (self.root / 'work.py').write_text('''import os, sys
+from pathlib import Path
+assert Path(os.environ['SIBLING_INPUT'], 'data').read_text() == 'pinned'
+assert 'SSH_AUTH_SOCK' not in os.environ and 'GH_TOKEN' not in os.environ
+with Path('seen').open('a') as stream: print(sys.argv[1], file=stream)
+if sys.argv[1] == 'test': print('Ran 1 test in 0.01s')
+''')
+        (self.root / 'hooks').mkdir()
+        (self.root / 'hooks/sentinel.py').write_text('''from contextlib import contextmanager
+from pathlib import Path
+from queuekeeper import plugins
+
+def mark(word):
+    with (Path(__file__).resolve().parents[1] / 'seen').open('a') as stream: print(word, file=stream)
+mark('import')
+def prepare(root, settings): mark('prepare')
+@contextmanager
+def around(commands, root):
+    try: yield
+    finally: mark('cleanup')
+def register():
+    plugins.PREPARE_LANE.append(prepare)
+    plugins.AROUND_RUN.append(around)
+''')
+        self.commit(self.root)
+        # The chosen sibling commit stays pinned even if its checkout advances.
+        (self.sibling / 'data').write_text('new')
+        self.commit(self.sibling)
+        self.backend = Receiver(self.base)
+        self.mac = {'name': 'here', 'ssh': None, 'id': self.registry.parent}
+        self.enterContext(patch.object(execution, 'provider_for', return_value=self.backend))
+        self.enterContext(patch.dict(os.environ, {'SSH_AUTH_SOCK': '/host-only', 'GH_TOKEN': 'host-secret'}))
+
+    def git(self, root, *words):
+        return subprocess.run(['/usr/bin/git', '-C', str(root), *words], check=True, capture_output=True,
+                              text=True, env=host_isolation.reduced(os.environ)).stdout.strip()
+
+    def commit(self, root):
+        self.git(root, 'add', '-A')
+        self.git(root, '-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-qm', 'fixture')
+
+    def place(self, mac):
+        return remote.EnvironmentPlacement([(0, 0, mac, self.first)], [], [])
+
+    def invoke(self, *words, mac=None):
+        with patch.object(remote, 'isolated_placement', return_value=self.place(mac or self.mac)), \
+                contextlib.redirect_stdout(StringIO()), host_isolation.unrecorded():
+            return cli.main(['--project', str(self.root), *words])
+
+    def test_local_and_remote_run_the_same_guest_bootstrap(self):
+        for distant in (False, True):
+            with self.subTest(distant=distant):
+                mac = {**self.mac, 'ssh': 'synthetic'} if distant else self.mac
+                with patch.object(execution, 'transport_for', return_value=execution.receive):
+                    status = self.invoke('remote', 'run', '--host', 'synthetic', '--expect', '1', 'install', mac=mac) if distant else \
+                        self.invoke('run', '--here', '--expect', '1', 'install')
+                self.assertEqual(status, 0, self.backend.output)
+                for marker in ('import', 'prepare', 'setup', 'build', 'test', 'cleanup'):
+                    self.assertIn(marker, self.backend.markers, self.backend.output)
+                self.assertFalse((self.root / 'seen').exists())
+                self.assertFalse((self.root / '.build').exists())
+                self.assertNotIn('SSH_AUTH_SOCK', self.backend.environment)
+                self.assertNotIn('GH_TOKEN', self.backend.environment)
+                self.assertNotIn('QUEUEKEEPER_RESOURCE_TOKEN', self.backend.environment)
+        self.assertEqual(self.backend.events.count('dispose'), 2)
+
+    def test_no_executor_and_queue_refuse_before_startup(self):
+        with patch.object(execution, 'provider_for', return_value=None), patch.object(cli, 'load_plugins') as load:
+            self.assertEqual(self.invoke('run', '--here', 'install'), 78)
+            load.assert_not_called()
+        with patch.object(remote, 'isolated_placement', return_value=self.place(self.mac)), \
+                self.assertRaises(isolation.Unavailable):
+            merge_queue.check_landing(self.root, self.project, self.project, lambda: ['work.py'])
+        plan = {'root': str(self.root), 'project': {'directory': self.root.name, 'repository': '.git',
+                'commit': self.git(self.root, 'rev-parse', 'HEAD')}, 'work': ['run', '--here', 'install']}
+        with self.assertRaises(host.Refusal): host.refuse_isolated_dispatch(plan)
+        self.assertEqual(self.backend.events, [])
+        self.assertFalse((self.root / 'seen').exists())
+
+    def test_wrong_result_and_write_back_have_no_verdict_and_dispose(self):
+        self.backend.wrong = True
+        self.assertEqual(self.invoke('run', '--here', 'install'), 3)
+        self.backend.wrong, self.backend.write_back = False, True
+        self.assertEqual(self.invoke('run', '--here', 'install'), 3)
+        self.assertEqual(self.backend.events.count('dispose'), 2)
+        self.assertFalse((self.root / 'project-tracked').exists())
+
+    def test_killed_job_keeps_available_evidence_and_disposes(self):
+        self.backend.interrupt = True
+        self.assertEqual(self.invoke('run', '--here', 'install'), 3)
+        ended = list(self.registry.read()['attempts'].values())[0]
+        self.assertEqual(ended['state'], 'released')
+        self.assertIsNone(ended['result'])
+        self.assertEqual(ended['workload'], self.backend.workload.identity())
+        self.assertTrue((Path(ended['evidence']['directory']) / 'run.log').exists())
+
+    def test_recovery_can_use_the_journal_without_the_original_workload_object(self):
+        workload = execution.package(self.root, cli.TOOLKIT_ROOT, self.project, 'install',
+                                     isolation.requirement('install', REQUIREMENT), (), None)
+        registry = host.EnvironmentRegistry(adapter=execution.ExecutionAdapter(self.backend, workload))
+        claim = resources.EnvironmentClaim(registry, self.first, parent_id=registry.parent)
+        with resources.Admission('synthetic death', environment=claim, timeout=0):
+            attempt = claim.attempt
+            attempt.prepare(60, workload=workload.identity())
+            attempt.run(120)
+            claim.token = None  # Simulate a supervisor that died before normal teardown.
+        with patch.object(host, 'supervisor_alive', return_value=False):
+            ended = environment_attempts.recover(host.EnvironmentRegistry(), attempt.record['id'])
+        self.assertEqual(ended['state'], 'released')
+        self.assertIsNone(ended['result'])
+        self.assertTrue((Path(ended['evidence']['directory']) / 'run.log').exists())
+
+    def test_busy_provider_is_a_busy_result_and_never_allocates(self):
+        found = remote.EnvironmentPlacement([], [None], ['full'])
+        with patch.object(remote, 'isolated_placement', return_value=found):
+            self.assertEqual(cli.main(['--project', str(self.root), 'run', '--here', '--if-free', 'install']), 75)
+        self.assertEqual(self.backend.events, [])
+
+    def test_unrepresentable_tree_and_export_link_are_refused(self):
+        (self.root / 'work.py').write_text('changed')
+        self.assertEqual(self.invoke('run', '--here', 'install'), 78)
+        self.assertEqual(self.backend.events, [])
+        output = self.base / 'output'
+        output.mkdir()
+        (output / 'run.log').symlink_to(self.root / 'work.py')
+        with self.assertRaises(isolation.Invalid): execution.collect_files(output)
