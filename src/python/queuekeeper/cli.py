@@ -1660,6 +1660,9 @@ def main(argv=None):
     try:
         try:
             trial.apply()
+            # Operator commands must not start a project's plugins, including when its launcher
+            # supplied --project. A lane's inherited markers still reach the operator check.
+            if command[:1] == ["farm"]: return farm.main(words[first + 1:])
             compose_checkout()
         except Exception as error: return could_not_start(error)
         with contextlib.ExitStack() as environment:
@@ -2192,7 +2195,7 @@ def perform(argv, report, *, start_project=None):
     commands.add_parser("hook", help="Claude Code's hooks, reading the event's JSON on stdin: session-start reports "
                         "this worktree's entries that came back or wait; pre-tool-use refuses landing on main by hand")
     commands.add_parser("farm", help="the Macs beside this one that take work: list, add DESTINATION [--name NAME], "
-                        "rename NAME NEW, pause NAME, resume NAME, remove NAME")
+                        "rename NAME NEW, pause NAME, resume NAME, remove NAME, vm, users")
     commands.add_parser("checkpoint-hold", help="one checkpoint of a project at a time across the farm: take PROJECT "
                         "[--commit SHA] [--attempt ID] [--pid PID], release PROJECT --attempt ID, status [PROJECT], "
                         "recover PROJECT --attempt ID [--unchecked REASON]")
@@ -2232,8 +2235,6 @@ def perform(argv, report, *, start_project=None):
         return pull_requests.main(Path(project or ".").resolve(), argv[first + 1:], start_project=start_project)
     if start_project is None and argv[first:first + 1] and argv[first] in plugins.COMMANDS:
         return plugins.COMMANDS[argv[first]][1](argv[first + 1:], project)
-    # The farm's Macs are the owner's and this Mac's, and no project's.
-    if argv[first:first + 1] == ["farm"]: return farm.main(argv[first + 1:])
     # A checkpoint hold is the farm's, and reads no project's settings.
     if argv[first:first + 1] == ["checkpoint-hold"]:
         from . import checkpoint_hold

@@ -4,13 +4,12 @@ No executor is available yet. Keep resolving a request separate from deciding wh
 """
 import json
 from pathlib import Path
-import re
 from typing import NamedTuple
 
 from . import git_state, offload_host
 
 KINDS = ("clean-user", "clean-vm")
-PROFILE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+PROFILE = offload_host.ENVIRONMENT_PROFILE
 FILE = "isolation.json"
 SPLIT = "Split mixed work into separate admitted commands in queue.lanes."
 

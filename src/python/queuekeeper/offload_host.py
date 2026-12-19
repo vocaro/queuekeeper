@@ -1507,7 +1507,7 @@ def host_health():
 def toolchain(developer_dir):
     """The Mac's identity and local diagnostics that `qk doctor` compares. A platform's own inventory, such as the
     Apple plugin's default Xcode and simulator runtimes, comes from its plugin's host program."""
-    return {**identity(developer_dir),
+    return {**identity(developer_dir), **environment_inventory(),
             "deviceRecord": device_record(), "pythonCrashes": python_crash_reports(), "hostHealth": host_health(),
             "qkOnPath": shutil.which("qk")}
 
@@ -1735,6 +1735,253 @@ def limits(sources=None):
         raise ValueError(f"Invalid resource limits: HEAVY_SLOTS={found['slots']} must be at least 1, "
                          f"HEAVY_SLOTS_MAX={found['slotsMax']} at least HEAVY_SLOTS, and HEAVY_SETTLE_SECONDS at least 0")
     return found
+
+
+# An environment belongs to a physical Mac, independently of the name each sender gives it. Keep
+# the definitions and outstanding reservations in one atomic file beside mac-settings.json. Like
+# mac_settings, this must also work in the standalone host program before there is a checkout.
+ENVIRONMENTS = "environments.json"
+ENVIRONMENT_VERSION = 1
+ENVIRONMENT_PROFILE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+
+
+def environment_operator():
+    """A farm operator command, never the command of a lane, admission, dispatch, trial or queue."""
+    if any(os.environ.get(key) for key in (
+            "QUEUEKEEPER_PROJECT_CHECKOUT", "QUEUEKEEPER_RESOURCE_TOKEN", "QUEUEKEEPER_SELF_LANE",
+            "QUEUEKEEPER_LANE", "QUEUEKEEPER_DISPATCHED_FROM", "QUEUEKEEPER_QUEUE_GATE",
+            "QUEUEKEEPER_MERGE_QUEUE_ROUND", "QUEUEKEEPER_QUEUE_PUSH", "QUEUEKEEPER_TRIAL")):
+        raise ValueError("only the operator can change farm environments, outside a project run")
+
+
+def environment_key(provider, profile):
+    if provider not in ("tart", "users"): raise ValueError("unknown environment provider")
+    if not isinstance(profile, str) or len(profile) > 63 or not ENVIRONMENT_PROFILE.fullmatch(profile):
+        raise ValueError("use an isolation profile of up to 63 lowercase letters, digits and single hyphens")
+    return provider, profile
+
+
+def environment_label(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,126}", value)
+
+
+def environment_contract(provider, value, pending=False):
+    """The portable parts of a profile. A pending import may still have to discover two versions."""
+    if not (isinstance(value, dict) and set(value) == {"version", "os", "toolchain", "runnerProtocol", "network", "gui"}
+            and all(type(value[k]) is int and value[k] > 0 for k in ("version", "runnerProtocol"))
+            and all((pending and value[k] is None) or environment_label(value[k]) for k in ("os", "toolchain"))
+            and value["network"] in ("none", "outbound") and type(value["gui"]) is bool):
+        raise ValueError("invalid environment contract, OS, toolchain or protocol version")
+    if provider == "users" and value["gui"]: raise ValueError("a clean-user pool cannot provide GUI work")
+    return value
+
+
+def environment_registration(item, revision, held, uncertain):
+    """Validate the public fields in a file or reply. Never forward private or unfamiliar fields."""
+    if not isinstance(item, dict): raise ValueError("invalid environment registration")
+    provider, profile = environment_key(item.get("provider"), item.get("profile"))
+    verified = item.get("verifiedAt")
+    if not (type(item.get("revision")) is int and 0 < item["revision"] <= revision
+            and item.get("ownership") in ("imported", "managed") and type(item.get("paused")) is bool
+            and type(item.get("capacity")) is int and item["capacity"] > 0 and type(held) is type(uncertain) is int
+            and 0 <= uncertain <= held <= item["capacity"] and "verifiedAt" in item
+            and ((verified is None and not held) or (isinstance(verified, str) and
+                 re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", verified)))):
+        raise ValueError("invalid environment registration")
+    contract = environment_contract(provider, item.get("contract"), pending=verified is None)
+    if uncertain: state = "uncertain"
+    elif item["paused"]: state = "draining" if held else "paused"
+    elif not verified: state = "pending"
+    elif held >= item["capacity"]: state = "full"
+    else: state = "ready"
+    return {"provider": provider, "profile": profile, "revision": item["revision"], "contract": contract,
+            "ownership": item["ownership"], "capacity": item["capacity"], "verifiedAt": verified,
+            "paused": item["paused"], "state": state, "inUse": held, "uncertain": uncertain}
+
+
+class EnvironmentRegistry:
+    """Host-side definitions. The adapter belongs to the host, never to a request or project plugin.
+    Without one an import stays pending and nothing can take a reservation."""
+
+    def __init__(self, parent=None, adapter=None):
+        self.path = admission_directory() / ENVIRONMENTS
+        self.parent = hardware_id()
+        if not self.parent or (parent is not None and parent != self.parent):
+            raise ValueError("cannot confirm the parent Mac's hardware UUID")
+        self.adapter = adapter
+
+    def read(self):
+        try: data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"version": ENVIRONMENT_VERSION, "parentId": self.parent, "revision": 0, "registrations": []}
+        except (OSError, ValueError):
+            raise ValueError("cannot read environments.json on this Mac") from None
+        if not (isinstance(data, dict) and type(data.get("version")) is int and data["version"] == ENVIRONMENT_VERSION
+                and data.get("parentId") == self.parent and type(data.get("revision")) is int
+                and data["revision"] >= 0 and isinstance(data.get("registrations"), list)):
+            raise ValueError("invalid environment registry, version or parent hardware UUID")
+        keys, tokens = set(), set()
+        for item in data["registrations"]:
+            if not isinstance(item, dict): raise ValueError("invalid environment registration")
+            key = environment_key(item.get("provider"), item.get("profile"))
+            leases, identity = item.get("leases"), item.get("baselineId")
+            if not (key not in keys and environment_label(item.get("source")) and "baselineId" in item
+                    and ((identity is None and item.get("verifiedAt") is None) or (isinstance(identity, str) and identity))
+                    and isinstance(leases, dict) and tokens.isdisjoint(leases)
+                    and all(re.fullmatch("[0-9a-f]{32}", token) and state in ("active", "uncertain")
+                            for token, state in leases.items())):
+                raise ValueError("invalid environment registration or uncertain reservation record")
+            keys.add(key)
+            tokens.update(leases)
+        self.summary(data)  # validate the public fields before letting any writer change the file
+        return data
+
+    @contextlib.contextmanager
+    def changing(self):
+        environment_operator()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = self.read()
+            data["revision"] += 1
+            yield data
+            # Never truncate the last good record, even if validation, writing or replacement fails.
+            with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, prefix=".environments.",
+                                             encoding="utf-8", delete=False) as staged:
+                try:
+                    json.dump(data, staged, indent=2)
+                    staged.write("\n")
+                    staged.flush()
+                    os.fsync(staged.fileno())
+                    os.replace(staged.name, self.path)
+                finally:
+                    with contextlib.suppress(FileNotFoundError): os.unlink(staged.name)
+
+    @staticmethod
+    def summary(data):
+        """Only public, validated fields. Never send the source, baseline identity or lease identifiers."""
+        registrations = []
+        for item in data["registrations"]:
+            held = len(item["leases"])
+            uncertain = sum(state == "uncertain" for state in item["leases"].values())
+            registrations.append(environment_registration(item, data["revision"], held, uncertain))
+        return {**{k: data[k] for k in ("version", "parentId", "revision")}, "registrations": registrations}
+
+    def inspect(self, item):
+        """Inspect without starting anything. Identity, unlike a template name, must bind the exact baseline."""
+        if self.adapter is None: raise ValueError("environment provider unavailable")
+        found = self.adapter.inspect(item["provider"], item["source"])
+        if not isinstance(found, dict) or not isinstance(found.get("id"), str) or not found["id"]:
+            raise ValueError("environment source does not exist on this Mac")
+        if item["provider"] == "tart" and found.get("stopped") is not True:
+            raise ValueError("the imported VM template must be stopped")
+        if item["baselineId"] is not None and item["baselineId"] != found["id"]:
+            raise ValueError("the local baseline identity changed, register it again")
+        if found.get("ownership") != item["ownership"]:
+            raise ValueError("cannot confirm ownership of the environment source")
+        return found["id"]
+
+    def verify(self, item):
+        """Test a disposable copy only. The adapter owns its lifetime and confirms cleanup on context exit."""
+        provider, source = item["provider"], item["source"]
+        identity = self.inspect(item)
+        with self.adapter.disposable(provider, source, identity) as copy:
+            if not isinstance(copy.identity, str) or not copy.identity or copy.identity in (identity, source):
+                raise ValueError("verification needs a separate disposable copy")
+            measured = dict(environment_contract(provider, copy.verify()))
+            if any(value is not None and value != measured[k] for k, value in item["contract"].items()):
+                raise ValueError("the disposable copy does not meet the requested environment contract")
+        if self.inspect(item) != identity: raise ValueError("the source changed during verification")
+        item.update(baselineId=identity, contract=measured,
+                    verifiedAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    @staticmethod
+    def find(data, key):
+        return next((item for item in data["registrations"] if (item["provider"], item["profile"]) == key), None)
+
+    def change(self, operation, provider, profile, definition=None):
+        key = environment_key(provider, profile)
+        failed = None
+        with self.changing() as data:
+            item = self.find(data, key)
+            if operation == "add":
+                if item: raise ValueError(f"{provider} profile {profile} is already registered on this Mac")
+                if not (isinstance(definition, dict) and set(definition) == {"source", "ownership", "capacity", "contract"}
+                        and environment_label(definition["source"]) and type(definition["capacity"]) is int
+                        and definition["capacity"] > 0 and definition["ownership"] in ("managed", "imported")):
+                    raise ValueError("give a local template or pool name, ownership and a positive capacity")
+                environment_contract(provider, definition["contract"], pending=True)
+                item = dict(definition, provider=provider, profile=profile, paused=False, leases={},
+                            baselineId=None, verifiedAt=None)
+                if self.adapter is not None: self.verify(item)
+                data["registrations"].append(item)
+            elif not item: raise ValueError(f"no {provider} profile {profile} registered on this Mac")
+            elif operation in ("pause", "resume"):
+                item["paused"] = operation == "pause"
+            elif operation in ("remove", "verify"):
+                if item["leases"]: raise ValueError(f"{profile} still has active or uncertain reservations")
+                if operation == "remove":
+                    # This only forgets the binding, regardless of ownership.
+                    data["registrations"].remove(item)
+                else:
+                    try: self.verify(item)
+                    except (ValueError, OSError, RuntimeError) as error:
+                        item["verifiedAt"] = None
+                        failed = error if isinstance(error, ValueError) else ValueError("environment verification failed")
+            else: raise ValueError("unknown environment operation")
+            item["revision"] = data["revision"]
+        if failed: raise failed
+        return self.summary(data)
+
+    def reserve(self, provider, profile, revision, contract):
+        """An internal reservation, never authority to execute. Check the host again under the writer lock."""
+        key = environment_key(provider, profile)
+        with self.changing() as data:
+            item = self.find(data, key)
+            if not item or type(revision) is not int or item["revision"] != revision or item["contract"] != contract:
+                raise ValueError("stale registration or conflicting environment contract")
+            if item["paused"] or not item["verifiedAt"]: raise ValueError("environment is paused or pending")
+            environment_contract(provider, contract)
+            if "uncertain" in item["leases"].values() or len(item["leases"]) >= item["capacity"]:
+                raise ValueError("environment capacity is full or ownership is uncertain")
+            self.inspect(item)
+            token = os.urandom(16).hex()
+            item["leases"][token] = "active"
+        return token
+
+    def finish(self, token, *, confirmed):
+        """A pause never prevents draining. Without a confirmed end the reservation stays held."""
+        with self.changing() as data:
+            for item in data["registrations"]:
+                if token in item["leases"]:
+                    if confirmed is True: del item["leases"][token]
+                    else: item["leases"][token] = "uncertain"
+                    return
+            raise ValueError("no such environment reservation on this Mac")
+
+
+def environment_inventory():
+    """An optional survey field. An unreadable registry affects no native work or other settings."""
+    if not (admission_directory() / ENVIRONMENTS).exists(): return {}
+    try:
+        registry = EnvironmentRegistry()
+        return {"environments": registry.summary(registry.read())}
+    except (OSError, ValueError):
+        return {"environments": {"version": ENVIRONMENT_VERSION, "error": "cannot read this Mac's environments"}}
+
+
+def environment_request(request, adapter=None):
+    """The operator's versioned farm requests. There is no request for a provider, lease or launch."""
+    if not isinstance(request, dict) or type(request.get("version")) is not int or request["version"] != ENVIRONMENT_VERSION:
+        raise ValueError("unsupported environment request version")
+    keys = {"version", "operation", "parentId"}
+    if request.get("operation") != "list": keys.update(("provider", "profile"))
+    if request.get("operation") == "add": keys.add("definition")
+    if set(request) != keys or not request["parentId"]: raise ValueError("invalid environment request or missing parent UUID")
+    registry = EnvironmentRegistry(request.get("parentId"), adapter)
+    if request.get("operation") == "list": return registry.summary(registry.read())
+    return registry.change(request.get("operation"), request.get("provider"), request.get("profile"),
+                           request.get("definition"))
 
 
 def mac_settings():
@@ -2049,6 +2296,7 @@ def capacity(own=None, *, diagnostic=False, before=None):
             "memory": memory_level(), "screen": screen(), **limit_sources(sources),
             "takes": settings["takes"], "takesSet": settings["set"], "labels": settings["labels"],
             "settingsFile": settings["file"], "settingsIgnored": settings["ignored"],
+            **environment_inventory(),
             **({"blockers": blockers} if diagnostic else {})}
 
 
@@ -3712,6 +3960,11 @@ def answer(request):
             found["timingHistory"] = timing_history(admission_directory(), request["timingProject"])
         return found
     if "join" in request: return join(request["join"])
+    if "environments" in request:
+        if len(request) != 1: return {"error": "a farm environment request must stand alone"}
+        try: return environment_request(request["environments"])
+        except ValueError as error: return {"error": str(error)}
+        except OSError: return {"error": "cannot access this Mac's environment registry"}
     if "keychain" in request: return keychain(request["keychain"])
     if "foreground" in request: return foreground()
     if "markForeground" in request:
@@ -5056,7 +5309,7 @@ if __name__ == "__main__":
     if "reattach" in request: sys.exit(reattach(request["reattach"]))
     if {"toolchain", "join", "leftovers", "device", "keychain", "foreground", "pressure", "capacity", "admissionLog",
             "waitLog", "admissionsNow", "screen", "toolkitCheckout", "markForeground", "sandbox", "checkpointHold", "activeLanding",
-            *MOVED_REQUESTS} \
+            "environments", *MOVED_REQUESTS} \
             & request.keys():
         print(json.dumps(answer(request)))
     else:

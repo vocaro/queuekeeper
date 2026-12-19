@@ -365,6 +365,133 @@ def paused_line(mac, before):
             f"`qk farm resume {mac['name']}` ends it for every session")
 
 
+def environment_parent(name):
+    """The physical Mac. The local one is implicit, never a second entry in farm.json."""
+    if name.lower() in THIS_MAC:
+        return {"name": "here", "id": offload_host.hardware_id(), "ssh": None, "state": ACTIVE}
+    return find(name)
+
+
+def reserve_environment(name, parent_id, registration, *, take):
+    """Serialize the offer with this sender's pause, removal and rename. Pass the identity and
+    requirements, never the survey's verdict, to the receiver's locked reservation check."""
+    def offer():
+        mac = environment_parent(name)
+        if not parent_id or mac.get("id") != parent_id: raise ValueError(f"{name} has a different hardware UUID")
+        if mac["state"] != ACTIVE: raise ValueError(f"{name} is paused")
+        return take(mac, registration["provider"], registration["profile"],
+                    registration["revision"], registration["contract"])
+
+    if name.lower() in THIS_MAC: return offer()
+    if not path().exists(): raise ValueError(f"the farm has no Mac named {name}")
+    with path().with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        return offer()
+
+
+def environment_inventory(provider=None, host=None):
+    """Include paused Macs and keep a missing answer distinct from a Mac with no registrations."""
+    from . import remote
+    parents = [environment_parent(host)] if host else [environment_parent("here"), *read()]
+    hosts, problems, contracts = [], [], {}
+
+    def survey(mac):
+        try: return remote.environments(mac, "list")
+        except (OSError, ValueError, remote.Unavailable):
+            return "environment inventory unavailable, check connectivity, hardware UUID and registry version"
+
+    others = {mac["ssh"]: mac for mac in parents if mac["ssh"]}
+    readings = remote.read_macs(others, lambda ssh: survey(others[ssh]), remote.CENSUS_TIMEOUT, name=lambda ssh: ssh)
+    for mac in parents:
+        name = mac["name"]
+        found = readings[mac["ssh"]] if mac["ssh"] else survey(mac)
+        parent = {"name": name, "state": mac["state"], "parentId": mac.get("id")}
+        if isinstance(found, str):
+            problems.append(f"{name}: {found}")
+            hosts.append(dict(parent, error=found))
+            continue
+        items = [item for item in found["registrations"] if provider is None or item["provider"] == provider]
+        hosts.append(dict(parent, revision=found["revision"], registrations=items))
+        for item in items:
+            key = item["provider"], item["profile"]
+            contract = item["contract"]
+            # A pending import can still have an unknown OS or toolchain. Compare every known field.
+            for field, value in contract.items():
+                if value is None: continue
+                other, expected = contracts.setdefault((*key, field), (name, value))
+                if expected != value:
+                    problems.append(f"conflicting contracts for {key[0]} profile {key[1]}: {field} is "
+                                    f"{expected} on {other} and {value} on {name}")
+    return {"version": offload_host.ENVIRONMENT_VERSION, "hosts": hosts, "problems": problems}
+
+
+def environment_line(item):
+    contract = item["contract"]
+    return (f"{item['provider']} {item['profile']}  {item['state']}  {item['inUse']}/{item['capacity']} in use  "
+            f"contract v{contract['version']}  {contract['os'] or 'OS unknown'}  "
+            f"{contract['toolchain'] or 'toolchain unknown'}  revision {item['revision']}")
+
+
+def list_environments(args):
+    found = environment_inventory(getattr(args, "provider", None), getattr(args, "host", None))
+    if args.json: print(json.dumps(found, indent=2))
+    else:
+        for mac in found["hosts"]:
+            print(f"{mac['name']}  {mac['state']}")
+            if "error" in mac: continue
+            if not mac["registrations"]: print("  no registered environments")
+            for item in mac["registrations"]: print(f"  {environment_line(item)}")
+        for problem in found["problems"]: print(f"qk farm: {problem}", file=sys.stderr)
+    return 2 if found["problems"] else 0
+
+
+def environment_arguments(operations, name, provider, source):
+    command = operations.add_parser(name, help="register and list " + (
+        "VM profiles" if name == "vm" else "test-account pools"))
+    command.set_defaults(provider=provider)
+    actions = command.add_subparsers(dest="action", required=True)
+    listing = actions.add_parser("list", help="read the physical Macs without starting an environment")
+    listing.add_argument("--host", help="only this farm Mac or here (default: all)")
+    listing.add_argument("--json", action="store_true")
+    for action, help_text in (("add", "register a local source"), ("pause", "drain existing reservations"),
+                              ("resume", "lift a pause"), ("verify", "validate using a disposable copy"),
+                              ("remove", "unregister without deleting the source")):
+        change = actions.add_parser(action, help=help_text)
+        change.add_argument("profile")
+        change.add_argument("--host", required=True, help="a farm Mac or here")
+        if action != "add": continue
+        change.add_argument(source, dest="source", required=True, help="name on the receiving Mac")
+        change.add_argument("--contract-version", type=int, default=1)
+        change.add_argument("--os", help="OS version identifier")
+        change.add_argument("--toolchain", help="toolchain version identifier")
+        change.add_argument("--runner-protocol", type=int, default=1)
+        change.add_argument("--network", choices=("none", "outbound"), default="none")
+        if name == "vm": change.add_argument("--gui", action="store_true")
+        change.add_argument("--capacity", type=int, default=1, help="maximum simultaneous reservations")
+        change.add_argument("--ownership", choices=("imported", "managed"), default="imported")
+
+
+def change_environment(args):
+    from . import remote
+    offload_host.environment_operator()
+    provider, profile = offload_host.environment_key(args.provider, args.profile)
+    parent = environment_parent(args.host)
+    options = {"provider": provider, "profile": profile}
+    if args.action == "add":
+        contract = {"version": args.contract_version, "os": args.os, "toolchain": args.toolchain,
+                    "runnerProtocol": args.runner_protocol, "network": args.network, "gui": getattr(args, "gui", False)}
+        options["definition"] = {"source": args.source, "ownership": args.ownership, "capacity": args.capacity,
+                                 "contract": contract}
+    found = remote.environments(parent, args.action, **options)
+    item = offload_host.EnvironmentRegistry.find(found, (provider, profile))
+    if args.action == "remove" and item is None:
+        print(f"{parent['name']}  unregistered {provider} {profile}. The source stays on the Mac.")
+    elif item and args.action != "remove":
+        print(f"{parent['name']}  {environment_line(item)}")
+    else: raise ValueError("the host did not confirm the change, check the environment list")
+    return 0
+
+
 def main(argv):
     """`qk farm`: list the farm's Macs, add one, rename, pause, resume or remove one, or mark one for foreground
     lanes. It reads no project."""
@@ -372,6 +499,9 @@ def main(argv):
     operations = parser.add_subparsers(dest="operation")
     listing = operations.add_parser("list", help="the farm's Macs, in the order work is offered to them")
     listing.add_argument("--json", action="store_true")
+    listing.add_argument("--environments", action="store_true", help="include here and read each Mac's environment registry")
+    environment_arguments(operations, "vm", "tart", "--tart-template")
+    environment_arguments(operations, "users", "users", "--pool")
     adding = operations.add_parser("add", help="add the Mac an SSH destination reaches, after reaching it")
     adding.add_argument("ssh", metavar="DESTINATION", help="a ~/.ssh/config alias, a host name or USER@HOST")
     adding.add_argument("--name", help="what to call the Mac (default: the local host name it gives)")
@@ -395,6 +525,8 @@ def main(argv):
     # Reaching a Mac is remote's, which reads the farm: imported here, where a command needs it.
     from . import remote
     try:
+        if getattr(args, "environments", False) or getattr(args, "action", None) == "list":
+            return list_environments(args)
         if args.operation in (None, "list"):
             macs = read()
             keeper = device_record()
@@ -410,6 +542,7 @@ def main(argv):
             print(keeper_line())
             return 0
         if trial.active(): raise ValueError(trial.refusal(f"qk farm {args.operation}"))
+        if args.operation in ("vm", "users"): return change_environment(args)
         if args.operation == "add":
             mac, found = add(args.ssh, args.name, join=remote.join, here=offload_host.hardware_id())
             print(f"Added {line(mac)}")
