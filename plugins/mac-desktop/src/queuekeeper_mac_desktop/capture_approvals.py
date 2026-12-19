@@ -3,8 +3,11 @@
 The dialog "… is requesting to bypass the system private window picker and directly access your screen and
 audio" is separate from the Screen Recording list and CGPreflightScreenCaptureAccess. macOS records each Allow in
 replayd's ScreenCaptureApprovals.plist, keyed by the app's file URL (or a bundle ID or executable path for some),
-and asks again for any other path, and again for the same path once its hint date passes, 30 days after its last
-prompt. Signature and CDHash do not enter into it (other Mac, macOS 27.2 26B123, 2026-11-06; historical issue 209).
+and asks again for any other path. Signature and CDHash do not enter into it (other Mac, macOS 27.2 26B123,
+2026-11-06; historical issue 209). Each record has a hint date, at first 30 days after the prompt. Past it macOS may
+ask again, or may not: on the same build a runner's first capture after its date recorded no new prompt, and macOS
+moved the date on by 90 days (2026-12-19, vocaro/queuekeeper#225). So a passed date is said and refuses nothing.
+What macOS does once a 90-day date passes has not been seen.
 
 So a test runner that captures through ScreenCaptureKit launches from one path per host, outside the checkout slots
 (stage and rebind below), and `qk remote foreground` lists when that path's approval, and the SSH command
@@ -60,8 +63,10 @@ def stage(built, stable, running):
     return stable
 
 
-def runner_problem(found, runner, now=None):
-    """Why this exact stable runner cannot pass a read-only approval check before building."""
+def runner_problem(found, runner):
+    """Why this exact stable runner cannot pass a read-only approval check before building: macOS has no record of
+    it, so its first capture prompts, or the records cannot be read. A lapsed date is no problem (vocaro/queuekeeper#225);
+    report says it."""
     path = Path(runner)
     directory = Path(RUNNERS).parts
     if (not path.is_absolute() or ".." in path.parts or str(path) != runner or path.suffix != ".app"
@@ -69,17 +74,14 @@ def runner_problem(found, runner, now=None):
         return "--capture-runner needs the exact absolute stable runner .app path on the receiving Mac"
     if found is None:
         return f"cannot read the direct screen-capture approval for {runner}. Check the report on the receiving Mac."
-    now = now or datetime.now(timezone.utc)
-    for item in found:
-        if item["app"] == runner and datetime.fromisoformat(item["lapses"]) > now:
-            return None
-    return (f"no unexpired direct screen-capture approval recorded for {runner}. "
+    if any(item["app"] == runner for item in found): return None
+    return (f"no direct screen-capture approval recorded for {runner}. "
             "Plan an attended capture so the owner can review the macOS prompt.")
 
 
 def report(found, now=None):
     """What `qk remote foreground` says of these approvals: a line for each, lapsed or not. They are the owner's
-    to renew, at the prompt, about once a month (owner's decision, 2026-11-06), and never stop admission."""
+    to renew when macOS asks (owner's decision, 2026-11-06), and never stop admission."""
     if found is None:
         return ["- its direct screen-capture approvals cannot be read (replayd's ScreenCaptureApprovals.plist)"]
     now = now or datetime.now(timezone.utc)
@@ -87,7 +89,7 @@ def report(found, now=None):
     for item in found:
         lapse = datetime.fromisoformat(item["lapses"])
         state = "lapsed" if lapse <= now else "lapses"
-        lines.append(f"- direct screen-capture approval for {item['app']} {state} {lapse:%Y-%m-%d %H:%M} UTC; the "
-                     "first capture after that raises the \"bypass the system private window picker\" prompt, which the "
-                     "owner allows, and stops that run unmeasured")
+        lines.append(f"- direct screen-capture approval for {item['app']} {state} {lapse:%Y-%m-%d %H:%M} UTC; at the "
+                     "first capture after that, macOS may extend it without asking, or may raise the \"bypass the "
+                     "system private window picker\" prompt, which the owner allows and which leaves that run unmeasured")
     return lines

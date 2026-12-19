@@ -3177,8 +3177,11 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   reruns up to `guard.BANNER_ATTEMPTS` times, with `before_again` setting the stopped attempt aside.
 - **Capture approvals** (`capture_approvals.py`). macOS keys each direct-capture approval by the app's
   path in `~/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist`, regardless of
-  signature, and lapses it 30 days after the prompt. On an unmanaged Mac, a manually installed profile
-  cannot disable this recurring alert. Apple makes the
+  signature, with a hint date that begins 30 days after the prompt. Past that date macOS may ask again. On
+  macOS 27.2 (26B123) a runner's first capture after its date recorded no new prompt, and macOS moved the
+  date on by 90 days ([#225](https://github.com/vocaro/queuekeeper/issues/225)), so a lapsed record is
+  reported and refuses nothing. What happens once a 90-day date passes has not been seen. On an unmanaged
+  Mac, a manually installed profile cannot disable this recurring alert. Apple makes the
   [screen-capture alert restriction](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.applicationaccess.yaml)
   available through [device management](https://developer.apple.com/documentation/macos-release-notes/macos-15_1-release-notes).
   The [ScreenCapture privacy policy](https://developer.apple.com/documentation/devicemanagement/privacypreferencespolicycontrol/services-data.dictionary)

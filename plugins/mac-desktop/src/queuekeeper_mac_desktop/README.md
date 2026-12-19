@@ -26,7 +26,7 @@ the ones met so far:
 | A notification banner covers the screen | Closes it. If it cannot, the run is unmeasured |
 | The login keychain is locked in an SSH session, so code signing fails | Unlocks it before each run sent to that Mac, from a password the owner stored once there |
 | A test waits for an animation the display's refresh times, and the display is asleep | A lane that says `"display": true` runs under `caffeinate`, which wakes the display and keeps it on |
-| macOS asks for screen-capture approval again every 30 days | Launches the test runner from one stable path so the approval persists, and reports when it will lapse |
+| macOS asks for screen-capture approval for each app path, and may ask again once an approval lapses | Launches the test runner from one stable path so the approval persists, and reports when it will lapse |
 
 When a guard cannot clear a problem, the run ends unmeasured instead of failed. The keychain guard
 stores a login password on the build Mac, readable only by that account. Use it only on a Mac that
