@@ -150,6 +150,43 @@ holds the entry without a verdict. A lane merely defined outside the selection n
 provider. Exercise all of this with synthetic projects and the tests' private admission
 directory.
 
+### Placement and admission for environments
+
+`remote.isolated_placement` reads only the eligible physical parents' capacity, checks
+hardware UUID, registration and placement protocol versions, the exact verified contract
+and guest GUI capability, and uses the same `spare` and `most_headroom` rules as ordinary
+placement. It checks for conflicting verified contracts across the selected parents.
+An older survey without these environment fields can still place native work. A
+temporary shortage or unread host remains a waiting candidate. A missing capability,
+pending or paused profile, uncertain lease or incompatible contract is a refusal.
+Treat `EnvironmentPlacement` as an offer, never as proof that the receiver will admit it.
+
+The host's `environment-limits.json` gives the total VM count, memory and disk
+constraints and each provider/profile's resource cost. `offload_host.environment_capacity`
+advertises resource facts only, with no provider lookup. A reservation stores its own
+cost privately, so a subsequent budget edit cannot release its memory or disk charge.
+Both providers count toward the common memory and disk budget, and VM claims across
+all profiles count toward the same VM limit.
+
+`resources.EnvironmentClaim` couples a surveyed registration to the receiving Mac's
+ordinary `Admission`. Its width is the greater of the lane's requested width and the
+profile's cost. Admission takes its slot locks in normal queue order, then under the
+same coordination lock the registry rechecks the revision, contract, source identity,
+runner protocol, GUI and current resource budget. A temporary refusal returns all
+partial slot claims before the next attempt and keeps the same queue place. A
+permanent refusal gives the slots back and leaves the queue. There is no cloning at
+survey or claim time. Losing offers never acquire a lease.
+
+A future executor must mark allocation with `EnvironmentClaim.begin` and confirm
+teardown with `confirm_end`. An unused claim releases immediately. An unconfirmed end
+retains its registry reservation and charges and raises `processes.Unconfirmed`.
+Attempt journaling and recovery of a
+guest that may still run after its admission process dies belong to the environment
+recovery implementation. Until that and the applicable execution path are in place,
+`isolation.check` uses placement only to explain its refusal before project startup,
+and ordinary dispatch also refuses an isolated lane. No host foreground path is
+entered for an isolated request.
+
 ### Plugins
 
 A plugin teaches Queuekeeper a platform. A project lists its package in `plugins`, and the
