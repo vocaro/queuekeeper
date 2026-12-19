@@ -3324,10 +3324,48 @@ attempt to its dispatch, original registration revision, supervisor and disposab
 It retains the resource's charge against the parent until verified disposal, including when
 a connection drops or the supervisor dies. An abandoned attempt cannot publish a passing
 result. If the provider cannot prove ownership, collect evidence or establish disposal, the
-attempt remains quarantined. `qk doctor` on that parent reports unresolved attempts and can
-recover unused reservations. Keep the registry and its `environment-attempts` indicator
+attempt remains quarantined. `qk doctor` reports unresolved attempts, and an explicit
+`qk doctor --isolation --host HOST --profile PROFILE --repair` can recover unused reservations. Keep the registry and its `environment-attempts` indicator
 intact. On a host that has journaled attempts, an unreadable registry holds its admission
-slots until the journal is readable again. Live repair awaits the applicable provider.
+slots until the journal is readable again.
+
+### Diagnosing environments
+
+`qk doctor --check-only` uses the same placement rules as an isolated lane. Its JSON includes
+an `isolation` list when a project requests isolation. Each lane names the eligible physical
+Macs, refusals, the registration revision, disk margin, recent probe observation and any
+unresolved attempt. An unavailable required lane fails doctor, a redundant broken registration
+is a warning, and a profile only used by an unselected lane is informational. A busy host or
+unreachable Mac is a scheduling condition or an unknown reading. Native lanes do not need a
+provider or registration. The ordinary doctor performs its usual unrelated fixes, but isolation
+inspection makes no changes. A registration that matched placement may still need its executor.
+
+To inspect a registration directly, or explicitly request a probe or repair, use:
+
+```sh
+qk doctor --isolation --host worker --profile books-ui-v1 --check-only
+qk doctor --isolation --host worker --profile books-ui-v1 --probe
+qk doctor --isolation --host worker --profile books-ui-v1 --repair
+```
+
+Add `--json` for machine-readable output and `--provider tart` or `--provider users` if two
+registrations on the same host share a profile name. Explicit probes use the physical Mac's
+admission and attempt journal. A VM probe retires a disposable clone, and an account probe
+consumes one unused test account. A provider must verify the runner, OS, toolchain, user,
+network and privacy requirements, and desktop and capture capabilities when required. A probe
+observation expires after 24 hours or when the registration changes generation. A synthetic
+probe is never a passing lane result.
+
+Repair rechecks the registered generation, supervisor and exact resource ownership on the
+parent Mac. It can retire a proven abandoned resource or release an unused reservation. An
+active or ambiguous lease is left charged, and an imported template or account is left intact.
+A managed baseline can be replaced only through a provider with an operator-authorized pinned
+recipe; the old baseline is retained and a staged replacement needs verification before
+activation. An interrupted replacement keeps its registration fenced until recovery. Neither
+command installs tools, obtains approvals, or makes a failed attempt pass. Until the applicable
+provider implements these operations, doctor refuses active probes and provider repairs and
+points to explicit provider setup. `qk queue doctor` gives the same recovery command for
+unresolved attempts on required profiles.
 
 ### Setting up Tart on a VM host
 

@@ -148,7 +148,9 @@ def doctor(registry, *, repair=False):
             except (ValueError, Unconfirmed, OSError):
                 pass
         warnings.append(f"environment attempt {item['id']} ({item['profile']}) is {item['state']}; "
-                        "its reservation remains charged pending confirmed recovery")
+                        "its reservation remains charged pending confirmed recovery; "
+                        f"qk doctor --isolation --host here --provider {item['provider']} "
+                        f"--profile {item['profile']} --repair")
     return warnings
 
 

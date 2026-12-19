@@ -216,9 +216,29 @@ it. `Attempt.dispose` is shared by both recovery and normal teardown. It persist
 evidence in durable host storage before disposal, verifies absence afterwards, and publishes the result and releases
 the budget together. An abandoned run gives no verdict. If observation, collection or disposal
 is uncertain, the journal remains quarantined and charged. A later independent recovery can
-retry it. `environment_attempts.doctor` reports those attempts and can use the same recovery
-function with a trusted provider. Until a provider is available, doctor can release an
-abandoned unused reservation and report the rest. The executable path remains disabled.
+retry it. `environment_doctor.inspect_lanes` calls `remote.isolated_placement` with diagnostic
+capacity readings (the CPU sample is never written) and exposes public registry and lease facts.
+`environment_doctor.attempt_findings` shares the recovery command with queue doctor. The default
+doctor reads the isolation state only. Explicit target commands bypass project startup and confirm
+the parent hardware identity on the receiving Mac.
+
+`environment_doctor.probe` uses `EnvironmentClaim` and ordinary admission, then the same
+`Attempt.prepare` and `Attempt.dispose` as execution. A trusted adapter's bounded `probe` method
+returns the exact attempt identity and runner marker, measured contract, tool version and the
+synthetic checks described by `probe_facts`. The probe stores only an allowlisted reason and tool
+version against the registration revision. It never writes a command verdict. The last observation
+expires after a day. `environment_doctor.repair` uses the same conditional supervisor takeover and
+disposal path as ordinary attempt recovery. Without a provider it can release an abandoned
+unused reservation but cannot touch a created resource.
+
+A future provider can offer `replacement_recipe` (an operator-authorized SHA-256 recipe) and
+`stage_replacement` (bounded, idempotent by nonce). Staging must fence outstanding mutations,
+validate the replacement through a disposable copy, and keep the existing baseline untouched.
+A stage must use the provider's own durable cleanup and recovery for any disposable verification
+resource. Doctor persists the staging intent before calling the provider and compares the exact
+owner and registration revision before changing the binding. Active leases prevent replacement.
+Only a validated managed replacement can become the new generation. The old baseline is retained.
+The executable and real provider paths remain disabled until the corresponding implementations land.
 Use `core.test_environment_attempts` for synthetic lifecycle, interrupted transitions and recovery.
 
 ### Plugins

@@ -7,58 +7,9 @@ from unittest.mock import patch
 
 import host_isolation
 from queuekeeper import environment_attempts as attempts, offload_host as host, processes, remote, resources
-from test_support.environments import AdmissionMac, Provider, VM
+from test_support.environments import AdmissionMac, Crash, LifecycleProvider, VM
 
 HERE = {"name": "here", "ssh": None, "id": "AAAA-1"}
-
-
-class Crash(BaseException):
-    pass
-
-
-class LifecycleProvider(Provider):
-    def __init__(self):
-        super().__init__()
-        self.resource = None
-        self.events = []
-        self.crash = None
-        self.quiescent = True
-        self.identity = "object-incarnation-1"
-
-    def step(self, operation, timeout):
-        assert 0 < timeout <= 86400
-        self.events.append(operation)
-        if self.crash == operation: raise Crash(operation)
-
-    def create(self, attempt, *, timeout):
-        self.resource = dict(name=attempt["name"], marker=attempt["marker"], identity=self.identity, state="stopped")
-        self.step("create", timeout)
-        return self.identity
-
-    def observe(self, attempt, *, timeout):
-        self.step("observe", timeout)
-        absent = {"state": "absent", **{key: attempt[key] for key in ("identity", "name", "marker")}}
-        return dict(self.resource or absent, quiescent=self.quiescent)
-
-    def run(self, attempt, *, timeout):
-        self.compare(attempt)
-        self.resource["state"] = "running"
-        self.step("run", timeout)
-        return {"exitCode": 0, "secret": "not a public result"}
-
-    def compare(self, attempt):
-        if not self.resource or any(self.resource[key] != attempt[key] for key in ("identity", "marker", "name")):
-            raise ValueError("incarnation changed")
-
-    def collect(self, attempt, *, timeout):
-        self.compare(attempt)
-        self.step("collect", timeout)
-        return {"complete": True, "artifact": "private-log"}
-
-    def dispose(self, attempt, *, timeout):
-        self.compare(attempt)
-        self.resource = None
-        self.step("dispose", timeout)
 
 
 class Journal(AdmissionMac):

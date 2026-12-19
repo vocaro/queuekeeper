@@ -1,0 +1,184 @@
+"""Isolation doctor uses placement and the host journal without touching real environments."""
+import contextlib
+import io
+import json
+import time
+from unittest.mock import patch
+
+import host_isolation
+from queuekeeper import cli, environment_doctor as doctor, farm, offload_host as host, remote, resources
+from test_support.environments import AdmissionMac, LifecycleProvider, VM, DEFINITION, FREE, HERE, PEER, lane, reading
+
+
+class Provider(LifecycleProvider):
+    def probe(self, record, *, timeout):
+        self.compare(record)
+        self.step("probe", timeout)
+        return {"identity": record["identity"], "runnerIdentity": record["marker"], "contract": record["contract"],
+                "toolVersion": "tart-2.0", "standardUser": True, "noHostShares": True, "networkEnforced": True,
+                "privacyVerified": True, "desktopVerified": True, "captureVerified": True, "credential": "secret"}
+
+
+class Doctor(AdmissionMac):
+    def setUp(self):
+        super().setUp()
+        self.provider = self.registry.adapter = Provider()
+        self.enterContext(patch.object(farm, "read", return_value=[PEER]))
+        self.enterContext(patch.object(farm, "environment_parent", return_value=HERE))
+
+    def item(self):
+        return self.registry.find(self.registry.read(), VM)
+
+    def test_check_only_reads_remote_and_local_without_mutation(self):
+        before = {p.name: p.read_bytes() for p in self.here.iterdir()}
+        peer = reading(PEER)
+        peer["environments"]["registrations"][0]["contract"]["gui"] = False
+        with patch.object(host, "capacity", wraps=host.capacity) as local, \
+                patch.object(remote, "capacity_there", return_value=peer) as worker, \
+                patch.object(self.provider, "inspect", side_effect=AssertionError("active provider call")):
+            rows = doctor.inspect_lanes({"lanes": lane(), "queue": {"lanes": ["run"]}})
+        self.assertEqual(rows[0]["state"], "eligible")
+        self.assertTrue(local.call_args.kwargs["diagnostic"])
+        self.assertTrue(worker.call_args.kwargs["diagnostic"])
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.here.iterdir()})
+        with patch.object(cli, "load_plugins", side_effect=AssertionError("project code")), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(["doctor", "--isolation", "--host", "here", "--profile", VM[1], "--check-only", "--json"]), 0)
+        self.assertNotIn("private-identity", output.getvalue())
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.here.iterdir()})
+
+    def test_placement_severity_and_states(self):
+        config = {"lanes": lane(), "queue": {"lanes": ["run"]}}
+        cases = ((FREE, reading(PEER), "eligible", "info"), (FREE, FREE, "unavailable", "error"),
+                 (FREE, "offline", "waiting", "warning"), (FREE, reading(PEER, busy=[0, 1, 2, 3]), "waiting", "info"))
+        for local, worker, state, severity in cases:
+            with self.subTest(state=state, severity=severity), patch.object(host, "capacity", return_value=local), \
+                    patch.object(remote, "capacity_there", return_value=worker):
+                row = doctor.inspect_lanes(config)[0]
+                self.assertEqual((row["state"], row["severity"]), (state, severity))
+                if severity == "error":
+                    self.assertEqual(doctor.inspect_lanes({"lanes": lane()})[0]["severity"], "info")
+        with patch.object(farm, "read", return_value=[dict(PEER, state=farm.PAUSED)]), \
+                patch.object(host, "capacity", return_value=FREE):
+            self.assertIn("paused", doctor.inspect_lanes(config)[0]["reason"])
+
+    def test_probe_admission_and_teardown_and_expiry(self):
+        original = dict(self.provider.original)
+        ok, _, attempt_id = doctor.probe(self.registry, self.item(), admission_timeout=0)
+        self.assertTrue(ok)
+        attempt = self.registry.attempt(attempt_id)
+        self.assertEqual(attempt["state"], "released")
+        self.assertIsNone(attempt["result"])
+        self.assertIsNone(self.provider.resource)
+        self.assertEqual(self.provider.original, original)
+        details = host.environment_doctor_inventory(self.registry.read())[0]
+        self.assertEqual(details["probe"]["state"], "verified")
+        self.assertNotIn("credential", json.dumps(details))
+        expired = host.environment_doctor_inventory(self.registry.read(), at=time.time() + 86401)[0]
+        self.assertEqual(expired["probe"]["state"], "stale")
+        self.assertEqual(host.environment_slots(6), set())
+        with patch.object(self.provider, "probe", side_effect=doctor.ProbeRefusal("pending-approval")):
+            self.assertFalse(doctor.probe(self.registry, self.item(), admission_timeout=0)[0])
+        self.assertEqual(self.provider.original, original)
+        self.assertIsNone(self.provider.resource)
+        self.assertIn("approval", host.environment_doctor_inventory(self.registry.read())[0]["probe"]["reason"])
+
+    def test_recent_provider_refusals_and_disk_budget_are_diagnostic(self):
+        config = {"lanes": lane(), "queue": {"lanes": ["run"]}}
+        for reason, words in (("missing-tool", "tool is missing"), ("stale-helper", "helper is incompatible"),
+                              ("image-drift", "baseline identity"), ("pending-approval", "approval")):
+            with self.subTest(reason=reason):
+                doctor.record_probe(self.registry, self.item(), reason)
+                local = reading(HERE, environmentDoctor=host.environment_doctor_inventory(self.registry.read()))
+                local["environmentPlacement"]["diskFreeGiB"] = 10
+                with patch.object(host, "capacity", return_value=local), patch.object(remote, "capacity_there", return_value=reading(PEER)):
+                    row = doctor.inspect_lanes(config)[0]
+                self.assertEqual(row["severity"], "warning")
+                found = next(mac for mac in row["hosts"] if mac["host"] == "here")
+                self.assertEqual(found["state"], "busy")
+                self.assertIn("disk space", found["reason"])
+                self.assertIn(words, found["details"]["probe"]["reason"])
+                self.assertEqual(found["verification"], "failed")
+        older = reading(PEER)
+        older.pop("environmentPlacement")
+        with patch.object(host, "capacity", return_value=FREE), patch.object(remote, "capacity_there", return_value=older):
+            row = doctor.inspect_lanes(config)[0]
+            self.assertIn("placement protocol", row["reason"])
+            self.assertEqual(row["severity"], "error")
+
+    def test_new_supervisor_during_repair_refuses_the_stale_snapshot(self):
+        claim = resources.EnvironmentClaim(self.registry, self.first, parent_id=self.registry.parent)
+        with resources.Admission("abandoned", environment=claim, timeout=0):
+            attempt = claim.attempt
+            attempt.prepare(10)
+            claim.token = None
+        takeover = self.registry.recover_owner
+        def race(snapshot, owner):
+            takeover(snapshot, host.environment_supervisor())
+            return takeover(snapshot, owner)
+        with patch.object(host, "supervisor_alive", return_value=False), \
+                patch.object(self.registry, "recover_owner", side_effect=race):
+            with self.assertRaisesRegex(ValueError, "stale environment attempt owner"):
+                doctor.repair(self.registry, self.item())
+        self.assertNotIn("dispose", self.provider.events)
+        self.assertEqual(self.registry.attempt(attempt.record["id"])["state"], "ready")
+        with patch.object(host, "supervisor_alive", return_value=False):
+            self.assertTrue(doctor.repair(self.registry, self.item())[0])
+
+    def test_repair_refuses_live_or_unknown_then_recovers_without_verdict(self):
+        claim = resources.EnvironmentClaim(self.registry, self.first, parent_id=self.registry.parent)
+        with resources.Admission("abandoned", environment=claim, timeout=0):
+            attempt = claim.attempt
+            attempt.prepare(10)
+            claim.token = None
+        for liveness in (True, None):
+            with patch.object(host, "supervisor_alive", return_value=liveness):
+                with self.assertRaisesRegex(ValueError, "still live"):
+                    doctor.repair(self.registry, self.item())
+        with patch.object(host, "supervisor_alive", return_value=False):
+            details = host.environment_doctor_inventory(self.registry.read())
+            local = reading(HERE, environmentDoctor=details)
+            with patch.object(host, "capacity", return_value=local), patch.object(remote, "capacity_there", return_value=FREE):
+                rows = doctor.inspect_lanes({"lanes": lane(), "queue": {"lanes": ["run"]}})
+            findings = doctor.attempt_findings(rows)
+            self.assertEqual(findings[0]["attempt"], attempt.record["id"])
+            self.assertEqual(findings[0]["remedy"], rows[0]["hosts"][-1]["nextCommand"])
+            self.provider.quiescent = False
+            with self.assertRaisesRegex(ValueError, "quarantined"):
+                doctor.repair(self.registry, self.item())
+            self.provider.quiescent = True
+            self.assertTrue(doctor.repair(self.registry, self.item())[0])
+            self.assertTrue(doctor.repair(self.registry, self.item())[0])
+        self.assertIsNone(self.registry.attempt(attempt.record["id"])["result"])
+        self.assertEqual(host.environment_slots(6), set())
+
+    def test_authorized_managed_replacement_retries_same_nonce_and_keeps_original(self):
+        self.registry.change("remove", *VM)
+        self.provider.original["ownership"] = "managed"
+        self.registry.change("add", *VM, dict(DEFINITION, ownership="managed"))
+        old = self.item()
+        self.provider.original["id"] = "drift"
+        nonces = []
+        self.provider.replacement_recipe = lambda item: "a" * 64
+        inspect = self.provider.inspect
+        def stage(item, *, recipe, nonce, timeout):
+            nonces.append(nonce)
+            if len(nonces) == 1: raise RuntimeError("interrupted staging")
+            return {"id": "new-id", "source": "new-source", "contract": item["contract"], "verified": True}
+        self.provider.stage_replacement = stage
+        self.provider.inspect = lambda provider, source: ({"id": "new-id", "ownership": "managed", "stopped": True}
+                            if source == "new-source" else inspect(provider, source))
+        self.assertFalse(doctor.repair(self.registry, old)[0])
+        self.assertEqual(self.item()["baselineId"], old["baselineId"])
+        self.assertTrue(self.item().get("doctorReplacement"))
+        self.assertEqual(host.environment_placement(self.registry.read())["vmInUse"], 1)
+        with self.assertRaisesRegex(ValueError, "pending doctor repair"):
+            self.registry.change("remove", *VM)
+        self.assertTrue(doctor.repair(self.registry, self.item())[0])
+        self.assertEqual(nonces[0], nonces[1])
+        self.assertNotEqual(self.item()["revision"], old["revision"])
+        self.assertEqual(self.item()["baselineId"], "new-id")
+        self.assertEqual(host.environment_placement(self.registry.read())["vmInUse"], 0)
+        self.assertEqual(self.provider.original["id"], "drift")
+        self.assertTrue(doctor.repair(self.registry, self.item())[0])
+        self.assertEqual(len(nonces), 2)

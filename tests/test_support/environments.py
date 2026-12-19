@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from queuekeeper import offload_host as host, resources
+from queuekeeper import farm, offload_host as host, resources
 
 
 CONTRACT = {"version": 1, "os": "macos-15.4", "toolchain": "xcode-16.3", "runnerProtocol": 1,
@@ -75,3 +75,75 @@ class AdmissionMac(PrivateMac):
 
     def claim(self, item):
         return resources.EnvironmentClaim(self.registry, item, parent_id=self.registry.parent)
+
+
+class Crash(BaseException):
+    pass
+
+
+class LifecycleProvider(Provider):
+    def __init__(self):
+        super().__init__()
+        self.resource = None
+        self.events = []
+        self.crash = None
+        self.quiescent = True
+        self.identity = "object-incarnation-1"
+
+    def step(self, operation, timeout):
+        assert 0 < timeout <= 86400
+        self.events.append(operation)
+        if self.crash == operation: raise Crash(operation)
+
+    def create(self, attempt, *, timeout):
+        self.resource = dict(name=attempt["name"], marker=attempt["marker"], identity=self.identity, state="stopped")
+        self.step("create", timeout)
+        return self.identity
+
+    def observe(self, attempt, *, timeout):
+        self.step("observe", timeout)
+        absent = {"state": "absent", **{key: attempt[key] for key in ("identity", "name", "marker")}}
+        return dict(self.resource or absent, quiescent=self.quiescent)
+
+    def run(self, attempt, *, timeout):
+        self.compare(attempt)
+        self.resource["state"] = "running"
+        self.step("run", timeout)
+        return {"exitCode": 0, "secret": "not a public result"}
+
+    def compare(self, attempt):
+        if not self.resource or any(self.resource[key] != attempt[key] for key in ("identity", "marker", "name")):
+            raise ValueError("incarnation changed")
+
+    def collect(self, attempt, *, timeout):
+        self.compare(attempt)
+        self.step("collect", timeout)
+        return {"complete": True, "artifact": "private-log"}
+
+    def dispose(self, attempt, *, timeout):
+        self.compare(attempt)
+        self.resource = None
+        self.step("dispose", timeout)
+
+
+PEER = {"name": "worker", "ssh": "worker.invalid", "id": "BBBB-2", "state": farm.ACTIVE}
+HERE = {"name": "here", "ssh": None, "id": "AAAA-1", "state": farm.ACTIVE}
+FREE = {"slots": 4, "slotsMax": 6, "busy": [], "busyLimit": 80, "cpuBusy": 20,
+        "takes": {"wholeHost": True, "exclusive": True, "model": True, "foreground": False},
+        "labels": [], "screen": {"state": "locked"}}
+
+
+def lane(kind="clean-vm", **options):
+    return {"run": {"command": ["test"], "isolation": {"kind": kind,
+                    "profile": "books-ui-v1" if kind == "clean-vm" else "cli-v1"}, **options}}
+
+
+def reading(parent, kind="clean-vm", **changes):
+    provider, profile = (VM if kind == "clean-vm" else ("users", "cli-v1"))
+    item = {"provider": provider, "profile": profile, "revision": 1, "ownership": "imported",
+            "verifiedAt": "2026-12-19T00:00:00Z", "capacity": 1, "paused": False,
+            "contract": dict(CONTRACT, gui=provider == "tart"), "state": "ready", "inUse": 0, "uncertain": 0}
+    placement = {**BUDGET, "version": 1, "vmInUse": 0, "memoryInUseGiB": 0, "memoryPressure": 1,
+                 "diskReservedGiB": 0, "diskTotalGiB": 200, "diskFreeGiB": 100}
+    return {**FREE, "environments": {"version": 1, "parentId": parent["id"], "revision": 1,
+                                     "registrations": [item]}, "environmentPlacement": placement, **changes}

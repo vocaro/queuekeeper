@@ -4760,10 +4760,18 @@ def diagnose(root):
               "once its maintenance is over, or the session that closed it is gone, any session runs "
               "`qk queue reopen`; its closer keeps it closed with `qk queue close --extend`")
     # Before a project's first landing, main has no configuration to be wrong (#10).
+    config = {}
     try: suites = unittest_lanes(config := config_at(root, MAIN)) if has_config(root, MAIN) else {}
     except ValueError as error:
         suites = {}
         found("configuration", f"origin/main's queue lanes cannot be read: {error}", "fix queuekeeper.json on main")
+    if config.get("lanes"):
+        from . import environment_doctor
+        try:
+            rows = environment_doctor.inspect_lanes(config, isolation.operator(root))
+            findings.extend(environment_doctor.attempt_findings(rows))
+        except (OSError, ValueError) as error:
+            found("environment diagnosis", str(error), "qk doctor --check-only")
     # Each waiting entry whose tree alone qk unittest refuses, as qk land now refuses before queuing: one queued
     # before that check, or by a toolkit without it.
     refusing = {}
