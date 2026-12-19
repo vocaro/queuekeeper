@@ -3,6 +3,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import time
 from unittest.mock import patch
 
 import host_isolation
@@ -55,6 +56,22 @@ class Journal(AdmissionMac):
                     self.registry, self.first, parent_id=self.registry.parent, dispatch="normal"), timeout=0): pass
         self.assertEqual(error.exception.attempt, record)
         self.assertEqual(self.provider.events.count("create"), 1)
+
+    def test_farm_survey_retains_the_journal_charge_without_provider_calls(self):
+        attempt = self.open()
+        record = attempt.record
+        before = list(self.provider.events)
+        inventory = host.environment_view(time.time(), 4)
+        self.assertEqual(self.provider.events, before)
+        self.assertEqual(inventory["reservedSlots"], record["slots"])
+        public = inventory["attempts"][0]
+        self.assertEqual((public["id"], public["admission"], public["state"]), (record["id"], record["admission"], "reserved"))
+        for key in ("source", "baselineId", "lease", "marker", "owner", "identity", "evidence"):
+            self.assertNotIn(key, public)
+        self.recover(attempt)
+        released = host.environment_view(time.time(), 4)
+        self.assertEqual(released["reservedSlots"], [])
+        self.assertEqual(released["attempts"][0]["state"], "released")
 
     def test_crash_at_each_provider_call(self):
         for n, operation in enumerate(("create", "observe", "run", "collect", "dispose")):

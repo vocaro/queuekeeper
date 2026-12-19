@@ -1244,7 +1244,10 @@ class EnvironmentClaim:
                                             admitted_width=width, guest_gui=self.guest_gui,
                                             attempt={"id": self.attempt_id, "dispatch": self.dispatch,
                                                      "owner": offload_host.environment_supervisor(), "slots": slots,
-                                                     "model": admission.model})
+                                                     "model": admission.model, "admission": admission.identity,
+                                                     "request": admission.request,
+                                                     "job": offload_host.environment_job(admission.origin,
+                                                                                         admission.wait_lane)})
         self.attempt = Attempt(self.registry, self.registry.attempt(self.attempt_id))
 
     def begin(self):
@@ -1448,6 +1451,8 @@ class Admission:
                       "sampledAt": time.time(), "waited": round(waited, 3), "refusal": self.refusal,
                       "reason": self.waiting, **({"origin": self.origin} if self.origin else {})}
             if self.wait_lane: record["lane"] = self.wait_lane
+            if self.environment is not None:
+                record["environment"] = {key: self.environment.registration[key] for key in ("provider", "profile")}
             if self.withdraw_owner: record["withdrawOwner"] = self.withdraw_owner
             with tempfile.NamedTemporaryFile("w", dir=folder, prefix=f".{self.request}.", delete=False) as stream:
                 staged = Path(stream.name)
@@ -3148,7 +3153,7 @@ def admission_report(hosts):
     return {"schemaVersion": 1, "hosts": hosts}
 
 
-def admissions_now(here_only=False, read_here=None, read_there=None, macs=None):
+def admissions_now(here_only=False, read_here=None, read_there=None, macs=None, include_paused=False):
     """{"schemaVersion": 1, "hosts": [...]}: this Mac's reading (offload_host.admissions_now) and, unless here_only,
     that of each of the farm's Macs that take work now (macs(), farm.active), in the farm's order, all asked at once
     over ssh, each within remote.ADMISSIONS_BUDGET seconds. Each of them carries its name in the farm (mac), its
@@ -3163,7 +3168,7 @@ def admissions_now(here_only=False, read_here=None, read_there=None, macs=None):
         here = unknown_host("this Mac", "here", f"its reading failed: {type(error).__name__}: {error}")
     hosts = [here]
     if here_only: return admission_report(hosts)
-    try: found = (macs or farm.active)()
+    try: found = (macs or (farm.read if include_paused else farm.active))()
     except ValueError as error: return admission_report([*hosts, unknown_host("the farm's other Macs", "farm", str(error))])
     if not found:
         hosts.append(unknown_host("the farm's other Macs", "farm", "the farm has no other Mac that takes work now", "notConfigured"))
@@ -3174,13 +3179,16 @@ def admissions_now(here_only=False, read_here=None, read_there=None, macs=None):
         except remote.Unavailable as error: reading = unknown_host(name, role, str(error))
         except Exception as error:  # noqa: BLE001 - a reading that fails is unknown, never idle
             reading = unknown_host(name, role, f"its reading failed: {type(error).__name__}: {error}")
-        return {**reading, "mac": mac["name"], "id": mac.get("id"), "ssh": mac["ssh"]}
+        return {**reading, "mac": mac["name"], "id": mac.get("id"), "ssh": mac["ssh"],
+                **({"paused": True} if mac.get("state") == farm.PAUSED else {})}
     readings = [None] * len(found)
     def one(index): readings[index] = ask(found[index])
     threads = [threading.Thread(target=one, args=(index,), daemon=True) for index in range(1, len(found))]
     for thread in threads: thread.start()
     one(0)
     for thread in threads: thread.join()
+    if include_paused and all(mac.get("state") == farm.PAUSED for mac in found):
+        hosts.append(unknown_host("the farm's other Macs", "farm", "the farm has no other Mac that takes work now", "notConfigured"))
     return admission_report(hosts + readings)
 
 

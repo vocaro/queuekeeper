@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import host_isolation  # noqa: F401
-from queuekeeper import cli, health, plugins, queue_views, readings, views
+from queuekeeper import cli, health, plugins, queue_views, readings, resources, views
+from test_support.environment_views import vm_host
 
 OBSERVED = {"devices": [
     {"name": "iPad", "state": "released", "connection": "connected", "transport": "wired", "mac": "worker", "here": False,
@@ -133,6 +135,80 @@ class Fleet(unittest.TestCase):
         found = views.fleet(None, lambda: views.macs(lambda: HOSTS, lambda: {"here": CALM}), failing(RuntimeError("no provider")))
         self.assertEqual((found["devices"]["error"], found["devices"]["devices"]), ("no provider", []))
         self.assertEqual(views.lines("fleet", found)[-2], "devices could not be read: no provider")
+
+
+class Environments(unittest.TestCase):
+    def answer(self, hosts, **options):
+        return views.macs(lambda: {"hosts": hosts}, lambda: {}, **options)
+
+    def test_optional_hosts_are_scoped_and_charges_are_counted_once(self):
+        native = HOSTS["hosts"][0]
+        local, remote = vm_host("here", "Local-UUID"), vm_host()
+        for hosts, expected in (([native], []), ([local], ["Local-UUID"]), ([native, remote], ["Worker-UUID"]),
+                                ([local, remote], ["Local-UUID", "Worker-UUID"])):
+            found = self.answer(hosts, previous=[])
+            profiles = [host["environmentView"]["profiles"][0] for host in found["hosts"] if "environmentView" in host]
+            self.assertEqual([profile["parentId"] for profile in profiles], expected)
+        found = self.answer([remote], previous=[])
+        self.assertIn("3 of 4 slots held", views.lines("macs", found)[0])
+        env = found["hosts"][0]["environmentView"]
+        self.assertEqual(env["capacity"], {"limit": 2, "used": 2})
+        self.assertEqual(env["profiles"][0]["state"], "uncertain")
+        self.assertNotIn("secret", json.dumps(found))
+        self.assertNotIn("/Users/private", json.dumps(found))
+        printed = io.StringIO()
+        with patch.dict(views.VIEWS, {"macs": lambda: found}), contextlib.redirect_stdout(printed):
+            self.assertEqual(cli.view("macs", True), 0)
+        self.assertEqual(json.loads(printed.getvalue()), found)
+
+    def test_kept_offline_paused_and_released(self):
+        remote = vm_host()
+        answer = self.answer([remote], previous=[])
+        fleet = views.fleet(read_macs=lambda: answer, read_devices=lambda: OBSERVED)
+        kept = views.kept()["fleet"]["environmentHosts"]
+        self.assertEqual(kept, views.environment_hosts(fleet["macs"]))
+        lost = self.answer([{key: value for key, value in remote.items() if key != "environmentInventory"} | {"state": "unknown"}], previous=kept)
+        env = lost["hosts"][0]["environmentView"]
+        self.assertEqual((env["state"], len(env["attempts"])), ("stale", 2))
+        stale = self.answer([vm_host(at=time.time() - 90)], previous=[])["hosts"][0]["environmentView"]
+        self.assertEqual(stale["state"], "stale")
+        paused = self.answer([{**remote, "paused": True}], previous=[])["hosts"][0]["environmentView"]
+        self.assertEqual(paused["profiles"][0]["state"], "paused")
+        released = self.answer([vm_host(states=("released", "released"))], previous=kept)["hosts"][0]["environmentView"]
+        self.assertEqual(released["capacity"]["used"], 0)
+        self.assertTrue(all(attempt["state"] == "released" for attempt in released["attempts"]))
+        readings.path().unlink(missing_ok=True)
+
+    def test_gate_matching_and_unknown_inventory(self):
+        found = self.answer([vm_host()], previous=[])["hosts"]
+        self.assertEqual(views.gate_environment(found, {"lane": "ui-0"}, "reader", "r1")["attempt"], "1" * 32)
+        self.assertEqual(views.gate_environment(found, {"lane": "ui-2"}, "reader", "r1")["state"], "waiting")
+        self.assertIsNone(views.gate_environment(found, {"lane": "native"}, "reader", "r1"))
+        bad = vm_host()
+        bad["environmentInventory"].pop("attempts")
+        self.assertEqual(self.answer([bad], previous=[])["hosts"][0]["environmentView"]["state"], "unknown")
+        hostile = vm_host()
+        hostile["environmentInventory"]["attempts"][0]["job"]["repository"] = "<script>alert(1)</script>"
+        answer = self.answer([hostile], previous=[])
+        self.assertNotIn("<script>", json.dumps(answer))
+        hostile["environmentInventory"]["registrations"][0]["profile"] = "<script>"
+        self.assertEqual(self.answer([hostile], previous=[])["hosts"][0]["environmentView"]["state"], "unknown")
+
+    def test_paused_parent_and_environment_only_reading(self):
+        mac = {"name": "worker", "ssh": "worker", "id": "Worker-UUID", "state": "paused"}
+        def survey(remote):
+            return resources.admissions_now(read_here=lambda: HOSTS["hosts"][0], read_there=lambda *_: remote,
+                                            macs=lambda: [mac], include_paused=True)
+        native = views.macs(lambda: survey(HOSTS["hosts"][0]), lambda: {}, previous=[])
+        self.assertEqual([one["state"] for one in native["hosts"]], ["observed", "notConfigured"])
+        vm = views.macs(lambda: survey(vm_host()), lambda: None, previous=[])
+        self.assertEqual(len(vm["hosts"]), 2)
+        self.assertTrue(vm["hosts"][1]["paused"])
+        readings.path().unlink(missing_ok=True)
+        self.addCleanup(readings.path().unlink, missing_ok=True)
+        result = views.fleet(read_macs=lambda: vm, read_devices=lambda: OBSERVED)
+        self.assertFalse(result["kept"])
+        self.assertEqual(readings.kept()["fleet"]["environmentHosts"], views.environment_hosts(vm))
 
 
 class Plumbing(unittest.TestCase):

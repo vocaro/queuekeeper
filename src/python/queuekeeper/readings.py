@@ -47,14 +47,24 @@ def write(change):
     os.replace(staged, place)
 
 
-def store_fleet(detail, devices, at=None):
+def store_fleet(detail, devices, at=None, environment_hosts=None):
     """Keep the Macs' readings, detail ({role: host_health.condition}, as read_detail gives them), and the devices'."""
-    write(lambda found: found.__setitem__("fleet", {"at": time.time() if at is None else at, "detail": detail, "devices": devices}))
+    def store(found):
+        previous = (found.get("fleet") or {}).get("environmentHosts")
+        environments = previous if environment_hosts is None else environment_hosts
+        found["fleet"] = {"at": time.time() if at is None else at, "detail": detail, "devices": devices,
+                          **({"environmentHosts": environments} if environments else {})}
+    write(store)
 
 
 def store_doctor(root, findings, at=None):
     """Keep doctor's findings for the queue at root."""
     write(lambda found: found.setdefault("doctor", {}).__setitem__(str(root), {"at": time.time() if at is None else at, "findings": findings}))
+
+
+def store_environments(hosts):
+    """Keep an environment survey even if the other host conditions could not be read."""
+    write(lambda found: found.setdefault("fleet", {"at": 0, "detail": None, "devices": None}).update(environmentHosts=hosts))
 
 
 def read_detail():
@@ -113,7 +123,7 @@ def lock():
 def refresh(roots, now=None):
     """Read the Macs and the devices, then each root's doctor, keeping each as soon as it is read, unless another
     process is reading them already. Returns whether this one read them."""
-    from . import merge_queue
+    from . import merge_queue, views
     with lock() as got:
         if not got: return False
         found = kept()
@@ -123,7 +133,9 @@ def refresh(roots, now=None):
             except Exception: detail = None  # noqa: BLE001 - the Macs are then unknown, as unread
             try: devices = read_devices()
             except Exception as error: devices = {"error": str(error)}  # noqa: BLE001
-            store_fleet(detail, devices)
+            try: environments = views.environment_hosts(views.macs(read_conditions=lambda: detail))
+            except Exception: environments = None  # noqa: BLE001 - retain the last observation
+            store_fleet(detail, devices, environment_hosts=environments)
         for root in roots:
             if now - (((found.get("doctor") or {}).get(str(root)) or {}).get("at") or 0) <= DOCTORED: continue
             try: findings = merge_queue.diagnose(root)[0]

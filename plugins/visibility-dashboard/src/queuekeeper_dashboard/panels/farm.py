@@ -56,7 +56,10 @@ def current():
         if not STATE["busy"] and time.time() - STATE["at"] > FRESH:
             STATE["busy"] = True
             threading.Thread(target=refresh, daemon=True).start()
-        return STATE["reading"], STATE["at"], STATE["error"]
+        found = STATE["reading"]
+        if found:
+            found = {**found, "hosts": views.age_environment_hosts(found.get("hosts", []), lost=bool(STATE["error"]))}
+        return found, STATE["at"], STATE["error"]
 
 
 def host(found, names=None):
@@ -65,19 +68,23 @@ def host(found, names=None):
     limits = found.get("limits") or {}
     projects = {holder.get("identity"): project_of(holder) for holder in found.get("holders") or []}
     return {"name": found.get("name"), "role": found.get("role"), "state": found.get("state"),
+            **({"paused": True} if found.get("paused") else {}),
             "reasons": found.get("reasons") or [], "load": found.get("condition"),
             # The core's judgments of it (views.macs).
             "standing": found.get("standing"), "holdingBack": found.get("holdingBack") or [], "overLimit": found.get("overLimit"),
             # Each slot in order: whether it is held, the project of the work holding it, and whether it is guaranteed.
-            "cells": [{"held": bool(slot.get("holder")), "project": projects.get(slot.get("holder")),
-                       "guaranteed": bool(slot.get("guaranteed"))} for slot in slots],
-            "slots": {"used": sum(1 for slot in slots if slot.get("holder")), "guaranteed": limits.get("slots"),
+            **({"environmentView": found["environmentView"]} if "environmentView" in found else {}),
+            "cells": [{"held": bool(slot.get("holder") or slot.get("environmentReserved")), "project": projects.get(slot.get("holder")),
+                       "guaranteed": bool(slot.get("guaranteed")), **({"environmentReserved": True} if slot.get("environmentReserved") and not slot.get("holder") else {})} for slot in slots],
+            "slots": {"used": sum(1 for slot in slots if slot.get("holder") or slot.get("environmentReserved")), "guaranteed": limits.get("slots"),
                       "most": limits.get("slotsMax") or len(slots)},
             "holders": [{"id": names.get(holder.get("identity"), holder.get("identity")), "label": holder.get("label"), "heldSeconds": holder.get("heldSeconds"), "project": project_of(holder),
                          "slots": len(holder.get("slots") or []), "wholeHost": bool(holder.get("wholeHost")),
                          "exclusive": bool(holder.get("exclusive"))} for holder in found.get("holders") or []],
             "waiters": [{"id": names.get(waiter.get("request") or waiter.get("identity"), waiter.get("request") or waiter.get("identity")), "label": waiter.get("label"), "waitedSeconds": waiter.get("waitedSeconds"), "project": project_of(waiter),
-                         "reason": waiter.get("reason"), "brief": waiter.get("brief")} for waiter in found.get("waiters") or []]}
+                         "reason": waiter.get("reason"), "brief": waiter.get("brief"),
+                         **({key: waiter[key] for key in ("environment", "environmentJob") if key in waiter}
+                            if waiter.get("environment") else {})} for waiter in found.get("waiters") or []]}
 
 
 def admission(reading, role, identifier, names=None):
@@ -88,21 +95,53 @@ def admission(reading, role, identifier, names=None):
     fields = ("identity", "request", "label", "pid", "start", "origin", "process", "kind", "model", "slots",
               "wholeHost", "exclusive", "admittedAt", "heldSeconds", "waitedSeconds", "position", "queued",
               "refusal", "reason", "sampledSeconds", "stale", "away", "lastAskedSeconds", "holdsBack",
-              "stranded", "cpuPercent", "progress", "admissionKind", "brief")
+              "stranded", "cpuPercent", "progress", "admissionKind", "brief", "environment", "lane")
     for host_ in (reading or {}).get("hosts", []):
-        if host_.get("role") != role: continue
+        inventory = host_.get("environmentView") or {}
+        if role not in (host_.get("role"), host_.get("id"), inventory.get("parentId")) or not role: continue
+        attempts = inventory.get("attempts", [])
+        guest = next((one for one in attempts if identifier == one["id"]), None)
+        if guest:
+            return {"id": identifier, "host": host_.get("name"), "role": role, "state": "guest", "guest": guest,
+                    "inventoryState": inventory.get("state"),
+                    "parentObserved": bool(guest.get("admission")) and any(one.get("identity") == guest["admission"]
+                                                                                 for one in host_.get("holders") or [])}
         for collection, state in (("holders", "running"), ("waiters", "waiting")):
             for found in host_.get(collection) or []:
                 identity = found.get("request") or found.get("identity")
                 if identifier not in (found.get("identity"), found.get("request"), names.get(identity), names.get(found.get("identity"))): continue
+                guest = next((one for one in attempts if identity in (one.get("admission"), one.get("request"))), None)
                 return {**{field: found[field] for field in fields if field in found},
+                        **({"guest": guest, "inventoryState": inventory.get("state"), "role": role} if guest else {}),
                         "id": names.get(identity, identifier), "host": host_.get("name"), "state": state}
+        guest = next((one for one in attempts if identifier in (one.get("admission"), one.get("request"))), None)
+        if guest:
+            return {"id": identifier, "host": host_.get("name"), "role": role, "state": "guest", "guest": guest,
+                    "inventoryState": inventory.get("state"), "parentObserved": False}
     return {"id": identifier, "state": "missing"}
 
 
 def data(repository, query, flow=None):
     """The Farm tab's answer (facts) with what the page draws in its words (present)."""
-    return present(facts(repository, query, flow), getattr(repository, "name", None))
+    answer = facts(repository, query, flow)
+    if repository and (detail := answer.get("admission")): guest_gate(detail, [repository])
+    return present(answer, getattr(repository, "name", None))
+
+
+def guest_gate(detail, repositories):
+    """An active gate can supply its exact link and log; the durable attempt supplies the job identity."""
+    from . import load
+    job = (detail.get("guest") or {}).get("job") or {}
+    repository = next((one for one in repositories if one.name == job.get("repository")), None)
+    if repository is None or not job.get("round") or not job.get("lane"): return
+    queue = load("queue")
+    current = queue.data(repository, {}).get("round") or {}
+    if current.get("name") != job["round"]: return
+    guest = detail["guest"]
+    gates = [gate for gate in current.get("gates") or [] if gate.get("environmentAttempt") == guest["id"]]
+    if not gates and guest["state"] != "released":
+        gates = [gate for gate in current.get("gates") or [] if gate.get("lane") == job["lane"] and not gate.get("waiting")]
+    if len(gates) == 1: detail["gate"] = gates[0]
 
 
 def facts(repository, query, flow=None):
@@ -126,7 +165,9 @@ def everywhere(repositories, query):
     repository's."""
     from . import load
     queue = load("queue")
-    return present(facts(None, query, None if query.get("admission") else queue.flow_map(queue.everywhere(repositories, {}))), None)
+    answer = facts(None, query, None if query.get("admission") else queue.flow_map(queue.everywhere(repositories, {})))
+    if detail := answer.get("admission"): guest_gate(detail, repositories)
+    return present(answer, None)
 
 
 def summary(repository):
@@ -192,6 +233,8 @@ def work(found, host_, repository, running):
              "projectTitle": found.get("project") or "No project recorded",
              "link": words.to_admission(repository, host_.get("role"), found["id"]) if found.get("id") else None}
     reason, brief = found.get("reason"), found.get("brief")
+    if environment := found.get("environment"):
+        shown["title"] += " · VM " + environment["profile"] if environment.get("provider") == "tart" else ""
     if not running and reason and brief:
         shown["brief"] = f"Waiting: {brief[:1].upper()}{brief[1:]}"
         if brief != reason: shown["why"] = reason
@@ -242,6 +285,48 @@ def condition_words(found, where, holding=(), over=False):
     return shown
 
 
+PHASES = {"reserved": "Reserved", "preparing": "Preparing guest", "ready": "Guest ready", "running": "Running",
+          "collecting": "Collecting evidence", "disposing": "Verifying disposal", "released": "Released",
+          "quarantined": "Cleanup quarantined"}
+PROFILE_STATES = {"ready": "Ready", "pending": "Pending verification", "full": "Full", "uncertain": "Cleanup uncertain",
+                  "paused": "Paused", "draining": "Paused · draining", "incompatible": "Incompatible",
+                  "blocked": "Temporarily blocked", "stale": "Stale"}
+
+
+def guest_words(guest, host_, inventory):
+    job = guest.get("job") or {}
+    stale = inventory.get("state") != "observed"
+    status = PHASES[guest["state"]]
+    return {**guest, "title": "Guest " + guest["id"][:8], "status": ("Last seen: " if stale else "") + status,
+            "jobSaid": " / ".join(value for value in (job.get("repository"), job.get("lane")) if value) or "Job unknown",
+            "elapsed": words.span(guest["elapsedSeconds"]), "warning": stale or guest["state"] == "quarantined",
+            "link": words.to_admission(None, guest.get("parentId") or host_.get("role"), guest["id"])}
+
+
+def environments_words(found):
+    inventory = found.get("environmentView")
+    if not inventory: return None
+    if inventory.get("state") == "observed" and not inventory.get("profiles"): return None
+    capacity = inventory.get("capacity")
+    slots = (f"{capacity['used']} of {capacity['limit']} VM slots used" if capacity else "VM capacity unknown")
+    if inventory.get("state") != "observed": slots = "Last reading · " + slots if capacity else slots
+    profiles = []
+    for profile in sorted(inventory.get("profiles", []), key=lambda item: item["profile"]):
+        guests = [guest_words(one, found, inventory) for one in inventory.get("attempts", [])
+                  if one["profile"] == profile["profile"] and one["state"] != "released"]
+        contract = profile["contract"]
+        profiles.append({"name": profile["profile"], "status": PROFILE_STATES[profile["state"]],
+                         "sub": " · ".join(value for value in (contract.get("os"), contract.get("toolchain"),
+                                                 f"contract v{contract['version']}", f"revision {profile['revision']}") if value),
+                         "capacity": f"{profile['inUse']} of {profile['capacity']} reserved",
+                         "verified": ["Verified ", profile["verifiedAt"]] if profile.get("verifiedAt") else None,
+                         "warning": profile["state"] != "ready", "reason": profile.get("reason"), "next": profile.get("next"),
+                         "empty": "No active guests" if profile["inUse"] == 0 else "Guest details unavailable",
+                         "guests": guests})
+    return {"slots": slots, "reason": inventory.get("reason"), "next": inventory.get("next"), "profiles": profiles,
+            "fold": len(profiles) > 3, "foldTitle": words.plural(len(profiles), "VM profile")}
+
+
 def host_words(found, repository):
     """A Mac as its card draws it."""
     load = found.get("load") or {}
@@ -252,14 +337,16 @@ def host_words(found, repository):
     slots = found.get("slots") or {}
     named = {"laptop": "laptop", "desktop": "desktop"}.get(hardware.get("kind"), "Mac")
     return {**found, "read": read_, "standing": standing, "icon": icon(hardware.get("kind"), standing, f"{named}, {standing}"),
-            "model": hardware.get("model"), "stateSaid": None if read_ else found.get("state"),
+            "model": hardware.get("model"), "stateSaid": "Paused" if found.get("paused") else None if read_ else found.get("state"),
             "slotsSaid": f"{slots.get('used')} of {slots.get('most')} slots" if read_ else None,
             "guaranteedSaid": f"{slots['guaranteed']} always open, underlined" if read_ and slots.get("guaranteed") else None,
-            "cells": [{**cell, "title": (f"{cell.get('project') or 'Work with no project'} holds this slot" if cell.get("held") else "Free")
+            "cells": [{**cell, "title": ("Environment reservation remains charged" if cell.get("environmentReserved") else
+                       f"{cell.get('project') or 'Work with no project'} holds this slot" if cell.get("held") else "Free")
                        + (", always open" if cell.get("guaranteed") else "")} for cell in found.get("cells") or []],
             "condition": condition_words(found.get("load"), where, found.get("holdingBack") or (), found.get("overLimit")),
             "holders": [work(one, found, repository, True) for one in found.get("holders") or []],
             "waiters": [work(one, found, repository, False) for one in found.get("waiters") or []],
+            "environments": environments_words(found),
             "empty": "Nothing is running or waiting." if read_ else None}
 
 
@@ -311,6 +398,21 @@ def admission_words(found):
     if found.get("state") == "missing":
         return {**shown, "missing": "This request is no longer in the latest farm reading. It may have finished, withdrawn, "
                                     "or moved to another Mac."}
+    guest = found.get("guest")
+    if found.get("state") == "guest":
+        job = guest.get("job") or {}
+        shown_guest = guest_words(guest, found, {"state": found.get("inventoryState")})
+        gate = found.get("gate") or {}
+        rows = [("Host", found.get("host"), None), ("Profile", guest["profile"], None),
+                ("Revision", guest["profileRevision"], None), ("Status", shown_guest["status"], None),
+                ("Elapsed", shown_guest["elapsed"], None), ("Repository", job.get("repository"), words.to_panel("queue", job.get("repository"))),
+                ("Round", job.get("round"), None), ("Lane", job.get("lane"), None),
+                ("Admission", guest.get("admission"), words.to_admission(None, found.get("role"), guest.get("admission")) if found.get("parentObserved") else None),
+                ("Gate", gate.get("name"), words.to_gate(job.get("repository"), gate.get("role"), job.get("round"))),
+                ("Output", gate.get("log"), words.to_log(job.get("repository"), gate.get("log"))),
+                ("Next check on the parent Mac", "qk doctor --check-only" if guest["state"] == "quarantined" else
+                 "qk farm vm list --json" if shown_guest["warning"] else None, None)]
+        return {**shown, "heading": "VM guest details", "title": shown_guest["title"], "facts": words.facts(rows)}
     rows = [("Host", found.get("host")), ("Status", "Waiting" if waiting else "Running"),
             ("Elapsed", words.span(elapsed) if words.number(elapsed) else None),
             ("Admission", KINDS.get(found.get("admissionKind"))), ("Process", found.get("process")),
@@ -321,6 +423,11 @@ def admission_words(found):
             ("Repository", origin.get("repository")), ("Branch", origin.get("branch")), ("Worktree", origin.get("worktree")),
             ("Session", origin.get("session")), ("Origin Mac", origin.get("mac"))]
     shown.update(title=found.get("label") or "Unnamed work", facts=words.facts([(label, text, None) for label, text in rows]))
+    if guest:
+        shown["facts"] += words.facts([("VM guest", guest["profile"] + " · " + guest["id"][:8],
+                                       words.to_admission((guest.get("job") or {}).get("repository"), found.get("role"), guest["id"]))])
+    elif environment := found.get("environment"):
+        shown["facts"] += words.facts([("VM profile", environment["profile"], None)])
     if waiting:
         sampled = found.get("sampledSeconds")
         shown["waitingWhy"] = {"heading": "Why it is waiting", "text": found.get("reason") or "No wait reason was recorded.",
@@ -331,7 +438,7 @@ def admission_words(found):
     return shown
 
 
-def flow_words(model, repository):
+def flow_words(model, repository, hosts=()):
     """The flow map (queue.flow_map) in the order and words the page draws it: who has entries in the queues, the
     queues, the rounds' gates, the Macs they run on and main. Each column follows the one to its right, so that the
     lines between them run level rather than crossing: the gates in the order of the Macs they run on (one waiting
@@ -339,6 +446,11 @@ def flow_words(model, repository):
     them and no gate share one node. Each edge says whether dots travel it, while a worker moves its queue."""
     key = lambda gate: (gate.get("repository"), gate.get("role"))
     macs, moving, back = model.get("macs") or [], model.get("moving"), model.get("back")
+    by_host = {host.get("role"): host for host in hosts}
+    placements = {}
+    for gate in model.get("gates") or []:
+        if placement := views.gate_environment(hosts, gate, gate.get("repository"), gate.get("round"), model["gates"]):
+            placements[key(gate)] = placement
     single = len(model.get("queues") or []) == 1
     def mac_of(gate):
         return next((at for at, mac in enumerate(macs) if any(key(one) == key(gate) for one in mac.get("gates") or [])), len(macs))
@@ -380,21 +492,56 @@ def flow_words(model, repository):
     for one in gates:
         role_name = one.get("name") or words.role_name(one.get("role"))
         doing = "waiting for a Mac" if one.get("waiting") else one.get("phase") or "running"
+        placement = placements.get(key(one)) or {}
+        waiting = one.get("waiting")
+        if placement.get("state") == "waiting":
+            doing, waiting = "Waiting for VM " + placement["profile"], placement.get("reason") or "Waiting for VM"
+        elif placement.get("state") == "unknown":
+            doing, waiting = "VM placement unknown", placement["reason"]
+        elif placement.get("attempt"):
+            doing = ("" if placement["fresh"] else "Last seen: ") + PHASES[placement["state"]]
+            waiting = None
+        sub = doing if placement.get("state") in ("waiting", "unknown") else " · ".join(
+            part for part in (None if single or one.get("role") == "batch" else role_name, one.get("lane"), doing) if part)
         shown_gates.append({**one, "key": "\n".join(map(str, key(one))), "title": role_name if single else one.get("repository"),
-                            "sub": " · ".join(part for part in (None if single or one.get("role") == "batch" else role_name, one.get("lane"), doing) if part),
-                            "tip": ("" if single else f"{one.get('repository')}: ") + (one.get("waiting") or role_name),
+                            "sub": sub,
+                            "tip": ("" if single else f"{one.get('repository')}: ") + (waiting or doing if placement else waiting or role_name),
                             "link": words.to_gate(one.get("repository"), one.get("role"), one.get("round")),
-                            "live": bool(moving and not one.get("waiting")), "onQueue": one.get("repository") in by_name})
+                            "waiting": waiting, "live": bool(moving and not waiting and (not placement or
+                                       placement.get("fresh") and placement.get("state") in ("preparing", "ready", "running", "collecting", "disposing"))),
+                            "onQueue": one.get("repository") in by_name})
     live_gate = {shown["key"]: shown["live"] for shown in shown_gates}
     shown_macs = []
     for one in macs:
         read_ = one.get("state") == "observed"
-        edges = ["\n".join(map(str, key(gate))) for gate in one.get("gates") or []]
-        shown_macs.append({**one, "read": read_, "short": str(one.get("name")).split(" (")[0],
+        edges = ["\n".join(map(str, key(gate))) for gate in one.get("gates") or [] if key(gate) not in placements]
+        host_ = by_host.get(one.get("role"), {})
+        environments = environments_words(host_)
+        children = []
+        if environments:
+            omitted = 0
+            for profile in environments["profiles"]:
+                if not profile["guests"] and len(children) >= 3:
+                    omitted += 1
+                    continue
+                children.append({"title": "VM " + profile["name"], "sub": profile["status"], "kind": "profile",
+                                 "tip": profile["reason"] or profile["name"], "edges": []})
+                for guest in profile["guests"]:
+                    guest_edges = ["\n".join(map(str, gate)) for gate, placement in placements.items()
+                                   if placement.get("attempt") == guest["id"] and placement.get("host") == one.get("role")]
+                    children.append({"title": guest["title"], "sub": guest["status"], "kind": "guest", "link": guest["link"],
+                                     "tip": guest["jobSaid"] + " · " + guest["status"],
+                                     "edges": [{"gate": edge, "live": live_gate[edge]} for edge in guest_edges]})
+            if omitted:
+                children.append({"title": words.plural(omitted, "more VM profile"), "sub": "See Mac card", "kind": "profile", "edges": []})
+            if not children and environments["reason"]:
+                children.append({"title": "VM inventory", "sub": environments["reason"], "kind": "profile", "edges": []})
+        shown_macs.append({**one, "read": read_, "short": str(one.get("name")).split(" (")[0] + (" · paused" if host_.get("paused") else ""),
                            "cells": min(MOST_CELLS, one.get("most") or 0) if read_ else 0,
                            "usedSaid": f"{one.get('used')} of {one.get('most')}" if read_ else None,
                            "stateSaid": None if read_ else one.get("state"), "running": bool(one.get("gates")),
-                           "edges": [{"gate": edge, "live": live_gate[edge]} for edge in edges if edge in live_gate]})
+                           "edges": [{"gate": edge, "live": live_gate[edge]} for edge in edges if edge in live_gate],
+                           "children": children})
     return {"single": single, "queues": shown_queues, "agents": shown_agents, "gates": shown_gates, "macs": shown_macs,
             "back": back, "landed": model.get("landed"), "moving": moving,
             "heads": {"agents": "AGENTS", "queue": "QUEUE" if single else "QUEUES", "round": "ROUND" if single else "ROUNDS",
@@ -411,7 +558,7 @@ def present(answer, repository=None):
     """answer (facts) with what the page draws in its words: each Mac's card, the devices, the flow map, one
     admission's own page when it was asked for, and when the Macs were read."""
     shown = {**answer, "devices": devices_words(answer.get("deviceRecord")),
-             "flow": flow_words(answer["flow"], repository) if answer.get("flow") else None,
+             "flow": flow_words(answer["flow"], repository, answer.get("hosts") or []) if answer.get("flow") else None,
              "macs": [host_words(found, repository) for found in answer["hosts"]] if answer.get("hosts") is not None else None,
              "macsMissing": None if answer.get("hosts") is not None else answer.get("error") or "Reading the Macs…",
              "read": ["Every project's work on each Mac. Read ", words.at(answer["readAt"], "ago"), "."

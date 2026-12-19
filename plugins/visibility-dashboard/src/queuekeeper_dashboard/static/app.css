@@ -90,6 +90,8 @@ h3.label { margin-top: 12px; }
 .flow-map .node.back { fill: var(--bad-bg); stroke: var(--bad); stroke-dasharray: 4 3; }
 .flow-map .node.held { stroke: var(--bad); stroke-width: 1.5; }
 .flow-map .node.main { fill: var(--good-bg); stroke: var(--good); }
+.flow-map .node.profile { stroke-dasharray: 3 3; }
+.flow-map .node.guest { stroke: var(--accent); }
 .flow-map a:hover .node, .flow-map a:focus-visible .node { stroke: var(--accent); stroke-width: 2; }
 .flow-map a:focus { outline: none; }
 .flow-map .cell { fill: none; stroke: var(--muted); stroke-dasharray: 2 2; } .flow-map .cell.held { fill: var(--accent); stroke: none; }
@@ -215,6 +217,19 @@ a.tag:hover { color: var(--text); }
 .dot.good { background: var(--good); } .dot.unknown { background: var(--note); }
 .macgrid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; margin-top: 12px; }
 .macside { min-width: 0; }
+.vm-inventory { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; min-width: 0; }
+.farm-macs:has(.vm-inventory) { align-items: start; }
+.vm-profiles, .vm-guests { list-style: none; padding: 0; margin: 8px 0 0; }
+.vm-profile { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 7px; min-width: 0; }
+.vm-profile p { margin: 4px 0; }
+.vm-heading { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.vm-heading b { flex: 1 1 90px; min-width: 0; }
+.vm-glyph { color: var(--accent); font-size: 16px; }
+.vm-guest { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 3px 8px; padding: 6px 0 6px 9px; border-left: 2px solid var(--line); text-decoration: none; }
+.vm-guest b { text-decoration: underline; }
+.vm-guests li + li { margin-top: 5px; }
+.vm-guest span:nth-child(2) { text-align: right; }
+.vm-guest:focus-visible, .vm-inventory summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .macside .spark { height: 40px; }
 .signals { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 /* A Mac short of memory: a lead line, swap as a meter, the largest processes as rows, and what to free. */

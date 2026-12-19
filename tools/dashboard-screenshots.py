@@ -48,6 +48,7 @@ import argparse
 from contextlib import contextmanager
 import base64
 import copy
+from datetime import datetime, timezone
 import html
 import json
 import math
@@ -276,12 +277,36 @@ PANELS["history"]["daily"] = [
      "gateShares": [round(0.85 + ((back * 7 + step) % 9) / 20, 2) for step in range(4)]} for back in range(13, -1, -1)]
 # The Farm tab's flow map is drawn from the queues' answers when the page asks (everywhere, App).
 PANELS["farm"]["flow"] = None
+# A registered, stopped baseline and two disposable guests beneath the remote Mac. The other Mac runs natively.
+# Draw the same public facts as a receiver's survey; no real inventory is read by the screenshot tool.
+def vm_fixture():
+    contract = {"version": 1, "os": "macOS-27", "toolchain": "Xcode-27", "runnerProtocol": 1, "network": "none", "gui": True}
+    stamp = lambda seconds: datetime.fromtimestamp(ago(seconds), timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    profile = lambda name, used: {"provider": "tart", "profile": name, "revision": 3, "contract": contract,
+                                  "ownership": "managed", "capacity": 2, "inUse": used, "uncertain": 0,
+                                  "paused": False, "verifiedAt": stamp(3600)}
+    guest = lambda identifier, state, job, slots, seconds: {"id": identifier, "provider": "tart", "profile": "reader-ui", "profileRevision": 3,
+        "state": state, "job": job, "slots": slots, "beganAt": stamp(seconds), "changedAt": stamp(12)}
+    placement = {"version": 1, "profiles": {name: {"slots": 2, "memoryGiB": 4, "diskGiB": 20} for name in ("tart:reader-ui", "tart:cli-v1")},
+                 "vmCount": 2, "vmInUse": 2, "memoryGiB": 32, "memoryInUseGiB": 8, "memoryPressure": 1,
+                 "diskMarginGiB": 20, "diskReservedGiB": 40, "diskTotalGiB": 1000, "diskFreeGiB": 700}
+    return {"version": 1, "parentId": "Studio-Sample", "revision": 3, "observedAt": ago(4), "placement": placement,
+            "registrations": [profile("reader-ui", 2), profile("cli-v1", 0)],
+            "attempts": [guest("8f2" + "a" * 29, "running", {"repository": REPOSITORY, "round": ROUND, "lane": "gate"}, [0, 1], 252),
+                         guest("e19" + "b" * 29, "collecting", {"repository": "harbor-mac", "lane": "smoke"}, [2, 3], 184)]}
+
+NOTES = time.strftime("%Y%m%d-%H%M%S", time.localtime(ago(95))) + "-51f0c3e8"
+PANELS["farm"]["hosts"][1]["environmentInventory"] = vm_fixture()
+PANELS["farm"]["hosts"][1]["waiters"][1].update(environment={"provider": "tart", "profile": "reader-ui"}, lane="gate",
+    origin={"repository": "fieldnotes", "queue": "round " + NOTES}, reason="The physical Mac's VM limit is full.")
 # Each Mac as the macs view judges it (views.macs), as farm.refresh keeps it: its standing, what holds work back
 # there, whether its CPU is over its limit, and each holder's and waiter's admission kind and brief.
 JUDGED = views.macs(lambda: {"hosts": [{key: value for key, value in found.items() if key != "load"} for found in PANELS["farm"]["hosts"]]},
-                    lambda: {found["role"]: found["load"] for found in PANELS["farm"]["hosts"]})
+                    lambda: {found["role"]: found["load"] for found in PANELS["farm"]["hosts"]},
+                    **({"previous": [], "now": NOW} if hasattr(views, "environment_hosts") else {}))
 for found, judged in zip(PANELS["farm"]["hosts"], JUDGED["hosts"]):
-    found.update({key: judged[key] for key in ("standing", "holdingBack", "overLimit", "holders", "waiters") if key in judged})
+    found.pop("environmentInventory", None)
+    found.update({key: judged[key] for key in ("standing", "holdingBack", "overLimit", "holders", "waiters", "environmentView") if key in judged})
 # The Trends tab's samples are drawn at random, as real work is uneven, from a seed, so that every run draws the same.
 RNG = random.Random(2026)
 
@@ -391,7 +416,6 @@ LOGS = [{"name": "worker.log", "size": 48213, "modified": ago(3)},
 
 
 ORBIT = time.strftime("%Y%m%d-%H%M%S", time.localtime(ago(431))) + "-9e21b4c0"
-NOTES = time.strftime("%Y%m%d-%H%M%S", time.localtime(ago(95))) + "-51f0c3e8"
 LEVEL = {"id": "qk0420-level-select", "state": "testing", "subject": "Remember the last level played",
          "branch": "codex/level-select", "submitted": ago(980), "by": "Codex",
          "landing": {"from": ago(-60), "to": ago(-150), "rounds": 1, "basis": []}}
@@ -499,6 +523,9 @@ def presented(tab, answer, *arguments, **options):
 def everywhere(tab, query, data=MADE_UP):
     """What a tab is answered for every repository at once, from each one's made-up answer."""
     if tab == "farm":  # the Macs are every project's already; the flow map is every repository's queue
+        if query.get("admission"):
+            detail = panels.load("farm").admission({"hosts": PANELS["farm"]["hosts"]}, query.get("host"), query["admission"])
+            return presented("farm", {**PANELS["farm"], "admission": detail, "flow": None})
         queue = panels.load("queue")
         return presented("farm", {**PANELS["farm"], "flow": queue.flow_map(queue.combine([(name, found["queue"], None) for name, found in data.items()]))})
     if tab == "about": return panels.load("about").answer()

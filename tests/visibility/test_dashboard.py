@@ -169,6 +169,47 @@ class QueueDetails(unittest.TestCase):
 
 
 class Panels(Fixture):
+    def test_registered_vm_guests_route_to_their_parent_and_keep_admission_links(self):
+        from test_support.environment_views import vm_host
+        remote = vm_host()
+        found = views.macs(lambda: {"hosts": [remote]}, lambda: {}, previous=[])
+        host = farm.host(found["hosts"][0])
+        model = {"queues": [{"name": "reader", "worker": True, "waiting": 0, "testing": 3}], "moving": True,
+                 "macs": [{"name": "Mac", "role": "worker", "state": "observed", "used": 3, "most": 4,
+                           "gates": [{"repository": "reader", "role": "native"}]}],
+                 "gates": [{"repository": "reader", "role": role, "lane": lane, "round": "r1"}
+                           for role, lane in (("batch", "ui-0"), ("stacked", "ui-1"), ("third", "ui-2"), ("native", "native"))]}
+        answer = farm.present({"hosts": [host], "flow": model, "deviceRecord": {"devices": [{"name": "Phone", "kind": "iphone"}]}})
+        card = answer["macs"][0]
+        self.assertEqual(card["slotsSaid"], "3 of 4 slots")
+        self.assertEqual(card["environments"]["slots"], "2 of 2 VM slots used")
+        guests = card["environments"]["profiles"][0]["guests"]
+        self.assertEqual([one["status"] for one in guests], ["Running", "Cleanup quarantined"])
+        mac = answer["flow"]["macs"][0]
+        self.assertEqual(mac["edges"], [{"gate": "reader\nnative", "live": True}])
+        self.assertEqual([one["edges"] for one in mac["children"] if one["kind"] == "guest"],
+                         [[{"gate": "reader\nbatch", "live": True}], [{"gate": "reader\nstacked", "live": False}]])
+        waiting = next(one for one in answer["flow"]["gates"] if one["role"] == "third")
+        self.assertIn("Waiting for VM reader-ui", waiting["sub"])
+        self.assertIn("VM limit is full", waiting["tip"])
+        self.assertEqual(len(answer["devices"]["devices"]), 1)
+        link = guests[0]["link"]
+        detail = farm.admission_words(farm.admission(found, link["host"], link["admission"]))
+        self.assertEqual(detail["heading"], "VM guest details")
+        self.assertIn("reader-ui", [fact["text"] for fact in detail["facts"]])
+        lost = {**remote, "state": "unknown"}
+        lost.pop("environmentInventory")
+        stale = views.macs(lambda: {"hosts": [lost]}, lambda: {}, previous=views.environment_hosts(found))
+        last = farm.present({"hosts": [farm.host(stale["hosts"][0])], "flow": model, "deviceRecord": None})
+        stale_guests = last["macs"][0]["environments"]["profiles"][0]["guests"]
+        self.assertEqual(stale_guests[1]["status"], "Last seen: Cleanup quarantined")
+        self.assertFalse(any(edge["live"] for one in last["flow"]["macs"][0]["children"] for edge in one["edges"]))
+        released = views.macs(lambda: {"hosts": [vm_host(states=("released", "released"))]}, lambda: {}, previous=[])
+        card = farm.host_words(farm.host(released["hosts"][0]), None)
+        self.assertEqual(card["environments"]["profiles"][0]["guests"], [])
+        detail = farm.admission_words(farm.admission(released, link["host"], link["admission"]))
+        self.assertIn("Released", [fact["text"] for fact in detail["facts"]])
+
     def test_the_panels_are_found_by_name_in_tab_order_with_a_script_each(self):
         self.assertEqual([(panel["name"], panel["title"]) for panel in panels.listed()],
                          [("queue", "Now"), ("farm", "Farm"), ("history", "Trends"), ("activity", "Activity"), ("logs", "Logs"), ("about", "About")])
