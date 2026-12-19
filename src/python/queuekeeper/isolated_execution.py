@@ -277,7 +277,7 @@ def stage(directory, workload):
     return guest_environment(directory, workload)
 
 
-def guest_main(workload, directory):
+def guest_main(workload, directory, *, desktop=False):
     """Trusted guest entry after staging, in a fresh process with guest_environment, never on the supervisor."""
     from . import cli
     global _guest_lane
@@ -290,7 +290,7 @@ def guest_main(workload, directory):
                        *((item.name, item.tree) for item in workload.siblings)]:
         if not clean_tree(directory / name, tree.commit):
             raise isolation.Invalid(f'wrong staged isolated tree: {name}')
-    _guest_lane = (root, workload.lane, workload.requirement)
+    _guest_lane = (root, workload.lane, workload.requirement, desktop)
     try:
         return cli.main(['--project', str(root), 'run', '--here',
                          *(['--expect', str(workload.expect)] if workload.expect is not None else []),
@@ -305,7 +305,13 @@ def guest_selected(root, name, required):
 
 def guest_config(root, project):
     if _guest_lane and _guest_lane[0] == root:
-        project['lanes'][_guest_lane[1]].pop('isolation', None)
+        lane = project['lanes'][_guest_lane[1]]
+        lane.pop('isolation', None)
+        if _guest_lane[3]:
+            # The pinned console runner already holds these guards through setup, work and collection.
+            # Do not acquire the native SSH/workstation lease or try to wake a sleeping guest.
+            for key in ('foreground', 'display', 'unlockedScreen', 'apps', 'holdReason'):
+                lane.pop(key, None)
         project.get('queue', {}).get('reuseGate', {}).pop(_guest_lane[1], None)
     return project
 
@@ -489,11 +495,12 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
         raise isolation.Invalid('receiving registration does not meet the workload requirement')
     lane = project['lanes'][workload.lane]
     needs = remote.lane_needs({workload.lane: {**lane, 'isolation': request._asdict()}}, workload.lane)
-    if needs['guest_gui']:
+    if not compatible(backend, registration, lane, needs['guest_gui']):
         raise isolation.Unavailable('guest desktop execution requires a compatible GUI executor')
+    if needs['guest_gui']: backend.select_desktop(registration)
     registry = host.EnvironmentRegistry(parent=mac['id'], adapter=ExecutionAdapter(backend, workload))
     claim = resources.EnvironmentClaim(registry, registration, parent_id=mac['id'], labels=needs['labels'],
-                                       dispatch=dispatch)
+                                       guest_gui=needs['guest_gui'], dispatch=dispatch)
     limit = lane.get('timeout', processes.DEFAULT_LIMIT)
     if type(limit) not in (int, float) or not 0 < limit <= 86400:
         raise isolation.Invalid('isolated workload needs a finite timeout of at most one day')
@@ -526,6 +533,7 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
     version = getattr(backend, 'provider_version', None)
     return {**host.attempt_public(ended), 'absenceConfirmed': ended['absenceConfirmed'],
             'providerVersion': version if host.environment_label(version) else None,
+            **({'desktopProtocol': backend.desktop_protocol} if needs['guest_gui'] and ended.get('result') else {}),
             'physicalHost': host.mac_name()}, ended.get('evidence')
 
 
@@ -550,7 +558,8 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
         print(f'queuekeeper: {name} is waiting for a compatible isolated executor. {found.words()}', file=sys.stderr)
         return resources.BUSY
     if not found.ready:
-        reason = ('Guest desktop execution requires a compatible GUI executor' if guest_gui else
+        reason = ('Guest desktop execution needs a qualified desktop profile and foreground, display and '
+                  'unlockedScreen set to true, with the target in the profile instead of apps' if guest_gui else
                   'No isolation executor is available')
         raise isolation.Unavailable(f'{name} requires isolation {request}. {observed.words()}. {reason}. Nothing ran')
     if (getattr(args, 'serial', False) or getattr(args, 'repeat', None) or getattr(args, 'erase', False)
@@ -600,17 +609,29 @@ def delivery(mac, provider):
     return transport_for(mac) if mac['ssh'] else receive if provider_for(provider) is not None else None
 
 
+def compatible(backend, registration, lane, desktop):
+    if not desktop: return not registration.get('desktopProtocol')
+    supports = getattr(backend, 'supports_desktop', None)
+    return (not lane.get('apps') and all(lane.get(key) is True for key in ('foreground', 'display', 'unlockedScreen'))
+            and registration.get('contract', {}).get('gui') is True and bool(registration.get('desktopProtocol'))
+            and callable(supports) and supports(registration) is True)
+
+
 def placements(lanes, name, provider, placement, *, screen=False):
-    observed = remote.isolated_placement(lanes, name, screen=screen, **placement)
-    # Physical placement can report a suitable GUI profile, but the current
-    # command-line providers cannot execute a guest desktop on any parent.
-    if screen or remote.lane_needs(lanes, name)['guest_gui']:
+    desktop = remote.lane_needs(lanes, name)['guest_gui']
+    observed = remote.isolated_placement(lanes, name, screen=screen, diagnostic=desktop, **placement)
+    if screen:
         return observed, remote.EnvironmentPlacement([], [], observed.refusals)
-    capable = [item for item in observed.ready if delivery(item[2], provider) is not None]
+    backend = provider_for(provider) if desktop else None
+    def accepts(item):
+        return compatible(backend, item, lanes[name], desktop)
+    capable = [item for item in observed.ready if accepts(item[3]) and delivery(item[2], provider) is not None]
     waiting = []
     if observed.waiting:
         parents = [*remote.farm.read(), remote.farm.environment_parent('here')]
-        waiting = [mac['ssh'] for mac in parents if mac['ssh'] in observed.waiting and delivery(mac, provider) is not None]
+        eligible = {row['host'] for row in observed.observations if row.get('registration') and accepts(row['registration'])}
+        waiting = [mac['ssh'] for mac in parents if mac['ssh'] in observed.waiting and
+                   (not desktop or mac['name'] in eligible) and delivery(mac, provider) is not None]
     return observed, remote.EnvironmentPlacement(capable, waiting, observed.refusals)
 
 

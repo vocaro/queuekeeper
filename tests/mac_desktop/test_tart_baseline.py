@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import host_isolation
 from queuekeeper import farm, farm_vm, offload_host as host, remote, resources
 from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart
+from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
 
 
@@ -271,6 +272,45 @@ class Baseline(PrivateMac):
             with self.assertRaisesRegex(ValueError, "did not meet the approved contract") as failed:
                 baseline.Baselines.probe(self.baselines, plan, self.recipe, "qk-probe-fake")
             self.assertNotIn("private fixture output", str(failed.exception))
+
+    def test_desktop_qualification_requires_a_real_session_exchange_and_restoration(self):
+        plan = self.plan()
+        self.recipe.update(profile('books'), contract=dict(CONTRACT, gui=True))
+        self.approve()
+        recipe = baseline.recipe_at(self.here, VM[1])
+        probe = dict(runnerVersion='1.0', runnerProtocol=1, accountState='signed-out', guiGrants=recipe['guiGrants'],
+                     gui=True, network='none', hostShares=False, personalAccounts=False, reusableSigningKeys=False,
+                     testIdentity=True)
+        child = Mock()
+        child.poll.return_value = None
+
+        def guest(installation, *words, **kwargs):
+            if words[0] == 'stop': return ''
+            self.assertEqual(words[:2], ('exec', 'qk-probe-fake'))
+            if words[2] == '/usr/bin/true': return ''
+            if words[2] == '/usr/bin/id': return '501' if words[3] == '-u' else 'staff'
+            if words[2] == '/usr/bin/sw_vers': return '24E248' if words[3] == '-buildVersion' else '15.4'
+            if words[2] == '/usr/bin/shasum': return recipe['runnerSha256'] + '  runner'
+            if words[2].endswith('/xcodebuild'): return 'Xcode 16.3\nBuild version 16E140'
+            if words[2] == recipe['runnerPath']: return json.dumps(probe)
+            self.fail('unexpected guest operation')
+
+        def endpoint(command, **options):
+            self.assertEqual(command[:4], [self.installation['executable'], 'exec', '-i', 'qk-probe-fake'])
+            return login.endpoint(command[4:], interactive=True, **options)
+
+        with patch.object(baseline.subprocess, 'Popen', return_value=child), \
+                patch.object(self.baselines, 'cli', side_effect=guest), patch.object(baseline.wire, 'call', side_effect=endpoint):
+            login = Login()
+            measured = baseline.Baselines.probe(self.baselines, plan, recipe, 'qk-probe-fake')
+            self.assertEqual(measured['desktopProtocol'], 'desktop-v1-books')
+            self.assertEqual(login.calls[-3:], ['probe-launcher', 'after-work', 'restore'])
+            login = Login(fault='after-work', loginSession='wrong')
+            with self.assertRaises(ValueError):
+                baseline.Baselines.probe(self.baselines, plan, recipe, 'qk-probe-fake')
+            login = Login(fault='restore', released=False)
+            with self.assertRaises(ValueError):
+                baseline.Baselines.probe(self.baselines, plan, recipe, 'qk-probe-fake')
 
     def test_approved_restore_image_resolution_checks_digest_and_build(self):
         path = self.home / "fixture.ipsw"

@@ -1805,6 +1805,9 @@ def environment_registration(item, revision, held, uncertain):
                  re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", verified)))):
         raise ValueError("invalid environment registration")
     contract = environment_contract(provider, item.get("contract"), pending=verified is None)
+    # Accept only the public protocol label when reconstructing a survey. Never export the recipe.
+    measured = item.get("baseline") if "leases" in item else item
+    desktop = measured.get("desktopProtocol") if verified and contract["gui"] and isinstance(measured, dict) else None
     repairing = bool(item.get("doctorReplacement") or item.get("repairPending"))
     if repairing: state = "repairing"
     elif uncertain: state = "uncertain"
@@ -1815,6 +1818,7 @@ def environment_registration(item, revision, held, uncertain):
     return {"provider": provider, "profile": profile, "revision": item["revision"], "contract": contract,
             "ownership": item["ownership"], "capacity": item["capacity"], "verifiedAt": verified,
             "paused": item["paused"], "state": state, "inUse": held, "uncertain": uncertain,
+            **({"desktopProtocol": desktop} if environment_label(desktop) else {}),
             **({"repairPending": True} if repairing else {})}
 
 

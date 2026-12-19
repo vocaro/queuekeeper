@@ -46,6 +46,7 @@ def begin(root, mac, registration, workload, dispatch, entries=()):
               'provider': registration['provider'], 'profile': registration['profile'],
               'profileRevision': registration['revision'], 'contract': registration['contract'],
               'state': 'pending', 'stage': 'delivery', 'outcome': 'no-verdict'}
+    if registration.get('desktopProtocol'): record['desktopProtocol'] = registration['desktopProtocol']
     with remote.results_lock(path.parent, workload.lane):
         for previous in path.parent.glob('*.json'):
             old = json.loads(previous.read_text())
@@ -100,7 +101,8 @@ def finish(root, path, record, public, evidence, definition, *, whole):
     record['phaseSeconds'] = durations
     source = evidence.get('source') if isinstance(evidence, dict) else None
     status, receipt = 3, None
-    if (valid_files and isinstance(result, dict) and isinstance(source, dict) and evidence.get('complete') is True
+    if (valid_files and public.get('desktopProtocol') == record.get('desktopProtocol')
+            and isinstance(result, dict) and isinstance(source, dict) and evidence.get('complete') is True
             and evidence.get('valid') is True):
         status = result.get('exitCode')
         if type(status) is not int: status = 3

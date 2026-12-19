@@ -2042,7 +2042,8 @@ host-side agent command, preflight or independently selected native lane remains
 boundary. A mixed gate can select native and isolated top-level lanes independently. The
 [clean-user service interface](#clean-user-service-pilot) is available for a local command-line
 pilot. Deployment and real account behavior are still unverified. The Tart command-line provider
-supports qualified `network: none` profiles. Guest desktop execution remains under development.
+supports qualified `network: none` profiles. [Guest desktop lanes](#qualifying-a-guest-desktop)
+require separate operator qualification.
 
 Each queued isolated lane runs whole, including failure-focused reruns and bisection. `queue.reuseGate`
 input probes and passing receipts are disabled for that lane. Queuekeeper retains the physical Mac,
@@ -3675,6 +3676,72 @@ dispatch with `qk doctor --isolation --host HOST --profile PROFILE --check-only`
 `--repair` to reconcile a provably abandoned owned clone. Never delete VMs by a name
 prefix. Keep the baseline stopped and do not rename a leased clone or change Tart's
 storage or executable while it is in use. The provider does not install or update Tart.
+
+#### Qualifying a guest desktop
+
+Desktop execution is opt-in and has only been tested with synthetic runners. Keep it
+unavailable until the operator completes the comparison below for
+[#569](https://github.com/vocaro/queuekeeper/issues/569). Queuekeeper supplies the
+supervisor. The operator must provide a pinned [guest login runner](developer_guide.md#guest-desktop-runner)
+that can observe and guard the real login session. A Tart guest agent alone cannot do this.
+The parent takes ordinary physical admission. Leave its foreground settings alone.
+
+Use disposable test equipment and a dedicated standard login with a synthetic home.
+First qualify a disconnected command lane. Then repeat the following checks on a
+dedicated physical test Mac and in a fresh disposable clone with the same OS build,
+app, runner and display geometry. Record the builds, capture results, timings, failures
+and limitations under a comparison ID. Keep raw captures on test equipment and publish
+only sanitized results.
+
+1. Prove the console login is active and unlocked. Verify advancing frames at the
+   requested dimensions with the parent window hidden. For authorized runs exercise
+   Automation and Accessibility against the exact process and compare visible window
+   captures from the pinned runner. Check that an intervening notification, focus
+   change, sleep or lost lease stops input. Confirm the parent keeps its own focus.
+2. In Books check the account and library in the app. Require signed out, sync off
+   and zero items before importing the unique synthetic EPUB. Compare the visible page
+   and VoiceOver's published phrase “The silver moon rises over the quiet lake” on both
+   systems. Interrupt a repeat. Verify VoiceOver, notifications and focus return to
+   their original states, only the fixture is removed and the clone disappears.
+   Deleting a book cannot undo sync. Refuse an unknown account or library.
+3. Use a different, untouched pre-consent baseline for the instrumented picker app.
+   Check the responsible app and launch context. Cancel synthetic Documents with zero
+   imports and select only the single verified scratch EPUB in the positive case.
+   Leave Documents, Accessibility, Automation and screen recording unapproved.
+4. Keep hardware timing, physical audio output, display hardware and device checks
+   native. Never infer these capabilities from speech text or a virtual display.
+   Leave any unsupported combination disabled.
+
+For a successful comparison, set `gui` to true and `network` to `none` in the
+[baseline recipe](#preparing-and-qualifying-a-tart-baseline). Add a `desktop` object
+with the actual measurements and comparison ID. For example,
+
+```json
+{"mode": "books", "bundle": "com.apple.iBooks", "uid": 501,
+ "width": 1440, "height": 900, "comparison": "pilot-1"}
+```
+
+Use `accountState: signed-out` and all three `guiGrants` for `books` or `ui` (another
+authorized target bundle). For `picker`, use the fixture bundle, `accountState: pre-consent`
+and an empty grant list. Give each scenario a distinct profile and template. Set the
+matching host budget and `template`, then qualify the stopped template on each parent.
+
+```sh
+qk farm vm add books-ui-v1 --host worker --tart-template books-base --gui --os macos-15.4 --toolchain xcode-16.3
+qk farm vm setup books-ui-v1 --host worker --from-template books-base --plan
+qk farm vm setup books-ui-v1 --host worker --from-template books-base --apply PLAN_ID
+qk doctor --isolation --host worker --profile books-ui-v1 --probe
+```
+
+Setup and the explicit probe exercise the scenario in disposable clones. Use a heavy
+command lane with `"isolation": {"kind": "clean-vm", "profile": "books-ui-v1"}`,
+`"foreground": true`, `"display": true` and `"unlockedScreen": true`. The profile
+selects the single target. Omit `apps`. Try `qk remote run --host worker reader` before
+adding the lane to a gate. With no qualified executor the run exits 78 before packaging.
+A prompt or lost observation during a run gives no verdict (exit 3). Review the named
+permission for the exact runner in the dedicated guest login, or rebuild the untouched
+picker baseline without grants. Qualify a new stopped generation before retrying.
+Never edit privacy databases, unlock the parent or grant broad file access.
 
 ### Setting up a Mac
 
