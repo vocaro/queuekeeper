@@ -25,3 +25,15 @@ def vm_host(role="worker", parent="Worker-UUID", *, at=None, states=("running", 
                          "environment": {"provider": "tart", "profile": "reader-ui"}}],
             "environmentInventory": {"version": 1, "parentId": parent, "revision": 3, "observedAt": at,
                                      "registrations": [profile], "attempts": attempts, "placement": placement}}
+
+
+def receipt(*, lane="gate", attempt="b", dispatch="a", status=0, **changes):
+    """A queue receipt including private fields that must not reach a pane."""
+    return {"version": 1, "dispatch": dispatch * 32, "attempt": attempt * 32, "parentId": "Worker-UUID",
+            "provider": "tart", "profile": "reader-ui", "profileRevision": 2, "requested": "clean-vm:reader-ui",
+            "actual": "clean-vm:reader-ui", "physicalHost": "worker", "hostSelector": "worker", "state": "released",
+            "cleanup": "confirmed", "lane": lane, "log": f"/private/20261219-080000-12345678-{lane}.log",
+            "outcome": "failed" if status else "passed", "status": status, "exitStatus": status,
+            "phaseSeconds": {"preparing": 11, "ready": 1, "running": 70, "collecting": 4, "disposing": 9},
+            "workload": {"lane": lane, "project": "a" * 40, "toolkit": "c" * 40},
+            "history": [{"detail": "/Users/private/token"}], "login": "secret", **changes}

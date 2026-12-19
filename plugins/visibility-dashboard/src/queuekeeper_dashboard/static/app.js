@@ -64,7 +64,8 @@
   // where it is, the time it usually takes, and the entries it tests inside it.
   function tile(gate, context, hues, inside) {
     const h = QK.h, bar = gate.bar, now = Date.now() / 1000, said = bar ? QK.said(bar.text) : "", waiting = gate.state === "waiting";
-    const ring = bar && !waiting ? QK.ring(now - bar.from, bar.low, bar.high, said) : h("span", { class: "ring-wait", title: "Waiting for a Mac" }, "…");
+    const ring = gate.environment ? h("span", { class: "environment-label" }, gate.environment.label)
+      : bar && !waiting ? QK.ring(now - bar.from, bar.low, bar.high, said) : h("span", { class: "ring-wait", title: "Waiting for a Mac" }, "…");
     const over = bar && !waiting ? QK.over(now - bar.lateAt) : "";
     return h("div", { class: "run" + (waiting ? " waiting" : "") },
       ring, h("div", { class: "run-text" },
@@ -72,6 +73,7 @@
           h("span", { class: "ellipsis" }, gate.mark ? [h("i", { class: "dot " + (hues[gate.mark] || "other") }), " "] : null, h("b", null, gate.title),
             h("span", { class: "muted" }, "  " + gate.facts.filter(fact => fact !== "gate").map(QK.said).join(" · "))),
           h("span", { class: "muted nowrap" }, QK.said(gate.time), " ›")),
+        gate.environment ? h("div", { class: "sub wrap" }, QK.linkTo(gate.environment, context)) : null,
         bar && !waiting ? h("div", { class: "sub" + (over ? " warning" : "") }, said + (over ? " · " + over : "")) : null,
         inside));
   }
@@ -129,7 +131,7 @@
           h("div", { class: "what" },
             h("div", { class: "head" }, h("b", null, row.title), row.tag ? QK.tag(row.tag.repository, hues && hues[row.tag.repository]) : null,
               row.time ? h("span", { class: "sub" }, QK.said(row.time)) : null),
-            h("div", { class: "text ellipsis", title: row.text }, row.text),
+            h("div", { class: row.wrap ? "text wrap" : "text ellipsis", title: row.text }, row.text),
             row.reason ? h("div", { class: "reason sub" }, row.reason, row.detail ? why(row) : null) : null),
           h("span", { class: "acts" }, row.links.map(one => QK.linkTo(one, context)))))));
     },
@@ -143,6 +145,7 @@
         place ? h("span", { class: "place" }, place) : null,
         h("span", { class: "what" },
           h("a", { class: "entry-title ellipsis", href: QK.target(row.link, context), title: row.id }, row.title),
+          (row.requests || []).map(text => h("div", { class: "sub wrap" }, text)),
           place && row.tag ? h("span", { class: "sub" }, QK.tag(row.tag.repository, hues[row.tag.repository]), " waiting " + QK.said(row.time)) : null),
         QK.lands(row));
       const shows = gate => testing.rows.filter(row => row.repository === gate.repository && gate.shows.includes(row.id));

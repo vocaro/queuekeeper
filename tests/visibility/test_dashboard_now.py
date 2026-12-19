@@ -78,6 +78,24 @@ def nested(value):
 
 
 class Sections(unittest.TestCase):
+    def test_guest_links_and_completed_receipts_are_scoped_to_the_entry(self):
+        from test_support.environment_views import receipt
+        guest = {"kind": "clean-vm", "state": "disposing", "profile": "a" * 63, "attempt": "b" * 32,
+                 "physicalHost": "worker", "parentId": "hardware", "profileRevision": 2, "elapsedSeconds": 85}
+        found = full()
+        found["round"]["gates"][0]["isolation"] = guest
+        found["recent"] = [queue.entry({"id": "settled", "state": "landed", "agentSession": "s1",
+                                        "environmentAttempts": [receipt()]})]
+        for several in (True, False):
+            mine = sections(found, "s1", several)["queue"]
+            link = mine["groups"][0]["gates"][0]["environment"]
+            self.assertEqual(link["link"], now.to_admission("alpha", "hardware", "b" * 32))
+            self.assertIn("Verifying disposal · 1m 25s", link["text"])
+            self.assertIn("Disposal confirmed", mine["finished"][0]["facts"][0])
+            other = sections(found, "s2", several)["queue"]
+            self.assertNotIn("finished", other)
+            self.assertNotIn(guest["profile"], json.dumps(other))
+
     def test_they_are_plain_json_with_no_markup_styles_or_addresses_of_the_dashboards(self):
         for several in (False, True):
             with self.subTest(several=several):

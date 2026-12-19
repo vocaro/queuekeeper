@@ -201,6 +201,10 @@ class Landing(Fixture):
                 self.assertEqual(status, expected)
             quick.assert_not_called()
             reuse.assert_not_called()
+        from queuekeeper import events
+        ended = [event for event in events.read(worker.queue.directory) if event["kind"] == "gate.ended"]
+        self.assertEqual([event["isolation"]["outcome"] for event in ended], ["no-verdict", "passed"])
+        self.assertEqual([event["isolation"]["dispatch"] for event in ended], dispatches)
         self.assertEqual(len(set(dispatches)), 2)
         self.assertTrue(worker.isolated_pass('gate', isolation.requirement('gate', VM), worker.head()))
 

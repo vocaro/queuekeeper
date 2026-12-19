@@ -141,6 +141,50 @@ class QueueDetails(unittest.TestCase):
         self.repository = type("Repository", (), {"name": "project", "directory": Path(self.directory.name)})()
         (self.repository.directory / "entries").mkdir()
 
+    def test_farm_can_link_a_guest_without_job_labels_only_to_the_matching_dispatch(self):
+        guest = {"id": "a" * 32, "dispatch": "b" * 32, "parentId": "hardware", "state": "running"}
+        gate = {"lane": "gate", "log": "/logs/exact.log", "isolation": {"attempt": guest["id"], "parentId": "hardware"}}
+        state = {"round": {"round": "attempt-round", "gates": {"batch": gate}}}
+        with patch.object(queue, "view", return_value=state):
+            detail = {"guest": guest}
+            farm.guest_gate(detail, {"reader": self.repository})
+            self.assertEqual(detail["gate"]["log"], "exact.log")
+            self.assertEqual(detail["job"]["repository"], "reader")
+            other = {"guest": {**guest, "parentId": "different"}}
+            farm.guest_gate(other, {"reader": self.repository})
+            self.assertNotIn("gate", other)
+
+    def test_one_receipt_survives_disposal_in_entry_activity_log_and_timeline(self):
+        from test_support.environment_views import receipt
+        row = receipt(status=1)
+        entry = {"id": "qk1234-reader", "state": "failed", "environmentAttempts": [row]}
+        detail = queue.detail(self.repository, {"entry": entry["id"]}, {"recent": [entry]})
+        name = Path(row["log"]).name
+        self.assertEqual(detail["facts"][-1]["link"]["log"], name)
+        self.assertNotIn("secret", json.dumps(detail))
+        now = time.time()
+        journal = [{"kind": "round.began", "time": now - 100, "round": "r"},
+                   {"kind": "gate.ended", "round": "r", "time": now, "status": 1, "seconds": 94, "lane": "gate",
+                    "isolation": views.environment_history(entry)[0], "mac": "worker", "log": row["log"]}]
+        lane = views.activity(None, journal=journal)["feed"][0]["lanes"][0]
+        chip = activity.chip(lane, "reader")
+        self.assertIn("on worker · generation 2", chip["label"])
+        self.assertEqual(chip["link"]["log"], name)
+        log = queue_logs.described(self.repository.directory, [{"name": name}], journal)[0]
+        self.assertIn("Disposal confirmed", json.dumps(logs.header({"log": log})))
+        runs = trends.gate_runs(journal, now)
+        self.assertEqual(trends.macs(runs), ["worker"])
+        self.assertIn("tests 1m 10s", json.dumps(history.runs([{**runs[0], "outcome": "failed"}], ["worker"], False)))
+        journal[-1].update(status=0, isolation={**lane["isolation"], "state": "unconfirmed", "outcome": "no-verdict"})
+        self.assertEqual(queue_logs.described(self.repository.directory, [{"name": name}], journal)[0]["outcome"], "unmeasured")
+        self.assertFalse(trends.gate_seconds(journal))
+        retry = receipt(dispatch="c", attempt="d", profileRevision=3, log="/logs/r-whole-rerun-gate.log")
+        journal.append({**journal[-1], "round": "r-whole-rerun", "log": retry["log"],
+                        "isolation": views.environment_history({"environmentAttempts": [retry]})[0]})
+        attempts = views.activity(None, journal=journal)["feed"][0]["lanes"]
+        self.assertEqual([(item["outcome"], item["log"]) for item in attempts],
+                         [("unmeasured", name), ("passed", "r-whole-rerun-gate.log")])
+
     def test_entry_details_retain_notes_commits_and_metadata(self):
         found = {"id": "qk7318-fix-layout", "state": "testing", "subject": "Fix layout", "note": "Long explanation",
                  "branch": "codex/fix-layout", "tip": "a" * 40, "base": "b" * 40, "commits": ["a" * 40], "submitted": 1}
@@ -1446,6 +1490,32 @@ class Command(Fixture):
         self.assertRegex(printed, r"serving 1 repository at http://localhost:\d+/; Ctrl-C stops it")
         self.assertEqual(list(made[0].app.repositories), ["project"])
         self.assertEqual(registry.stored(), [str(self.repo)])
+
+    def test_offline_panes_follow_only_the_sessions_lease_from_kept_inventory(self):
+        from queuekeeper_dashboard import command
+        from test_support.environment_views import vm_host
+        self.commit("one.txt", "one")
+        identifier, = self.add("one")
+        state = mq.snapshot(self.repo)
+        state["waiting"][0].update(agentSession="mine", state="testing")
+        gate = {"lane": "gate", "environment": {"kind": "clean-vm", "profile": "reader-ui"},
+                "environmentDispatch": "e" * 32, "entries": [identifier], "began": time.time()}
+        state.update(round={"round": "r1", "entries": [identifier], "gates": {"batch": gate}}, worker=True)
+        host = vm_host()
+        host["environmentInventory"]["attempts"][1].update(dispatch="e" * 32)
+        fleet = views.macs(lambda: {"hosts": [host]}, lambda: {}, previous=[])
+        readings.store_fleet({}, None, environment_hosts=views.environment_hosts(fleet))
+        with patch.object(mq, "snapshot", return_value=state), patch.object(readings, "start"), \
+                patch.object(farm, "STATE", dict(farm.STATE)), patch.object(queue, "DOCTOR", {}), \
+                patch.object(queue, "UNASKED", queue.UNASKED), patch.object(farm, "read_macs") as poll:
+            for scope, codex in (("", False), ("all", True)):
+                mine = command.pane(self.repo, scope, "mine", own_only=codex)
+                self.assertIn("Cleanup quarantined", json.dumps(mine["needs"]))
+                self.assertIn("#22222222", json.dumps(mine["gates"]))
+                other = command.pane(self.repo, scope, "other", own_only=codex)
+                self.assertNotIn("#22222222", json.dumps(other))
+                self.assertNotIn("secret", json.dumps(mine))
+            poll.assert_not_called()
 
     def test_the_conversation_reading_preserves_places_and_keeps_other_sessions_out_of_codex(self):
         from queuekeeper_dashboard import command

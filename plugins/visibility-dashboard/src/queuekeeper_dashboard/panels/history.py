@@ -89,6 +89,7 @@ def runs(found, macs, several):
                      "title": [f"{run['repository']} · " if several and run.get("repository") else "",
                                f"{run.get('lane')} {SAID.get(ended, 'exited ' + str(run.get('status')))} · "
                                f"{words.span(run['ended'] - run['began'])} · ended ", words.at(run["ended"], "clock")]})
+        if record := run.get("isolation"): rows[-1]["title"].append(" · " + words.environment(record, timings=True))
     return {"macs": macs, "rows": rows,
             "repositories": sorted({run["repository"] for run in found if run.get("repository")}),
             "label": f"{words.plural(len(found), 'lane run')} today on {words.plural(len(macs), 'Mac')}",

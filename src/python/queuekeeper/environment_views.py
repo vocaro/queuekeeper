@@ -54,14 +54,18 @@ def observed(host, inventory, now):
     placement = inventory.get("placement") or {}
     if not isinstance(placement, dict): raise ValueError("invalid environment budget")
     if placement.get("error"): placement = {**placement, "error": "environment resource budget unavailable"}
-    profiles = []
+    profiles, pools = [], []
     keys = set()
     for item in inventory["registrations"]:
+        probe = item.get("probe")
         item = offload_host.environment_registration(item, inventory["revision"], item["inUse"], item["uncertain"])
         provider, profile = item["provider"], item["profile"]
         if (provider, profile) in keys: raise ValueError("duplicate environment profile")
         keys.add((provider, profile))
-        if provider != "tart": continue
+        if probe in ("verified", "failed", "stale"): item["probe"] = probe
+        if provider == "users":
+            pools.append(item)
+            continue
         _, refusal = remote.environment_candidate({"environments": inventory, "environmentPlacement": placement},
                                                   "Mac", {"kind": "clean-vm", "profile": profile},
                                                   parent_id=parent)
@@ -71,11 +75,11 @@ def observed(host, inventory, now):
         profiles.append({**item, "state": state, "registrationState": item["state"],
                          "reason": str(refusal).removeprefix(f"Mac's clean-vm:{profile}: ") if refusal else None,
                          "parentId": parent, "next": "qk doctor --check-only" if item["uncertain"] else "qk farm vm list --json" if refusal else None})
-    attempts, ids = [], set()
+    attempts, users, ids = [], [], set()
     raw_attempts = inventory.get("attempts")
     if not isinstance(raw_attempts, list): raise ValueError("missing attempt journal")
     for item in raw_attempts:
-        if item.get("provider") != "tart": continue
+        group = attempts if item.get("provider") == "tart" else users
         identifier = item["id"]
         if not offload_host.attempt_id(identifier) or identifier in ids or item["state"] not in offload_host.ATTEMPT_STATES:
             raise ValueError("invalid environment attempt")
@@ -87,46 +91,162 @@ def observed(host, inventory, now):
                 type(slot) is not int or slot < 0 for slot in item["slots"]): raise ValueError("invalid attempt charge")
         job = {key: value for key, value in (item.get("job") or {}).items()
                if key in ("repository", "round", "lane") and offload_host.environment_label(value)}
-        attempts.append({**{key: item[key] for key in ("id", "profile", "profileRevision", "state", "slots")},
-                         **{key: item[key] for key in ("admission", "request") if offload_host.attempt_id(item.get(key))},
+        group.append({**{key: item[key] for key in ("id", "profile", "profileRevision", "state", "slots")},
+                         **{key: item[key] for key in ("admission", "request", "dispatch") if offload_host.attempt_id(item.get(key))},
                          "parentId": parent, "job": job, "beganAt": began, "changedAt": changed,
                          "elapsedSeconds": max(0, (changed if item["state"] == "released" else at) - began)})
     count, used = placement.get("vmCount"), placement.get("vmInUse")
     capacity = {"limit": count, "used": used} if all(type(n) is int and n >= 0 for n in (count, used)) else None
     return age({"parentId": parent, "observedAt": at, "state": "observed", "profiles": profiles,
-                "attempts": attempts, "capacity": capacity}, now)
+                "attempts": attempts, "capacity": capacity,
+                **({"userAttempts": users, "userPools": pools} if users or pools else {})}, now)
+
+
+def requirement(value):
+    from . import isolation
+    try: return isolation.addition(value) if isinstance(value, str) else isolation.requirement("gate", value)
+    except (ValueError, TypeError): return None
+
+
+def diagnostic(request, selector):
+    if not offload_host.environment_label(selector): return "qk doctor --check-only"
+    from . import environment_doctor
+    provider = "tart" if request.kind == "clean-vm" else "users"
+    return environment_doctor.command(selector, provider, request.profile, "check-only")
+
+
+def selector(host):
+    if host.get("role") == "here": return "here"
+    name = host.get("mac") or host.get("name")
+    return name if offload_host.environment_label(name) else None
 
 
 def gate(hosts, found, repository, round_, peers=()):
-    """Match a guest to a gate by its durable identity or unique recorded job, never by slot or display name."""
-    matches, waiting = [], []
+    """Never substitute an older lease of the same job for an explicitly identified dispatch."""
+    request = requirement(found.get("environment"))
+    identifier, dispatch = found.get("environmentAttempt"), found.get("environmentDispatch")
+    exact = identifier or dispatch
+    user = request and request.kind == "clean-user"
+    matches, waiting, profiles = [], [], []
     same = [one for one in peers if one.get("role") != found.get("role") and
             (one.get("repository"), one.get("round"), one.get("lane")) == (repository, round_, found.get("lane"))]
     other_active = any(not one.get("waiting") for one in same)
     for host in hosts:
         inventory = host.get("environmentView") or {}
-        for attempt in inventory.get("attempts", []):
+        fresh = inventory.get("state") == "observed"
+        if request and fresh:
+            profiles.extend((host, profile) for profile in inventory.get("userPools" if user else "profiles", [])
+                            if profile["profile"] == request.profile)
+        for attempt in inventory.get("userAttempts" if user else "attempts", []):
             if attempt["state"] == "released": continue
-            job = attempt.get("job") or {}
-            by_job = (repository and round_ and found.get("lane") and
-                      (repository, round_, found["lane"]) == (job.get("repository"), job.get("round"), job.get("lane")))
-            identifier = found.get("environmentAttempt")
-            if identifier == attempt["id"] or not identifier and by_job and not (found.get("waiting") and other_active):
-                matches.append({"host": host.get("role"), "attempt": attempt["id"], "profile": attempt["profile"],
-                                "state": attempt["state"], "fresh": inventory.get("state") == "observed"})
+            if identifier and identifier != attempt["id"] or dispatch and dispatch != attempt.get("dispatch"): continue
+            if found.get("environmentParent") and found["environmentParent"] != attempt["parentId"]: continue
+            if request and request.profile != attempt["profile"]: continue
+            if not exact:
+                job = attempt.get("job") or {}
+                if not repository or not round_ or not found.get("lane") or job != {
+                        "repository": repository, "round": round_, "lane": found["lane"]}: continue
+                if found.get("waiting") and other_active: continue
+            matches.append((host, attempt, fresh))
         for waiter in host.get("waiters") or []:
             environment = waiter.get("environment") or {}
-            if environment.get("provider") != "tart": continue
+            if environment.get("provider") != ("users" if user else "tart"): continue
             job = waiter.get("environmentJob") or offload_host.environment_job(waiter.get("origin"), waiter.get("lane"))
             if repository and round_ and found.get("lane") and job == {"repository": repository, "round": round_, "lane": found["lane"]}:
-                waiting.append({"profile": environment["profile"], "state": "waiting", "reason": waiter.get("reason")})
-    if len(matches) == 1 and (found.get("environmentAttempt") or not other_active): return matches[0]
-    if len(waiting) == 1 and not matches: return waiting[0]
-    requirement = found.get("environment") or {}
-    if not matches and found.get("waiting") and isinstance(requirement, dict) and requirement.get("kind") == "clean-vm":
-        try: _, profile = offload_host.environment_key("tart", requirement.get("profile"))
-        except ValueError: return None
-        return {"profile": profile, "state": "waiting", "reason": found["waiting"]}
-    if matches or found.get("environmentAttempt"):
-        return {"state": "unknown", "reason": "VM placement cannot be identified"}
-    return None
+                waiting.append((environment["profile"], inventory.get("capacity") if fresh else None))
+    if len(matches) == 1 and (exact or not other_active):
+        host, attempt, fresh = matches[0]
+        request = request or requirement("clean-vm:" + attempt["profile"])
+        state = attempt["state"]
+        return {**request._asdict(), "host": host.get("role"), "attempt": attempt["id"], "state": state,
+                "physicalHost": selector(host) or attempt["parentId"], "fresh": fresh,
+                **{key: attempt[key] for key in ("parentId", "profileRevision", "elapsedSeconds") if key in attempt},
+                **({"next": diagnostic(request, selector(host))} if not fresh or state == "quarantined" else {})}
+    if matches or identifier or found.get("environmentParent"):
+        result = {**(request._asdict() if request else {}), "state": "unknown", "reason": "Placement unknown",
+                  "next": "qk doctor --check-only"}
+        if dispatch: result["dispatch"] = dispatch
+        if parent := found.get("environmentParent"):
+            result.update(parentId=parent, physicalHost=found.get("environmentHost") or parent,
+                          reason="Awaiting attempt observation")
+        return result
+    if not exact and len(waiting) == 1:
+        profile, capacity = waiting[0]
+        if not request or request.profile == profile:
+            reason = "Awaiting admission"
+            if not user and capacity and capacity["used"] >= capacity["limit"]:
+                reason = "The physical Mac's VM limit is full"
+            return {"kind": "clean-user" if user else "clean-vm", "state": "waiting", "profile": profile, "reason": reason}
+    if not request: return None
+    result = {**request._asdict(), "state": "waiting"}
+    if dispatch: result["dispatch"] = dispatch
+    if profiles and all(item["state"] == "full" for _, item in profiles):
+        result["reason"] = "All slots in use"
+    elif profiles and all(item.get("probe") == "failed" for _, item in profiles):
+        result.update(reason="Probe failed", next=diagnostic(request, selector(profiles[0][0])))
+    elif profiles and all(item["state"] != "ready" for _, item in profiles):
+        item = profiles[0][1]
+        result.update(reason=item.get("reason") or item["state"], next=diagnostic(request, selector(profiles[0][0])))
+    elif not profiles and hosts and all((host.get("environmentView") or {}).get("state") == "observed" for host in hosts):
+        result.update(reason="No matching profile", next="qk doctor --check-only")
+    elif not profiles and not waiting and not found.get("waiting"):
+        result.update(state="unknown", reason="Placement unknown", next="qk doctor --check-only")
+    elif not result.get("reason"):
+        result["reason"] = "Awaiting admission"
+    return result
+
+
+def receipt(record, lane, status):
+    """The public part of one queue attempt. A zero from the workload alone proves nothing."""
+    from . import isolation_receipts
+    request = requirement(record.get("requested"))
+    if not request: return None
+    result = {**request._asdict(), "lane": lane, "state": "unconfirmed", "outcome": "no-verdict"}
+    for key in ("attempt", "dispatch"):
+        if offload_host.attempt_id(record.get(key)): result[key] = record[key]
+    for key in ("physicalHost", "parentId"):
+        if offload_host.environment_label(record.get(key)): result[key] = record[key]
+    revision = record.get("profileRevision")
+    if type(revision) is int and revision > 0: result["profileRevision"] = revision
+    if record.get("state") == "released" and record.get("cleanup") == "confirmed":
+        result["state"] = "released"
+        head = (record.get("workload") or {}).get("project")
+        if head and isolation_receipts.verified(record, lane, request, head) and status == record.get("exitStatus"):
+            result["outcome"] = record["outcome"]
+    elif status == 75: result["state"] = "busy"
+    elif record.get("exitStatus") == 78: result["state"] = "unavailable"
+    elif record.get("state") == "blocked":
+        result["state"] = "blocked"
+        if offload_host.attempt_id(record.get("blockedBy")): result["dispatch"] = record["blockedBy"]
+        if offload_host.environment_label(record.get("blockedPhysicalHost")): result["physicalHost"] = record["blockedPhysicalHost"]
+    if result["outcome"] == "no-verdict" and result["state"] != "busy":
+        result["next"] = diagnostic(request, record.get("blockedHostSelector") or record.get("hostSelector"))
+    if record.get("stage") in ("collection", "setup", "delivery", "execution", "cleanup", "receipt", "test-count", "receiver"):
+        result["stage"] = record["stage"]
+    durations = record.get("phaseSeconds") or {}
+    phases = {}
+    for phase, keys in (("setup", ("reserved", "preparing", "ready")), ("tests", ("running",)),
+                        ("collection", ("collecting",)), ("disposal", ("disposing",))):
+        values = [durations[key] for key in keys if key in durations and type(durations[key]) in (int, float)
+                  and 0 <= durations[key] < float("inf")]
+        if values: phases[phase] = sum(values)
+    if phases: result["phaseSeconds"] = phases
+    return result
+
+
+def history(entry):
+    """Keep retry order, adding a final gate receipt only when its dispatch wasn't already recorded."""
+    import os
+    rows, seen = [], set()
+    def add(record, lane, status):
+        if not isinstance(record, dict) or not lane: return
+        if offload_host.attempt_id(record.get("dispatch")) and record["dispatch"] in seen: return
+        if row := receipt(record, lane, status):
+            if offload_host.attempt_id(record.get("dispatch")): seen.add(record["dispatch"])
+            if isinstance(record.get("log"), str): row["log"] = os.path.basename(record["log"])
+            rows.append(row)
+    for record in entry.get("environmentAttempts") or []:
+        if isinstance(record, dict): add(record, record.get("lane"), record.get("status"))
+    for lane, execution in (entry.get("gateExecution") or {}).items():
+        if isinstance(execution, dict): add(execution.get("isolation"), lane, 0)
+    return rows

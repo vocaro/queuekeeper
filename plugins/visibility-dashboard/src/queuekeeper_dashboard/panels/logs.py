@@ -77,6 +77,7 @@ def lane_order(lane):
 def row(log, label, several):
     """A log as a row of the list: its mark, label, what it took or its size, and its title."""
     found = mark(log)
+    if record := log.get("isolation"): label += " · " + words.environment(record)
     return {**log, "mark": found, "label": label, "meta": words.span(log["seconds"]) if words.number(log.get("seconds")) else words.size(log.get("size")),
             "title": (f"{log.get('repository')} · " if several else "") + f"{log['name']} · {found['said']}"}
 
@@ -124,6 +125,7 @@ def header(answer):
               ["Took", words.span(log["seconds"])] if words.number(log.get("seconds")) else None,
               ["Tests", f"{count:,}" + (f", {failed} failed" if failed else "")] if count is not None else None,
               ["Size", words.size(answer.get("size") or log.get("size") or 0) + (f", {lines:,} lines" if lines is not None else "")]]
+    if record := log.get("isolation"): facts_.append(["Environment", words.environment(record, timings=True)])
     return {"title": f"rerun {log['test']}.{log['attempt']}" if log.get("lane") == "rerun" else log.get("lane") or log["name"],
             "mark": mark(log) if log.get("round") or isinstance(log.get("status"), int) else None,
             "at": log.get("at"), "commit": log.get("commit"), "facts": [one for one in facts_ if one]}

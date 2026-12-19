@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 
 from . import farm, host_health, lane_wait, offload_host, plugins, remote, resources
@@ -21,6 +22,8 @@ from . import farm, host_health, lane_wait, offload_host, plugins, remote, resou
 FRESH = 60.0
 # Seconds a queue's doctor findings serve; they change as the queue does, more slowly than a Mac.
 DOCTORED = 120.0
+# The server writes doctor and inventory readings from separate threads sharing a staging path.
+WRITING = threading.Lock()
 
 
 def path():
@@ -40,11 +43,12 @@ def write(change):
     """Apply change to what is kept and write it whole, so that a reader never sees half of it."""
     place = path()
     place.parent.mkdir(parents=True, exist_ok=True)
-    found = kept()
-    change(found)
-    staged = place.with_name(f"{place.name}.{os.getpid()}.tmp")
-    staged.write_text(json.dumps(found))
-    os.replace(staged, place)
+    with WRITING:
+        found = kept()
+        change(found)
+        staged = place.with_name(f"{place.name}.{os.getpid()}.tmp")
+        staged.write_text(json.dumps(found))
+        os.replace(staged, place)
 
 
 def store_fleet(detail, devices, at=None, environment_hosts=None):

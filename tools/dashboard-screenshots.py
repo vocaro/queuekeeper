@@ -496,6 +496,17 @@ MADE_UP = {REPOSITORY: PANELS, **others()}
 # Each one's Trends and Activity figures as the trends and activity views give them, judged by the core
 # (trends.judged, round_feed.judged); what the page says of them is the panels' own work.
 for name, found in MADE_UP.items():
+    current = found["queue"].get("round") or {}
+    peers = [dict(gate, repository=name, round=current.get("name")) for gate in current.get("gates", [])]
+    for gate in current.get("gates", []):
+        if match := views.gate_environment(JUDGED["hosts"], gate, name, current.get("name"), peers):
+            gate["isolation"] = match
+    if name == REPOSITORY:
+        old = {"kind": "clean-vm", "profile": "reader-ui", "physicalHost": "studio.local", "profileRevision": 2,
+               "attempt": "a19d3b42" + "0" * 24, "state": "released", "outcome": "failed",
+               "phaseSeconds": {"setup": 20, "tests": 250, "collection": 7, "disposal": 11}}
+        found["activity"]["feed"][3]["lanes"][-1]["isolation"] = old
+        next(log for log in LOGS if log["name"] == BEFORE + "-gate.log")["isolation"] = old
     found["history"] = {"schemaVersion": views.SCHEMA, **trends.judged(found["history"])}
     for one in found["activity"]["feed"]:
         if one["kind"] == "round": round_feed.judged(one)
@@ -588,7 +599,7 @@ class App(server.App):
                 repository = type("Repository", (), {"name": REPOSITORY, "directory": Path("/nonexistent-dashboard-fixture")})()
                 return {**own["queue"], "detail": panels.load("queue").detail(repository, query, state)}
             if parts[3] == "farm" and query.get("admission"):
-                detail = {"id": query["admission"], "state": "missing"}
+                detail = panels.load("farm").admission({"hosts": PANELS["farm"]["hosts"]}, query.get("host"), query["admission"])
                 for host in PANELS["farm"]["hosts"]:
                     if host["role"] != query.get("host"): continue
                     for collection, state in (("holders", "running"), ("waiters", "waiting")):

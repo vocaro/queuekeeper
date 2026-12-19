@@ -141,6 +141,60 @@ class Environments(unittest.TestCase):
     def answer(self, hosts, **options):
         return views.macs(lambda: {"hosts": hosts}, lambda: {}, **options)
 
+    def test_only_this_dispatch_and_its_parent_can_identify_a_live_gate(self):
+        host = vm_host()
+        host["environmentInventory"]["attempts"][0]["dispatch"] = "a" * 32
+        hosts = views.environment_hosts(self.answer([host], previous=[]))
+        gate = {"lane": "ui-0", "entries": ["own"], "environmentDispatch": "a" * 32}
+        state = {"worker": True, "round": {"round": "r1", "gates": {"batch": gate, "other": {"lane": "native"}}},
+                 "waiting": [{"id": "own", "agentSession": "chat", "isolationRequirements": {"ui-0": "clean-vm:reader-ui"}}]}
+        def read():
+            return views.queue("/reader", state, [], fleet={"environmentHosts": hosts}, kept=False)
+        gates = read()["round"]["gates"]
+        self.assertNotIn("isolation", gates["other"])
+        record = gates["batch"]["isolation"]
+        self.assertEqual((record["state"], record["parentId"], record["attempt"]), ("running", "Worker-UUID", "1" * 32))
+        self.assertNotIn("secret", json.dumps(record))
+        host = hosts[0]["environmentView"]
+        host["attempts"][0]["state"] = "quarantined"
+        notice = read()["attention"][-1]
+        self.assertEqual((notice["session"], notice["isolation"]["state"]), ("chat", "quarantined"))
+        self.assertIn("--check-only", notice["isolation"]["next"])
+        host["observedAt"] -= 180
+        self.assertFalse(read()["round"]["gates"]["batch"]["isolation"]["fresh"])
+        gate["environmentDispatch"] = "f" * 32
+        self.assertNotIn("attempt", read()["round"]["gates"]["batch"]["isolation"])
+        host["observedAt"] += 180
+        host["profiles"][0].update(probe="failed", state="pending")
+        self.assertEqual(read()["attention"][-1]["isolation"]["reason"], "Probe failed")
+        host["profiles"].clear()
+        self.assertEqual(read()["attention"][-1]["isolation"]["reason"], "No matching profile")
+
+    def test_full_capacity_and_clean_user_are_distinct(self):
+        host = vm_host(states=("running", "running"))
+        match = views.gate_environment(self.answer([host], previous=[])["hosts"],
+                                       {"environment": {"kind": "clean-vm", "profile": "reader-ui"}}, "r", "round")
+        self.assertEqual(match["reason"], "All slots in use")
+        for item in host["environmentInventory"]["attempts"]: item.update(provider="users", login="private-login")
+        gate = {"environment": {"kind": "clean-user", "profile": "reader-ui"}, "environmentAttempt": "1" * 32}
+        match = views.gate_environment(self.answer([host], previous=[])["hosts"], gate, "r", "round")
+        self.assertEqual(match["kind"], "clean-user")
+        self.assertNotIn("private-login", json.dumps(match))
+
+    def test_retries_use_receipts_and_a_zero_exit_does_not_confirm_disposal(self):
+        from test_support.environment_views import receipt
+        old = receipt(cleanup="uncertain", state="pending")
+        final = receipt(dispatch="c", attempt="d", profileRevision=5)
+        entry = {"environmentAttempts": [old, final], "gateExecution": {"gate": {"isolation": final}}}
+        history = views.environment_history(entry)
+        self.assertEqual([r["profileRevision"] for r in history], [2, 5])
+        self.assertEqual([r["outcome"] for r in history], ["no-verdict", "passed"])
+        self.assertEqual(history[1]["phaseSeconds"], {"setup": 12, "tests": 70, "collection": 4, "disposal": 9})
+        self.assertNotIn("private", json.dumps(history))
+        self.assertNotIn("secret", json.dumps(history))
+        del entry["environmentAttempts"]
+        self.assertEqual(views.environment_history(entry)[0]["attempt"], "d" * 32)
+
     def test_optional_hosts_are_scoped_and_charges_are_counted_once(self):
         native = HOSTS["hosts"][0]
         local, remote = vm_host("here", "Local-UUID"), vm_host()
@@ -184,6 +238,10 @@ class Environments(unittest.TestCase):
         self.assertEqual(views.gate_environment(found, {"lane": "ui-0"}, "reader", "r1")["attempt"], "1" * 32)
         self.assertEqual(views.gate_environment(found, {"lane": "ui-2"}, "reader", "r1")["state"], "waiting")
         self.assertIsNone(views.gate_environment(found, {"lane": "native"}, "reader", "r1"))
+        peers = [{"lane": "ui-0", "repository": "reader", "round": "r1", "role": role, "waiting": role == "stacked"}
+                 for role in ("batch", "stacked")]
+        self.assertIsNone(views.gate_environment(found, peers[1], "reader", "r1", peers))
+        self.assertEqual(views.gate_environment(found, peers[0], "reader", "r1", peers)["attempt"], "1" * 32)
         bad = vm_host()
         bad["environmentInventory"].pop("attempts")
         self.assertEqual(self.answer([bad], previous=[])["hosts"][0]["environmentView"]["state"], "unknown")

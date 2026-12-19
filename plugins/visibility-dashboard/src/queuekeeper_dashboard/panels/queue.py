@@ -13,7 +13,8 @@ from .. import now as sections
 
 TITLE, ORDER = "Now", 10  # the Now tab, whose address is still `queue`
 ENTRY = ("id", "state", "subject", "note", "branch", "submitted", "settled", "landedAs", "why", "front", "noGate")
-GATE = ("lane", "mac", "began", "waiting", "waitingSince", "stuck", "entries", "environmentAttempt", "environment")
+GATE = ("lane", "mac", "began", "waiting", "waitingSince", "stuck", "entries", "environmentAttempt", "environmentDispatch",
+        "environmentParent", "environmentHost", "environment", "isolation")
 # The ends an entry can come to that the Queues picture shows below main, newest first, LANDED of them a repository.
 SETTLED, LANDED = ("landed", "failed", "conflict"), 5
 # An entry that came back is Home's to mention for this long.
@@ -30,6 +31,8 @@ def entry(found):
     if found.get("commits"): shown["commits"] = len(found["commits"])
     if found.get("flakes"): shown["flakes"] = len(found["flakes"])
     if found.get("ungated"): shown["ungated"] = True
+    if requests := views.environment_requests(found): shown["requests"] = requests
+    if attempts := views.environment_history(found): shown["attempts"] = attempts
     shown["by"] = agent(found)
     if found.get("agentSession"): shown["session"] = found["agentSession"]
     if found.get("landing"): shown["landing"] = found["landing"]  # when it may land, as the queue view gives it
@@ -172,8 +175,10 @@ def view(repository):
     fleet = None
     if "farm" in available():
         farm = load("farm")
-        at = farm.current()[1]
-        with farm.LOCK: fleet = {"at": at, "detail": dict(farm.STATE.get("detail") or {}), "devices": farm.STATE.get("devices")}
+        reading, at, _ = farm.current()
+        with farm.LOCK:
+            fleet = {"at": at, "detail": dict(farm.STATE.get("detail") or {}), "devices": farm.STATE.get("devices"),
+                     "environmentHosts": (reading or {}).get("hosts") or []}
     return views.queue(repository.root, state=repository.snapshot(), journal=repository.events(), fleet=fleet,
                        findings=findings(repository), unasked=UNASKED, kept=False)
 

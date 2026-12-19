@@ -44,9 +44,18 @@ def outcome(status):
     return "passed" if status == 0 else "unmeasured" if status == lane_results.UNMEASURED else "failed"
 
 
+def gate_result(event):
+    """Carry only the public receipt summary written with this exact log."""
+    status, record = event.get("status"), event.get("isolation")
+    if not record: return {"status": status}
+    if record.get("state") != "released" or record.get("outcome") != ("passed" if status == 0 else "failed"):
+        status = lane_results.UNMEASURED
+    return {"status": status, "isolation": record}
+
+
 def passing_gate(event):
     return (event["kind"] == "gate.ended" and event.get("lane") == "gate" and event.get("status") == 0
-            and number(event.get("seconds")))
+            and not event.get("isolation") and number(event.get("seconds")))
 
 
 def totals(journal, now):
@@ -78,6 +87,12 @@ def mac_name(said, names):
     return names.get(said, said)
 
 
+def gate_mac(event, names):
+    record = event.get("isolation")
+    if record: return record.get("physicalHost") or record.get("parentId") or "Unknown Mac"
+    return mac_name(event.get("mac"), names)
+
+
 def gate_runs(journal, now):
     """Each lane run that ended today with its seconds, oldest first: when it began and ended, its lane, whether it
     passed (0), failed or went unmeasured (3), the Mac that ran it, None for this Mac, and its log's name."""
@@ -86,7 +101,7 @@ def gate_runs(journal, now):
     except Exception:  # noqa: BLE001 - a farm list that cannot be read leaves each Mac as the journal names it
         names = {}
     return [{"began": event["time"] - event["seconds"], "ended": event["time"], "lane": event.get("lane"),
-             "status": event.get("status"), "mac": mac_name(event.get("mac"), names), "round": event.get("round"),
+             **gate_result(event), "mac": gate_mac(event, names), "round": event.get("round"),
              "log": os.path.basename(event["log"]) if isinstance(event.get("log"), str) else None}
             for event in journal if event["kind"] == "gate.ended" and event.get("time", 0) >= start
             and number(event.get("seconds")) and event["seconds"] > 0]

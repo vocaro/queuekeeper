@@ -3415,6 +3415,22 @@ while visible. It shows the selected queue's verdict and its reason, with queue-
 and entries scoped to the chat. The server uses the host's thread ID when present, then an explicit
 chat link. Without either it returns the verdict, current round, and general queue notices. Both panes read locally without the web server.
 
+For isolated work, `GateWatch` records the request and dispatch before delivery. The receiver survey
+includes the same opaque dispatch, validated like an attempt ID. `views.gate_environment` matches
+that dispatch and any known parent and attempt before consulting job identity for older readings.
+A new dispatch cannot adopt a late observation by lane alone. A selected parent without an observed
+lease is still awaiting confirmation. VM and clean-user attempts stay separate. Only the VM links
+to a Farm guest. Neither pane reads a provider. A gate’s optional `environment` is a text and a link.
+The pane flattens that text into facts only for a matching repository and session gate. The scoped
+lists may also contain `finished` rows for up to three recent isolated entries.
+
+`environment_views.receipt` projects the host receipt into the exact `gate.ended` event. The event
+carries public identity, phase durations, outcome and recovery guidance. Entry detail uses the same
+projection over `environmentAttempts` and `gateExecution`, deduplicated by dispatch. History never
+looks up today’s profile to fill in an older result. Keep private provider data, event details and
+paths out of these summaries. Isolated runs retain their physical timeline and separate phase times.
+The native duration distribution excludes those samples.
+
 Sections are plain JSON, with no markup, style names or addresses. **Draw every text as text, never
 as markup**, since subjects and reasons are whatever was committed or logged. A key with nothing to
 say is left out unless the tables say otherwise, and a reader ignores what it does not know.

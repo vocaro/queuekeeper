@@ -61,7 +61,7 @@ def entries(count):
 def usual_gate(journal):
     """The median seconds of the last GATES passing runs of the gate lane, or None with fewer than MEDIAN_RUNS."""
     runs = [event["seconds"] for event in journal if event.get("kind") == "gate.ended" and event.get("lane") == "gate"
-            and event.get("status") == 0 and isinstance(event.get("seconds"), (int, float))][-GATES:]
+            and not event.get("isolation") and event.get("status") == 0 and isinstance(event.get("seconds"), (int, float))][-GATES:]
     return statistics.median(runs) if len(runs) >= MEDIAN_RUNS else None
 
 
@@ -69,7 +69,7 @@ def usual_range(journal):
     """The range a gate usually takes, {"low", "high"} seconds: the median (usual_gate) and the nearest-rank p90 of
     the last GATES passing runs of the gate lane; None with fewer than MEDIAN_RUNS, as for the pace sign."""
     runs = [event["seconds"] for event in journal if event.get("kind") == "gate.ended" and event.get("lane") == "gate"
-            and event.get("status") == 0 and isinstance(event.get("seconds"), (int, float))][-GATES:]
+            and not event.get("isolation") and event.get("status") == 0 and isinstance(event.get("seconds"), (int, float))][-GATES:]
     if len(runs) < MEDIAN_RUNS: return None
     return {"low": round(statistics.median(runs)), "high": round(sorted(runs)[max(math.ceil(0.9 * len(runs)) - 1, 0)])}
 
@@ -113,6 +113,13 @@ def progress(state, journal, usual, now, modified):
         if gate.get("stuck"):
             found.append((DANGER, f"{the} is {gate['stuck']}", f"{upper(the)} is stuck"))
             continue
+        environment = gate.get("isolation") or {}
+        if environment.get("state") == "quarantined":
+            found.append((DANGER, "an isolated gate has quarantined cleanup and no verdict", "Cleanup quarantined"))
+            continue
+        if environment.get("next"):
+            found.append((WARNING, "an isolated gate needs a placement or recovery check", "Check isolation"))
+            continue
         since = gate.get("waitingSince")
         if gate.get("waiting") and isinstance(since, (int, float)):
             level = WARNING if now - since >= WAIT_LONG else OK
@@ -134,7 +141,7 @@ def progress(state, journal, usual, now, modified):
             found.append((DANGER, f"{the} on {mac} has written nothing for {span(now - changed)}",
                           f"Silent for {span(now - changed)}"))
             continue
-        if lane != "gate":
+        if lane != "gate" or gate.get("environment"):
             found.append((OK, f"the {lane} lane on {mac} is {span(elapsed)} in"))
         elif usual is None:
             found.append((UNKNOWN, f"the gate on {mac} is {span(elapsed)} in, and there are fewer than {MEDIAN_RUNS} "

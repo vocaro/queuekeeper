@@ -126,11 +126,52 @@ def entry_row(found, repository, several=False):
     if not number(found.get("settled")) and number(found.get("submitted")): row["age"] = ["queued ", at(found["submitted"], "ago")]
     for key in ("session", "place"):
         if found.get(key): row[key] = found[key]
+    if found.get("requests") and state == "queued":
+        row["requests"] = [f"{record['lane']} · {environment(record)}" for record in found["requests"]]
     if estimate: row["landing"] = landing(estimate)
     # A few words for why it is unknown, as the queue view gives them (views.landing: brief).
     if estimate and estimate.get("brief"): row["landingBrief"] = estimate["brief"]
     if several and found.get("repository"): row["tag"] = tag(repository)
     return row
+
+
+PHASES = {"reserved": "Reserved", "preparing": "Preparing", "ready": "Ready", "running": "Testing",
+          "collecting": "Collecting results", "disposing": "Verifying disposal", "quarantined": "Cleanup quarantined · No verdict",
+          "unknown": "Placement unknown", "released": "Disposal confirmed", "unavailable": "No capable executor",
+          "unconfirmed": "Cleanup uncertain", "blocked": "Earlier cleanup uncertain", "busy": "Admission busy"}
+
+
+def environment(record, *, timings=False):
+    """One line from the public gate or receipt, never from the current profile of a historical run."""
+    kind = "Clean user" if record.get("kind") == "clean-user" else "VM"
+    name = f"{kind} {record.get('profile', '')}".strip()
+    state = record["state"]
+    if state == "requested": return "Requested " + name
+    if state == "waiting": name = "Waiting for " + name
+    elif state in ("unavailable", "unknown", "busy", "blocked"): name = "Requested " + name
+    if host := record.get("physicalHost"): name += " on " + host
+    if revision := record.get("profileRevision"): name += f" · generation {revision}"
+    parts = [name]
+    if record.get("fresh") is False: parts.append("Last seen")
+    if state != "waiting": parts.append(PHASES.get(state, state))
+    if record.get("reason") and record["reason"] not in parts: parts.append(record["reason"])
+    if number(record.get("elapsedSeconds")): parts.append(span(record["elapsedSeconds"]))
+    if attempt := record.get("attempt"): parts.append("#" + attempt[:8])
+    elif dispatch := record.get("dispatch"): parts.append("dispatch " + dispatch[:8])
+    if record.get("stage") and record["outcome"] != "passed": parts.append(record["stage"])
+    if result := record.get("outcome"):
+        parts.append({"passed": "Passed", "failed": "Failed", "no-verdict": "No verdict"}[result])
+    if timings:
+        parts.extend(f"{key} {span(value)}" for key, value in record.get("phaseSeconds", {}).items())
+    if record.get("next"): parts.append(record["next"])
+    return " · ".join(parts)
+
+
+def environment_link(record, repository, log=None):
+    if record.get("kind") == "clean-vm" and record.get("attempt") and record.get("parentId") and not record.get("outcome"):
+        return to_admission(repository, record["parentId"], record["attempt"])
+    if log: return to_log(repository, log)
+    return to_panel("farm", repository)
 
 
 def gate_tile(found, usual, round_, repository, several=False):
@@ -151,7 +192,12 @@ def gate_tile(found, usual, round_, repository, several=False):
             "facts": [fact for fact in (found.get("lane"), doing, found.get("mac")) if fact],
             "time": at(began, "since")}
     if several: tile["mark"] = repository
-    if found.get("lane") == "gate" and usual and number(began):
+    if record := found.get("isolation"):
+        tile["facts"] = [found["lane"]]
+        tile["state"] = "waiting" if record["state"] == "waiting" else "running"
+        tile["environment"] = {"text": environment(record), "link": environment_link(record, repository, found.get("log")),
+                               "label": "User" if record.get("kind") == "clean-user" else "VM"}
+    elif found.get("lane") == "gate" and usual and number(began):
         low, high = usual["low"], usual["high"]
         tile["bar"] = {"from": began, "low": low, "high": high, "lateAt": began + high,
                        "text": [f"Usually {views.range_words(low, high)} (", at(began + high, "time"), ")"],
@@ -198,6 +244,11 @@ def attention(items, lines, repository, several=False):
         if one.get("panel"): links.append({"text": "Open", "link": to_panel(one["panel"], None if several else repository)})
         row = {"id": f"{one.get('repository') or ''}\n{one.get('entry') or one.get('text')}", "level": one["level"],
                "title": one["title"], "text": one["text"], "links": links}
+        if record := one.get("isolation"):
+            row.update(title=record.get("lane") or one["title"], text=environment(record), wrap=True)
+            row["id"] += "\n" + row["title"]
+            if record.get("attempt") and not record.get("outcome") and record.get("kind") == "clean-vm":
+                links.append({"text": "Guest", "link": environment_link(record, about)})
         if about: row["repository"] = about
         if several and one.get("repository"): row["tag"] = tag(about)
         if number(one.get("at")): row["time"] = at(one["at"], "ago")
@@ -271,9 +322,23 @@ def kept(session, rounds, active, pending, items):
     active, pending = own(active), own(pending)
     mine = {(one.get("repository"), one.get("id")) for one in active}
     rounds = [{**round_, "gates": gates} for round_ in rounds
-              if (gates := [gate for gate in round_.get("gates") or []
+              if (gates := [{**gate, "entries": [one for one in gate["entries"] if (round_.get("repository"), one) in mine]}
+                            for gate in round_.get("gates") or []
                             if any((round_.get("repository"), one) in mine for one in gate.get("entries") or [])])]
     return rounds, active, pending, [one for one in items if not one.get("entry") or one.get("session") == session]
+
+
+def with_finished(section, recent, repository, session):
+    """Keep the last few isolated results for this chat after its gate leaves the round."""
+    if session:
+        rows = []
+        for one in recent:
+            if one.get("session") != session or not one.get("attempts"): continue
+            row = entry_row(one, repository, several=repository is None)
+            row["facts"] = [f"{record['lane']} · {environment(record)}" for record in one["attempts"]]
+            rows.append(row)
+        if rows: section["finished"] = rows[:3]
+    return section
 
 
 def earliest(rounds):
@@ -290,7 +355,8 @@ def one(repository, found, active, pending, session=None):
     lines = [line for line in overview["lines"] if line.get("panel") != "queue" and line.get("level") in ("danger", "warning")]
     rounds, active, pending, items = kept(session, rounds, active, pending, found.get("attention") or [])
     return [section for section in (first, attention(items, lines, repository),
-                                    queue(rounds, active, pending, repository, session=session)) if section]
+                                    with_finished(queue(rounds, active, pending, repository, session=session),
+                                                  found.get("recent", []), repository, session)) if section]
 
 
 def everywhere(found, session=None):
@@ -306,7 +372,9 @@ def everywhere(found, session=None):
     lines = [line for line in found["lines"] if line.get("panel") != "queue"]
     rounds, active, pending, items = kept(session, found["rounds"], found["active"], found["pending"], found.get("attention") or [])
     return [section for section in (first, attention(items, lines, None, several=True),
-                                    queue(rounds, active, pending, None, several=True, session=session)) if section]
+                                    with_finished(queue(rounds, active, pending, None, several=True, session=session),
+                                                  [one for repo in found["repositories"] for one in repo.get("recent", [])],
+                                                  None, session)) if section]
 
 
 # An entry's and a gate's own pages: their facts, {label, text, link}, with what is not known left out.
@@ -330,10 +398,18 @@ def entry_facts(found, repository):
         ("Session", found.get("session")), ("Settled", at(found.get("settled"), "clock")), ("Commits", found.get("commits")),
         ("Tip", found.get("tip")), ("Base", found.get("base")), ("Landed as", found.get("landedAs")),
         ("Priority", "Front of the queue" if found.get("front") else None), ("Checks", checks),
-        ("Flaky tests", found.get("flakes")))] + [log_fact(repository, found.get("log"))])
+        ("Flaky tests", found.get("flakes")))] + [log_fact(repository, found.get("log"))] +
+                 [(record["lane"], environment(record), None) for record in found.get("requests", [])] +
+                 [(record["lane"], environment(record, timings=True), to_log(repository, record["log"]) if record.get("log") else None)
+                  for record in found.get("attempts", [])])
 
 
 def gate_facts(found, repository):
+    if record := found.get("isolation"):
+        return facts([("Lane", found.get("lane"), None), ("Elapsed", at(found.get("began"), "since"), None),
+                      ("Request", environment({**record, "state": "requested"}) if found.get("environment") else None, None),
+                      ("Environment", environment(record), environment_link(record, repository, found.get("log"))),
+                      log_fact(repository, found.get("log"))])
     return facts([(label, text, None) for label, text in (
         ("Status", "Waiting" if found.get("waiting") else "Running"), ("Lane", found.get("lane")), ("Mac", found.get("mac")),
         ("Elapsed", at(found.get("began"), "since")), ("Phase", found.get("phase")), ("Waiting for", found.get("waiting")),

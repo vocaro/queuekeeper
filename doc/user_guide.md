@@ -5996,6 +5996,23 @@ qk serve ../other-project # show another repository too
 | Activity | Each round, newest first, with how each entry ended and links to every lane's log |
 | Logs | A log with its failures marked and its passing suites folded; reached from any lane, failure or entry |
 
+For a [clean user or VM](#requiring-a-clean-user-or-vm), **Now** distinguishes a requested profile
+from an observed attempt. Open the gate for its log, or select the VM line to see its guest on **Farm**.
+Match the short attempt reference and parent Mac. The elapsed time beside the attempt is as of the
+host reading. The gate clock includes waiting. `qk watch`, `qk dashboard now` and the Claude and Codex
+panes use the same observations. The panes show attempt details for gates testing this chat’s entries
+and recent isolated results for this chat. They need no running web server.
+
+When slots are full, wait for admission. For a missing profile, failed probe or quarantined attempt,
+follow the read-only doctor command in **Needs attention**. See [Diagnosing environments](#diagnosing-environments)
+before attempting recovery. **Last seen** can describe an unreachable host. A missing guest or a zero
+test exit cannot confirm disposal. **No verdict** means the gate still lacks a usable result.
+
+After a run, open an entry or follow the lane in **Activity** to its log. Each attempt keeps its own
+reference, physical Mac, profile generation and outcome when recorded. **Logs** and the run’s title
+in **Trends** break out setup, tests, collection and disposal when measured. Isolated runs appear on
+their physical Mac’s timeline and stay out of native gate timing samples.
+
 On the Farm tab, a Mac with registered VM profiles shows the host's VM budget, each profile's
 verification, contract and readiness, and its disposable guests. A guest's host slots are the same
 slots already shown on the Mac. Select a guest in its card or the Flow map to see its opaque attempt

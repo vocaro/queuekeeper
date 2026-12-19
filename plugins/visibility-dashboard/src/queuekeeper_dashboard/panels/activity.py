@@ -58,6 +58,7 @@ def chip(lane, repository):
     tone = CHIPS[lane["outcome"]]
     said = {"running": "running", "ok": "passed", "unknown": "unmeasured", "bad": f"exited {lane.get('status')}"}[tone]
     label = " ".join(part for part in (lane.get("role") if lane.get("role") != "batch" else None, lane.get("lane")) if part)
+    if record := lane.get("isolation"): label += " · " + words.environment(record)
     took = words.span(lane["seconds"]) if words.number(lane.get("seconds")) else None
     after = None if tone == "ok" else " · " + ((f"{took} so far" if took else "running") if tone == "running" else said)
     return {"tone": tone, "label": label, "after": after, "title": f"{label}: {said}" + (f", {took}" if took else "") + (". Opens its log." if lane.get("log") else ""),
@@ -73,7 +74,8 @@ def round_row(one, repository):
     if "testing" in states: pills = [{"tone": "testing", "text": "testing"}]
     else: pills = [{"tone": PILLS[state], "text": (f"{sum(entry['state'] == state for entry in entries)} " if several else "") + SAID[state]} for state in states]
     found = [one.get("repository"), one.get("round"), *(value for entry in entries for value in (entry.get("subject"), entry.get("branch"), entry.get("id"), entry.get("landedAs"))),
-             *(lane.get("lane") for lane in one["lanes"]), *(flake.get("test") for flake in one["flaky"])]
+             *(lane.get("lane") for lane in one["lanes"]),
+             *(words.environment(lane["isolation"]) for lane in one["lanes"] if lane.get("isolation")), *(flake.get("test") for flake in one["flaky"])]
     return {**one, "back": one["cameBack"], "pills": pills,
             "together": words.plural(len(entries), "entry", "entries") + " tested together" if several else None,
             "landedAs": "→ " + entries[0]["landedAs"][:8] if len(entries) == 1 and entries[0].get("landedAs") else None,

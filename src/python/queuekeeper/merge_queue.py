@@ -2316,15 +2316,17 @@ class GateWatch:
     log (run_progress.logs_moved), and neither in the gate's log, read
     every WATCH_POLL seconds. It says only that: the record is no verdict, which the lane's exit and receipt alone give. Nothing it
     reads or fails to read may end the gate."""
-    def __init__(self, worker, lane, began, log):
+    def __init__(self, worker, lane, began, log, *, environment=None, dispatch=None):
         self.queue, self.checkout, self.role = worker.queue, worker.checkout, worker.role
         self.lane, self.began, self.log = lane, began, log
+        self.dispatch = dispatch
         # Whether the worker log has said it is stuck (stuck).
         self.said_stuck, self.say = False, worker.say
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self.every, name="gate watch", daemon=True)
         self.queue.note(lambda state: state.setdefault("gates", {}).__setitem__(self.role, {
             "lane": lane, "began": began, "entries": list(worker.gating), "head": worker.head(), "log": str(log),
+            **({"environment": environment._asdict(), "environmentDispatch": dispatch} if environment else {}),
             "mac": None, "waiting": None, "asleep": remote.asleep()}))
 
     def look(self):
@@ -2342,8 +2344,17 @@ class GateWatch:
             self.say(f"{self.lane}: {held_up}")
             self.queue.emit("gate.stuck", lane=self.lane, role=self.role, why=held_up, waitingSince=since)
         self.said_stuck = bool(held_up)
+        # A receipt can identify a selected parent before the next farm survey sees the lease.
+        selection = {}
+        if self.dispatch:
+            with contextlib.suppress(OSError, ValueError):
+                receipt = json.loads(isolation_receipts.path_of(self.checkout, self.dispatch).read_text())
+                if receipt.get("dispatch") == self.dispatch and offload_host.environment_label(receipt.get("parentId")):
+                    selection["environmentParent"] = receipt["parentId"]
+                    if offload_host.environment_label(receipt.get("physicalHost")):
+                        selection["environmentHost"] = receipt["physicalHost"]
         # waitingOn is the Mac the wait is for, by the record's own words, which qk queue doctor reads (#89).
-        self.queue.gate_note(self.role, mac=mac, waiting=waiting, waitingKind=record.get("kind") if waiting else None,
+        self.queue.gate_note(self.role, dispatch=self.dispatch, **selection, mac=mac, waiting=waiting, waitingKind=record.get("kind") if waiting else None,
                              waitingOn=record.get("mac") if waiting else None, waitingSince=since, stranded=stranded,
                              progress=lane_progress.current(lane_wait.path_of(self.checkout, self.lane), self.began),
                              timing=lane_timing.live(lane_wait.path_of(self.checkout, self.lane), self.began, self.lane),
@@ -2569,11 +2580,11 @@ class Queue:
         record["words"], record["next"] = left_words(record), left_next(record)
         return record
 
-    def gate_note(self, role, **fields):
+    def gate_note(self, role, *, dispatch=None, **fields):
         """Set fields of the record of role's running gate, while it has one."""
         def change(state):
             gate = state.get("gates", {}).get(role)
-            if gate is not None: gate.update(fields)
+            if gate is not None and gate.get("environmentDispatch") == dispatch: gate.update(fields)
         self.note(change)
 
     def held(self):
@@ -6185,7 +6196,7 @@ class Worker:
         """What integrate records of an entry it put on top, the conflicts it settled: in the queue."""
         self.queue.record(entry, **fields)
 
-    def gate_ended(self, lane, round_name, status_, log, seconds=None):
+    def gate_ended(self, lane, round_name, status_, log, seconds=None, *, isolation_record=None):
         """Tell the journal how a lane of a gate ended: its exit status, or WITHDRAWN for one stopped as its entries
         left the queue, and the Mac it ran on, where a record says."""
         # Keep every exact gate log on each entry, including successful, custom and documentation lanes.
@@ -6199,7 +6210,11 @@ class Worker:
                 logs = [item for item in entry.get("logs", []) if item.get("path") != str(log)]
                 entry["logs"] = [*logs, reference]
                 self.queue.save(entry)
-        self.queue.emit("gate.ended", lane=lane, round=round_name, role=self.role, status=status_, log=str(log),
+        details = {}
+        if isolation_record:
+            from . import environment_views
+            details["isolation"] = environment_views.receipt(isolation_record, lane, status_)
+        self.queue.emit("gate.ended", lane=lane, round=round_name, role=self.role, status=status_, log=str(log), **details,
                         mac=self.ran_where.removeprefix(" on ") or None,
                         seconds=None if seconds is None else round(seconds))
 
@@ -6579,7 +6594,7 @@ class Worker:
                    str(self.checkout), toolkit, str(lane), str(request), dispatch, json.dumps(placement)]
         began = time.time()
         self.lane_now = lane, began, tuple(where)
-        watch = GateWatch(self, lane, began, log).start()
+        watch = GateWatch(self, lane, began, log, environment=request, dispatch=dispatch).start()
         self.ran_on, self.ran_where = None, ''
         self.void_cause = None
         status_ = lane_results.UNMEASURED
@@ -6598,7 +6613,8 @@ class Worker:
             self.void_cause = f'isolated supervisor interrupted: {error}; inspect the original dispatch before retrying'
         finally: watch.finish()
         try: record = json.loads(receipt_path.read_text())
-        except (OSError, ValueError): record = {'dispatch': dispatch, 'requested': str(request), 'state': 'not-confirmed'}
+        except (OSError, ValueError): record = {'dispatch': dispatch, 'requested': str(request), 'state': 'not-confirmed',
+                                                  'exitStatus': status_}
         self.last_isolated_attempt = record
         if record.get('physicalHost'):
             self.ran_where = f" on {record['physicalHost']}"
@@ -6618,7 +6634,7 @@ class Worker:
                 attempt = {**record, 'lane': lane, 'round': round_name, 'log': str(log), 'status': status_}
                 entry['environmentAttempts'] = [*entry.get('environmentAttempts', []), attempt]
                 self.queue.save(entry)
-        self.gate_ended(lane, round_name, status_, log, time.time() - began)
+        self.gate_ended(lane, round_name, status_, log, time.time() - began, isolation_record=record)
         return lane_results.UNMEASURED if status_ == CANCELED else status_
 
     def lane_stopped(self, lane, began, error, removal):
