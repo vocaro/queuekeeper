@@ -136,7 +136,12 @@ def recover(registry, identifier, *, timeout=60):
 def doctor(registry, *, repair=False):
     """Report unresolved attempts; an opted-in provider uses the ordinary disposal path for repair."""
     warnings = []
-    for item in registry.read().get("attempts", {}).values():
+    data = registry.read()
+    for setup in data.get("baselineSetups", {}).values():
+        if host.supervisor_alive(setup["owner"]) is not True:
+            warnings.append(f"baseline setup ({setup['profile']}) retains its host reservation; "
+                            f"qk farm vm setup {setup['profile']} --host here --recover-setup --plan")
+    for item in data.get("attempts", {}).values():
         if item["state"] == "released": continue
         owner = item["owner"]
         live = host.supervisor_alive(owner) if owner is not None else False
@@ -156,7 +161,8 @@ def doctor(registry, *, repair=False):
 
 def doctor_warnings(*, repair=False):
     directory = host.admission_directory()
-    if not any((directory / name).exists() for name in (host.ENVIRONMENTS, host.ENVIRONMENT_ATTEMPT_MARKER)):
+    if not any((directory / name).exists() for name in (host.ENVIRONMENTS, host.ENVIRONMENT_ATTEMPT_MARKER,
+                                                        host.BASELINE_SETUP_MARKER)):
         return []
     try:
         if repair:

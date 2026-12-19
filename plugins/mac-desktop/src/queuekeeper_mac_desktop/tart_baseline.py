@@ -1,0 +1,544 @@
+"""Operator-approved Tart baseline preparation and disposable qualification."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import tempfile
+import time
+import uuid
+import sys
+
+from queuekeeper import offload_host as host, remote, resources
+from . import tart_host as tart
+
+
+FILES = ("config.json", "disk.img", "nvram.bin")
+SHA = re.compile(r"[0-9a-f]{64}")
+RESTORE_READER = '''import Foundation
+import Virtualization
+let semaphore = DispatchSemaphore(value: 0)
+func report(_ result: Result<VZMacOSRestoreImage, Error>) {
+    if case .success(let image) = result, image.isSupported {
+        let version = image.operatingSystemVersion
+        let data = try! JSONSerialization.data(withJSONObject: [
+            "url": image.url.absoluteString, "build": image.buildVersion,
+            "os": "\\(version.majorVersion).\\(version.minorVersion).\\(version.patchVersion)"])
+        print(String(data: data, encoding: .utf8)!)
+    }
+    semaphore.signal()
+}
+if CommandLine.arguments[1] == "latest" {
+    VZMacOSRestoreImage.fetchLatestSupported(completionHandler: report)
+} else {
+    VZMacOSRestoreImage.load(from: URL(fileURLWithPath: CommandLine.arguments[1]), completionHandler: report)
+}
+_ = semaphore.wait(timeout: .now() + 120)
+'''
+
+
+def label(value):
+    return bool(host.environment_label(value))
+
+
+def absolute(value):
+    return isinstance(value, str) and value.startswith("/") and "\n" not in value
+
+
+def recipe_at(directory, profile):
+    """A host operator's explicit approval, never a project setting or command-line secret."""
+    path = directory / "tart-baselines" / (profile + ".json")
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise ValueError("missing or unreadable operator baseline recipe") from None
+    expected = {"contract", "capacity", "osBuild", "xcodeBuild", "xcodePath", "runnerPath", "runnerSha256",
+                "runnerVersion", "accountState", "guiGrants", "template", "ipsw"}
+    if not isinstance(value, dict) or set(value) != expected:
+        raise ValueError("invalid operator baseline recipe fields")
+    host.environment_contract("tart", value["contract"])
+    if (type(value["capacity"]) is not int or value["capacity"] < 1 or
+            not all(label(value[key]) for key in ("osBuild", "xcodeBuild", "runnerVersion")) or
+            not all(absolute(value[key]) for key in ("xcodePath", "runnerPath")) or
+            not isinstance(value["runnerSha256"], str) or not SHA.fullmatch(value["runnerSha256"]) or
+            value["accountState"] not in ("signed-out", "pre-consent") or
+            not isinstance(value["guiGrants"], list) or
+            any(grant not in ("accessibility", "screen-capture", "automation") for grant in value["guiGrants"]) or
+            len(set(value["guiGrants"])) != len(value["guiGrants"]) or
+            (value["guiGrants"] and (not value["contract"]["gui"] or value["accountState"] == "pre-consent")) or
+            (value["template"] is not None and not label(value["template"]))):
+        raise ValueError("invalid baseline recipe contract, tools, account state or grants")
+    image = value["ipsw"]
+    if image is not None and (not isinstance(image, dict) or set(image) != {"path", "sha256"} or
+                              not absolute(image["path"]) or not isinstance(image["sha256"], str) or
+                              not SHA.fullmatch(image["sha256"])):
+        raise ValueError("approved IPSW needs an absolute path and independently checked SHA-256")
+    return value
+
+
+def restore_image(selection, recipe):
+    path = None
+    if selection == "approved":
+        image = recipe["ipsw"]
+        if image is None: raise ValueError("no operator-approved IPSW")
+        path = Path(image["path"])
+        if not path.is_file() or tart.digest(path) != image["sha256"]:
+            raise ValueError("approved IPSW digest mismatch")
+    try:
+        result = subprocess.run(["/usr/bin/swift", "-e", RESTORE_READER, str(path or "latest")],
+                                capture_output=True, text=True, timeout=150, check=True)
+        found = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError("Apple compatible restore image could not be resolved") from None
+    if (not isinstance(found, dict) or set(found) != {"url", "os", "build"} or not label(found["os"]) or
+            not re.fullmatch(r"\d+(?:\.\d+){1,2}", found["os"]) or found["build"] != recipe["osBuild"] or
+            recipe["contract"]["os"].removesuffix(".0") != ("macos-" + found["os"]).removesuffix(".0")):
+        raise ValueError("restore image does not match the approved OS and build")
+    if path is not None:
+        if tart.digest(path) != recipe["ipsw"]["sha256"]: raise ValueError("approved IPSW changed")
+        return {"path": str(path), "sha256": recipe["ipsw"]["sha256"], "os": found["os"], "build": found["build"],
+                "size": path.stat().st_size}
+    from urllib.parse import urlsplit
+    address = urlsplit(found["url"])
+    if (address.scheme != "https" or not address.hostname or
+            not address.hostname.endswith((".apple.com", ".cdn-apple.com")) or
+            address.username or address.password or address.query or address.fragment):
+        raise ValueError("Apple restore image URL could not be pinned safely")
+    return found
+
+
+def fingerprint(path):
+    """Only independently writable standalone disks. Never follow a link into another guest."""
+    if path.is_symlink() or not path.is_dir(): raise ValueError("baseline must be a local VM directory")
+    facts = []
+    for name in FILES:
+        file = path / name
+        before = file.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError("baseline has linked or unsupported VM files")
+        digest = tart.digest(file)
+        after = file.lstat()
+        if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError("baseline changed during inspection")
+        facts.append([name, before.st_dev, before.st_ino, before.st_size, digest])
+    if any((path / name).exists() for name in ("state.vzvmsave", "overlay.asif")):
+        raise ValueError("baseline must be stopped and use a standalone disk")
+    return tart.plan_id(facts)
+
+
+class Baselines:
+    def __init__(self, registry, home):
+        self.registry = registry
+        self.home = home
+        self.tool = tart.Tart(registry.path.parent, home)
+        self.storage = Path(os.environ.get("TART_HOME") or home / ".tart")
+        if not self.storage.is_absolute() or self.storage.is_symlink():
+            raise ValueError("Tart storage must be a local absolute directory")
+        self.vms = self.storage / "vms"
+        if self.vms.is_symlink(): raise ValueError("Tart VM storage must not be a symlink")
+
+    def vm(self, name):
+        if not label(name): raise ValueError("invalid local Tart VM name")
+        return self.vms / name
+
+    def cli(self, installation, *words, timeout=60):
+        try:
+            found = subprocess.run([installation["executable"], *words], stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=timeout, check=True,
+                                   env={**os.environ, "TART_HOME": str(self.storage)})
+            return found.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            raise ValueError("Tart " + words[0] + " did not confirm success") from None
+
+    def info(self, installation, name):
+        try: value = json.loads(self.cli(installation, "get", name, "--format", "json"))
+        except ValueError: raise ValueError("VM missing or incompatible with Tart") from None
+        if (not isinstance(value, dict) or value.get("OS") != "darwin" or value.get("State") != "stopped" or
+                value.get("Running") is not False or type(value.get("Memory")) is not int):
+            raise ValueError("source must be a stopped macOS VM")
+        return value
+
+    def inspect(self, installation, name):
+        self.info(installation, name)
+        identity = fingerprint(self.vm(name))
+        self.info(installation, name)
+        return identity
+
+    def plan(self, request):
+        profile, selection, source = request["profile"], request["ipsw"], request["template"]
+        data = self.registry.read()
+        item = self.registry.find(data, ("tart", profile))
+        plan = {"parentId": self.registry.parent, "profile": profile, "selection": selection,
+                "template": source, "storage": str(self.storage)}
+        try: recipe = recipe_at(self.registry.path.parent, profile)
+        except ValueError as error: return dict(plan, action="pending", reason=str(error))
+        plan.update(recipeId=tart.plan_id(recipe), registrationRevision=item["revision"] if item else None,
+                    network=recipe["contract"]["network"], accountState=recipe["accountState"],
+                    guiGrants=recipe["guiGrants"], osBuild=recipe["osBuild"], xcodeBuild=recipe["xcodeBuild"],
+                    xcodePath=recipe["xcodePath"], runnerVersion=recipe["runnerVersion"], runnerSha256=recipe["runnerSha256"])
+        if item and item.get("doctorReplacement"):
+            return dict(plan, action="pending", reason="registration has a pending doctor replacement")
+        if request.get("network") not in (None, plan["network"]):
+            return dict(plan, action="pending", reason="requested network differs from the operator's approved recipe")
+        if item and item["source"] == source and (item["capacity"] != recipe["capacity"] or any(
+                value is not None and value != recipe["contract"][key] for key, value in item["contract"].items())):
+            return dict(plan, action="pending", reason="recipe differs from the registered profile contract or capacity")
+        tool = self.tool.plan({**request, "network": plan["network"], "install": False})
+        if tool["action"] != "use-existing":
+            return dict(plan, action="pending", reason=tool["reason"])
+        installation = tool["installation"]
+        plan.update(installation=installation, platform=tool["platform"])
+        if plan["network"] == "outbound" and not tool.get("networkHelper", {}).get("found"):
+            return dict(plan, action="pending", reason="missing approved Softnet")
+        if data.get("baselineSetups"):
+            return dict(plan, action="pending", reason="an interrupted baseline setup needs operator recovery",
+                        setupResources=sorted(data["baselineSetups"]))
+        placement = host.environment_placement(data)
+        if refusal := host.environment_cost_refusal(placement, "tart", profile):
+            return dict(plan, action="pending", reason=refusal[1])
+        cost = placement["profiles"]["tart:" + profile]
+        if recipe["capacity"] > placement["vmCount"]:
+            return dict(plan, action="pending", reason="profile exceeds the operator's VM count")
+        if cost["diskGiB"] > 65535:
+            return dict(plan, action="pending", reason="profile disk budget exceeds Tart's supported size")
+        volume = self.storage if self.storage.exists() else self.home
+        if shutil.disk_usage(volume).free < (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
+            return dict(plan, action="pending", reason="insufficient disk space in Tart storage")
+        plan.update(cost=cost, capacity=recipe["capacity"], expectedContract=recipe["contract"])
+        if selection is not None:
+            image = restore_image(selection, recipe)
+            # The disk and the restore image can coexist during creation. Budget both.
+            restore_bytes = image.get("size", cost["diskGiB"] * (1 << 30))
+            if shutil.disk_usage(volume).free < (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30) + restore_bytes:
+                return dict(plan, action="pending", reason="insufficient disk space for baseline and restore image")
+            major = lambda version: int(version.split(".")[0])
+            supports = (major(tool["platform"]["macOS"]) >= 27 and major(image["os"]) >= 27 and
+                        "--provisioning-opts" in installation["runOptions"])
+            plan.update(image=image, firstBootAvailable=supports, provisioning="attended",
+                        reason="enter the test-only credentials and prepare tools inside the guest")
+            if item and item["leases"]: return dict(plan, action="pending", reason="profile has active reservations")
+            name = "qk-base-" + profile + "-" + tart.plan_id({"image": image, "recipe": plan["recipeId"], "cost": cost})[:16]
+            plan["candidate"] = name
+            owned = self.managed_origin(name, profile)
+            if owned and owned["image"] == image and owned["recipeId"] == plan["recipeId"]:
+                return dict(plan, action="attended", template=name)
+            if self.vm(name).exists() or self.origin_path(name).exists():
+                return dict(plan, action="pending", reason="managed candidate ownership is uncertain")
+            return dict(plan, action="create")
+        if source != recipe["template"]:
+            return dict(plan, action="pending", reason="template is awaiting operator approval in the recipe")
+        if item and item["leases"]: return dict(plan, action="pending", reason="profile has active reservations")
+        if not self.vm(source).is_dir(): return dict(plan, action="pending", reason="stopped template is missing")
+        info = self.info(installation, source)
+        if info["Memory"] > cost["memoryGiB"] * 1024:
+            return dict(plan, action="pending", reason="template exceeds the approved memory budget")
+        if self.vm(source).joinpath("disk.img").stat().st_size > cost["diskGiB"] * (1 << 30):
+            return dict(plan, action="pending", reason="template disk exceeds the approved disk budget")
+        if "exec" not in installation.get("baselineCommands", []):
+            return dict(plan, action="pending", reason="Tart guest command support is missing")
+        if not {"--no-graphics", "--no-clipboard", "--no-audio", "--no-usb-accessories"} <= set(installation.get("baselineRunOptions", [])):
+            return dict(plan, action="pending", reason="Tart lacks guest isolation switches")
+        identity = self.inspect(installation, source)
+        plan["baselineId"] = identity
+        if item and item["source"] == source and item["baselineId"] not in (None, identity):
+            return dict(plan, action="pending", reason="baseline drift; approve a new template generation")
+        if item and item["source"] == source and item["baselineId"] == identity and item.get("baseline", {}).get("recipeId") == plan["recipeId"] and item["verifiedAt"]:
+            return dict(plan, action="ready")
+        return dict(plan, action="qualify")
+
+    def origin_path(self, name):
+        return self.registry.path.parent / "tart-baselines" / (name + ".json")
+
+    def managed_origin(self, name, profile):
+        path = self.vm(name)
+        if not name.startswith("qk-base-") or not path.is_dir() or not self.origin_path(name).is_file(): return None
+        try: origin = json.loads(self.origin_path(name).read_text())
+        except (OSError, ValueError): return None
+        identity = path.stat()
+        if (isinstance(origin, dict) and origin.get("profile") == profile and origin.get("directory") ==
+                [identity.st_dev, identity.st_ino] and isinstance(origin.get("image"), dict)):
+            return origin
+        return None
+
+    def record(self, plan, admission, name):
+        with self.registry._changing() as data:
+            if data.get("baselineSetups"): raise ValueError("an earlier baseline setup needs recovery")
+            item = self.registry.find(data, ("tart", plan["profile"]))
+            if (item["revision"] if item else None) != plan["registrationRevision"] or (item and item["leases"]):
+                raise ValueError("registration changed before baseline setup")
+            if item and item.get("doctorReplacement"):
+                raise ValueError("registration has a pending doctor replacement")
+            placement = host.environment_placement(data)
+            if refusal := host.environment_cost_refusal(placement, "tart", plan["profile"]):
+                raise ValueError(refusal[1])
+            if placement["profiles"]["tart:" + plan["profile"]] != plan["cost"]:
+                raise ValueError("profile budget changed before baseline setup")
+            data["baselineSetups"] = {name: {"profile": plan["profile"], "slots": list(range(admission.maximum)),
+                                             "cost": plan["cost"], "model": admission.model,
+                                             "owner": host.environment_supervisor(), "storage": str(self.storage),
+                                             "network": plan["network"], "image": plan.get("image"),
+                                             "recipeId": plan["recipeId"], "identity": None}}
+            marker = self.registry.path.parent / host.BASELINE_SETUP_MARKER
+            with marker.open("ab") as stream: os.fsync(stream.fileno())
+
+    def created(self, name):
+        """Bind the incipient resource to its actual directory before verifying or booting it."""
+        path = self.vm(name)
+        if path.is_symlink() or not path.is_dir(): raise ValueError("resource identity is uncertain")
+        identity = path.stat()
+        with self.registry._changing() as data:
+            item = data["baselineSetups"][name]
+            item["identity"] = [identity.st_dev, identity.st_ino]
+
+    def clear(self, name, plan=None, measured=None, *, pending=False):
+        stale = False
+        with self.registry._changing() as data:
+            if name not in data.get("baselineSetups", {}): raise ValueError("baseline setup journal changed")
+            if pending and self.registry.find(data, ("tart", plan["profile"])) is None:
+                data["registrations"].append(dict(provider="tart", profile=plan["profile"], paused=False, leases={},
+                    source=name, baselineId=None, ownership="managed", capacity=plan["capacity"],
+                    contract=plan["expectedContract"], revision=data["revision"], verifiedAt=None))
+            if measured is not None:
+                item = self.registry.find(data, ("tart", plan["profile"]))
+                if (item and (item["revision"] != plan["registrationRevision"] or item["leases"] or item.get("doctorReplacement")) or
+                        item is None and plan["registrationRevision"] is not None):
+                    stale = True
+                else:
+                    if item is None:
+                        item = dict(provider="tart", profile=plan["profile"], paused=False, leases={})
+                        data["registrations"].append(item)
+                    item.update(source=plan["template"], baselineId=plan["baselineId"],
+                                ownership="managed" if plan.get("managed") else "imported", capacity=plan["capacity"],
+                                contract=plan["expectedContract"], baseline=measured, revision=data["revision"],
+                                verifiedAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            del data["baselineSetups"][name]
+        if stale: raise ValueError("registration changed during baseline setup")
+
+    def apply(self, request, plan_id):
+        plan = self.plan(request)
+        if tart.plan_id(plan) != plan_id: raise ValueError("baseline plan changed; review a fresh --plan")
+        if plan["action"] in ("pending", "ready", "attended"): return plan
+        if reason := remote.here_unfit(exclusive=True): raise ValueError(reason)
+        with resources.Admission("Tart baseline " + plan["profile"], exclusive=True) as admission, self.tool.locked():
+            plan = self.plan(request)
+            if tart.plan_id(plan) != plan_id: raise ValueError("baseline plan changed before application")
+            recipe = recipe_at(self.registry.path.parent, plan["profile"])
+            if plan["action"] == "create": return self.create(plan, admission)
+            return self.qualify(plan, recipe, admission)
+
+    def recovery_plan(self, request):
+        """A lost supervisor's child may still be working. A new boot fences old processes."""
+        profile = request["profile"]
+        plan = {"parentId": self.registry.parent, "profile": profile, "operation": "recover"}
+        data = self.registry.read()
+        matching = [(name, item) for name, item in data.get("baselineSetups", {}).items() if item["profile"] == profile]
+        if not matching: return dict(plan, action="ready", reason="no unresolved baseline setup")
+        name, item = matching[0]
+        plan.update(resource=name, journalId=tart.plan_id(item))
+        if item["storage"] != str(self.storage) or item["identity"] is None:
+            return dict(plan, action="pending", reason="the setup's concrete resource identity is uncertain")
+        boot = host.output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], timeout=5)
+        if not boot or boot == item["owner"]["boot"]:
+            return dict(plan, action="pending", reason="the interrupted setup's outstanding operations cannot be fenced")
+        plan["boot"] = boot
+        path = self.vm(name)
+        if path.is_symlink(): return dict(plan, action="pending", reason="the setup resource became a symlink")
+        if not path.exists():
+            for other in self.vms.iterdir():
+                if other.is_symlink(): continue
+                identity = other.stat()
+                if [identity.st_dev, identity.st_ino] == item["identity"]:
+                    return dict(plan, action="pending", reason="the baseline setup resource was renamed")
+            return dict(plan, action="recover", disposition="absent")
+        identity = path.stat()
+        if [identity.st_dev, identity.st_ino] != item["identity"]:
+            return dict(plan, action="pending", reason="the setup's concrete resource identity changed")
+        tool = self.tool.plan({"parentId": self.registry.parent, "profile": profile,
+                               "network": item["network"], "install": False})
+        if tool["action"] != "use-existing":
+            return dict(plan, action="pending", reason=tool["reason"])
+        installation = tool["installation"]
+        self.info(installation, name)
+        disposition = "delete-probe" if name.startswith("qk-probe-") else "keep-candidate"
+        if disposition == "keep-candidate" and not self.managed_origin(name, profile):
+            return dict(plan, action="pending", reason="the stopped candidate lacks confirmed restore provenance")
+        return dict(plan, action="recover", disposition=disposition, installation=installation)
+
+    def recover(self, request):
+        plan = self.recovery_plan(request)
+        if not request["planId"]: return plan
+        if tart.plan_id(plan) != request["planId"]: raise ValueError("baseline recovery plan changed")
+        if plan["action"] != "recover": return plan
+        # The unresolved setup already reserves the host's slots. Do not ask a second
+        # admission to acquire those slots before releasing the original charge.
+        with self.tool.locked():
+            plan = self.recovery_plan(request)
+            if tart.plan_id(plan) != request["planId"]: raise ValueError("baseline recovery plan changed")
+            name = plan["resource"]
+            if plan["disposition"] == "delete-probe":
+                self.cli(plan["installation"], "delete", name)
+                if self.vm(name).exists() or self.vm(name).is_symlink():
+                    raise ValueError("probe removal could not be confirmed")
+            self.clear(name)
+        return self.recovery_plan(request)
+
+    def create(self, plan, admission):
+        name = plan["candidate"]
+        record = self.origin_path(name)
+        if self.vm(name).exists() or record.exists(): raise ValueError("managed baseline ownership is uncertain")
+        image = plan["image"]
+        with tempfile.TemporaryDirectory(prefix="ipsw-", dir=self.tool.root) as work:
+            image_source = image.get("url")
+            if "path" in image:
+                staged = Path(work) / "approved.ipsw"
+                shutil.copyfile(image["path"], staged)
+                if tart.digest(staged) != image["sha256"]: raise ValueError("approved IPSW changed during staging")
+                image_source = str(staged)
+            self.record(plan, admission, name)
+            self.cli(plan["installation"], "create", name, "--from-ipsw", image_source,
+                     "--disk-size", str(plan["cost"]["diskGiB"]), timeout=3600)
+            self.created(name)
+        self.info(plan["installation"], name)
+        identity = self.vm(name).stat()
+        with record.open("x") as stream:
+            json.dump({"profile": plan["profile"], "image": image, "recipeId": plan["recipeId"],
+                       "directory": [identity.st_dev, identity.st_ino]}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        self.clear(name, plan, pending=True)
+        return dict(plan, action="attended", template=name)
+
+    def qualify(self, plan, recipe, admission):
+        installation, source = plan["installation"], plan["template"]
+        name = "qk-probe-" + uuid.uuid4().hex
+        self.record(plan, admission, name)
+        path = self.vm(name)
+        if path.exists(): raise ValueError("disposable clone name already exists")
+        self.cli(installation, "clone", source, name, timeout=900)
+        self.created(name)
+        identity = self.inspect(installation, name)
+        if identity == plan["baselineId"] or any(os.path.samefile(self.vm(source) / file, path / file) for file in FILES):
+            raise ValueError("probe clone does not have separate writable state")
+        incarnation = path.stat().st_ino, (path / "config.json").stat().st_ino
+        try:
+            measured = self.probe(plan, recipe, name)
+        finally:
+            if not path.is_dir() or incarnation != (path.stat().st_ino, (path / "config.json").stat().st_ino):
+                raise ValueError("probe ownership is uncertain; reservation retained")
+            self.info(installation, name)
+            self.cli(installation, "delete", name)
+            if path.exists(): raise ValueError("probe deletion is uncertain; reservation retained")
+            # Clear the charge even if the measurement itself failed, but never activate it.
+            if "measured" not in locals(): self.clear(name)
+        try:
+            if self.inspect(installation, source) != plan["baselineId"]:
+                raise ValueError("baseline changed during clone verification")
+            policy = recipe_at(self.registry.path.parent, plan["profile"])
+            discovered = self.tool.plan({"parentId": plan["parentId"], "profile": plan["profile"],
+                                         "network": plan["network"], "install": False})
+            if tart.plan_id(policy) != plan["recipeId"] or discovered.get("installation") != installation:
+                raise ValueError("operator recipe or Tart changed during clone verification")
+        except (OSError, ValueError):
+            self.clear(name)
+            raise
+        origin = self.managed_origin(source, plan["profile"])
+        if origin:
+            plan["managed"] = True
+            measured["image"] = origin["image"]
+        measured["recipeId"] = plan["recipeId"]
+        self.clear(name, plan, measured)
+        return dict(plan, action="ready")
+
+    def probe(self, plan, recipe, name):
+        installation = plan["installation"]
+        flags = ["--no-graphics", "--no-audio", "--no-usb-accessories", "--no-clipboard"]
+        if not set(flags) <= set(installation.get("baselineRunOptions", [])):
+            raise ValueError("Tart lacks the required guest isolation switches")
+        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        with left, right:
+            # A disconnected data link permits no guest network traffic. The guest agent uses vsock.
+            network = ["--net-fd", str(left.fileno())] if plan["network"] == "none" else ["--net-softnet"]
+            child = subprocess.Popen([installation["executable"], "run", name, *flags, *network],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     pass_fds=(left.fileno(),), env={**os.environ, "TART_HOME": str(self.storage)})
+            try:
+                until = time.monotonic() + 180
+                while True:
+                    if child.poll() is not None: raise ValueError("guest boot failed")
+                    try: self.cli(installation, "exec", name, "/usr/bin/true", timeout=5)
+                    except ValueError:
+                        if time.monotonic() >= until: raise ValueError("guest runner unavailable") from None
+                        time.sleep(2)
+                    else: break
+                def guest(*words): return self.cli(installation, "exec", name, *words)
+                try:
+                    guest_build = guest("/usr/bin/sw_vers", "-buildVersion")
+                    guest_version = guest("/usr/bin/sw_vers", "-productVersion")
+                except ValueError: raise ValueError("guest macOS version or build unavailable") from None
+                if guest_build != recipe["osBuild"]:
+                    raise ValueError("guest OS build mismatch")
+                if guest_version.removesuffix(".0") != recipe["contract"]["os"][6:].removesuffix(".0"):
+                    raise ValueError("guest OS version mismatch")
+                try: runner_digest = guest("/usr/bin/shasum", "-a", "256", recipe["runnerPath"])
+                except ValueError: raise ValueError("approved guest runner is missing or unreadable") from None
+                if not runner_digest.startswith(recipe["runnerSha256"] + " "):
+                    raise ValueError("guest runner digest mismatch")
+                try: xcode = guest(recipe["xcodePath"] + "/Contents/Developer/usr/bin/xcodebuild", "-version").splitlines()
+                except ValueError: raise ValueError("approved guest Xcode is missing or could not start") from None
+                if ("Build version " + recipe["xcodeBuild"] not in xcode or
+                        "Xcode " + recipe["contract"]["toolchain"].removeprefix("xcode-") not in xcode):
+                    raise ValueError("guest Xcode build mismatch")
+                # The pinned, operator-approved guest runner is responsible for measurements that
+                # require the guest desktop or a particular login. Its only output is typed facts.
+                try: observed = json.loads(guest(recipe["runnerPath"], "baseline-probe"))
+                except ValueError: raise ValueError("guest baseline probe did not confirm permissions") from None
+                expected = {"runnerVersion": recipe["runnerVersion"], "runnerProtocol": recipe["contract"]["runnerProtocol"],
+                            "accountState": recipe["accountState"], "guiGrants": recipe["guiGrants"],
+                            "gui": recipe["contract"]["gui"], "network": plan["network"], "hostShares": False,
+                            "personalAccounts": False, "reusableSigningKeys": False, "testIdentity": True}
+                if tart.plan_id(observed) != tart.plan_id(expected):
+                    raise ValueError("guest baseline probe did not meet the approved contract")
+                return {**expected, "osBuild": recipe["osBuild"], "xcodeBuild": recipe["xcodeBuild"],
+                        "xcodePath": recipe["xcodePath"], "runnerPath": recipe["runnerPath"], "runnerSha256": recipe["runnerSha256"]}
+            finally:
+                if child.poll() is None:
+                    try: self.cli(installation, "stop", name, timeout=60)
+                    finally:
+                        try: child.wait(timeout=60)
+                        except subprocess.TimeoutExpired: raise ValueError("probe may still be running") from None
+
+
+def setup(request):
+    host.environment_operator()
+    if (not isinstance(request, dict) or set(request) != {"parentId", "profile", "ipsw", "template", "network", "recover", "planId"} or
+            not request["parentId"] or request["network"] not in (None, "none", "outbound") or
+            type(request["recover"]) is not bool or
+            not ((request["recover"] and request["ipsw"] is None and request["template"] is None) or
+                 (not request["recover"] and ((request["ipsw"] in ("latest", "approved") and request["template"] is None) or
+                  (request["ipsw"] is None and label(request["template"]))))) or
+            (request["planId"] is not None and (not isinstance(request["planId"], str) or not SHA.fullmatch(request["planId"])))):
+        raise ValueError("invalid Tart baseline setup request")
+    host.environment_key("tart", request["profile"])
+    registry = host.EnvironmentRegistry(request["parentId"])
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    base = Baselines(registry, home)
+    if request["recover"]: result = base.recover(request)
+    else: result = base.apply(request, request["planId"]) if request["planId"] else base.plan(request)
+    return dict(result, planId=tart.plan_id(result))
+
+
+if __name__ == "__main__":
+    try:
+        answer = setup(json.loads(sys.argv[1]))
+        print(json.dumps(answer, indent=2))
+        sys.exit(2 if answer["action"] == "pending" and json.loads(sys.argv[1])["planId"] else 0)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        # Provider errors use controlled reasons; OS errors can contain local paths or raw output.
+        print(json.dumps({"error": str(error) if isinstance(error, ValueError) else "baseline setup could not confirm its outcome"}))
+        sys.exit(2)

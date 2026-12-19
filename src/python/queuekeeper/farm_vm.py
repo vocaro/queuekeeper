@@ -1,5 +1,7 @@
 """The operator's farm VM setup command. No project or project plugin participates."""
+import argparse
 import json
+import os
 import subprocess
 import sys
 
@@ -13,8 +15,13 @@ def arguments(actions):
     setup = actions.add_parser("setup", help="discover Tart or explicitly install a reviewed release on one Mac")
     setup.add_argument("profile")
     setup.add_argument("--host", required=True, help="a farm Mac or here")
-    setup.add_argument("--network", choices=("none", "outbound"), default="none")
+    setup.add_argument("--network", choices=("none", "outbound"))
     setup.add_argument("--install-tart", action="store_true", help="permit installation when no compatible copy exists")
+    source = setup.add_mutually_exclusive_group()
+    source.add_argument("--from-ipsw", choices=("latest", "approved"), help="prepare an approved restore image")
+    source.add_argument("--from-template", metavar="BASE", help="qualify an approved stopped local template")
+    source.add_argument("--recover-setup", action="store_true", help="reconcile a provably stopped interrupted setup")
+    setup.add_argument("--parent-id", help=argparse.SUPPRESS)
     phase = setup.add_mutually_exclusive_group(required=True)
     phase.add_argument("--plan", action="store_true", help="read discovery and the plan without installing anything")
     phase.add_argument("--apply", metavar="PLAN_ID", help="apply the exact plan previously reviewed")
@@ -24,6 +31,12 @@ def setup(mac, args):
     offload_host.environment_operator()
     if not mac.get("id"): raise ValueError(f"cannot confirm {mac['name']}'s hardware UUID")
     offload_host.environment_key("tart", args.profile)
+    if args.parent_id is not None and args.parent_id != mac["id"]:
+        raise ValueError("the receiving Mac did not confirm the requested hardware UUID")
+    if args.from_ipsw is not None or args.from_template is not None or args.recover_setup:
+        if args.install_tart: raise ValueError("prepare Tart separately before guest setup")
+        return baseline_setup(mac, args)
+    args.network = args.network or "none"
     # Use the toolkit's own optional provider program, never a project module or request-supplied path.
     package = "queuekeeper_mac_desktop"
     try:
@@ -52,3 +65,28 @@ def setup(mac, args):
         raise ValueError(f"{mac['name']} did not confirm the Tart setup request")
     print(json.dumps(found, indent=2))
     return 0 if found["action"] == "use-existing" or args.apply is None else 2
+
+
+def baseline_setup(mac, args):
+    """Guest setup runs with the target's own admission and registry, never the sender's."""
+    if args.from_template is not None and not offload_host.environment_label(args.from_template):
+        raise ValueError("give a local Tart template name")
+    if mac["ssh"]:
+        source = (["--recover-setup"] if args.recover_setup else
+                  ["--from-ipsw", args.from_ipsw] if args.from_ipsw else ["--from-template", args.from_template])
+        if args.network is not None: source += ["--network", args.network]
+        phase = ["--apply", args.apply] if args.apply else ["--plan"]
+        return remote.toolkit_qk(mac["ssh"], ["farm", "vm", "setup", args.profile, "--host", "here",
+                                              "--parent-id", mac["id"], *source, *phase], timeout=10800)
+    try:
+        paths = checkout.python_path("queuekeeper_mac_desktop")
+    except ModuleNotFoundError:
+        raise ValueError("guest setup needs Queuekeeper's Mac desktop provider") from None
+    request = {"parentId": mac["id"], "profile": args.profile, "ipsw": args.from_ipsw,
+               "template": args.from_template, "network": args.network, "recover": args.recover_setup,
+               "planId": args.apply}
+    # Use the toolkit's provider as a separate process, before any project plugins load.
+    command = [sys.executable, "-m", "queuekeeper_mac_desktop.tart_baseline", json.dumps(request)]
+    result = subprocess.run(command, cwd="/",
+                            env={**os.environ, "PYTHONPATH": paths}, stdin=subprocess.DEVNULL)
+    return result.returncode

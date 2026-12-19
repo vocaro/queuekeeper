@@ -136,6 +136,7 @@
     "queuekeeper_mac_desktop.notification_center",
     "queuekeeper_mac_desktop.opened_apps",
     "queuekeeper_mac_desktop.reservations",
+    "queuekeeper_mac_desktop.tart_baseline",
     "queuekeeper_mac_desktop.tart_host",
     "queuekeeper_mobile",
     "queuekeeper_mobile.device_pass",
