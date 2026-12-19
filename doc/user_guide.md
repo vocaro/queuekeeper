@@ -5188,10 +5188,11 @@ them first and stops with exit 78 while one is missing.
    read the System Events grant, check that Remote Login's commands can read the system TCC database.
 4. **Screen recording for commands over SSH.** Add `sshd-keygen-wrapper` to the Screen Recording list.
    macOS also asks separately, per app path, to let an app "bypass the system private window picker",
-   and asks again 30 days after each approval. So launch capturing runners from one stable path per Mac,
-   under `~/Library/Application Support/queuekeeper/foreground-runners`, and have the owner allow it
-   again about once a month; `qk remote foreground` lists when each approval lapses. A run that meets
-   the prompt is unmeasured.
+   and may ask again once an approval's recorded date passes. So launch capturing runners from one stable
+   path per Mac, under `~/Library/Application Support/queuekeeper/foreground-runners`, and have the owner
+   allow it when macOS asks; `qk remote foreground` lists when each approval lapses. A lapsed approval
+   does not always bring the prompt: macOS may extend it at the next capture without asking. A run that
+   meets the prompt is unmeasured.
 5. **XCTest automation without a password:**
    `sudo automationmodetool enable-automationmode-without-authentication`.
 6. **No VoiceOver welcome dialog:**
@@ -5205,8 +5206,9 @@ number of times. Builds signed ad hoc are unmeasured there; signing with a team 
 Before dispatching a capture, look for the exact runner path in `qk remote foreground` on the intended
 Mac. The stable path includes the project directory and the runner's `.app` name. A line for the SSH
 command host covers that host's own captures. A line for a different runner path is a separate record.
-If the runner's line is absent or lapsed, plan an attended first capture so the owner can review the
-macOS prompt. If the approval record cannot be read, its status is unknown. The foreground readiness
+If the runner's line is absent, plan an attended first capture so the owner can review the macOS prompt.
+If it is lapsed, the next capture may raise the prompt or may not, so no attended run is needed first; if
+that run ends unmeasured, look for the prompt on that Mac's screen. If the approval record cannot be read, its status is unknown. The foreground readiness
 verdict covers the host settings and lease, while the approval lines report the recorded prompt dates.
 
 To check the runner before a build, set `runner_path` to its absolute stable path on the receiving
@@ -5217,8 +5219,8 @@ qk remote foreground --host HOST --capture-runner "$runner_path" &&
   qk remote run --host HOST LANE
 ```
 
-The check exits 78 when the exact runner's record is absent, lapsed, or cannot be read. It reads
-recorded prompt dates and leaves the macOS consent decision with the owner.
+The check exits 78 when the exact runner's record is absent or cannot be read. A lapsed record passes,
+and its line gives the date. The check reads recorded prompt dates and leaves the macOS consent decision with the owner.
 
 #### Running and waiting
 

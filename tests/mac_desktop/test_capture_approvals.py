@@ -138,6 +138,8 @@ class LapseTests(unittest.TestCase):
         before, after = (capture_approvals.report(found, datetime(2026, 11, day, tzinfo=timezone.utc)) for day in (6, 30))
         self.assertIn("sshd-keygen-wrapper lapses 2026-11-29 18:36 UTC", before[0])
         self.assertIn("sshd-keygen-wrapper lapsed 2026-11-29 18:36 UTC", after[0])
+        for line in (*before, *after):
+            self.assertIn("macOS may extend it without asking, or may raise", line)
         self.assertIn("cannot be read", capture_approvals.report(None)[0])
         self.assertEqual(capture_approvals.report([]), [])
 
@@ -150,8 +152,10 @@ class LapseTests(unittest.TestCase):
         lapse = datetime(2026, 12, 7, 2, 46, 41, tzinfo=timezone.utc)
         cases = (
             (found, runner, before, 0, "Ready for foreground work"),
-            (found, runner, lapse, remote.MISCONFIGURED, "no unexpired direct screen-capture approval"),
-            (found, other_runner, before, remote.MISCONFIGURED, "no unexpired direct screen-capture approval"),
+            # macOS may extend a lapsed approval without asking (vocaro/queuekeeper#225), so it is said and passes.
+            (found, runner, lapse, 0, "lapsed 2026-12-07 02:46 UTC"),
+            (found, runner, lapse, 0, "Ready for foreground work"),
+            (found, other_runner, before, remote.MISCONFIGURED, "no direct screen-capture approval"),
             (found, "/usr/libexec/sshd-keygen-wrapper", before, remote.MISCONFIGURED, "exact absolute stable runner"),
             (None, runner, before, remote.MISCONFIGURED, "cannot read the direct screen-capture approval"),
         )
@@ -217,7 +221,7 @@ with patch.object(remote, "ask", return_value=json.loads(Path(reply).read_text()
                     ["/bin/sh", "-c", command, "preflight", sys.executable, str(harness), str(launcher), str(reply),
                      str(project), runner], capture_output=True, text=True, timeout=stretched(30),
                 )
-                ready = lapse == after
+                ready = lapse is not None  # a lapsed record passes
                 self.assertEqual(result.returncode, 0 if ready else remote.MISCONFIGURED, result.stderr)
                 self.assertEqual(built.exists(), ready)
                 if not ready:

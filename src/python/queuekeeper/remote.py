@@ -3312,7 +3312,7 @@ def local_network_prompt(dialogs):
 def foreground_report(host, capture_runner=None):
     """Print what another Mac lacks for foreground work started over SSH, each with the owner's fix, and who
     holds its foreground. A lease needing attended recovery is refused as it is by admission.
-    A caller can also require an unexpired approval record for its exact stable capture runner."""
+    A caller can also require an approval record, lapsed or not, for its exact stable capture runner."""
     found = ask(host, {"foreground": True})
     entry = found.get("entry")
     condition = found.get("condition")
