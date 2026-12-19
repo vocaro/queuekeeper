@@ -241,6 +241,36 @@ Only a validated managed replacement can become the new generation. The old base
 The executable and real provider paths remain disabled until the corresponding implementations land.
 Use `core.test_environment_attempts` for synthetic lifecycle, interrupted transitions and recovery.
 
+### Isolated workload execution
+
+`isolated_execution` is the trusted direct-run path, called by `cli` before project pinning,
+startup or plugin loading. The adapter and remote transport selectors are owned by the toolkit.
+Neither selector has a real implementation yet. The ordinary remote program also checks the
+incoming commit before running match probes, checkout setup or provision. Queue selection and
+preflight keep their earlier refusal until isolated gate evidence and reruns are supported.
+
+The sender resolves the requirement from data, verifies the clean working tree without Git
+filters, and packs exactly the selected commit, tree and blobs for the project, toolkit and pinned
+siblings. It sends no working checkout, repository configuration or Git history. The receiver
+checks the requested contract against its local policy, verifies the commit and sibling inputs
+without a checkout and takes physical admission using `EnvironmentClaim`. `stage` and
+`guest_main` belong inside the provider's fresh identity. The provider must invoke the latter from
+the trusted staged toolkit in a fresh process with `guest_environment`. The guest's ordinary
+lane pipeline executes there, with its own local admission. A guest marker restricts nested
+commands and does not authorize bypassing requirement resolution. GUI work, series, unsupported
+nesting and uncommitted snapshots are currently refused.
+
+The execution adapter records the workload identity in the attempt journal, binds collection to
+that identity and retains bounded
+allowlisted files under the host admission directory before verified disposal. The provider implements the lifecycle's
+`inspect`, `create`, `observe` and `dispose`, plus `run_workload` with a finite timeout, a stop
+callback and an output-frame callback, and `collect_workload` with the attempt ID, workload
+identity and regular-file byte transfers. The provider must confirm that it reads regular files
+without following links, has stopped the workload before collecting and bounds the transfer. A stale or invalid receipt cannot publish a verdict. The
+provider's cancellation callback reports stops to its supervisor. Use `core.test_isolated_execution`
+with the synthetic receiver for this path. The Tart and account providers will supply the actual
+allocation, transport, guest process supervision and recovery adapters.
+
 ### Plugins
 
 A plugin teaches Queuekeeper a platform. A project lists its package in `plugins`, and the

@@ -23,9 +23,9 @@ class Attempt:
         self.record = self.registry._transition(self.record, state, detail, **fields)
         return self.record
 
-    def begin(self):
+    def begin(self, *, workload=None):
         if self.record["state"] != "reserved": raise ValueError("environment attempt is not reserved")
-        self.advance("preparing", "creation intent recorded")
+        self.advance("preparing", "creation intent recorded", **({"workload": workload} if workload is not None else {}))
 
     def call(self, operation, timeout):
         if self.registry.adapter is None: raise ValueError("environment provider unavailable")
@@ -56,8 +56,8 @@ class Attempt:
             raise ValueError("provider cannot establish the exact environment ownership")
         return identity
 
-    def prepare(self, timeout):
-        self.begin()
+    def prepare(self, timeout, *, workload=None):
+        self.begin(workload=workload)
         try:
             identity = self.call("create", timeout)
             if not isinstance(identity, str) or not identity or identity in (
@@ -110,7 +110,8 @@ class Attempt:
             elif self.record["evidence"] is None:
                 # An interrupted create can leave nothing. Missing evidence rules out a verdict.
                 abandoned = True
-            result = self.record["commandResult"] if not abandoned and self.record["evidence"] else None
+            evidence = self.record["evidence"]
+            result = self.record["commandResult"] if not abandoned and evidence and evidence.get("valid", True) else None
             return self.advance("released", "provider confirmed resource is absent", owner=None,
                                 result=result, absenceConfirmed=True)
         except Exception:
@@ -129,6 +130,11 @@ def recover(registry, identifier, *, timeout=60):
     record = registry.attempt(identifier)
     if record is None: raise ValueError("no such environment attempt")
     if record["state"] == "released": return record
+    if record.get("workload"):
+        from .isolated_execution import ExecutionAdapter, provider_for
+        backend = registry.adapter or provider_for(record["provider"])
+        if backend is not None and not isinstance(backend, ExecutionAdapter):
+            registry = host.EnvironmentRegistry(parent=registry.parent, adapter=ExecutionAdapter(backend))
     owner = registry.recover_owner(record, host.environment_supervisor())
     return Attempt(registry, owner).dispose(timeout, abandoned=True)
 

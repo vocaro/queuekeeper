@@ -1967,6 +1967,7 @@ def validate_attempts(data):
                 and (item.get("identity") is None and item["state"] not in ("ready", "running", "disposing")
                      or isinstance(item.get("identity"), str) and item["identity"])
                 and type(item.get("absenceConfirmed")) is bool
+                and ("workload" not in item or isinstance(item["workload"], dict))
                 and (item.get("result") is None or (item["state"] == "released" and item["absenceConfirmed"]
                      and isinstance(item.get("evidence"), dict) and item["evidence"].get("complete") is True
                      and isinstance(item["result"], dict) and type(item["result"].get("exitCode")) is int))
@@ -2239,8 +2240,11 @@ class EnvironmentRegistry:
                 raise ValueError("invalid environment attempt transition")
             if item["owner"] is None and fields.get("owner") is None:
                 raise ValueError("environment attempt needs a current supervisor")
-            if fields.keys() - {"owner", "identity", "evidence", "commandResult", "result", "absenceConfirmed"}:
+            if fields.keys() - {"owner", "identity", "evidence", "commandResult", "result", "absenceConfirmed", "workload"}:
                 raise ValueError("an environment attempt's reservation and generation are immutable")
+            if "workload" in fields and (item["state"] != "reserved" or state != "preparing"
+                    or "workload" in item or not isinstance(fields["workload"], dict)):
+                raise ValueError("an isolated attempt's workload identity is fixed before creation")
             if "identity" in fields and item["identity"] not in (None, fields["identity"]):
                 raise ValueError("an environment attempt's resource identity cannot change")
             if state == "released" and item["state"] != "reserved" and fields.get("absenceConfirmed") is not True:
@@ -5564,6 +5568,47 @@ def stop_signal(number, _frame):
     else: request_stop(reason)
 
 
+def refuse_isolated_dispatch(plan):
+    """The ordinary SSH program cannot provision or run an isolated lane.
+
+    Read the incoming commit without placing it. In particular, match probes and
+    provision run before the usual receiving qk could inspect its configuration.
+    """
+    work = plan.get("work", [])
+    if work[:1] != ["run"]: return
+    words = work[:work.index("--")] if "--" in work else work
+    if any(word == "--isolation" or word.startswith("--isolation=") for word in words):
+        raise Refusal("isolated work needs the trusted isolated receiver")
+    project = plan["project"]
+    lane = words[-1] if len(words) > 1 else ""
+    repository = Path.home() / plan["root"] / project["repository"]
+    if not repository.is_dir(): return
+    read = subprocess.run(["/usr/bin/git", "--git-dir", str(repository), "show", f"{project['commit']}:queuekeeper.json"],
+                          capture_output=True, text=True, timeout=60,
+                          env={"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_CONFIG_NOSYSTEM": "1",
+                               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1",
+                               "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""})
+    data = json.loads(read.stdout) if read.returncode == 0 else {}
+    if not isinstance(data, dict) or not isinstance(data.get("lanes", {}), dict):
+        raise Refusal("cannot verify isolation in the receiving project configuration")
+    lanes = data.get("lanes", {})
+    settings = lanes.get(lane, {})
+    if not isinstance(settings, dict) or not isinstance(settings.get("parallel", []), list):
+        raise Refusal("cannot verify isolation in the receiving lane configuration")
+    selected = [lane, *settings.get("parallel", [])]
+    policy_path = admission_directory() / "isolation.json"
+    try: policy = json.loads(policy_path.read_text())
+    except FileNotFoundError: policy = {}
+    if not isinstance(policy, dict) or any(not isinstance(value, dict) for value in policy.values()):
+        raise Refusal("cannot verify the receiving Mac isolation policy")
+    # Legacy dispatches identify a project by its checkout directory. If an operator
+    # policy names that directory, refuse conservatively rather than guessing its mapping.
+    if any(name in requirements for path, requirements in policy.items()
+           if Path(path).name == project["directory"] for name in selected) or any(
+            "isolation" in lanes.get(name, {}) for name in selected):
+        raise Refusal("isolated work needs the trusted isolated receiver")
+
+
 def main(plan):
     global _journal, _qk
     offer_seconds = plan.get("admissionOfferSeconds")
@@ -5594,6 +5639,7 @@ def main(plan):
     begun, back = False, None
     try:
         # What the plugins on the dispatching Mac asked this one to match, read with the commands they named.
+        refuse_isolated_dispatch(plan)
         matches = plan.get("matches") or []
         result["host"]["reads"] = match_reads(matches)
         mismatch = match_refusal(matches, result["host"]["reads"])
