@@ -2007,7 +2007,7 @@ def attempt_event(item, state, detail):
 def attempt_public(item):
     """Attach by dispatch or attempt ID without disclosing private ownership or provider identity."""
     return {**{key: item[key] for key in ("id", "dispatch", "parentId", "provider", "profile", "profileRevision",
-                                         "revision", "state", "result", "history")}, **attempt_job(item)}
+                                         "revision", "state", "result", "history", "absenceConfirmed")}, **attempt_job(item)}
 
 
 def attempt_job(item):

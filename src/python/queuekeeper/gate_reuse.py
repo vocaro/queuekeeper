@@ -6,7 +6,7 @@ import json
 import platform
 import subprocess
 
-from . import count_history, offload_host, plugins, remote, shims
+from . import isolation, count_history, offload_host, plugins, remote, shims
 from .config import load, source_identity
 
 
@@ -18,14 +18,14 @@ HOST_REQUIREMENTS = ("timing", "labels", "foreground", "unlockedScreen", "device
 
 
 def needs_live_host(definition):
-    return any(definition.get(key) for key in HOST_REQUIREMENTS) or plugins.reads_screen(definition)
+    return "isolation" in definition or any(definition.get(key) for key in HOST_REQUIREMENTS) or plugins.reads_screen(definition)
 
 
 def inputs(root, config, lane, environment):
     """Read a lane's declared execution inputs. Store the digest, never the probe's output."""
     probe = config.get("queue", {}).get("reuseGate", {}).get(lane)
     definition = config.get("lanes", {}).get(lane, {})
-    if not probe or not definition or needs_live_host(definition):
+    if not probe or not definition or lane in isolation.operator(root) or needs_live_host(definition):
         return None
     # A whole group is eligible only if each member can use the same input declaration.
     members = {name: config["lanes"][name] for name in definition.get("parallel", ())}
@@ -43,13 +43,14 @@ def inputs(root, config, lane, environment):
     return {"version": 1, "digest": digest([probe, definition, members, host, hashlib.sha256(measured).hexdigest()])}
 
 
-def candidates(root, config, tip):
+def candidates(root, config, tip, excluded=()):
     """Identify existing local passes without asking the submitter for lane names."""
     found = {}
     for lane in config.get("queue", {}).get("reuseGate", {}):
+        if lane in excluded or lane in isolation.operator(root) or needs_live_host(config.get("lanes", {}).get(lane, {})): continue
         with contextlib.suppress(OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             receipt = remote.passed(root, lane, tip)
-            if receipt and receipt.get("ranOn") == remote.HERE and count_history.lane_receipt(receipt).get("gateInputs"):
+            if receipt and receipt.get("ranOn") == remote.HERE and count_history.lane_receipt(receipt).get("gateInputs") and not count_history.lane_receipt(receipt).get("isolation"):
                 found[lane] = {"commit": tip, "receipt": digest(receipt)}
     return found
 
@@ -82,6 +83,7 @@ def reusable(root, config, lane, entries, head, toolkit, environment):
 
 
 def verified(root, config, lane, sources, head, tree, toolkit, environment):
+    if lane in isolation.operator(root) or needs_live_host(config.get("lanes", {}).get(lane, {})): return None
     actual = load(root)
     if lane not in actual.get("lanes", {}):
         return None
@@ -103,7 +105,7 @@ def verified(root, config, lane, sources, head, tree, toolkit, environment):
         if (receipt.get("project") != {"revision": commit, "workingChangesSHA256": remote.CLEAN}
                 or receipt.get("toolkit") != toolkit_identity
                 or receipt.get("mac") != offload_host.mac_name()
-                or receipt.get("siblings") or receipt.get("policy") or not receipt.get("gateInputs")):
+                or receipt.get("siblings") or receipt.get("policy") or receipt.get("isolation") or not receipt.get("gateInputs")):
             continue
         if not valid_counts(root, lane, definition, receipt, head):
             continue

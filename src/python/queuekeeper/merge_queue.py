@@ -62,7 +62,7 @@ from xml.etree import ElementTree
 
 from . import budgets, disk, plugins, farm, host_health, lane_results, landing_estimate, landing_proofs, lane_progress, lane_report, lane_timing, lane_wait, offload_host, parallel, pins, processes, remote, \
     resources
-from . import function_map, isolation, lane_width
+from . import function_map, isolated_execution, isolation, isolation_receipts, lane_width
 from . import postflight
 from . import add_only_json, copies, count_history, events, gate_reuse, git_state, health, landed_cleanup, pre_push, recovery, restartable, \
     stopped_lane, worktree_ownership
@@ -1021,12 +1021,14 @@ def check_landing(root, protected, candidate, changed):
     """Check the lanes that main selects, with the definitions that would run. Only a project with
     requirements needs to look up paths at this point. No preflight, reuse probe or launcher may run first."""
     policy = isolation.operator(root)
-    if not (policy or isolation.declared(protected) or isolation.declared(candidate)): return
+    if not (policy or isolation.declared(protected) or isolation.declared(candidate)): return {}
     try:
         settings = protected if gate_lanes(protected) else as_batch(copy.deepcopy(candidate))
         paths = changed()
         selected = docs_lanes(settings, paths) or lanes_of(settings, paths)
-        isolation.check(candidate, selected, policy, protected=protected)
+        required = isolation.requirements(candidate, selected, policy, protected=protected)
+        isolated_execution.check_queue(candidate, required)
+        return required
     except (AttributeError, KeyError, TypeError) as error:
         # These selectors usually see validated data. A malformed lane list must not start the project either.
         raise isolation.Invalid(f"Cannot select lanes for isolation from queuekeeper.json: {error}") from error
@@ -1572,6 +1574,8 @@ def preflight_run(queue, root, commit, name):
     its command, here and with no admission. The command finds the project's main checkout in PROJECT_CHECKOUT_VARIABLE, as a lane qk run runs does. A status of None says
     why it was not run: a lane that is no one command, or a run that reached its limit, its timeout up to
     PREFLIGHT_LIMIT."""
+    isolation.requirements(isolation_data(root, commit), [name], isolation.operator(root),
+                           protected=isolation_data(root, MAIN))
     with scratch(queue, commit, name) as path:
         env = environment()
         env[PROJECT_CHECKOUT_VARIABLE] = project_checkout(root)
@@ -3180,10 +3184,11 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     submitted_tip = tip
     protected = isolation_data(root, MAIN) if present else {}
     candidate = isolation_data(root, tip)
-    check_landing(root, protected, candidate,
+    required = check_landing(root, protected, candidate,
                   lambda: text(root, "diff", "--name-only", "--no-renames", f"{MAIN}...{tip}").splitlines()
                   if present else [])
-    if start_project: start_project()
+    if required and no_gate: raise isolation.Invalid("--no-gate cannot skip a required isolated lane")
+    if start_project and not required: start_project()
     if not present:
         config = first_config(root, tip, no_gate)
         print(f"queue: origin has no main yet, so this landing creates it from {tip[:12]}, gated alone by its own "
@@ -3331,7 +3336,8 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     # Fingerprinting is advisory. A missing patch ID must never stop a submission or its eventual settlement.
     with contextlib.suppress(OSError, subprocess.SubprocessError, UnicodeError):
         if identity := patch_of(root, entry): entry["patchId"] = identity
-    if not no_gate and (candidates := gate_reuse.candidates(root, config, submitted_tip)):
+    if required: entry["isolationRequirements"] = {name: str(request) for name, request in required.items()}
+    if not no_gate and (candidates := gate_reuse.candidates(root, config, submitted_tip, **({"excluded": required} if required else {}))):
         entry["gateCandidates"] = candidates
     removed = []
     with queue.locked():
@@ -5248,6 +5254,7 @@ class Worker:
         self.environment = environment()  # what the lanes, the hook and the carry-over checks run in
         self.pin_names, self.evaluated_pins = {}, {}
         self.protected = {}
+        self.required_isolation = {}
         self.start_project = None
         self.measured = None  # the passing gate run of the last round, which its landed entries record
         # An ordinary round's entries, start and workload, which its pass records for landing estimates (keep).
@@ -5343,6 +5350,9 @@ class Worker:
         """([each eligible Mac, None for this one], why them) for the settle wait before a retry. Placement can
         change while the lane waits for admission, so each look reads capacity anew."""
         lanes, lane = config.get("lanes", {}), runner.lane_now[0] if runner.lane_now else None
+        required = getattr(runner, "required_isolation", {}).get(lane)
+        if lane in lanes and isinstance(required, isolation.Requirement):
+            lanes = {**lanes, lane: {**lanes[lane], 'isolation': required._asdict()}}
         isolated = lane in lanes and "isolation" in lanes[lane]
         if lane is not None and lane == self.local_retry_lane and not isolated:
             return [None], f"this Mac for the next {lane} attempt after a confirmed host build-cache fault"
@@ -5557,6 +5567,12 @@ class Worker:
         except pins.Unpinned as error:
             raise Hold(SESSION, f"a folder the project's plugins load from could not be pinned for the round: {error}")
         if not made: return
+        if self.required_isolation:
+            # The ordinary startup probe invokes the project's launcher. The isolated guest
+            # must be the first place that the selected pins and the project's plugins start.
+            self.environment.update(pins.exported(made))
+            self.environment[pins.VARIABLE] = pins.encoded(made)
+            return
         kit = git(self.toolkit_root(), "rev-parse", "HEAD")
         found = {"queuekeeper": kit.stdout.strip() if kit.returncode == 0 else None,
                  "siblings": {name: pin["commit"] for name, pin in made.items()}}
@@ -6195,7 +6211,9 @@ class Worker:
         try: main = config_at(self.queue.main_checkout, base)
         except ValueError: return {}
         found = {}
+        required = Worker.isolation_for(self, isolation.working_tree(self.checkout), lanes)
         for lane in lanes:
+            if lane in required: continue
             settings = main.get("lanes", {}).get(lane)
             enabled, limit = function_map.settings(settings)
             if not enabled or not isinstance(settings, dict) or "parallel" in settings: continue
@@ -6212,6 +6230,12 @@ class Worker:
                 continue
             found[lane] = choice
         return found
+
+    def isolation_for(self, candidate, lanes):
+        policy = isolation.operator(self.queue.main_checkout)
+        for name, request in getattr(self, "required_isolation", {}).items():
+            policy[name] = isolation.resolve(name, policy.get(name), request)
+        return isolation.requirements(candidate, lanes, policy, protected=getattr(self, "protected", {}))
 
     def gate(self, lanes, round_name, where=(), cancel=None, quick=None, members=None, reuse=None, narrowed=None):
         """(status of the first of lanes that did not pass or 0, its log). ran_on is another Mac that ran
@@ -6231,6 +6255,8 @@ class Worker:
         main policy and submitted entries of an ordinary batch whose candidates may satisfy a whole lane."""
         log, self.ran_on, self.measured, self.timed_out, self.ran_where = None, None, None, None, ""
         self.gate_executions = {}
+        self.void_cause = None
+        self.last_isolated_attempt = None
         self.failed_lane, self.failed_load, self.withdrawn, self.ahead = None, None, [], None
         self.stopped_note = ""
         self.failed_results = None
@@ -6245,7 +6271,22 @@ class Worker:
         # setup, reuse probe or invocation of the batch's scripts/qk.
         try: candidate = isolation.working_tree(self.checkout)
         except json.JSONDecodeError: candidate = {}
-        isolation.check(candidate, lanes, isolation.operator(self.queue.main_checkout), protected=self.protected)
+        required = self.isolation_for(candidate, lanes)
+        self.required_isolation.update(required)
+        if required:
+            with self.queue.locked():
+                for identifier in self.gating:
+                    entry = self.queue.read(identifier)
+                    if entry is None: continue
+                    entry['isolationRequirements'] = {**entry.get('isolationRequirements', {}),
+                                                      **{name: str(request) for name, request in required.items()}}
+                    self.queue.save(entry)
+        isolated_execution.check_queue(candidate, required)
+        if required:
+            # A provision inserted for an input probe or later native check belongs only to that
+            # check. Earlier preflight lanes do not justify provisioning an isolated gate here.
+            lanes = [lane for index, lane in enumerate(lanes) if not isinstance(lane, ImplicitProvision)
+                     or any(after not in required for after in lanes[index + 1:])]
         removal = Removal(self.queue, self.gating, cancel, first=self.first_ungated)
         if quick is None: quick = self.checks
         for identifier in self.gating: self.queue.record({"id": identifier}, stopsWhenRemoved=REMOVAL_POLL)
@@ -6272,6 +6313,13 @@ class Worker:
             self.say(f"{lane} on {tested[:12]}")
             self.queue.emit("gate.began", lane=lane, round=round_name, role=self.role, head=tested,
                             entries=list(self.gating))
+            self.last_isolated_attempt = None
+            if lane in required:
+                status_ = self.isolated_gate(lane, required[lane], round_name, log, tested, where, removal, cancel)
+                if status_:
+                    self.failed_lane = lane
+                    return status_, log
+                continue
             try: env = self.run_environment()
             except pins.Unpinned as error:
                 self.pin_fetch_unavailable = isinstance(error, pins.FetchUnavailable)
@@ -6505,6 +6553,74 @@ class Worker:
         stopped_lane.passed(self.checkout, whole)
         return 0, log
 
+    def isolated_gate(self, lane, request, round_name, log, tested, where, removal, cancel):
+        """Run the entire lane via the worker's trusted supervisor, never the candidate launcher."""
+        dispatch = secrets.token_hex(16)
+        receipt_path = isolation_receipts.path_of(self.checkout, dispatch)
+        placement = {'here': '--offload-only' not in where and '--offload-wait' not in where,
+                     'if_free': '--if-free' in where or '--offload-only' in where, 'entries': list(self.gating)}
+        if '--here' in where: placement['hosts'] = []
+        if remote.GATE_OFFER_HOSTS in where:
+            placement['hosts'] = json.loads(where[where.index(remote.GATE_OFFER_HOSTS) + 1])
+        try:
+            env = self.run_environment()
+        except pins.Unpinned as error:
+            log.write_text(f"queuekeeper: isolated inputs unavailable: {error}\n")
+            self.gate_ended(lane, round_name, lane_results.UNMEASURED, log)
+            return lane_results.UNMEASURED
+        if excluded := env.get(remote.QUEUE_GATE_EXCLUDE):
+            placement['hosts'] = [host for host in placement.get('hosts', farm.destinations()) if host != excluded]
+        # -I prevents the candidate's Python path or current directory from selecting the supervisor.
+        toolkit = str(TOOLKIT_ROOT)
+        bootstrap = ('import sys; sys.path.insert(0, sys.argv.pop(1)); '
+                     'from queuekeeper.checkout import activate; activate(sys.argv[2]); '
+                     'from queuekeeper.isolated_execution import queue_main; sys.exit(queue_main(*sys.argv[1:]))')
+        command = [sys.executable, '-I', '-c', bootstrap, str(Path(toolkit) / 'src/python'),
+                   str(self.checkout), toolkit, str(lane), str(request), dispatch, json.dumps(placement)]
+        began = time.time()
+        self.lane_now = lane, began, tuple(where)
+        watch = GateWatch(self, lane, began, log).start()
+        self.ran_on, self.ran_where = None, ''
+        self.void_cause = None
+        status_ = lane_results.UNMEASURED
+        try:
+            status_ = processes.run(command, cwd=self.checkout, log_path=log, timeout=LANE_LIMIT,
+                                    env=env, cancel=removal)
+        except processes.Canceled:
+            if removal.gone:
+                self.withdrawn = removal.gone
+                status_ = WITHDRAWN
+            elif removal.ahead:
+                self.ahead = removal.ahead
+                status_ = WITHDRAWN
+            else: status_ = CANCELED if cancel is not None and cancel.is_set() else lane_results.UNMEASURED
+        except (OSError, processes.TimedOut) as error:
+            self.void_cause = f'isolated supervisor interrupted: {error}; inspect the original dispatch before retrying'
+        finally: watch.finish()
+        try: record = json.loads(receipt_path.read_text())
+        except (OSError, ValueError): record = {'dispatch': dispatch, 'requested': str(request), 'state': 'not-confirmed'}
+        self.last_isolated_attempt = record
+        if record.get('physicalHost'):
+            self.ran_where = f" on {record['physicalHost']}"
+        if status_ not in (WITHDRAWN, CANCELED, resources.BUSY):
+            if not isolation_receipts.verified(record, lane, request, tested, dispatch) or status_ != record.get('exitStatus'):
+                status_ = lane_results.UNMEASURED
+            elif status_ == 0:
+                self.gate_executions[lane] = {'testedRevision': tested, 'toolkitRevision': record['workload']['toolkit'],
+                                               'isolation': record}
+        if status_ == lane_results.UNMEASURED:
+            self.void_cause = (f"isolated {request} dispatch {dispatch}: {record.get('stage', record['state'])}; "
+                               'inspect the original attempt with qk doctor --isolation')
+        with self.queue.locked():
+            for identifier in self.gating:
+                entry = self.queue.read(identifier)
+                if entry is None: continue
+                attempt = {**record, 'lane': lane, 'round': round_name, 'log': str(log), 'status': status_}
+                entry['environmentAttempts'] = [*entry.get('environmentAttempts', []), attempt]
+                self.queue.save(entry)
+        self.gate_ended(lane, round_name, status_, log, time.time() - began)
+        return lane_results.UNMEASURED if status_ == CANCELED else status_
+
     def lane_stopped(self, lane, began, error, removal):
         """Stop a dead dispatcher's remote run, then record how lane was stopped (stopped_lane)."""
         # Supervision can end the dispatcher's SSH child before it carries the stop across the connection.
@@ -6635,6 +6751,10 @@ class Worker:
 
     def quick_command(self, lane):
         """The command by which quick runs lane in the checkout as it is, or None when quick does not run it."""
+        try: raw = isolation.working_tree(self.checkout)
+        except (OSError, ValueError): return None
+        if self.isolation_for(raw, [lane]):
+            return None
         try: checkout = load(self.checkout)
         except (OSError, ValueError): return None
         # Main's preflight lanes and quick checks, as gate's quick says, that the batch's own configuration lists too.
@@ -6978,12 +7098,20 @@ class Worker:
         if pushed == QUEUED: self.drop_answered_publication(batch)
         return pushed
 
+    def isolated_pass(self, lane, request, head):
+        record = self.gate_executions.get(lane, {}).get('isolation', {})
+        return isolation_receipts.verified(record, lane, request, head) and record.get('exitStatus') == 0
+
     def pushing(self, config, batch, base, docs, ungated, flakes, attempts):
         """push's tries, each attempt it pushes added to attempts."""
         head = self.head()
         gated_on = base
         changed = [path for path in text(self.checkout, "diff", "--name-only", "--no-renames", base,
                                          head).splitlines() if path]
+        required = self.isolation_for(isolation_data(self.checkout, head), docs or lanes_of(config, changed))
+        if any(not self.isolated_pass(name, request, head) for name, request in required.items()):
+            self.say('the landing candidate lacks a verified required isolation receipt; gating again')
+            return QUEUED
         named = unread_named(config, changed) if docs else {}
         # The lanes the batch's own paths select, by which main moving under it may carry over (carried_by_rules).
         ran = None if docs or ungated or not selects_by(config) else lanes_of(config, changed)
@@ -6993,7 +7121,7 @@ class Worker:
         if self.narrowed and not docs and not ungated:
             # The lanes whose gate ran only the classes a function map chose: a partial gate, which the full run covers.
             partial = {**(partial or {"lanes": lanes_of(config, changed), "skipped": []}), "tests": dict(self.narrowed)}
-        configured = gate_lanes(config) if not docs and not ungated else ()
+        configured = gate_lanes(config) if not docs and not ungated else docs or ()
         executions = {lane: self.gate_executions[lane] for lane in configured if lane in self.gate_executions}
         unsure = False
         checked = None
@@ -7022,8 +7150,8 @@ class Worker:
                 self.say("an earlier push of part of the batch landed before this one: the rest gate again")
                 return QUEUED
             if git(self.checkout, "merge-base", "--is-ancestor", MAIN, head).returncode:
-                if self.reused_gates:
-                    self.say("main moved after receipt reuse: gating the new landing candidate")
+                if self.reused_gates or any(execution.get("isolation") for execution in executions.values()):
+                    self.say("main moved after a receipt-bound gate: gating the new landing candidate")
                     return QUEUED
                 carried = self.carry(config, batch, base, head, ran, group_members(config, ran, changed))
                 if carried is None: return QUEUED
@@ -7467,6 +7595,11 @@ class Worker:
         self.confirmed = self.refused = self.added = self.dropped = self.voided = None
         self.regate = self.repeated = self.passed_alone = False
         lane = self.failed_lane
+        if lane and self.isolation_for(isolation.working_tree(self.checkout), [lane]):
+            self.regate = head not in self.regated
+            self.regated.add(head)
+            self.say(f"{lane}: isolated failures are investigated by running the whole lane in a fresh environment")
+            return None
         if self.altered_files:
             self.say(f"{lane} changed the tree it tested, which the same tree does again: no rerun")
             return None
@@ -8451,6 +8584,11 @@ class Worker:
         passed = [entry for entry in batch if entry["state"] == PASSED] if not self.stacked else []
         present = fetch_main(queue.main_checkout, self.say)
         self.protected = isolation_data(queue.main_checkout, MAIN) if present else {}
+        self.required_isolation = {}
+        for entry in batch:
+            for name, word in entry.get('isolationRequirements', {}).items():
+                self.required_isolation[name] = isolation.resolve(name, self.required_isolation.get(name),
+                                                                  isolation.addition(word))
         if self.stacked and present:
             # A stack started during a bisect must still be on its exact base. Discard a stale one
             # before judging its already integrated tree by a main it will never run against.
@@ -8458,12 +8596,19 @@ class Worker:
             if self.stacked.isolating and base != self.stacked.base:
                 self.drop_stacked(f"origin/main is {base[:12]}, not the tip {self.stacked.base[:12]} it was gated on")
                 return True
-            check_landing(queue.main_checkout, self.protected, isolation_data(queue.main_checkout, self.stacked.tip),
-                          lambda: self.stacked.paths)
+            self.required_isolation.update(check_landing(queue.main_checkout, self.protected,
+                                                         isolation_data(queue.main_checkout, self.stacked.tip),
+                                                         lambda: self.stacked.paths))
         else:
             for entry in batch:
-                check_landing(queue.main_checkout, self.protected, isolation_data(queue.main_checkout, entry["tip"]),
-                              lambda: self.own_paths(entry))
+                selected = check_landing(queue.main_checkout, self.protected, isolation_data(queue.main_checkout, entry["tip"]),
+                                         lambda: self.own_paths(entry))
+                for name, request in selected.items():
+                    self.required_isolation[name] = isolation.resolve(name, self.required_isolation.get(name), request)
+        if self.required_isolation:
+            if any(entry.get('noGate') for entry in batch):
+                raise isolation.Invalid('--no-gate cannot skip a required isolated lane; resubmit with the gate')
+            self.start_project = None
         self.load_project()
         if not present: return self.first_landing(batch[0])
         # An environment's fault is no entry's: nothing is run, nor is an entry sent back, until it is mended.
@@ -8672,6 +8817,10 @@ class Worker:
         runs as for any landing, since only main may say that lanes cover it. The lease says main must still be absent:
         one created meanwhile queues entry again, and the next round lands it on top of that main, or finds main
         already holds it. A refusal specific to the entry sends it back."""
+        required = self.isolation_for(isolation_data(self.checkout, tip), lanes_of(config))
+        if any(not self.isolated_pass(name, request, tip) for name, request in required.items()):
+            self.queue.mark([entry], QUEUED)
+            return True
         result, log = self.pre_push(tip)
         if result in NO_VERDICT:
             busy = self.settle("the pre-push hook runs")
@@ -8921,17 +9070,25 @@ class Worker:
         setup_log = log.with_name(f"setup-doctor-{log.name}")
         self.say(f"sending back {', '.join(entry['id'] for entry in entries)}: {reason}; "
                  f"see {log}. Recording setup and queue doctor reports")
-        runner.record_diagnosis(["doctor", "--check-only"], setup_log)
-        runner.record_diagnosis(["queue", "doctor"], doctor_log)
+        if getattr(runner, 'last_isolated_attempt', None):
+            words = recovery.isolated_doctor(runner.last_isolated_attempt)
+            if words:
+                runner.record_diagnosis(words[1:], setup_log, trusted=True)
+            else: setup_log.write_text(reason + '\n')
+            doctor_log.write_text(reason + '\n')
+        else:
+            runner.record_diagnosis(["doctor", "--check-only"], setup_log)
+            runner.record_diagnosis(["queue", "doctor"], doctor_log)
         why = f"{reason}; see {log}. Address the cause before landing again."
         for entry in entries:
             self.settle_failure(entry, log, why, runner, doctorLog=str(doctor_log), setupDoctorLog=str(setup_log),
                                 **fields)
         return FAILED
 
-    def record_diagnosis(self, words, log):
+    def record_diagnosis(self, words, log, *, trusted=False):
         """Keep diagnostics best-effort and bounded, even when hosts are unhealthy."""
-        command = toolkit_command(self.checkout, words, self.toolkit_root())
+        command = (configuration.queuekeeper_command(self.checkout, words, TOOLKIT_ROOT) if trusted else
+                   toolkit_command(self.checkout, words, self.toolkit_root()))
         try:
             processes.run(command, cwd=self.checkout, log_path=log, timeout=DOCS_CHECK_LIMIT, env=self.run_environment())
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
@@ -9200,7 +9357,7 @@ class Worker:
         if lapsed:
             queue.mark([entry for entry in applied if entry["id"] not in lapsed], QUEUED)
             return QUEUED
-        if flakes and runner.reused_gates:
+        if flakes and (runner.reused_gates or any(record.get("isolation") for record in runner.gate_executions.values())):
             # A recorded flake can change commit metadata. Rerun the whole gate before using this recovery path.
             for entry in applied: queue.record(entry, gateCandidates={})
             queue.mark(applied, QUEUED)
@@ -9444,6 +9601,9 @@ class Worker:
         pressure; else why none has. A Mac that cannot be read has none. A single reading of the CPU alone let stacks
         through to a Mac already running other work, which admission then declined (exit 75)."""
         if lane not in lanes: return None
+        required = getattr(self, "required_isolation", {}).get(lane)
+        if isinstance(required, isolation.Requirement):
+            lanes = {**lanes, lane: {**lanes[lane], 'isolation': required._asdict()}}
         settings = lanes[lane]
         if "isolation" in settings:
             placement = remote.isolated_placement(
@@ -9894,6 +10054,7 @@ class Worker:
         host's configuration ran nothing, and count as before (#185, #293)."""
         if result in UNRUN or not self.lane_now: return None
         lane, began = self.lane_now[0], self.lane_now[1]
+        if lane in getattr(self, "required_isolation", {}): return None
         ran = remote.dispatch(self.checkout, lane, began)[0]
         receipts = ([(ran / "source.json", None, ("result", "receipt"))] if ran is not None else []) \
             + [(self.checkout / ".build/queuekeeper" / lane / "source.json", HERE_MAC, ())]
@@ -9979,7 +10140,7 @@ class Worker:
         if flakes: verdict["flakes"] = flakes
         if self.alone: verdict["alone"] = True
         if self.measured: verdict["gate"] = self.measured
-        if self.gate_executions and not docs and not ungated: verdict["gateExecution"] = self.gate_executions
+        if self.gate_executions and not ungated: verdict["gateExecution"] = self.gate_executions
         if self.reused_gates: verdict["reusedGates"] = self.reused_gates
         for entry in batch: self.queue.record(entry, state=PASSED, passed=verdict)
         self.queue.emit("batch.passed", head=head, base=base, entries=verdict["batch"], **self.round_timed(batch, flakes))
@@ -10016,6 +10177,11 @@ class Worker:
         config = self.settings(base, head)
         self.measured = verdict.get("gate")
         self.gate_executions = verdict.get("gateExecution", {})
+        required = self.isolation_for(isolation_data(self.checkout, head), docs or lanes_of(config, self.changed(base, head)))
+        if any(not self.isolated_pass(name, request, head) for name, request in required.items()):
+            self.say('the saved pass lacks the required isolated receipt; gating again')
+            self.queue.mark(batch, QUEUED)
+            return True
         self.reused_gates = verdict.get("reusedGates", {})
         self.alone = bool(verdict.get("alone"))
         self.say(f"{len(batch)} entr{'y' if len(batch) == 1 else 'ies'} passed at {head[:12]} on {base[:12]}: "
@@ -10065,7 +10231,8 @@ class Worker:
         if wanted is None or not owed: return
         waited = time.time() - owed[0].get("settled", time.time())
         if len(owed) < wanted["landings"] and waited < wanted["minutes"] * 60: return
-        check_landing(queue.main_checkout, raw, raw, lambda: [])
+        self.required_isolation = check_landing(queue.main_checkout, raw, raw, lambda: [])
+        if self.required_isolation: self.start_project = None
         self.load_project()
         self.protected = config = config_at(queue.main_checkout, base)
         named = ", ".join(entry["id"] for entry in owed[:5]) + (f" and {len(owed) - 5} more" if len(owed) > 5 else "")
@@ -10133,6 +10300,10 @@ class Worker:
                  "commit before searching the landings")
         self.reset(base)
         status_, second = self.gate(again, f"{stamp}-{base[:8]}-main-rerun", quick=[])
+        if status_ in NO_VERDICT and lane in self.required_isolation:
+            self.queue.note_landed(owed, fullRunFailed=None)
+            self.say(f"full run on main at {base[:12]}: the isolated rerun gave no verdict; see {second}")
+            return True
         if status_:
             self.say(f"full run on main at {base[:12]}: the rerun did not pass either (exit {status_}); see {second}")
             return False
@@ -10382,6 +10553,7 @@ class Beside(Worker):
         self.code, self.environment = worker.code, worker.environment
         self.pin_names = worker.pin_names
         self.protected = worker.protected
+        self.required_isolation = dict(worker.required_isolation)
         self.unlocked = worker.unlocked  # the worker's own, which a lock either half meets adds to (screen_locked)
         self.regated = worker.regated  # the worker's own, so that each commit gates again at most once (rerun)
         self.unreachable = []  # the newer entries that apply to origin/main only after the older half (left_out)
@@ -10647,6 +10819,11 @@ class Probe(Beside):
         (Worker.rerun, vocaro/queuekeeper#260): True when a rerun fails again, or when no failed test can be rerun, as
         a round's bisect counts a failure; None, no proof, when every failed test passed alone, so that a flaky test
         drops no entry the failure needs."""
+        if self.failed_lane in self.required_isolation:
+            status, repeated_log = self.gate([self.failed_lane], f"{round_name}-whole-rerun", quick=[])
+            if status in NO_VERDICT or status == WITHDRAWN:
+                raise Unsettled(members, status, repeated_log, head, self)
+            return True if status else None
         self.rerun(config, members, base, head, log, round_name)
         if self.repeated: return True
         if self.passed_alone:

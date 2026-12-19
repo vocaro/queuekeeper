@@ -74,6 +74,16 @@ def read_hold(path, why):
     return for_hold(why)
 
 
+def isolated_doctor(attempt):
+    """Read-only diagnosis on the physical Mac that owns the original dispatch."""
+    host = (attempt.get('blockedHostSelector') or attempt.get('blockedPhysicalHost')
+            or attempt.get('hostSelector') or attempt.get('physicalHost'))
+    kind, _, profile = str(attempt.get('requested') or '').partition(':')
+    provider = {'clean-user': 'users', 'clean-vm': 'tart'}.get(kind)
+    if not (host and profile and provider): return None
+    return ['qk', 'doctor', '--isolation', '--host', host, '--provider', provider, '--profile', profile, '--json']
+
+
 def for_entry(entry, held=None, *, limit_reached=False, unverified=False):
     """Recovery for a specific entry; a settled entry is unaffected by a later queue hold. unverified says a
     waiting entry was pushed without an answer, which the worker settles by a fetch of origin/main."""
@@ -114,6 +124,9 @@ def for_entry(entry, held=None, *, limit_reached=False, unverified=False):
                          [["qk", "queue", "result", partner["id"], "--json"] for partner in partners]),
                 "conflictWith": partners}
     if state == "failed" and entry.get("noVerdict"):
+        attempts = entry.get('environmentAttempts') or []
+        if attempts and attempts[-1].get('status') == 3 and (command := isolated_doctor(attempts[-1])):
+            return advice('entry-no-verdict', 'session', False, 'inspect-isolation', entry['why'], [command])
         return advice("entry-no-verdict", "session", False, "inspect-no-verdict", entry["why"],
                       [["qk", "queue", "result", identifier, "--json"]])
     if state == "failed" and entry.get("publicationRefused"):
@@ -149,7 +162,9 @@ def next_action(entry, detail, root):
     out of `qk queue inbox`; one sent back is fixed first, as confirming it changes nothing about the fix."""
     state, identifier = entry.get("state"), entry["id"]
     found = None
-    if state == "failed" and entry.get("noVerdict"):
+    if state == "failed" and entry.get("noVerdict") and (detail or {}).get('action') == 'inspect-isolation':
+        found = action(detail['suggestedCommands'][0], detail['message'])
+    elif state == "failed" and entry.get("noVerdict"):
         found = action(["qk", "queue", "logs", identifier, "--json"], "Read the gate and doctor logs, address the "
                        "cause, and land again with `qk land --wait --json`.")
     elif state == "failed" and entry.get("publicationRefused"):

@@ -5,7 +5,7 @@ import json
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401
-from queuekeeper import cli, isolation, merge_queue as mq, plugins
+from queuekeeper import cli, isolation, isolation_receipts, merge_queue as mq, plugins
 from test_support.queue import Fixture, run
 
 VM = {"kind": "clean-vm", "profile": "cli-v1"}
@@ -163,3 +163,61 @@ class Landing(Fixture):
                 runner.gate(["docs", "gate"], "fixture", quick=["docs"])
             start.assert_not_called()
             quick.assert_not_called()
+
+    def test_worker_accepts_only_the_matching_parent_receipt_and_runs_whole(self):
+        data = self.config()
+        data['lanes']['gate']['isolation'] = VM
+        self.publish(data)
+        worker = mq.Worker(mq.Queue(self.repo))
+        worker.prepare()
+        worker.protected = data
+        worker.reset(run(self.repo, 'git', 'rev-parse', 'origin/main'))
+        dispatches = []
+
+        def supervisor(command, *, cwd, log_path, **options):
+            request, dispatch, scope = command[-3:]
+            self.assertEqual(request, 'clean-vm:cli-v1')
+            self.assertEqual(json.loads(scope)['hosts'], [])
+            self.assertEqual(command[-4], 'gate')
+            self.assertIn('queuekeeper.isolated_execution', command[3])
+            dispatches.append(dispatch)
+            log_path.write_text('synthetic isolated command output')
+            if len(dispatches) == 1:
+                return 0  # An older or broken executor gave no trusted receipt.
+            record = {'version': 1, 'dispatch': dispatch, 'attempt': 'b' * 32, 'parentId': 'synthetic-parent',
+                      'provider': 'tart', 'profile': 'cli-v1', 'profileRevision': 1,
+                      'requested': request, 'actual': request, 'state': 'released',
+                      'cleanup': 'confirmed', 'physicalHost': 'synthetic', 'outcome': 'passed', 'exitStatus': 0,
+                      'workload': {'lane': 'gate', 'project': worker.head(), 'toolkit': 'a' * 40}}
+            isolation_receipts.write(isolation_receipts.path_of(cwd, dispatch), record)
+            return 0
+
+        with patch.object(mq.isolated_execution, 'check_queue'), patch.object(mq, 'GateWatch'), \
+                patch.object(mq.processes, 'run', side_effect=supervisor), \
+                patch.object(worker, 'quick') as quick, patch.object(mq.gate_reuse, 'reusable') as reuse:
+            for expected in (3, 0):
+                status, _ = worker.gate(['gate'], f'synthetic-{expected}', where=('--here',), quick=['gate'],
+                                        narrowed={'gate': {'names': ['one']}}, reuse=(data, []))
+                self.assertEqual(status, expected)
+            quick.assert_not_called()
+            reuse.assert_not_called()
+        self.assertEqual(len(set(dispatches)), 2)
+        self.assertTrue(worker.isolated_pass('gate', isolation.requirement('gate', VM), worker.head()))
+
+    def test_native_preflight_does_not_provision_an_isolated_gate_on_the_host(self):
+        data = self.preflight_check()
+        data['lanes']['gate']['isolation'] = VM
+        data['lanes']['provision'] = {'command': ['provision']}
+        data['queue']['reuseGate'] = {'gate': ['probe']}
+        self.publish(data)
+        worker = mq.Worker(mq.Queue(self.repo))
+        worker.prepare()
+        worker.protected = data
+        worker.reset(run(self.repo, 'git', 'rev-parse', 'origin/main'))
+        with (patch.object(mq.isolated_execution, 'check_queue'), patch.object(mq, 'GateWatch'),
+              patch.object(worker, 'quick', return_value=0) as quick,
+              patch.object(worker, 'isolated_gate', return_value=0) as execute):
+            status, _ = worker.gate(['check', mq.ImplicitProvision('provision'), 'gate'], 'mixed', quick=['check'])
+            self.assertEqual(status, 0)
+            self.assertEqual([call.args[0] for call in quick.call_args_list], ['check'])
+            self.assertEqual(execute.call_args.args[0], 'gate')

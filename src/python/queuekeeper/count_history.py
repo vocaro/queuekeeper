@@ -77,6 +77,10 @@ def passing(kept, commit, lane, here):
     whole = kept.get("commit") == commit and kept.get("lane") == lane and not kept.get("arguments") \
         and not kept.get("snapshot") and not kept.get("toolkitSnapshot") and not kept.get("serial")
     judged = kept.get("ranOn") != here or result.get("outcome") == "passed"
+    environment = lane_receipt(kept).get('isolation')
+    if environment and not (isinstance(environment, dict) and environment.get('state') == 'released' and environment.get('cleanup') == 'confirmed'
+                            and environment.get('outcome') == 'passed' and environment.get('actual') == environment.get('requested')):
+        return False
     return whole and judged and result.get("exitStatus") == 0 and not result.get("stopped")
 
 
@@ -284,20 +288,14 @@ def record_retirement(path, record):
         raise ValueError(f"a retirement already exists at {path}") from error
 
 
-def read_run(store, older, lane, here, group=None, passing_over=()):
+def read_count_receipt(path, store, older, lane, here, group=None, passing_over=()):
     """(path, the bytes kept, the lane's receipt, the tests it counted) of the pass of the whole lane kept at commit
     older, as baseline reads it; or None when none is kept, it did not pass, it recorded no executed count, or an audit
     record retired it (retired), as passing_over's paths are passed over. A group member reads the named member of
     the group's kept receipt (group), with the same eligibility rules."""
     recorded_lane = group or lane
-    path = Path(store) / older / f"{recorded_lane}.json"
     try:
-        try:
-            original = path.read_bytes()
-        except FileNotFoundError:
-            # A verified local pass may have satisfied the lane on this exact landing tree.
-            path = path.parent / "reused" / path.name
-            original = path.read_bytes()
+        original = path.read_bytes()
         kept = json.loads(original)
     except (OSError, ValueError):
         return None
@@ -316,7 +314,95 @@ def read_run(store, older, lane, here, group=None, passing_over=()):
     return path, original, inner, tests
 
 
-def baseline(root, store, lane, mac, commit, here, group=None, passing_over=()):
+
+def environment_counts(directory, lane):
+    return Path(directory) / 'isolated-counts' / lane
+
+
+def write_count_receipt(path, value):
+    with tempfile.NamedTemporaryFile(mode='wb', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+            temporary.replace(path)
+        finally: temporary.unlink(missing_ok=True)
+
+
+def retain_environment_counts(directory, lane, receipt):
+    """Under the ordinary receipt writer's lock, retain one latest receipt per physical environment.
+
+    Native history keeps its existing latest-run behavior, even if an isolated run later replaces
+    the ordinary receipt. No guest paths or per-attempt identities are used as history keys.
+    """
+    inner = lane_receipt(receipt)
+    if not inner.get('isolation'): return
+    folder = environment_counts(directory, lane)
+    folder.mkdir(parents=True, exist_ok=True)
+    previous = Path(directory) / f'{lane}.json'
+    try:
+        original = previous.read_bytes()
+        existing = json.loads(original)
+    except (OSError, ValueError): existing = None
+    if existing and not lane_receipt(existing).get('isolation'):
+        write_count_receipt(folder / 'native.json', original)
+    key = hashlib.sha256(json.dumps(execution_key(inner)).encode()).hexdigest()
+    write_count_receipt(folder / f'{key}.json', (json.dumps(receipt, indent=2) + '\n').encode())
+
+
+def primary_count_path(store, older, lane):
+    path = Path(store) / older / f'{lane}.json'
+    return path if path.exists() else path.parent / 'reused' / path.name
+
+
+def native_count_path(store, older, lane):
+    path = primary_count_path(store, older, lane)
+    try: isolated = lane_receipt(json.loads(path.read_text())).get('isolation')
+    except (OSError, ValueError): isolated = False
+    return environment_counts(Path(store) / older, lane) / 'native.json' if isolated else path
+
+
+def read_run(store, older, lane, here, group=None, passing_over=()):
+    path = native_count_path(store, older, group or lane)
+    return read_count_receipt(path, store, older, lane, here, group, passing_over)
+
+
+def matching_runs(store, older, lane, here, group, passing_over, environment):
+    if environment is None or group:
+        run = read_run(store, older, lane, here, group, passing_over)
+        return [run] if run else []
+    folder = environment_counts(Path(store) / older, lane)
+    try: paths = sorted(folder.glob('*.json'), key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError: paths = []
+    paths = [path for path in paths if path.name != 'native.json']
+    # Also read a receipt kept by a sender that predates separate environment count records.
+    paths.extend([primary_count_path(store, older, lane), native_count_path(store, older, lane)])
+    found, seen = [], set()
+    for path in dict.fromkeys(paths):
+        run = read_count_receipt(path, store, older, lane, here, group, passing_over)
+        if run is None: continue
+        key = execution_key(run[2])
+        if key in seen: continue
+        seen.add(key)
+        if compatible_history(run[2], environment): found.append(run)
+    return found
+
+
+def execution_key(receipt):
+    environment = receipt.get('isolation')
+    if not environment: return receipt.get('mac')
+    return tuple(environment.get(key) for key in ('parentId', 'provider', 'profile', 'profileRevision'))
+
+
+def compatible_history(receipt, environment):
+    prior = receipt.get('isolation')
+    if environment is None: return prior is None
+    # A native baseline can establish a selected count on a new environment, but never its own executed count.
+    return prior is None or all(prior.get(key) == environment.get(key) for key in ('provider', 'profile'))
+
+
+def baseline(root, store, lane, mac, commit, here, group=None, passing_over=(), environment=None):
     """The newest passing whole run of the lane at a commit of main at or below commit, on the Mac named mac, that
     recorded its count, as a Baseline; else the newest on any Mac that recorded both its executed and its skipped
     count, as a Baseline that is not its own; or None. A kept run written before counts were recorded is passed
@@ -324,17 +410,15 @@ def baseline(root, store, lane, mac, commit, here, group=None, passing_over=()):
     if not mac or not commit: return None
     other = None
     for older in below(root, commit):
-        run = read_run(store, older, lane, here, group, passing_over)
-        if run is None: continue
-        path, original, inner, tests = run
-        executed, skipped = count(tests.get("executed")), count(tests.get("skipped"))
-        if inner.get("mac") == mac:
-            if group is not None:
-                executed, skipped, correction = corrected(store, group, lane, original, mac, tests)
-                return Baseline(older, executed, skipped, mac, path, correction=correction)
-            return Baseline(older, executed, skipped, mac, path)
-        if other is None and skipped is not None:
-            other = Baseline(older, executed, skipped, inner.get("mac") or "another Mac", path, own=False)
+        for path, original, inner, tests in matching_runs(store, older, lane, here, group, passing_over, environment):
+            executed, skipped = count(tests.get("executed")), count(tests.get("skipped"))
+            if execution_key(inner) == (execution_key({"isolation": environment}) if environment else mac):
+                if group is not None:
+                    executed, skipped, correction = corrected(store, group, lane, original, mac, tests)
+                    return Baseline(older, executed, skipped, mac, path, correction=correction)
+                return Baseline(older, executed, skipped, mac, path)
+            if other is None and skipped is not None:
+                other = Baseline(older, executed, skipped, inner.get("mac") or "another Mac", path, own=False)
     return other
 
 
@@ -354,7 +438,7 @@ def selects_alike(root, store, lane, found, mac, commit, here, group=None):
     history = below(root, commit)
     for older in history[history.index(found.commit):] if found.commit in history else []:
         run = read_run(store, older, lane, here, group)
-        if run is None or run[2].get("mac") != mac: continue
+        if run is None or run[2].get("isolation") or run[2].get("mac") != mac: continue
         executed, skipped = count(run[3].get("executed")), count(run[3].get("skipped"))
         return skipped is not None and executed + skipped == found.executed + found.skipped
     return False
@@ -372,7 +456,7 @@ def later_pass(root, since, store, lane, found, mac, commit, here, group=None):
         path, _, inner, tests = run
         executed, skipped = count(tests.get("executed")), count(tests.get("skipped"))
         other = inner.get("mac") or "another Mac"
-        if other == mac or skipped is None: continue
+        if inner.get("isolation") or other == mac or skipped is None: continue
         if other not in alike: alike[other] = selects_alike(root, store, lane, found, other, commit, here, group)
         if alike[other]: return Baseline(newer, executed, skipped, other, path, own=False)
     return None
@@ -422,7 +506,8 @@ def dropped(root, store, lane, receipt, here, say=None, group=None):
     executed = count(tests.get("executed")) or 0
     skipped = count(tests.get("skipped")) or 0
     commit = (receipt.get("project") or {}).get("revision")
-    found = baseline(root, store, lane, receipt.get("mac"), commit, here, group=group)
+    environment = receipt.get("isolation")
+    found = baseline(root, store, lane, receipt.get("mac"), commit, here, group=group, environment=environment)
     if found is None: return None
     # Another Mac's tests may skip apart from this one's: what it selected is what this Mac should select.
     expected = found.executed if found.own else max(found.executed + found.skipped - skipped, 0)
@@ -436,7 +521,7 @@ def dropped(root, store, lane, receipt, here, say=None, group=None):
     if found.correction is not None:
         words += f", as corrected in {found.correction}"
     since = main_since(root, found, commit)
-    later = later_pass(root, since, store, lane, found, receipt.get("mac"), commit, here, group=group)
+    later = None if environment else later_pass(root, since, store, lane, found, receipt.get("mac"), commit, here, group=group)
     if later is not None and executed >= max(later.executed + later.skipped - skipped, 0):
         # Main itself selected no more than this run does at a commit after the baseline, on a Mac that passed there.
         if say:

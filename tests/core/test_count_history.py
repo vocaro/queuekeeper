@@ -50,6 +50,45 @@ class CountHistoryTests(unittest.TestCase):
         said = []
         return count_history.dropped(self.root, self.store, "gate", receipt, HERE, say=said.append), said
 
+    def test_isolated_counts_follow_the_stable_parent_and_profile_generation(self):
+        first = self.commit()
+        self.keep(first, 100, skipped=10)
+        path = self.store / first / 'gate.json'
+        record = json.loads(path.read_text())
+        environment = {'parentId': 'physical-a', 'provider': 'tart', 'profile': 'cli-v1', 'profileRevision': 1,
+                       'attempt': 'old', 'state': 'released', 'cleanup': 'confirmed', 'outcome': 'passed',
+                       'requested': 'clean-vm:cli-v1', 'actual': 'clean-vm:cli-v1'}
+        record['result']['receipt']['isolation'] = environment
+        path.write_text(json.dumps(record))
+        head = self.commit()
+        receipt = {'mac': 'renamed', 'project': {'revision': head}, 'tests': {'executed': 95, 'skipped': 15},
+                   'isolation': {**environment, 'attempt': 'new'}}
+        self.assertIn('5 fewer than the 100', count_history.dropped(self.root, self.store, 'gate', receipt, HERE))
+        receipt['isolation']['parentId'] = 'physical-b'
+        self.assertIsNone(count_history.dropped(self.root, self.store, 'gate', receipt, HERE))
+        receipt['tests']['executed'] = 94
+        self.assertIn('1 fewer than the 95', count_history.dropped(self.root, self.store, 'gate', receipt, HERE))
+        del receipt['isolation']
+        self.assertIsNone(count_history.dropped(self.root, self.store, 'gate', receipt, HERE))
+
+    def test_separate_environments_keep_their_own_counts_at_the_same_commit(self):
+        first = self.commit()
+        self.keep(first, 120)
+        path = self.store / first / 'gate.json'
+        kept = json.loads(path.read_text())
+        for parent, executed in [('physical-a', 100), ('physical-b', 80)]:
+            environment = {'parentId': parent, 'provider': 'tart', 'profile': 'cli-v1', 'profileRevision': 1,
+                           'state': 'released', 'cleanup': 'confirmed', 'outcome': 'passed',
+                           'requested': 'clean-vm:cli-v1', 'actual': 'clean-vm:cli-v1'}
+            kept['result']['receipt']['isolation'] = environment
+            kept['result']['receipt']['tests'] = {'executed': executed, 'skipped': 0}
+            remote.keep(self.store / first, 'gate', kept)
+        head = self.commit()
+        receipt = {'mac': 'mac-a', 'project': {'revision': head}, 'tests': {'executed': 99, 'skipped': 0},
+                   'isolation': {**environment, 'parentId': 'physical-a'}}
+        self.assertIn('1 fewer than the 100', count_history.dropped(self.root, self.store, 'gate', receipt, HERE))
+        self.assertIn('20 fewer than the 120', self.run_at(head, 100)[0])
+
     def test_a_run_that_executed_fewer_than_its_last_pass_on_main_fails_naming_that_run(self):
         first = self.commit()
         self.keep(first, 120)
