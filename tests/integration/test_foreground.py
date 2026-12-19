@@ -1390,6 +1390,62 @@ class RoutingTests(unittest.TestCase):
                                        delta=60)
                 self.assertEqual("may hold the foreground for up to" in error, warned, error)
 
+    def test_the_expected_release_counts_from_admission_not_from_taking_the_foreground(self):
+        """vocaro/queuekeeper#225: a run held build-host's foreground for 1,330 s of its 1,400 s limit while it waited
+        for admission, and a driver that stops at the lease's expected release then had no time left to work."""
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+        lane = {**self.lanes["voiceover-mac"], "timeout": 1400}
+        (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project",
+                                                                   "lanes": {"voiceover-mac": lane}}))
+        admitted_here = cli.admitted_here
+
+        def after_a_long_wait(*args, **options):
+            # As if the run had taken the foreground 1,330 s ago and waited for admission since.
+            entry = self.record.entry(devices.FOREGROUND)
+            self.assertTrue(entry["activeRun"])
+            due = datetime.fromisoformat(entry["expectedReleaseBy"]) - timedelta(seconds=1330)
+            self.record.update(devices.FOREGROUND, owner=entry["ownerChatID"], revision=entry["revision"],
+                               expectedReleaseBy=due.isoformat())
+            return admitted_here(*args, **options)
+        for arguments in (("admit", "--foreground", "--time-limit", "1400", "--", *lane["command"]),
+                          ("run", "--here", "voiceover-mac")):
+            with self.subTest(arguments[0]):
+                self.during.unlink(missing_ok=True)
+                with patch.object(foreground, "problems", return_value=[]), \
+                        patch.object(cli, "admitted_here", side_effect=after_a_long_wait):
+                    began = datetime.now(timezone.utc)
+                    status, error = self.qk(*arguments)
+                self.assertEqual(status, 0, error)
+                due = datetime.fromisoformat(json.loads(self.during.read_text())["entry"]["expectedReleaseBy"])
+                self.assertGreaterEqual((due - began).total_seconds(), 1400)
+                self.assertEqual(self.record.entry(devices.FOREGROUND)["state"], "released")
+
+    def test_admission_moves_only_the_release_of_the_hold_this_process_took_and_only_later(self):
+        later = lambda seconds: (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        entry = self.record.reserve(devices.FOREGROUND, owner="session-a", revision=0, purpose="agreed window",
+                                    release_by=later(60))
+        with patch.dict(os.environ, {devices.OWNER: "session-a"}):
+            # The owner's window on a workstation: the session reserved it, and no run of this process took it.
+            self.assertIsNone(foreground.admitted(1400, record=self.record))
+            self.assertEqual(self.record.entry(devices.FOREGROUND), entry)
+            entry = self.record.update(devices.FOREGROUND, owner="session-a", revision=entry["revision"],
+                                       activeRun=True, hostProcessIdentifier=os.getpid())
+            self.assertIsNone(foreground.admitted(30, record=self.record), "a release moved earlier")
+            self.assertEqual(self.record.entry(devices.FOREGROUND), entry)
+            with patch.dict(os.environ, {devices.OWNER: "another session"}):
+                self.assertIsNone(foreground.admitted(1400, record=self.record))
+            # A change between the read and the write is read again; one that keeps changing is said, and nothing fails.
+            said = []
+            with patch.object(self.record, "update", side_effect=[devices.Stale("changed"), None]) as changed:
+                self.assertIsNotNone(foreground.admitted(1400, record=self.record, said=said.append))
+            self.assertEqual((changed.call_count, said), (2, []))
+            with patch.object(self.record, "update", side_effect=devices.Stale("changed")):
+                self.assertIsNone(foreground.admitted(1400, record=self.record, said=said.append))
+            self.assertIn("stays as it was", said[0])
+            due = foreground.admitted(1400, record=self.record)
+        self.assertEqual(self.record.entry(devices.FOREGROUND)["expectedReleaseBy"], due)
+
     def test_a_foreground_lane_over_the_hour_warns_each_run_unless_it_gives_a_hold_reason(self):
         """vocaro/queuekeeper#498: a lane has no --hold-reason, so its reason is the lane's holdReason."""
         self.record.defer(SECOND)

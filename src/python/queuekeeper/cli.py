@@ -1414,6 +1414,7 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
                                   limit=args.time_limit if args.time_limit != processes.DEFAULT_LIMIT else None,
                                   on_timeout=timed_out if json_result is not None else None)
         if isinstance(admission, int): return plugins.DEVICES.not_admitted("the command", waiting, admission)
+        if second: plugins.FOREGROUND.foreground_admitted(args.time_limit)
         sent = offered.sent if offered is not None else {}
         # Once the tree here is no longer what was sent, the command runs from what was sent (#276).
         moved = remote.moved_trees(root, offered)
@@ -2981,6 +2982,7 @@ def perform(argv, report, *, start_project=None):
                                                       limit=limit if "timeout" in lane else None, timing_lane=timing_lane,
                                                       width=config_lane_width(lane) or 1)
                             if isinstance(admission, int): return plugins.DEVICES.not_admitted(args.lane, waiting, admission)
+                            if second: plugins.FOREGROUND.foreground_admitted(lane.get("timeout"))
                             if offer_id:
                                 os.environ.pop(offload_host.ADMISSION_OFFER, None)
                                 os.environ.pop(offload_host.ADMISSION_OFFER_DEADLINE, None)

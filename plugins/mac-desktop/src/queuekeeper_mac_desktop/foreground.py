@@ -33,6 +33,8 @@ POLL = 10
 # Seconds a run is expected to hold the foreground when its lane names no timeout. A deadline releases
 # nothing: the run releases the entry when its work ends, however long that takes.
 EXPECTED = 3 * 3600
+# Tries at moving the expected release as the run is admitted, each after another change to the entry (admitted).
+ADMITTED_TRIES = 5
 # Seconds one foreground hold may be expected to last before admission warns, unless the run gives a reason
 # (vocaro/queuekeeper#498): a hold starves every other foreground run of that Mac, so a long one should say why. A
 # warning, not a refusal, which would break the recipes projects already have.
@@ -193,6 +195,36 @@ def _settle_apps(entry, *, said):
     settled = opened_apps.settle(started["before"], started.get("checkout"), said=said,
                                  launched=entry.get("launchedApps", []), workstation=False)
     return opened_apps.summary(settled) or "the run left no app it opened"
+
+
+def admitted(expected, *, record=None, said=None):
+    """Count the expected seconds of the hold this process took (slot) from now, as its work is admitted: the new
+    expected release, or None when it moved none. A run takes the foreground before its admission, so a release counted
+    from the taking passed while the run still waited behind another project's whole-host lane, and a driver that stops
+    at its lease's release then had no time left to work (vocaro/queuekeeper#225, 2026-12-18). It never moves a release
+    earlier, nor one of a lease this process did not take, such as the window an owner agreed on a workstation.
+    The release is only an expectation, so a record that cannot be changed is said and the run goes on."""
+    record = record or reservations.Record()
+    said = said or (lambda text: print(text, file=sys.stderr, flush=True))
+    owner = os.environ.get(reservations.OWNER)
+    try:
+        for attempt in range(ADMITTED_TRIES):
+            entry = record.entry(reservations.FOREGROUND)
+            if entry is None or not owner or entry.get("ownerChatID") != owner or not entry.get("activeRun") \
+                    or entry.get("hostProcessIdentifier") != os.getpid():
+                return None
+            due = datetime.now(timezone.utc) + timedelta(seconds=expected)
+            before = reservations.moment(entry.get("expectedReleaseBy"))
+            if before is None or before >= due: return None
+            try:
+                record.update(reservations.FOREGROUND, owner=owner, revision=entry["revision"],
+                              expectedReleaseBy=due.isoformat())
+                return due.isoformat()
+            except reservations.Stale:
+                if attempt == ADMITTED_TRIES - 1: raise
+    except (OSError, ValueError, reservations.Refused) as error:
+        said(f"queuekeeper: the foreground's expected release stays as it was when the run took it: {error}")
+    return None
 
 
 @contextlib.contextmanager
