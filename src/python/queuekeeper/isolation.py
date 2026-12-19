@@ -135,7 +135,7 @@ def declarations(project):
     return found
 
 
-def check(project, selected, policy, *, protected=None, additions=(), device=False, screen=False):
+def check(project, selected, policy, *, protected=None, additions=(), device=False, screen=False, placement=None):
     """Check the entire selection before starting even its first command. The base supplies requirements
     even when a batch runs a different lane definition. A group runs its members without another qk run."""
     if not (policy or additions or declared(project) or declared(protected or {})): return
@@ -158,5 +158,13 @@ def check(project, selected, policy, *, protected=None, additions=(), device=Fal
                 if member in policy or member in base:
                     raise Invalid(f"{name} runs {member}, which requires isolation. {SPLIT}")
     if required:
+        from . import remote
         name, request = next(iter(required.items()))
-        raise Unavailable(f"{name} requires isolation {request}. No isolation executor is available. Nothing ran")
+        # For now placement is a diagnosis only. Even a ready offer must stop before any project code.
+        effective = {**lanes, name: {**lanes[name], "isolation": request._asdict()}}
+        try:
+            found = remote.isolated_placement(effective, name, screen=screen, **(placement or {})).words()
+        except (OSError, ValueError, remote.Unavailable) as error:
+            found = str(error)
+        raise Unavailable(f"{name} requires isolation {request}. {found}. "
+                          "No isolation executor is available. Nothing ran")

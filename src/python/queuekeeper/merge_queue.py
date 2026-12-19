@@ -5335,11 +5335,14 @@ class Worker:
         """([each eligible Mac, None for this one], why them) for the settle wait before a retry. Placement can
         change while the lane waits for admission, so each look reads capacity anew."""
         lanes, lane = config.get("lanes", {}), runner.lane_now[0] if runner.lane_now else None
-        if lane is not None and lane == self.local_retry_lane:
+        isolated = lane in lanes and "isolation" in lanes[lane]
+        if lane is not None and lane == self.local_retry_lane and not isolated:
             return [None], f"this Mac for the next {lane} attempt after a confirmed host build-cache fault"
         if lane not in lanes: return [runner.ran_on], None
         try: hosts = farm.destinations()
         except ValueError: hosts = ()
+        if isolated:
+            return remote.retry_macs(() if lane == self.local_retry_lane else hosts, lanes, lane, lane in self.unlocked)
         if not hosts: return [runner.ran_on], None
         if stays(lanes, lane): return [None], f"this Mac, since {lane} runs only there"
         # A foreground lane goes only to a Mac marked for it, where it waits for the screen, never by capacity.
@@ -5360,6 +5363,7 @@ class Worker:
             if processes.requested():
                 raise processes.Interrupted(processes.requested(), f"while {what} waited for the host to settle")
             hosts, why = macs() if macs else ([host], None)
+            if not hosts: return why or "no eligible Mac"
             if hosts != read:
                 if why: self.say(f"{what} next on {why}")
                 # One-minute loads of different Macs are not one series.
@@ -9433,6 +9437,11 @@ class Worker:
         through to a Mac already running other work, which admission then declined (exit 75)."""
         if lane not in lanes: return None
         settings = lanes[lane]
+        if "isolation" in settings:
+            placement = remote.isolated_placement(
+                lanes, lane, hosts=[] if "--here" in where else [host for host in hosts if host != excluded],
+                here="--offload-only" not in where and "--offload-wait" not in where)
+            return None if placement.ready else placement.words()
         needs = bool(settings.get("wholeHost")), settings.get("resource") == "exclusive", unlocked_screen(lanes, lane)
         fits = remote.lane_needs(lanes, lane)
         said = []

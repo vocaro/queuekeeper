@@ -68,6 +68,7 @@ import threading
 import time
 import uuid
 import zlib
+from dataclasses import dataclass
 
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, resources, git_state
 from . import count_history, window_placement
@@ -2489,6 +2490,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     results stay in a directory of their own as well as in the latest (file_results); a push that
     fails or is stopped leaves its preparation there, with nothing in the latest.
     """
+    if "isolation" in config.get("lanes", {}).get(lane, {}):
+        raise Misconfigured(f"{lane} requires isolation", "no isolation executor is available")
     from . import lane_timing
     preserve = preserve_results()
     toolkit = Path(TOOLKIT_ROOT).resolve()
@@ -2997,6 +3000,10 @@ def command_label_arguments(labels):
 
 
 def main(root, config, args):
+    if args.operation == "run" and "isolation" in config.get("lanes", {}).get(args.lane, {}):
+        print(f"queuekeeper: {args.lane} requires isolation. No isolation executor is available. Nothing ran",
+              file=sys.stderr, flush=True)
+        return MISCONFIGURED
     if args.operation == "passed":
         receipt = passed(root, args.lane, args.commit)
         if receipt is None:
@@ -3106,6 +3113,10 @@ def foreground_lane(root, config, lane, arguments, expect, *, exclude=None):
     on a Mac that takes none by its own settings, a workstation, whose foreground needs its owner's window first
     and then `qk run --here`. It never falls back to that Mac: a Mac of the farm that is not configured or cannot
     be reached stops the lane."""
+    if "isolation" in config.get("lanes", {}).get(lane, {}):
+        print(f"queuekeeper: {lane} requires isolation. No isolation executor is available. Nothing ran",
+              file=sys.stderr, flush=True)
+        return MISCONFIGURED
     away = []
     hosts = foreground_hosts(away, exclude=exclude) if exclude is not None else foreground_hosts(away)
     if not hosts and exclude is not None:
@@ -3209,6 +3220,12 @@ def waiting_host(hosts, lane=None, labels=()):
     reached; else the first, whose failure says why. A Mac whose settings decline the lane, by its kind or by
     labels, the labels it needs (unfit), is none to wait on: when every Mac reached declines it, Declined says why
     each does."""
+    if lane and "isolation" in lane:
+        settings = {**lane, "labels": list(set([*lane.get("labels", []), *labels]))}
+        placement = isolated_placement({"lane": settings}, "lane", hosts=hosts, here=False)
+        if placement.ready: return placement.ready[0][2]["ssh"]
+        if placement.waiting: return placement.waiting[0]
+        raise Declined(placement.words())
     if len(hosts) == 1 and (lane is None or not (lane.get("wholeHost") or lane.get("resource") == "exclusive"
                                                  or lane.get("model") or lane.get("foreground") or labels)):
         return hosts[0]
@@ -3896,12 +3913,13 @@ class Offer:
 
     def __init__(self, name, instead, send, refused=None, whole_host=False, exclusive=False, screen=False,
                  queue_gate=False, hosts=None, exclude=None, fallback=True, model=False, labels=(), foreground=False,
-                 width=0):
+                 width=0, environment=None, guest_gui=False):
         self.started = resources.request_started()
         self.name, self.instead, self.send, self.refused = name, instead, send, refused
         self.whole_host, self.exclusive, self.screen = whole_host, exclusive, screen
         # The guaranteed slots a lane that declares a width needs free (spare), or 0.
         self.width = width
+        self.environment, self.guest_gui = environment, guest_gui
         # Whether the work is a model run and the labels it needs, by which a Mac's settings may decline it (unfit),
         # and why each Mac that declines it does: such a Mac is passed over, and holds no place for the work.
         self.model, self.labels, self.foreground, self.unfit = model, tuple(labels), foreground, {}
@@ -3966,7 +3984,8 @@ class Offer:
         room, which judges this Mac as it judges every other (spare). Until vocaro/queuekeeper#211 a slot beyond the
         guaranteed ones counted as room on another Mac of several and never on this Mac."""
         return spare(reading, mac, self.whole_host, self.exclusive, self.screen, self.model, self.labels,
-                     self.foreground, self.width)
+                     self.foreground, self.width, **({"environment": self.environment, "guest_gui": self.guest_gui}
+                                                     if self.environment is not None else {}))
 
     def attempt(self, *, skip_busy=False):
         """Offer the work once: its status on the Mac that took it, or Busy, Unreachable or Unavailable raised when
@@ -3986,6 +4005,8 @@ class Offer:
         capacity and never asks the owner which. A Mac whose configuration stops the work
         stops it (Misconfigured), and so does this process's loss of the local network. An offer that never runs here,
         to a farm of one Mac, reads no capacity."""
+        if self.environment is not None:
+            raise Misconfigured(f"{self.name} requires isolation", "no isolation executor is available")
         if self.refused is not None: raise Unavailable(self.refused)
         with processes.forwarding_signals(), \
                 resources.request_order(self.started, getattr(self.place, "identity", None)):
@@ -4091,6 +4112,11 @@ class Offer:
         """Offer the work once and set status. Without fallback, for a caller that runs the work itself
         when another Mac does not, every reason that it does not is BUSY, after saying why; the capacity
         of the Macs is not read for it, since the work never runs here (--offload-only)."""
+        if self.environment is not None:
+            print(f"queuekeeper: {self.name} requires isolation. No isolation executor is available. Nothing ran",
+                  file=sys.stderr, flush=True)
+            self.status = MISCONFIGURED
+            return self.status
         macs = farm.destinations() if self.hosts is None else tuple(self.hosts)
         self.hosts = tuple(host for host in macs if host != self.exclude)
         self.choosing = fallback
@@ -4797,7 +4823,52 @@ class Declined(ValueError):
     change it."""
 
 
-def unfit(reading, mac, whole_host=False, exclusive=False, model=False, labels=(), foreground=False, width=0):
+def environment_candidate(reading, mac, environment, guest_gui=False, parent_id=None):
+    """The exact registration in a physical host's survey, or its permanent or temporary refusal."""
+    from . import isolation
+    request = isolation.requirement("isolation", environment)
+    provider = "tart" if request.kind == "clean-vm" else "users"
+    inventory = reading.get("environments")
+    if not isinstance(inventory, dict):
+        return None, Unfit(f"{mac} has no environment inventory for {request} (unregistered or older host)")
+    if inventory.get("error"):
+        return None, Unfit(f"{mac}'s environment inventory is unavailable: {inventory['error']}")
+    if not (isinstance(inventory, dict) and type(inventory.get("version")) is int
+            and inventory["version"] == offload_host.ENVIRONMENT_VERSION
+            and isinstance(inventory.get("parentId"), str) and inventory["parentId"]
+            and type(inventory.get("revision")) is int and inventory["revision"] >= 0
+            and isinstance(inventory.get("registrations"), list)):
+        return None, Unfit(f"{mac} has no compatible environment inventory for {request}")
+    if parent_id is not None and inventory["parentId"] != parent_id:
+        return None, Unfit(f"{mac}'s reported environment parent hardware UUID differs")
+    try:
+        items = [offload_host.environment_registration(item, inventory["revision"], item.get("inUse"),
+                                                       item.get("uncertain")) for item in inventory["registrations"]]
+    except (ValueError, AttributeError, TypeError):
+        return None, Unfit(f"{mac} reported an invalid environment inventory")
+    matching = [item for item in items if (item["provider"], item["profile"]) == (provider, request.profile)]
+    if len(matching) != 1:
+        return None, Unfit(f"{mac} has no unique registered profile for {request}")
+    item = matching[0]
+    contract = item["contract"]
+    if contract["runnerProtocol"] != offload_host.ENVIRONMENT_RUNNER_PROTOCOL:
+        return item, Unfit(f"{mac}'s {request} has an incompatible runner protocol")
+    if guest_gui and not contract["gui"]:
+        return item, Unfit(f"{mac}'s {request} lacks guest GUI capability")
+    if item["paused"] or not item["verifiedAt"] or item["uncertain"]:
+        return item, Unfit(f"{mac}'s {request} is {item['state']}")
+    cost_refusal = offload_host.environment_cost_refusal(reading.get("environmentPlacement"), provider, request.profile)
+    if cost_refusal:
+        permanent, reason = cost_refusal
+        said = f"{mac}'s {request}: {reason}"
+        return item, Unfit(said) if permanent else said
+    if item["state"] == "full":
+        return item, f"{mac}'s {request} pool is full"
+    return item, None
+
+
+def unfit(reading, mac, whole_host=False, exclusive=False, model=False, labels=(), foreground=False, width=0,
+          environment=None, guest_gui=False, parent_id=None):
     """Why mac, read as reading (offload_host.capacity), does not take the work by its own settings, as an Unfit, or
     None when it does (the owner's decision, 2026-11-17, vocaro/queuekeeper#211): a Mac's settings say which kinds
     of work it takes, whole-host gates, exclusive work, model runs and foreground work, and which labels it has,
@@ -4807,7 +4878,7 @@ def unfit(reading, mac, whole_host=False, exclusive=False, model=False, labels=(
     where = reading.get("settingsFile")
     whence = f", by its settings ({where})" if isinstance(where, str) and where else ", by its settings"
     wanted = (("exclusive", exclusive), ("wholeHost", whole_host and not exclusive), ("model", model),
-              ("foreground", foreground))
+              ("foreground", foreground and environment is None))
     for kind, asked in wanted:
         if asked and takes.get(kind) is False:
             return Unfit(f"{mac} takes no {offload_host.KINDS[kind]}{whence}")
@@ -4817,23 +4888,114 @@ def unfit(reading, mac, whole_host=False, exclusive=False, model=False, labels=(
     if missing:
         return Unfit(f"{mac} lacks the label{'s' if len(missing) > 1 else ''} {', '.join(missing)} that the work "
                      f"needs (its labels: {', '.join(has) or 'none'}{whence})")
+    if environment is not None:
+        _item, reason = environment_candidate(reading, mac, environment, guest_gui or foreground, parent_id)
+        if isinstance(reason, Unfit): return reason
     return None
 
 
-def here_unfit(whole_host=False, exclusive=False, model=False, labels=(), foreground=False, width=0):
+def here_unfit(whole_host=False, exclusive=False, model=False, labels=(), foreground=False, width=0,
+               environment=None, guest_gui=False):
     """Why this Mac does not take the work by its own settings, read now, or None when it does (unfit). Settings
     that cannot be read raise ValueError, as a limits file admission cannot read does."""
     found = offload_host.mac_settings()
-    return unfit({"takes": found["takes"], "labels": found["labels"], "settingsFile": found["file"]}, HERE,
-                 whole_host, exclusive, model, labels, foreground)
+    reading = {"takes": found["takes"], "labels": found["labels"], "settingsFile": found["file"]}
+    if environment is not None:
+        reading.update(offload_host.environment_inventory())
+        reading.update(offload_host.environment_capacity())
+    return unfit(reading, HERE, whole_host, exclusive, model, labels, foreground, width,
+                 environment, guest_gui)
 
 
 def lane_needs(lanes, name):
     """What placement must know of the lane name beyond its slots, as unfit's keywords: whether it is a model run,
     the labels it and the lanes of its group need, and whether it takes a Mac's foreground."""
     lane = lanes.get(name, {})
-    return {"model": bool(lane.get("model")), "labels": needed_labels(lanes, name),
-            "foreground": bool(lane.get("foreground")), "width": lane_width(lane) or 0}
+    needs = {"model": bool(lane.get("model")), "labels": needed_labels(lanes, name),
+             "foreground": bool(lane.get("foreground")), "width": lane_width(lane) or 0}
+    if "isolation" in lane:
+        needs.update(environment=lane["isolation"], guest_gui=any(lane.get(key) for key in
+                     ("foreground", "display", "unlockedScreen", "apps", "holdReason")))
+    return needs
+
+
+@dataclass
+class EnvironmentPlacement:
+    """Survey results only. The receiving Mac must recheck the selected registration before allocation."""
+    ready: list
+    waiting: list
+    refusals: list
+
+    @property
+    def status(self):
+        return 0 if self.ready else BUSY if self.waiting else MISCONFIGURED
+
+    def words(self):
+        accepted = [f"{mac['name']} offers {item['profile']} (registration {item['revision']})"
+                    for _headroom, _order, mac, item in self.ready]
+        if len(self.ready) > 1:
+            accepted.append(headroom_words([(room, order, mac["name"]) for room, order, mac, _ in self.ready]))
+        return "; ".join([*accepted, *self.refusals]) or "no configured physical Mac is eligible"
+
+
+def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, screen=False,
+                       read_here=None, read_there=None, limit=SETTINGS_TIMEOUT):
+    """Read eligible physical Macs, preserving the farm's order and ordinary headroom ranking.
+    The logical contract has one meaning across parents, even when their resource costs differ."""
+    lane = lanes[name]
+    needs = lane_needs(lanes, name)
+    if lane.get("here"): hosts = ()
+    read_here = read_here or offload_host.capacity
+    read_there = read_there or functools.partial(capacity_there, timeout=limit)
+    configured = farm.read() if hosts is None or hosts else []
+    parents = [mac for mac in configured if hosts is None or mac["ssh"] in hosts]
+    if here: parents.append(farm.environment_parent("here"))
+    if target is not None:
+        parents = [mac for mac in parents if target.lower() in (mac["name"].lower(), (mac["ssh"] or "").lower())]
+    if not parents: return EnvironmentPlacement([], [], [f"no configured physical Mac matches {target or name}"])
+    active = [mac for mac in parents if mac["state"] == farm.ACTIVE and mac.get("id")]
+    readings = read_macs([mac["ssh"] for mac in active if mac["ssh"]], read_there, limit, name=lambda ssh: ssh)
+    if any(mac["ssh"] is None for mac in active): readings[None] = read_here()
+    ready, waiting, refusals, contracts = [], [], [], []
+    for order, mac in enumerate(parents):
+        label, host = mac["name"], mac["ssh"]
+        if mac not in active:
+            refusals.append(f"{label} is paused or its physical hardware UUID is unknown")
+            continue
+        reading = readings[host]
+        if not isinstance(reading, dict) or reading.get("error"):
+            refusals.append(f"{label}'s capacity cannot be read: {reading if not isinstance(reading, dict) else reading['error']}")
+            waiting.append(host)
+            continue
+        item, reason = environment_candidate(reading, label, needs["environment"],
+                                             needs["guest_gui"] or screen, mac["id"])
+        if item and item["verifiedAt"]: contracts.append((label, item["contract"]))
+        if not isinstance(reason, Unfit):
+            reason = spare(reading, label, bool(lane.get("wholeHost")), lane.get("resource") == "exclusive",
+                           screen, parent_id=mac["id"], **needs)
+        if reason is None:
+            ready.append((headroom(reading), order, mac, item))
+        else:
+            refusals.append(str(reason))
+            if not isinstance(reason, Unfit): waiting.append(host)
+    if contracts and any(contract != contracts[0][1] for _, contract in contracts):
+        return EnvironmentPlacement([], [], [*refusals, "conflicting verified environment contracts on "
+                                              + ", ".join(label for label, _ in contracts)])
+    ready.sort(key=most_headroom)
+    return EnvironmentPlacement(ready, waiting, refusals)
+
+
+def wait_isolated(survey, timeout, poll=30):
+    """Wait only for transient refusals. No offer owns an environment during this survey.
+    A caller must pass its original arrival to the receiver's actual admission."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if processes.requested() is not None:
+            raise processes.Interrupted(processes.requested(), "while waiting for isolated placement")
+        found = survey()
+        if found.status != BUSY or time.monotonic() >= deadline: return found
+        from .cli import stoppable_sleep
+        stoppable_sleep(min(poll, deadline - time.monotonic()), "waiting for isolated placement")
 
 
 def settings_reading(reading):
@@ -4877,7 +5039,7 @@ def read_macs(hosts, read_there, limit, *, name=farm.named):
             for host in hosts}
 
 
-def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SETTINGS_TIMEOUT):
+def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SETTINGS_TIMEOUT, *, policy=None):
     """`qk doctor`'s warning for each admitted lane that no Mac of the farm takes by its own settings (unfit): its
     labels, as a group's are its lanes' too, that no Mac has, or its kind of work, whole-host gate, exclusive work,
     model run or foreground work, that every Mac declines. Run, such a lane ends as for a misconfigured Mac (exit
@@ -4888,6 +5050,13 @@ def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SE
     is unknown, never one that declines: a lane that only such a Mac might take is said to run only if it does."""
     read_there = read_there or functools.partial(capacity_there, timeout=limit)
     lanes = config.get("lanes") if isinstance(config.get("lanes"), dict) else {}
+    if policy:
+        from . import isolation
+        lanes = dict(lanes)
+        for name, request in policy.items():
+            if name not in lanes: continue
+            own = isolation.requirement(name, lanes[name]["isolation"]) if "isolation" in lanes[name] else None
+            lanes[name] = {**lanes[name], "isolation": isolation.resolve(name, own, request)._asdict()}
     readings = {}
 
     def macs(here_only):
@@ -4905,6 +5074,11 @@ def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SE
                                                   for member in lane.get("parallel", []))
         exclusive = lane.get("resource") == "exclusive"
         needs = {**lane_needs(lanes, name), "whole_host": bool(lane.get("wholeHost")), "exclusive": exclusive}
+        if "environment" in needs:
+            placement = isolated_placement(lanes, name, read_here=None if read_here is settings_here else read_here,
+                                           read_there=read_there, limit=limit)
+            found.append(f"{name}: {placement.words()}. No isolation executor is available")
+            continue
         # A lane that stays here and takes the foreground runs only within its owner's window, whatever the settings.
         if here_only: needs["foreground"] = False
         kinds = [offload_host.KINDS[kind] for kind, asked in (
@@ -4943,7 +5117,7 @@ def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SE
 
 
 def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=False, labels=(), foreground=False,
-          width=0):
+          width=0, environment=None, guest_gui=False, parent_id=None):
     """Why mac, read as reading (offload_host.capacity), has no spare capacity now for the work, or None while
     it has. The work needs a guaranteed slot free there, every guaranteed slot for a
     whole-host lane and every slot up to the maximum for exclusive work, no whole-host lane or exclusive work
@@ -4972,11 +5146,25 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     rules (resources.Admission._widen, vocaro/queuekeeper#494). A whole-host lane needs every slot up to the maximum
     free, since it runs alone, and a whole-host lane queued ahead keeps every slot from other work, a wide one only the
     guaranteed slots (keptAll, the owner's decision, 2026-12-13, vocaro/queuekeeper#536)."""
+    environment_refusal = None
+    if environment is not None:
+        item, environment_refusal = environment_candidate(reading, mac, environment, guest_gui or foreground or screen,
+                                                           parent_id)
+        if isinstance(environment_refusal, Unfit): return environment_refusal
+        key = f"{item['provider']}:{item['profile']}"
+        costs = reading["environmentPlacement"]["profiles"][key]
+        if costs["slots"] > reading["slotsMax"]:
+            return Unfit(f"{mac}'s environment CPU width exceeds its maximum admission slots")
+        width = max(width, costs["slots"])
+        if width == 1: width = 0
+        # A guest needs neither permission to use the physical desktop nor its screen state.
+        screen = foreground = False
     slots_there = reading.get("slotsMax")
     if width and not (whole_host or exclusive) and type(slots_there) is int and width >= slots_there:
         whole_host, width = True, 0
     declined = unfit(reading, mac, whole_host, exclusive, model, labels, foreground)
     if declined is not None: return declined
+    if environment_refusal is not None: return environment_refusal
     if screen:
         refused = screen_refusal(reading.get("screen"), mac)
         if refused is not None: return refused
@@ -5125,6 +5313,9 @@ def retry_macs(hosts, lanes, lane, screen=False):
     still decline the offer: then another takes the run. screen says the lane needs an unlocked screen, for this run
     if not by its configuration."""
     settings = lanes[lane]
+    if "isolation" in settings:
+        placement = isolated_placement(lanes, lane, hosts=(hosts,) if isinstance(hosts, str) else hosts, screen=screen)
+        return ([placement.ready[0][2]["ssh"]] if placement.ready else placement.waiting), placement.words()
     needs = bool(settings.get("wholeHost")), settings.get("resource") == "exclusive", screen or unlocked_screen(lanes, lane)
     fits = lane_needs(lanes, lane)
     hosts = (hosts,) if isinstance(hosts, str) else tuple(hosts)

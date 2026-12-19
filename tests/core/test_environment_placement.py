@@ -1,0 +1,306 @@
+"""Isolated placement uses only physical-host surveys and the parent's ordinary admission."""
+import contextlib
+from concurrent.futures import ThreadPoolExecutor
+import io
+import json
+import os
+import signal
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+import host_isolation
+from queuekeeper import cli, farm, merge_queue, offload_host as host, processes, remote, resources
+from test_support.environments import CONTRACT, DEFINITION, PrivateMac, VM
+
+
+PEER = {"name": "worker", "ssh": "worker.invalid", "id": "BBBB-2", "state": farm.ACTIVE}
+HERE = {"name": "here", "ssh": None, "id": "AAAA-1", "state": farm.ACTIVE}
+FREE = {"slots": 4, "slotsMax": 6, "busy": [], "busyLimit": 80, "cpuBusy": 20,
+        "takes": {"wholeHost": True, "exclusive": True, "model": True, "foreground": False},
+        "labels": [], "screen": {"state": "locked"}}
+COST = {"slots": 2, "memoryGiB": 4, "diskGiB": 8}
+BUDGET = {"vmCount": 1, "memoryGiB": 8, "diskMarginGiB": 10,
+          "profiles": {"tart:books-ui-v1": COST, "tart:other": COST, "users:cli-v1": COST}}
+
+
+def lane(kind="clean-vm", **options):
+    return {"run": {"command": ["test"], "isolation": {"kind": kind,
+                    "profile": "books-ui-v1" if kind == "clean-vm" else "cli-v1"}, **options}}
+
+
+def reading(parent, kind="clean-vm", **changes):
+    provider, profile = (VM if kind == "clean-vm" else ("users", "cli-v1"))
+    item = {"provider": provider, "profile": profile, "revision": 1, "ownership": "imported",
+            "verifiedAt": "2026-12-19T00:00:00Z", "capacity": 1, "paused": False,
+            "contract": dict(CONTRACT, gui=provider == "tart"), "state": "ready", "inUse": 0, "uncertain": 0}
+    placement = {**BUDGET, "version": 1, "vmInUse": 0, "memoryInUseGiB": 0, "memoryPressure": 1,
+                 "diskReservedGiB": 0, "diskTotalGiB": 200, "diskFreeGiB": 100}
+    return {**FREE, "environments": {"version": 1, "parentId": parent["id"], "revision": 1,
+                                     "registrations": [item]}, "environmentPlacement": placement, **changes}
+
+
+class Placement(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(farm, "read", return_value=[PEER]))
+        self.enterContext(patch.object(host, "hardware_id", return_value=HERE["id"]))
+
+    def place(self, lanes, here_reading, there_reading, **options):
+        return remote.isolated_placement(lanes, "run", read_here=lambda: here_reading, read_there=lambda _: there_reading,
+                                         **options)
+
+    def test_each_kind_on_neither_either_and_both_parents_and_explicit_targets(self):
+        for kind in ("clean-user", "clean-vm"):
+            local, other = reading(HERE, kind), reading(PEER, kind)
+            for here, there, expected in ((FREE, FREE, []), (local, FREE, ["here"]),
+                                          (FREE, other, ["worker"]), (local, other, ["worker", "here"])):
+                with self.subTest(kind=kind, expected=expected):
+                    found = self.place(lane(kind), here, there)
+                    self.assertEqual([mac["name"] for _, _, mac, _ in found.ready], expected)
+                    self.assertEqual(found.status, 0 if expected else 78)
+                    self.assertEqual(self.place(lane(kind), here, there, hosts=()).status, 0 if "here" in expected else 78)
+                    self.assertEqual(self.place(lane(kind), here, there, target="worker", here=False).status,
+                                     0 if "worker" in expected else 78)
+            self.assertEqual(self.place(lane(kind, here="owner"), FREE, other).status, 78)
+            self.assertEqual(self.place(lane(kind), local, other, target="unregistered").status, 78)
+
+    def test_contract_generation_protocol_identity_and_parent_pause(self):
+        local, other = reading(HERE), reading(PEER)
+        item = other["environments"]["registrations"][0]
+        item["contract"] = dict(item["contract"], version=2)
+        found = self.place(lane(), local, other)
+        self.assertEqual(found.status, 78)
+        self.assertIn("conflicting verified environment contracts", found.words())
+        item["contract"] = dict(item["contract"], version=1, runnerProtocol=2)
+        self.assertIn("incompatible runner protocol", self.place(lane(), FREE, other).words())
+        item["contract"]["runnerProtocol"] = 1
+        item["revision"] = 2
+        self.assertIn("invalid environment inventory", self.place(lane(), FREE, other).words())
+        item["revision"] = 1
+        other["environments"]["parentId"] = HERE["id"]
+        self.assertIn("hardware UUID", self.place(lane(), FREE, other).words())
+        with patch.object(farm, "read", return_value=[dict(PEER, state=farm.PAUSED)]):
+            self.assertIn("paused", self.place(lane(), FREE, reading(PEER)).words())
+
+    def test_guest_gui_never_needs_physical_foreground_or_screen(self):
+        gui = lane(foreground=True, unlockedScreen=True, display=True)
+        local = reading(HERE)
+        self.assertEqual(self.place(gui, local, FREE, screen=True).status, 0)
+        item = local["environments"]["registrations"][0]
+        item["contract"]["gui"] = False
+        self.assertIn("guest GUI", self.place(gui, local, FREE).words())
+        self.assertIsNone(remote.spare(FREE, "here"))
+        self.assertIn("foreground", remote.spare(FREE, "here", foreground=True))
+
+    def test_host_rules_budget_and_headroom_are_combined(self):
+        local, other = reading(HERE, cpuBusy=10), reading(PEER, cpuBusy=30)
+        self.assertEqual(self.place(lane(), local, other).ready[0][2]["name"], "here")
+        self.assertEqual(self.place(lane(labels=["license"]), local, other).status, 78)
+        for key, value, words in (("vmInUse", 1, "VM limit"), ("memoryInUseGiB", 6, "memory budget"),
+                                  ("diskFreeGiB", 15, "disk space"), ("memoryPressure", 2, "memory pressure")):
+            with self.subTest(key=key):
+                limited = reading(HERE)
+                limited["environmentPlacement"][key] = value
+                found = self.place(lane(), limited, FREE)
+                self.assertEqual(found.status, 75)
+                self.assertIn(words, found.words())
+        found = self.place(lane(), reading(HERE, busy=[0, 1, 2]), FREE)
+        self.assertEqual(found.status, 75)
+        self.assertIn("2 slots wide", found.words())
+        self.assertEqual(self.place(lane(wholeHost=True), reading(HERE, busy=[5]), FREE).status, 75)
+        old = reading(HERE)
+        del old["environmentPlacement"]
+        self.assertIn("placement protocol", self.place(lane(), old, FREE).words())
+
+    def test_unreachable_host_is_reconsidered_and_no_losing_offer_is_allocated(self):
+        gone = remote.Unreachable("worker: SSH host unreachable", "wake it")
+        read = Mock(side_effect=[gone, reading(PEER)])
+        def survey():
+            return remote.isolated_placement(lane(), "run", here=False, read_there=read)
+        with patch.object(remote.time, "sleep"):
+            found = remote.wait_isolated(survey, 1, poll=0.01)
+        self.assertEqual(found.status, 0)
+        self.assertEqual(read.call_count, 2)
+        with patch.object(remote, "capacity_there", side_effect=gone):
+            found = remote.wait_isolated(lambda: remote.isolated_placement(lane(), "run", here=False), 0)
+        self.assertEqual(found.status, 75)
+        self.assertIn("SSH host unreachable", found.words())
+        with patch.object(processes, "requested", return_value=signal.SIGTERM):
+            with self.assertRaises(processes.Interrupted):
+                remote.wait_isolated(survey, 1)
+        send = Mock(side_effect=AssertionError("native dispatch"))
+        offered = remote.Offer("run", "here", send, environment=lane()["run"]["isolation"])
+        with contextlib.redirect_stderr(io.StringIO()): self.assertEqual(offered.make(), 78)
+        send.assert_not_called()
+
+    def test_early_run_and_doctor_use_the_same_placement_without_project_or_foreground_startup(self):
+        config = {"schemaVersion": 1, "name": "placement", "lanes": lane(foreground=True)}
+        local, other = reading(HERE), reading(PEER)
+        with patch.object(remote.offload_host, "capacity", return_value=local), \
+                patch.object(remote, "capacity_there", return_value=other), \
+                patch.object(cli.isolation, "working_tree", return_value=config), \
+                patch.object(cli.isolation, "operator", return_value={}), \
+                patch.object(cli, "load_plugins", side_effect=AssertionError("project startup")), \
+                patch.object(remote, "foreground_hosts", side_effect=AssertionError("physical desktop")), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            result = cli.main(["run", "--here", "run"])
+            self.assertEqual(result, 78)
+            self.assertIn("here offers books-ui-v1", said.getvalue())
+            self.assertNotIn("worker offers", said.getvalue())
+            said.truncate(0)
+            said.seek(0)
+            self.assertEqual(cli.main(["remote", "run", "--host", "worker", "run"]), 78)
+            self.assertIn("worker offers books-ui-v1", said.getvalue())
+            self.assertNotIn("here offers", said.getvalue())
+            self.assertIn("worker offers books-ui-v1", remote.unplaceable_lanes(config)[0])
+
+    def test_queue_retry_and_stack_use_guest_placement_and_narrow_explicit_local_retry(self):
+        lanes = lane(foreground=True)
+        worker = Mock(local_retry_lane=None, unlocked=set())
+        runner = Mock(lane_now=("run", None, None))
+        with patch.object(host, "capacity", return_value=FREE), \
+                patch.object(remote, "capacity_there", return_value=reading(PEER)):
+            self.assertEqual(merge_queue.Worker.retry_macs(worker, {"lanes": lanes}, runner)[0], [PEER["ssh"]])
+            worker.local_retry_lane = "run"
+            self.assertEqual(merge_queue.Worker.retry_macs(worker, {"lanes": lanes}, runner)[0], [])
+            self.assertIsNone(merge_queue.Worker.stack_room(worker, [PEER["ssh"]], None, [], lanes, "run"))
+            self.assertIn("no environment inventory", merge_queue.Worker.stack_room(
+                worker, [PEER["ssh"]], None, ["--here"], lanes, "run"))
+
+
+class ParentAdmission(PrivateMac):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, {"HEAVY_SLOTS": "4", "HEAVY_SLOTS_MAX": "6",
+            "HEAVY_SETTLE_SECONDS": "0", "HEAVY_POLL_SECONDS": "0.01", "QUEUEKEEPER_GATE_LOCK_FILE": str(self.base / "gate")}))
+        self.enterContext(patch.object(host, "output", return_value=str(16 << 30)))
+        self.enterContext(patch.object(host, "environment_space", return_value=(200, 100)))
+        self.enterContext(patch.object(host, "memory_level", return_value=1))
+        self.enterContext(patch.object(resources, "cpu_busy", return_value=(10.0, 15.0)))
+        self.enterContext(patch.object(resources, "memory_level", return_value=1))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.here.mkdir(exist_ok=True)
+        self.policy = self.here / host.ENVIRONMENT_LIMITS
+        self.policy.write_text(json.dumps(BUDGET))
+        self.first = self.add(VM)
+        self.second = self.add(("tart", "other"))
+        self.provider.copy.verify.reset_mock()
+        self.provider.cleaned.clear()
+
+    def add(self, key):
+        found = self.registry.change("add", *key, dict(DEFINITION, capacity=2))
+        return self.registry.find(found, key)
+
+    def claim(self, item):
+        return resources.EnvironmentClaim(self.registry, item, parent_id=self.registry.parent)
+
+    def test_host_admission_counts_guest_width_and_blocks_whole_host_and_other_profiles(self):
+        with resources.Admission("guest", environment=self.claim(self.first), timeout=0) as active:
+            self.assertEqual([slot for slot, _ in active.descriptors], [0, 1])
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                with self.assertRaisesRegex(TimeoutError, "VM limit"):
+                    with resources.Admission("two", timeout=0, environment=self.claim(self.second)): self.fail("admitted")
+                with self.assertRaises(TimeoutError):
+                    with resources.Admission("whole", whole_host=True, timeout=0): self.fail("admitted")
+                with resources.Admission("native", timeout=0) as native:
+                    self.assertEqual(native.descriptors[0][0], 2)
+            self.assertEqual(len(self.registry.read()["registrations"][0]["leases"]), 1)
+        with resources.Admission("next", environment=self.claim(self.second), timeout=0): pass
+        self.assertTrue(all(not item["leases"] for item in self.registry.read()["registrations"]))
+        self.provider.copy.verify.assert_not_called()
+        self.assertEqual(self.provider.cleaned, [])
+
+    def test_recheck_stale_offer_and_new_budget_releases_partial_slots(self):
+        with self.assertRaisesRegex(ValueError, "different physical Mac"):
+            resources.EnvironmentClaim(self.registry, self.first, parent_id="former-mac")
+        self.registry.change("pause", *VM)
+        self.registry.change("resume", *VM)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            with resources.Admission("stale", environment=self.claim(self.first), timeout=0): self.fail("admitted")
+        item = self.registry.find(self.registry.summary(self.registry.read()), VM)
+        with patch.object(host, "environment_space", return_value=(200, 15)):
+            with self.assertRaisesRegex(TimeoutError, "disk space"):
+                with resources.Admission("disk", environment=self.claim(item), timeout=0): self.fail("admitted")
+        with resources.Admission("whole", whole_host=True, timeout=0): pass
+        self.assertTrue(all(not item["leases"] for item in self.registry.read()["registrations"]))
+
+    def test_native_whole_host_and_canceled_unstarted_offer_leave_no_lease(self):
+        with resources.Admission("native gate", whole_host=True, timeout=0):
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                with self.assertRaises(TimeoutError):
+                    with resources.Admission("guest", environment=self.claim(self.first), timeout=0): self.fail("admitted")
+        with self.assertRaises(processes.Interrupted):
+            with resources.Admission("canceled", environment=self.claim(self.first), timeout=0):
+                raise processes.Interrupted(signal.SIGTERM, "before allocation")
+        self.assertTrue(all(not item["leases"] for item in self.registry.read()["registrations"]))
+        with resources.Admission("next", environment=self.claim(self.first), timeout=0): pass
+
+    def test_opening_record_failure_rolls_back_the_environment_and_slots(self):
+        with patch.object(resources.Admission, "_open_record", side_effect=OSError("interrupted record")):
+            with self.assertRaisesRegex(OSError, "interrupted record"):
+                with resources.Admission("guest", environment=self.claim(self.first), timeout=0): self.fail("admitted")
+        self.assertTrue(all(not item["leases"] for item in self.registry.read()["registrations"]))
+        with resources.Admission("whole", whole_host=True, timeout=0): pass
+
+    def test_stop_after_a_successful_claim_releases_it_before_any_allocation(self):
+        with patch.object(processes, "requested", return_value=signal.SIGTERM):
+            with self.assertRaisesRegex(processes.Interrupted, "before environment allocation"):
+                with resources.Admission("guest", environment=self.claim(self.first), timeout=0): self.fail("admitted")
+        self.assertTrue(all(not item["leases"] for item in self.registry.read()["registrations"]))
+        with resources.Admission("whole", whole_host=True, timeout=0): pass
+
+    def test_user_and_vm_share_memory_and_disk_but_users_need_no_vm_capacity(self):
+        user = self.add(("users", "cli-v1"))
+        updated = dict(BUDGET, memoryGiB=6)
+        self.policy.write_text(json.dumps(updated))
+        with resources.Admission("guest", environment=self.claim(self.first), timeout=0):
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                with self.assertRaisesRegex(TimeoutError, "memory budget"):
+                    with resources.Admission("user", environment=self.claim(user), timeout=0): self.fail("admitted")
+        self.policy.write_text(json.dumps(dict(updated, vmCount=0)))
+        with resources.Admission("user", environment=self.claim(user), timeout=0):
+            found = host.environment_placement(self.registry.read())
+            self.assertEqual((found["vmInUse"], found["memoryInUseGiB"], found["diskReservedGiB"]), (0, 4, 8))
+
+    def test_busy_environment_attempt_retains_its_arrival_and_releases_partial_claims(self):
+        with resources.Admission("guest", environment=self.claim(self.first), timeout=0):
+            with patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                place = resources.Place()
+                try:
+                    with self.assertRaisesRegex(TimeoutError, "VM limit"):
+                        with resources.Admission("waiting guest", place=place, environment=self.claim(self.second),
+                                                 timeout=0): self.fail("admitted")
+                    queued = resources.queued_requests(resources.slot_directory() / resources.QUEUE)
+                    self.assertEqual([(item["identity"], item["queuedAt"]) for item in queued],
+                                     [(place.identity, place.started)])
+                finally: place.leave()
+
+    def test_two_receiving_claims_cannot_win_last_host_vm_slot(self):
+        # Two contenders have physical CPU room. The registry serializes their final claims.
+        barrier = threading.Barrier(2)
+        def reserve(item):
+            barrier.wait(timeout=10)
+            try:
+                return self.registry._reserve(item["provider"], item["profile"], item["revision"], item["contract"],
+                                              admitted_width=2)
+            except host.EnvironmentBusy: return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tokens = list(pool.map(reserve, [self.first, self.second]))
+        self.assertEqual(sum(token is not None for token in tokens), 1)
+        self.registry.finish(next(token for token in tokens if token), confirmed=True)
+        self.assertTrue(all(not item["leases"] for item in self.registry.read()["registrations"]))
+
+    def test_uncertain_teardown_keeps_memory_and_disk_cost_even_if_policy_changes(self):
+        claim = self.claim(self.first)
+        with self.assertRaisesRegex(processes.Unconfirmed, "teardown is unconfirmed"):
+            with resources.Admission("guest", environment=claim, timeout=0): claim.begin()
+        updated = json.loads(self.policy.read_text())
+        updated["profiles"]["tart:books-ui-v1"] = {"slots": 1, "memoryGiB": 1, "diskGiB": 1}
+        self.policy.write_text(json.dumps(updated))
+        budget = host.environment_placement(self.registry.read())
+        self.assertEqual((budget["vmInUse"], budget["memoryInUseGiB"], budget["diskReservedGiB"]), (1, 4, 8))
+        self.assertEqual(self.registry.summary(self.registry.read())["registrations"][0]["state"], "uncertain")

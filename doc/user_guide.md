@@ -1997,6 +1997,12 @@ Selecting an isolated lane for landing stops the submission before preflight. Th
 the base's requirements even if the branch removes them. It cannot skip a required check
 or fall back to a normal login.
 
+The refusal reports which physical Macs match the profile and which cannot take it.
+`--here` checks only this Mac, `--offload-only` checks the other Macs, and an explicit
+`--host` checks that registered Mac alone. A clean VM's foreground, display and unlocked
+screen requirements belong to the guest. Its placement does not require permission
+to use the physical Mac's screen.
+
 On the Mac starting the run or queue, the operator can also require isolation for a lane in
 `~/Library/Application Support/queuekeeper/isolation.json`, beside `farm.json`. Use the absolute
 path of each project's main checkout, which also covers its linked worktrees. For example,
@@ -2018,6 +2024,48 @@ device jobs cannot request it. GUI work requires `clean-vm` if isolated.
 A [sandbox](#sandboxing-a-lane) still has its own rules. It limits access during the run and
 leaves prior state in place. Lane requirements cannot constrain commands run independently
 on the host. An operator can [register environments](#registering-environments) separately.
+
+### Resource budgets for isolated lanes
+
+To make a verified registration eligible for placement, the operator also declares its
+resource cost on the receiving Mac. Keep `environment-limits.json` beside
+`environments.json`. For example, on a Mac with enough memory and disk for these profiles:
+
+```json
+{
+  "vmCount": 2,
+  "memoryGiB": 16,
+  "diskMarginGiB": 20,
+  "profiles": {
+    "tart:books-ui-v1": {"slots": 2, "memoryGiB": 8, "diskGiB": 40},
+    "users:cli-v1": {"slots": 1, "memoryGiB": 2, "diskGiB": 10}
+  }
+}
+```
+
+`vmCount` limits all simultaneous VM reservations on the Mac, across profiles. It can
+be zero for a Mac that only provides clean users. `memoryGiB` is the part of physical
+memory reserved for isolated work, bounded by installed memory. Leave enough memory
+for macOS and ordinary lanes. `diskMarginGiB` is the free-space margin on the Mac's data
+volume. Each profile declares positive whole-number costs in admission slots and GiB.
+The disk budget is conservative and keeps the full declared cost charged until the
+environment's end is confirmed. These budgets apply to environments stored on that
+volume.
+
+All jobs use the same physical Mac's admission slots. An isolated lane must hold at
+least its profile's width, or its lane's own width if wider. Whole-host and exclusive
+admission still exclude other admitted work. The parent must also have room in the
+profile pool, VM count, memory and disk budgets. A reservation keeps its recorded
+resource costs even if the operator changes the profile's budget while it is held.
+No software is installed by placing or surveying an environment.
+
+`qk doctor` and lane placement read these capabilities and diagnose missing or
+incompatible profiles, old inventory, paused parents, unreached hosts and temporary
+resource shortages. Compatible Macs are ranked by the existing CPU headroom rule.
+Once execution is supported, temporary shortages can wait for admission and end
+with exit 75 at its limit. A missing capability gives exit 78. At present every
+selected isolated lane still gives exit 78 before allocation, including a ready
+profile, because the workload executor is still unavailable.
 
 ### Sandboxing a lane
 
@@ -3241,7 +3289,8 @@ Tart, creates an account or starts a VM.
   until verification. `--network` takes `none` (the default) or `outbound`. Only a VM
   can request `--gui`.
 - `--capacity` limits simultaneous reservations on this Mac and defaults to 1. A profile
-  adds no admission slots. Ownership defaults to `imported`. Use `--ownership managed`
+  adds no admission slots. Set the [resource budget](#resource-budgets-for-isolated-lanes) on its parent.
+  Ownership defaults to `imported`. Use `--ownership managed`
   only for a source managed by Queuekeeper. The provider must confirm ownership.
 - The receiving Mac keeps `environments.json` beside its `mac-settings.json` under
   `~/Library/Application Support/queuekeeper/`. A registration binds its hardware UUID,

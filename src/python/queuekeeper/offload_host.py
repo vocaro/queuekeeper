@@ -1742,6 +1742,9 @@ def limits(sources=None):
 # mac_settings, this must also work in the standalone host program before there is a checkout.
 ENVIRONMENTS = "environments.json"
 ENVIRONMENT_VERSION = 1
+ENVIRONMENT_LIMITS = "environment-limits.json"
+ENVIRONMENT_PLACEMENT_VERSION = 1
+ENVIRONMENT_RUNNER_PROTOCOL = 1
 ENVIRONMENT_PROFILE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 
 
@@ -1799,6 +1802,95 @@ def environment_registration(item, revision, held, uncertain):
             "paused": item["paused"], "state": state, "inUse": held, "uncertain": uncertain}
 
 
+def environment_limits():
+    """The operator's budget for all isolated jobs on this physical Mac, in GiB and admission slots."""
+    path = admission_directory() / ENVIRONMENT_LIMITS
+    try: value = json.loads(path.read_text())
+    except FileNotFoundError: return None
+    except (OSError, ValueError): raise ValueError(f"cannot read {path.name}") from None
+    positive = lambda n: type(n) is int and n > 0
+    if not (isinstance(value, dict) and set(value) == {"vmCount", "memoryGiB", "diskMarginGiB", "profiles"}
+            and type(value["vmCount"]) is int and value["vmCount"] >= 0
+            and positive(value["memoryGiB"]) and positive(value["diskMarginGiB"])
+            and isinstance(value["profiles"], dict)):
+        raise ValueError(f"invalid {path.name}: give vmCount, memoryGiB, diskMarginGiB and profiles")
+    for key, cost in value["profiles"].items():
+        provider, _, profile = key.partition(":")
+        environment_key(provider, profile)
+        if not (isinstance(cost, dict) and set(cost) == {"slots", "memoryGiB", "diskGiB"}
+                and all(positive(n) for n in cost.values())):
+            raise ValueError(f"invalid {path.name} cost for {key}: give positive slots, memoryGiB and diskGiB")
+    return value
+
+
+def environment_space():
+    """The data volume that hosts the baseline and disposable environment."""
+    try: usage = shutil.disk_usage(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    except OSError: return None, None
+    return usage.total // (1 << 30), usage.free // (1 << 30)
+
+
+def environment_placement(data):
+    """Read-only budget facts, also read under the registry lock on the receiving Mac.
+    A lease of either provider consumes its declared costs until confirmed released."""
+    policy = environment_limits()
+    if policy is None: return {"version": ENVIRONMENT_PLACEMENT_VERSION, "error": f"no {ENVIRONMENT_LIMITS}"}
+    memory, storage, guests = 0, 0, 0
+    for item in data["registrations"]:
+        for token in item["leases"]:
+            cost = item.get("leaseCosts", {}).get(token)
+            if cost is None:
+                raise ValueError("an existing environment reservation has no recorded resource budget")
+            memory += cost["memoryGiB"]
+            storage += cost["diskGiB"]
+            if item["provider"] == "tart": guests += 1
+    physical = output(["/usr/sbin/sysctl", "-n", "hw.memsize"])
+    physical = int(physical) // (1 << 30) if physical and physical.isdigit() else None
+    budget = min(policy["memoryGiB"], physical) if physical is not None else None
+    total, free = environment_space()
+    return {"version": ENVIRONMENT_PLACEMENT_VERSION, "profiles": policy["profiles"],
+            "vmCount": policy["vmCount"], "vmInUse": guests, "memoryGiB": budget, "memoryInUseGiB": memory,
+            "memoryPressure": memory_level(), "diskMarginGiB": policy["diskMarginGiB"],
+            "diskReservedGiB": storage, "diskTotalGiB": total, "diskFreeGiB": free}
+
+
+def environment_cost_refusal(placement, provider, profile):
+    """(Permanent mismatch, reason) or None. Shared by placement and the receiving registry."""
+    if (not isinstance(placement, dict) or type(placement.get("version")) is not int
+            or placement["version"] != ENVIRONMENT_PLACEMENT_VERSION):
+        return True, "no compatible environment placement protocol"
+    if placement.get("error"):
+        return True, str(placement["error"])
+    profiles = placement.get("profiles")
+    cost = profiles.get(f"{provider}:{profile}") if isinstance(profiles, dict) else None
+    if not (isinstance(cost, dict) and set(cost) == {"slots", "memoryGiB", "diskGiB"}
+            and all(type(n) is int and n > 0 for n in cost.values())):
+        return True, "no resource budget for the profile"
+    for key in ("vmCount", "vmInUse", "memoryGiB", "memoryInUseGiB", "diskMarginGiB", "diskReservedGiB",
+                "diskTotalGiB", "diskFreeGiB"):
+        if type(placement.get(key)) is not int or placement[key] < 0:
+            return False, f"the environment resource reading {key} is unavailable"
+    if cost["memoryGiB"] > placement["memoryGiB"]:
+        return True, "the profile exceeds the Mac's environment memory budget"
+    if cost["diskGiB"] + placement["diskMarginGiB"] > placement["diskTotalGiB"]:
+        return True, "the profile and margin exceed the Mac's data volume"
+    if provider == "tart" and placement["vmCount"] < 1:
+        return True, "the Mac allows no VMs"
+    if provider == "tart" and placement["vmInUse"] >= placement["vmCount"]:
+        return False, "the physical Mac's VM limit is full"
+    if placement["memoryInUseGiB"] + cost["memoryGiB"] > placement["memoryGiB"]:
+        return False, "the physical Mac's environment memory budget is full"
+    if placement.get("memoryPressure") != 1:
+        return False, "the physical Mac's memory pressure is not known to be normal"
+    if placement["diskReservedGiB"] + cost["diskGiB"] + placement["diskMarginGiB"] > placement["diskFreeGiB"]:
+        return False, "the physical Mac has insufficient disk space for the environment and margin"
+    return None
+
+
+class EnvironmentBusy(ValueError):
+    """A registered environment or its parent is temporarily full."""
+
+
 class EnvironmentRegistry:
     """Host-side definitions. The adapter belongs to the host, never to a request or project plugin.
     Without one an import stays pending and nothing can take a reservation."""
@@ -1825,20 +1917,27 @@ class EnvironmentRegistry:
             if not isinstance(item, dict): raise ValueError("invalid environment registration")
             key = environment_key(item.get("provider"), item.get("profile"))
             leases, identity = item.get("leases"), item.get("baselineId")
+            costs = item.get("leaseCosts", {})
             if not (key not in keys and environment_label(item.get("source")) and "baselineId" in item
                     and ((identity is None and item.get("verifiedAt") is None) or (isinstance(identity, str) and identity))
                     and isinstance(leases, dict) and tokens.isdisjoint(leases)
                     and all(re.fullmatch("[0-9a-f]{32}", token) and state in ("active", "uncertain")
-                            for token, state in leases.items())):
+                            for token, state in leases.items())
+                    and isinstance(costs, dict) and costs.keys() <= leases.keys()
+                    and all(isinstance(cost, dict) and set(cost) == {"slots", "memoryGiB", "diskGiB"}
+                            and all(type(n) is int and n > 0 for n in cost.values()) for cost in costs.values())):
                 raise ValueError("invalid environment registration or uncertain reservation record")
             keys.add(key)
             tokens.update(leases)
         self.summary(data)  # validate the public fields before letting any writer change the file
         return data
 
-    @contextlib.contextmanager
     def changing(self):
         environment_operator()
+        return self._changing()
+
+    @contextlib.contextmanager
+    def _changing(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1935,26 +2034,50 @@ class EnvironmentRegistry:
 
     def reserve(self, provider, profile, revision, contract):
         """An internal reservation, never authority to execute. Check the host again under the writer lock."""
+        environment_operator()
+        return self._reserve(provider, profile, revision, contract)
+
+    def _reserve(self, provider, profile, revision, contract, *, admitted_width=None, guest_gui=False):
+        """Only the host's admission code supplies admitted_width, with its slot locks already held."""
         key = environment_key(provider, profile)
-        with self.changing() as data:
+        with self._changing() as data:
             item = self.find(data, key)
             if not item or type(revision) is not int or item["revision"] != revision or item["contract"] != contract:
                 raise ValueError("stale registration or conflicting environment contract")
             if item["paused"] or not item["verifiedAt"]: raise ValueError("environment is paused or pending")
             environment_contract(provider, contract)
-            if "uncertain" in item["leases"].values() or len(item["leases"]) >= item["capacity"]:
-                raise ValueError("environment capacity is full or ownership is uncertain")
+            if "uncertain" in item["leases"].values(): raise ValueError("environment ownership is uncertain")
+            if len(item["leases"]) >= item["capacity"]: raise EnvironmentBusy("environment capacity is full")
+            if admitted_width is not None:
+                if contract["runnerProtocol"] != ENVIRONMENT_RUNNER_PROTOCOL or guest_gui and not contract["gui"]:
+                    raise ValueError("incompatible environment runner protocol or guest GUI")
+                placement = environment_placement(data)
+                if refusal := environment_cost_refusal(placement, provider, profile):
+                    permanent, reason = refusal
+                    raise (ValueError if permanent else EnvironmentBusy)(reason)
+                cost = placement["profiles"][f"{provider}:{profile}"]
+                if admitted_width < cost["slots"]:
+                    raise ValueError("the host admission is narrower than the current environment budget")
+            elif environment_limits() is not None:
+                raise ValueError("an environment with a resource budget needs host admission")
             self.inspect(item)
             token = os.urandom(16).hex()
             item["leases"][token] = "active"
+            if admitted_width is not None: item.setdefault("leaseCosts", {})[token] = cost
         return token
 
     def finish(self, token, *, confirmed):
         """A pause never prevents draining. Without a confirmed end the reservation stays held."""
-        with self.changing() as data:
+        environment_operator()
+        self._finish(token, confirmed=confirmed)
+
+    def _finish(self, token, *, confirmed):
+        with self._changing() as data:
             for item in data["registrations"]:
                 if token in item["leases"]:
-                    if confirmed is True: del item["leases"][token]
+                    if confirmed is True:
+                        del item["leases"][token]
+                        item.get("leaseCosts", {}).pop(token, None)
                     else: item["leases"][token] = "uncertain"
                     return
             raise ValueError("no such environment reservation on this Mac")
@@ -1968,6 +2091,18 @@ def environment_inventory():
         return {"environments": registry.summary(registry.read())}
     except (OSError, ValueError):
         return {"environments": {"version": ENVIRONMENT_VERSION, "error": "cannot read this Mac's environments"}}
+
+
+def environment_capacity():
+    """No host budget or resource probe is needed on a Mac without registrations."""
+    if not (admission_directory() / ENVIRONMENTS).exists(): return {}
+    try:
+        registry = EnvironmentRegistry()
+        data = registry.read()
+        if not data["registrations"]: return {}
+        return {"environmentPlacement": environment_placement(data)}
+    except (OSError, ValueError) as error:
+        return {"environmentPlacement": {"version": ENVIRONMENT_PLACEMENT_VERSION, "error": str(error)}}
 
 
 def environment_request(request, adapter=None):
@@ -2297,6 +2432,7 @@ def capacity(own=None, *, diagnostic=False, before=None):
             "takes": settings["takes"], "takesSet": settings["set"], "labels": settings["labels"],
             "settingsFile": settings["file"], "settingsIgnored": settings["ignored"],
             **environment_inventory(),
+            **environment_capacity(),
             **({"blockers": blockers} if diagnostic else {})}
 
 

@@ -1195,9 +1195,61 @@ class Withdrawn(RuntimeError):
     """The caller withdrew this request before it received admission."""
 
 
+class EnvironmentClaim:
+    """The receiving host's claim for a surveyed registration. It never creates a guest or account.
+
+    The future executor must call begin before allocating anything, and confirm_end only after
+    proving teardown. A canceled, unused offer can release its reservation immediately.
+    """
+    def __init__(self, registry, registration, *, parent_id, guest_gui=False, labels=()):
+        if not parent_id or registry.parent != parent_id:
+            raise ValueError("the environment offer belongs to a different physical Mac")
+        self.registry, self.registration = registry, registration
+        self.parent_id = parent_id
+        self.guest_gui, self.labels = guest_gui, tuple(labels)
+        self.token, self.confirmed = None, True
+        from . import offload_host
+        policy = offload_host.environment_limits()
+        key = f"{registration['provider']}:{registration['profile']}"
+        cost = policy["profiles"].get(key) if policy else None
+        if cost is None: raise ValueError(f"no resource budget for {key}")
+        self.width = cost["slots"]
+
+    def acquire(self, admission):
+        from . import offload_host, remote
+        if offload_host.hardware_id() != self.parent_id:
+            raise ValueError("the receiving Mac cannot confirm the offered physical hardware UUID")
+        settings = offload_host.mac_settings()
+        reading = {"takes": settings["takes"], "labels": settings["labels"], "settingsFile": settings["file"]}
+        if reason := remote.unfit(reading, remote.HERE, admission.whole_host, admission.exclusive,
+                                  admission.kind == "model", self.labels):
+            raise ValueError(reason)
+        if not admission.descriptors: raise ValueError("environment reservation needs physical host slots")
+        item = self.registration
+        width = admission.maximum if admission.exclusive or admission.whole_host else len(admission.descriptors)
+        self.token = self.registry._reserve(item["provider"], item["profile"], item["revision"], item["contract"],
+                                            admitted_width=width, guest_gui=self.guest_gui)
+        self.confirmed = True
+
+    def begin(self):
+        if self.token is None: raise ValueError("environment allocation requires a host admission and reservation")
+        self.confirmed = False
+
+    def confirm_end(self):
+        self.confirmed = True
+
+    def release(self):
+        if self.token is not None:
+            self.registry._finish(self.token, confirmed=self.confirmed)
+            self.token = None
+            if not self.confirmed:
+                from .processes import Unconfirmed
+                raise Unconfirmed("environment teardown is unconfirmed; the host reservation remains held")
+
+
 class Admission:
     def __init__(self, label, exclusive=False, timeout=5400, model=False, whole_host=False, place=None, placement=None,
-                 supervised=False, *, wait_lane=None, limit=None, timing_lane=None, width=1):
+                 supervised=False, *, wait_lane=None, limit=None, timing_lane=None, width=1, environment=None):
         self.label, self.exclusive, self.timeout = label, exclusive, timeout
         # The seconds its command may run, when its caller states a limit of its own (`qk admit --time-limit`): its
         # entry then says when that limit ends (limitEndsAt), which a waiter behind exclusive or whole-host work
@@ -1224,6 +1276,8 @@ class Admission:
         self.whole_host = bool(whole_host) and not exclusive
         # A lane that declares a width counts as that many guaranteed slots (vocaro/queuekeeper#494); see _widen.
         if type(width) is not int or width < 1: raise ValueError(f"Invalid admission width {width!r}")
+        self.environment = environment
+        if environment is not None: width = max(width, environment.width)
         self.asked_width, self.wide = width, 0
         self.kind = "exclusive" if exclusive else "model" if model else "heavy"
         # Where the work comes from, which its guard entry and wait record carry for `qk admissions now`.
@@ -1235,6 +1289,8 @@ class Admission:
         # Each from its environment variable, the host's limits file or the default (#49).
         found = limits()
         self.slots, self.maximum = found["slots"][0], found["slotsMax"][0]
+        if environment is not None and environment.width > self.maximum:
+            raise ValueError("environment CPU width exceeds the physical Mac's maximum admission slots")
         self._widen()
         self.busy_limit = float(found["busyLimit"][0])
         # Each limit as a refusal quotes it: whose it is and where it comes from (vocaro/queuekeeper#29). The Mac is
@@ -2077,6 +2133,13 @@ class Admission:
                 self._release()
                 raise RuntimeError("Cannot establish the admission owner's process identity")
             try:
+                if self.environment is not None:
+                    from . import offload_host
+                    try: self.environment.acquire(self)
+                    except offload_host.EnvironmentBusy as busy:
+                        self._release()
+                        self.refusal, self.waiting = "environment", str(busy)
+                        return False
                 # Publish a complete opening record before the guard. A write failure must leave no admission,
                 # just as a kill before this publication must leave no reservation to recover (#315, #336).
                 self._open_record(born)
@@ -2099,7 +2162,10 @@ class Admission:
                     published = self._recorded()
                     if not self.guard.exists() or (published is not None and self.identity not in published["owners"]):
                         self.process_record.unlink(missing_ok=True)
-                self._release()
+                try:
+                    if self.environment is not None: self.environment.release()
+                finally:
+                    self._release()
                 raise
             if self.queued:
                 # The next queued request waits for these slots, and every other behind it.
@@ -2128,6 +2194,8 @@ class Admission:
         if withdrawal_requested(self.directory, self.request, self.queued_as):
             raise self._withdrawn()
         if inherited(self.exclusive, self.model):
+            if self.environment is not None:
+                raise ValueError("an isolated environment needs its own physical host admission")
             # A reused place may still have a waiting record. Arbitrate accepting its
             # withdrawal against returning inherited admission under the same lock.
             self.directory.mkdir(parents=True, exist_ok=True)
@@ -2180,15 +2248,29 @@ class Admission:
                 if elapsed >= self.timeout:
                     raise TimeoutError(self._gave_up(waited) + late)
                 time.sleep(self.poll)
+            if self.environment is not None and requested() is not None:
+                raise Interrupted(requested(), "before environment allocation")
         except BaseException as error:
             try:
-                ended = self._withdraw(error)
-            except Exception:
-                # A queued request that cannot leave the queue says so. The log alone never changes
-                # how a request fails: `qk run --if-free` tells a busy host by its TimeoutError.
-                if self.queued: raise
-            else:
-                if ended is not error: raise ended from None
+                if self.environment is not None and self.environment.token is not None:
+                    # No command can have started before __enter__ returns. A stop or a late
+                    # opening failure gives back the environment, guard and all the slots.
+                    with (self.directory / "coordination.lock").open("a+") as bridge:
+                        fcntl.flock(bridge, fcntl.LOCK_EX)
+                        try: self.environment.release()
+                        finally:
+                            self._release()
+                            self._settle(release=True)
+                            os.environ.pop(TOKEN, None)
+            finally:
+                try:
+                    ended = self._withdraw(error)
+                except Exception:
+                    # A queued request that cannot leave the queue says so. The log alone never changes
+                    # how a request fails: `qk run --if-free` tells a busy host by its TimeoutError.
+                    if self.queued: raise
+                else:
+                    if ended is not error: raise ended from None
             raise
         finally:
             # Admitted, timed out, stopped or failed: it waits no more.
@@ -2359,7 +2441,13 @@ class Admission:
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             slots = [slot for slot, _fd in self.descriptors]
-            self._release()
+            try:
+                if self.environment is not None: self.environment.release()
+            except BaseException:
+                self._settle(release=False)
+                raise
+            finally:
+                self._release()
             # An exception may leave unobserved children. Retain the guard for inspection, unless
             # nothing is left to inspect: the command could not start (a mistyped name must not
             # stop the host), or a stop or a timeout saw the command and every observed descendant end.

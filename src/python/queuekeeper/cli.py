@@ -1890,7 +1890,24 @@ def check_isolation(root, args):
         if not isinstance(listed, list): raise ValueError("queue.preflight must be a list of lane names")
         isolation.check(project, [name for name in args.lanes if name in listed] if args.lanes else listed, policy)
         return
-    isolation.check(project, [args.lane], policy,
+    placement = {}
+    if args.action == "remote":
+        placement.update(here=False, target=args.host)
+    elif args.here or args.serial or os.environ.get(remote.DISPATCHER):
+        placement.update(hosts=())
+    elif args.offload_only or args.offload_wait:
+        placement.update(here=False)
+    lane = project.get("lanes", {}).get(args.lane, {}) if isinstance(project.get("lanes"), dict) else {}
+    if (args.action == "run" and "hosts" not in placement
+            and (args.isolation or args.lane in policy or isinstance(lane, dict) and "isolation" in lane)):
+        scope = args.queue_gate_offer_hosts
+        exclude = os.environ.get(remote.QUEUE_GATE_EXCLUDE)
+        if scope is not None or exclude:
+            hosts = json.loads(scope) if scope is not None else farm.destinations()
+            if not isinstance(hosts, (list, tuple)) or not all(isinstance(host, str) for host in hosts):
+                raise ValueError(f"{remote.GATE_OFFER_HOSTS} needs a list of SSH destinations")
+            placement["hosts"] = [host for host in hosts if host != exclude]
+    isolation.check(project, [args.lane], policy, placement=placement,
                     additions=[isolation.addition(word) for word in args.isolation],
                     device=getattr(args, "device", None), screen=getattr(args, "unlocked_screen", False))
 
@@ -2393,7 +2410,7 @@ def perform(argv, report, *, start_project=None):
             for check in callbacks(plugins.HOST_CHECKS): check(root, config, compared)
             if trial.active(): warnings.append(f"{trial.refusal('the fixes')}; its state is under {trial.folder()}")
             # Each lane no Mac of the farm takes by its own settings: its labels or its kind (vocaro/queuekeeper#224).
-            warnings += remote.unplaceable_lanes(config)
+            warnings += remote.unplaceable_lanes(config, policy=isolation.operator(root))
             # Each Mac where sandbox-exec applies no profile, when a lane has a sandbox (vocaro/queuekeeper#268).
             warnings += sandbox.doctor_warnings(config)
             for check in callbacks(plugins.DOCTOR): warnings += check(root, config)
