@@ -70,7 +70,7 @@ def recipe_at(directory, profile):
     value["contract"] = host.environment_contract("tart", value["contract"])
     fresh = host.environment_mode(value["contract"]) == host.FRESH_MODE
     state_valid = (value["accountState"] == "unknown" and value["guiGrants"] is None
-                   if fresh else value["accountState"] in ("signed-out", "pre-consent")
+                   if fresh and not value["contract"]["gui"] else value["accountState"] in ("signed-out", "pre-consent")
                    and isinstance(value["guiGrants"], list)
                    and all(grant in ("accessibility", "screen-capture", "automation") for grant in value["guiGrants"])
                    and len(set(value["guiGrants"])) == len(value["guiGrants"])
@@ -82,17 +82,20 @@ def recipe_at(directory, profile):
             not state_valid or
             (value["template"] is not None and not label(value["template"]))):
         raise ValueError("invalid baseline recipe contract, tools, account state or grants")
-    if value["runnerVersion"] == tart_runner.RUNNER_VERSION and info.st_mode & 0o077:
+    if value["runnerVersion"] in tart_runner.PACKAGED_RUNNER_VERSIONS and info.st_mode & 0o077:
         raise ValueError("the shipped runner requires a private mode-0600 operator recipe")
     if "desktop" in value: guest_desktop.protocol(value)
+    if fresh and value["contract"]["gui"] and "desktop" not in value:
+        raise ValueError("fresh-provisioning GUI needs an independently qualified desktop recipe")
     image = value["ipsw"]
     if image is not None and (not isinstance(image, dict) or set(image) != {"path", "sha256"} or
                               not absolute(image["path"]) or not isinstance(image["sha256"], str) or
                               not SHA.fullmatch(image["sha256"])):
         raise ValueError("approved IPSW needs an absolute path and independently checked SHA-256")
-    if fresh and (image is None or value["runnerVersion"] != tart_runner.RUNNER_VERSION
-                  or value["runnerPath"] != tart_runner.GUEST_PATH or "desktop" in value):
-        raise ValueError("fresh-provisioning requires the current CLI runner and an approved local IPSW")
+    if fresh and (image is None or value["runnerVersion"] not in tart_runner.PACKAGED_RUNNER_VERSIONS
+                  or (value["contract"]["gui"] and value["runnerVersion"] != tart_runner.RUNNER_VERSION)
+                  or value["runnerPath"] != tart_runner.GUEST_PATH):
+        raise ValueError("fresh-provisioning requires the current pinned runner and an approved local IPSW")
     return value
 
 
@@ -216,7 +219,7 @@ class Baselines:
                                    env={**os.environ, "TART_HOME": str(self.storage), "TART_NO_AUTO_PRUNE": ""})
             return found.stdout.strip()
         except subprocess.CalledProcessError as error:
-            if "baseline-probe" in words[-2:]:
+            if "baseline-probe" in words:
                 raise ValueError(tart_runner.refusal(error.stderr or "")) from None
             raise ValueError("Tart " + words[0] + " did not confirm success") from None
         except (OSError, subprocess.SubprocessError):
@@ -346,9 +349,9 @@ class Baselines:
             if any(registration["source"] == source and registration["verifiedAt"]
                    for registration in data["registrations"] if registration["provider"] == "tart"):
                 return dict(plan, action="pending", reason="prepare a separate candidate before modifying a ready baseline")
-            if (recipe["runnerVersion"] != tart_runner.RUNNER_VERSION or recipe["runnerPath"] != tart_runner.GUEST_PATH
-                    or plan["network"] != "none" or recipe["contract"]["gui"]):
-                return dict(plan, action="pending", reason="runner staging supports the pinned command-line runner and disconnected profile")
+            if (recipe["runnerVersion"] not in tart_runner.PACKAGED_RUNNER_VERSIONS or recipe["runnerPath"] != tart_runner.GUEST_PATH
+                    or plan["network"] != "none" or (recipe["contract"]["gui"] and not fresh)):
+                return dict(plan, action="pending", reason="runner staging requires a pinned runner and disconnected CLI or fresh desktop profile")
             if request.get("bootstrap"):
                 if "--dir" not in installation["runOptions"]:
                     return dict(plan, action="pending", reason="Tart lacks the attended read-only directory delivery option")
@@ -403,9 +406,11 @@ class Baselines:
         if item and item["source"] == source and item["baselineId"] not in (None, identity):
             return dict(plan, action="pending", reason="baseline drift; approve a new template generation")
         if item and item["source"] == source and item["baselineId"] == identity and item.get("baseline", {}).get("recipeId") == plan["recipeId"] and item["verifiedAt"]:
-            if not fresh or item["baseline"].get("provisioningId") == plan["provisioningId"]:
+            if (not fresh or (item["baseline"].get("provisioningId") == plan["provisioningId"]
+                              and ("desktop" not in recipe or item["baseline"].get("desktopProtocol")
+                                   == guest_desktop.protocol(recipe)))):
                 return dict(plan, action="ready")
-        if not fresh and recipe["runnerVersion"] == tart_runner.RUNNER_VERSION:
+        if not fresh and recipe["runnerVersion"] in tart_runner.PACKAGED_RUNNER_VERSIONS:
             plan["qualificationLimit"] = tart_runner.QUALIFICATION_LIMIT
         return dict(plan, action="qualify")
 
@@ -746,7 +751,7 @@ class Baselines:
                         raise GuestStopUncertain("attended guest may still be running; reservation retained") from None
 
     def runner_artifact(self, recipe):
-        path = self.registry.path.parent / "tart-baselines" / tart_runner.RUNNER_VERSION
+        path = self.registry.path.parent / "tart-baselines" / recipe["runnerVersion"]
         data = tart_runner.artifact_bytes(path)
         if hashlib.sha256(data).hexdigest() != recipe["runnerSha256"]:
             raise ValueError("guest runner artifact digest differs from the approved recipe")
@@ -818,14 +823,15 @@ class Baselines:
                 if not guest("/usr/bin/shasum", "-a", "256", recipe["runnerPath"]).startswith(recipe["runnerSha256"] + " "):
                     raise ValueError("installed guest runner digest mismatch")
                 tart_runner.check_executable(guest, recipe["runnerPath"])
-                diagnostics = tart_runner.diagnostic(guest(recipe["runnerPath"], "baseline-diagnostics"))
+                diagnostics = tart_runner.diagnostic(guest(recipe["runnerPath"], "baseline-diagnostics"),
+                                                     version=recipe["runnerVersion"])
                 if diagnostics["testIdentity"] != "confirmed":
                     raise GuestPrerequisiteUnavailable("guest runner could not verify the local standard test identity")
                 if plan.get("bootstrapArtifacts") and diagnostics["transportParent"] != "confirmed":
                     raise GuestPrerequisiteUnavailable("the reviewed RPC-only guest agent is not the observed runner parent")
                 if plan.get("mode") == host.FRESH_MODE:
                     try:
-                        diagnostics = tart_runner.fresh_probe(guest(recipe["runnerPath"], "baseline-probe", host.FRESH_MODE))
+                        diagnostics = tart_runner.read_fresh(guest, recipe)
                     except ValueError:
                         raise GuestPrerequisiteUnavailable("fresh-provisioning scoped observations did not meet the CLI contract") from None
             result = dict(plan, action="attended", diagnostics=diagnostics,
@@ -932,7 +938,7 @@ class Baselines:
                         if time.monotonic() >= until: raise GuestAgentUnavailable("guest agent unavailable; complete attended guest bootstrap") from None
                         time.sleep(2)
                     else: break
-                if plan.get("runnerVersion") == tart_runner.RUNNER_VERSION:
+                if plan.get("runnerVersion") in tart_runner.PACKAGED_RUNNER_VERSIONS:
                     path = self.vm(name)
                     control = (path / "control.sock").lstat()
                     directory = path.lstat()
@@ -963,7 +969,7 @@ class Baselines:
             except ValueError: raise ValueError("approved guest runner is missing or unreadable") from None
             if not runner_digest.startswith(recipe["runnerSha256"] + " "):
                 raise ValueError("guest runner digest mismatch")
-            if recipe["runnerVersion"] == tart_runner.RUNNER_VERSION:
+            if recipe["runnerVersion"] in tart_runner.PACKAGED_RUNNER_VERSIONS:
                 tart_runner.check_executable(guest, recipe["runnerPath"])
             try: xcode = guest(recipe["xcodePath"] + "/Contents/Developer/usr/bin/xcodebuild", "-version").splitlines()
             except ValueError: raise ValueError("approved guest Xcode is missing or could not start") from None
@@ -981,9 +987,13 @@ class Baselines:
             # require the guest desktop or a particular login. Its only output is typed facts.
             if plan.get("mode") == host.FRESH_MODE:
                 self.check_bootstrap(guest, plan, recipe)
-                observed = tart_runner.fresh_probe(guest(recipe["runnerPath"], "baseline-probe", host.FRESH_MODE))
-                return {"runnerVersion": recipe["runnerVersion"], "observations": observed,
-                        "osBuild": guest_build, "xcodeBuild": recipe["xcodeBuild"], "runnerSha256": recipe["runnerSha256"]}
+                observed = tart_runner.read_fresh(guest, recipe)
+                measured = {"runnerVersion": recipe["runnerVersion"], "observations": observed,
+                            "osBuild": guest_build, "xcodeBuild": recipe["xcodeBuild"],
+                            "runnerSha256": recipe["runnerSha256"]}
+                if "desktop" in recipe:
+                    measured["desktopProtocol"] = self.probe_desktop(installation, name, recipe, uid)
+                return measured
             raw = guest(recipe["runnerPath"], "baseline-probe")
             try: observed = json.loads(raw)
             except ValueError: raise ValueError("guest baseline probe did not confirm permissions") from None
@@ -994,18 +1004,24 @@ class Baselines:
             if tart.plan_id(observed) != tart.plan_id(expected):
                 raise ValueError("guest baseline probe did not meet the approved contract")
             if "desktop" in recipe:
-                if uid != str(recipe["desktop"]["uid"]):
-                    raise ValueError("desktop qualification requires the dedicated standard login")
-                def endpoint(args, *, data, timeout, interactive, restoring):
-                    return wire.call([installation["executable"], "exec", "-i", name, *args],
-                                     data=data, timeout=timeout, limit=65536,
-                                     env={**os.environ, "TART_HOME": str(self.storage)})
-                session = guest_desktop.Desktop(recipe, uuid.uuid4().hex, endpoint, time.monotonic() + 120)
-                with session.guarded():
-                    session.probe_launcher()
-                expected["desktopProtocol"] = guest_desktop.protocol(recipe)
+                expected["desktopProtocol"] = self.probe_desktop(installation, name, recipe, uid)
             return {**expected, "osBuild": recipe["osBuild"], "xcodeBuild": recipe["xcodeBuild"],
                     "xcodePath": recipe["xcodePath"], "runnerPath": recipe["runnerPath"], "runnerSha256": recipe["runnerSha256"]}
+
+
+    def probe_desktop(self, installation, name, recipe, uid):
+        if uid != str(recipe["desktop"]["uid"]):
+            raise ValueError("desktop qualification requires the dedicated standard login")
+
+        def endpoint(args, *, data, timeout, interactive, restoring):
+            return wire.call([installation["executable"], "exec", "-i", name, *args],
+                             data=data, timeout=timeout, limit=65536,
+                             env={**os.environ, "TART_HOME": str(self.storage)})
+
+        session = guest_desktop.Desktop(recipe, uuid.uuid4().hex, endpoint, time.monotonic() + 120)
+        with session.guarded():
+            session.probe_launcher()
+        return guest_desktop.protocol(recipe)
 
 
 def setup(request):

@@ -1,4 +1,5 @@
 """Guest desktop policy with a synthetic login runner only."""
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -65,6 +66,15 @@ class GuestDesktop(unittest.TestCase):
             guest = Login(mode, 'inspect', prompt='screen-capture')
             with self.assertRaisesRegex(gui.PermissionPrompt, words): guest.run()
             self.assertEqual(guest.calls, ['reserve', 'inspect', 'restore'])
+
+    def test_missing_service_diagnostic_is_fixed_and_private(self):
+        recipe = profile("books")
+        request = {"operation": "reserve"}
+        for error, expected in ((gui.SERVICE_UNAVAILABLE, "protected console service unavailable"),
+                                (b"private fixture data", "guest desktop runner unavailable")):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, expected):
+                gui.exchange(lambda *args, **kwargs: subprocess.CompletedProcess(args, 2, b"", error),
+                             recipe, request, 10, False)
 
     def test_profiles_cannot_substitute_for_each_other(self):
         for mode, change in [('books', dict(guiGrants=[])), ('picker', dict(accountState='signed-out')),

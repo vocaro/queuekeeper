@@ -19,6 +19,7 @@ from queuekeeper import isolated_wire as wire, offload_host as host
 GRANTS = {'automation': 'Automation', 'accessibility': 'Accessibility', 'screen-capture': 'Screen Recording'}
 MODES = ('ui', 'books', 'picker')
 PHRASE = 'The silver moon rises over the quiet lake'
+SERVICE_UNAVAILABLE = b'guest desktop: protected console service unavailable; run desktop-diagnostics'
 
 
 def protocol(recipe):
@@ -216,6 +217,8 @@ def exchange(guest, recipe, request, timeout, restoring):
     """Call only the pinned guest endpoint. Never interpret its output as commands or paths."""
     result = guest([recipe['runnerPath'], 'desktop-v1'], data=wire.pack(request), timeout=timeout,
                    interactive=True, restoring=restoring)
+    if result.returncode and result.stderr.strip() == SERVICE_UNAVAILABLE:
+        raise ValueError(SERVICE_UNAVAILABLE.decode())
     if result.returncode or len(result.stdout) > 65536:
         raise ValueError('guest desktop runner unavailable')
     return json.loads(result.stdout)

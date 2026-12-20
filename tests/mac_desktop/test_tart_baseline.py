@@ -695,6 +695,61 @@ class Baseline(PrivateMac):
             with self.assertRaises(ValueError):
                 baseline.Baselines.probe(self.baselines, plan, recipe, 'qk-probe-fake')
 
+    def test_fresh_desktop_requires_separate_qualified_session(self):
+        self.recipe.update(profile("books"), contract=dict(CONTRACT, gui=True, mode=host.FRESH_MODE),
+                           runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                           ipsw={"path": "/approved.ipsw", "sha256": "a" * 64})
+        self.approve()
+        recipe_path = self.here / "tart-baselines" / (VM[1] + ".json")
+        recipe_path.chmod(0o600)
+        recipe = baseline.recipe_at(self.here, VM[1])
+        plan = dict(self.plan(), mode=host.FRESH_MODE, network="none", installation=self.installation)
+        observed = {"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+                    "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown",
+                    "primaryConsole": "test-user-present", "localMounts": "confirmed",
+                    "noRoutableAddresses": "confirmed", "transportParent": "confirmed",
+                    "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
+                    "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"}
+
+        def guest(installation, *words, **kwargs):
+            if words[2] == "/usr/bin/id": return "501" if words[3] == "-u" else "staff"
+            if words[2] == "/usr/bin/env": return "True"
+            if words[2] == "/usr/bin/sw_vers": return "24E248" if words[3] == "-buildVersion" else "15.4"
+            if words[2] == "/usr/bin/shasum": return recipe["runnerSha256"] + "  runner"
+            if words[2] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"
+            if words[2] == "/usr/bin/codesign": return ""
+            if words[2].endswith("/xcodebuild"): return "Xcode 16.3\nBuild version 16E140"
+            if words[2] == recipe["runnerPath"]:
+                self.assertEqual(words[3:], ("baseline-probe", host.FRESH_MODE, "desktop"))
+                return json.dumps(dict(observed, mode=host.FRESH_MODE))
+            self.fail("unexpected guest operation")
+
+        def endpoint(command, **options):
+            self.assertEqual(command[:4], [self.installation["executable"], "exec", "-i", "qk-probe-fake"])
+            self.assertEqual(command[4], recipe["runnerPath"])
+            result = login.endpoint(["/qk-guest", command[5]], interactive=True, **options)
+            reply = json.loads(result.stdout)
+            if "runnerPath" in reply:
+                reply["runnerPath"] = recipe["runnerPath"]
+            return SimpleNamespace(returncode=result.returncode, stdout=json.dumps(reply).encode())
+
+        @contextlib.contextmanager
+        def running(plan, name):
+            yield lambda *args: guest(self.installation, "exec", name, *args)
+
+        with (patch.object(self.baselines, "running_guest", side_effect=running),
+              patch.object(self.baselines, "check_bootstrap"),
+              patch.object(baseline.wire, "call", side_effect=endpoint)):
+            login = Login(fault="inspect", guarded=False)
+            with self.assertRaisesRegex(ValueError, "guarded"):
+                baseline.Baselines.probe(self.baselines, plan, recipe, "qk-probe-fake")
+            self.assertIn("restore", login.calls)
+            login = Login()
+            measured = baseline.Baselines.probe(self.baselines, plan, recipe, "qk-probe-fake")
+            self.assertEqual(login.calls[-3:], ["probe-launcher", "after-work", "restore"])
+            self.assertEqual(measured["desktopProtocol"], "desktop-v1-books")
+            self.assertEqual(measured["observations"]["guestWidePrivacyGrants"], "unknown")
+
     def test_approved_restore_image_resolution_checks_digest_and_build(self):
         path = self.home / "fixture.ipsw"
         path.write_bytes(b"synthetic restore image")

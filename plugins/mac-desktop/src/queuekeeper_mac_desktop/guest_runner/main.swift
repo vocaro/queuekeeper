@@ -4,8 +4,10 @@ import Foundation
 import Security
 import SystemConfiguration
 import Darwin
+import CoreGraphics
+import ApplicationServices
 
-let runnerVersion = "qk-cli-3"
+let runnerVersion = "qk-cli-4"
 let runnerProtocol = 1
 
 enum ProbeFailure: String, Error {
@@ -130,6 +132,7 @@ func primaryConsole() -> String {
     // says nothing about fast-switched or secondary consoles.
     guard let user = SCDynamicStoreCopyConsoleUser(nil, &uid, &gid) else { return "unknown" }
     if user as String == "loginwindow" { return "loginwindow" }
+    if user as String == "qk-test" && uid == getuid() { return "test-user-present" }
     return "user-present"
 }
 
@@ -214,9 +217,10 @@ struct NativeFacts {
                 "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"]
     }
 
-    func freshReport() throws -> [String: Any] {
+    func freshReport(desktop: Bool = false) throws -> [String: Any] {
         guard testIdentity == true, localMounts == true, noRoutableAddresses == true,
-              transportParent == true, visibleFileKeysEmpty != false, primaryConsole != "user-present" else {
+              transportParent == true, visibleFileKeysEmpty != false, primaryConsole != "user-present",
+              desktop || primaryConsole != "test-user-present" else {
             throw ProbeFailure.fresh
         }
         var report = diagnostic()
@@ -246,17 +250,74 @@ func measure() -> NativeFacts {
                        noRoutableAddresses: noRoutableAddresses(), transportParent: transportParent())
 }
 
+// These are scoped readiness observations. The OS's permission bits do not
+// prove a successful capture or automation event, and a console without a
+// protected service has no continuous guard. Never return qualification facts
+// from this diagnostic command.
+func desktopReadiness(identity: Bool, console: String, sessionUID: uid_t?,
+                      onConsole: Bool?, loginDone: Bool?, displayAwake: Bool?,
+                      accessibility: Bool?, capture: Bool?) -> [String: Any] {
+    func status(_ measured: Bool?) -> String {
+        guard let measured else { return "unknown" }
+        return measured ? "confirmed" : "refused"
+    }
+    let dedicatedConsole = identity && console == "test-user-present" && sessionUID == getuid()
+    return ["runnerVersion": runnerVersion, "desktopDiagnosticProtocol": 1,
+            "testConsole": status(dedicatedConsole && onConsole == true && loginDone == true),
+            "displayAwake": status(displayAwake), "accessibilityPreflight": status(accessibility),
+            "capturePreflight": status(capture), "unlocked": "unknown",
+            "continuousGuard": "unavailable", "desktopQualified": false]
+}
+
+func desktopDiagnostics() -> [String: Any] {
+    let identity = (try? standardIdentity()) == true
+    guard identity else {
+        return desktopReadiness(identity: false, console: "unknown", sessionUID: nil,
+                                onConsole: nil, loginDone: nil, displayAwake: nil,
+                                accessibility: nil, capture: nil)
+    }
+    let console = primaryConsole()
+    // Do not inspect a different user's desktop.
+    guard console == "test-user-present" else {
+        return desktopReadiness(identity: identity, console: console, sessionUID: nil,
+                                onConsole: nil, loginDone: nil, displayAwake: nil,
+                                accessibility: nil, capture: nil)
+    }
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    let uid = session?[kCGSessionUserIDKey as String] as? uid_t
+    let onConsole = session?[kCGSessionOnConsoleKey as String] as? Bool
+    let loginDone = session?[kCGSessionLoginDoneKey as String] as? Bool
+    let dedicated = uid == getuid() && onConsole == true && loginDone == true
+    let display = CGMainDisplayID()
+    return desktopReadiness(identity: identity, console: console, sessionUID: uid,
+                            onConsole: onConsole, loginDone: loginDone,
+                            displayAwake: dedicated && display != 0 ? CGDisplayIsAsleep(display) == 0 : nil,
+                            accessibility: dedicated ? AXIsProcessTrusted() : nil,
+                            capture: dedicated ? CGPreflightScreenCaptureAccess() : nil)
+}
+
 #if !QK_RUNNER_TEST
 do {
     let operation = Array(CommandLine.arguments.dropFirst())
-    guard operation == ["baseline-probe"] || operation == ["baseline-diagnostics"] || operation == ["baseline-probe", "fresh-provisioning"] else {
+    let fresh = operation == ["baseline-probe", "fresh-provisioning"]
+    let desktopFresh = operation == ["baseline-probe", "fresh-provisioning", "desktop"]
+    if operation == ["desktop-diagnostics"] {
+        let data = try JSONSerialization.data(withJSONObject: desktopDiagnostics(), options: [.sortedKeys])
+        FileHandle.standardOutput.write(data + Data([10]))
+        exit(0)
+    }
+    if operation == ["desktop-v1"] || operation == ["desktop-work-v1"] {
+        FileHandle.standardError.write(Data("guest desktop: protected console service unavailable; run desktop-diagnostics\n".utf8))
+        exit(2)
+    }
+    guard operation == ["baseline-probe"] || operation == ["baseline-diagnostics"] || fresh || desktopFresh else {
         FileHandle.standardError.write(Data("unsupported guest runner operation\n".utf8))
         exit(2)
     }
     let facts = measure()
     let result: [String: Any]
-    if operation == ["baseline-probe", "fresh-provisioning"] {
-        result = try facts.freshReport()
+    if fresh || desktopFresh {
+        result = try facts.freshReport(desktop: desktopFresh)
     } else if operation == ["baseline-probe"] {
         result = try facts.baseline().report()
     } else {

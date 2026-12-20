@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- The `qk-cli-4` Tart runner's optional `desktop-diagnostics` command reports scoped console and permission readiness without requesting permission. Fresh-provisioning desktop profiles require an independently verified desktop protocol in addition to restored-baseline provenance. The packaged runner still refuses desktop execution without a protected console service (vocaro/queuekeeper#586).
+
 - `qk serve --https CERT KEY --password-file FILE --host NAME` opts into authenticated TLS access to the read-only dashboard. Use a trusted certificate for the phone's DNS name and an owner-only password file. `qk notify dashboard-url HTTPS_ORIGIN` adds links to queue events (vocaro/queuekeeper#581).
 - The dashboard’s All repositories Now tab has an Owner inbox showing unresolved queue holds and unconfirmed send-backs across projects, with owner and session responsibility, evidence and recovery commands (vocaro/queuekeeper#582).
 - Run `python3 tools/dashboard-screenshots.py --demo --open` from a Queuekeeper checkout to explore the interactive dashboard with fictional data on a free local port, without registering or reading real projects. Ctrl-C stops the demo (vocaro/queuekeeper#583).

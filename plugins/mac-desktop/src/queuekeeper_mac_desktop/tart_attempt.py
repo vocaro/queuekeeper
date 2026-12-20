@@ -307,7 +307,7 @@ class TartAttempts:
         def read(*args):
             result = self.guest(attempt, record, args, timeout=min(10, remaining(deadline)), canceled=processes.requested)
             if result.returncode:
-                if 'baseline-probe' in args[-2:]: raise ValueError(tart_runner.refusal(result.stderr))
+                if 'baseline-probe' in args[1:]: raise ValueError(tart_runner.refusal(result.stderr))
                 raise ValueError('approved Tart guest runner or tool unavailable')
             return result.stdout.decode().strip()
         uid = read('/usr/bin/id', '-u')
@@ -321,7 +321,7 @@ class TartAttempts:
             raise ValueError('Tart guest OS or build differs')
         if not read('/usr/bin/shasum', '-a', '256', recipe['runnerPath']).startswith(recipe['runnerSha256'] + ' '):
             raise ValueError('Tart guest runner digest differs')
-        if recipe['runnerVersion'] == tart_runner.RUNNER_VERSION:
+        if recipe['runnerVersion'] in tart_runner.PACKAGED_RUNNER_VERSIONS:
             tart_runner.check_executable(read, recipe['runnerPath'])
         xcode = read(recipe['xcodePath'] + '/Contents/Developer/usr/bin/xcodebuild', '-version').splitlines()
         if ('Build version ' + recipe['xcodeBuild'] not in xcode or
@@ -329,7 +329,7 @@ class TartAttempts:
             raise ValueError('Tart guest developer tools differ')
         if host.environment_mode(recipe['contract']) == host.FRESH_MODE:
             self.base.check_bootstrap(read, record, recipe)
-            record['freshObservations'] = tart_runner.fresh_probe(read(recipe['runnerPath'], 'baseline-probe', host.FRESH_MODE))
+            record['freshObservations'] = tart_runner.read_fresh(read, recipe)
             self.save(attempt, record)
             return
         expected = {key: recipe[key] for key in ('runnerVersion', 'accountState', 'guiGrants')}
@@ -517,8 +517,8 @@ class TartAttempts:
                 from queuekeeper.environment_doctor import ProbeRefusal
                 raise ProbeRefusal('pending-approval') from None
         if host.environment_mode(attempt['contract']) == host.FRESH_MODE:
-            facts = {'mode': host.FRESH_MODE, 'provisioningId': attempt['provisioningId'],
-                     'unknownGuestFacts': list(host.UNKNOWN_FRESH_FACTS)}
+            facts.update(mode=host.FRESH_MODE, provisioningId=attempt['provisioningId'],
+                         unknownGuestFacts=list(host.UNKNOWN_FRESH_FACTS))
         else:
             facts['privacyVerified'] = True
         return {'identity': attempt['identity'], 'runnerIdentity': attempt['marker'], 'contract': attempt['contract'],
