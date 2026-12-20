@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- isolates this module's host state as every test module's
-from queuekeeper import cli, farm, offload_host, remote
+from queuekeeper import cli, farm, farm_restart, offload_host, remote
 
 STUDIO = {"id": "AAAA-1", "name": "Studio"}
 MINI = {"id": "BBBB-2", "name": "Mini"}
@@ -702,3 +702,96 @@ class AdoptRootTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestartTests(FarmCase):
+    def test_cancel_before_receiver_apply_preserves_pause(self):
+        self.add("studio.local")
+        with patch.object(farm_restart, "identity", return_value="HERE-0"), \
+                patch.object(farm_restart, "call", return_value={"status": "waiting", "message": "busy"}) as call, \
+                patch.object(remote, "running_on", return_value=[]):
+            self.assertEqual(farm.main(["restart", "Studio", "--apply", "--wait", "0"]), 75)
+            self.assertEqual(farm.find("Studio")["state"], farm.PAUSED)
+            self.assertIsNotNone(farm.find("Studio").get("restart"))
+            self.assertEqual(farm.main(["restart", "Studio", "--cancel"]), 0)
+            self.assertEqual(call.call_count, 1)
+            self.assertIsNone(farm.find("Studio").get("restart"))
+            self.assertEqual(farm.find("Studio")["state"], farm.PAUSED)
+
+    def test_verified_restart_preserves_prior_pause(self):
+        self.add("studio.local")
+        farm.pause("Studio", "other work", owner="other")
+        original = farm.pause_record(farm.find("Studio"))
+        with patch.object(farm_restart, "identity", return_value="HERE-0"), \
+                patch.object(farm_restart, "call", side_effect=[{"status": "drained"}, {"status": "requested"},
+                                                              {"status": "complete"}]), \
+                patch.object(remote, "running_on", return_value=[]), \
+                patch.object(offload_host, "device_record_whole", return_value={"devices": {}}):
+            self.assertEqual(farm.main(["restart", "Studio", "--apply"]), 75)
+            with self.assertRaisesRegex(ValueError, "maintenance operation"):
+                farm.resume("Studio")
+            self.assertEqual(farm.main(["restart", "Studio", "--verify"]), 0)
+        self.assertEqual(farm.pause_record(farm.find("Studio")), original)
+
+    def test_relogin_needs_same_boot_and_different_login(self):
+        old = {"logout": True, "boot": "first", "login": 5}
+        self.assertFalse(farm_restart.changed(old, "first", {"login": 5}))
+        self.assertFalse(farm_restart.changed(old, "second", {"login": 6}))
+        self.assertFalse(farm_restart.changed(old, "first", {"login": None}))
+        self.assertTrue(farm_restart.changed(old, "first", {"login": 6}))
+
+
+    def test_receiver_records_one_graceful_request_and_verifies_actual_return(self):
+        from types import SimpleNamespace
+        request = {"version": 1, "phase": "apply", "parent": "RECEIVER", "sender": "SENDER",
+                   "id": "a" * 32, "profile": None, "logout": False, "automatic": True,
+                   "retryAttended": False}
+        current = {"login": 42, "user": farm_restart.pwd.getpwuid(os.getuid()).pw_name,
+                   "uid": os.getuid(), "state": "unlocked"}
+        reading = {"state": "observed", "holders": [], "waiters": [], "checkpoints": [],
+                   "limits": {"slotsMax": 2}, "unattributed": []}
+        with patch.object(farm_restart, "identity", return_value="RECEIVER"), \
+                patch.object(offload_host, "hardware_id", return_value="RECEIVER"), \
+                patch.object(farm_restart, "boot", return_value="old") as boot, \
+                patch.object(farm_restart, "console", return_value=current) as console, \
+                patch.object(offload_host, "admissions_now", return_value=reading), \
+                patch.object(offload_host, "output", return_value="FileVault is Off."), \
+                patch.object(offload_host, "device_record_whole", return_value={"devices": {}}), \
+                patch.object(farm_restart, "checkout_root", return_value=Path(os.environ["HEAVY_SLOT_DIR"]) / "checkouts"), \
+                patch.object(farm_restart, "LIMIT", 0), \
+                patch.object(farm_restart.subprocess, "run", return_value=SimpleNamespace(returncode=0,
+                    stdout=json.dumps({"keychain": {"status": "unlocked"}}))) as run, \
+                patch.object(offload_host, "foreground", return_value={"problems": []}), \
+                patch.object(offload_host, "memory_level", return_value=1), \
+                patch.object(os, "getloadavg", return_value=(0.0, 0.0, 0.0)):
+            self.assertEqual(farm_restart.receiver(request)["status"], "requested")
+            self.assertTrue(offload_host.maintenance_pending())
+            self.assertEqual(farm_restart.receiver(request)["status"], "requested")
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/osascript", "-e",
+                                                    'tell application "System Events" to restart'])
+            verify = dict(request, phase="verify", automatic=False)
+            with self.assertRaisesRegex(ValueError, "change has not been observed"):
+                farm_restart.receiver(verify)
+            boot.return_value = "new"
+            console.return_value = dict(current, user="other")
+            with self.assertRaisesRegex(ValueError, "original SSH account"):
+                farm_restart.receiver(verify)
+            console.return_value = current
+            self.assertEqual(farm_restart.receiver(verify)["status"], "complete")
+            self.assertFalse(offload_host.maintenance_pending())
+            self.assertEqual(farm_restart.receiver(request)["status"], "complete")
+            self.assertEqual(run.call_count, 2)
+
+    def test_new_pause_during_maintenance_survives_verify(self):
+        self.add("studio.local")
+        with patch.object(farm_restart, "identity", return_value="HERE-0"), \
+                patch.object(farm_restart, "call", side_effect=[{"status": "drained"}, {"status": "requested"},
+                                                              {"status": "complete"}]), \
+                patch.object(remote, "running_on", return_value=[]), \
+                patch.object(offload_host, "device_record_whole", return_value={"devices": {}}):
+            self.assertEqual(farm.main(["restart", "Studio", "--apply"]), 75)
+            farm.pause("Studio", "other hold", owner="another session")
+            self.assertEqual(farm.main(["restart", "Studio", "--verify"]), 0)
+        self.assertEqual(farm.find("Studio")["state"], farm.PAUSED)
+        self.assertEqual(farm.pause_record(farm.find("Studio"))["owner"], "another session")

@@ -2021,11 +2021,14 @@ class Admission:
         return None
 
     def _attempt(self):
+        from . import offload_host
         self.directory.mkdir(parents=True, exist_ok=True)
         self.blocker = self.blocking_holder = None
         self.backfill = self.backfill_cause = None
         with (self.directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
+            if offload_host.maintenance_pending():
+                raise TimeoutError("this Mac has a pending farm restart; nothing ran")
             if self.environment is not None: self.environment.replay()
             load = one_minute_load()
             if load is not None:
@@ -2075,7 +2078,6 @@ class Admission:
             if state is None:
                 return False
             reserved, model_counted = self._count_stranded()
-            from . import offload_host
             guest_slots, guest_model = offload_host.environment_reservations(self.maximum)
             reserved.update(guest_slots)
             model_counted = model_counted or guest_model

@@ -2693,7 +2693,20 @@ class Queue:
                 if os.path.samestat(os.fstat(kept), os.stat(path)): lock = os.fdopen(kept, "w")
                 else: os.close(kept)
             except OSError: lock = None  # no descriptor of this process: the lock is taken as by any worker
-        with (lock or path.open("w")) as lock:
+        # Host maintenance and new workers arbitrate under admission's coordination lock.
+        directory = resources.slot_directory()
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / "farm-queue-workers.lock").open("a+") as host_work, (lock or path.open("w")) as lock:
+            with (directory / "coordination.lock").open("a+") as bridge:
+                try:
+                    fcntl.flock(bridge, fcntl.LOCK_EX)
+                    if offload_host.maintenance_pending():
+                        yield False
+                        return
+                    fcntl.flock(host_work, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    yield False
+                    return
             try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 yield False

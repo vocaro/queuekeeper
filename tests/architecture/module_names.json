@@ -16,6 +16,7 @@
     "queuekeeper.docs",
     "queuekeeper.events",
     "queuekeeper.farm",
+    "queuekeeper.farm_restart",
     "queuekeeper.farm_vm",
     "queuekeeper.forwarding",
     "queuekeeper.function_map",

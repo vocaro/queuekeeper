@@ -2752,9 +2752,11 @@ class RemoteTests(unittest.TestCase):
             self.assertFalse(self.checkout(slot).exists(), slot)
         # Waiting holds no heavy-work slot of another Mac's. A process listing that a loaded Mac makes slow is logged
         # in the same folder (offload_host.log_slow_listing), which is a record, not a slot (vocaro/queuekeeper#303), and
-        # so are the CPU samples that its readings keep there (offload_host.cpu_busy).
+        # so are the CPU samples that its readings keep there (offload_host.cpu_busy). The coordination
+        # lock serializes checkout claims with maintenance and is not a heavy-work slot either.
         slots = Path(os.environ["FAKE_SLOTS"])
-        logs = {offload_host.SLOW_LISTING_LOG, offload_host.PREVIOUS_SLOW_LISTING_LOG, offload_host.CPU_SAMPLES}
+        logs = {offload_host.SLOW_LISTING_LOG, offload_host.PREVIOUS_SLOW_LISTING_LOG, offload_host.CPU_SAMPLES,
+                "coordination.lock"}
         self.assertEqual(sorted(path.name for path in slots.glob("*") if path.name not in logs)
                          if slots.exists() else [], [])
         release()

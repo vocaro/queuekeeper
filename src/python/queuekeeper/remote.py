@@ -5246,6 +5246,8 @@ def spare(reading, mac, whole_host=False, exclusive=False, screen=False, model=F
     rules (resources.Admission._widen, vocaro/queuekeeper#494). A whole-host lane needs every slot up to the maximum
     free, since it runs alone, and a whole-host lane queued ahead keeps every slot from other work, a wide one only the
     guaranteed slots (keptAll, the owner's decision, 2026-12-13, vocaro/queuekeeper#536)."""
+    if reading.get("maintenance") is True:
+        return f"{mac} has a pending farm restart"
     environment_refusal = None
     if environment is not None:
         item, environment_refusal = environment_candidate(reading, mac, environment, guest_gui or foreground or screen,
