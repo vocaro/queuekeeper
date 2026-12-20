@@ -3154,7 +3154,12 @@ class RemoteTests(unittest.TestCase):
             status, output, error = self.qk("remote", "run", "check")
             self.assertEqual(status, 0, output + error)
             self.assertIn("remote: fake runs 1 process left over from runs, which no live run or admission there "
-                          "accounts for. These were not stopped; tell the owner", error)
+                          "accounts for. These are still running. A session may stop a process", error)
+            self.assertIn("after independently proving it belongs to ended work and no active run or shared service "
+                          "depends on it", error)
+            self.assertIn("Retain identity, start time, command line, ownership and dependency evidence", error)
+            self.assertIn("Recheck identity and ownership immediately before stopping and report the action and outcome", error)
+            self.assertIn("If attribution or dependencies remain uncertain, ask the owner before stopping", error)
             self.assertIn(f"remote: on fake, did not stop PID {supervisor}", error)
             self.assertIn(f"remote:   PID {supervisor}, parent 1, started {row['start']}, has written", error)
             self.assertNotIn(adb_command, error)
