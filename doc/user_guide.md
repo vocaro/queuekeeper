@@ -7321,6 +7321,7 @@ open file or an argument inside it. The rules for each category:
 | The system Python's bytecode (`~/Library/Caches/com.apple.python`) | Idle and unused, for the folder of each project in `--development` that has a `queuekeeper.json` and of Queuekeeper's own checkout. The rest of that cache, and every other cache in `~/Library/Caches` (such as Homebrew's or VS Code's), is not Queuekeeper's and is not listed |
 | Unity projects' `Library`, `Temp` and `Logs` | Idle, no editor has the project open, and Git ignores the folder and tracks nothing in it. Otherwise kept |
 | Kept lane results | A passing run's, once a later commit's results for the same lane are kept and the process that kept it has ended; removed by `qk remote prune-results CHECKOUT`. A failed or unmeasured run's stay, as do results whose receipt names no process, which earlier versions kept. No age or count decides it. Receipts are never removed |
+| Queue worker checkouts | Queue-owned, detached at a commit on fetched origin/main, clean of tracked changes and untracked work, with no process, running worker or waiting queue entry, and at least seven days idle. Ignored build files go with the checkout, which the queue recreates when needed |
 | Pinned checkouts | Unused by any run for a week and by any process, or a `COMMIT.ready` file with no checkout left beside it; removed by `qk disk --prune-pins` |
 
 **No runtime is removed while any simulator on this Mac runs or is reserved**, on any runtime: they
@@ -7352,7 +7353,7 @@ these idle limits so that it can delete more, aiming for **100 GiB** free:
   idle; idle caches, DerivedData, disposable simulators and a pool's whole kind, which can always be
   remade, go after at least an hour. Under pressure a
   pool's template goes with its kind once every member of the kind is a candidate. Kept lane results
-  and pinned checkouts keep their own rules.
+  and pinned checkouts keep their own rules. Queue worker checkouts also keep their seven-day limit.
 - **It says so.** The report starts with a `Short of space:` line giving the free space, the trigger
   and that limits shorten to their floors. It then gives the candidates' allocated size, says the plan
   lists everything up to the floors and that deletion stops when measured free space reaches the goal.
