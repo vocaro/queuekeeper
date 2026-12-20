@@ -6267,6 +6267,30 @@ read the host's registration and journal without starting a guest or probing a d
 - It listens on `127.0.0.1` only. `--bind ADDRESS` serves another address, with no sign-in, so
   anyone who can reach it can read the queue and its logs.
 - Serving again replaces a dashboard already on the port; `--no-replace` refuses instead.
+  An HTTPS dashboard must be stopped explicitly before its port can be used again.
+
+#### Read the dashboard from a phone
+
+For an opt-in authenticated dashboard, arrange a DNS name and a certificate trusted by your phone
+with its corresponding private key. Keep the password in a file on the serving Mac, readable only
+by your account (mode 600), containing one strong random password of at least 16 bytes.
+
+```sh
+qk serve --bind 192.0.2.10 --port 8750 --https CERT.pem KEY.pem \
+  --password-file PASSWORD_FILE --host queue.example.com
+qk notify dashboard-url https://queue.example.com:8750
+```
+
+Use your Mac's actual network address and certificate DNS name in place of these examples. Open
+the HTTPS address on the phone and sign in as `queuekeeper` with the password. Keep certificate
+verification enabled. The server still answers only read requests, including its log and event
+details. Ordinary loopback serving stays available without a password; do not use bare
+`--bind ADDRESS` for private remote access.
+
+The optional notification origin adds a direct link to a journaled entry or stuck gate (the
+repository's Now view for a hold), without putting the password in the link. The links remain
+available while the event is in the retained journal. Older gate links lead to Activity after
+the gate ends. `qk notify dashboard-url` removes the origin.
 
 The Queues picture, on Now when every repository is shown, draws each repository's queue as a
 column over a line for `main`. What is being tested sits at the bottom, filling as its run goes, with

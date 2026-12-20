@@ -14,11 +14,13 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote, urlsplit
 
 from queuekeeper import views, visibility
 from . import channels, rules
@@ -115,9 +117,41 @@ def gathered(notices):
         "repository": rest[0]["repository"], "event": None}]
 
 
+def dashboard_origin(value):
+    """Only an HTTPS origin, without a username, password, path, query or fragment."""
+    if not isinstance(value, str) or any(character.isspace() for character in value):
+        raise ValueError("dashboard URL must be an HTTPS origin")
+    url = urlsplit(value)
+    if (url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None
+            or url.path not in ("", "/") or url.query or url.fragment or not re.fullmatch(r"[A-Za-z0-9.\-]+(?::[0-9]+)?", url.netloc)):
+        raise ValueError("dashboard URL must be an HTTPS origin")
+    _ = url.port
+    return f"https://{url.netloc}"
+
+
+def with_dashboard_link(notice, settings):
+    origin = settings.get("dashboardURL")
+    if not origin:
+        return notice
+    try:
+        origin = dashboard_origin(origin)
+    except ValueError:
+        return notice
+    event = notice.get("event") or {}
+    identifier = event.get("id")
+    if notice.get("rule") == "test":
+        url = origin + "/"
+    elif isinstance(identifier, str) and identifier:
+        url = origin + "/event/" + quote(identifier, safe="")
+    else:
+        url = origin + "/"
+    return {**notice, "dashboardURL": url, "body": notice["body"] + "\n" + url}
+
+
 def send(notice, found=None, *, only=None, skip=()):
     """Send through enabled channels. Return the accepted count, definite refusals and uncertain outcomes."""
     found = settings() if found is None else found
+    notice = with_dashboard_link(notice, found)
     sent, refused, uncertain = 0, {}, {}
     for name, module, config in channels.on(found):
         if name in skip or (only is not None and name not in only): continue

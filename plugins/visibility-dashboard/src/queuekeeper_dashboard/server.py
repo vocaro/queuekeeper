@@ -15,26 +15,31 @@ replaces itself with the same command from the new code, so a dashboard left ope
 (vocaro/queuekeeper#159). Each answer names the commit it serves, by which an open page reloads itself after the
 server has moved.
 
-It answers GET alone, and only a request whose Host names this Mac: a page elsewhere that pointed a name of its own
+It answers GET and HEAD alone, and only a request whose Host names this Mac: a page elsewhere that pointed a name of its own
 at this address would otherwise read the queue through its visitor's browser. It binds 127.0.0.1 unless told
-otherwise, and says so when it is told.
+otherwise, and says so when it is told. The optional HTTPS mode requires a password for every read.
 
 A port another dashboard already serves is taken over: the server there, known by the header every answer of a
 dashboard carries, is sent SIGTERM and the new one binds once it has gone. `--no-replace` refuses instead, and a port
 some other program holds is always refused."""
 import argparse
+import base64
+import hmac
 import errno
 import http.client
 import http.server
 import json
 import os
+import re
 from pathlib import Path
 import signal
+import ssl
+import stat
 import subprocess
 import sys
 import threading
 import time
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 import webbrowser
 
 from queuekeeper import restartable, views
@@ -79,6 +84,25 @@ class App:
         if found is None: raise Refused(404, f"no repository is named {name}")
         return found
 
+    def event_address(self, identifier):
+        """Resolve an opaque journal event ID, even when repository display names collide."""
+        for name, found in self.refresh().items():
+            event = next((one for one in found.events() if one.get("id") == identifier), None)
+            if event is None:
+                continue
+            address = f"/r/{quote(name, safe='')}/queue"
+            if event.get("entry"):
+                return address + "?" + urlencode({"entry": event["entry"]})
+            if event.get("kind") == "gate.stuck":
+                current = found.snapshot().get("round") or {}
+                role = event.get("role")
+                gate = (current.get("gates") or {}).get(role) or {}
+                if current.get("round") and gate.get("began") and gate["began"] <= event.get("time", 0):
+                    return address + "?" + urlencode({"gate": role, "round": current["round"]})
+                return f"/r/{quote(name, safe='')}/activity"
+            return address
+        raise Refused(404, "no such queue event")
+
     def listing(self):
         return panels.load("home").listing(self.refresh())
 
@@ -119,12 +143,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *arguments):  # the server's own log would be one line a poll
         pass
 
-    def send(self, status, body, kind):
+    def send(self, status, body, kind, headers=()):
         self.send_response(status)
         for name, value in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
                             ("Content-Security-Policy", POLICY), ("X-Content-Type-Options", "nosniff"),
                             ("Referrer-Policy", "no-referrer"), ("X-Queuekeeper-Commit", self.server.commit or "")):
             self.send_header(name, value)
+        for name, value in headers: self.send_header(name, value)
         self.end_headers()
         if self.command != "HEAD": self.wfile.write(body)
 
@@ -140,13 +165,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         host = self.headers.get("Host") or ""
         # Without its port: an IPv6 address is in brackets, which hold colons of their own.
         host = host[:host.index("]") + 1] if host.startswith("[") and "]" in host else host.split(":")[0]
-        return host in LOCAL or host.strip("[]") == self.server.bound
+        return host in LOCAL or host.strip("[]") == self.server.bound or host.lower() == getattr(self.server, "public_host", None)
+
+    def authorized(self):
+        expected = getattr(self.server, "authorization", None)
+        if expected is None: return True
+        supplied = self.headers.get("Authorization", "").encode("utf-8")
+        return hmac.compare_digest(supplied, expected)
 
     def do_GET(self):
         url = urlsplit(self.path)
         try:
             if not self.named_here(): raise Refused(403, "this server answers only a request for this Mac by name")
+            if not self.authorized():
+                return self.send(401, b"Authentication required", "text/plain; charset=utf-8",
+                                 (("WWW-Authenticate", 'Basic realm="Queuekeeper", charset="UTF-8"'),))
             path = url.path
+            if path.startswith("/event/") and path.count("/") == 2:
+                address = self.server.app.event_address(unquote(path.rsplit("/", 1)[1]))
+                return self.send(303, b"", "text/plain; charset=utf-8", (("Location", address),))
             if path.startswith("/api/"):
                 return self.json(200, self.server.app.answer(path[len("/api"):], dict(parse_qsl(url.query))))
             if path in ("/", "/r", "/all") or path.startswith(("/r/", "/all/")): return self.file(STATIC / "index.html")
@@ -180,6 +217,21 @@ def with_suppressed(call):
 
 
 class Server(http.server.ThreadingHTTPServer):
+    tls = None
+    authorization = None
+    public_host = None
+
+    def finish_request(self, request, client_address):
+        if self.tls is None:
+            return super().finish_request(request, client_address)
+        # The handshake takes place in the request's thread, with a bound on idle peers.
+        request.settimeout(10)
+        try:
+            with self.tls.wrap_socket(request, server_side=True) as secured:
+                super().finish_request(secured, client_address)
+        except (ssl.SSLError, ConnectionError, TimeoutError):
+            pass
+
     def handle_error(self, request, client_address):
         # A browser drops a kept-alive connection while the handler waits for its next request, outside do_GET; that
         # is no fault of the server's, and socketserver would print its traceback.
@@ -187,11 +239,29 @@ class Server(http.server.ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def make(given=(), port=PORT, bind=BIND):
+def protected(cert, key, password_file, host):
+    """Read credentials from an owner-only file, and require TLS for every authenticated request."""
+    if not host or not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        raise ValueError("--host must name the HTTPS certificate's DNS host")
+    info = password_file.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("--password-file must be a regular file readable only by its owner")
+    password = password_file.read_bytes().rstrip(b"\r\n")
+    if len(password) < 16 or b"\n" in password or b"\r" in password:
+        raise ValueError("--password-file must contain one password of at least 16 bytes")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    return context, b"Basic " + base64.b64encode(b"queuekeeper:" + password), host.lower()
+
+
+def make(given=(), port=PORT, bind=BIND, access=None):
     """A server of given repositories and the registry's, bound and not yet serving."""
     server = Server((bind, port), Handler)
     server.daemon_threads = True
     server.app, server.bound, server.commit = App(given), bind, None
+    if access:
+        server.tls, server.authorization, server.public_host = access
     return server
 
 
@@ -261,10 +331,23 @@ def main(argv, project=None):
     parser.add_argument("--port", type=int, default=PORT, help=f"the port to serve on (default {PORT}; 0 for any free one)")
     parser.add_argument("--bind", default=BIND, metavar="ADDRESS", help=f"the address to serve on (default {BIND}, this "
                         "Mac alone); any other lets every machine that can reach it read the queue and its logs")
+    parser.add_argument("--https", nargs=2, metavar=("CERT", "KEY"), type=Path,
+                        help="use a trusted TLS certificate and private key for authenticated access")
+    parser.add_argument("--password-file", type=Path, help="read the HTTPS password from an owner-only file")
+    parser.add_argument("--host", help="DNS name on the HTTPS certificate")
     parser.add_argument("--open", action="store_true", help="open the page in the default browser")
     parser.add_argument("--no-replace", action="store_true", help="refuse a port another dashboard serves, rather "
                         "than stop that dashboard and serve in its place")
     args = parser.parse_args(argv)
+    access = None
+    if args.https or args.password_file or args.host:
+        if not (args.https and args.password_file and args.host):
+            parser.error("--https CERT KEY, --password-file and --host are required together")
+        try:
+            access = protected(*args.https, args.password_file, args.host)
+        except (OSError, ValueError) as error:
+            print(f"queuekeeper: cannot configure HTTPS: {error}", file=sys.stderr)
+            return 2
     roots = []
     for folder in [Path(project or "."), *args.repositories]:
         folder = folder.resolve()
@@ -274,10 +357,10 @@ def main(argv, project=None):
             print(f"queuekeeper: {folder} is no checkout of a repository", file=sys.stderr)
             return 2
     for root in roots: registry.add(root)
-    try: server = make(roots, args.port, args.bind)
+    try: server = make(roots, args.port, args.bind, access) if access else make(roots, args.port, args.bind)
     except OSError as error:
         taken = f"http://{'localhost' if args.bind == BIND else args.bind}:{args.port}/"
-        ours = error.errno == errno.EADDRINUSE and dashboard_at(args.bind, args.port)
+        ours = not access and error.errno == errno.EADDRINUSE and dashboard_at(args.bind, args.port)
         # A server restarting itself after a landing never stops one started since in its place.
         if ours and not args.no_replace and not os.environ.get(restartable.RESTARTED):
             server = replaced(roots, args.port, args.bind, taken)
@@ -290,10 +373,11 @@ def main(argv, project=None):
             print(f"queuekeeper: cannot serve on {args.bind}:{args.port}: {error}"
                   + ("; --port 0 serves on any free port" if error.errno == errno.EADDRINUSE else ""), file=sys.stderr)
             return 2
-    address = f"http://{'localhost' if args.bind == BIND else args.bind}:{server.server_address[1]}/"
+    address = (f"https://{args.host}:{server.server_address[1]}/" if access else
+               f"http://{'localhost' if args.bind == BIND else args.bind}:{server.server_address[1]}/")
     print(f"queuekeeper: serving {len(server.app.repositories)} repositor{'y' if len(server.app.repositories) == 1 else 'ies'} "
           f"at {address}; Ctrl-C stops it", flush=True)
-    if args.bind not in (BIND, "localhost", "::1"):
+    if not access and args.bind not in (BIND, "localhost", "::1"):
         print(f"queuekeeper: {args.bind} is not this Mac alone: every machine that can reach it can read the queue "
               "and its logs", file=sys.stderr, flush=True)
     threading.Thread(target=warm, args=(server.app,), name="warm", daemon=True).start()
