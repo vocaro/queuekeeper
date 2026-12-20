@@ -453,6 +453,10 @@ def environment_arguments(operations, name, provider, source):
     if name == "vm":
         from . import farm_vm
         farm_vm.arguments(actions)
+    else:
+        setup = actions.add_parser("setup", help="read the local clean-user deployment health and approval status")
+        setup.add_argument("--host", required=True, choices=("here",))
+        setup.add_argument("--json", action="store_true")
     listing = actions.add_parser("list", help="read the physical Macs without starting an environment")
     listing.add_argument("--host", help="only this farm Mac or here (default: all)")
     listing.add_argument("--json", action="store_true")
@@ -548,6 +552,14 @@ def main(argv):
             print(keeper_line())
             return 0
         if trial.active(): raise ValueError(trial.refusal(f"qk farm {args.operation}"))
+        if args.operation == "users" and getattr(args, "action", None) == "setup":
+            from .isolated_execution import local_provider_health
+            health = local_provider_health("users")
+            health["next"] = ("register and explicitly verify a clean-user profile" if health["state"] == "available"
+                              else "review the clean-user deployment tool status and operator runbook")
+            if args.json: print(json.dumps(health, indent=2))
+            else: print(f"here clean-user service: {health['state']} — {health['reason']}; {health['next']}")
+            return 0 if health["state"] == "available" else 78
         if args.operation in ("vm", "users"): return change_environment(args)
         if args.operation == "add":
             mac, found = add(args.ssh, args.name, join=remote.join, here=offload_host.hardware_id())

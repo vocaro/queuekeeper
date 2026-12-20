@@ -13,6 +13,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 
+from queuekeeper import __version__
 from .clean_users import account_identity
 
 
@@ -23,9 +24,9 @@ class Lifecycle:
     returning a pool definition (generation, capacity and contract). `driver` implements the
     reviewed OS operations; it must never execute workload data before dropping privileges.
     """
-    def __init__(self, directory, authorize, driver):
+    def __init__(self, directory, authorize, driver, version=__version__):
         self.directory = Path(directory)
-        self.authorize, self.driver = authorize, driver
+        self.authorize, self.driver, self.version = authorize, driver, version
         with self.transaction() as db:
             db.execute('CREATE TABLE IF NOT EXISTS assignments (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS qualifications (generation TEXT PRIMARY KEY)')
@@ -91,10 +92,19 @@ class Lifecycle:
         # All external requests go through authorization, including read-only requests. The
         # policy checks the receiving Mac, registered pool generation and exact lease state.
         pool = self.authorize(peer, operation, fields)
+        if operation == 'health':
+            db = sqlite3.connect((self.directory / 'assignments.sqlite').as_uri() + '?mode=ro', uri=True)
+            try:
+                pending = db.execute('SELECT 1 FROM qualifications').fetchone() is not None
+                active = sum(json.loads(row[0])['phase'] != 'retired' for row in db.execute('SELECT data FROM assignments'))
+            finally:
+                db.close()
+            return {'serviceVersion': self.version, 'draining': self.authorize.draining(),
+                    'qualificationPending': pending, 'activeAssignments': active}
         if operation == 'inspect':
             with self.transaction() as db:
                 pending = db.execute('SELECT 1 FROM qualifications WHERE generation=?', (pool['generation'],)).fetchone()
-            return {'id': pool['generation'], 'ownership': 'managed', 'enabled': pool['enabled'] and pending is None}
+            return {'id': pool['generation'], 'ownership': 'managed', 'enabled': pool['enabled'] and pending is None, 'serviceVersion': self.version}
         if operation == 'qualify':
             # A qualification has its own service-side durable record, never a fabricated QK lease.
             return self.qualify(pool, fields)
@@ -198,8 +208,9 @@ class Authority:
     STATES = {'claim': {'preparing'}, 'observe': {'preparing', 'ready', 'running', 'collecting', 'disposing'},
               'run': {'running'}, 'probe': {'ready'}, 'collect': {'collecting'}, 'retire': {'disposing'}}
 
-    def __init__(self, supervisor_uid, parent, registry, pools):
+    def __init__(self, supervisor_uid, parent, registry, pools, draining=lambda: False):
         self.uid, self.parent, self.registry, self.pools = supervisor_uid, parent, Path(registry), pools
+        self.draining = draining
 
     def authenticate(self, peer):
         if peer != self.uid or peer < 501:
@@ -207,8 +218,12 @@ class Authority:
 
     def __call__(self, peer, operation, fields):
         self.authenticate(peer)
+        if operation == 'health': return None
         pool = self.pools.get(fields.get('pool' if operation in ('inspect', 'qualify') else 'source'))
         if pool is None: raise ValueError('unknown clean-user pool')
+        if self.draining():
+            if operation in ('claim', 'qualify'): raise ValueError('clean-user service is draining')
+            if operation == 'inspect': return dict(pool, enabled=False)
         if operation in ('inspect', 'qualify'): return pool
         if operation not in self.STATES or fields.get('parentId') != self.parent:
             raise ValueError('invalid clean-user lease operation or parent')
@@ -217,7 +232,7 @@ class Authority:
         with os.fdopen(os.open(self.registry, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
             import stat
             info = os.fstat(stream.fileno())
-            if info.st_uid != self.uid or not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
+            if info.st_uid != self.uid or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_size > 32 * 1024 * 1024:
                 raise ValueError('clean-user registry is not trustworthy')
             data = json.load(stream)
         record = data.get('attempts', {}).get(fields.get('id'))
@@ -259,7 +274,7 @@ def serve_connection(connection, lifecycle):
             raise ValueError('invalid clean-user operation deadline')
         # A request may carry only lease coordinates and the data-only package. It may
         # never choose an account record, executable, working directory or retirement path.
-        keys = {'pool'} if operation == 'inspect' else {'pool', 'generation'} if operation == 'qualify' else {
+        keys = set() if operation == 'health' else {'pool'} if operation == 'inspect' else {'pool', 'generation'} if operation == 'qualify' else {
             'id', 'marker', 'name', 'parentId', 'profile', 'profileRevision', 'lease', 'source', 'baselineId', 'identity',
             'attemptRevision', 'ownerToken'}
         if operation == 'run': keys.add('workload')
@@ -285,6 +300,7 @@ def serve_installed():
     import stat
     from .clean_user_mac import MacDriver, trusted_directory
     from .clean_users import SOCKET, HOMES
+    from .clean_user_deployment import deployment_fence, no_granting_acl, record_socket, trusted_parent, validate_policy
 
     if os.geteuid() != 0: raise ValueError('clean-user service needs an approved system installation')
     policy = Path('/Library/Preferences/org.queuekeeper.clean-users.json')
@@ -300,10 +316,15 @@ def serve_installed():
     for path in (ledger, driver_state):
         trusted_directory(path)
         if path.stat().st_mode & 0o077: raise ValueError('clean-user ledger must be private')
+        no_granting_acl(path)
     trusted_directory(HOMES)
+    no_granting_acl(HOMES)
     from queuekeeper.offload_host import hardware_id
     parent = hardware_id()
-    if not parent or settings['parentId'] != parent: raise ValueError('clean-user service hardware identity changed')
+    validate_policy(settings, parent)
+    from .clean_user_deployment import receipt, validate_installed
+    approved = receipt()
+    validate_installed(approved)
     if type(settings['supervisorUID']) is not int or settings['supervisorUID'] < 501 or settings['uidMin'] <= settings['supervisorUID'] <= settings['uidMax']:
         raise ValueError('supervisor UID must be outside the clean-user UID range')
     driver = MacDriver(driver_state, uid_min=settings['uidMin'], uid_max=settings['uidMax'], toolkit=settings['toolkit'])
@@ -316,15 +337,18 @@ def serve_installed():
         environment_contract('users', pool['contract'])
     if len({pool['generation'] for pool in pools.values()}) != len(pools):
         raise ValueError('clean-user pool generations must be unique')
-    authority = Authority(settings['supervisorUID'], parent, settings['registry'], pools)
-    lifecycle = Lifecycle(ledger, authority, driver)
+    authority = Authority(settings['supervisorUID'], parent, settings['registry'], pools,
+                          draining=lambda: (directory / 'draining').exists())
+    lifecycle = Lifecycle(ledger, authority, driver, version=approved['version'])
     trusted_directory(SOCKET.parent)
+    trusted_parent(SOCKET)
     # An existing socket is never unlinked at startup. Recover an interrupted
     # service using the reviewed operator procedure before rebinding it.
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(max_workers=8) as workers:
         listener.bind(str(SOCKET))
         os.chown(SOCKET, 0, settings['supervisorGroup'])
         os.chmod(SOCKET, 0o660)
+        record_socket(approved)
         listener.listen(8)
         from threading import BoundedSemaphore
         available = BoundedSemaphore(8)
@@ -333,7 +357,8 @@ def serve_installed():
             try:
                 with connection:
                     connection.settimeout(30)
-                    serve_connection(connection, lifecycle)
+                    with deployment_fence(directory, exclusive=False):
+                        serve_connection(connection, lifecycle)
             finally: available.release()
 
         while True:
@@ -342,3 +367,27 @@ def serve_installed():
                 connection.close()
                 continue
             workers.submit(handle, connection)
+
+
+def verify_retired_installed():
+    """Independently confirm every retained native intent is absent before deployment removal."""
+    from .clean_user_deployment import POLICY, STATE, receipt, validate_installed
+    from .clean_user_mac import MacDriver
+
+    if os.geteuid() != 0:
+        raise ValueError('native retirement verification requires the installed service identity')
+    approved = receipt()
+    validate_installed(approved)
+    settings = json.loads(POLICY.read_bytes())
+    directory = STATE / 'native'
+    driver = MacDriver(directory, uid_min=settings['uidMin'], uid_max=settings['uidMax'], toolkit=settings['toolkit'])
+    for path in directory.iterdir():
+        if path.name == 'native.lock':
+            continue
+        if not path.name.startswith('qkuser_') or path.suffix != '.json':
+            raise ValueError('unrecognized native journal entry')
+        plan = json.loads(path.read_bytes())
+        record = {'accountName': path.stem, 'marker': plan['marker'], 'baselineId': plan['generation']}
+        observed = driver.observe(record)
+        if any(observed.get(field) is not True for field in ('fenced', 'absent', 'absenceVerified')):
+            raise ValueError('native account retirement is not confirmed')

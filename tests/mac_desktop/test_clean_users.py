@@ -7,7 +7,7 @@ import uuid
 from unittest.mock import Mock, patch
 
 import host_isolation
-from queuekeeper import environment_attempts, isolated_execution as execution, isolation, resources
+from queuekeeper import __version__, environment_attempts, environment_doctor, isolated_execution as execution, isolation, resources
 from queuekeeper.processes import Unconfirmed
 from queuekeeper_mac_desktop import clean_users as users, clean_user_service as service, clean_user_guest as guest, clean_user_mac as native
 from test_support.environments import AdmissionMac, CONTRACT
@@ -82,6 +82,24 @@ class CleanUsers(AdmissionMac):
         found = self.registry.change('add', 'users', 'cli-v1', {
             'source': 'private-pool', 'ownership': 'managed', 'capacity': 2, 'contract': CONTRACT})
         self.item = self.registry.find(found, ('users', 'cli-v1'))
+
+    def test_read_only_service_health_version_and_drain(self):
+        self.lifecycle.version = __version__
+        self.assertEqual(self.backend.health()['state'], 'available')
+        self.lifecycle.version = '0.0.0'
+        self.assertEqual(self.backend.health()['state'], 'version-mismatch')
+        with self.assertRaisesRegex(isolation.Unavailable, 'version mismatch'):
+            self.backend.inspect('users', 'private-pool')
+        self.lifecycle.version = __version__
+        self.auth.draining = lambda: True
+        self.assertEqual(self.backend.health()['state'], 'draining')
+        ok, reason, attempts = environment_doctor.repair(self.registry, self.item)
+        self.assertTrue(ok)
+        self.assertIn('service remains drained', reason)
+        self.assertEqual(attempts, [])
+        self.assertFalse(self.driver.accounts)
+        with self.assertRaisesRegex(ValueError, 'unauthorized'):
+            self.lifecycle.request(os.getuid() + 1, 'health', {})
 
     def attempts(self):
         return [self.claim(self.item), self.claim(self.item)]

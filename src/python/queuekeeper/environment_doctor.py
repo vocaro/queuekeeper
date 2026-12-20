@@ -48,6 +48,7 @@ def inspect_lanes(config, policy=None):
                 required.add(name)
                 pending.append(name)
     found = []
+    users_health = None
     for name, lane in sorted(lanes.items()):
         if "isolation" not in lane: continue
         request = isolation.requirement(name, lane["isolation"])
@@ -78,6 +79,13 @@ def inspect_lanes(config, policy=None):
             else:
                 mac["severity"] = "info"
                 mac["nextCommand"] = shlex.join(["qk", "farm", "vm" if provider == "tart" else "users", "list", "--host", mac["host"]])
+            if provider == "users" and mac["host"] == "here":
+                if users_health is None:
+                    from .isolated_execution import local_provider_health
+                    users_health = local_provider_health("users")
+                mac["serviceHealth"] = users_health
+                if users_health["state"] != "available" and not details.get("attempts"):
+                    mac["nextCommand"] = "qk farm users setup --host here"
             if mac["severity"] == "warning" and row["severity"] == "info" and name in required:
                 row["severity"] = "warning"
         found.append(row)
@@ -267,6 +275,10 @@ def repair(registry, item, *, timeout=PROBE_TIMEOUT):
         raise ValueError("registration generation changed during recovery; check it again")
     if current.get("doctorReplacement"):
         return repair_baseline(registry, current, timeout=timeout)
+    if current["provider"] == "users" and callable(getattr(registry.adapter, "health", None)):
+        health = registry.adapter.health()
+        if health["state"] == "draining":
+            return True, "abandoned attempts retired; service remains drained" if recovered else "no abandoned attempts; service remains drained", recovered
     try: registry.inspect(current)
     except (OSError, ValueError):
         ok, reason, _ = repair_baseline(registry, current, timeout=timeout)
@@ -311,9 +323,17 @@ def target(mac, profile, provider, action, *, registry=None):
             state, reason = ("unavailable" if refusal[0] else "busy"), refusal[1]
         elif state == "pending": reason = "registration is pending explicit provider verification"
         elif details["probe"]: reason = details["probe"]["reason"]
-    return {**result, **details, "state": state, "reason": reason, "registration": registration,
+    service_health = {}
+    next_command = next_for(mac["name"], item["provider"], profile, registration, details)
+    if action == "check" and item["provider"] == "users":
+        from .isolated_execution import local_provider_health
+        health = local_provider_health("users")
+        service_health = {"serviceHealth": health}
+        if health["state"] != "available" and not details.get("attempts"):
+            next_command = "qk farm users setup --host here"
+    return {**result, **details, **service_health, "state": state, "reason": reason, "registration": registration,
             "diskMarginGiB": placement.get("diskMarginGiB"), "observationTime": time.time(), "attemptIds": ids,
-            "nextCommand": next_for(mac["name"], item["provider"], profile, registration, details)}, int(not ok)
+            "nextCommand": next_command}, int(not ok)
 
 
 def main(argv):
@@ -361,6 +381,9 @@ def main(argv):
             print(f"  baseline identity: {found['baselineIdentity'] or 'unknown'}; disk margin: "
                   f"{found['diskMarginGiB'] if found['diskMarginGiB'] is not None else 'unknown'} GiB")
             print(f"  observed at: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(found['observationTime']))}")
+        if found.get("serviceHealth"):
+            service = found["serviceHealth"]
+            print(f"  service: {service['state']} — {service['reason']}; version {service.get('serviceVersion', 'unknown')}")
         if found.get("probe"):
             observation = found["probe"]
             print(f"  probe: {observation['state']} — {observation['reason']}; tool {observation['toolVersion'] or 'unknown'}; "

@@ -3363,15 +3363,75 @@ world-readable machine files, installed software and machine policy survive acro
 Choose `clean-vm` when these conditions must also be fresh. An existing dedicated login can
 run ordinary reviewed work but does not satisfy `clean-user`.
 
-The local provider client, native pilot driver and service lifecycle are provided as source.
-Queuekeeper does not install or sign the service. An operator must separately review the native
-account operations and prepare an approved system service deployment. The client recognises
-only the root-owned `org.queuekeeper.clean-users.sock` in `/Library/PrivilegedHelperTools`.
-The service must have a root-owned policy and private ledger, and authorise the kernel-authenticated
-supervisor UID against the receiving Mac's current attempt journal. The job's UID cannot use
-that service. There is no password, project-supplied account or generic privileged command.
-Without the service the provider stays unavailable. Remote isolated dispatch, spare pools and
-GUI work are outside this initial on-demand local interface.
+The optional local service uses the root-owned `org.queuekeeper.clean-users.sock` in
+`/Library/PrivilegedHelperTools`. Its private policy authorises the kernel-authenticated
+supervisor UID against the receiving Mac's current attempt journal. The job UID cannot
+use the service. There is no password, project-supplied account or generic privileged
+command. Without the service the provider stays unavailable. Remote isolated dispatch,
+spare pools and GUI work are outside this on-demand local interface.
+
+#### Package and approve the local service
+
+Use `plugins/mac-desktop/src/queuekeeper_mac_desktop/clean_user_deployment.py` from a
+reviewed Queuekeeper release or commit as the deployment tool. An operator or distributor
+supplies a reviewed, relocatable macOS Python 3.14 or newer runtime with its dependencies and
+`bin/python3` executable. The runtime tree must contain ordinary files and directories
+(the packager refuses symbolic links); it must run at the installed location without
+Homebrew, user site packages or external user-writable libraries. Review its provenance
+and license independently. The following commands use `DEPLOY` for the absolute path to
+the tool. Staging and inspection need neither privileges nor signing credentials.
+
+```sh
+python3 -I -S "$DEPLOY" stage /path/to/reviewed/queuekeeper /path/to/runtime clean-users.zip
+python3 -I -S "$DEPLOY" inspect clean-users.zip
+```
+
+The distributor signs the exact archive with a dedicated, explicitly approved signing key.
+For instance, using an operator-provisioned RSA key and its corresponding PEM public key:
+
+```sh
+/usr/bin/openssl dgst -sha256 -sign /path/to/deployment-signing-key.pem -out clean-users.sig clean-users.zip
+/usr/bin/shasum -a 256 /path/to/deployment-public-key.pem
+```
+
+Keep the private signing key with the distributor. The administrator establishes the public
+key's SHA-256 fingerprint through an independent trusted channel. The tool does not discover
+or use a personal Apple signing identity. This detached signature authenticates the entire
+archive, including the runtime and bootstrap. The administrator must separately review any
+macOS executable signing and Gatekeeper requirements for the supplied runtime. Use a reviewed
+runtime from its distributor and obtain any required macOS approval before proceeding. This
+installation uses the normal administrator-authorized system LaunchDaemon mechanism.
+
+Generate a policy on the target disposable installation (replace the UID, group, registry,
+OS and runtime versions with the observed values). The supervisor is the dedicated ordinary
+Queuekeeper operator. The UID range must be unassigned and set aside for this service.
+
+```sh
+python3 -I -S "$DEPLOY" policy --supervisor-uid 501 --supervisor-group 20 --registry "/path/to/environments.json" --uid-min 60000 --uid-max 60999 --pool cli-tests --capacity 1 --os macos-26.2 --toolchain python-3.14.2 > clean-users-policy.json
+python3 -I -S "$DEPLOY" plan clean-users.zip clean-users.sig /path/to/deployment-public-key.pem clean-users-policy.json --signer-sha256 TRUSTED_FINGERPRINT
+```
+
+Review the physical host, exact archive and signature digests, public key fingerprint,
+version, file manifest, policy, fixed paths and LaunchDaemon definition in the plan.
+The operator then copies the reviewed deployment tool to a root-controlled location and
+uses an independently trusted root-controlled Python 3.14 interpreter. In the examples
+below `ROOT_PYTHON` and `ROOT_DEPLOY` name those absolute paths. Do not run a project
+checkout's launcher or an unreviewed interpreter as administrator. After explicit approval:
+
+```sh
+sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" apply clean-users.zip clean-users.sig /path/to/deployment-public-key.pem clean-users-policy.json --signer-sha256 TRUSTED_FINGERPRINT --approve PLAN_ID
+sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" status
+```
+
+Apply snapshots the inputs in a private directory, repeats signing and policy checks and
+requires the reviewed plan ID. It refuses an existing unrelated deployment or launchd label.
+The status command reads the installed receipt and checks every file, policy and service
+state. It does not create accounts. Use `qk farm users setup --host here --json` for read-only service health from the
+supervisor (exit 78 when unavailable). Ordinary `qk doctor --check-only` includes local deployment health for clean-user lanes.
+The profile-specific `qk doctor --isolation --host here --provider users --profile cli-v1 --check-only` also reports deployment health and next
+actions; an incompatible service version requires local deployment review.
+Registration stays pending until explicit profile verification. Only an explicit verification
+or disposable probe creates a qualification account.
 
 **Operator-approved disposable pilot.** Perform this only on a separate disposable macOS
 installation with synthetic accounts and no personal, synchronised or production data. Obtain
@@ -3383,26 +3443,39 @@ and no pre-created spares. Confirm the service's own disposable qualification es
 contract and retires its synthetic account. Register and verify locally as the operator.
 
 ```sh
-qk farm users add cli-v1 --host here --pool cli-tests --ownership managed --capacity 2 --network none
+qk farm users add cli-v1 --host here --pool cli-tests --ownership managed --capacity 1 --network none
+qk farm users verify cli-v1 --host here
 qk farm users list --host here --json
 qk doctor --isolation --host here --provider users --profile cli-v1 --probe
 ```
 
 Use the actual profile's approved network policy and supported contract. In a synthetic project
-with a committed `clean-user:cli-v1` test lane, start two separate direct runs through the trusted
-launcher and check their actual UID, effective groups, directory UUID, private home and temp files.
+with a committed `clean-user:cli-v1` test lane, use the marker script in
+[the integrated qualification runbook](#qualifying-isolated-gates-on-dedicated-macs).
+Commit `fail-pilot`, run `qk run --here account`, remove `fail-pilot` in a new commit, and run
+`qk run --here account` again. Compare the actual UID, effective groups, directory UUID, private
+home and temp files across the two attempts.
 Check that neither can access a synthetic supervisor credential or its SSH agent. Check that the
 first run's preferences are absent in the second account. Stop one workload with a descendant
 process and confirm that the service cannot retire it until every assigned process and session
 has ended. Interrupt a create and a retirement, restart the service, and run the explicit doctor
 repair on the original host. Confirm exact identity matching, absence after retirement and no
-published pass from uncertain disposal. Exercise changed UID, secure token, admin, logged-in,
-protected and symlinked-home refusals using the service's synthetic fault interface. Record the
+published pass from uncertain disposal. The automated synthetic tests exercise changed UID, secure token, administrator, logged-in,
+protected and symlinked-home refusals. Record the
 macOS, service and toolchain versions, results, outstanding accounts and any quarantined leases.
 These live checks have not been conducted by Queuekeeper's automated tests.
 
-To disable the pilot, pause the registration to stop new reservations, and let supervised work
-finish. Check the journal and use repair for any abandoned attempts before unregistering.
+To disable the pilot, the deployment tool's `drain` action refuses new claims and
+qualifications while leaving recovery requests available. Every lifecycle action without
+`--approve` prints its own plan; review and apply that ID explicitly. Start with:
+
+```sh
+sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" drain
+sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" drain --approve DRAIN_PLAN_ID
+```
+
+Pause the registration to stop new reservations and let supervised work finish. Check the
+journal and use repair for any abandoned attempts before unregistering.
 
 ```sh
 qk farm users pause cli-v1 --host here
@@ -3412,10 +3485,33 @@ qk farm users remove cli-v1 --host here
 ```
 
 Keep the service and ledger available until every account has been independently confirmed
-retired and every reservation released. Then disable and remove the operator-installed service
-using its reviewed deployment procedure; keep its evidence. Never delete an account by guessing
-its short name or remove a ledger to force admission. Native work and VM-only installations do
-not need the service.
+retired and every reservation released. Once all registrations have been removed, disable or remove:
+
+```sh
+sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" remove
+sudo "$ROOT_PYTHON" -I -S "$ROOT_DEPLOY" remove --approve REMOVE_PLAN_ID
+```
+
+`disable` uses the same retirement checks, stops the service and keeps the installed files.
+`resume` can restart a confirmed disabled installation after separate approval. If launchd
+or the helper stopped unexpectedly, use `recover` with its separately reviewed `--approve`
+plan ID. This confirms the old launchd service stopped and the stale socket is the recorded
+incarnation with no listener. It restarts in draining mode, preserving active and quarantined
+records for explicit doctor repair. `remove`
+checks the private service and native journals, the supervisor journal and actual native
+absence before stopping the process and removing the confirmed files. It retains the
+account journals and deployment evidence. Never delete an account by guessing its short
+name or remove a ledger to force admission. For an upgrade or rollback, drain and remove
+first, stage and sign the desired version, generate fresh pool generations preserving
+supervisor and UID range, and use the preceding `plan` and `apply` commands with
+`--replaces PREVIOUS_DEPLOYMENT_PLAN_ID`. Repeat qualification before registering live work.
+If installation stops before launchd starts, repeat the identical approved apply to fill
+missing files only when the receipt matches and the service journals are empty. An
+interrupted removal can repeat its recorded remove approval. If status reports an
+unrecognized or altered component, keep all artifacts and journals for explicit operator
+reconciliation. Do not retry with a different artifact or manually unlink the socket
+until service and account state have been checked.
+Native work and VM-only installations do not need the service.
 
 ### Diagnosing environments
 
