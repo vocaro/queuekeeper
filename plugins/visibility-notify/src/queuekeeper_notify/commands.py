@@ -30,6 +30,7 @@ def status(as_json=False, out=print):
         out(f"  {'on ' if off is None else 'off'}  {name}  {described}" + (f"\n       off: {off}" if off else ""))
         for key in sorted(config):
             if key != "enabled": out(f"       {key}: {HIDDEN}")
+    out(f"dashboard URL: {HIDDEN if found.get('dashboardURL') else '(unset)'}")
     out(f"settings: {visibility.settings_path()}, under \"notify\"")
     out(f"log: {deliver.log_path()}")
     return 0
@@ -67,7 +68,7 @@ def test(repository, only=None, out=print):
     """Send a notice that says it is a test through each channel that is on, or through only, and say how each
     went: 0 when every one sent it, 1 when one refused it or none is on."""
     found = deliver.settings()
-    notice = rules.test_notice(repository, time.time())
+    notice = deliver.with_dashboard_link(rules.test_notice(repository, time.time()), found)
     names = [only] if only else channels.available()
     failed = sent = 0
     for name in names:
@@ -92,6 +93,8 @@ def test(repository, only=None, out=print):
 def main(argv, project=None):
     parser = argparse.ArgumentParser(prog="qk notify", description=HELP)
     operations = parser.add_subparsers(dest="operation", required=True)
+    dashboard = operations.add_parser("dashboard-url", help="set the HTTPS dashboard origin for alert links; omit to clear")
+    dashboard.add_argument("url", nargs="?")
     operations.add_parser("status", help="list each rule and channel, and whether it is on").add_argument(
         "--json", action="store_true")
     operations.add_parser("enable", help="turn a rule or a channel on").add_argument("name")
@@ -114,6 +117,15 @@ def main(argv, project=None):
     args = parser.parse_args(argv)
     root = Path(project or ".").resolve()
     try:
+        if args.operation == "dashboard-url":
+            origin = deliver.dashboard_origin(args.url) if args.url is not None else None
+            def change(found):
+                notify = visibility.section(found, "notify")
+                if origin: notify["dashboardURL"] = origin
+                else: notify.pop("dashboardURL", None)
+            visibility.update(change)
+            print("dashboard URL is set" if origin else "dashboard URL is removed")
+            return 0
         if args.operation == "status": return status(args.json)
         if args.operation in ("enable", "disable"):
             switch(args.name, args.operation == "enable")

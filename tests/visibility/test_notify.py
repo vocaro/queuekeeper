@@ -916,6 +916,19 @@ class Command(Settings, unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("notify has no rule or channel named nope", errors)
 
+    def test_dashboard_links_require_an_https_origin_and_carry_only_the_event_id(self):
+        for invalid in ("http://example.test", "https://user:secret@example.test", "https://example.test/private",
+                        "https://example.test/?secret=x", "https://example.test/#fragment"):
+            self.assertEqual(self.command("dashboard-url", invalid)[0], 2)
+        self.assertEqual(self.command("dashboard-url", "https://queue.example.test:8750/")[0], 0)
+        notice = {**NOTICE, "event": {"id": "123-abc", "entry": "private-subject"}}
+        linked = deliver.with_dashboard_link(notice, deliver.settings())
+        self.assertEqual(linked["dashboardURL"], "https://queue.example.test:8750/event/123-abc")
+        self.assertTrue(linked["body"].endswith(linked["dashboardURL"]))
+        self.assertNotIn("private-subject", linked["dashboardURL"])
+        self.assertEqual(self.command("dashboard-url")[0], 0)
+        self.assertEqual(deliver.with_dashboard_link(notice, deliver.settings()), notice)
+
     def test_set_takes_json_or_text_and_unset_removes_it(self):
         self.assertEqual(self.command("set", "command", "argv", '["echo", "hi"]')[0], 0)
         self.assertEqual(self.command("set", "webhook", "url", "https://example.invalid/h")[0], 0)

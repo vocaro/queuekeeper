@@ -7,6 +7,7 @@ import http.server
 import io
 import json
 import os
+import ssl
 from pathlib import Path
 import shutil
 import subprocess
@@ -1412,6 +1413,64 @@ class Served(Fixture):
             self.assertNotIn(b"project", body)
         for host in ("localhost", f"localhost:{self.port}", f"127.0.0.1:{self.port}", f"[::1]:{self.port}"):
             self.assertEqual(self.get("/api/repositories", host=host)[0], 200, host)
+
+    def test_https_requires_the_password_on_every_read_path_and_resolves_event_links(self):
+        cert, key, password = (self.base / name for name in ("cert.pem", "key.pem", "password"))
+        # Use a disposable certificate only for this test.
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-keyout", str(key), "-out", str(cert)],
+                       check=True, capture_output=True)
+        password.write_text("long-unique-password-for-test")
+        password.chmod(0o600)
+        access = server.protected(cert, key, password, "localhost")
+        protected = server.make([self.repo], port=0, access=access)
+        self.addCleanup(protected.server_close)
+        self.addCleanup(protected.shutdown)
+        threading.Thread(target=protected.serve_forever, daemon=True).start()
+        context = ssl.create_default_context(cafile=str(cert))
+        context.check_hostname = False  # the fixture's self-signed certificate has no SAN
+        port = protected.server_address[1]
+        event = events.emit(mq.Queue(self.repo).directory, "entry.failed", entry="example")
+        address = "/event/" + event["id"]
+
+        def read(path, credentials=None, method="GET", host="localhost"):
+            connection = http.client.HTTPSConnection("localhost", port, context=context)
+            try:
+                headers = {"Host": host}
+                if credentials: headers["Authorization"] = credentials
+                connection.request(method, path, headers=headers)
+                response = connection.getresponse()
+                return response.status, dict(response.getheaders()), response.read()
+            finally:
+                connection.close()
+
+        for path in ("/", "/api/repositories", "/api/r/project/panel/logs", "/static/app.js",
+                     "/panels/queue.js", address):
+            status, headers, body = read(path)
+            self.assertEqual(status, 401, path)
+            self.assertIn("WWW-Authenticate", headers)
+            self.assertNotIn(b"project", body)
+        self.assertEqual(read("/api/repositories", "Basic incorrect")[0], 401)
+        valid = access[1].decode()
+        self.assertEqual(read("/api/repositories", valid, host="foreign.example")[0], 403)
+        self.assertEqual(read("/", valid)[0], 200)
+        self.assertEqual(read("/api/repositories", valid, method="POST")[0], 405)
+        self.assertEqual(read("/api/repositories", valid, method="HEAD")[0], 200)
+        status, headers, body = read(address, valid)
+        self.assertEqual((status, headers["Location"]), (303, "/r/project/queue?entry=example"))
+        self.assertEqual(read("/event/no-such-event", valid)[0], 404)
+        held = events.emit(mq.Queue(self.repo).directory, "queue.held", why="owner decision")
+        self.assertEqual(read("/event/" + held["id"], valid)[1]["Location"], "/r/project/queue")
+        stuck = events.emit(mq.Queue(self.repo).directory, "gate.stuck", role="batch")
+        with patch.object(repository.Repository, "snapshot", return_value={
+                "round": {"round": "active-round", "gates": {"batch": {"began": stuck["time"] - 1}}}}):
+            self.assertEqual(read("/event/" + stuck["id"], valid)[1]["Location"],
+                             "/r/project/queue?gate=batch&round=active-round")
+        with patch.object(repository.Repository, "snapshot", return_value={"round": None}):
+            self.assertEqual(read("/event/" + stuck["id"], valid)[1]["Location"], "/r/project/activity")
+        password.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "readable only"):
+            server.protected(cert, key, password, "localhost")
 
     def test_nothing_but_reading_is_answered(self):
         for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
