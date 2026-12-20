@@ -1581,15 +1581,17 @@ def log_slow_listing(command, took, outcome, timeout, directory=None):
             except (OSError, subprocess.SubprocessError): return None
         line["pressure"] = quick(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"])
         line["swap"] = quick(["sysctl", "-n", "vm.swapusage"])
-        states = quick(["ps", "-A", "-o", "pid=,stat=,etime=,comm="])
+        states = quick(["ps", "-A", "-o", "pid=,stat=,etime=,wchan=WAIT_CHANNEL__________,comm="])
         if states is not None:
-            rows = [row for row in (text.split(None, 3) for text in states.splitlines())
-                    if len(row) == 4 and row[0].isdigit()]
+            rows = [row for row in (text.split(None, 4) for text in states.splitlines())
+                    if len(row) == 5 and row[0].isdigit()]
             line["processes"] = len(rows)
-            line["uninterruptible"] = [" ".join(row) for row in rows if "U" in row[1]][:SLOW_LISTING_KEPT]
+            waiting = [row for row in rows if "U" in row[1]][:SLOW_LISTING_KEPT]
+            line["uninterruptible"] = [" ".join([*row[:3], row[4]]) for row in waiting]
+            line["uninterruptibleWaitChannels"] = {row[0]: row[3] for row in waiting}
             names = {}
             for row in rows:
-                if elapsed(row[2]) <= took + 5: names[Path(row[3]).name] = names.get(Path(row[3]).name, 0) + 1
+                if elapsed(row[2]) <= took + 5: names[Path(row[4]).name] = names.get(Path(row[4]).name, 0) + 1
             line["startedDuring"] = dict(sorted(names.items(), key=lambda item: -item[1])[:SLOW_LISTING_KEPT])
         path = (directory or admission_directory()) / SLOW_LISTING_LOG
         data = (json.dumps(line) + "\n").encode()
