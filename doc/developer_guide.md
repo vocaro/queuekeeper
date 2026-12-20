@@ -128,6 +128,10 @@ so the sender can reattach after a dropped connection.
 
 ### Lane isolation
 
+The [operator qualification matrix](isolation_qualification.md) records synthetic coverage
+and outstanding live measurements. The [dedicated Mac pilot](user_guide.md#qualifying-isolated-gates-on-dedicated-macs)
+uses the same registration, admission, execution and recovery interfaces as the routine gate.
+
 [Requiring a clean user or VM](user_guide.md#requiring-a-clean-user-or-vm) describes the contract.
 `isolation.declarations` checks the lane objects before `config.parse` imports any plugin.
 Keep these checks data-only. In particular, an ordinary group runs its members under one

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import host_isolation
 from queuekeeper import cli, environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, merge_queue, offload_host as host, remote, resources
-from test_support.environments import AdmissionMac, Provider
+from test_support.environments import AdmissionMac, Provider, DEFINITION
 from queuekeeper import isolation_receipts
 
 
@@ -57,7 +57,7 @@ class Receiver(Provider):
     def create(self, attempt, *, timeout):
         self.step("create", timeout)
         self.resource = {"name": attempt["name"], "marker": attempt["marker"],
-                         "identity": "synthetic-incarnation", "state": "stopped"}
+                         "identity": "synthetic-" + attempt["id"], "state": "stopped"}
         return self.resource["identity"]
 
     def observe(self, attempt, *, timeout):
@@ -100,7 +100,7 @@ class Receiver(Provider):
     def collect_workload(self, attempt, *, timeout):
         self.compare(attempt)
         self.step('collect', timeout)
-        directory = self.directory / 'project/.build/queuekeeper/install'
+        directory = self.directory / 'project/.build/queuekeeper' / self.workload.lane
         files = execution.collect_files(directory, root=self.directory)
         if self.write_back: files['../project-tracked'] = b'overwrite'
         if self.missing: files.pop('source.json', None)
@@ -246,6 +246,49 @@ def register():
         self.assertEqual(receipt['tests']['executed'], 1)
         self.assertFalse((self.root / 'seen').exists())
         self.assertEqual(self.backend.events.count('dispose'), 1)
+
+    def test_mixed_queue_receipts_use_fresh_instances_and_never_touch_the_host(self):
+        user_key = ("users", "cli-v1")
+        user = self.registry.find(self.registry.change("add", *user_key, DEFINITION), user_key)
+        self.project["lanes"]["account"] = {**self.project["lanes"]["install"],
+                                              "isolation": {"kind": "clean-user", "profile": "cli-v1"}}
+        self.project["lanes"]["gate"] = {"command": ["true"]}
+        self.project["queue"]["lanes"] = ["gate", "account", "install"]
+        (self.root / "queuekeeper.json").write_text(json.dumps(self.project))
+        self.commit(self.root)
+
+        def placement(lanes, name, **options):
+            item = user if lanes[name]["isolation"]["kind"] == "clean-user" else self.first
+            return remote.EnvironmentPlacement([(0, 0, self.mac, item)], [], [])
+
+        original = dict(self.backend.original)
+        with patch.object(remote, "isolated_placement", side_effect=placement), \
+                contextlib.redirect_stdout(StringIO()), host_isolation.unrecorded():
+            required = merge_queue.check_landing(self.root, self.project, self.project, lambda: ["work.py"])
+            self.assertEqual(set(required), {"account", "install"})
+            records = []
+            for name in ("account", "install", "account"):
+                dispatch = str(len(records) + 1) * 32
+                status = execution.queue_main(str(self.root), str(cli.TOOLKIT_ROOT), name,
+                                              str(required[name]), dispatch, "{}")
+                self.assertEqual(status, 0, self.backend.output)
+                record = json.loads(isolation_receipts.path_of(self.root, dispatch).read_text())
+                self.assertEqual(record["requested"], str(required[name]))
+                self.assertEqual(record["actual"], record["requested"])
+                self.assertEqual(record["cleanup"], "confirmed")
+                self.assertEqual(record["state"], "released")
+                self.assertEqual(record["parentId"], self.mac["id"])
+                self.assertEqual(record["tests"]["executed"], 1)
+                self.assertEqual(self.backend.markers.count("test"), 1)
+                records.append(record)
+        attempts = self.registry.read()["attempts"].values()
+        self.assertEqual(len({attempt["identity"] for attempt in attempts}), 3)
+        self.assertEqual(len({record["attempt"] for record in records}), 3)
+        self.assertEqual(self.backend.events.count("create"), 3)
+        self.assertEqual(self.backend.events.count("dispose"), 3)
+        self.assertEqual(self.backend.original, original)
+        self.assertFalse((self.root / "seen").exists())
+        self.assertFalse((self.root / ".build").exists())
 
     def test_wrong_result_and_write_back_have_no_verdict_and_dispose(self):
         self.backend.wrong = True

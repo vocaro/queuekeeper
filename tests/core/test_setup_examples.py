@@ -1,4 +1,5 @@
 """The project configurations agents copy from the setup instructions must be usable."""
+import json
 from pathlib import Path
 import re
 import sys
@@ -17,6 +18,8 @@ class SetupExamples(unittest.TestCase):
         # The user guide demonstrates the core; the README demonstrates iOS with the Apple plugin.
         # The json queuekeeper.json tag identifies whole configurations among fragments and --json results
         # that may also give schemaVersion (vocaro/queuekeeper#272).
+        schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())
+        isolation = schema["properties"]["lanes"]["additionalProperties"]["properties"]["isolation"]
         for name, plugins in EXAMPLE_PLUGINS.items():
             with self.subTest(name=name):
                 examples = re.findall(r"^```json queuekeeper\.json[ \t]*\n(.*?)^```",
@@ -29,6 +32,15 @@ class SetupExamples(unittest.TestCase):
                         if project.get("integration", "direct-main") == "direct-main":
                             self.assertIn("gate", project["lanes"])
                         self.assertEqual(project["plugins"], plugins)
+                        for lane in project["lanes"].values():
+                            if "isolation" not in lane:
+                                continue
+                            request = lane["isolation"]
+                            self.assertEqual(set(request), set(isolation["required"]))
+                            self.assertIn(request["kind"], isolation["properties"]["kind"]["enum"])
+                            profile = isolation["properties"]["profile"]
+                            self.assertRegex(request["profile"], profile["pattern"])
+                            self.assertLessEqual(len(request["profile"]), profile["maxLength"])
 
     def test_a_docs_only_change_to_a_setup_document_runs_this_module(self):
         # A docs-only landing skips the gate, so each document this module reads must name its lane
