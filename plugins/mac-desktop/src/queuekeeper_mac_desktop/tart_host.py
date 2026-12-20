@@ -150,7 +150,7 @@ def probe(executable, origin, network):
     help_text = command([resolved, "--help"])
     capabilities = [name for name in REQUIRED_COMMANDS if re.search(r"(?m)^\s+" + name + r"\s", help_text)]
     options = command([resolved, "run", "--help"])
-    flags = [flag for flag in ("--no-graphics", "--net-fd", "--net-softnet", "--provisioning-opts", "--vsock-socket")
+    flags = [flag for flag in ("--no-graphics", "--net-fd", "--net-softnet", "--provisioning-opts", "--vsock-socket", "--dir")
              if re.search(re.escape(flag) + r"(?:\s|[=,]|$)", options)]
     required_flag = "--net-softnet" if network == "outbound" else "--net-fd"
     if set(capabilities) != set(REQUIRED_COMMANDS) or any(flag not in flags for flag in ("--no-graphics", required_flag)):

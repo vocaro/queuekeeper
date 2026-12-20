@@ -1640,31 +1640,109 @@ both receiving host validators require absolute system-library load paths for
 this version and verify its code signature and pinned digest. Manual runner
 versions continue to use their existing recipe contract.
 
-The native probe reports the existing typed protocol only when all observations
-are affirmative. It reads the dedicated login and local user inventory, counts
-rows in recognized account and TCC databases through immutable read-only SQLite
-connections, examines the visible file keychains through Security, and checks the
-console, mounts and interface addresses. Unknown or denied facts produce an
-allowlisted, sanitized refusal. The parent independently checks the OS, Xcode,
-Python, standard effective identity, artifact and disconnected socket. No raw
-account, key or database record is transported. The narrow native probe cannot
-yet establish the state of a second interactive user's private store, an
-unobservable data-protection keychain, an inaccessible privacy store, or a
-database with outstanding write journals. These cases remain pending; a live
-operator qualification is still required.
+The packaged `qk-cli-2` runner reports scoped native observations separately
+through `baseline-diagnostics`. Its `baseline-probe` still implements the original
+typed qualification protocol and refuses when any fact is unavailable. It verifies
+the executing standard identity against the local directory record and effective
+groups, queries the visible file keychains through Security without exporting
+keys, and checks the primary console, filesystem mounts and interface addresses.
+It does not read the private Accounts or TCC databases. The independent parent
+checks the OS, Xcode, Python, artifact and disconnected socket. No account, key or
+database records are transported. The older `qk-cli-1` runner is retired.
 
 `--prepare-template` uses the existing setup journal to copy a stopped original
 into a generated managed candidate. Its private origin record pins the source
-fingerprint, recipe and directory incarnation. `--prepare-runner` only accepts an
-owned, stopped candidate and the host-local, separately built artifact pinned by
-its private recipe. It retains admission through boot, private guest-agent
-transfer, verification and shutdown. The installer receives bounded bytes on
-stdin and uses an exclusive publication in the standard guest login's home. An
-already installed artifact with the same digest is accepted; different bytes,
-symlinks or unsafe ownership are refused. The bootstrap, licensing and approvals
-remain attended. Neither action publishes a ready generation. The existing
-disposable qualification is the sole activation path. A lost stop retains the
-setup charge for recovery.
+fingerprint, recipe and directory incarnation. `--prepare-bootstrap` accepts an
+owned stopped candidate or refuses. It pins the operator's private artifact
+manifest, copies only reviewed local bytes into an owned staging directory and
+attaches that directory read-only during one explicitly attended, disconnected
+Tart boot. The operator applies the plan at the receiving Mac's console. There is
+no RPC prerequisite for this boot. Agent, Python and Xcode installers remain
+operator-reviewed, and the guest's local accounts, licensing and launch daemon
+approval are attended operations. The generated daemon runs only RPC under the
+standard test account. The reviewed bytes and daemon digest are recorded as
+offered materials after the stopped candidate is confirmed; this is not an
+installation or qualification receipt.
+
+The stage journal binds the temporary directory and candidate to their concrete
+incarnations. Stopped recovery fences an interrupted supervisor using the
+existing boot identity and removes only the confirmed staging directory. An
+unconfirmed stop retains the charge. `--prepare-runner` validates the standard
+RPC login, installed agent and daemon digests when attending bootstrap was used,
+OS and Xcode builds, Xcode first-launch status, and Python before sending bounded
+runner bytes through the private guest-agent socket. The guest installer publishes
+the approved runner exclusively in the standard guest login's home. The host
+checks its installed digest, dependencies and signature before reading scoped
+diagnostics. For the staged RPC daemon it confirms the native runner's direct
+parent executable path as well. A differently installed runner, a symlink or
+unsafe ownership is refused. Neither preparation action activates a baseline;
+the disposable qualification remains the sole activation path.
+
+##### Native CLI observation limits
+
+The existing protocol requires a standard login and affirmative evidence for
+guest-wide personal accounts, reusable signing keys, pre-consent or signed-out
+state, GUI grants and absence of a console. These properties cannot be established
+together by a standard, disconnected macOS process using the documented interfaces
+available to this implementation:
+
+- Apple documents the initial local user as an administrator and a standard
+  account as one created by an administrator. Even managed Setup Assistant
+  configuration of a standard account requires a managed administrator. A second
+  local login is therefore normal; its existence neither proves nor disproves
+  personal accounts. Apple documents Apple Account and Internet Accounts state
+  in each login's System Settings, rather than an aggregate standard-process
+  inventory. The [local account guide](https://support.apple.com/en-ie/guide/mac-help/mchl3e281fc9/27/mac/27),
+  [managed account configuration](https://support.apple.com/en-bw/guide/deployment/depca092ad96/web),
+  [Apple Account sign-in](https://support.apple.com/guide/mac-help/sign-in-to-your-apple-account-mchla99dc8da/mac)
+  and [Internet Accounts](https://support.apple.com/en-gb/guide/mac-help/mh35565/27/mac/27)
+  scope the supported observations.
+- The data-protection keychain separates keys and credentials by app access
+  groups. Security queries can enumerate the groups authorized for the calling
+  code, not arbitrary other app groups. Apple also documents that the
+  data-protection keychain is only available in a user login context, unlike a
+  daemon. An empty file-keychain query cannot prove the absence of keys in these
+  other domains. See [TN3137 on macOS keychains](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains?changes=_9_5&language=objc)
+  and [keychain access-group scope](https://developer.apple.com/documentation/security/ksecattraccessgroup).
+- Accessibility authorization is an observation of the calling process,
+  screen-capture authorization has a process-scoped preflight, and automation
+  is subject to the user's privacy controls. These cannot establish guest-wide
+  authorization history. Apple requires explicit authorization for access to
+  protected data and automation. See [Accessibility trust](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions?changes=_6),
+  [Screen Capture preflight](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29),
+  and [macOS app data access protections](https://support.apple.com/en-mide/guide/security-pdf/secddd1d86a6/1/web/1).
+- The documented console-user API may report no value on either an error or
+  absence of a user, and it only covers the primary console. It cannot establish
+  absence of other or fast-switched sessions. See
+  [SCDynamicStoreCopyConsoleUser](https://developer.apple.com/documentation/systemconfiguration/scdynamicstorecopyconsoleuser%28_%3A_%3A_%3A%29).
+
+An independently pinned Apple restore image, disconnected host link, reviewed
+offline artifacts, recorded candidate generation and dedicated local setup are
+useful provenance. They establish which bytes were offered and who the observed
+RPC process runs as. They cannot establish that no process has generated or
+retained a private key, that no other app access group contains an identity, or
+that there has never been a privacy authorization. The packaged observer reports
+those facts as unknown and the existing protocol refuses them. Granting Full
+Disk Access or accessing private store formats would change privacy state or
+depend on unsupported implementation details and would still fail to provide the
+documented access-group inventory.
+
+The remaining decision for #584 is whether the product requires the existing
+guest-wide measured facts or a separately reviewed, narrower fresh-provisioning
+contract. For the former, obtain a supported macOS interface or vendor-confirmed
+observation mechanism that establishes all required scopes while preserving
+privacy and using a standard CLI workload identity. A disposable pilot could
+confirm RPC-only launch under the standard daemon account on earlier and current
+macOS, independently compare the primary-console reading with actual sessions,
+and check that a synthetic throwaway key belonging to a separate test-app access
+group is invisible to the runner. That last negative observation demonstrates
+the boundary; it must not be treated as absence. For the latter, owner approval
+would be required to define a distinct contract and its threat model before any
+activation: pin restore provenance, account creation and supplied offline bytes,
+exclude all unreviewed sources and network activity, and state exactly which
+properties remain unmeasured. A provenance record alone cannot publish the
+existing guest-wide protocol. Real qualification and any such experiment require
+the separately approved disposable equipment in #569.
 
 For [#586](https://github.com/vocaro/queuekeeper/issues/586), extend the same
 `guest_runner/main.swift` command dispatcher with the `desktop-v1` and
@@ -1675,8 +1753,8 @@ runner version when changing its binary or protocol, package all required source
 and keep the operator's review of the private recipe and delivery separate from
 ordinary project work. The CLI probe cannot advertise desktop capability.
 
-Use `mac_desktop.test_tart_runner` for the compiled synthetic protocol, private
-SQLite fixture, artifact build and exclusive staging tests, and
+Use `mac_desktop.test_tart_runner` for the compiled synthetic protocol, scoped
+observation fixture, artifact build and exclusive staging tests, and
 `mac_desktop.test_tart_baseline` for the owned candidate lifecycle. These tests never
 run the native observation functions against the real host or start a VM.
 

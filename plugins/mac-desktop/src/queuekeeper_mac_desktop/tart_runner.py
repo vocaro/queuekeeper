@@ -12,16 +12,18 @@ import subprocess
 import sys
 import tempfile
 
-RUNNER_VERSION = "qk-cli-1"
+RUNNER_VERSION = "qk-cli-2"
+RETIRED_RUNNER_VERSION = "qk-cli-1"
+QUALIFICATION_LIMIT = "guest-wide account, signing-key, privacy and console facts remain unobservable through supported standard-login interfaces"
 GUEST_PATH = "/Users/qk-test/.qk-guest"
 MAX_BYTES = 16 * 1024 * 1024
 SOURCE = Path(__file__).with_name("guest_runner") / "main.swift"
 FAILURES = frozenset({
     "use the dedicated standard qk-test login",
-    "confirm the dedicated guest has only the test login and its account store is accessible and empty",
-    "confirm the login and system keychains are unlocked and contain no private keys",
-    "confirm the privacy databases are accessible and contain no authorization entries",
-    "log out the guest console before qualifying this CLI runner",
+    "guest-wide personal accounts, data-protection keys and privacy grants cannot be verified through supported standard-login interfaces; inspect baseline-diagnostics",
+    "guest-wide reusable signing keys are unobservable through the available keychain access groups",
+    "guest-wide privacy grants are not observable through supported process-scoped interfaces",
+    "the primary console observation cannot establish absence of other console sessions",
     "remove guest filesystem shares and resolve unknown mounts",
     "disconnect the guest network and remove non-link-local guest addresses",
 })
@@ -33,6 +35,25 @@ def refusal(stderr):
     if message.startswith(prefix) and message[len(prefix):] in FAILURES:
         return message
     return "guest baseline probe did not confirm permissions"
+
+
+def diagnostic(raw):
+    """Only these fixed, scoped observations can appear in an operator result."""
+    fields = {"testIdentity", "visibleFileKeysEmpty", "localMounts", "noRoutableAddresses", "transportParent"}
+    unknown = {"guestWidePersonalAccounts", "guestWideSigningKeys", "guestWidePrivacyGrants", "allConsoleSessions"}
+    try:
+        value = json.loads(raw)
+        if (not isinstance(value, dict)
+                or set(value) != fields | unknown | {"runnerVersion", "diagnosticProtocol", "primaryConsole"}
+                or value["runnerVersion"] != RUNNER_VERSION or type(value["diagnosticProtocol"]) is not int
+                or value["diagnosticProtocol"] != 1
+                or any(value[field] not in ("confirmed", "refused", "unknown") for field in fields)
+                or any(value[field] != "unknown" for field in unknown)
+                or value["primaryConsole"] not in ("loginwindow", "user-present", "unknown")):
+            raise ValueError()
+        return value
+    except (TypeError, ValueError):
+        raise ValueError("guest diagnostic response is unavailable or incompatible") from None
 
 
 def system_dependencies(output):

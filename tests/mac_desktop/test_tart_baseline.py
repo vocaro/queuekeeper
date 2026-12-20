@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import host_isolation
 from queuekeeper import farm, farm_vm, offload_host as host, remote, resources
-from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner
+from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap
 from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
 
@@ -181,6 +182,15 @@ class Baseline(PrivateMac):
                 if words == ("/usr/bin/id", "-Gn"): return "staff"
                 if words == ("/usr/bin/id", "-un"): return "qk-test"
                 if words[0] == "/usr/bin/env": return "True"
+                if words == ("/usr/bin/sw_vers", "-buildVersion"): return "24E248"
+                if words == ("/usr/bin/sw_vers", "-productVersion"): return "15.4"
+                if words[-1] == "-version": return "Xcode 16.3\nBuild version 16E140"
+                if words[-1] == "-checkFirstLaunchStatus": return ""
+                if words[-1] == "baseline-diagnostics":
+                    return json.dumps({"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+                        "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown", "primaryConsole": "loginwindow",
+                        "localMounts": "confirmed", "noRoutableAddresses": "confirmed", "transportParent": "unknown", "guestWidePersonalAccounts": "unknown",
+                        "guestWideSigningKeys": "unknown", "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"})
                 if words[0] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
                 if words[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)"
                 if words[0] == "/usr/bin/codesign": return ""
@@ -190,6 +200,7 @@ class Baseline(PrivateMac):
                 patch.object(baseline.wire, "call", return_value=SimpleNamespace(returncode=0, stdout=b"installed\n")) as send:
             result = self.apply(template=candidate, stage=True)
         self.assertEqual(result["action"], "attended")
+        self.assertEqual(result["diagnostics"]["guestWidePrivacyGrants"], "unknown")
         self.assertEqual(send.call_args.kwargs["data"], artifact.read_bytes())
         self.assertEqual(send.call_args.args[0][:4], [self.installation["executable"], "exec", "-i", candidate])
         self.assertEqual(self.registration(), previous)
@@ -199,6 +210,161 @@ class Baseline(PrivateMac):
         self.approve()
         self.assertIn("QK-owned", self.plan(stage=True)["reason"])
 
+    def bootstrap_fixture(self, candidate=None):
+        if candidate is None: candidate = self.apply(prepare=True)["candidate"]
+        self.recipe.update(template=candidate, runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH)
+        self.approve()
+        self.installation["runOptions"].append("--dir")
+        manifest = self.recipe_dir / (VM[1] + "-bootstrap.json")
+        agent = self.home / "approved-agent"
+        agent.write_bytes(b"synthetic approved agent")
+        python = self.home / "approved-python"
+        python.write_bytes(b"synthetic approved Python")
+        manifest.write_text(json.dumps({"agent": {"path": str(agent), "sha256": tart.digest(agent)},
+                                         "python": {"path": str(python), "sha256": tart.digest(python)}}))
+        manifest.chmod(0o600)
+        return candidate, agent
+
+    def test_offline_bootstrap_preserves_source_and_records_only_offered_artifacts(self):
+        self.apply()
+        previous = self.registration()
+        candidate, agent = self.bootstrap_fixture()
+        reviewed = self.plan(template=candidate, bootstrap=True)
+        self.assertEqual(reviewed["action"], "bootstrap")
+        self.assertNotIn(str(agent), json.dumps(reviewed))
+        def attended(plan, name, directory):
+            self.assertTrue(self.admitted)
+            self.assertEqual(name, candidate)
+            self.assertEqual(set(file.name for file in directory.iterdir()),
+                             {"tart-guest-agent", "python.pkg", tart_bootstrap.DAEMON_NAME})
+            self.assertEqual((directory / "tart-guest-agent").read_bytes(), agent.read_bytes())
+            daemon = plistlib.loads((directory / tart_bootstrap.DAEMON_NAME).read_bytes())
+            self.assertEqual(daemon["UserName"], "qk-test")
+            self.assertEqual(daemon["EnvironmentVariables"]["HOME"], "/Users/qk-test")
+            self.assertEqual(daemon["ProgramArguments"], [tart_bootstrap.AGENT_PATH, "--run-rpc"])
+            self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "attended_guest", side_effect=attended):
+            result = self.apply(template=candidate, bootstrap=True)
+        self.assertEqual(result["action"], "attended")
+        self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+        self.assertEqual(self.registration(), previous)
+        self.assertEqual((self.template / "disk.img").read_text(), "disk.img")
+        self.assertEqual(self.baselines.managed_origin(candidate, VM[1])["bootstrapArtifacts"], reviewed["artifacts"])
+        self.assertEqual(host.environment_reservations(4), (set(), False))
+
+    def test_restore_bootstrap_checks_installed_agent_and_prerequisites_before_transfer(self):
+        # Restore and attended material delivery have the same verification path
+        # as a copied template; no synthetic success asserts guest-wide state.
+        candidate = self.apply(template=None, ipsw="latest")["template"]
+        candidate, _ = self.bootstrap_fixture(candidate)
+        artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
+        artifact.write_bytes(b"synthetic compiled runner")
+        self.recipe["runnerSha256"] = tart.digest(artifact)
+        self.approve()
+        self.assertIn("attended", self.plan(template=candidate, stage=True)["reason"])
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "attended_guest"):
+            self.apply(template=candidate, bootstrap=True)
+        materials = self.baselines.managed_origin(candidate, VM[1])["bootstrapArtifacts"]
+        state = {"agent": "wrong", "python": "False", "xcode": False}
+        @contextlib.contextmanager
+        def running(plan, name):
+            self.assertTrue(self.admitted)
+            self.assertEqual(name, candidate)
+            def guest(*words):
+                if words == ("/usr/bin/id", "-u"): return "501"
+                if words == ("/usr/bin/id", "-Gn"): return "staff"
+                if words == ("/usr/bin/id", "-un"): return "qk-test"
+                if words[-1] == tart_bootstrap.AGENT_PATH:
+                    return state["agent"] + "  artifact"
+                if words[-1].endswith(tart_bootstrap.DAEMON_NAME):
+                    return materials[tart_bootstrap.DAEMON_NAME]["sha256"] + "  artifact"
+                if words[0] == "/usr/bin/env": return state["python"]
+                if words == ("/usr/bin/sw_vers", "-buildVersion"): return self.recipe["osBuild"]
+                if words == ("/usr/bin/sw_vers", "-productVersion"): return "15.4"
+                if words[-1] == "-version": return "Xcode 16.3\nBuild version 16E140"
+                if words[-1] == "-checkFirstLaunchStatus":
+                    if not state["xcode"]: raise ValueError("synthetic first launch incomplete")
+                    return ""
+                if words[0] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
+                if words[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)"
+                if words[0] == "/usr/bin/codesign": return ""
+                if words[-1] == "baseline-diagnostics":
+                    return json.dumps({"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+                        "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown", "primaryConsole": "loginwindow",
+                        "localMounts": "confirmed", "noRoutableAddresses": "confirmed", "transportParent": "confirmed",
+                        "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
+                        "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"})
+                self.fail("unexpected guest operation")
+            yield guest
+        with patch.object(self.baselines, "running_guest", side_effect=running), \
+                patch.object(baseline.wire, "call", return_value=SimpleNamespace(returncode=0, stdout=b"installed\n")) as send:
+            self.assertIn("agent or daemon differs", self.apply(template=candidate, stage=True)["reason"])
+            state["agent"] = materials[tart_bootstrap.FILES["agent"]]["sha256"]
+            self.assertIn("Python", self.apply(template=candidate, stage=True)["reason"])
+            state["python"] = "True"
+            self.assertIn("first launch", self.apply(template=candidate, stage=True)["reason"])
+            send.assert_not_called()
+            state["xcode"] = True
+            result = self.apply(template=candidate, stage=True)
+            self.assertEqual(result["diagnostics"]["guestWideSigningKeys"], "unknown")
+            self.assertEqual(result["diagnostics"]["transportParent"], "confirmed")
+            send.assert_called_once()
+        self.assertFalse(self.registration().get("verifiedAt"))
+        self.assertEqual(host.environment_reservations(4), (set(), False))
+        self.assertIn("qualificationLimit", self.plan(template=candidate))
+
+    def test_offline_bootstrap_drift_and_uncertain_shutdown(self):
+        candidate, agent = self.bootstrap_fixture()
+        request = dict(self.request, template=candidate, bootstrap=True)
+        plan = self.baselines.plan(request)
+        agent.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "plan changed"):
+            self.baselines.apply(request, tart.plan_id(plan))
+        self.assertFalse(self.registry.read().get("baselineSetups"))
+        agent.write_bytes(b"synthetic approved agent")
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "attended_guest", side_effect=baseline.GuestStopUncertain("uncertain")):
+            with self.assertRaises(baseline.GuestStopUncertain):
+                self.apply(template=candidate, bootstrap=True)
+        record = self.registry.read()["baselineSetups"][candidate]
+        self.assertTrue(self.baselines.bootstrap_owned(candidate, record["bootstrapDirectory"]))
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+        self.assertIn("interrupted", self.plan(template=candidate, bootstrap=True)["reason"])
+        recovery = {"profile": VM[1], "planId": None}
+        with patch.object(host, "output", return_value="new-boot"):
+            plan = self.baselines.recover(recovery)
+            self.assertEqual(plan["disposition"], "keep-candidate")
+            self.assertEqual(self.baselines.recover(dict(recovery, planId=tart.plan_id(plan)))["action"], "ready")
+        self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+        self.assertTrue(self.baselines.vm(candidate).is_dir())
+
+    def test_offline_bootstrap_preserves_older_manual_path(self):
+        candidate, _ = self.bootstrap_fixture()
+        self.discovery["platform"]["macOS"] = "12.7"
+        plan = self.plan(template=candidate, bootstrap=True)
+        self.assertEqual(plan["action"], "pending")
+        self.assertIn("macOS 13", plan["reason"])
+        self.assertIn("manual preparation", plan["reason"])
+        self.assertFalse(self.registry.read().get("baselineSetups"))
+
+    def test_offline_bootstrap_boots_with_only_private_read_only_share_and_disconnected_link(self):
+        candidate, _ = self.bootstrap_fixture()
+        plan = self.plan(template=candidate, bootstrap=True)
+        child = Mock()
+        child.wait.return_value = 0
+        child.poll.return_value = 0
+        directory = self.baselines.bootstrap_path(candidate)
+        with patch.object(baseline.subprocess, "Popen", return_value=child) as boot:
+            self.baselines.attended_guest(plan, candidate, directory)
+        argv = boot.call_args.args[0]
+        self.assertIn("--dir=bootstrap:" + str(directory) + ":ro", argv)
+        self.assertIn("--net-fd", argv)
+        self.assertNotIn("--net-softnet", argv)
+        self.assertNotIn("--no-graphics", argv)
+        self.assertEqual(len(boot.call_args.kwargs["pass_fds"]), 1)
+
     def test_stage_runner_missing_agent_and_uncertain_stop(self):
         candidate = self.apply(prepare=True)["candidate"]
         artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
@@ -207,7 +373,7 @@ class Baseline(PrivateMac):
                            runnerSha256=tart.digest(artifact))
         self.approve()
         with patch.object(self.baselines, "running_guest", side_effect=baseline.GuestAgentUnavailable("missing agent")):
-            self.assertIn("guest agent", self.apply(template=candidate, stage=True)["reason"])
+            self.assertIn("--prepare-bootstrap", self.apply(template=candidate, stage=True)["reason"])
         self.assertFalse(self.registry.read()["baselineSetups"])
         with patch.object(self.baselines, "running_guest", side_effect=baseline.GuestStopUncertain("uncertain stop")):
             with self.assertRaises(baseline.GuestStopUncertain):
@@ -362,6 +528,37 @@ class Baseline(PrivateMac):
                                         "--prepare-runner", "candidate", "--plan"]), 0)
         self.assertIn("--prepare-runner", send.call_args.args[1])
         self.assertIn("OTHER", send.call_args.args[1])
+
+    def test_remote_attended_bootstrap_can_plan_but_not_open_the_remote_console(self):
+        mac = {"name": "worker", "id": "OTHER", "ssh": "fixture.invalid"}
+        with patch.object(farm, "environment_parent", return_value=mac), \
+                patch.object(remote, "toolkit_qk", return_value=0) as send, \
+                patch.object(farm_vm.subprocess, "run", side_effect=AssertionError("local process")):
+            self.assertEqual(farm.main(["vm", "setup", VM[1], "--host", "worker",
+                                        "--prepare-bootstrap", "candidate", "--plan"]), 0)
+            self.assertIn("OTHER", send.call_args.args[1])
+            self.assertIn("--prepare-bootstrap", send.call_args.args[1])
+            send.reset_mock()
+            self.assertEqual(farm.main(["vm", "setup", VM[1], "--host", "worker",
+                                       "--prepare-bootstrap", "candidate", "--apply", "a" * 64]), 2)
+            send.assert_not_called()
+
+    def test_retired_private_observer_requires_a_new_recipe(self):
+        self.recipe["runnerVersion"] = tart_runner.RETIRED_RUNNER_VERSION
+        self.approve()
+        plan = self.plan()
+        self.assertEqual(plan["action"], "pending")
+        self.assertIn("retired", plan["reason"])
+        self.probes.assert_not_called()
+
+    def test_bootstrap_refuses_original_and_a_ready_generation(self):
+        self.recipe.update(runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH)
+        self.approve()
+        self.assertIn("QK-owned", self.plan(bootstrap=True)["reason"])
+        candidate, _ = self.bootstrap_fixture()
+        # A synthetic pass proves the guards still protect ready candidates.
+        self.apply(template=candidate)
+        self.assertIn("ready baseline", self.plan(template=candidate, bootstrap=True)["reason"])
 
     def test_probe_uses_guest_transport_and_redacts_unapproved_output(self):
         plan = self.plan()

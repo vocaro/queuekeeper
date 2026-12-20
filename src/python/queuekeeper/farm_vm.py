@@ -21,6 +21,7 @@ def arguments(actions):
     source.add_argument("--from-ipsw", choices=("latest", "approved"), help="prepare an approved restore image")
     source.add_argument("--from-template", metavar="BASE", help="qualify an approved stopped local template")
     source.add_argument("--prepare-template", metavar="BASE", help="make an independent managed candidate for attended preparation")
+    source.add_argument("--prepare-bootstrap", metavar="BASE", help="attended disconnected boot with approved offline tools")
     source.add_argument("--prepare-runner", metavar="BASE", help="stage the pinned CLI runner into a managed candidate")
     source.add_argument("--recover-setup", action="store_true", help="reconcile a provably stopped interrupted setup")
     setup.add_argument("--parent-id", help=argparse.SUPPRESS)
@@ -36,7 +37,7 @@ def setup(mac, args):
     if args.parent_id is not None and args.parent_id != mac["id"]:
         raise ValueError("the receiving Mac did not confirm the requested hardware UUID")
     if (args.from_ipsw is not None or args.from_template is not None or args.prepare_template is not None
-            or args.prepare_runner is not None or args.recover_setup):
+            or args.prepare_runner is not None or args.prepare_bootstrap is not None or args.recover_setup):
         if args.install_tart: raise ValueError("prepare Tart separately before guest setup")
         return baseline_setup(mac, args)
     args.network = args.network or "none"
@@ -72,14 +73,18 @@ def setup(mac, args):
 
 def baseline_setup(mac, args):
     """Guest setup runs with the target's own admission and registry, never the sender's."""
-    template = args.prepare_runner or args.prepare_template or args.from_template
+    template = args.prepare_bootstrap or args.prepare_runner or args.prepare_template or args.from_template
     if template is not None and not offload_host.environment_label(template):
         raise ValueError("give a local Tart template name")
     if mac["ssh"]:
+        if args.prepare_bootstrap and args.apply:
+            raise ValueError("apply attended bootstrap on the receiving Mac with --host here and its local console")
         if args.recover_setup:
             source = ["--recover-setup"]
         elif args.from_ipsw:
             source = ["--from-ipsw", args.from_ipsw]
+        elif args.prepare_bootstrap:
+            source = ["--prepare-bootstrap", template]
         elif args.prepare_runner:
             source = ["--prepare-runner", template]
         elif args.prepare_template:
@@ -96,6 +101,7 @@ def baseline_setup(mac, args):
         raise ValueError("guest setup needs Queuekeeper's Mac desktop provider") from None
     request = {"parentId": mac["id"], "profile": args.profile, "ipsw": args.from_ipsw,
                "template": template, "prepare": args.prepare_template is not None, "stage": args.prepare_runner is not None,
+               "bootstrap": args.prepare_bootstrap is not None,
                "network": args.network, "recover": args.recover_setup,
                "planId": args.apply}
     # Use the toolkit's provider as a separate process, before any project plugins load.
