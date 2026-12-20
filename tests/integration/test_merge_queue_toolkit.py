@@ -1354,8 +1354,11 @@ class ToolkitCopy(Fixture):
         self.publish(config, "Report the toolkit")
         self.kit_origin = self.base / "toolkit.git"
         run(self.base, "git", "init", "-q", "--bare", "-b", "main", str(self.kit_origin))
+        # A push can start a detached repack. A subsequent local clone may see its temporary
+        # pack index and fail to copy it when the repack renames it (#580).
+        run(self.kit_origin, "git", "config", "maintenance.auto", "false")
         self.kit = self.base / "toolkit"
-        run(self.base, "git", "clone", "-q", str(self.kit_origin), str(self.kit))
+        self.clone_toolkit(self.kit)
         shutil.copytree(ROOT / "src/python", self.kit / "src/python", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(ROOT / ".gitignore", self.kit)
         run(self.kit, "git", "add", ".")
@@ -1408,10 +1411,20 @@ class ToolkitCopy(Fixture):
         spec.loader.exec_module(module)
         return module
 
+    def clone_toolkit(self, other):
+        """Keep Git's diagnostic when cloning the synthetic toolkit fails (#580)."""
+        try:
+            run(self.base, "git", "clone", "-q", str(self.kit_origin), str(other))
+        except subprocess.CalledProcessError as failure:
+            # The fixture uses only the file protocol and a synthetic Git identity. Omit its
+            # temporary path while retaining the object names and Git's explanation.
+            failure.add_note(f"Git stderr: {(failure.stderr or '').replace(str(self.base), '<fixture>').strip()}")
+            raise
+
     def advance_origin(self, name):
         """A landed toolkit commit the shared checkout has not pulled."""
         other = self.base / f"other-{name}"
-        run(self.base, "git", "clone", "-q", str(self.kit_origin), str(other))
+        self.clone_toolkit(other)
         (other / name).write_text("x")
         run(other, "git", "add", name)
         run(other, "git", "commit", "-qm", f"Add {name}")
@@ -1567,7 +1580,7 @@ class ToolkitCopy(Fixture):
     def knowing(self, key):
         """A landed toolkit commit whose config module accepts the lane key that this toolkit's own refuses."""
         other = self.base / f"other-knows-{key}"
-        run(self.base, "git", "clone", "-q", str(self.kit_origin), str(other))
+        self.clone_toolkit(other)
         source = other / "src/python/queuekeeper/config.py"
         edited = accepting_lane_key(source.read_text(), key)
         source.write_text(edited)
@@ -1873,7 +1886,7 @@ class ToolkitCopy(Fixture):
         code, and its lanes run the toolkit it was started from, rather than a gate that sends every entry back."""
         behind = run(self.kit, "git", "rev-parse", "HEAD")
         other = self.base / "other-broken"
-        run(self.base, "git", "clone", "-q", str(self.kit_origin), str(other))
+        self.clone_toolkit(other)
         source = other / "src/python/queuekeeper/merge_queue.py"
         source.write_text(source.read_text() + "\ndef broken(:\n")
         run(other, "git", "commit", "-qam", "Break the worker")
