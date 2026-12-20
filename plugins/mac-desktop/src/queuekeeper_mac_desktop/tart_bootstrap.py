@@ -14,6 +14,8 @@ DAEMON_NAME = "org.queuekeeper.tart-guest-rpc.plist"
 FILES = {"agent": "tart-guest-agent", "python": "python.pkg", "xcode": "Xcode.xip"}
 DESKTOP_FILES = {"desktop-service": "desktop-service.json", "desktop-installer": "install-desktop.py"}
 ALL_FILES = FILES | DESKTOP_FILES
+CLI_INSTALLER = "install-cli.sh"
+CLI_SOURCE = Path(__file__).with_name("guest_first_boot") / CLI_INSTALLER
 # The upstream agent's RPC-only mode supports launchd. UserName drops the
 # daemon to the dedicated standard account without requiring a GUI login.
 DAEMON = plistlib.dumps({
@@ -75,28 +77,47 @@ def identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def public(artifacts):
-    return {ALL_FILES[key]: {"sha256": entry["sha256"], "size": entry["size"]}
-            for key, entry in artifacts.items()} | {
-                DAEMON_NAME: {"sha256": hashlib.sha256(DAEMON).hexdigest(), "size": len(DAEMON)}
-            }
+def cli_installer(files):
+    """Bind the guest-side command to the exact reviewed offline artifacts."""
+    names = (*FILES.values(), DAEMON_NAME)
+    if any(name not in files for name in names):
+        raise ValueError("the CLI installer needs all three approved offline artifacts")
+    checksums = "\n".join(f"{files[name]['sha256']}  {name}" for name in names)
+    return CLI_SOURCE.read_text().replace("@@CHECKSUMS@@", checksums).encode()
+
+
+def public(artifacts, *, cli=False):
+    files = {ALL_FILES[key]: {"sha256": entry["sha256"], "size": entry["size"]}
+             for key, entry in artifacts.items()} | {
+                 DAEMON_NAME: {"sha256": hashlib.sha256(DAEMON).hexdigest(), "size": len(DAEMON)}
+             }
+    if cli:
+        installer = cli_installer(files)
+        files[CLI_INSTALLER] = {"sha256": hashlib.sha256(installer).hexdigest(), "size": len(installer)}
+    return files
 
 
 def valid_public(value):
     if (not isinstance(value, dict) or not {FILES["agent"], DAEMON_NAME} <= set(value)
-            <= set(ALL_FILES.values()) | {DAEMON_NAME}):
+            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER}):
         return False
     desktop = set(value) & set(DESKTOP_FILES.values())
     if desktop and desktop != set(DESKTOP_FILES.values()):
         return False
     if value[DAEMON_NAME] != {"sha256": hashlib.sha256(DAEMON).hexdigest(), "size": len(DAEMON)}:
         return False
-    return all(isinstance(entry, dict) and set(entry) == {"sha256", "size"}
+    if not all(isinstance(entry, dict) and set(entry) == {"sha256", "size"}
                and isinstance(entry["sha256"], str) and re.fullmatch("[0-9a-f]{64}", entry["sha256"])
-               and type(entry["size"]) is int and entry["size"] > 0 for entry in value.values())
+               and type(entry["size"]) is int and entry["size"] > 0 for entry in value.values()):
+        return False
+    if CLI_INSTALLER in value:
+        # Historical evidence pins the script bytes that were offered; a newer
+        # toolkit may ship a revised script, so only require its CLI materials.
+        return not desktop and set(FILES.values()) <= set(value)
+    return True
 
 
-def stage(artifacts, directory):
+def stage(artifacts, directory, *, cli=False):
     """Copy verified bytes into an exclusive, otherwise empty private directory."""
     for key, entry in artifacts.items():
         source = Path(entry["path"])
@@ -116,3 +137,5 @@ def stage(artifacts, directory):
                     or tart.digest(destination) != entry["sha256"]):
                 raise ValueError("bootstrap artifact changed during staging")
     (directory / DAEMON_NAME).write_bytes(DAEMON)
+    if cli:
+        (directory / CLI_INSTALLER).write_bytes(cli_installer(public(artifacts)))

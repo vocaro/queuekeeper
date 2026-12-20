@@ -225,6 +225,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 - `qk devices finder-window FOLDER` creates a Finder window under the foreground run's resident observer and closes it before releasing the screen (vocaro/queuekeeper#99). Python drivers can use `queuekeeper_mac_desktop.finder_windows.create(folder)`. Cleanup checks the same lease and current user's Finder process, retires destroyed references, verifies destruction, and records `finderWindows`; observer loss leaves windows alone and is logged. Tab bars and full-screen windows are left alone to protect other tabs; use standalone windows. A close without verified destruction keeps the foreground uncertain and held. `record-window` remains evidence only.
 
+- `tart_runner.py --first-boot provisioned` opts a fresh-provisioning CLI profile into the macOS 27 native first-boot helper and one-command offline guest installer. The owner reviews `qk farm vm setup --prepare-bootstrap` and starts it at the receiving console; the generated guest administrator password stays in its private UI, networking and clipboard are disabled, and the owner handles Xcode licensing. The older manual path remains available (vocaro/queuekeeper#569).
+
 ## 2.0.0 - 2026-12-07
 
 ### Breaking changes

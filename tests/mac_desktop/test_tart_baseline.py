@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import host_isolation
 from queuekeeper import farm, farm_vm, offload_host as host, remote, resources
-from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker
+from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker, tart_first_boot
 from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
 
@@ -462,18 +462,129 @@ class Baseline(PrivateMac):
     def test_offline_bootstrap_boots_with_only_private_read_only_share_and_disconnected_link(self):
         candidate, _ = self.bootstrap_fixture()
         plan = self.plan(template=candidate, bootstrap=True)
-        child = Mock()
-        child.wait.return_value = 0
-        child.poll.return_value = 0
         directory = self.baselines.bootstrap_path(candidate)
-        with patch.object(baseline.subprocess, "Popen", return_value=child) as boot:
+        with patch.object(baseline.processes, "run", return_value=0) as boot:
             self.baselines.attended_guest(plan, candidate, directory)
         argv = boot.call_args.args[0]
         self.assertIn("--dir=bootstrap:" + str(directory) + ":ro", argv)
-        self.assertIn("--net-fd", argv)
+        self.assertIn("'--net-fd'", argv[3])
+        self.assertIn("socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)", argv[3])
         self.assertNotIn("--net-softnet", argv)
         self.assertNotIn("--no-graphics", argv)
-        self.assertEqual(len(boot.call_args.kwargs["pass_fds"]), 1)
+        self.assertEqual(boot.call_args.kwargs["timeout"], 7200)
+
+    def provisioned_fixture(self):
+        image = self.home / "approved.ipsw"
+        image.write_bytes(b"synthetic restore image")
+        artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
+        artifact.write_bytes(b"synthetic compiled runner")
+        self.recipe.update(contract=dict(CONTRACT, os="macos-27.3", mode=host.FRESH_MODE), template=None,
+                           runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                           runnerSha256=tart.digest(artifact), osBuild="26C62", firstBoot="provisioned",
+                           accountState="unknown", guiGrants=None,
+                           ipsw={"path": str(image), "sha256": tart.digest(image)})
+        self.discovery["platform"]["macOS"] = "27.2"
+        self.installation["version"] = tart_first_boot.TART_VERSION
+        self.installation["runOptions"] += ["--dir", "--provisioning-opts"]
+        self.restore.return_value = {**self.recipe["ipsw"], "os": "27.3", "build": "26C62", "size": image.stat().st_size}
+        self.approve()
+        return self.plan(template=None, ipsw="approved")
+
+    def test_provisioned_first_boot_is_opt_in_and_rejects_old_host_or_strict_recipe(self):
+        plan = self.provisioned_fixture()
+        self.assertEqual(plan["action"], "create")
+        self.assertEqual(plan["firstBoot"]["version"], tart_first_boot.VERSION)
+        self.discovery["platform"]["macOS"] = "26.6"
+        self.assertIn("macOS 27", self.plan(template=None, ipsw="approved")["reason"])
+        self.discovery["platform"]["macOS"] = "27.2"
+        self.installation["version"] = "2.42.0"
+        self.assertIn("reviewed standalone Tart", self.plan(template=None, ipsw="approved")["reason"])
+        self.recipe["contract"]["mode"] = host.STRICT_MODE
+        self.recipe.update(accountState="pre-consent", guiGrants=[])
+        self.approve()
+        self.assertIn("fresh-provisioning CLI", self.plan(template=None, ipsw="approved")["reason"])
+        self.assertFalse(self.registry.read().get("baselineSetups"))
+
+    def provisioned_candidate(self):
+        self.provisioned_fixture()
+        candidate = self.apply(template=None, ipsw="approved")["template"]
+        candidate, _ = self.bootstrap_fixture(candidate)
+        manifest = self.recipe_dir / (VM[1] + "-bootstrap.json")
+        xcode = self.home / "approved-xcode"
+        xcode.write_bytes(b"synthetic approved Xcode")
+        entries = json.loads(manifest.read_text())
+        entries["xcode"] = {"path": str(xcode), "sha256": tart.digest(xcode)}
+        manifest.write_text(json.dumps(entries))
+        self.approve()
+        return candidate, self.plan(template=candidate, bootstrap=True)
+
+    def test_provisioned_boot_pins_one_command_and_refuses_second_first_boot(self):
+        candidate, plan = self.provisioned_candidate()
+        self.assertEqual(plan["action"], "bootstrap")
+        self.assertEqual(plan["firstBoot"]["version"], tart_first_boot.VERSION)
+
+        def first_boot(reviewed, name, directory):
+            self.assertTrue(self.admitted)
+            self.assertEqual(name, candidate)
+            installer = directory / tart_bootstrap.CLI_INSTALLER
+            self.assertEqual(tart.digest(installer), reviewed["artifacts"][installer.name]["sha256"])
+            for file, details in reviewed["artifacts"].items():
+                if file != installer.name: self.assertIn(details["sha256"], installer.read_text())
+            self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+            (self.baselines.vm(name) / "disk.img").write_text("synthetic supervised first boot")
+
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "native_first_boot", side_effect=first_boot) as launch:
+            self.assertEqual(self.apply(template=candidate, bootstrap=True)["action"], "attended")
+            launch.assert_called_once()
+        origin = self.baselines.managed_origin(candidate, VM[1])
+        event = origin["freshProvisioning"]["events"][-1]
+        self.assertEqual(event["firstBoot"], plan["firstBoot"])
+        self.assertEqual(event["materials"], plan["artifacts"])
+        self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+        self.assertFalse(self.registration().get("verifiedAt"))
+        self.assertEqual(host.environment_reservations(4), (set(), False))
+        self.assertIn("never-booted", self.plan(template=candidate, bootstrap=True)["reason"])
+        self.assertEqual(self.plan(template=candidate, stage=True)["action"], "stage")
+
+    def test_native_boot_cancelled_before_guest_start_clears_setup_without_qualification(self):
+        candidate, _ = self.provisioned_candidate()
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "native_first_boot", side_effect=ValueError("cancelled before boot")):
+            with self.assertRaisesRegex(ValueError, "cancelled before boot"):
+                self.apply(template=candidate, bootstrap=True)
+        self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+        self.assertFalse(self.registry.read()["baselineSetups"])
+        self.assertEqual(host.environment_reservations(4), (set(), False))
+        self.assertFalse(self.registration().get("verifiedAt"))
+        self.assertEqual(self.plan(template=candidate, bootstrap=True)["action"], "bootstrap")
+
+    def test_native_boot_uncertain_stop_retains_staging_and_admission_charge(self):
+        candidate, _ = self.provisioned_candidate()
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "native_first_boot", side_effect=baseline.GuestStopUncertain("no stop marker")):
+            with self.assertRaises(baseline.GuestStopUncertain):
+                self.apply(template=candidate, bootstrap=True)
+        self.assertTrue(self.baselines.bootstrap_path(candidate).exists())
+        self.assertIn(candidate, self.registry.read()["baselineSetups"])
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+        self.assertFalse(self.registration().get("verifiedAt"))
+        self.assertIn("interrupted", self.plan(template=candidate, bootstrap=True)["reason"])
+
+    def test_local_attended_apply_supervises_provider_instead_of_killing_it_on_interrupt(self):
+        mac = {"name": "here", "id": self.registry.parent, "ssh": None}
+        with patch.object(farm, "environment_parent", return_value=mac), \
+                patch.object(farm_vm.checkout, "python_path", return_value="fixture-toolkit"), \
+                patch.object(farm_vm.processes, "supervise", return_value=0) as launch, \
+                patch.object(farm_vm.subprocess, "run", side_effect=AssertionError("unsupervised provider")):
+            self.assertEqual(farm.main(["vm", "setup", VM[1], "--host", "here",
+                                        "--prepare-bootstrap", "candidate", "--apply", "a" * 64]), 0)
+        request = json.loads(launch.call_args.args[0][-1])
+        self.assertTrue(request["bootstrap"])
+        self.assertEqual(request["planId"], "a" * 64)
+        self.assertEqual(launch.call_args.kwargs["timeout"], 10800)
+        self.assertEqual(launch.call_args.kwargs["kill_after"], baseline.processes.FOREGROUND_KILL_AFTER)
+        self.assertGreater(launch.call_args.kwargs["kill_after"], 60)
 
     def test_stage_runner_missing_agent_and_uncertain_stop(self):
         candidate = self.apply(prepare=True)["candidate"]

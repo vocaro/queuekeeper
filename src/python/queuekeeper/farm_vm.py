@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from . import checkout, offload_host, remote
+from . import checkout, offload_host, processes, remote
 
 
 VERSION = 1
@@ -106,6 +106,12 @@ def baseline_setup(mac, args):
                "planId": args.apply}
     # Use the toolkit's provider as a separate process, before any project plugins load.
     command = [sys.executable, "-m", "queuekeeper_mac_desktop.tart_baseline", json.dumps(request)]
-    result = subprocess.run(command, cwd="/",
-                            env={**os.environ, "PYTHONPATH": paths}, stdin=subprocess.DEVNULL)
+    environment = {**os.environ, "PYTHONPATH": paths}
+    if args.prepare_bootstrap and args.apply:
+        # The provider records and settles its own admitted guest processes.
+        # Forward terminal interrupts instead of killing it from subprocess.run.
+        with processes.forwarding_signals():
+            return processes.supervise(command, cwd="/", env=environment, timeout=10800,
+                                       kill_after=processes.FOREGROUND_KILL_AFTER)
+    result = subprocess.run(command, cwd="/", env=environment, stdin=subprocess.DEVNULL)
     return result.returncode

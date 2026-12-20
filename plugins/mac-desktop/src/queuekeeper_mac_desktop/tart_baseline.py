@@ -17,8 +17,8 @@ import time
 import uuid
 import sys
 
-from queuekeeper import isolated_wire as wire, offload_host as host, remote, resources
-from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service
+from queuekeeper import isolated_wire as wire, offload_host as host, processes, remote, resources
+from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service, tart_first_boot
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
@@ -65,7 +65,7 @@ def recipe_at(directory, profile):
         raise ValueError("missing or unreadable operator baseline recipe") from None
     expected = {"contract", "capacity", "osBuild", "xcodeBuild", "xcodePath", "runnerPath", "runnerSha256",
                 "runnerVersion", "accountState", "guiGrants", "template", "ipsw"}
-    if not isinstance(value, dict) or not expected <= set(value) <= expected | {"desktop", "pickerArtifact", "desktopService"}:
+    if not isinstance(value, dict) or not expected <= set(value) <= expected | {"desktop", "pickerArtifact", "desktopService", "firstBoot"}:
         raise ValueError("invalid operator baseline recipe fields")
     value["contract"] = host.environment_contract("tart", value["contract"])
     fresh = host.environment_mode(value["contract"]) == host.FRESH_MODE
@@ -103,6 +103,9 @@ def recipe_at(directory, profile):
         tart_picker.approved(value["pickerArtifact"])
     if fresh and value["contract"]["gui"] and "desktop" not in value:
         raise ValueError("fresh-provisioning GUI needs an independently qualified desktop recipe")
+    if "firstBoot" in value and (value["firstBoot"] != "provisioned" or not fresh or value["contract"]["gui"]
+                                 or value["contract"]["network"] != "none"):
+        raise ValueError("provisioned first boot requires an explicitly approved disconnected fresh-provisioning CLI recipe")
     image = value["ipsw"]
     if image is not None and (not isinstance(image, dict) or set(image) != {"path", "sha256"} or
                               not absolute(image["path"]) or not isinstance(image["sha256"], str) or
@@ -307,6 +310,11 @@ class Baselines:
             return dict(plan, action="pending", reason=tool["reason"])
         installation = tool["installation"]
         plan.update(installation=installation, platform=tool["platform"])
+        if recipe.get("firstBoot") == "provisioned" and (selection is not None or request.get("bootstrap")):
+            try:
+                plan["firstBoot"] = tart_first_boot.approval(tool["platform"], installation, recipe["contract"]["os"])
+            except ValueError as error:
+                return dict(plan, action="pending", reason=str(error))
         if plan["network"] == "outbound" and not tool.get("networkHelper", {}).get("found"):
             return dict(plan, action="pending", reason="missing approved Softnet")
         if data.get("baselineSetups"):
@@ -385,6 +393,11 @@ class Baselines:
                     or plan["network"] != "none" or (recipe["contract"]["gui"] and "desktop" not in recipe)):
                 return dict(plan, action="pending", reason="runner staging requires a pinned runner and a disconnected CLI or desktop profile")
             if request.get("bootstrap"):
+                if "firstBoot" in plan:
+                    origin = self.managed_origin(source, profile)
+                    events = origin["freshProvisioning"]["events"]
+                    if len(events) != 1 or events[0]["phase"] != "restored":
+                        return dict(plan, action="pending", reason="native first boot requires a never-booted managed candidate")
                 if "--dir" not in installation["runOptions"]:
                     return dict(plan, action="pending", reason="Tart lacks the attended read-only directory delivery option")
                 try:
@@ -400,7 +413,7 @@ class Baselines:
                     artifacts = tart_bootstrap.approved(self.registry.path.parent, profile)
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
-                files = tart_bootstrap.public(artifacts)
+                files = tart_bootstrap.public(artifacts, cli="firstBoot" in plan)
                 try:
                     tart_desktop_service.verify_materials(recipe, files)
                 except ValueError as error:
@@ -411,8 +424,9 @@ class Baselines:
                 storage = self.tool.root if self.tool.root.exists() else self.registry.path.parent
                 if shutil.disk_usage(storage).free < required + (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
                     return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
-                return dict(plan, action="bootstrap", artifacts=files,
-                            reason="attended guest setup on this Mac; shut down the candidate when finished")
+                reason = ("native first boot on this Mac; use the private generated guest administrator credential and run the reviewed CLI installer"
+                          if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished")
+                return dict(plan, action="bootstrap", artifacts=files, reason=reason)
             try:
                 artifact = self.runner_artifact(recipe)
             except (OSError, ValueError):
@@ -728,7 +742,8 @@ class Baselines:
         if not self.operator_console():
             raise ValueError("apply attended bootstrap from the receiving Mac's operator console")
         artifacts = tart_bootstrap.approved(self.registry.path.parent, plan["profile"])
-        if tart_bootstrap.public(artifacts) != plan["artifacts"]:
+        native = "firstBoot" in plan
+        if tart_bootstrap.public(artifacts, cli=native) != plan["artifacts"]:
             raise ValueError("bootstrap artifact approval changed")
         origin = self.managed_origin(name, plan["profile"])
         if not origin or self.inspect(installation, name) != plan["baselineId"]:
@@ -747,17 +762,27 @@ class Baselines:
             data["baselineSetups"][name]["bootstrapDirectory"] = identity
         uncertain = False
         try:
-            tart_bootstrap.stage(artifacts, path)
+            tart_bootstrap.stage(artifacts, path, cli=native)
+            if native:
+                installer = path / tart_bootstrap.CLI_INSTALLER
+                reviewed = plan["artifacts"][tart_bootstrap.CLI_INSTALLER]
+                if installer.stat().st_size != reviewed["size"] or tart.digest(installer) != reviewed["sha256"]:
+                    raise ValueError("reviewed CLI installer changed during staging")
             if not self.bootstrap_owned(name, identity):
                 raise ValueError("offline staging directory changed")
-            self.attended_guest(plan, name, path)
+            if native:
+                self.native_first_boot(plan, name, path)
+            else:
+                self.attended_guest(plan, name, path)
             self.info(installation, name)
             if self.managed_origin(name, plan["profile"]) != origin:
                 raise ValueError("managed candidate ownership changed")
             updated = dict(origin, bootstrapArtifacts=plan["artifacts"])
             if plan.get("mode") == host.FRESH_MODE:
+                evidence = {"materials": plan["artifacts"]}
+                if native: evidence["firstBoot"] = plan["firstBoot"]
                 updated = tart_provisioning.advance(updated, "attended", plan["baselineId"],
-                                                    self.inspect(installation, name), materials=plan["artifacts"])
+                                                    self.inspect(installation, name), **evidence)
             self.write_origin(name, updated)
             origin = self.managed_origin(name, plan["profile"])
             if not origin: raise ValueError("managed candidate ownership changed")
@@ -774,27 +799,43 @@ class Baselines:
                 self.clear(name)
         return result
 
-    def attended_guest(self, plan, name, directory):
-        installation = plan["installation"]
-        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-        with left, right:
-            child = subprocess.Popen([installation["executable"], "run", name, "--no-audio", "--no-usb-accessories",
-                                     "--no-clipboard", "--net-fd", str(left.fileno()),
-                                     "--dir=bootstrap:" + str(directory) + ":ro"],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     pass_fds=(left.fileno(),), env={**os.environ, "TART_HOME": str(self.storage)})
+    def native_first_boot(self, plan, name, directory):
+        with tart_first_boot.built(plan["firstBoot"]) as executable:
+            if self.inspect(plan["installation"], name) != plan["baselineId"]:
+                raise ValueError("stopped candidate changed before native first boot")
             try:
-                if child.wait(timeout=7200):
-                    raise ValueError("attended VM boot did not complete")
-            except subprocess.TimeoutExpired:
-                raise ValueError("attended setup window expired; review a new plan after shutdown") from None
-            finally:
-                if child.poll() is None:
-                    try:
-                        self.cli(installation, "stop", name, timeout=60)
-                        child.wait(timeout=60)
-                    except (OSError, ValueError, subprocess.SubprocessError):
-                        raise GuestStopUncertain("attended guest may still be running; reservation retained") from None
+                status = tart_first_boot.run(executable, self.vm(name), directory)
+            except (OSError, processes.Interrupted, processes.TimedOut, processes.Unconfirmed) as error:
+                raise GuestStopUncertain("native first boot was interrupted; reservation retained") from error
+            if status == 2:
+                raise ValueError("native first boot cancelled or refused; restore a new candidate if its state changed")
+            if status:
+                raise GuestStopUncertain("native first boot did not confirm guest shutdown; reservation retained")
+
+    def attended_guest(self, plan, name, directory):
+        # The wrapper owns both disconnected socket ends while Tart runs. Let
+        # admission's process supervisor record the wrapper and its descendants,
+        # so an interrupted console command can be recovered with process proof.
+        wrapper = """import socket, subprocess, sys
+left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+with left, right:
+    result = subprocess.run([*sys.argv[1:], '--net-fd', str(left.fileno())],
+                            stdin=subprocess.DEVNULL, pass_fds=(left.fileno(),))
+    raise SystemExit(result.returncode)
+"""
+        installation = plan["installation"]
+        command = [sys.executable, "-I", "-c", wrapper, installation["executable"], "run", name,
+                   "--no-audio", "--no-usb-accessories", "--no-clipboard", "--dir=bootstrap:" + str(directory) + ":ro"]
+        with tempfile.TemporaryDirectory(prefix="qk-attended-boot-") as temporary:
+            try:
+                status = processes.run(command, cwd="/", log_path=Path(temporary) / "boot.log", timeout=7200,
+                                       kill_after=60, env={**os.environ, "TART_HOME": str(self.storage)})
+            except processes.Unconfirmed as error:
+                raise GuestStopUncertain("attended guest may still be running; reservation retained") from error
+            except (processes.Interrupted, processes.TimedOut) as error:
+                raise ValueError("attended setup ended without successful shutdown") from error
+            if status:
+                raise ValueError("attended VM boot did not complete")
 
     def runner_artifact(self, recipe):
         path = self.registry.path.parent / "tart-baselines" / recipe["runnerVersion"]
@@ -1119,9 +1160,14 @@ def setup(request):
 
 if __name__ == "__main__":
     try:
-        answer = setup(json.loads(sys.argv[1]))
+        request = json.loads(sys.argv[1])
+        if request.get("bootstrap") and request.get("planId"):
+            with processes.forwarding_signals(), processes.self_stopping():
+                answer = setup(request)
+        else:
+            answer = setup(request)
         print(json.dumps(answer, indent=2))
-        sys.exit(2 if answer["action"] == "pending" and json.loads(sys.argv[1])["planId"] else 0)
+        sys.exit(2 if answer["action"] == "pending" and request["planId"] else 0)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         # Provider errors use controlled reasons; OS errors can contain local paths or raw output.
         print(json.dumps({"error": str(error) if isinstance(error, ValueError) else "baseline setup could not confirm its outcome"}))

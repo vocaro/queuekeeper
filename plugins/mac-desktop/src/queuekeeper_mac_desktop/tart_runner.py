@@ -157,6 +157,10 @@ def recipe(digest, args):
         value["contract"]["mode"] = "fresh-provisioning"
         value.update(accountState="unknown", guiGrants=None,
                      ipsw={"path": args.ipsw, "sha256": args.ipsw_sha256})
+    if getattr(args, "first_boot", "attended") == "provisioned":
+        if getattr(args, "mode", "strict") != "fresh-provisioning":
+            raise ValueError("provisioned first boot needs fresh-provisioning mode")
+        value["firstBoot"] = "provisioned"
     return value
 
 
@@ -171,6 +175,7 @@ def main():
     parser.add_argument("--capacity", type=int, default=1)
     parser.add_argument("--template")
     parser.add_argument("--mode", choices=("strict", "fresh-provisioning"), default="strict")
+    parser.add_argument("--first-boot", choices=("attended", "provisioned"), default="attended")
     parser.add_argument("--ipsw")
     parser.add_argument("--ipsw-sha256")
     parser.add_argument("--existing", action="store_true", help="generate a recipe from an already built private artifact")
