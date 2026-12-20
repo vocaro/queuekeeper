@@ -1419,10 +1419,26 @@ class Served(Fixture):
 
     def test_https_requires_the_password_on_every_read_path_and_resolves_event_links(self):
         cert, key, password = (self.base / name for name in ("cert.pem", "key.pem", "password"))
-        # Use a disposable certificate only for this test.
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                        "-subj", "/CN=localhost", "-keyout", str(key), "-out", str(cert)],
-                       check=True, capture_output=True)
+        # Give the temporary CA and its server certificate explicit constraints, rather than relying on
+        # the Mac's OpenSSL configuration. Python's strict certificate verifier requires a valid CA.
+        config, ca, ca_key, request = (self.base / name for name in ("openssl.cnf", "ca.pem", "ca.key", "server.csr"))
+        config.write_text(
+            "[req]\ndistinguished_name = dn\n[dn]\n"
+            "[ca]\nbasicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign\n"
+            "subjectKeyIdentifier = hash\n"
+            "[server]\nbasicConstraints = critical,CA:FALSE\nkeyUsage = critical,digitalSignature,keyEncipherment\n"
+            "extendedKeyUsage = serverAuth\nsubjectAltName = DNS:localhost\n"
+            "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid,issuer\n"
+        )
+        for arguments in (
+            ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Temporary queue CA",
+             "-config", str(config), "-extensions", "ca", "-keyout", str(ca_key), "-out", str(ca)],
+            ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+             "-config", str(config), "-keyout", str(key), "-out", str(request)],
+            ["x509", "-req", "-days", "1", "-in", str(request), "-CA", str(ca), "-CAkey", str(ca_key),
+             "-CAcreateserial", "-extfile", str(config), "-extensions", "server", "-out", str(cert)],
+        ):
+            subprocess.run(["openssl", *arguments], check=True, capture_output=True)
         password.write_text("long-unique-password-for-test")
         password.chmod(0o600)
         access = server.protected(cert, key, password, "localhost")
@@ -1430,14 +1446,13 @@ class Served(Fixture):
         self.addCleanup(protected.server_close)
         self.addCleanup(protected.shutdown)
         threading.Thread(target=protected.serve_forever, daemon=True).start()
-        context = ssl.create_default_context(cafile=str(cert))
-        context.check_hostname = False  # the fixture's self-signed certificate has no SAN
+        context = ssl.create_default_context(cafile=str(ca))
         port = protected.server_address[1]
         event = events.emit(mq.Queue(self.repo).directory, "entry.failed", entry="example")
         address = "/event/" + event["id"]
 
         def read(path, credentials=None, method="GET", host="localhost"):
-            connection = http.client.HTTPSConnection("localhost", port, context=context)
+            connection = http.client.HTTPSConnection("localhost", port, context=context, timeout=host_isolation.stretched(20))
             try:
                 headers = {"Host": host}
                 if credentials: headers["Authorization"] = credentials
