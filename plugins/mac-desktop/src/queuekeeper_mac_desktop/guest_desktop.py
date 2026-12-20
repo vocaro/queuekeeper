@@ -237,6 +237,7 @@ def signed_reply(recipe, reply):
         raise ValueError("guest desktop reply was not authenticated") from None
     if reply.get("error") is not None:
         reasons = {"native-notifications": "notification suppression could not be independently verified",
+                   "login-identity-changed": "dedicated login differs from the protected broker checkpoint",
                    "native-consent": "Documents consent could not be independently verified",
                    "native-library": "Books account, sync and library state could not be verified",
                    "native-speech": "fresh published VoiceOver speech could not be verified",

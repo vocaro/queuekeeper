@@ -4177,6 +4177,70 @@ with synthetic console facts cannot qualify that baseline. The specific
 need resolution before these profiles can be enabled.
 
 
+##### Investigate the blocked application starting conditions
+
+This optional experiment needs separate approval under #569. Do not run it on
+this Mac or on a baseline containing an existing account or user library. It
+is an investigation of evidence required by the current contract; it does not
+qualify either profile.
+
+Prepare two independent stopped candidates per scenario using the same approved
+image, offline materials and dedicated fresh standard login. For the clean arm,
+create the login inside the disposable guest with an independently witnessed,
+recorded account creation and first-login boundary, with no sign-in, migration,
+restored user files or other application use. Do not reuse a template that
+already contains that login. Keep a separate administrator, and record the
+approved artifact and account incarnation in the private experiment record.
+For the comparison arm, use equally synthetic inputs but intentionally perform
+a prior local Books import or prior picker launch, respectively, before the
+attended boot ends. For a copied-state comparison, prepare an independent
+synthetic login and deliberately copy only synthetic prior state using approved
+system mechanisms. Do not change privacy grants or probe protected Documents
+content.
+
+For each arm, stop and fingerprint the candidate, and run the normal reviewed
+`--prepare-runner` procedure. Its structured result includes
+`desktopStartingConditions` for the current protected payload. Check
+`brokerLease`, `loginContinuity` and the scenario-specific unknown facts. Both
+arms can have valid fresh-provisioning evidence and report a matching login and
+no broker lease. A changed home or account identity is refused. Replay a status
+only in synthetic tests; a new challenge is required for every real observation.
+An interrupted preparation or a changed stopped-generation digest cannot qualify.
+
+For Books, first assess whether the OS exposes the complete signed-out, empty
+library and separate sync settings independently, without opening unrelated data.
+Record the Books Account-menu indicator, System Settings iCloud Books option,
+Books General sync settings, and what the visible Library view covers. Apple
+[documents separate synchronization settings](https://support.apple.com/guide/icloud/mm3941ae3362/icloud)
+and [hidden purchases](https://support.apple.com/guide/books/ibksa4e88313/mac).
+The runner cannot certify completeness from these views today. If an independent
+supported observer becomes available, compare a new unique synthetic EPUB with
+the known prior import, and establish the visible book, actual new VoiceOver
+publication and restored state. Without that observer, an offline isolated
+synthetic book experiment could describe a specific book interaction only; it
+could not certify the original whole-library contract. Do not import under the
+current protected Books profile while its starting state remains unknown.
+
+For the picker, independently establish the first launch of a previously unused
+pinned app identity in the synthetic login and record whether the responsible
+process and panel can be observed without permissions. Apple's
+[privacy rules](https://support.apple.com/guide/security/secddd1d86a6/web) and
+[Open panel documentation](https://developer.apple.com/documentation/appkit/nsopenpanel)
+describe distinct consent and user-selected-file access. The panel can report
+its own cancel and selection completions, even when the OS consent value is
+unknown. Examine whether a supported observer can establish untouched Documents
+consent and notification suppression without granting Accessibility, and confirm
+actual panel ownership. Never use TCC database changes or a direct protected
+file-access probe. A first broker-controlled panel test alone would say only what
+happened during that interaction. It cannot qualify the original pre-consent
+scenario. Until all independent facts are available, leave the protected picker
+disabled; the existing one-shot synthetic harness can be considered for a distinct
+attended comparison only within the separately approved experiment.
+
+Record the measured and unknown facts separately, with sanitized evidence and
+confirmed clone disposal after each independent test. Bring the results back to
+#586 before proposing any alternate assurance or qualification behavior.
+
 Use disposable test equipment and a dedicated standard login with a synthetic home.
 First qualify a disconnected command lane. Then repeat the following checks on a
 dedicated physical test Mac and in a fresh disposable clone with the same OS build,

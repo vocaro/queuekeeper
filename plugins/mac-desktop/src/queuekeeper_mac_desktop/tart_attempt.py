@@ -327,7 +327,9 @@ class TartAttempts:
             def endpoint(args, *, data, timeout, interactive, restoring):
                 return self.guest(attempt, record, args, data=data, timeout=min(timeout, remaining(deadline)),
                                   interactive=True, canceled=processes.requested)
-            tart_desktop_service.verify_guest(recipe, endpoint)
+            desktop_status = tart_desktop_service.verify_guest(recipe, endpoint)
+            record['desktopStartingConditions'] = desktop_status['startingConditions']
+            self.save(attempt, record)
         xcode = read(recipe['xcodePath'] + '/Contents/Developer/usr/bin/xcodebuild', '-version').splitlines()
         if ('Build version ' + recipe['xcodeBuild'] not in xcode or
                 'Xcode ' + recipe['contract']['toolchain'].removeprefix('xcode-') not in xcode):

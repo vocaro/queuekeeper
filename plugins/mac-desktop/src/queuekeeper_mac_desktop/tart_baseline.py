@@ -861,8 +861,9 @@ class Baselines:
                     if result.returncode or result.stdout.strip() != b"installed":
                         raise ValueError("picker staging refused; prepare a new owned candidate if incomplete")
                     tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
+                desktop_status = None
                 if "desktopService" in recipe:
-                    tart_desktop_service.verify_guest(recipe, self.desktop_endpoint(installation, name))
+                    desktop_status = tart_desktop_service.verify_guest(recipe, self.desktop_endpoint(installation, name))
                 diagnostics = tart_runner.diagnostic(guest(recipe["runnerPath"], "baseline-diagnostics"),
                                                      version=recipe["runnerVersion"])
                 if diagnostics["testIdentity"] != "confirmed":
@@ -876,6 +877,8 @@ class Baselines:
                         raise GuestPrerequisiteUnavailable("fresh-provisioning scoped observations did not meet the CLI contract") from None
             result = dict(plan, action="attended", diagnostics=diagnostics,
                           reason="runner staged; scoped diagnostics are not guest-wide qualification")
+            if desktop_status is not None:
+                result["desktopStartingConditions"] = desktop_status["startingConditions"]
         except GuestPrerequisiteUnavailable as error:
             result = dict(plan, action="attended", reason=str(error))
         except GuestAgentUnavailable:

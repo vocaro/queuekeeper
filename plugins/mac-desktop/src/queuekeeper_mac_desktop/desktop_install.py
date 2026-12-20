@@ -139,7 +139,7 @@ def remove(contents, config, *, root, state, socket, plist, owner, launch, bound
     with os.fdopen(os.open(state / "operation.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         lease = state / "lease.json"
-        known = {"lease.json", "broker.lock", "operation.lock"}
+        known = {"lease.json", "login.json", "broker.lock", "operation.lock"}
         for path in state.iterdir():
             info = path.lstat()
             if path.name not in known or not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o077:

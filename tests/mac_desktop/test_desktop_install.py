@@ -65,6 +65,7 @@ class Installation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 desktop_install.install(contents, config, **options)
             journal = desktop_service.Journal(state)
+            desktop_service.LoginCheckpoint(journal, lambda: "a" * 64)
             journal.save({"phase": "working"})
             with self.assertRaises(ValueError):
                 desktop_install.remove(contents, config, socket=root / "socket", **options)
