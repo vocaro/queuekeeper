@@ -6208,6 +6208,14 @@ qk serve --port 9000
 qk serve ../other-project # show another repository too
 ```
 
+From a Queuekeeper checkout, `python3 tools/dashboard-screenshots.py --demo --open` opens the
+**Queuekeeper · Demo** in your browser. It has four fictional projects with queue entries, gates,
+Macs, a hold and failed tests. Its interactive tabs and details use the dashboard’s own rendering.
+The demo listens only on this Mac on a free port and needs no registered projects, enabled
+visibility feature or Chrome installation. It reads no live queue, admission or farm data and
+cannot change any queue. Omit `--open` to print the URL without starting a browser. Press Ctrl-C
+in the terminal to end the demo.
+
 | Tab | What it shows |
 |---|---|
 | Now | One health verdict across every queue, with only the signs that are not fine; what needs attention, a flaky test last as one line; the Queues picture; every run being tested and every entry waiting, with when each may land (a run says what its gate usually takes, as in `Usually 4m–7m (10:47 AM)`, with the time its high end is reached, and how far over it is once it passes that, as in `· 1m over`); an entry's own page adds the session that queued it and what its estimate is from, or why there is none |

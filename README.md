@@ -139,6 +139,9 @@ qk visibility enable dashboard
 qk serve --open
 ```
 
+Try the dashboard with fictional queues and Macs, directly from a Queuekeeper checkout, using
+`python3 tools/dashboard-screenshots.py --demo --open`. Press Ctrl-C to stop the demo.
+
 **Now** answers three questions: is the queue healthy, what is it doing, and when will each entry land.
 It shows one verdict on every queue, what needs attention, and a **Queues** picture: each project's queue
 as a column, the entry being tested at the bottom, the ones waiting stacked on top with when each may land,

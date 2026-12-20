@@ -12,6 +12,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Run `python3 tools/dashboard-screenshots.py --demo --open` from a Queuekeeper checkout to explore the interactive dashboard with fictional data on a free local port, without registering or reading real projects. Ctrl-C stops the demo (vocaro/queuekeeper#583).
 - The user guide includes an optional isolated gate qualification and removal runbook, with a verification matrix distinguishing synthetic coverage from pending live provider measurements (vocaro/queuekeeper#569).
 
 - `qk remote foreground --capture-runner PATH` no longer exits 78 because the runner's screen-capture approval has lapsed. It still exits 78 when there is no record for that path or the records cannot be read. The approval lines now say that macOS may extend a lapsed approval at the next capture without asking, or may raise the prompt; on build-host it moved one on by 90 days with no new prompt recorded. A script that used exit 78 to schedule a monthly attended capture should read the line's date instead (vocaro/queuekeeper#225).
