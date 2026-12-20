@@ -2022,7 +2022,9 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(self.log_lines()[-1]["wait"]["blockers"], {"wholeHostAhead": 1})
         # A wide lane queued ahead keeps the guaranteed slots only: the slot beyond them is open as before.
         self.queue(self.waiter("wide", wholeHost=True, width=2, seen=time.time()))
-        with contextlib.redirect_stderr(StringIO()), resources.Admission("tests", timeout=0) as beside:
+        # The extra slot may open only under normal memory pressure, including on a busy test host.
+        with patch.object(resources, "memory_level", return_value=1), contextlib.redirect_stderr(StringIO()), \
+                resources.Admission("tests", timeout=0) as beside:
             self.assertEqual([slot for slot, _fd in beside.descriptors], [2])
             # A wide lane below the guaranteed slots, which is no whole-host lane, starts beside work beyond them as
             # before: it does not run alone.
