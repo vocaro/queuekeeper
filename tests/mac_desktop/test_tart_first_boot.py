@@ -9,16 +9,53 @@ import time
 from pathlib import Path
 import platform
 import plistlib
+import shlex
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper_mac_desktop import tart_first_boot as first_boot
+from queuekeeper_mac_desktop import tart_first_boot as first_boot, tart_bootstrap
 
 
 class FirstBoot(unittest.TestCase):
+    def test_finder_launcher_refuses_wrong_identity_or_tampered_installer_before_sudo(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            media = directory / "fixture media"
+            media.mkdir()
+            installer = media / tart_bootstrap.CLI_INSTALLER
+            installer.write_bytes(b"reviewed synthetic installer")
+            launcher = media / tart_bootstrap.CLI_LAUNCHER
+            receipt = directory / "sudo-arguments"
+            commands = {"id": 'if [[ $1 == -u ]]; then printf "%s\\n" "$QK_UID"; else printf "%s\\n" "$QK_USER"; fi',
+                        "sysctl": 'printf "%s\\n" "$QK_MODEL"',
+                        "sudo": f'printf "%s\\n" "$@" > {shlex.quote(str(receipt))}'}
+            script = tart_bootstrap.cli_launcher(hashlib.sha256(installer.read_bytes()).hexdigest()).decode()
+            script = script.replace("'/Volumes/My Shared Files/bootstrap'", shlex.quote(str(media)))
+            for command, location in (("id", "/usr/bin/id"), ("sysctl", "/usr/sbin/sysctl"), ("sudo", "/usr/bin/sudo")):
+                stub = host_isolation.executable(directory / command, "#!/bin/bash\n" + commands[command] + "\n")
+                script = script.replace(location, shlex.quote(str(stub)))
+            host_isolation.executable(launcher, script)
+            guest = {"QK_UID": "501", "QK_USER": "qk-admin", "QK_MODEL": "VirtualMac2,1"}
+            for changes in ({"QK_UID": "0"}, {"QK_USER": "other"}, {"QK_MODEL": "MacBookPro18,2"}):
+                with self.subTest(changes=changes):
+                    result = subprocess.run(["/bin/bash", str(launcher)], env={**guest, **changes},
+                                            capture_output=True, timeout=host_isolation.stretched(10))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(receipt.exists())
+            installer.write_bytes(b"tampered installer")
+            result = subprocess.run(["/bin/bash", str(launcher)], env=guest, capture_output=True,
+                                    timeout=host_isolation.stretched(10))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(receipt.exists())
+            installer.write_bytes(b"reviewed synthetic installer")
+            result = subprocess.run(["/bin/bash", str(launcher)], env=guest, capture_output=True,
+                                    timeout=host_isolation.stretched(10))
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(receipt.read_text().splitlines(), ["/bin/bash", str(installer)])
+
     def approval(self):
         return first_boot.approval({"macOS": "27.2", "appleSilicon": True, "virtualization": True},
                                    {"version": first_boot.TART_VERSION, "runOptions": ["--provisioning-opts"]},

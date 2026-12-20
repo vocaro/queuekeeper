@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import host_isolation
 from queuekeeper import farm, farm_vm, offload_host as host, remote, resources
-from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker, tart_first_boot
+from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker, tart_first_boot, tart_provisioning
 from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
 
@@ -528,8 +528,12 @@ class Baseline(PrivateMac):
             self.assertEqual(name, candidate)
             installer = directory / tart_bootstrap.CLI_INSTALLER
             self.assertEqual(tart.digest(installer), reviewed["artifacts"][installer.name]["sha256"])
+            launcher = directory / tart_bootstrap.CLI_LAUNCHER
+            self.assertEqual(tart.digest(launcher), reviewed["artifacts"][launcher.name]["sha256"])
+            self.assertEqual(launcher.stat().st_mode & 0o777, 0o755)
+            self.assertIn(tart.digest(installer), launcher.read_text())
             for file, details in reviewed["artifacts"].items():
-                if file != installer.name: self.assertIn(details["sha256"], installer.read_text())
+                if file not in (installer.name, launcher.name): self.assertIn(details["sha256"], installer.read_text())
             self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
             (self.baselines.vm(name) / "disk.img").write_text("synthetic supervised first boot")
 
@@ -546,6 +550,37 @@ class Baseline(PrivateMac):
         self.assertEqual(host.environment_reservations(4), (set(), False))
         self.assertIn("never-booted", self.plan(template=candidate, bootstrap=True)["reason"])
         self.assertEqual(self.plan(template=candidate, stage=True)["action"], "stage")
+        # Existing native-first-boot evidence predates the optional Finder launcher.
+        historical = json.loads(json.dumps(origin))
+        del historical["bootstrapArtifacts"][tart_bootstrap.CLI_LAUNCHER]
+        historical["freshProvisioning"]["events"][-1]["materials"] = historical["bootstrapArtifacts"]
+        proof, materials = tart_provisioning.verify(historical, self.registry.parent, self.recipe, self.installation,
+                                                    self.baselines.inspect(self.installation, candidate))
+        self.assertTrue(proof)
+        self.assertNotIn(tart_bootstrap.CLI_LAUNCHER, materials)
+        incomplete = dict(event["materials"])
+        del incomplete[tart_bootstrap.CLI_INSTALLER]
+        self.assertFalse(tart_bootstrap.valid_public(incomplete))
+
+    def test_changed_cli_launcher_is_refused_before_native_boot(self):
+        candidate, _ = self.provisioned_candidate()
+        stage = tart_bootstrap.stage
+        for expected, change in (("launcher changed", lambda path: path.write_text("changed")),
+                                 ("launcher is not executable", lambda path: path.chmod(0o600))):
+            def tamper(artifacts, directory, **options):
+                stage(artifacts, directory, **options)
+                change(directory / tart_bootstrap.CLI_LAUNCHER)
+
+            with self.subTest(expected=expected), \
+                    patch.object(self.baselines, "operator_console", return_value=True), \
+                    patch.object(tart_bootstrap, "stage", side_effect=tamper), \
+                    patch.object(self.baselines, "native_first_boot") as launch:
+                with self.assertRaisesRegex(ValueError, expected):
+                    self.apply(template=candidate, bootstrap=True)
+                launch.assert_not_called()
+                self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+                self.assertFalse(self.registry.read()["baselineSetups"])
+                self.assertFalse(self.registration().get("verifiedAt"))
 
     def test_native_boot_cancelled_before_guest_start_clears_setup_without_qualification(self):
         candidate, _ = self.provisioned_candidate()

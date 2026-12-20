@@ -98,6 +98,112 @@ private struct TypingContext {
     }
 }
 
+private enum GuestInput {
+    case text(String)
+    case clipboard
+}
+
+// AppKit may consume the letter keyUp for a key equivalent. Observe Command
+// release instead, with a short expiry and suppression of the consumed V repeat.
+private struct CommandPasteRequest {
+    private var deadline: TimeInterval?
+    private var suppressVRepeat = false
+    var pending: Bool { deadline != nil }
+
+    @MainActor static func matches(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && event.keyCode == 9 && event.charactersIgnoringModifiers == "v"
+            && event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+    }
+
+    mutating func begin(repeated: Bool, now: TimeInterval) {
+        guard !repeated else { return }
+        suppressVRepeat = true
+        if deadline == nil { deadline = now + 3 }
+    }
+
+    mutating func consumeVRepeat(repeated: Bool) -> Bool {
+        if repeated { return suppressVRepeat }
+        suppressVRepeat = false
+        return false
+    }
+
+    mutating func releaseV() -> Bool {
+        let consumed = suppressVRepeat
+        suppressVRepeat = false
+        return consumed
+    }
+
+    mutating func releaseCommand(now: TimeInterval) -> Bool {
+        guard let deadline else { return false }
+        self.deadline = nil
+        return now <= deadline
+    }
+
+    // Retain suppression of a previously swallowed V autorepeat until its
+    // release or a fresh non-repeat V. Cancellation can never request paste.
+    mutating func cancel() { deadline = nil }
+}
+
+@MainActor
+private final class AttendedGuestView: VZVirtualMachineView {
+    var commandPasteEnabled = false
+    var canBeginCommandPaste: (() -> Bool)?
+    var requestPaste: (() -> Void)?
+    private var shortcut = CommandPasteRequest()
+
+    private func handleShortcut(_ event: NSEvent) -> Bool {
+        guard commandPasteEnabled, CommandPasteRequest.matches(event), canBeginCommandPaste?() == true else { return false }
+        shortcut.begin(repeated: event.isARepeat, now: ProcessInfo.processInfo.systemUptime)
+        return true
+    }
+
+    private var focusedAndActive: Bool {
+        NSApp.isActive && window?.isKeyWindow == true && window?.firstResponder === self
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if focusedAndActive, event.keyCode == 9, event.isARepeat, shortcut.consumeVRepeat(repeated: true) { return true }
+        if handleShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if focusedAndActive, event.keyCode == 9, shortcut.consumeVRepeat(repeated: event.isARepeat) { return }
+        if handleShortcut(event) { return }
+        shortcut.cancel()
+        super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 9 && shortcut.releaseV() { return }
+        super.keyUp(with: event)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard shortcut.pending else { return }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.isEmpty {
+            if shortcut.releaseCommand(now: ProcessInfo.processInfo.systemUptime) { requestPaste?() }
+        } else if flags != .command { shortcut.cancel() }
+    }
+
+    func cancelCommandPaste() { shortcut.cancel() }
+
+    // Synthetic delivery is already checked by FirstBoot. Bypass the host
+    // shortcut interceptor so its repeat/release state remains physical only.
+    func deliver(_ events: [NSEvent]) {
+        for event in events {
+            switch event.type {
+            case .keyDown: super.keyDown(with: event)
+            case .keyUp: super.keyUp(with: event)
+            case .flagsChanged: super.flagsChanged(with: event)
+            default: return
+            }
+        }
+    }
+}
+
 @MainActor
 private final class GuestWindow: NSWindow {
     weak var guestView: NSView?
@@ -179,9 +285,9 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
     private var credential: CredentialVisibility
     private var timer: Timer?
-    private let type: (String) -> Void
+    private let type: (GuestInput) -> Void
 
-    init(password: String, type: @escaping (String) -> Void) {
+    init(password: String, type: @escaping (GuestInput) -> Void) {
         credential = CredentialVisibility(password)
         self.type = type
         super.init()
@@ -241,14 +347,9 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
     }
 
     @objc private func expired(_ timer: Timer) { hide() }
-    @objc private func sendPassword() { if let password = credential.typingValue { hide(); type(password) } }
-    @objc private func sendInstaller() { hide(); type(installerCommand) }
-    @objc private func sendPaste() {
-        hide()
-        // This is the only host clipboard access, after the explicit action.
-        guard let text = NSPasteboard.general.string(forType: .string) else { type(""); return }
-        type(text)
-    }
+    @objc private func sendPassword() { if let password = credential.typingValue { hide(); type(.text(password)) } }
+    @objc private func sendInstaller() { hide(); type(.text(installerCommand)) }
+    @objc private func sendPaste() { hide(); type(.clipboard) }
 
     func popoverDidClose(_ notification: Notification) { mask() }
 
@@ -336,7 +437,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var configurationLock: ConfigurationLock?
     private var networkPeer: FileHandle?
     private var machine: VZVirtualMachine?
-    private weak var guestView: VZVirtualMachineView?
+    private weak var guestView: AttendedGuestView?
     private var window: GuestWindow?
     private var credentialControls: CredentialControls?
     private var typingTask: Task<Void, Never>?
@@ -437,13 +538,18 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         let vm = VZVirtualMachine(configuration: settings)
         vm.delegate = self
         machine = vm
-        let view = VZVirtualMachineView()
+        let view = AttendedGuestView()
         view.virtualMachine = vm
         view.capturesSystemKeys = false
         guestView = view
         let password = generatedPassword()
-        let controls = CredentialControls(password: password) { [weak self] text in self?.typeIntoGuest(text) }
+        let controls = CredentialControls(password: password) { [weak self] input in self?.typeIntoGuest(input) }
         credentialControls = controls
+        view.canBeginCommandPaste = { [weak self, weak view, weak vm] in
+            guard let self, let view, let vm, let window = self.window, self.typingTask == nil else { return false }
+            return self.typingAllowed(view, window, vm, requiredModifiers: .command)
+        }
+        view.requestPaste = { [weak self] in self?.typeIntoGuest(.clipboard, toolbarAction: false) }
         let content = NSView()
         for child: NSView in [controls.view, view] {
             child.translatesAutoresizingMaskIntoConstraints = false
@@ -467,7 +573,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         guestWindow.contentView = content
         guestWindow.guestView = view
         guestWindow.toolbarView = controls.view
-        guestWindow.guestFocusLost = { [weak self] in self?.typingTask?.cancel() }
+        guestWindow.guestFocusLost = { [weak self] in self?.cancelTyping() }
         guestWindow.contentMinSize = NSSize(width: 540, height: 360)
         guestWindow.delegate = self
         guestWindow.center()
@@ -476,7 +582,11 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         window = guestWindow
         let alert = NSAlert()
         alert.messageText = "Start the disconnected disposable guest?"
-        alert.informativeText = "Use the toolbar for the qk-admin password and reviewed installer command. For typing, select the correct guest field, use the US or ABC keyboard in both systems, and turn off Caps Lock. Queuekeeper never submits the text."
+        alert.informativeText = "Use the toolbar for the qk-admin password and reviewed installer command. If enabled, Command-V in the focused guest types up to 256 printable host clipboard characters when you release Command promptly. Use the US or ABC keyboard in both systems and turn off Caps Lock. Queuekeeper never submits the text."
+        let shortcutChoice = NSButton(checkboxWithTitle: "Use ⌘V for host text in this guest", target: nil, action: nil)
+        shortcutChoice.state = .off
+        shortcutChoice.sizeToFit()
+        alert.accessoryView = shortcutChoice
         alert.addButton(withTitle: "Start disconnected guest").keyEquivalent = ""
         alert.addButton(withTitle: "Cancel")
         // A sheet leaves the main queue servicing stop signals even while the
@@ -485,6 +595,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
             alert.beginSheetModal(for: guestWindow) { continuation.resume(returning: $0) }
         }
         guard response == .alertFirstButtonReturn, !interrupted else { finish(2); return }
+        view.commandPasteEnabled = shortcutChoice.state == .on
         let guest = VZMacGuestProvisioningOptions()
         guest.fullName = "Queuekeeper Test Administrator"
         guest.username = "qk-admin"
@@ -513,27 +624,35 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         return ["com.apple.keylayout.US", "com.apple.keylayout.ABC"].contains(identifier)
     }
 
-    private func typingAllowed(_ view: VZVirtualMachineView, _ window: NSWindow, _ vm: VZVirtualMachine) -> Bool {
+    private func typingAllowed(_ view: VZVirtualMachineView, _ window: NSWindow, _ vm: VZVirtualMachine,
+                               requiredModifiers: NSEvent.ModifierFlags = []) -> Bool {
         TypingContext(active: NSApp.isActive, keyWindow: window.isKeyWindow,
                       guestFocused: window.firstResponder === view, running: vm.state == .running,
                       sameGuest: self.window === window && guestView === view && view.window === window
                           && machine === vm && view.virtualMachine === vm,
                       supportedLayout: supportedKeyboard(),
-                      modifiersClear: NSEvent.modifierFlags.intersection([.shift, .control, .option, .command, .capsLock, .function]).isEmpty,
+                      modifiersClear: NSEvent.modifierFlags.intersection([.shift, .control, .option, .command, .capsLock, .function]) == requiredModifiers,
                       interrupted: interrupted).permitted
     }
 
     private func typingStatus(_ message: String) { window?.subtitle = message }
 
-    private func typeIntoGuest(_ text: String) {
+    private func typeIntoGuest(_ input: GuestInput, toolbarAction: Bool = true) {
         guard typingTask == nil else { typingStatus("Typing is already in progress."); return }
-        guard let keys = GuestKey.prepare(text) else {
-            typingStatus("Refused: use 1–256 printable US keyboard characters, without line breaks.")
+        guard NSApp.isActive, let view = guestView, let window, let vm = machine,
+              (!toolbarAction || window.focusGuestForToolbarAction()), typingAllowed(view, window, vm) else {
+            typingStatus("Refused: focus the guest field, select US or ABC, and release modifiers.")
             return
         }
-        guard NSApp.isActive, let view = guestView, let window, let vm = machine,
-              window.focusGuestForToolbarAction(), typingAllowed(view, window, vm) else {
-            typingStatus("Refused: focus the guest field, select US or ABC, and release modifiers.")
+        let text: String
+        switch input {
+        case .text(let value): text = value
+        // Only an explicit toolbar or enabled, released guest shortcut can
+        // enter this path, and only after the live focus checks above.
+        case .clipboard: text = NSPasteboard.general.string(forType: .string) ?? ""
+        }
+        guard let keys = GuestKey.prepare(text) else {
+            typingStatus("Refused: use 1–256 printable US keyboard characters, without line breaks.")
             return
         }
         let batches = keys.compactMap { $0.events(windowNumber: window.windowNumber) }
@@ -553,7 +672,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
                     self.typingStatus("Typing stopped; inspect the guest field before continuing.")
                     return
                 }
-                self.deliver(events, to: view)
+                view.deliver(events)
                 do { try await Task.sleep(for: .milliseconds(25)) }
                 catch { self.typingStatus("Typing stopped; inspect the guest field before continuing."); return }
             }
@@ -561,20 +680,14 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
     }
 
-    private func deliver(_ events: [NSEvent], to view: VZVirtualMachineView) {
-        for event in events {
-            switch event.type {
-            case .keyDown: view.keyDown(with: event)
-            case .keyUp: view.keyUp(with: event)
-            case .flagsChanged: view.flagsChanged(with: event)
-            default: return
-            }
-        }
-    }
-
     private func deactivateControls() {
         window?.forgetGuestFocus()
         credentialControls?.hide()
+        cancelTyping()
+    }
+
+    private func cancelTyping() {
+        guestView?.cancelCommandPaste()
         typingTask?.cancel()
     }
 
@@ -602,7 +715,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     private func finish(_ code: Int32, marker: String? = nil) {
-        typingTask?.cancel()
+        cancelTyping()
         credentialControls?.clear()
         // Only fixed lifecycle facts, never secrets or framework errors, leave the helper.
         if let marker { print(marker) }
@@ -644,6 +757,22 @@ for unavailable in -1..<8 {
                                 modifiersClear: condition[6], interrupted: !condition[7])
     precondition(context.permitted == (unavailable == -1))
 }
+private var shortcut = CommandPasteRequest()
+shortcut.begin(repeated: true, now: 1)
+precondition(!shortcut.pending && !shortcut.releaseCommand(now: 1) && !shortcut.releaseV())
+shortcut.begin(repeated: false, now: 1)
+shortcut.begin(repeated: true, now: 2)
+precondition(shortcut.pending && shortcut.releaseV() && shortcut.releaseCommand(now: 2) && !shortcut.pending)
+precondition(!shortcut.releaseCommand(now: 2) && !shortcut.releaseV())
+// The key equivalent may never deliver a V keyUp. Release of Command is enough.
+shortcut.begin(repeated: false, now: 3)
+precondition(shortcut.releaseCommand(now: 4) && !shortcut.pending)
+precondition(shortcut.consumeVRepeat(repeated: true) && !shortcut.consumeVRepeat(repeated: false))
+shortcut.begin(repeated: false, now: 5)
+precondition(!shortcut.releaseCommand(now: 9) && !shortcut.pending)
+shortcut.begin(repeated: false, now: 10)
+shortcut.cancel()
+precondition(!shortcut.releaseCommand(now: 10) && shortcut.releaseV())
 MainActor.assumeIsolated {
     _ = NSApplication.shared
     let key = GuestKey.prepare("!")!.first!
@@ -652,6 +781,33 @@ MainActor.assumeIsolated {
     precondition(events.map(\.keyCode) == [56, 18, 18, 56])
     precondition(events.map { $0.modifierFlags.contains(.shift) } == [true, true, true, false])
     precondition(events[1].characters == "!" && events[1].charactersIgnoringModifiers == "!")
+    for (flags, expected) in [(NSEvent.ModifierFlags.command, true), ([], false), ([.command, .shift], false),
+                              ([.command, .option], false), ([.command, .capsLock], false)] {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                     timestamp: 0, windowNumber: 0, context: nil, characters: "v",
+                                     charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)!
+        precondition(CommandPasteRequest.matches(event) == expected)
+    }
+    let shortcutView = AttendedGuestView()
+    shortcutView.commandPasteEnabled = true
+    shortcutView.canBeginCommandPaste = { true }
+    var pasteRequests = 0
+    shortcutView.requestPaste = { pasteRequests += 1 }
+    let commandV = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                    timestamp: 0, windowNumber: 0, context: nil, characters: "v",
+                                    charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)!
+    let commandUp = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: [],
+                                      timestamp: 0, windowNumber: 0, context: nil, characters: "",
+                                      charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55)!
+    precondition(shortcutView.performKeyEquivalent(with: commandV))
+    precondition(pasteRequests == 0)
+    shortcutView.flagsChanged(with: commandUp)
+    shortcutView.flagsChanged(with: commandUp)
+    precondition(pasteRequests == 1)
+    precondition(shortcutView.performKeyEquivalent(with: commandV))
+    shortcutView.cancelCommandPaste()
+    shortcutView.flagsChanged(with: commandUp)
+    precondition(pasteRequests == 1 && shortcutView.virtualMachine == nil)
     let controls = CredentialControls(password: "synthetic-test-password") { _ in preconditionFailure("unexpected typing") }
     let window = GuestWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 360),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)

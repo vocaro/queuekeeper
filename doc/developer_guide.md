@@ -1643,9 +1643,21 @@ through the owning `VZVirtualMachineView` only. The helper constructs the full
 ANSI key sequence before delivery, checks the supported host layout, live guest
 identity and focus before each key pair, and cancels when focus or activation is
 lost. No host events are posted, guest fields are selected by the operator, and
-the helper cannot confirm the guest's keyboard layout or received text. Routine
-tests exercise credential visibility, offscreen toolbar sizing and synthetic key
-encoding without booting a guest or reading the clipboard.
+the helper cannot confirm the guest's keyboard layout or received text. A start
+sheet opt-in lets the same focused guest view consume exact Command-V and request
+clipboard typing only on observed Command release within three seconds; a missing
+letter key-up cannot delay the action, and its autorepeat is suppressed. Focus loss
+or an incompatible modifier cancels the request. Both paste actions check the live
+context before reading plain text. Routine tests exercise credential visibility,
+offscreen toolbar sizing, keyboard encoding and shortcut release/cancellation
+without booting a guest or reading the clipboard.
+
+New provisioned CLI bootstrap plans also pin a generated executable Finder
+launcher on the read-only share. The launcher embeds the reviewed installer
+digest, verifies the guest administrator and installer before invoking guest
+`sudo`, and runs only the same reviewed script as the manual command. Existing
+attended evidence without a launcher remains valid. A changed launcher or
+incorrect executable mode is refused during staging before first boot.
 
 `Baselines.inspect` fingerprints the three private files of a standalone baseline
 and requires a stopped VM. The disposable qualification obtains exclusive physical

@@ -3834,8 +3834,8 @@ previously booted candidate cannot be reused for automatic first boot.
 
 Review the normal `--prepare-bootstrap CANDIDATE --plan` on the receiving Mac's
 console using `--host here`, then apply its exact plan ID. The plan identifies
-the native helper source and the generated CLI installer by SHA-256 alongside the
-three independently approved offline artifacts. Confirm the start dialog. A
+the native helper source, generated CLI installer and Finder launcher by SHA-256
+alongside the three independently approved offline artifacts. Confirm the start dialog. A
 single row above the guest displays the `qk-admin` username and setup actions.
 Click **Reveal Password** to view the private credential when needed, and
 **Hide Password** when done. It hides automatically after 15 seconds or when
@@ -3856,12 +3856,25 @@ refused, inspect the field and select it again before reusing an action.
 **Paste as Keystrokes** reads one explicitly requested plain-text host clipboard
 snippet of at most 256 printable US keyboard characters, rejecting line breaks,
 controls and other unsupported characters. It does not enable clipboard sharing.
+In the start dialog, optionally select **Use ⌘V for host text in this guest**.
+Command-V then requests the same one-way typing operation from the focused
+running guest after you release Command promptly. With the option off, Command-V retains
+the guest's ordinary key handling and the explicit toolbar paste remains available.
+The choice lasts for this attended setup window. Guest focus, modifier release
+and character validation are required for every request. Clipboard sharing
+remains disabled throughout setup and workload execution.
 Queuekeeper does not place the password in command arguments, environment,
 logs, receipts, history, files or the clipboard. Automatic login and Remote
 Login are disabled. Any Apple prompt still requiring approval belongs to the
 operator. Do not sign into a personal account or connect the guest to a network.
 
-At the **guest** administrator desktop, open Terminal and enter just:
+At the **guest** administrator desktop, in Finder open **My Shared Files**,
+then **bootstrap**, and double-click **Install Queuekeeper CLI.command**.
+The read-only launcher verifies the guest administrator identity and reviewed
+installer hash before Terminal invokes guest `sudo`. Enter the temporary guest
+password and handle any license prompts yourself. If Finder or macOS refuses to
+open the launcher, use the normal guest Terminal procedure or the toolbar's
+**Type Installer Command** action. In guest Terminal, the command is:
 
 ```sh
 sudo /bin/bash "/Volumes/My Shared Files/bootstrap/install-cli.sh"
