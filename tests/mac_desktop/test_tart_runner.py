@@ -1,0 +1,100 @@
+"""The runner reads only controlled observations and private synthetic files in these tests."""
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import host_isolation
+from queuekeeper_mac_desktop import tart_runner as runner
+
+
+class Runner(unittest.TestCase):
+    def test_native_protocol_and_unknown_or_denied_observations(self):
+        with tempfile.TemporaryDirectory(prefix="qk-runner-test-") as folder:
+            root = Path(folder)
+            database = root / "accounts.sqlite"
+            with sqlite3.connect(database) as connection:
+                connection.execute("CREATE TABLE ZACCOUNT (id INTEGER)")
+            main = root / "main.swift"
+            main.write_text(runner.SOURCE.read_text() + '''
+let fixture = CommandLine.arguments[1]
+precondition(emptyTable(fixture, table: "ZACCOUNT") == true)
+precondition(emptyTable(fixture, table: "missing") == nil)
+precondition(emptyTable(fixture + ".missing", table: "ZACCOUNT") == nil)
+let clean = Observations(testIdentity: true, emptyAccounts: true, emptyKeychains: true,
+                         emptyPrivacy: true, noConsole: true, localMounts: true, disconnectedAddresses: true)
+let fields: [WritableKeyPath<Observations, Bool?>] = [
+    \\.testIdentity, \\.emptyAccounts, \\.emptyKeychains, \\.emptyPrivacy,
+    \\.noConsole, \\.localMounts, \\.disconnectedAddresses
+]
+for field in fields {
+    for unavailable: Bool? in [false, nil] {
+        var invalid = clean
+        invalid[keyPath: field] = unavailable
+        do {
+            _ = try invalid.report()
+            fatalError("accepted an unknown or denied observation")
+        } catch is ProbeFailure {}
+    }
+}
+let result = try JSONSerialization.data(withJSONObject: clean.report())
+print(String(decoding: result, as: UTF8.self))
+''')
+            executable = root / "probe-fixture"
+            subprocess.run(["/usr/bin/swiftc", "-D", "QK_RUNNER_TEST", str(main), "-o", str(executable)],
+                           check=True, capture_output=True, timeout=host_isolation.stretched(120))
+            result = subprocess.run([str(executable), str(database)], check=True, capture_output=True, timeout=host_isolation.stretched(10))
+            self.assertEqual(json.loads(result.stdout), {
+                "runnerVersion": runner.RUNNER_VERSION, "runnerProtocol": 1, "accountState": "pre-consent",
+                "guiGrants": [], "gui": False, "network": "none", "personalAccounts": False,
+                "reusableSigningKeys": False, "hostShares": False, "testIdentity": True,
+            })
+
+    def test_build_produces_pinned_standalone_executable(self):
+        with tempfile.TemporaryDirectory(prefix="qk-runner-build-") as folder:
+            output = Path(folder) / runner.RUNNER_VERSION
+            digest = runner.build(output)
+            self.assertEqual(digest, hashlib.sha256(output.read_bytes()).hexdigest())
+            # An unsupported operation exercises the shipped command without any guest observations.
+            result = subprocess.run([str(output), "unsupported"], capture_output=True, timeout=host_isolation.stretched(10))
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(result.stdout)
+            with self.assertRaises(ValueError):
+                runner.build(output)
+
+    def test_staging_is_private_exclusive_and_idempotent(self):
+        with tempfile.TemporaryDirectory(prefix="qk-runner-stage-") as folder:
+            root = Path(folder)
+            # The guest path is fixed in production. Substitute only the controlled test root.
+            source = runner.STAGE.replace('"/Users/qk-test"', repr(str(root)))
+            data = b"synthetic executable"
+            digest = hashlib.sha256(data).hexdigest()
+            def stage(data, digest):
+                return subprocess.run([sys.executable, "-I", "-c", source, digest], input=data,
+                                      capture_output=True, timeout=host_isolation.stretched(10))
+            self.assertEqual(stage(data, digest).stdout, b"installed\n")
+            output = root / ".qk-guest"
+            self.assertEqual(output.read_bytes(), data)
+            self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(stage(data, digest).returncode, 0)
+            self.assertEqual(stage(b"changed", hashlib.sha256(b"changed").hexdigest()).returncode, 2)
+            self.assertEqual(output.read_bytes(), data)
+            output.unlink()
+            fixture = root / "unrelated"
+            fixture.write_bytes(b"unrelated")
+            output.symlink_to(fixture)
+            self.assertEqual(stage(data, digest).returncode, 2)
+            self.assertEqual(fixture.read_bytes(), b"unrelated")
+
+    def test_dependency_and_refusal_output_is_fail_closed(self):
+        system = "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)"
+        self.assertTrue(runner.system_dependencies(system))
+        self.assertFalse(runner.system_dependencies(system.replace("/usr/lib/", "@rpath/")))
+        self.assertFalse(runner.system_dependencies("runner:"))
+        self.assertNotIn("private fixture", runner.refusal(b"private fixture"))
+        reason = "guest baseline: confirm the dedicated guest has only the test login and its account store is accessible and empty"
+        self.assertEqual(runner.refusal(reason.encode()), reason)

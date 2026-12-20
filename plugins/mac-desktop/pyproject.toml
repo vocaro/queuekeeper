@@ -11,3 +11,6 @@ dependencies = ["queuekeeper>=1.1,<3"]
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["queuekeeper_mac_desktop*"]
+
+[tool.setuptools.package-data]
+queuekeeper_mac_desktop = ["guest_runner/*.swift"]

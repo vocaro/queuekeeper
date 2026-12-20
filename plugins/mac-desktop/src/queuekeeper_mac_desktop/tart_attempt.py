@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes
-from . import guest_desktop, tart_baseline as baseline, tart_host as tart
+from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner
 
 FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
 BOOT_LIMIT = 180
@@ -285,7 +285,9 @@ class TartAttempts:
         recipe = record['recipe']
         def read(*args):
             result = self.guest(attempt, record, args, timeout=min(10, remaining(deadline)), canceled=processes.requested)
-            if result.returncode: raise ValueError('approved Tart guest runner or tool unavailable')
+            if result.returncode:
+                if args[-1] == 'baseline-probe': raise ValueError(tart_runner.refusal(result.stderr))
+                raise ValueError('approved Tart guest runner or tool unavailable')
             return result.stdout.decode().strip()
         uid = read('/usr/bin/id', '-u')
         groups = read('/usr/bin/id', '-Gn').split()
@@ -298,6 +300,8 @@ class TartAttempts:
             raise ValueError('Tart guest OS or build differs')
         if not read('/usr/bin/shasum', '-a', '256', recipe['runnerPath']).startswith(recipe['runnerSha256'] + ' '):
             raise ValueError('Tart guest runner digest differs')
+        if recipe['runnerVersion'] == tart_runner.RUNNER_VERSION:
+            tart_runner.check_executable(read, recipe['runnerPath'])
         xcode = read(recipe['xcodePath'] + '/Contents/Developer/usr/bin/xcodebuild', '-version').splitlines()
         if ('Build version ' + recipe['xcodeBuild'] not in xcode or
                 'Xcode ' + recipe['contract']['toolchain'].removeprefix('xcode-') not in xcode):

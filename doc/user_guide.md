@@ -3662,7 +3662,7 @@ along with `hostShares`, `personalAccounts`, and `reusableSigningKeys` all false
 The setup provider independently reads the OS version and build, the Xcode build and
 the runner executable's digest before invoking that command. An absent or incompatible
 runner leaves the registration pending. The runner contract also binds the absolute
-developer tool and executable paths. Setup does not download or install these guest tools.
+developer tool and executable paths. The manual qualification path expects these guest tools to be installed. The packaged CLI runner has a separate staging path below.
 
 Use a test-only login and leave Apple accounts signed out. A `pre-consent` recipe
 requires an empty `guiGrants` list. A `signed-out` recipe with `gui: true` can specify
@@ -3739,6 +3739,93 @@ operator inspection. Never remove a template based on its name alone.
 
 Guest qualification supplies a baseline for the later execution provider. Isolated
 lanes continue to exit 78 until that provider can enforce the whole lane boundary.
+
+#### Preparing the packaged command-line runner
+
+Queuekeeper includes the standalone `qk-cli-1` executable's Swift source. It can
+be built on the receiving Apple Silicon Mac using Xcode and installed through the
+private Tart guest-agent channel. There is no clean-user service or GUI service
+to install. The executable and preparation path have synthetic verification;
+the native account, keychain, privacy and console observations have yet to be
+qualified on a disposable Mac. The runner refuses observations it cannot establish.
+
+On the receiving Mac, from the Queuekeeper checkout, prepare a private artifact and
+recipe for an empty profile. Substitute the actual approved macOS and Xcode builds.
+The following example uses the stopped `cli-base` template from the earlier example.
+
+```sh
+umask 077
+settings="$HOME/Library/Application Support/queuekeeper"
+mkdir -p "$settings/tart-baselines"
+python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
+  "$settings/tart-baselines/qk-cli-1" --os macos-15.4 --os-build 24E248 \
+  --toolchain xcode-16.3 --xcode-build 16E140 --template cli-base \
+  > "$settings/tart-baselines/cli-v1.json"
+```
+
+The builder checks the native executable and its system library dependencies and
+prints a recipe with its SHA-256, version and guest path. The artifact is kept next
+to the private recipe on this Mac. Do not use an artifact or recipe supplied by a
+project. Use the same command with `--existing` to print the recipe for an existing
+artifact without rebuilding it. Use a separate private output file when reviewing
+a replacement recipe. Keep the approved recipe accessible only to the operator.
+
+Review and apply the managed copy plan on the selected parent. Substitute `here`
+for `worker` when using the receiving Mac directly.
+
+```sh
+qk farm vm setup cli-v1 --host worker --prepare-template cli-base --plan
+qk farm vm setup cli-v1 --host worker --prepare-template cli-base --apply PLAN_ID
+```
+
+For the restore path, omit `--template cli-base` when generating the initial recipe
+and use the earlier `--from-ipsw latest` or `--from-ipsw approved` commands instead.
+Both paths report the stopped managed candidate name. An imported original is
+never booted. Complete attended Setup Assistant or tool installation on the
+candidate only. Configure the guest agent to execute as the dedicated standard
+`qk-test` login with its home at `/Users/qk-test`. Install Python 3.14 or newer and
+the approved Xcode and complete any licensing steps inside the guest. Keep account
+credentials out of commands and receipts. If first boot or a tool requires an
+additional operator approval, stop and obtain it separately before proceeding.
+
+After the candidate stops, update only the private recipe's `template` to its generated
+name. Review and apply the runner delivery plan:
+
+```sh
+qk farm vm setup cli-v1 --host worker --prepare-runner CANDIDATE --plan
+qk farm vm setup cli-v1 --host worker --prepare-runner CANDIDATE --apply PLAN_ID
+```
+
+The parent takes exclusive admission and boots the owned candidate with a disconnected
+link and the guest integrations disabled. It checks the actual standard login and
+Python, sends the approved binary on the guest-agent socket, verifies the installed
+digest, system dependencies and code signature, and stops the candidate. It refuses
+to overwrite a different runner or mutate a ready baseline. If the guest agent is
+absent, the apply reports `attended`; install or start it inside the candidate,
+shut down and review a fresh plan. If an interrupted stop cannot be verified, use the
+earlier recovery procedure. Reapplying with a new reviewed plan and the same installed
+binary is safe.
+
+Qualification remains a separate disposable probe, which must pass before the
+candidate is registered as ready. Run the following from the sender or receiver:
+
+```sh
+qk farm vm setup cli-v1 --host worker --from-template CANDIDATE --plan
+qk farm vm setup cli-v1 --host worker --from-template CANDIDATE --apply PLAN_ID
+qk doctor --isolation --host worker --profile cli-v1 --probe
+```
+
+The packaged runner currently recognizes only a narrow pre-consent CLI starting
+state. It refuses a second local interactive identity, unavailable or unfamiliar
+account stores, SQLite databases with outstanding journals, inaccessible privacy
+databases, an active console login, locked or unobservable keychain stores,
+unknown mounts and non-link-local guest addresses. These are genuine unresolved
+measurement limits on a typical freshly installed system. Do not change guest
+privacy protections or delete system evidence to make the probe pass. An
+unqualified candidate cannot run an isolated lane. The existing operator-supplied
+runner route remains available for separately verified profiles. Live qualification
+and the remaining native measurements are tracked in [#569](https://github.com/vocaro/queuekeeper/issues/569)
+and [#584](https://github.com/vocaro/queuekeeper/issues/584).
 
 #### Running a command-line lane in a disposable VM
 

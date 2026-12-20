@@ -1,0 +1,184 @@
+"""Build and identify the optional standalone Tart CLI guest runner.
+
+This command is an explicit operator build. It never contacts Tart or a guest.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+
+RUNNER_VERSION = "qk-cli-1"
+GUEST_PATH = "/Users/qk-test/.qk-guest"
+MAX_BYTES = 16 * 1024 * 1024
+SOURCE = Path(__file__).with_name("guest_runner") / "main.swift"
+FAILURES = frozenset({
+    "use the dedicated standard qk-test login",
+    "confirm the dedicated guest has only the test login and its account store is accessible and empty",
+    "confirm the login and system keychains are unlocked and contain no private keys",
+    "confirm the privacy databases are accessible and contain no authorization entries",
+    "log out the guest console before qualifying this CLI runner",
+    "remove guest filesystem shares and resolve unknown mounts",
+    "disconnect the guest network and remove non-link-local guest addresses",
+})
+
+
+def refusal(stderr):
+    message = stderr.decode(errors="replace").strip() if isinstance(stderr, bytes) else stderr.strip()
+    prefix = "guest baseline: "
+    if message.startswith(prefix) and message[len(prefix):] in FAILURES:
+        return message
+    return "guest baseline probe did not confirm permissions"
+
+
+def system_dependencies(output):
+    """Only dependencies resolved by macOS itself, with no external library search path."""
+    lines = output.splitlines()
+    if len(lines) < 2 or not lines[0].endswith(":"):
+        return False
+    return all(
+        line.strip().startswith(("/usr/lib/", "/System/Library/Frameworks/"))
+        and " (compatibility version " in line
+        for line in lines[1:]
+    )
+
+
+def check_executable(read, path):
+    if not system_dependencies(read("/usr/bin/otool", "-L", path)):
+        raise ValueError("guest runner has unknown or external executable dependencies")
+    read("/usr/bin/codesign", "--verify", "--strict", path)
+
+
+def artifact_bytes(path):
+    """Reject links, shared files, mutable artifacts and oversized input."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.getuid()
+                or before.st_mode & 0o022 or not 0 < before.st_size <= MAX_BYTES):
+            raise ValueError("guest runner artifact is not a private regular executable")
+        data = stream.read(MAX_BYTES + 1)
+        after = os.fstat(stream.fileno())
+        if (len(data) != before.st_size or (before.st_mtime_ns, before.st_ctime_ns) !=
+                (after.st_mtime_ns, after.st_ctime_ns)):
+            raise ValueError("guest runner artifact changed while being read")
+    return data
+
+
+def build(output):
+    if output.name != RUNNER_VERSION or output.exists() or output.is_symlink():
+        raise ValueError("choose a new output file named " + RUNNER_VERSION)
+    if not output.parent.is_dir() or output.parent.is_symlink():
+        raise ValueError("create the private artifact directory before building")
+    with tempfile.TemporaryDirectory(prefix="qk-runner-", dir=output.parent) as directory:
+        artifact = Path(directory) / RUNNER_VERSION
+        subprocess.run(["/usr/bin/swiftc", "-O", "-target", "arm64-apple-macos13.0",
+                        str(SOURCE), "-o", str(artifact)], check=True)
+        def read(*args):
+            return subprocess.run(args, check=True, capture_output=True, text=True, timeout=30).stdout
+        check_executable(read, str(artifact))
+        digest = hashlib.sha256(artifact_bytes(artifact)).hexdigest()
+        os.link(artifact, output)
+    return digest
+
+
+def recipe(digest, args):
+    return {
+        "contract": {"version": 1, "os": args.os, "toolchain": args.toolchain, "runnerProtocol": 1,
+                     "network": "none", "gui": False},
+        "capacity": args.capacity, "osBuild": args.os_build, "xcodeBuild": args.xcode_build,
+        "xcodePath": args.xcode_path, "runnerPath": GUEST_PATH, "runnerSha256": digest,
+        "runnerVersion": RUNNER_VERSION, "accountState": "pre-consent", "guiGrants": [],
+        "template": args.template, "ipsw": None,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--os", required=True)
+    parser.add_argument("--os-build", required=True)
+    parser.add_argument("--toolchain", required=True)
+    parser.add_argument("--xcode-build", required=True)
+    parser.add_argument("--xcode-path", default="/Applications/Xcode.app")
+    parser.add_argument("--capacity", type=int, default=1)
+    parser.add_argument("--template")
+    parser.add_argument("--existing", action="store_true", help="generate a recipe from an already built private artifact")
+    args = parser.parse_args()
+    try:
+        if args.existing:
+            digest = hashlib.sha256(artifact_bytes(args.output)).hexdigest()
+        else:
+            digest = build(args.output)
+        print(json.dumps(recipe(digest, args), indent=2))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("guest runner build or artifact verification failed", file=sys.stderr)
+        return 2
+    return 0
+
+
+# Sent through the managed candidate's guest-agent socket. It accepts only the
+# artifact's bytes and digest; no filename, credentials or executable command.
+STAGE = r'''
+import hashlib
+import os
+import stat
+import sys
+import tempfile
+
+def verify(stream, digest):
+    info = os.fstat(stream.fileno())
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+            and info.st_mode & 0o777 == 0o700
+            and hashlib.sha256(stream.read(16 * 1024 * 1024 + 1)).hexdigest() == digest)
+
+def stage():
+    digest = sys.argv[1]
+    data = sys.stdin.buffer.read(16 * 1024 * 1024 + 1)
+    if len(data) > 16 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError()
+    root = os.open("/Users/qk-test", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(root)
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError()
+        name = ".qk-guest"
+        try:
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root), "rb") as existing:
+                if not verify(existing, digest):
+                    raise ValueError()
+                return
+        except FileNotFoundError:
+            pass
+        # An exclusive private temporary file and an exclusive link publish the
+        # bytes atomically. Never replace an installed artifact.
+        fd, temporary = tempfile.mkstemp(prefix=".qk-stage-", dir="/Users/qk-test")
+        try:
+            with os.fdopen(fd, "wb") as output:
+                os.fchmod(output.fileno(), 0o700)
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+            os.link(os.path.basename(temporary), name, src_dir_fd=root, dst_dir_fd=root)
+            os.fsync(root)
+        finally:
+            os.unlink(os.path.basename(temporary), dir_fd=root)
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root), "rb") as installed:
+            if not verify(installed, digest):
+                raise ValueError()
+    finally:
+        os.close(root)
+
+try:
+    stage()
+    print("installed")
+except (OSError, ValueError):
+    sys.exit(2)
+'''
+
+
+if __name__ == "__main__":
+    sys.exit(main())

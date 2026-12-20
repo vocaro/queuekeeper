@@ -1631,6 +1631,55 @@ drain before changing its source. Use `mac_desktop.test_tart_baseline` for synth
 plans, interrupted qualification, idempotence and replacement. Real guest qualification
 and permission measurements belong to the operator pilot.
 
+#### Packaged CLI runner and candidate staging
+
+The Mac plugin packages `guest_runner/main.swift` and the explicit
+`tart_runner.py` builder. The artifact is a single arm64 Mach-O executable built
+with a macOS 13 deployment target and macOS system libraries. The builder and
+both receiving host validators require absolute system-library load paths for
+this version and verify its code signature and pinned digest. Manual runner
+versions continue to use their existing recipe contract.
+
+The native probe reports the existing typed protocol only when all observations
+are affirmative. It reads the dedicated login and local user inventory, counts
+rows in recognized account and TCC databases through immutable read-only SQLite
+connections, examines the visible file keychains through Security, and checks the
+console, mounts and interface addresses. Unknown or denied facts produce an
+allowlisted, sanitized refusal. The parent independently checks the OS, Xcode,
+Python, standard effective identity, artifact and disconnected socket. No raw
+account, key or database record is transported. The narrow native probe cannot
+yet establish the state of a second interactive user's private store, an
+unobservable data-protection keychain, an inaccessible privacy store, or a
+database with outstanding write journals. These cases remain pending; a live
+operator qualification is still required.
+
+`--prepare-template` uses the existing setup journal to copy a stopped original
+into a generated managed candidate. Its private origin record pins the source
+fingerprint, recipe and directory incarnation. `--prepare-runner` only accepts an
+owned, stopped candidate and the host-local, separately built artifact pinned by
+its private recipe. It retains admission through boot, private guest-agent
+transfer, verification and shutdown. The installer receives bounded bytes on
+stdin and uses an exclusive publication in the standard guest login's home. An
+already installed artifact with the same digest is accepted; different bytes,
+symlinks or unsafe ownership are refused. The bootstrap, licensing and approvals
+remain attended. Neither action publishes a ready generation. The existing
+disposable qualification is the sole activation path. A lost stop retains the
+setup charge for recovery.
+
+For [#586](https://github.com/vocaro/queuekeeper/issues/586), extend the same
+`guest_runner/main.swift` command dispatcher with the `desktop-v1` and
+`desktop-work-v1` operations described below. Keep the CLI probe independent
+of the console service. Any additional executable dependencies or service
+artifacts need explicit pinning and receiving-host verification. Increment the
+runner version when changing its binary or protocol, package all required source,
+and keep the operator's review of the private recipe and delivery separate from
+ordinary project work. The CLI probe cannot advertise desktop capability.
+
+Use `mac_desktop.test_tart_runner` for the compiled synthetic protocol, private
+SQLite fixture, artifact build and exclusive staging tests, and
+`mac_desktop.test_tart_baseline` for the owned candidate lifecycle. These tests never
+run the native observation functions against the real host or start a VM.
+
 ### Tart disposable command attempts
 
 `queuekeeper_mac_desktop.tart_attempt` implements the lifecycle of a clean VM command
