@@ -127,6 +127,12 @@ func visibleWindow(_ rows: [[String: Any]], pid: pid_t, display: CGRect) -> Wind
               let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
               let number = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
         if alpha <= 0 || bounds.isEmpty { continue }
+        // A system permission or notification window is unsafe anywhere on
+        // the dedicated display, even if it does not overlap the test window.
+        if owner != pid, layer >= 0, let name = row[kCGWindowOwnerName as String] as? String,
+           ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "NotificationCenter"].contains(name) {
+            return nil
+        }
         if owner == pid && layer == 0 {
             guard display.contains(bounds), bounds.width >= 16, bounds.height >= 16,
                   !earlier.contains(where: { $0.intersects(bounds) }) else { return nil }
@@ -260,20 +266,70 @@ final class FrameCollector: NSObject, SCStreamOutput, SCStreamDelegate {
     private var first: UInt64?
     private var latest: FrameFact?
     private var failed = false
+    private var interrupted = false
+    private var maximumAge: UInt64?
+    private var onLoss: (() -> Void)?
+    private var receivedAt: UInt64?
+    private let clock: () -> UInt64
+
+    init(clock: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }) {
+        self.clock = clock
+        super.init()
+    }
+
+    private func nonblank(_ data: Data) -> Bool {
+        let pixels = Array(data)
+        return pixels.count == 768 && stride(from: 3, to: pixels.count, by: 3).contains(where: {
+            pixels[$0] != pixels[0] || pixels[$0 + 1] != pixels[1] || pixels[$0 + 2] != pixels[2]
+        })
+    }
+
+    func armContinuous(maximumAge: UInt64, onLoss: @escaping () -> Void) {
+        lock.lock()
+        self.maximumAge = maximumAge
+        self.onLoss = onLoss
+        let now = clock()
+        if failed || latest.map({ !nonblank($0.rgb) }) != false ||
+            receivedAt.map({ now < $0 || now - $0 > maximumAge }) != false {
+            interrupted = true
+        }
+        let lost = interrupted
+        lock.unlock()
+        if lost { onLoss() }
+    }
 
     func record(_ frame: FrameFact) {
         lock.lock()
+        let now = clock()
+        let advancing = frame.rgb.count == 768 && frame.time > 0 && (latest?.time ?? 0) < frame.time
+        let wasInterrupted = interrupted
+        if let maximumAge, let receivedAt,
+           now < receivedAt || now - receivedAt > maximumAge || (advancing && !nonblank(frame.rgb)) {
+            interrupted = true
+        }
+        if advancing {
+            if first == nil { first = frame.time }
+            latest = frame
+            receivedAt = now
+        }
+        let reportLoss = interrupted && !wasInterrupted ? onLoss : nil
+        lock.unlock()
+        reportLoss?()
+    }
+
+    var stoppedWithError: Bool {
+        lock.lock()
         defer { lock.unlock() }
-        if frame.rgb.count != 768 || frame.time == 0 { return }
-        if first == nil { first = frame.time }
-        if let previous = latest, frame.time <= previous.time { return }
-        latest = frame
+        return failed
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         lock.lock()
         failed = true
+        let reportLoss = interrupted ? nil : onLoss
+        interrupted = true
         lock.unlock()
+        reportLoss?()
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -302,50 +358,91 @@ final class FrameCollector: NSObject, SCStreamOutput, SCStreamDelegate {
         record(FrameFact(time: timestamp, rgb: rgb))
     }
 
-    func advancing() -> FrameFact? {
+    func advancing(after previous: UInt64 = 0, within age: UInt64? = nil) -> FrameFact? {
         lock.lock()
         defer { lock.unlock() }
-        guard !failed, let first, let latest, latest.time > first else { return nil }
-        let pixels = Array(latest.rgb)
-        guard stride(from: 3, to: pixels.count, by: 3).contains(where: {
-            pixels[$0] != pixels[0] || pixels[$0 + 1] != pixels[1] || pixels[$0 + 2] != pixels[2]
-        }) else { return nil }
+        guard !failed, !interrupted, let first, let latest, latest.time > first, latest.time > previous else { return nil }
+        if let age {
+            let now = clock()
+            guard let receivedAt, now >= receivedAt, now - receivedAt <= age else { return nil }
+        }
+        guard nonblank(latest.rgb) else { return nil }
         return latest
     }
 }
 
-func captureWindow(_ window: WindowFact, display: CGDirectDisplayID, fence: FocusFence) async throws -> FrameFact {
-    guard CGPreflightScreenCaptureAccess() else { throw ConsoleRefusal.screenCapture }
-    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-    guard let source = content.displays.first(where: { $0.displayID == display }),
-          content.windows.contains(where: { $0.windowID == window.number &&
-              $0.owningApplication?.processID == window.pid }) else { throw ConsoleRefusal.capture }
-    let filter = SCContentFilter(display: source, excludingWindows: [])
-    let config = SCStreamConfiguration()
-    let bounds = CGDisplayBounds(display)
-    config.sourceRect = window.bounds.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
-    config.width = 16
-    config.height = 16
-    config.pixelFormat = kCVPixelFormatType_32BGRA
-    config.showsCursor = false
-    config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-    let collector = FrameCollector()
-    let stream = SCStream(filter: filter, configuration: config, delegate: collector)
-    try stream.addStreamOutput(collector, type: .screen, sampleHandlerQueue: DispatchQueue(label: "qk.capture"))
-    try await stream.startCapture()
-    do {
-        let end = DispatchTime.now().uptimeNanoseconds + 3_000_000_000
+// Keep one genuine display stream running throughout an authorized lease. A
+// stalled, blank or stopped stream cannot be rehabilitated by a fresh capture
+// at the next protocol boundary.
+@MainActor
+final class VisibleCapture {
+    static let maximumAge: UInt64 = 2_000_000_000
+    let stream: SCStream
+    let collector: FrameCollector
+    private var stopped = false
+
+    private init(stream: SCStream, collector: FrameCollector) {
+        self.stream = stream
+        self.collector = collector
+    }
+
+    static func start(window: WindowFact, display: CGDirectDisplayID) async throws -> VisibleCapture {
+        guard CGPreflightScreenCaptureAccess() else { throw ConsoleRefusal.screenCapture }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let source = content.displays.first(where: { $0.displayID == display }),
+              content.windows.contains(where: { $0.windowID == window.number &&
+                  $0.owningApplication?.processID == window.pid }) else { throw ConsoleRefusal.capture }
+        let filter = SCContentFilter(display: source, excludingWindows: [])
+        let config = SCStreamConfiguration()
+        let bounds = CGDisplayBounds(display)
+        config.sourceRect = window.bounds.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        config.width = 16
+        config.height = 16
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.showsCursor = false
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        let collector = FrameCollector()
+        let stream = SCStream(filter: filter, configuration: config, delegate: collector)
+        try stream.addStreamOutput(collector, type: .screen, sampleHandlerQueue: DispatchQueue(label: "qk.capture"))
+        try await stream.startCapture()
+        return VisibleCapture(stream: stream, collector: collector)
+    }
+
+    var healthy: Bool { !stopped && collector.advancing(within: Self.maximumAge) != nil }
+
+    func arm(fence: FocusFence) {
+        collector.armContinuous(maximumAge: Self.maximumAge, onLoss: { fence.interrupt() })
+    }
+
+    func sample(after previous: UInt64 = 0, fence: FocusFence) async throws -> FrameFact {
+        let end = DispatchTime.now().uptimeNanoseconds + Self.maximumAge
         while DispatchTime.now().uptimeNanoseconds < end {
-            guard fence.intact else { throw ConsoleRefusal.guardLost }
-            if let frame = collector.advancing() {
-                try await stream.stopCapture()
-                return frame
-            }
+            guard fence.intact, !stopped, !collector.stoppedWithError else { throw ConsoleRefusal.guardLost }
+            if let frame = collector.advancing(after: previous, within: Self.maximumAge) { return frame }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         throw ConsoleRefusal.capture
+    }
+
+    func stop() async throws {
+        if stopped { return }
+        if !collector.stoppedWithError {
+            do { try await stream.stopCapture() }
+            catch { if !collector.stoppedWithError { throw error } }
+        }
+        stopped = true
+    }
+}
+
+@MainActor
+func captureWindow(_ window: WindowFact, display: CGDirectDisplayID, fence: FocusFence) async throws -> FrameFact {
+    let capture = try await VisibleCapture.start(window: window, display: display)
+    do {
+        let frame = try await capture.sample(fence: fence)
+        try await capture.stop()
+        return frame
     } catch {
-        try? await stream.stopCapture()
+        try? await capture.stop()
         throw error
     }
 }
@@ -684,9 +781,11 @@ final class ConsoleLease {
     let monitor: ConsoleNotifications
     private var assertion: IOPMAssertionID = 0
     private var timer: Timer?
+    private var capture: VisibleCapture?
+    private var lastFrame: UInt64 = 0
     private var restored: Set<String> = []
 
-    init(policy: [String: Any], original: [String: Any]) throws {
+    init(policy: [String: Any], original: [String: Any]) async throws {
         self.policy = policy
         self.original = original
         guard policy["mode"] as? String == "ui", notificationsConfirmed(),
@@ -706,10 +805,23 @@ final class ConsoleLease {
                                                IOPMAssertionLevel(kIOPMAssertionLevelOn),
                                                "Queuekeeper isolated guest desktop" as CFString, &assertion)
         guard result == kIOReturnSuccess else { throw ConsoleRefusal.guardLost }
+        do {
+            let stream = try await VisibleCapture.start(window: target.window, display: target.display)
+            capture = stream
+            lastFrame = try await stream.sample(fence: monitor.fence).time
+            stream.arm(fence: monitor.fence)
+            try guardCheck()
+        } catch {
+            try? await capture?.stop()
+            _ = IOPMAssertionRelease(assertion)
+            assertion = 0
+            throw error
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                if !stillVisible(self.target, session: self.session) {
+                if !stillVisible(self.target, session: self.session) || self.capture?.healthy != true ||
+                    localMountsOnly() != true || noRoutableAddresses() != true {
                     self.monitor.fence.interrupt()
                 }
             }
@@ -718,14 +830,28 @@ final class ConsoleLease {
 
     func guardCheck() throws {
         guard assertion != 0, assertionConfirmed() == true, monitor.fence.intact,
-              stillVisible(target, session: session), notificationsConfirmed() else { throw ConsoleRefusal.guardLost }
+              stillVisible(target, session: session), capture?.healthy == true,
+              localMountsOnly() == true, noRoutableAddresses() == true,
+              notificationsConfirmed(), CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else {
+            monitor.fence.interrupt()
+            throw ConsoleRefusal.guardLost
+        }
+        let descriptor = NSAppleEventDescriptor(processIdentifier: target.window.pid)
+        guard AEDeterminePermissionToAutomateTarget(descriptor.aeDesc, AEEventClass(kAECoreSuite),
+                                                    AEEventID(kAEGetData), false) == noErr else {
+            monitor.fence.interrupt()
+            throw ConsoleRefusal.automation
+        }
     }
 
     func observe() async throws -> [String: Any] {
         try guardCheck()
-        guard assertion != 0, assertionConfirmed() == true, monitor.fence.intact, notificationsConfirmed(),
-              consoleSessionID() == session else { throw ConsoleRefusal.guardLost }
-        let frame = try await realEvidence(policy, target: target, monitor: monitor)
+        guard try targetIdentity(policy) == target, let capture else { throw ConsoleRefusal.guardLost }
+        try axWindow(target.window)
+        try automation(target.window.pid)
+        let frame = try await capture.sample(after: lastFrame, fence: monitor.fence)
+        try guardCheck()
+        lastFrame = frame.time
         guard let voice = voiceState() else { throw ConsoleRefusal.speech }
         return ["held": true, "exclusive": true, "active": true, "unlocked": true, "awake": true,
                 "virtual": true, "displayAssertion": true, "guarded": true, "notificationsSuppressed": true,
@@ -798,6 +924,9 @@ final class ConsoleLease {
             guard notificationsConfirmed() else { return false }
         case "assertionReleased":
             timer?.invalidate()
+            do { try await capture?.stop() }
+            catch { return false }
+            capture = nil
             if assertion != 0 {
                 guard IOPMAssertionRelease(assertion) == kIOReturnSuccess else { return false }
                 assertion = 0
@@ -811,7 +940,7 @@ final class ConsoleLease {
 
     func restoration() -> [String: Any]? {
         let expected = Set(["voiceRestored", "fixtureAbsent", "focusRestored", "notificationsRestored", "assertionReleased"])
-        guard restored == expected, assertion == 0, assertionConfirmed() == false, let voice = voiceState(),
+        guard restored == expected, capture == nil, assertion == 0, assertionConfirmed() == false, let voice = voiceState(),
               voice == original["voiceOver"] as? Bool, (try? targetIdentity(policy)) == target,
               notificationsConfirmed() else { return nil }
         return ["quiescent": true, "voiceRestored": true, "fixtureAbsent": true, "focusRestored": true,
@@ -876,7 +1005,7 @@ func desktopConsole() throws {
                                   "notifications": "do-not-disturb"]
                     } else if operation == "reserve", let policy = request["policy"] as? [String: Any],
                               let original = request["original"] as? [String: Any], controller.lease == nil {
-                        controller.lease = try ConsoleLease(policy: policy, original: original)
+                        controller.lease = try await ConsoleLease(policy: policy, original: original)
                         answer = ["confirmed": true]
                     } else if operation == "picker-ready", let lease = controller.lease,
                               lease.policy["mode"] as? String == "picker", let ready = request["target"] as? [String: Any] {
