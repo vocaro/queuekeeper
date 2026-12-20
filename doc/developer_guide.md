@@ -1605,6 +1605,25 @@ Use `mac_desktop.test_tart_host` for synthetic discovery, installation and dispa
 
 ### Tart baseline setup
 
+An explicitly approved `firstBoot: provisioned` fresh CLI recipe uses a fixed
+native macOS 27 helper with the Virtualization entitlement. It locks the exact
+standalone Tart configuration using Tart's storage and POSIX configuration locks,
+then calls Apple's guest provisioning API only for the initial administrator.
+The native process generates the credential and presents it to the console
+operator without transmitting it through process arguments, logs or a file.
+The plan pins the helper source and generated guest installer along with the
+reviewed read-only bootstrap artifacts. `tart_provisioning` binds that first
+boot to the untouched restored generation and refuses additional first boots.
+The guest installer requires the dedicated virtual guest administrator, verifies
+its materials, and uses an interactive no-echo password prompt for the standard
+account. Xcode license review remains attended. The host supervises the first
+boot and records an attended transition only after the native guest's explicit
+stop marker and confirmed command exit. Cancellation before boot or after a
+confirmed shutdown does not qualify the candidate; a lost marker retains its
+admission and setup journal. The manual boot is also supervised so its process
+record can support recovery. The installed tools and standard identity still undergo ordinary CLI
+runner staging and baseline qualification.
+
 The guest setup branch of `farm_vm` uses the receiving toolkit's own Mac desktop
 provider, `tart_baseline.py`, and verifies the requested parent UUID there. The
 receiving Mac's operator recipe supplies the private image, tool and permission

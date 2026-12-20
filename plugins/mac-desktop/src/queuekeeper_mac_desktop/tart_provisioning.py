@@ -1,6 +1,6 @@
 """Private host evidence for a freshly restored and supervised CLI baseline."""
 from queuekeeper import offload_host as host
-from . import tart_host as tart, tart_bootstrap, tart_runner, tart_desktop_service
+from . import tart_host as tart, tart_bootstrap, tart_runner, tart_desktop_service, tart_first_boot
 
 
 def policy(recipe):
@@ -51,7 +51,16 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                 if phase != "restored" or set(event) != keys:
                     raise ValueError()
             elif phase == "attended":
-                if set(event) != keys | {"materials"} or not materials_valid(event["materials"]):
+                expected = keys | {"materials"}
+                if recipe.get("firstBoot") == "provisioned":
+                    expected |= {"firstBoot"}
+                    first_boot = event.get("firstBoot")
+                    if (index != 1 or not isinstance(first_boot, dict) or set(first_boot) != {"version", "sourceSha256"}
+                            or first_boot["version"] != tart_first_boot.VERSION
+                            or not host.provisioning_id(first_boot["sourceSha256"])
+                            or tart_bootstrap.CLI_INSTALLER not in event["materials"]):
+                        raise ValueError()
+                if set(event) != expected or not materials_valid(event["materials"]):
                     raise ValueError()
                 materials = event["materials"]
                 tart_desktop_service.verify_materials(recipe, materials)

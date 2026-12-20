@@ -3809,6 +3809,61 @@ unreviewed or changed restore image. The CLI recipe explicitly records account a
 GUI grant state as unknown. The operator must supervise each preparation boot
 through Queuekeeper and use reviewed synthetic local accounts and materials.
 
+##### Provisioning a macOS 27 command-line guest at first boot
+
+An operator can opt a **new** disconnected fresh-provisioning CLI profile into
+native first boot by adding `--first-boot provisioned` to the packaged runner
+recipe command above. Use a new profile and a new approved IPSW restore, with
+`--mode fresh-provisioning`. Keep existing templates and recipes as they are.
+The project selects that profile in its lane and can set the existing `vmPolicy`
+remote placement and maximum concurrent VM count independently. Only the
+operator's host-local recipe can approve first-boot provisioning.
+
+This option requires Apple Silicon, host and guest macOS 27 or newer, working
+macOS 27 Swift developer tools, and the reviewed standalone Tart 2.43.0 layout.
+Queuekeeper compiles and ad-hoc signs a fixed native reader and boot helper with
+Apple's Virtualization entitlement. It uses the restored candidate's hardware
+model, machine identifier, NVRAM and raw disk and holds Tart's own configuration
+lock for the whole guest lifetime. It shares only the reviewed bootstrap
+materials read-only, with a disconnected link, no clipboard, no audio and no
+USB passthrough. The native first-boot API can provision the initial local
+administrator only on the first boot after restore. An attempted, changed or
+previously booted candidate cannot be reused for automatic first boot.
+
+Review the normal `--prepare-bootstrap CANDIDATE --plan` on the receiving Mac's
+console using `--host here`, then apply its exact plan ID. The plan identifies
+the native helper source and the generated CLI installer by SHA-256 alongside the
+three independently approved offline artifacts. The guest window opens after an
+attended private dialog shows the generated `qk-admin` credential. Retain it
+privately only as long as necessary to log in and approve the guest installation.
+Queuekeeper does not place the password in command arguments, environment,
+logs, receipts, history, files or the clipboard. Automatic login and Remote
+Login are disabled. Any Apple prompt still requiring approval belongs to the
+operator. Do not sign into a personal account or connect the guest to a network.
+
+At the **guest** administrator desktop, open Terminal and enter just:
+
+```sh
+sudo /bin/bash "/Volumes/My Shared Files/bootstrap/install-cli.sh"
+```
+
+The pinned installer checks the dedicated virtual guest identity and all
+artifact hashes, installs the vendor-signed Python package and expands the
+Apple-signed Xcode archive, then lets the operator review the Xcode license.
+It runs Xcode first launch, creates the separate standard `qk-test` account
+using the documented interactive password prompt with a generated secret,
+installs the reviewed RPC-only guest agent and daemon, and shuts down the guest
+on success. It never accepts a license for the operator. If a step fails, stop
+and report the failure without widening permissions or connecting the guest.
+The host waits for confirmed shutdown and removes its private staging share.
+The later `--prepare-runner` and `--from-template` qualification independently
+check the actual installed builds, standard identity, agent, runner, guest
+mounts and disconnected network before admitting work. A stopped first boot
+alone establishes no workload or guest-wide starting-state verdict.
+
+The manual option below remains available for earlier macOS, strict profiles and
+operators who prefer to create the accounts and prepare the guest themselves.
+
 ##### Attended offline bootstrap without a guest agent
 
 If the candidate lacks a working guest agent or tools, prepare the agent executable
