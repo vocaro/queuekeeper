@@ -31,8 +31,7 @@ class Deployment(unittest.TestCase):
             file.write_text('[project]\nversion="2.0.0"\n' if name == 'pyproject.toml' else '# synthetic\n')
         python = self.runtime / 'bin/python3'
         python.parent.mkdir(parents=True)
-        python.write_bytes(b'synthetic executable')
-        python.chmod(0o755)
+        host_isolation.executable(python, '#!/bin/sh\nexit 0\n')
         self.archive = self.root / 'stage.zip'
         deployment.stage(self.checkout, self.runtime, self.archive)
         self.signature = self.root / 'signature'
