@@ -581,6 +581,11 @@ pre.log { margin: 0; background: var(--soft); border-radius: 8px; padding: 10px 
 .rows.needs > li.quiet { align-items: center; padding: 4px 0; color: var(--muted); }
 .rows.needs > li.quiet .head { flex-wrap: nowrap; min-width: 0; }
 .rows.needs > li.quiet .mono { font-size: var(--text-micro); min-width: 0; }
+@media (max-width: 560px) {
+  .rows.needs > li.quiet .head { flex-wrap: wrap; }
+  .rows.needs > li.quiet .head > b, .rows.needs > li.quiet .head > .sub { flex: none; white-space: nowrap; }
+  .rows.needs > li.quiet .head > .mono { flex: 1 1 8rem; }
+}
 .procs-fold summary { cursor: pointer; color: var(--accent); font-size: var(--text-small); }
 details.fold { margin: 0; }
 details.fold > summary { cursor: pointer; list-style: none; padding: 12px 4px; font-weight: 600; display: flex; gap: 10px; align-items: baseline; }
