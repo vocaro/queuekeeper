@@ -231,6 +231,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 - `tart_runner.py --first-boot provisioned` opts a fresh-provisioning CLI profile into the macOS 27 native first-boot helper and one-command offline guest installer. The owner reviews `qk farm vm setup --prepare-bootstrap` and starts it at the receiving console; the generated guest administrator password stays in its private UI, networking and clipboard are disabled, and the owner handles Xcode licensing. The older manual path remains available (vocaro/queuekeeper#569).
 - The native `qk farm vm setup --prepare-bootstrap` window keeps a Reveal password control above the guest display through login and offline installation. It masks the password after 15 seconds or loss of focus and clears it when setup ends (vocaro/queuekeeper#569).
+- The native attended setup window uses a compact single-row toolbar with Reveal Password, Type Password, Type Installer Command and Paste as Keystrokes. Secondary controls move to More at narrow widths. The typing actions require the focused running guest and a supported US/ABC layout, send only bounded printable key events to its view, and leave submission to the operator (vocaro/queuekeeper#569).
 
 ## 2.0.0 - 2026-12-07
 

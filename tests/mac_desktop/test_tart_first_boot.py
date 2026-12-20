@@ -96,7 +96,7 @@ class FirstBoot(unittest.TestCase):
                     written.assert_not_called()
                 killed.assert_not_called()
 
-    def test_native_helper_compiles_on_compatible_sdk_and_refuses_missing_arguments(self):
+    def test_native_helper_compiles_refuses_missing_arguments_and_checks_controls(self):
         if int(platform.mac_ver()[0].split(".")[0] or 0) < 27:
             self.skipTest("native first boot requires macOS 27")
         sdk = subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"],
@@ -110,7 +110,7 @@ class FirstBoot(unittest.TestCase):
             result = subprocess.run([str(helper)], capture_output=True, timeout=host_isolation.stretched(10))
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
-            subprocess.run(["/usr/bin/swiftc", "-D", "QK_TEST_CREDENTIAL_VISIBILITY", "-target",
+            subprocess.run(["/usr/bin/swiftc", "-D", "QK_TEST_FIRST_BOOT_CONTROLS", "-target",
                             "arm64-apple-macos27.0", str(first_boot.SOURCE), "-o", str(helper)],
                            capture_output=True, check=True, timeout=host_isolation.stretched(120))
             result = subprocess.run([str(helper)], capture_output=True, timeout=host_isolation.stretched(10))
