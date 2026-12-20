@@ -1658,6 +1658,48 @@ class CommandTests(unittest.TestCase):
                           for reading in (west, east)],
                          [(mac["name"], mac["name"], mac["id"], "observed") for mac in macs[1:]])
 
+    def test_paused_macs_remain_visible_with_their_work_and_pause_record(self):
+        pause = {"reason": "maintenance", "owner": "operator session", "at": "2026-12-20T00:00:00Z"}
+        mac = {**farm_fixture.mac("worker", state="paused"), "pausedBecause": pause["reason"], "pause": pause}
+        holder = {"identity": "a", "exclusive": False, "wholeHost": True, "model": False, "pid": 123,
+                  "slots": [0], "guaranteed": [0], "extra": [], "label": "Draining gate", "process": "running"}
+        waiter = {"kind": "ordinary", "pid": 456, "label": "Waiting lane", "reason": "slots held"}
+        with patch("queuekeeper.farm.read", return_value=[mac]), \
+                patch.object(offload_host, "admissions_now", side_effect=self.reading), \
+                patch.object(remote, "admissions_there", return_value=self.reading(holders=[holder], waiters=[waiter])) as ask, \
+                patch.dict(os.environ, {"HEAVY_SLOT_DIR": "", "QUEUEKEEPER_GATE_LOCK_FILE": ""}):
+            out = []
+            self.assertEqual(resources.now_main(["--json"], out=out.append), 0)
+            here, there = json.loads(out[0])["hosts"]
+            self.assertEqual(there["pause"], {"recorded": True, **pause})
+            self.assertTrue(there["paused"])
+            self.assertEqual((there["holders"], there["waiters"]), ([holder], [waiter]))
+            ask.assert_called_once_with("worker", remote.ADMISSIONS_BUDGET)
+            lines = []
+            self.assertEqual(resources.now_main([], out=lines.append), 0)
+            self.assertTrue(any("worker (paused: maintenance; by operator session, " in line for line in lines))
+            self.assertTrue(any("Draining gate: whole-host" in line for line in lines))
+            self.assertTrue(any("Waiting lane: heavy" in line for line in lines))
+            self.assertFalse(any("not configured" in line for line in lines))
+
+    def test_paused_mac_that_cannot_be_read_is_unknown_and_keeps_legacy_pause_reason(self):
+        mac = {**farm_fixture.mac("worker", state="paused"), "pausedBecause": "maintenance"}
+        def unreachable(*_):
+            raise remote.Unreachable("worker did not answer", "wake it")
+        with patch("queuekeeper.farm.read", return_value=[mac]), \
+                patch.object(offload_host, "admissions_now", side_effect=self.reading), \
+                patch.object(remote, "admissions_there", side_effect=unreachable), \
+                patch.dict(os.environ, {"HEAVY_SLOT_DIR": "", "QUEUEKEEPER_GATE_LOCK_FILE": ""}):
+            out = []
+            self.assertEqual(resources.now_main(["--json"], out=out.append), 1)
+            _, there = json.loads(out[0])["hosts"]
+            self.assertEqual(there["pause"], {"recorded": False, "reason": "maintenance", "owner": None, "at": None})
+            self.assertEqual((there["state"], there["holders"], there["waiters"]), ("unknown", None, None))
+            lines = []
+            self.assertEqual(resources.now_main([], out=lines.append), 1)
+            self.assertIn("worker (paused: maintenance; who paused it and when were not recorded): "
+                          "unknown: worker did not answer; to fix it, wake it", lines)
+
     def test_no_farm_mac_configured_is_no_failure_and_here_reads_this_mac_alone(self):
         asked = []
         found = resources.admissions_now(read_here=self.reading, read_there=lambda *_: asked.append(1),

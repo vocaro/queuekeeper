@@ -3154,9 +3154,9 @@ def admission_report(hosts):
     return {"schemaVersion": 1, "hosts": hosts}
 
 
-def admissions_now(here_only=False, read_here=None, read_there=None, macs=None, include_paused=False):
+def admissions_now(here_only=False, read_here=None, read_there=None, macs=None, include_paused=True):
     """{"schemaVersion": 1, "hosts": [...]}: this Mac's reading (offload_host.admissions_now) and, unless here_only,
-    that of each of the farm's Macs that take work now (macs(), farm.active), in the farm's order, all asked at once
+    that of each of the farm's Macs, including paused Macs, in the farm's order, all asked at once
     over ssh, each within remote.ADMISSIONS_BUDGET seconds. Each of them carries its name in the farm (mac), its
     hardware UUID (id) and its SSH destination (ssh), and its role is its key among the hosts (farm_role). A Mac
     that cannot be read is unknown with why, and this Mac's reading stands beside it. A holder's originating
@@ -3181,15 +3181,13 @@ def admissions_now(here_only=False, read_here=None, read_there=None, macs=None, 
         except Exception as error:  # noqa: BLE001 - a reading that fails is unknown, never idle
             reading = unknown_host(name, role, f"its reading failed: {type(error).__name__}: {error}")
         return {**reading, "mac": mac["name"], "id": mac.get("id"), "ssh": mac["ssh"],
-                **({"paused": True} if mac.get("state") == farm.PAUSED else {})}
+                **({"paused": True, "pause": farm.pause_record(mac)} if mac.get("state") == farm.PAUSED else {})}
     readings = [None] * len(found)
     def one(index): readings[index] = ask(found[index])
     threads = [threading.Thread(target=one, args=(index,), daemon=True) for index in range(1, len(found))]
     for thread in threads: thread.start()
     one(0)
     for thread in threads: thread.join()
-    if include_paused and all(mac.get("state") == farm.PAUSED for mac in found):
-        hosts.append(unknown_host("the farm's other Macs", "farm", "the farm has no other Mac that takes work now", "notConfigured"))
     return admission_report(hosts + readings)
 
 
@@ -3279,18 +3277,22 @@ def checkpoint_description(checkpoint):
 
 def now_lines(reading, at=None):
     """`qk admissions now` in words, host by host."""
+    from queuekeeper import farm
     lines = []
     for host in reading["hosts"]:
+        name = host["name"]
+        if host.get("paused"):
+            name += f" (paused: {farm.described(host['pause'])})"
         state, reasons = host.get("state"), host.get("reasons") or []
         if state in ("unknown", "notConfigured"):
-            lines.append(f"{host['name']}: {'unknown' if state == 'unknown' else 'not configured'}: {'; '.join(reasons)}")
+            lines.append(f"{name}: {'unknown' if state == 'unknown' else 'not configured'}: {'; '.join(reasons)}")
             continue
         when = host.get("observedAt")
         read = f", read at {datetime.fromtimestamp(when).strftime('%H:%M:%S')}" if isinstance(when, (int, float)) else ""
         space = host.get("namespace") or {}
         isolated = "" if space.get("shared", True) else \
             f", isolated namespace {space.get('HEAVY_SLOT_DIR') or space.get('slotDirectory')}"
-        lines.append(f"{host['name']}{read}{isolated}" + (f": partial: {'; '.join(reasons)}" if state == "partial" else ""))
+        lines.append(f"{name}{read}{isolated}" + (f": partial: {'; '.join(reasons)}" if state == "partial" else ""))
         found, holders = host.get("limits"), host.get("holders")
         slots = host.get("slots")
         if found and slots is not None:
