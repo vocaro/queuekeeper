@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import host_isolation
 from queuekeeper import farm, farm_vm, offload_host as host, remote, resources
-from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart
+from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner
 from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
 
@@ -60,7 +60,9 @@ class Baseline(PrivateMac):
         self.request = {"profile": VM[1], "ipsw": None, "template": self.template.name}
         self.registry.change("add", *VM, DEFINITION)
 
-    def approve(self): self.recipe_file.write_text(json.dumps(self.recipe))
+    def approve(self):
+        self.recipe_file.write_text(json.dumps(self.recipe))
+        self.recipe_file.chmod(0o600)
 
     @contextlib.contextmanager
     def admit(self, *args, **kwargs):
@@ -123,6 +125,113 @@ class Baseline(PrivateMac):
         self.assertEqual(host.environment_reservations(4), (set(), False))
         self.assertEqual(self.registry.summary(self.registry.read())["registrations"][0]["state"], "ready")
         self.assertNotIn("baseline", self.registry.summary(self.registry.read())["registrations"][0])
+
+    def test_preparation_copies_stopped_source_and_preserves_prior_registration(self):
+        self.apply()
+        previous = self.registration()
+        plan = self.plan(prepare=True)
+        self.assertEqual(plan["action"], "copy")
+        result = self.apply(prepare=True)
+        self.assertEqual(result["action"], "attended")
+        name = result["candidate"]
+        self.assertEqual(self.registration(), previous)
+        self.assertEqual(self.apply(prepare=True)["candidate"], name)
+        candidate = self.baselines.vm(name)
+        (candidate / "disk.img").write_text("prepared guest")
+        self.assertEqual((self.template / "disk.img").read_text(), "disk.img")
+        self.recipe["template"] = name
+        self.approve()
+        result = self.apply(template=name)
+        self.assertEqual(result["action"], "ready")
+        self.assertEqual(self.registration()["ownership"], "managed")
+        self.assertEqual(self.registration()["baseline"]["sourceTemplate"]["template"], self.template.name)
+        self.assertEqual(host.environment_reservations(4), (set(), False))
+        self.assertEqual(len([call for call in self.calls if call[0] == "clone"]), 3)
+
+    def test_interrupted_candidate_copy_is_journaled(self):
+        previous = self.registration()
+        def interrupted(installation, *words, **kwargs):
+            if words[0] == "clone": raise OSError("interrupted")
+            return self.cli(installation, *words, **kwargs)
+        with patch.object(self.baselines, "cli", side_effect=interrupted):
+            with self.assertRaises(OSError): self.apply(prepare=True)
+        self.assertEqual(self.registration(), previous)
+        self.assertIn("interrupted", self.plan(prepare=True)["reason"])
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+
+    def test_stage_runner_on_managed_candidate_and_keep_ready_original(self):
+        self.apply()
+        previous = self.registration()
+        candidate = self.apply(prepare=True)["candidate"]
+        artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
+        artifact.write_bytes(b"synthetic runner executable")
+        self.recipe.update(template=candidate, runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                           runnerSha256=tart.digest(artifact))
+        self.approve()
+        self.assertEqual(self.plan(template=candidate, stage=True)["action"], "stage")
+        commands = []
+        @contextlib.contextmanager
+        def running(plan, name):
+            self.assertEqual(name, candidate)
+            self.assertTrue(self.admitted)
+            self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+            def read(*words):
+                commands.append(words)
+                if words == ("/usr/bin/id", "-u"): return "501"
+                if words == ("/usr/bin/id", "-Gn"): return "staff"
+                if words == ("/usr/bin/id", "-un"): return "qk-test"
+                if words[0] == "/usr/bin/env": return "True"
+                if words[0] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
+                if words[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)"
+                if words[0] == "/usr/bin/codesign": return ""
+                self.fail("unexpected guest command")
+            yield read
+        with patch.object(self.baselines, "running_guest", side_effect=running), \
+                patch.object(baseline.wire, "call", return_value=SimpleNamespace(returncode=0, stdout=b"installed\n")) as send:
+            result = self.apply(template=candidate, stage=True)
+        self.assertEqual(result["action"], "attended")
+        self.assertEqual(send.call_args.kwargs["data"], artifact.read_bytes())
+        self.assertEqual(send.call_args.args[0][:4], [self.installation["executable"], "exec", "-i", candidate])
+        self.assertEqual(self.registration(), previous)
+        self.assertEqual(host.environment_reservations(4), (set(), False))
+        self.assertIn(("/usr/bin/codesign", "--verify", "--strict", self.recipe["runnerPath"]), commands)
+        self.recipe["template"] = self.template.name
+        self.approve()
+        self.assertIn("QK-owned", self.plan(stage=True)["reason"])
+
+    def test_stage_runner_missing_agent_and_uncertain_stop(self):
+        candidate = self.apply(prepare=True)["candidate"]
+        artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
+        artifact.write_bytes(b"synthetic runner")
+        self.recipe.update(template=candidate, runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                           runnerSha256=tart.digest(artifact))
+        self.approve()
+        with patch.object(self.baselines, "running_guest", side_effect=baseline.GuestAgentUnavailable("missing agent")):
+            self.assertIn("guest agent", self.apply(template=candidate, stage=True)["reason"])
+        self.assertFalse(self.registry.read()["baselineSetups"])
+        with patch.object(self.baselines, "running_guest", side_effect=baseline.GuestStopUncertain("uncertain stop")):
+            with self.assertRaises(baseline.GuestStopUncertain):
+                self.apply(template=candidate, stage=True)
+        self.assertIn(candidate, self.registry.read()["baselineSetups"])
+        self.assertIn("interrupted", self.plan(template=candidate, stage=True)["reason"])
+
+    def test_boot_without_agent_stops_candidate_without_connected_fallback(self):
+        plan = self.plan()
+        child = Mock()
+        child.poll.return_value = None
+        def guest(installation, *words, **kwargs):
+            if words[0] == "stop": return ""
+            self.assertEqual(words, ("exec", "qk-base-fake", "/usr/bin/true"))
+            raise ValueError("agent unavailable")
+        with patch.object(baseline.subprocess, "Popen", return_value=child) as boot, \
+                patch.object(self.baselines, "cli", side_effect=guest) as call, \
+                patch.object(baseline.time, "monotonic", side_effect=[0, 181]):
+            with self.assertRaises(baseline.GuestAgentUnavailable):
+                with self.baselines.running_guest(plan, "qk-base-fake"): self.fail("unexpected agent")
+        self.assertIn("--net-fd", boot.call_args.args[0])
+        self.assertNotIn("--net-softnet", boot.call_args.args[0])
+        self.assertEqual(call.call_args.args[1:], ("stop", "qk-base-fake"))
+        child.wait.assert_called_once_with(timeout=60)
 
     def test_recipe_and_template_changes_refuse_reviewed_plan(self):
         plan = self.plan()
@@ -239,6 +348,20 @@ class Baseline(PrivateMac):
             self.assertEqual(farm.main(["vm", "setup", VM[1], "--host", "worker", "--from-template", "base", "--plan"]), 0)
         self.assertEqual(send.call_args.args[0], mac["ssh"])
         self.assertIn("OTHER", send.call_args.args[1])
+        with patch.object(farm, "environment_parent", return_value=mac), \
+                patch.object(remote, "toolkit_qk", return_value=0) as send, \
+                patch.object(farm_vm.subprocess, "run", side_effect=AssertionError("local process")):
+            self.assertEqual(farm.main(["vm", "setup", VM[1], "--host", "worker",
+                                        "--prepare-template", "base", "--plan"]), 0)
+        self.assertIn("--prepare-template", send.call_args.args[1])
+        self.assertIn("OTHER", send.call_args.args[1])
+        with patch.object(farm, "environment_parent", return_value=mac), \
+                patch.object(remote, "toolkit_qk", return_value=0) as send, \
+                patch.object(farm_vm.subprocess, "run", side_effect=AssertionError("local process")):
+            self.assertEqual(farm.main(["vm", "setup", VM[1], "--host", "worker",
+                                        "--prepare-runner", "candidate", "--plan"]), 0)
+        self.assertIn("--prepare-runner", send.call_args.args[1])
+        self.assertIn("OTHER", send.call_args.args[1])
 
     def test_probe_uses_guest_transport_and_redacts_unapproved_output(self):
         plan = self.plan()
@@ -253,6 +376,8 @@ class Baseline(PrivateMac):
             if words[0] == "stop": return ""
             self.assertEqual(words[:2], ("exec", "qk-probe-fake"))
             if words[2] == "/usr/bin/true": return ""
+            if words[2] == "/usr/bin/id": return "501" if words[3] == "-u" else "staff"
+            if words[2] == "/usr/bin/env": return "True"
             if words[2] == "/usr/bin/sw_vers": return "24E248" if words[3] == "-buildVersion" else "15.4"
             if words[2] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
             if words[2].endswith("/xcodebuild"): return "Xcode 16.3\nBuild version 16E140"
@@ -289,6 +414,7 @@ class Baseline(PrivateMac):
             self.assertEqual(words[:2], ('exec', 'qk-probe-fake'))
             if words[2] == '/usr/bin/true': return ''
             if words[2] == '/usr/bin/id': return '501' if words[3] == '-u' else 'staff'
+            if words[2] == '/usr/bin/env': return 'True'
             if words[2] == '/usr/bin/sw_vers': return '24E248' if words[3] == '-buildVersion' else '15.4'
             if words[2] == '/usr/bin/shasum': return recipe['runnerSha256'] + '  runner'
             if words[2].endswith('/xcodebuild'): return 'Xcode 16.3\nBuild version 16E140'

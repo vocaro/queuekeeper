@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import host_isolation
 from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, resources, processes
-from queuekeeper_mac_desktop import tart_attempt, tart_baseline, tart_guest, tart_host
+from queuekeeper_mac_desktop import tart_attempt, tart_baseline, tart_guest, tart_host, tart_runner
 from test_support.guest_desktop import Login, profile
 from test_support.environments import AdmissionMac, CONTRACT, DEFINITION, VM
 
@@ -312,6 +312,42 @@ class Clones(AdmissionMac):
         self.assertEqual(failed['result'], {'exitCode': 1})
         self.assertEqual({item.name for item in self.backend.base.vms.iterdir()}, {self.template.name, self.unrelated.name})
         self.assertTrue(all(any(event['state'] == state for event in second['history']) for state in ('ready', 'running', 'disposing')))
+
+    def test_packaged_runner_contract_is_checked_before_each_fresh_attempt(self):
+        path = self.here / "tart-baselines" / (VM[1] + ".json")
+        recipe = json.loads(path.read_text())
+        recipe.update(runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH)
+        path.write_text(json.dumps(recipe))
+        path.chmod(0o600)
+        with self.registry._changing() as data:
+            item = self.registry.find(data, VM)
+            item["baseline"]["recipeId"] = tart_host.plan_id(recipe)
+        self.registration = self.registry.find(self.registry.read(), VM)
+        transport = self.backend.guest
+        def guest(attempt, record, args, **options):
+            mode = (self.storage / "mode").read_text()
+            if args[0] == "/usr/bin/otool":
+                dependency = "@rpath/leak.dylib" if mode == "unknown-dependency" else "/usr/lib/libSystem.B.dylib"
+                output = f"runner:\n {dependency} (compatibility version 1.0.0, current version 1.0.0)"
+                return subprocess.CompletedProcess(args, 0, output.encode(), b"")
+            if args[0] == "/usr/bin/codesign":
+                return subprocess.CompletedProcess(args, 0, b"", b"")
+            if args[0] == tart_runner.GUEST_PATH:
+                result = transport(attempt, record, ["/qk-guest", *args[1:]], **options)
+                observed = json.loads(result.stdout)
+                observed["runnerVersion"] = tart_runner.RUNNER_VERSION
+                if mode == "unknown-account": observed["personalAccounts"] = None
+                return subprocess.CompletedProcess(args, result.returncode, json.dumps(observed).encode(), result.stderr)
+            return transport(attempt, record, args, **options)
+        with patch.object(self.backend, "guest", side_effect=guest):
+            self.assertIsNone(self.attempt("unknown-account", expect_error=True)["result"])
+            self.assertIsNone(self.attempt("unknown-dependency", expect_error=True)["result"])
+            failed = self.attempt("assertion")
+            passed = self.attempt("ok")
+        self.assertEqual(failed["result"], {"exitCode": 1})
+        self.assertEqual(passed["result"], {"exitCode": 0})
+        self.assertNotEqual(failed["name"], passed["name"])
+        self.check_originals()
 
     def test_provider_failures_retire_without_a_verdict(self):
         for mode in ('clone-fail', 'boot-fail', 'wrong-identity', 'missing-runner', 'network-fail', 'wrong-result', 'export-fail'):
