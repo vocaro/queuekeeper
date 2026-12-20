@@ -16,6 +16,8 @@ DESKTOP_FILES = {"desktop-service": "desktop-service.json", "desktop-installer":
 ALL_FILES = FILES | DESKTOP_FILES
 CLI_INSTALLER = "install-cli.sh"
 CLI_SOURCE = Path(__file__).with_name("guest_first_boot") / CLI_INSTALLER
+CLI_LAUNCHER = "Install Queuekeeper CLI.command"
+CLI_LAUNCHER_SOURCE = CLI_SOURCE.with_name(CLI_LAUNCHER)
 # The upstream agent's RPC-only mode supports launchd. UserName drops the
 # daemon to the dedicated standard account without requiring a GUI login.
 DAEMON = plistlib.dumps({
@@ -86,6 +88,11 @@ def cli_installer(files):
     return CLI_SOURCE.read_text().replace("@@CHECKSUMS@@", checksums).encode()
 
 
+def cli_launcher(installer_sha256):
+    """The Finder launcher checks the reviewed installer before invoking guest sudo."""
+    return CLI_LAUNCHER_SOURCE.read_text().replace("@@INSTALLER_SHA256@@", installer_sha256).encode()
+
+
 def public(artifacts, *, cli=False):
     files = {ALL_FILES[key]: {"sha256": entry["sha256"], "size": entry["size"]}
              for key, entry in artifacts.items()} | {
@@ -94,12 +101,14 @@ def public(artifacts, *, cli=False):
     if cli:
         installer = cli_installer(files)
         files[CLI_INSTALLER] = {"sha256": hashlib.sha256(installer).hexdigest(), "size": len(installer)}
+        launcher = cli_launcher(files[CLI_INSTALLER]["sha256"])
+        files[CLI_LAUNCHER] = {"sha256": hashlib.sha256(launcher).hexdigest(), "size": len(launcher)}
     return files
 
 
 def valid_public(value):
     if (not isinstance(value, dict) or not {FILES["agent"], DAEMON_NAME} <= set(value)
-            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER}):
+            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER, CLI_LAUNCHER}):
         return False
     desktop = set(value) & set(DESKTOP_FILES.values())
     if desktop and desktop != set(DESKTOP_FILES.values()):
@@ -114,7 +123,7 @@ def valid_public(value):
         # Historical evidence pins the script bytes that were offered; a newer
         # toolkit may ship a revised script, so only require its CLI materials.
         return not desktop and set(FILES.values()) <= set(value)
-    return True
+    return CLI_LAUNCHER not in value
 
 
 def stage(artifacts, directory, *, cli=False):
@@ -138,4 +147,10 @@ def stage(artifacts, directory, *, cli=False):
                 raise ValueError("bootstrap artifact changed during staging")
     (directory / DAEMON_NAME).write_bytes(DAEMON)
     if cli:
-        (directory / CLI_INSTALLER).write_bytes(cli_installer(public(artifacts)))
+        installer = cli_installer(public(artifacts))
+        with (directory / CLI_INSTALLER).open("xb") as stream:
+            stream.write(installer)
+        launcher = directory / CLI_LAUNCHER
+        with launcher.open("xb") as stream:
+            stream.write(cli_launcher(hashlib.sha256(installer).hexdigest()))
+        launcher.chmod(0o755)

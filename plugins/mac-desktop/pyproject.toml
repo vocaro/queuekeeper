@@ -13,4 +13,4 @@ where = ["src"]
 include = ["queuekeeper_mac_desktop*"]
 
 [tool.setuptools.package-data]
-queuekeeper_mac_desktop = ["guest_runner/*.swift", "guest_first_boot/*.swift", "guest_first_boot/*.sh"]
+queuekeeper_mac_desktop = ["guest_runner/*.swift", "guest_first_boot/*.swift", "guest_first_boot/*.sh", "guest_first_boot/*.command"]

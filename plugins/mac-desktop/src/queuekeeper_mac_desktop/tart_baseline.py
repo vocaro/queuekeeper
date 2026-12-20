@@ -424,7 +424,7 @@ class Baselines:
                 storage = self.tool.root if self.tool.root.exists() else self.registry.path.parent
                 if shutil.disk_usage(storage).free < required + (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
                     return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
-                reason = ("native first boot on this Mac; use the private generated guest administrator credential and run the reviewed CLI installer"
+                reason = ("native first boot on this Mac; use the private guest administrator credential and open the reviewed CLI launcher or installer"
                           if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished")
                 return dict(plan, action="bootstrap", artifacts=files, reason=reason)
             try:
@@ -764,10 +764,14 @@ class Baselines:
         try:
             tart_bootstrap.stage(artifacts, path, cli=native)
             if native:
-                installer = path / tart_bootstrap.CLI_INSTALLER
-                reviewed = plan["artifacts"][tart_bootstrap.CLI_INSTALLER]
-                if installer.stat().st_size != reviewed["size"] or tart.digest(installer) != reviewed["sha256"]:
-                    raise ValueError("reviewed CLI installer changed during staging")
+                for filename in (tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER):
+                    staged = path / filename
+                    reviewed = plan["artifacts"][filename]
+                    if (staged.is_symlink() or not staged.is_file() or staged.stat().st_size != reviewed["size"]
+                            or tart.digest(staged) != reviewed["sha256"]):
+                        raise ValueError("reviewed CLI installer or launcher changed during staging")
+                if (path / tart_bootstrap.CLI_LAUNCHER).stat().st_mode & 0o777 != 0o755:
+                    raise ValueError("reviewed CLI launcher is not executable")
             if not self.bootstrap_owned(name, identity):
                 raise ValueError("offline staging directory changed")
             if native:
