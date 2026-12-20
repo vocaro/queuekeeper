@@ -64,12 +64,17 @@ def macs(read=None, read_conditions=None, *, previous=None, now=None):
         conditions = None
     now = time.time() if now is None else now
     hosts = []
-    for found in (reading or {}).get("hosts") or []:
+    found_hosts = (reading or {}).get("hosts") or []
+    # The dashboard keeps the no-active-Mac reading if every paused Mac is filtered out below.
+    if len(found_hosts) > 1 and all(host.get("paused") for host in found_hosts if host.get("role") != "here"):
+        found_hosts = [*found_hosts, resources.unknown_host("the farm's other Macs", "farm",
+                                                           "the farm has no other Mac that takes work now", "notConfigured")]
+    for found in found_hosts:
         old = next((item.get("environmentView") for item in previous if
                     (found.get("id") and found["id"] == item.get("id")) or
                     (found.get("role") == item.get("role") == "here")), None)
         environment = environment_views.received(found, now, old)
-        # Paused Macs were absent from the ordinary admissions view. Include them only for registered environments.
+        # The dashboard includes paused Macs only for registered environments.
         if found.get("paused") and not environment: continue
         if environment and environment.get("state") == "observed" and not environment.get("profiles") and not environment.get("attempts") and not environment.get("userPools"):
             environment = None

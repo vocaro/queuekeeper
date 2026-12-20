@@ -12,6 +12,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- `qk admissions now` and `--json` include paused farm Macs with their pause record and current holders and waiters, so an operator can watch work drain. An unreachable paused Mac still reports unknown and gives exit 1 (vocaro/queuekeeper#572).
 - `qk remote` dispatch reports and the user guide now explain when a session may stop a reported leftover after proving it belongs to ended work and no active run or shared service depends on it, and when to ask the owner. The account’s shared default Android Debug Bridge server remains excluded (vocaro/queuekeeper#419).
 - Keep the title and age of dashboard notices readable on narrow iPhone displays (vocaro/queuekeeper#581).
 - VoiceOver foreground hang guards resample load during command delivery and verification, allow the capped stretch when CPU saturation contradicts modest load, and keep stage timing evidence beside the foreground lease (vocaro/queuekeeper#43).
