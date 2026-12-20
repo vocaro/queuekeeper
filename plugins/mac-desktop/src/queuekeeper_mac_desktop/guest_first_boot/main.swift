@@ -7,6 +7,85 @@ import Darwin
 
 private enum Refusal: Error { case invalidConfiguration, stoppedRequired, unsupported }
 
+// The private credential remains available only for this helper's lifetime.
+private struct CredentialVisibility {
+    private var password: String?
+    private(set) var revealed = false
+
+    init(_ password: String) { self.password = password }
+
+    var display: String { revealed ? (password ?? "") : "••••••••••••••••••••••••" }
+    var available: Bool { password != nil }
+
+    mutating func toggle() { if available { revealed.toggle() } }
+    mutating func hide() { revealed = false }
+    mutating func clear() { hide(); password = nil }
+}
+
+@MainActor
+private final class CredentialControls: NSObject {
+    let view: NSStackView
+    private let value = NSTextField(labelWithString: "")
+    private let button = NSButton(title: "Reveal password", target: nil, action: nil)
+    private var credential: CredentialVisibility
+    private var timer: Timer?
+
+    init(password: String) {
+        credential = CredentialVisibility(password)
+        let username = NSTextField(labelWithString: "Guest username: qk-admin")
+        username.font = .systemFont(ofSize: 13, weight: .semibold)
+        value.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        value.isSelectable = false
+        value.setAccessibilityLabel("Guest password")
+        let row = NSStackView(views: [NSTextField(labelWithString: "Temporary password:"), value, button])
+        row.orientation = .horizontal
+        row.spacing = 8
+        view = NSStackView(views: [username, row])
+        view.orientation = .vertical
+        view.alignment = .leading
+        view.spacing = 4
+        view.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        super.init()
+        button.target = self
+        button.action = #selector(toggle)
+        button.keyEquivalent = ""
+        value.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        render()
+    }
+
+    @objc private func toggle() {
+        timer?.invalidate()
+        credential.toggle()
+        if credential.revealed {
+            let timeout = Timer(timeInterval: 15, target: self, selector: #selector(expired(_:)), userInfo: nil, repeats: false)
+            timer = timeout
+            RunLoop.main.add(timeout, forMode: .common)
+        }
+        render()
+    }
+
+    @objc private func expired(_ timer: Timer) { hide() }
+
+    func hide() {
+        timer?.invalidate()
+        timer = nil
+        credential.hide()
+        render()
+    }
+
+    func clear() {
+        hide()
+        credential.clear()
+        render()
+    }
+
+    private func render() {
+        value.stringValue = credential.available ? credential.display : ""
+        button.title = credential.revealed ? "Hide password" : "Reveal password"
+        button.isEnabled = credential.available
+    }
+}
+
 private struct TartConfiguration: Decodable {
     struct Display: Decodable {
         let width: Int
@@ -71,6 +150,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var networkPeer: FileHandle?
     private var machine: VZVirtualMachine?
     private var window: NSWindow?
+    private var credentialControls: CredentialControls?
     private var signals: [DispatchSourceSignal] = []
     private var startRequested = false
     private var interrupted = false
@@ -171,22 +251,40 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         let view = VZVirtualMachineView()
         view.virtualMachine = vm
         view.capturesSystemKeys = false
-        let guestWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
+        let password = generatedPassword()
+        let controls = CredentialControls(password: password)
+        credentialControls = controls
+        let content = NSView()
+        for child: NSView in [controls.view, view] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            controls.view.topAnchor.constraint(equalTo: content.topAnchor),
+            controls.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            controls.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            view.topAnchor.constraint(equalTo: controls.view.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        let visible = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 720)
+        let guestWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: min(960, visible.width - 20),
+                                                        height: min(720, visible.height - 40)),
                                    styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                    backing: .buffered, defer: false)
         guestWindow.title = "Queuekeeper — disconnected guest setup"
-        guestWindow.contentView = view
+        guestWindow.contentView = content
+        guestWindow.contentMinSize = NSSize(width: 540, height: 360)
         guestWindow.delegate = self
         guestWindow.center()
         guestWindow.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
         window = guestWindow
-        let password = generatedPassword()
-        NSApplication.shared.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "Queuekeeper disposable guest administrator"
-        alert.informativeText = "Guest user: qk-admin\nTemporary guest password: \(password)\n\nRetain it privately until guest setup finishes. You will need it to log in and approve the offline installation in the guest."
-        alert.addButton(withTitle: "Start disconnected guest")
+        alert.messageText = "Start the disconnected disposable guest?"
+        alert.informativeText = "Use Reveal password above the guest whenever you need to log in as qk-admin or approve the offline installation. The control remains available until setup ends."
+        alert.addButton(withTitle: "Start disconnected guest").keyEquivalent = ""
         alert.addButton(withTitle: "Cancel")
         // A sheet leaves the main queue servicing stop signals even while the
         // operator has not acknowledged the credential dialog.
@@ -217,6 +315,9 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { .terminateCancel }
+    func windowDidResignKey(_ notification: Notification) { credentialControls?.hide() }
+    func windowDidMiniaturize(_ notification: Notification) { credentialControls?.hide() }
+    func applicationDidResignActive(_ notification: Notification) { credentialControls?.hide() }
 
     private func interruption() {
         interrupted = true
@@ -235,6 +336,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     private func finish(_ code: Int32, marker: String? = nil) {
+        credentialControls?.clear()
         // Only fixed lifecycle facts, never secrets or framework errors, leave the helper.
         if let marker { print(marker) }
         else if code == 2 && !startRequested { print("qk-first-boot-not-started-v1") }
@@ -242,6 +344,22 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 }
 
+#if QK_TEST_CREDENTIAL_VISIBILITY
+private var credential = CredentialVisibility("synthetic-test-password")
+precondition(!credential.revealed && credential.display != "synthetic-test-password")
+credential.toggle()
+precondition(credential.revealed && credential.display == "synthetic-test-password")
+credential.toggle()
+precondition(!credential.revealed && credential.display != "synthetic-test-password")
+credential.toggle()
+credential.hide()
+precondition(!credential.revealed && credential.display != "synthetic-test-password")
+credential.toggle()
+precondition(credential.display == "synthetic-test-password")
+credential.clear()
+credential.toggle()
+precondition(!credential.available && !credential.revealed && credential.display != "synthetic-test-password")
+#else
 MainActor.assumeIsolated {
     if #available(macOS 27.0, *), CommandLine.arguments.count == 3 {
         let app = NSApplication.shared
@@ -254,3 +372,4 @@ MainActor.assumeIsolated {
         exit(2)
     }
 }
+#endif

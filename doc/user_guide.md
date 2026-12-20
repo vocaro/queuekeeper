@@ -3835,9 +3835,12 @@ previously booted candidate cannot be reused for automatic first boot.
 Review the normal `--prepare-bootstrap CANDIDATE --plan` on the receiving Mac's
 console using `--host here`, then apply its exact plan ID. The plan identifies
 the native helper source and the generated CLI installer by SHA-256 alongside the
-three independently approved offline artifacts. The guest window opens after an
-attended private dialog shows the generated `qk-admin` credential. Retain it
-privately only as long as necessary to log in and approve the guest installation.
+three independently approved offline artifacts. Confirm the start dialog. Above
+the guest display, Queuekeeper shows the `qk-admin` username and a masked
+password. Click **Reveal password** whenever you need to log in or approve the
+guest installation with `sudo`. Click **Hide password** when done. The password
+masks itself after 15 seconds or when the window loses focus, and can be
+revealed again until the guest shuts down. Keep the credential private.
 Queuekeeper does not place the password in command arguments, environment,
 logs, receipts, history, files or the clipboard. Automatic login and Remote
 Login are disabled. Any Apple prompt still requiring approval belongs to the

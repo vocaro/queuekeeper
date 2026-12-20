@@ -1634,6 +1634,10 @@ and ad-hoc signs only that executable with the Virtualization entitlement requir
 by Apple. It checks the signature before reading metadata and discards the helper.
 The provider recognizes the first-boot option through actual Tart and OS capability
 checks, then leaves credentials and tool preparation to the operator within the guest.
+The native first-boot window keeps the generated administrator password masked in
+its private host-side controls. The operator can reveal it temporarily and repeat
+that action during guest login or installation. The helper masks it on timeout
+and window or application deactivation, and clears the display on termination.
 
 `Baselines.inspect` fingerprints the three private files of a standalone baseline
 and requires a stopped VM. The disposable qualification obtains exclusive physical
