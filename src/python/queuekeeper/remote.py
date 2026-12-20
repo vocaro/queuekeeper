@@ -3172,7 +3172,7 @@ def environments(mac, operation, **options):
     if operation != "list": offload_host.environment_operator()
     request = {"environments": dict(options, operation=operation, parentId=mac["id"],
                                     version=offload_host.ENVIRONMENT_VERSION)}
-    if not mac["ssh"] and options.get("provider") == "users" and operation in ("add", "verify"):
+    if not mac["ssh"] and options.get("provider") == "users" and operation == "verify":
         from .isolated_execution import provider_for
         adapter = provider_for("users")
         found = offload_host.environment_request(request["environments"], adapter) if adapter else offload_host.answer(request)

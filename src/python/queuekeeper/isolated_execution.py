@@ -56,6 +56,17 @@ def provider_for(provider):
     return None
 
 
+def local_provider_health(provider):
+    """Read an optional operator-owned provider's health without qualification or mutation."""
+    adapter = provider_for(provider)
+    if adapter is None:
+        return {'state': 'pending-approval', 'reason': 'no authenticated local service; review and approve deployment'}
+    check = getattr(adapter, 'health', None)
+    if check is None:
+        return {'state': 'unverified', 'reason': 'provider has no read-only health interface'}
+    return check()
+
+
 def transport_for(mac):
     """Operator-owned transport lookup. It must call receive on the original physical parent."""
     if mac.get('ssh'):

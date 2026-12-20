@@ -336,8 +336,13 @@ installation, review Apple's signed [SMAppService](https://developer.apple.com/d
 and [secure token and volume ownership](https://support.apple.com/guide/deployment/use-secure-and-bootstrap-tokens-dep24dbdcf9e/web)
 guidance. Perform native validation only in the [operator-approved pilot](user_guide.md#clean-user-service-pilot).
 
-The pilot service entry point is `clean_user_service.serve_installed`. A deployment must install
-Queuekeeper and Python 3.14 or newer in root-controlled, readable locations. It must provide root-only
+The pilot service entry point is `clean_user_service.serve_installed`. The optional
+`clean_user_deployment.py` tool stages and verifies the archive and installs the fixed
+LaunchDaemon, isolated Python bootstrap and toolkit in `/Library/QueuekeeperCleanUsers`.
+See the [package and approval walkthrough](user_guide.md#package-and-approve-the-local-service).
+The archive signature must match an independently trusted public key fingerprint. The
+root-controlled launcher uses the installed Python with `-I -S -B` and only the packaged
+source paths. Root-owned files are checked against the deployment receipt before serving. It must provide root-only
 `/private/var/db/queuekeeper-clean-users/ledger` and `native` directories, a root-controlled `homes`
 directory traversable by the assigned accounts, and the mode-0600 policy at
 `/Library/Preferences/org.queuekeeper.clean-users.json`. The policy pins the physical parent,
@@ -352,7 +357,7 @@ those of the disposable installation):
   "supervisorUID": 501,
   "supervisorGroup": 20,
   "registry": "/Users/worker/Library/Application Support/queuekeeper/environments.json",
-  "toolkit": "/Library/Queuekeeper/Toolkit",
+  "toolkit": "/Library/QueuekeeperCleanUsers/toolkit",
   "uidMin": 60000,
   "uidMax": 60999,
   "pools": {
@@ -378,8 +383,11 @@ partial native mutation, compare the current directory record, exact UUID, UID, 
 live processes with both service journals before deciding an independent recovery action.
 
 The automated `mac_desktop.test_clean_users` suite drives synthetic identities, an isolated private
-ledger and fake service. It performs no native user or privilege operations. The native driver has not been exercised against actual account services. Its signing and
-service deployment, and the real-Mac qualification, require separate operator review.
+ledger and fake service. It performs no native user or privilege operations. The native driver has not been exercised against actual account services. The packaging tests exercise synthetic files and a simulated signature verifier. The service
+fence excludes deployment mutations during requests, and draining blocks new claims while
+permitting existing retirement and recovery. Removal preserves the native UID reservation
+history. Actual signing, service deployment and real-Mac qualification require separate
+operator review.
 
 ### Plugins
 

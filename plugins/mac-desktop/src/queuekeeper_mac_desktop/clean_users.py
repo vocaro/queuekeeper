@@ -140,11 +140,44 @@ class Provider:
     def __init__(self, service):
         self.service = service
 
+    def health(self):
+        from queuekeeper import __version__
+        try:
+            result = self.service.request('health', {}, timeout=2)
+        except ValueError as error:
+            if str(error) == 'incompatible clean-user service response':
+                return {'state': 'version-mismatch', 'reason': 'clean-user service protocol differs from this toolkit'}
+            return {'state': 'unverified', 'reason': 'clean-user service did not confirm its deployment health'}
+        except (OSError, TimeoutError):
+            return {'state': 'unverified', 'reason': 'clean-user service did not answer'}
+        version = result.get('serviceVersion')
+        if (not host.environment_label(version) or type(result.get('draining')) is not bool
+                or type(result.get('qualificationPending')) is not bool
+                or type(result.get('activeAssignments')) is not int or result['activeAssignments'] < 0):
+            return {'state': 'unverified', 'reason': 'clean-user service returned invalid health evidence'}
+        if version != __version__:
+            state, reason = 'version-mismatch', 'installed service version differs from this toolkit'
+        elif result['qualificationPending']:
+            state, reason = 'recovery', 'a disposable qualification requires recovery'
+        elif result['draining']:
+            state, reason = 'draining', 'new clean-user claims are disabled'
+        else:
+            state, reason = 'available', 'installed service answered; profile qualification is separate'
+        return {'state': state, 'reason': reason, 'serviceVersion': version,
+                'activeAssignments': result['activeAssignments']}
+
     def inspect(self, provider, source):
         if provider != 'users': raise ValueError('clean-user service cannot inspect this provider')
         try: found = self.service.request('inspect', {'pool': source}, timeout=15)
-        except (OSError, ValueError):
-            raise isolation.Unavailable('clean-user account service unavailable') from None
+        except ValueError as error:
+            if str(error) == 'incompatible clean-user service response':
+                raise isolation.Unavailable('clean-user service protocol mismatch; review the installed service version') from None
+            raise isolation.Unavailable('clean-user account service unavailable; review local deployment status') from None
+        except OSError:
+            raise isolation.Unavailable('clean-user account service unavailable; review local deployment status') from None
+        from queuekeeper import __version__
+        if found.get('serviceVersion') != __version__:
+            raise isolation.Unavailable('clean-user service version mismatch; review the installed service version')
         if not host.attempt_id(found.get('id')) or found.get('ownership') != 'managed' or found.get('enabled') is not True:
             raise isolation.Unavailable('clean-user pool is unavailable or disabled')
         return found

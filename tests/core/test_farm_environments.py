@@ -10,7 +10,7 @@ import threading
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper import cli, farm, offload_host as host, remote, resources
+from queuekeeper import cli, farm, isolated_execution, offload_host as host, remote, resources
 
 
 from test_support.environments import CONTRACT, DEFINITION, PrivateMac, Provider, VM
@@ -208,7 +208,8 @@ class Commands(PrivateMac):
             self.assertEqual(json.loads(self.qk("vm", "list", "--json"))["hosts"][0]["registrations"], [])
             self.assertFalse(self.here.exists())
             self.assertIn("pending", self.add("here"))
-            self.assertIn("pending", self.qk("users", "add", "cli-v1", "--pool", "private", "--host", "here"))
+            with patch.object(isolated_execution, "provider_for", side_effect=AssertionError("qualification requires explicit verify")):
+                self.assertIn("pending", self.qk("users", "add", "cli-v1", "--pool", "private", "--host", "here"))
             listed = json.loads(self.qk("users", "list", "--json"))
             self.assertEqual([r["profile"] for r in listed["hosts"][0]["registrations"]], ["cli-v1"])
             self.assertNotIn("private", json.dumps(listed))
