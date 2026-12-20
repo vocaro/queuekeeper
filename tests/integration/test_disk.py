@@ -299,13 +299,15 @@ class PullRequestCheckoutTests(Fixture):
 
 class QueueWorkerTests(Fixture):
     """The merge queue's checkouts beside the main checkouts: a gone project's reclaimed, a live project's idle ones
-    the owner's (vocaro/queuekeeper#407)."""
+    candidates only when proven safe (vocaro/queuekeeper#407)."""
     def setUp(self):
         super().setUp()
         self.workers = self.development / "queuekeeper-workers"
         self.project_home = self.workers / "Project"
         self.checkout = self.worktree("Project", parent=self.project_home)
         self.beside = self.worktree("Project-beside", parent=self.project_home)
+        for checkout in (self.checkout, self.beside):
+            git(self.main, "worktree", "lock", "--reason", "the merge queue's checkout", str(checkout))
         self.ledger = self.root / "ledger.jsonl"
 
     def gone(self, name="Gone"):
@@ -326,30 +328,66 @@ class QueueWorkerTests(Fixture):
                 return subprocess.CompletedProcess(command, code, "", stderr)
             return subprocess.run(command, **options)
         git(self.main, "remote", "add", "origin", "git@github.com:vocaro/Project.git")
+        self.publish()
         return run, calls
 
     def workers_of(self, host):
         return self.items(host, ["queue-workers"])
 
-    def test_a_live_projects_checkouts_are_kept_while_recent_and_the_owners_once_idle(self):
+    def test_a_live_projects_checkouts_are_kept_while_recent_and_candidates_once_idle(self):
         recent = self.workers_of(self.host(now=time.time()))
         self.assertEqual(set(recent), {str(self.checkout), str(self.beside)})
         self.assertTrue(all(item.status == disk.KEPT for item in recent.values()))
         self.assertIn("Project's merge queue checkout for every gate; changed", recent[str(self.checkout)].reason)
         idle = self.workers_of(self.host())[str(self.beside)]
-        self.assertEqual(idle.status, disk.OWNER)
+        self.assertEqual(idle.status, disk.CANDIDATE)
         self.assertIn("a bisect's newer half or a stacked gate; unchanged for", idle.reason)
-        self.assertIn("costs Project's queue a fresh worktree and a cold build", idle.reason)
+        self.assertIn("HEAD landed on origin/main", idle.reason)
         self.assertEqual(idle.command[-5:], ["worktree", "remove", "--force", "--force", str(self.beside)])
         self.assertEqual(idle.command[2], str(self.main / ".git"))
         used = self.workers_of(self.host([disk.Process(41, "swift-build", cwd=str(self.beside))]))[str(self.beside)]
         self.assertEqual(used.status, disk.KEPT)
         self.assertIn("in use: PID 41", used.reason)
-        # An owner item's command never runs, so --delete leaves it.
+        # Queue-owned ignored caches are reconstructible.
+        (self.main / ".git/info/exclude").write_text("cache/\n")
+        (self.beside / "cache").mkdir()
+        (self.beside / "cache/artifact").write_text("built")
+        # A proven candidate is removed with its registration.
         with contextlib.redirect_stdout(StringIO()):
             disk.delete(list(self.workers_of(self.host()).values()),
                         lambda category: list(self.workers_of(self.host()).values()), self.ledger)
-        self.assertTrue(self.beside.exists())
+        self.assertFalse(self.beside.exists())
+        self.assertNotIn(str(self.beside), git(self.main, "worktree", "list", "--porcelain"))
+
+    def test_a_worker_with_changes_or_unlanded_head_is_kept(self):
+        (self.checkout / "README").write_text("changed")
+        commit(self.beside, "unlanded", "work")
+        host = self.host(cutoff=3600)
+        items = self.workers_of(host)
+        self.assertEqual(items[str(self.checkout)].status, disk.KEPT)
+        self.assertIn("changes", items[str(self.checkout)].reason)
+        self.assertEqual(items[str(self.beside)].status, disk.KEPT)
+        self.assertIn("not proven landed", items[str(self.beside)].reason)
+
+    def test_pressure_does_not_shorten_worker_age_or_override_unknown_ownership(self):
+        host = self.host(now=time.time() + 6 * 86400, cutoff=3600)
+        self.assertTrue(all(item.status == disk.KEPT for item in self.workers_of(host).values()))
+        git(self.main, "worktree", "unlock", str(self.checkout))
+        item = self.workers_of(self.host())[str(self.checkout)]
+        self.assertEqual(item.status, disk.KEPT)
+        self.assertIn("ownership", item.reason)
+
+    def test_queue_lock_and_waiting_entry_keep_workers(self):
+        from queuekeeper import merge_queue
+        queue = merge_queue.Queue(self.main)
+        with queue.worker() as held:
+            self.assertTrue(held)
+            self.assertEqual(self.workers_of(self.host())[str(self.checkout)].status, disk.KEPT)
+        item = self.workers_of(self.host())[str(self.checkout)]
+        (queue.entries / "qk1.json").write_text(json.dumps({"state": "queued"}))
+        with contextlib.redirect_stdout(StringIO()):
+            disk.delete([item], lambda category: list(self.workers_of(self.host()).values()), self.ledger)
+        self.assertTrue(self.checkout.exists())
 
     def test_a_gone_projects_folder_is_a_candidate_and_delete_removes_it(self):
         home = self.gone()
@@ -387,7 +425,7 @@ class QueueWorkerTests(Fixture):
         self.worktree("Moved", parent=moved)
         items = self.workers_of(self.host())
         self.assertNotIn(str(moved), items)
-        self.assertEqual(items[str(moved / "Moved")].status, disk.OWNER)
+        self.assertEqual(items[str(moved / "Moved")].status, disk.KEPT)
 
     def test_a_project_whose_origin_is_not_found_is_a_candidate(self):
         run, calls = self.remote("ERROR: Repository not found.\nfatal: Could not read from remote repository.\n")
@@ -404,7 +442,7 @@ class QueueWorkerTests(Fixture):
             run, calls = self.remote(stderr, code)
             items = self.workers_of(self.host(run=run))
             self.assertNotIn(str(self.project_home), items, stderr)
-            self.assertEqual(items[str(self.beside)].status, disk.OWNER)
+            self.assertEqual(items[str(self.beside)].status, disk.CANDIDATE)
             self.assertEqual(len(calls), 1)
 
     def test_no_origin_a_waiting_entry_a_process_or_recent_work_keeps_a_project_without_asking_its_remote(self):

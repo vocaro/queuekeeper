@@ -20,6 +20,8 @@ Progress goes to stderr (Progress), so stdout's report and --json are unchanged,
 so a run whose output goes to a file or a pipe shows each line as it happens (vocaro/queuekeeper#212).
 """
 import argparse
+import contextlib
+import fcntl
 from dataclasses import asdict, dataclass, field
 import datetime
 import json
@@ -53,9 +55,7 @@ DATA_VOLUME = "/System/Volumes/Data"
 # The lock reason the merge queue gives a checkout of its old layout that it could not move while a process
 # used it, once it has made the checkout afresh in its place (merge_queue.Worker.place).
 RETIRED = "retired by the merge queue"
-# How long a checkout of a project's merge queue goes unchanged before `qk disk` lists it as the owner's to judge:
-# its project is still there, so only the owner can say whether the room is worth a cold rebuild (queue_workers).
-# ExampleProject's newer-half checkout held 2.5 GiB unchanged for 12 days on 2026-11-27 (vocaro/queuekeeper#407).
+# Minimum inactivity for removing a landed, unused queue checkout, even under disk pressure.
 WORKER_IDLE = 7 * 86400
 # What git ls-remote prints when the repository a remote names no longer exists, as against a dropped connection
 # or a refused key, which prove nothing (remote_gone).
@@ -624,7 +624,8 @@ def waiting_entries(main):
     for path in sorted((main / ".git/queuekeeper-queue/entries").glob("*.json")):
         try: state = json.loads(path.read_text()).get("state")
         except (OSError, ValueError, AttributeError): state = merge_queue.QUEUED  # unreadable: count it as waiting
-        if state in merge_queue.WAITING: found.append(path.stem)
+        if state not in (merge_queue.LANDED, merge_queue.FAILED, merge_queue.CONFLICT, merge_queue.REMOVED):
+            found.append(path.stem)
     return found
 
 
@@ -651,8 +652,7 @@ def queue_workers(host, usage, sizes):
     A project's whole folder is a candidate when its repository is gone, no process uses the folder and it is idle:
     no checkout under DEVELOPMENT names the project and its own checkout's Git directory is gone, so no queue entry
     can wait in it, or its main checkout's origin says the repository is not found and no entry waits there. A
-    project that is still there keeps its checkouts; each unchanged for WORKER_IDLE is the owner's item, with what
-    removing it costs, since only the owner can weigh the room against the next cold build."""
+    project that is still there keeps its checkouts until they are proven landed, unused and idle for WORKER_IDLE."""
     from . import merge_queue  # which imports this module
     root = host.development / merge_queue.QUEUES
     if not root.is_dir(): return []
@@ -701,22 +701,96 @@ def worker_role(name, child):
     return roles.get(child.name, "its rounds, as the copy of the toolkit they run")
 
 
+def worker_project(child):
+    """The main checkout whose queue owns this worker folder."""
+    return child.parent.parent.parent / child.parent.name
+
+
+def worker_proof(host, child):
+    """Why an idle worker must be kept, or None when its ownership and landed state are proven."""
+    from . import merge_queue, worktree_ownership
+    main = worker_project(child)
+    if (canonical(child) != canonical(child.resolve()) or canonical(main) != canonical(main.resolve())
+            or (main / ".git").is_symlink() or not (main / ".git").is_dir()):
+        return "the owning project cannot be proven"
+    name = main.name
+    gitdir = gitdir_of(child)
+    if gitdir is None:
+        return "its Git registration cannot be read"
+    common = common_of(gitdir)
+    registration = worktree_ownership.registration(common, child)
+    roles = {name, name + merge_queue.BESIDE_SUFFIX, name + merge_queue.DOCS_SUFFIX,
+             name + merge_queue.ISOLATION_STACK_SUFFIX}
+    if child.name in roles:
+        expected = merge_queue.CHECKOUT_REASON
+        if common.resolve() != (main / ".git").resolve():
+            return "its registration belongs to another repository"
+    else:
+        expected = merge_queue.TOOLKIT_REASON
+        if child.name != (name + "-toolkit" if common.resolve() == (main / ".git").resolve() else common.parent.name):
+            return "its toolkit role cannot be proven"
+    if not registration or registration["admin"].resolve() != gitdir.resolve() or registration["reason"] != expected:
+        return "its queue ownership cannot be proven"
+    if not re.fullmatch(r"[0-9a-f]{40,64}", registration["head"]):
+        return "its HEAD is not a detached commit"
+    directory = main / ".git/queuekeeper-queue"
+    try:
+        if waiting_entries(main):
+            return "entries still wait in its queue"
+        if (directory / "worker.lock").exists():
+            with (directory / "worker.lock").open("r") as lock:
+                try: fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except OSError: return "its queue worker is running"
+        if any((gitdir / name).exists() for name in (*worktree_ownership.IN_PROGRESS, "index.lock")):
+            return "a Git operation is in progress"
+        status = git(host.run, child, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
+        if status.returncode or status.stdout:
+            return "its worktree has changes or its status cannot be read"
+        landed = git(host.run, child, "merge-base", "--is-ancestor", registration["head"], "refs/remotes/origin/main")
+        if landed.returncode:
+            return "its HEAD is not proven landed on origin/main"
+    except (OSError, subprocess.SubprocessError):
+        return "its queue or Git state cannot be read"
+    return None
+
+
 def worker_checkout(host, usage, sizes, name, child):
-    """One checkout of a project's merge queue that is still there: kept while it is used or changed within
-    WORKER_IDLE, else the owner's item, with the command that removes it and its registration."""
+    """One checkout of a living project's merge queue, disposable only with proof."""
     idle = host.now - last_activity(child)
     use = usage.of(child)
     words = f"{name}'s merge queue checkout for {worker_role(name, child)}"
     if use: return Item("queue-workers", str(child), KEPT, f"{words}; in use: {described(use)}", sizes.of(child), None, idle)
     if idle < WORKER_IDLE:
         return Item("queue-workers", str(child), KEPT, f"{words}; changed {age(idle)} ago", sizes.of(child), None, idle)
-    gitdir = gitdir_of(child)
-    command = None if gitdir is None else ["git", "--git-dir", str(common_of(gitdir)), "worktree", "remove", "--force",
-                                           "--force", str(child)]
-    size = sizes.of(child)
-    return Item("queue-workers", str(child), OWNER, f"{words}; unchanged for {age(idle)}, no process; removing it frees "
-                f"{human(size)} and costs {name}'s queue a fresh worktree and a cold build the next time it needs this "
-                "checkout, which it makes again by itself", size, command, idle)
+    if why := worker_proof(host, child):
+        return Item("queue-workers", str(child), KEPT, f"{words}; {why}", sizes.of(child), None, idle)
+    command = ["git", "--git-dir", str(common_of(gitdir_of(child))), "worktree", "remove", "--force", "--force", str(child)]
+    return Item("queue-workers", str(child), CANDIDATE, f"{words}; unchanged for {age(idle)}, no process; HEAD landed "
+                "on origin/main; the queue makes the checkout again for a cold build", sizes.of(child), command, idle)
+
+
+@contextlib.contextmanager
+def worker_removal_lock(item):
+    """Hold off the queue's worker and submissions while the fresh inventory and removal run."""
+    if item.category != "queue-workers" or item.command[0] != "git":
+        yield True
+        return
+    main = worker_project(Path(item.path))
+    directory = main / ".git/queuekeeper-queue"
+    if canonical(directory) != canonical(directory.resolve()) or not (main / ".git").is_dir():
+        yield False
+        return
+    with contextlib.ExitStack() as stack:
+        try:
+            directory.mkdir(exist_ok=True)
+            worker = stack.enter_context((directory / "worker.lock").open("a"))
+            fcntl.flock(worker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            state = stack.enter_context((directory / "state.lock").open("a"))
+            fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
 
 
 def orphaned_pin(checkout):
@@ -1018,6 +1092,16 @@ def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, p
             current[category] = {found.path: found for found in fresh(category)}
         return current[category]
     def attempt(item):
+        with worker_removal_lock(item) as locked:
+            if not locked:
+                entry = removal_entry(item, answered)
+                entry["outcome"] = "skipped: queue locks unavailable"
+                record_removal(ledger, entry, out)
+                return
+            if item.category == "queue-workers":
+                current[item.category] = {found.path: found for found in fresh(item.category)}
+            attempt_locked(item)
+    def attempt_locked(item):
         nonlocal removed, allocated, last
         now = current[item.category].get(item.path)
         entry = removal_entry(item, answered)
