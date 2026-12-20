@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import host_isolation
-from queuekeeper import cli, farm, isolation, merge_queue, offload_host as host, processes, remote, resources
+from queuekeeper import cli, config, environment_doctor, farm, isolation, merge_queue, offload_host as host, processes, remote, resources
 from test_support.environments import AdmissionMac, BUDGET, VM, FREE, HERE, PEER, lane, reading
 
 
@@ -37,6 +37,36 @@ class Placement(unittest.TestCase):
                                      0 if "worker" in expected else 78)
             self.assertEqual(self.place(lane(kind, here="owner"), FREE, other).status, 78)
             self.assertEqual(self.place(lane(kind), local, other, target="unregistered").status, 78)
+
+    def test_mixed_gate_planner_and_doctor_agree_with_each_parent_combination(self):
+        lanes = {"gate": {"command": ["test"]}, "account": lane("clean-user")["run"],
+                 "guest": lane()["run"]}
+        project = config.parse(json.dumps({"schemaVersion": 1, "name": "pilot", "plugins": [],
+                                           "lanes": lanes, "queue": {"lanes": list(lanes)}}))
+
+        def combined(parent):
+            vm = reading(parent)
+            vm["environments"]["registrations"] += reading(parent, "clean-user")["environments"]["registrations"]
+            return vm
+
+        for local, peer, names in ((FREE, FREE, set()), (combined(HERE), FREE, {"here"}),
+                                   (FREE, combined(PEER), {"worker"}),
+                                   (combined(HERE), combined(PEER), {"here", "worker"})):
+            with self.subTest(hosts=names), patch.object(host, "capacity", return_value=local), \
+                    patch.object(remote, "capacity_there", return_value=peer):
+                rows = environment_doctor.inspect_lanes(project)
+                self.assertEqual({row["lane"] for row in rows}, {"account", "guest"})
+                for row in rows:
+                    found = remote.isolated_placement(lanes, row["lane"])
+                    self.assertEqual({mac["name"] for _, _, mac, _ in found.ready}, names)
+                    self.assertEqual({mac["host"] for mac in row["hosts"] if mac["state"] == "eligible"}, names)
+                    self.assertEqual(found.status, 0 if names else 78)
+                    self.assertEqual(row["severity"], "info" if names else "error")
+                    self.assertTrue(row["required"])
+        with patch.object(host, "capacity", return_value=FREE), \
+                patch.object(remote, "capacity_there", return_value=FREE):
+            native = {**project, "lanes": {"gate": lanes["gate"]}, "queue": {"lanes": ["gate"]}}
+            self.assertEqual(environment_doctor.inspect_lanes(native), [])
 
     def test_contract_generation_protocol_identity_and_parent_pause(self):
         local, other = reading(HERE), reading(PEER)

@@ -1,0 +1,52 @@
+# Isolation qualification evidence
+
+This matrix tracks [#569](https://github.com/vocaro/queuekeeper/issues/569) and the
+acceptance criteria in [#556](https://github.com/vocaro/queuekeeper/issues/556).
+Use the [operator runbook](user_guide.md#qualifying-isolated-gates-on-dedicated-macs)
+for independent real measurements. The following evidence is from synthetic fixtures
+on landed Queuekeeper revisions. No live provider qualification is claimed.
+
+| Capability | Synthetic evidence (landed revision) | Real qualification status |
+| --- | --- | --- |
+| Protected requirements, registration, planner, physical admission and durable ownership | `core.test_isolation`, `core.test_farm_environments`, `core.test_environment_placement`, `core.test_environment_attempts` | Provider-independent; real capacity and admission comparison pending |
+| Inspection, probe and recovery | `core.test_environment_doctor` (#568, `dff132bfa0a1`, 5,155 gate passes) | Actual provider probes and interrupted recovery pending |
+| Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561) | Actual Tart executable, archive and signing assessment pending |
+| Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | Earlier compatible macOS and macOS 27 first-boot capability pending; attended passwords |
+| Fresh account, isolation and retirement | `mac_desktop.test_clean_users` (#565, `5df95d9af259`, 5,190 gate passes) | Needs separately signed/deployed approved service and disposable unmanaged Mac; remote delivery and spares unavailable |
+| CLI VM, local/remote delivery, evidence and disposal | `core.test_isolated_execution`, `mac_desktop.test_tart_attempt` (#564, `ace205e4bc81`, 5,210 gate passes and one unrelated skip) | Needs approved Tart and pinned prepared baseline runner; disconnected networking only |
+| Queue selection, whole-lane retry, receipts and reuse prevention | `integration.test_merge_queue_isolation` (#566, `52e90c2e26bc`, 5,201 gate passes) | Real mixed gate, interruption and bisection pending |
+| Guest login, Books and pre-consent privacy picker | `mac_desktop.test_tart_attempt` (#567, `f4b44b76db76`, 5,235 gate passes) | Needs pinned console runner, separate baselines and dedicated physical comparison; hardware audio, timing and devices remain native |
+| Farm and historical view | #570 (`889af74f6986`, 5,161 gate passes), #571 (`d0d5ba44395f`, 5,223 gate passes) | Synthetic screenshot and scope checks completed; live Farm, Now, Codex, Claude, watch and post-disposal history comparison pending |
+
+## Real measurement record
+
+No row below has been measured. The tool version, OS and guest/toolchain builds,
+setup time, startup time, work time, disposal time, baseline disk usage, peak disk
+usage, post-disposal disk usage and result are all pending unless recorded in a
+subsequent approved pilot. Tart 2.43.0 is the pinned optional archive version,
+not a measured installation. Synthetic fixture versions and identity values are
+artificial and cannot establish platform compatibility.
+
+| Combination | Status | Required operator input |
+| --- | --- | --- |
+| Secondary Mac, external Tart, prepared stopped CLI template | Pending | Approved disposable Apple Silicon Mac, compatible Tart and template, pinned runner, resource budget and window |
+| Same CLI contract on sender and receiver | Pending | Second approved disposable Mac, existing trusted SSH relationship, same toolkit revision and matching contract |
+| Direct archive installation | Pending | Separate approval to download and activate the pinned archive on disposable equipment |
+| Earlier compatible macOS / macOS 27 assisted restore | Pending, capability dependent | Approved restore image provenance and attended setup on compatible hardware |
+| Local clean-user | Pending | Approved unmanaged disposable installation and signed service deployment, UID range and retirement policy |
+| Guest desktop / Books / pre-consent picker | Pending | Pinned console runner, dedicated physical test session, separate approved templates and synthetic fixtures |
+| Outbound VM networking, remote clean-user and spare pools | Unavailable | Separate implementation and qualification |
+
+For each attempted combination publish a comparison ID, date, toolkit revision,
+provider and runner versions, actual macOS/Xcode builds and architecture, test counts
+and disposition, setup/startup/work/disposal times, disk measurements, and whether
+all owned resources were independently confirmed absent. Record skipped combinations
+and the reason. Include operator-observed limitations and whether parent state outside
+the approved changes was preserved. Keep raw captures, credentials, actual host names,
+account names, hardware identifiers, private paths and personal artifacts off the public
+record. Keep the original journal on the approved physical parent for recovery.
+
+The integration and opt-in behavior are covered by synthetic tests. Closing #569 and
+#556 requires actual operator-approved qualification of the supported combinations and
+publication of the measured results. The presence of a Mac in a farm does not establish
+permission to alter it.
