@@ -24,7 +24,7 @@ from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJEC
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
-from . import isolated_execution, isolation, views, visibility
+from . import isolated_execution, isolation, views, visibility, toolchains
 
 # The commands that reach the hosts, before each of which plugins.HOST_COMMAND runs.
 HOST_COMMANDS = {"run", "admit", "remote", "land", "queue", "disk"}
@@ -1217,6 +1217,38 @@ def here_because(args, inherited):
     if lane: return f"a part of the self lane {lane}, whose parts share build products on the Mac where it runs"
     return None
 
+def declared_toolchains(stack, root, config, labels, receipt, *, lane_tree=None):
+    """Verify the tools of the labels this execution needs, keeping its effective PATH until admission ends."""
+    declaration = toolchains.required(config, labels)
+    if not declaration:
+        return None
+    configured = toolchains.environment(declaration, os.environ)
+    stack.enter_context(patch_environment({"PATH": configured.get("PATH")}))
+    env = shims.environment(os.environ, lane_tree) if lane_tree is not None else os.environ
+    checks = toolchains.verify(declaration, env)
+    try:
+        toolchains.keep(project_name(root, config), receipt["project"].get("revision"), checks, declarations=declaration)
+    except OSError as error:
+        print(f"queuekeeper: could not keep advisory toolchain checks: {error}", file=sys.stderr)
+    receipt["toolchainChecks"] = checks
+    if toolchains.passed(checks):
+        return None
+    for line in toolchains.lines(checks):
+        print(f"queuekeeper: {line}", file=sys.stderr, flush=True)
+    labels = [label for label, tools in checks.items() if not toolchains.passed({label: tools})]
+    command = shlex.join(["qk", "remote", "setup", "--check", *[word for label in labels for word in ("--toolchain", label)]])
+    return (f"{this_mac()} {remote.UNPROVISIONED}: declared toolchain check failed; "
+            f"check the tools with `{command}` or verify them on this Mac")
+
+
+def record_toolchain_refusal(directory, receipt, message):
+    """An environment refusal preserves the reading but has no command verdict or test counts."""
+    receipt.update(outcome="not-run", exitStatus=remote.MISCONFIGURED, error=message)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "source.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    return remote.MISCONFIGURED
+
+
 def provisioned_here(root, config, lane, receipt, inherited, directory, on_stop=None, tree=None):
     """None once the project's provision lane, if it has one, has run in this checkout before lane runs on this Mac,
     as it runs in another Mac's checkout before a lane sent there (offload_host); otherwise the status lane ends
@@ -1448,6 +1480,10 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
             receipt["hereBecause"] = offered.status
             fell_back("the command", offered)
         reap_here(root, inherited)
+        if message := declared_toolchains(stack, root, config, labels, receipt):
+            print(f"queuekeeper: the command not run: {message}", file=sys.stderr, flush=True)
+            if json_result is not None: json_result.update(outcome="not-run", commandRan=False, reason=message)
+            return record_toolchain_refusal(root / ".build/queuekeeper/admit", receipt, message)
         def work():
             # Finalize the alert report before record() writes the receipt, while admission still holds.
             with resources.child_requests(), contextlib.ExitStack() as alert_stack:
@@ -2164,6 +2200,9 @@ def perform(argv, report, *, start_project=None):
                               help="check that another Mac's python3 imports MODULE (repeatable)")
     remote_setup.add_argument("--check", action="store_true", help="only check, including a comparison of installed "
                               "versions of named formulae on both Macs")
+    remote_setup.add_argument("--toolchain", action="append", metavar="LABEL", help="check the declared toolchain (repeatable)")
+    remote_setup.add_argument("--rev", metavar="COMMIT", help="check the toolchains declared in this committed revision instead of origin/main")
+    remote_setup.add_argument("--json", action="store_true", help="return a declared toolchain check as JSON")
     remote_foreground = operations.add_parser("foreground", help="say what another Mac lacks for foreground work, "
         "Mac VoiceOver and Mac UI tests, started over SSH, each with the owner's fix, and which run holds its "
         f"foreground; exit 0 when the host is configured, {remote.MISCONFIGURED} when its settings need attention, "
@@ -3038,6 +3077,12 @@ def perform(argv, report, *, start_project=None):
                             lane_watches.extend(plugins.lane_watches(
                                 [config["lanes"][name] for name in (group or [args.lane])], receipt))
                             if lane_watches: screen_watch = Watches([screen_watch] * (screen_watch is not None) + lane_watches)
+                            if message := declared_toolchains(stack, root, config, requirements["labels"], receipt,
+                                                               lane_tree=tree):
+                                print(f"queuekeeper: {args.lane} not run: {message}", file=sys.stderr, flush=True)
+                                status = record_toolchain_refusal(directory, receipt, message)
+                                report.recorded_here(receipt)
+                                return status
                             unprovisioned = provisioned_here(root, config, args.lane, receipt, inherited, directory,
                                                              admission.interrupted, tree if tree != root else None)
                             if unprovisioned is not None: return unprovisioned

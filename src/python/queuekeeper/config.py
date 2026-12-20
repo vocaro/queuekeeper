@@ -7,7 +7,7 @@ import shlex
 import sys
 from pathlib import Path, PurePosixPath
 
-from . import plugins as hooks, isolation, lane_timing, pins, sandbox, function_map
+from . import plugins as hooks, isolation, lane_timing, pins, sandbox, function_map, toolchains
 
 TOOLKIT_ROOT = Path(__file__).resolve().parents[3]
 # The plugins a project gets when its queuekeeper.json names none, and that a command with no project loads.
@@ -259,13 +259,14 @@ def parse(source):
     if not isinstance(value, dict) or value.get("schemaVersion") != 1:
         raise ValueError("queuekeeper.json requires schemaVersion 1")
     allowed = {"schemaVersion", "name", "plugins", "lanes", "integration", "pullRequests", "repository",
-               "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels", "vmPolicy"}
+               "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels", "vmPolicy", "toolchains"}
     if "spelling" in value: raise ValueError(f"spelling {SPELLING_GONE}")
     if "extensions" in value: raise ValueError(EXTENSIONS_RENAMED)
     if set(value) - allowed - set(PLUGIN_CONFIG_KEYS):
         raise ValueError(f"Unknown configuration keys: {sorted(set(value) - allowed - set(PLUGIN_CONFIG_KEYS))}")
     if not isinstance(value.get("name"), str) or not value["name"]:
         raise ValueError("Project name must be a nonempty string")
+    toolchains.validate(value.get("toolchains", {}))
     isolation.declarations(value)
     declared = plugins(value.get("plugins", list(PLUGINS)))
     if "plugins" in value: value["plugins"] = declared
