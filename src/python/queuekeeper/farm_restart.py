@@ -225,6 +225,18 @@ def changed(old, current_boot, current_console):
     return old["boot"] != current_boot
 
 
+def pending_message(old, current_boot, current_console):
+    if changed(old, current_boot, current_console):
+        if old.get("setup"):
+            return ("the new boot is observed; recover the interrupted setup with qk farm vm setup PROFILE "
+                    "--host NAME --recover-setup --plan and --apply PLAN_ID, then run --verify")
+        return "the requested change is observed; log into the original account, unlock its screen and run --verify"
+    return ("the requested boot or login change has not been observed. Inspect the target console; "
+            "if the Mac has not begun restarting or logging out, dismiss any outstanding prompt, then run "
+            "--apply --retry-attended to open a new guarded window. The pause and journal remain. "
+            "Do not repeat an automatic request.")
+
+
 def work_locks(maximum):
     directory = resources.slot_directory()
     names = {f"slot{i}" for i in range(maximum)} | {"model"}
@@ -277,16 +289,21 @@ def fence(stack, request, profile):
     return proof
 
 
-def ready(request, old):
+def check_return(request, old, current_boot, current_console):
+    if not changed(old, current_boot, current_console):
+        raise ValueError(pending_message(old, current_boot, current_console))
     if old.get("setup"):
         data = host.EnvironmentRegistry(request["parent"]).read()
         receipt = data.get("baselineRecoveries", {}).get(old["profile"], {})
-        if (not isinstance(receipt, dict) or receipt.get("journalId") != old["setup"] or receipt.get("boot") != boot()
+        if (not isinstance(receipt, dict) or receipt.get("journalId") != old["setup"] or receipt.get("boot") != current_boot
                 or receipt.get("disposition") != "keep-candidate"):
-            raise ValueError("review and apply the interrupted setup's post-boot recovery before verification")
+            raise ValueError("review and apply the interrupted setup's post-boot recovery before verification: "
+                             "qk farm vm setup PROFILE --host NAME --recover-setup --plan, then --apply PLAN_ID")
+
+
+def ready(request, old):
     current = console()
-    if not changed(old, boot(), current):
-        raise ValueError("the requested boot or login change has not been observed")
+    check_return(request, old, boot(), current)
     if pwd.getpwuid(os.getuid()).pw_name != old["account"] or current.get("user") != old["account"] or current.get("uid") != old["uid"] or current["state"] != "unlocked":
         raise ValueError("log into the original SSH account at the Mac's console and unlock its screen")
     if host.foreground()["problems"]:
@@ -349,6 +366,7 @@ def receiver(request):
             if not old or old["id"] != request["id"]:
                 raise ValueError("no matching maintenance request reached this Mac")
             if old["state"] == "cancelled": raise ValueError("maintenance operation was cancelled")
+            check_return(request, old, current_boot, current_console)
             with contextlib.ExitStack() as stack:
                 fence(stack, request, None)
                 verified = ready(request, old)
@@ -356,7 +374,8 @@ def receiver(request):
             return {"status": "complete", "verified": verified}
         if old and old["id"] == request["id"]:
             if old["state"] in ("complete", "cancelled") or not request.get("retryAttended") or changed(old, current_boot, current_console):
-                return {"status": old["state"], "message": "request already recorded; verify or use --apply --retry-attended after dismissing any prompt"}
+                message = pending_message(old, current_boot, current_console) if old["state"] == "requested" else "request already " + old["state"]
+                return {"status": old["state"], "message": message}
             if old["boot"] != current_boot or old["state"] in ("complete", "cancelled"):
                 raise ValueError("the original boot or maintenance state changed")
         with contextlib.ExitStack() as stack:
@@ -388,7 +407,7 @@ def receiver(request):
                     print("macOS did not confirm the request. Dismiss any pending prompt, then use --apply --retry-attended.",
                           file=sys.stderr, flush=True)
                     record({**state, "requestOutcome": "unconfirmed"})
-                    return {"status": "requested", "message": "restart outcome uncertain; the pause and journal remain"}
+                    return {"status": "requested", "message": pending_message(state, boot(), console())}
             else:
                 print("Receiver drained and fenced. Owner: use the Apple menu now to "
                       + ("log out" if request["logout"] else "Restart") + "; do not force quit. "
@@ -398,7 +417,7 @@ def receiver(request):
                 if request["logout"] and changed(state, boot(), console()): break
                 time.sleep(2)
             record({**state, "requestOutcome": "window ended"})
-            return {"status": "requested", "message": "maintenance window ended; verify before resuming"}
+            return {"status": "requested", "message": "maintenance window ended; " + pending_message(state, boot(), console())}
 
 
 def call(mac, request, *, streaming=False):
