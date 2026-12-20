@@ -177,6 +177,44 @@ def register():
                 contextlib.redirect_stdout(StringIO()), host_isolation.unrecorded():
             return cli.main(['--project', str(self.root), *words])
 
+    def test_project_cap_counts_pending_across_lanes_worktrees_and_parents(self):
+        from types import SimpleNamespace
+        common = remote.store(self.root)
+        sibling = self.base / "linked-worktree"
+        separate = self.base / "second-project"
+        remote_mac = dict(self.mac, name="worker", ssh="fixture-peer", id="other-parent")
+        policy = {"placement": "either", "maxConcurrent": 1}
+        def workload(lane):
+            return SimpleNamespace(lane=lane, identity=lambda: {"lane": lane, "project": "a" * 40,
+                                    "toolkit": "b" * 40, "isolation": "clean-vm:books-ui-v1", "arguments": []})
+        def store(root):
+            return self.base / "second-store" if root == separate else common
+        with patch.object(remote, "store", side_effect=store), \
+                patch.object(remote.farm, "read", return_value=[remote_mac]), \
+                patch.object(remote, "environment_attempt", return_value=None) as lookup:
+            first, _ = isolation_receipts.begin(self.root, self.mac, self.first, workload("one"), "a" * 32,
+                                                vm_policy=policy)
+            with self.assertRaises(isolation_receipts.ProjectBusy):
+                isolation_receipts.begin(sibling, remote_mac, self.first, workload("two"), "b" * 32,
+                                         vm_policy=policy)
+            self.assertTrue(lookup.called)
+            with self.assertRaises(isolation_receipts.ProjectBusy):
+                isolation_receipts.begin(sibling, remote_mac, self.first, workload("three"), "f" * 32)
+            with self.assertRaisesRegex(isolation_receipts.Pending, "already has a receipt"):
+                isolation_receipts.begin(self.root, self.mac, self.first, workload("one"), "a" * 32,
+                                         vm_policy=policy)
+            other, _ = isolation_receipts.begin(separate, remote_mac, self.first, workload("one"), "c" * 32,
+                                                vm_policy=policy)
+            self.assertTrue(other.exists())
+            self.assertEqual(isolation_receipts.project_usage(sibling), 1)
+            self.assertEqual(isolation_receipts.project_usage(separate), 1)
+            self.assertEqual(json.loads(first.read_text())["state"], "pending")
+            lookup.return_value = {"state": "released", "id": "d" * 32, "absenceConfirmed": True}
+            next_attempt, _ = isolation_receipts.begin(sibling, remote_mac, self.first, workload("two"), "e" * 32,
+                                                        vm_policy=policy)
+            self.assertTrue(next_attempt.exists())
+            self.assertEqual(json.loads(first.read_text())["state"], "released")
+
     def test_local_and_remote_run_the_same_guest_bootstrap(self):
         for distant in (False, True):
             with self.subTest(distant=distant):
@@ -195,6 +233,9 @@ def register():
         self.assertEqual(self.backend.events.count('dispose'), 2)
 
     def test_remote_wire_dispatch_uses_the_receiving_parent(self):
+        self.project["vmPolicy"] = {"maxConcurrent": 1}
+        (self.root / "queuekeeper.json").write_text(json.dumps(self.project))
+        self.commit(self.root)
         mac = {**self.mac, 'ssh': 'synthetic'}
         sent = []
 
@@ -203,6 +244,8 @@ def register():
             self.assertIn('StrictHostKeyChecking=yes', command)
             request = json.loads(data)
             sent.append(request['dispatch'])
+            self.assertEqual(request['workload']['vmPolicy'], {"placement": "either", "maxConcurrent": 1})
+            self.assertEqual(request['workload']['originParent'], self.mac['id'])
             with patch.object(isolated_wire, 'read_input', return_value=request), \
                     patch.object(isolated_transport, 'watch_sender'), contextlib.redirect_stdout(StringIO()) as output:
                 isolated_transport.main(str(self.base))
@@ -215,6 +258,8 @@ def register():
         self.assertEqual(record['state'], 'released')
         self.assertTrue(record['absenceConfirmed'])
         self.assertEqual(record['parentId'], mac['id'])
+        self.assertEqual(record['workload']['vmPolicy']['maxConcurrent'], 1)
+        self.assertEqual(isolation_receipts.project_usage(self.root), 0)
         self.assertEqual(self.backend.events.count('dispose'), 1)
 
     def test_no_executor_and_queue_refuse_before_startup(self):

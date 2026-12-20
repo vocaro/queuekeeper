@@ -3742,15 +3742,17 @@ lanes continue to exit 78 until that provider can enforce the whole lane boundar
 
 #### Preparing the packaged command-line runner
 
-Queuekeeper includes the standalone `qk-cli-2` executable's Swift source. It can
+Queuekeeper includes the standalone `qk-cli-3` executable's Swift source. It can
 be built on the receiving Apple Silicon Mac using Xcode and installed through the
 private Tart guest-agent channel. The command-line path requires neither a GUI
 login service nor the clean-user provider. The executable and preparation path
 have synthetic verification. The currently supported native APIs establish scoped
 facts, while guest-wide account, signing-key, privacy and console observations
-remain unavailable. The packaged runner therefore refuses qualification. The
-earlier `qk-cli-1` observer has been retired because its private database
-assumptions could not establish those facts.
+remain unavailable. Strict verification therefore refuses qualification with the
+packaged runner. The optional `fresh-provisioning` mode instead requires a locally
+restored approved image, a supervised offline preparation history and scoped
+observations on each fresh clone. Earlier `qk-cli-1` and `qk-cli-2` artifacts are
+retired. Rebuild and approve the current artifact before preparing a candidate.
 
 On the receiving Mac, from the Queuekeeper checkout, prepare a private artifact and
 recipe for an empty profile. Substitute the actual approved macOS and Xcode builds.
@@ -3761,7 +3763,7 @@ umask 077
 settings="$HOME/Library/Application Support/queuekeeper"
 mkdir -p "$settings/tart-baselines"
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-2" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-3" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --template cli-base \
   > "$settings/tart-baselines/cli-v1.json"
 ```
@@ -3781,10 +3783,28 @@ qk farm vm setup cli-v1 --host worker --prepare-template cli-base --plan
 qk farm vm setup cli-v1 --host worker --prepare-template cli-base --apply PLAN_ID
 ```
 
-For the restore path, omit `--template cli-base` when generating the initial recipe
-and use the earlier `--from-ipsw latest` or `--from-ipsw approved` commands instead.
-Both paths report the stopped managed candidate name. An imported original is
-never booted. Update the private recipe's `template` to the generated candidate.
+For strict mode, the restore path can use `--from-ipsw latest` or
+`--from-ipsw approved`. An imported original is never booted. The shipped
+runner's fresh-provisioning mode requires the approved local IPSW restore path.
+From an empty profile, build a private recipe using the actual approved IPSW
+path, independently verified SHA-256 and OS/Xcode builds. If the executable
+already exists, add `--existing` to generate the recipe without rebuilding it.
+
+```sh
+python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
+  "$settings/tart-baselines/qk-cli-3" --os macos-15.4 --os-build 24E248 \
+  --toolchain xcode-16.3 --xcode-build 16E140 --mode fresh-provisioning \
+  --ipsw /private/operator/approved.ipsw --ipsw-sha256 APPROVED_SHA256 \
+  > "$settings/tart-baselines/cli-v1.json"
+qk farm vm setup cli-v1 --host here --from-ipsw approved --plan
+qk farm vm setup cli-v1 --host here --from-ipsw approved --apply PLAN_ID
+```
+
+Update only the private recipe's `template` to the reported stopped managed
+candidate. Fresh-provisioning refuses imported template preparation and an
+unreviewed or changed restore image. The recipe explicitly records account and
+GUI grant state as unknown. The operator must supervise each preparation boot
+through Queuekeeper and use reviewed synthetic local accounts and materials.
 
 ##### Attended offline bootstrap without a guest agent
 
@@ -3795,7 +3815,7 @@ Queuekeeper, using their respective vendor instructions. Review the artifact con
 and independently confirm their digests. Queuekeeper never downloads these artifacts.
 Place the manifest in `tart-baselines/cli-v1-bootstrap.json` beside the mode-0600
 recipe on the receiving Mac. Set mode 0600 and substitute actual paths and SHA-256
-values. Python and Xcode may be omitted when already installed.
+values. Python and Xcode may be omitted for strict imported candidates when already installed. Fresh-provisioning requires all three reviewed local artifacts.
 
 ```json
 {
@@ -3917,24 +3937,33 @@ qk farm vm setup cli-v1 --host worker --from-template CANDIDATE --apply PLAN_ID
 qk doctor --isolation --host worker --profile cli-v1 --probe
 ```
 
-The current packaged runner's `baseline-diagnostics` is a scoped observation
-report, not the baseline qualification protocol. It establishes what the local
-standard identity, visible file keychains, primary console, mounts and interface
-addresses can report. The guest-wide account, signing-key, privacy and complete
-console fields stay `unknown`. Under the existing contract `baseline-probe` will
-therefore refuse the candidate. The `--from-template` path still tests the exact
-pinned executable on a disposable clone and refuses to activate it. An unqualified
-candidate cannot run an isolated lane. The operator-supplied runner route remains
-available only for separately verified profiles that can establish the existing
-contract. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits)
-for the documented conflict and the decision required before this packaged
-workflow can be declared ready. Live qualification remains [#569](https://github.com/vocaro/queuekeeper/issues/569).
+The packaged runner's `baseline-diagnostics` reports scoped observations.
+Strict `baseline-probe` still requires all guest-wide typed facts and refuses
+when any is unavailable. With an explicitly approved fresh-provisioning recipe,
+qualification instead verifies the recorded restore, supervised offline boot,
+installed tool/agent identities, staged runner, and exact stopped disk generation.
+On its disposable probe and every workload clone it checks the runner's standard
+local identity, RPC parent, local mounts and disconnected addresses independently.
+It refuses a reported visible key or primary console user. Inaccessible file
+keychains or primary-console readings remain unknown, as do guest-wide account,
+signing-key, privacy and complete console state. The receiving Mac checks the
+mode and provenance identifier on every attempt. Unmeasured modifications to
+the stopped candidate invalidate its preparation history. After an interrupted
+unverifiable boot, restore a separate candidate rather than re-approving drift.
+The strict path remains available for independent runners that can prove the
+original full contract. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits).
+Live qualification remains [#569](https://github.com/vocaro/queuekeeper/issues/569).
 
 #### Running a command-line lane in a disposable VM
 
-After qualifying a `network: none` profile, declare the lane's isolation requirement as
-`{"kind": "clean-vm", "profile": "cli-v1"}`. Run it with `qk run --here install` or
-`qk remote run --host worker install` using a clean committed project and trusted toolkit.
+After qualifying a `network: none` profile, declare the lane's isolation requirement
+as `{"kind": "clean-vm", "profile": "cli-v1", "mode": "fresh-provisioning"}` for the
+explicit fresh-provisioning profile, or omit `mode` for strict. Both the lane and
+operator profile must agree. Command-line additions use
+`--isolation clean-vm:cli-v1:fresh-provisioning`. A conflicting request exits 2 or
+an incompatible profile exits 78. Run the selected lane with `qk run install`,
+`qk run --here install` or `qk remote run --host worker install` according to the
+project's placement policy, using a clean committed project and trusted toolkit.
 For a remote run the receiving Mac needs the same committed Queuekeeper revision at
 `$QUEUEKEEPER_CHECKOUTS_DIR/queuekeeper` (default `~/Development/queuekeeper`) and an
 already trusted SSH host key. The operator policy uses the project directory name under
@@ -3950,6 +3979,65 @@ conditions before sending the selected trees. The host passes a disconnected Eth
 socket to Tart. It enables no shared folders, clipboard, audio or USB accessories. A
 profile requiring outbound traffic is refused until a host filter can be independently
 verified. The command-line provider does not establish GUI or display readiness.
+
+##### Project choices and per-attempt resource cost
+
+By default only an explicitly isolated lane uses a VM, any eligible operator-approved
+physical Mac may run it, and there is no additional project concurrency cap.
+Host labels and the host's CPU, memory, disk, VM-count and profile budgets remain
+hard ceilings. The optional project setting `vmPolicy.placement` is `either`,
+`local` or `remote`, relative to the dispatching Mac. Explicit host selection and
+offload flags cannot widen it. `vmPolicy.maxConcurrent` limits simultaneous VM
+attempts originating from the project's common Git repository (all its linked
+worktrees and queue workers), including those dispatched to other Macs. It counts
+unconfirmed remote cleanup and releases a charge only when the receiver reports
+the original attempt released. A looser policy in another worktree cannot widen
+a still-pending dispatch's project cap. Use one originating repository for a project across
+its farm; independent clones with independent Git stores do not share its journal.
+Different projects sharing the same farm have independent caps and share the
+physical hosts' operator ceilings.
+
+For example, a project that deliberately restricts VM work to a secondary Mac and
+one VM at a time can declare:
+
+```json queuekeeper.json
+{
+  "schemaVersion": 1,
+  "name": "example",
+  "plugins": [],
+  "vmPolicy": {"placement": "remote", "maxConcurrent": 1},
+  "lanes": {
+    "gate": {"command": ["scripts/test-unit"]},
+    "install-a": {"command": ["scripts/test-install-a"], "isolation": {"kind": "clean-vm", "profile": "cli-v1", "mode": "fresh-provisioning"}},
+    "install-b": {"command": ["scripts/test-install-b"], "isolation": {"kind": "clean-vm", "profile": "cli-v1", "mode": "fresh-provisioning"}}
+  },
+  "queue": {"lanes": ["gate", "install-a", "install-b"]}
+}
+```
+
+The two independently runnable install batches each receive a fresh clone and
+their own result and cleanup receipt. If the tests intentionally share setup or
+state, select an entire suite in one isolated lane with a single command. To
+isolate each test, configure independently runnable commands as separate top-level
+lanes in `queue.lanes`. Arbitrary shell command boundaries are never inferred.
+Every repeated or retried lane receives a new clone. The isolated executor refuses
+unsupported run options such as `--only` or `--repeat`; declare explicit independent
+lanes for that finer boundary. A single-Mac project can
+omit `vmPolicy` entirely or set `placement: local`; a native-only project omits
+lane isolation.
+
+Restore and offline preparation happen once per baseline generation. Fresh-provisioning
+requires Tart's VM and temporary directories on the same local APFS volume. Queuekeeper
+disables [Tart's automatic cache pruning](https://tart.run/faq/#automatic-pruning) during
+clone operations; the physical admission budget remains in force. Tart's local APFS
+copy-on-write clone shares initial disk blocks, but each VM boot still costs
+time, CPU, RAM and private writes. The logical image size, actual physical growth
+and the conservative admission budget are different quantities. Queuekeeper's
+baseline verification fingerprints the full disk before and after clone creation;
+those reads may take significant time independently of Tart's clone operation.
+No per-job restore, download or installation is needed. Measure baseline verification
+(including both full disk reads), clone creation, guest boot, work and disposal
+separately on approved equipment in #569.
 
 The host's attempt journal in `environments.json` separates preparation (including boot), the
 lane's execution, and collection and teardown. The supervisor retains bounded logs

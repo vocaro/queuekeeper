@@ -25,7 +25,8 @@ def encode(workload):
             'siblings': [{'name': item.name, 'variable': item.variable, 'tree': tree(item.tree)}
                          for item in workload.siblings], 'lane': workload.lane,
             'requirement': workload.requirement._asdict(), 'arguments': list(workload.arguments),
-            'expect': workload.expect}
+            'expect': workload.expect,
+            **({'vmPolicy': workload.vm_policy, 'originParent': workload.origin_parent} if workload.vm_policy else {})}
 
 
 def decode(value):
@@ -34,7 +35,8 @@ def decode(value):
             raise ValueError('invalid tree')
         return execution.Tree(item['commit'], bytes_in(item['pack']))
     try:
-        if set(value) != {'project', 'toolkit', 'siblings', 'lane', 'requirement', 'arguments', 'expect'}:
+        required = {'project', 'toolkit', 'siblings', 'lane', 'requirement', 'arguments', 'expect'}
+        if set(value) not in (required, required | {'vmPolicy', 'originParent'}):
             raise ValueError('invalid workload fields')
         project, toolkit = tree(value['project']), tree(value['toolkit'])
         siblings = tuple(execution.Sibling(item['name'], tree(item['tree']), item['variable']) for item in value['siblings'])
@@ -56,7 +58,7 @@ def decode(value):
         if sum(len(item.pack) for item in (project, toolkit, *(s.tree for s in siblings))) > execution.MAX_TREE:
             raise ValueError('workload exceeds input limit')
         return execution.Workload(project, toolkit, siblings, lane, isolation.requirement('wire', value['requirement']),
-                                  tuple(arguments), expect)
+                                  tuple(arguments), expect, value.get("vmPolicy"), value.get("originParent"))
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise isolation.Invalid('invalid isolated wire workload') from error
 

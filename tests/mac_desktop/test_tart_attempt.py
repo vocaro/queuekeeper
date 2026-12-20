@@ -10,7 +10,7 @@ import subprocess
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, resources, processes
+from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, remote, resources, processes
 from queuekeeper_mac_desktop import tart_attempt, tart_baseline, tart_guest, tart_host, tart_runner
 from test_support.guest_desktop import Login, profile
 from test_support.environments import AdmissionMac, CONTRACT, DEFINITION, VM
@@ -36,7 +36,12 @@ elif command == 'get':
         try: os.kill(int((vm / 'pid').read_text()), 0); running = (vm / 'control.sock').exists()
         except ProcessLookupError: pass
     print(json.dumps({'OS': 'darwin', 'State': 'running' if running else 'stopped', 'Running': running, 'Memory': 2048}))
+elif command == 'create':
+    vm.mkdir()
+    for file in ('config.json', 'disk.img', 'nvram.bin'):
+        (vm / file).write_text('baseline ' + file)
 elif command == 'clone':
+    assert 'TART_NO_AUTO_PRUNE' in os.environ
     if mode == 'clone-fail': sys.exit(1)
     shutil.copytree(vm, vms / words[0])
 elif command == 'run':
@@ -78,7 +83,7 @@ elif command == 'exec':
         work = request['workload']
         identity = {key: work[key]['commit'] for key in ('project', 'toolkit')}
         identity.update(lane=work['lane'], siblings={s['name']: s['tree']['commit'] for s in work['siblings']},
-                        isolation=work['requirement']['kind'] + ':' + work['requirement']['profile'],
+                        isolation=work['requirement']['kind'] + ':' + work['requirement']['profile'] + (':' + work['requirement']['mode'] if 'mode' in work['requirement'] else ''),
                         arguments=work['arguments'], expect=work['expect'])
         assert (vm / 'disk.img').read_text() == 'baseline disk.img'
         assert not (vm / 'user-marker').exists()
@@ -109,6 +114,7 @@ class Clones(AdmissionMac):
         (self.storage / 'vms').mkdir(parents=True)
         self.enterContext(patch.dict(os.environ, {'TART_HOME': str(self.storage)}))
         self.backend = tart_attempt.TartAttempts(self.registry, self.base)
+        self.enterContext(patch.object(tart_baseline, "apfs_volume", return_value=True))
         self.template = self.vm(DEFINITION['source'])
         self.unrelated = self.vm('unrelated')
         self.mode('ok')
@@ -348,6 +354,125 @@ class Clones(AdmissionMac):
         self.assertEqual(passed["result"], {"exitCode": 0})
         self.assertNotEqual(failed["name"], passed["name"])
         self.check_originals()
+
+    def test_fresh_provisioned_attempts_refuse_drift_and_retry_in_distinct_guests(self):
+        from types import SimpleNamespace
+        from queuekeeper_mac_desktop import tart_bootstrap
+        original = self.template
+        recipe_path = self.here / "tart-baselines" / (VM[1] + ".json")
+        recipe = json.loads(recipe_path.read_text())
+        runner = recipe_path.parent / tart_runner.RUNNER_VERSION
+        runner.write_bytes(b"synthetic compiled runner")
+        image = self.base / "approved.ipsw"
+        image.write_bytes(b"synthetic restore")
+        recipe.update(contract=dict(CONTRACT, mode=host.FRESH_MODE), template=None, capacity=1,
+                      runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                      runnerSha256=tart_host.digest(runner), accountState="unknown", guiGrants=None,
+                      ipsw={"path": str(image), "sha256": tart_host.digest(image)})
+        recipe_path.write_text(json.dumps(recipe))
+        recipe_path.chmod(0o600)
+        self.installation["runOptions"].append("--dir")
+        observed = {"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+                    "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown", "primaryConsole": "loginwindow",
+                    "localMounts": "confirmed", "noRoutableAddresses": "confirmed", "transportParent": "confirmed",
+                    "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
+                    "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"}
+        manifest = recipe_path.parent / (VM[1] + "-bootstrap.json")
+        approved = {}
+        for key in tart_bootstrap.FILES:
+            file = self.base / ("approved-" + key)
+            file.write_text("synthetic " + key)
+            approved[key] = {"path": str(file), "sha256": tart_host.digest(file)}
+        manifest.write_text(json.dumps(approved))
+        manifest.chmod(0o600)
+        materials = tart_bootstrap.public(tart_bootstrap.approved(self.here, VM[1]))
+        base = self.backend.base
+
+        def apply(**changes):
+            request = {"profile": VM[1], "ipsw": None, "template": recipe["template"], **changes}
+            plan = base.plan(request)
+            self.assertNotEqual(plan["action"], "pending", plan)
+            return base.apply(request, tart_host.plan_id(plan))
+
+        @contextlib.contextmanager
+        def running(plan, name):
+            def read(*args):
+                if args == ("/usr/bin/id", "-u"): return "501"
+                if args == ("/usr/bin/id", "-Gn"): return "staff"
+                if args == ("/usr/bin/id", "-un"): return "qk-test"
+                if args == ("/usr/bin/sw_vers", "-buildVersion"): return recipe["osBuild"]
+                if args == ("/usr/bin/sw_vers", "-productVersion"): return "15.4"
+                if args[0] == "/usr/bin/env": return "True"
+                if args[-1] == "-version": return "Xcode 16.3\nBuild version 16E140"
+                if args[-1] == "-checkFirstLaunchStatus" or args[0] == "/usr/bin/codesign": return ""
+                if args[-1] == tart_bootstrap.AGENT_PATH: return materials[tart_bootstrap.FILES["agent"]]["sha256"] + "  agent"
+                if args[-1].endswith(tart_bootstrap.DAEMON_NAME): return materials[tart_bootstrap.DAEMON_NAME]["sha256"] + "  daemon"
+                if args[0] == "/usr/bin/shasum": return recipe["runnerSha256"] + "  runner"
+                if args[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"
+                if args[-1] == "baseline-diagnostics": return json.dumps(observed)
+                if args[-1] == host.FRESH_MODE: return json.dumps(dict(observed, mode=host.FRESH_MODE))
+                self.fail("unexpected synthetic guest command")
+            yield read
+
+        with (patch.object(tart_baseline, "restore_image", return_value=dict(recipe["ipsw"], os="15.4",
+                    build=recipe["osBuild"], size=image.stat().st_size)),
+              patch.object(tart_baseline.shutil, "disk_usage", return_value=SimpleNamespace(free=100 << 30)),
+              patch.object(remote, "here_unfit", return_value=None),
+              patch.object(base, "operator_console", return_value=True),
+              patch.object(base, "attended_guest"),
+              patch.object(base, "running_guest", side_effect=running),
+              patch.object(tart_baseline.wire, "call", return_value=SimpleNamespace(returncode=0, stdout=b"installed"))):
+            candidate = base.vm(apply(ipsw="approved")["template"])
+            recipe["template"] = candidate.name
+            recipe_path.write_text(json.dumps(recipe))
+            self.assertEqual(apply(bootstrap=True)["action"], "attended")
+            self.assertEqual(apply(stage=True)["action"], "attended")
+            self.assertEqual(apply()["action"], "ready")
+        self.template = candidate
+        proof = self.registry.find(self.registry.read(), VM)["baseline"]["provisioningId"]
+        origin = base.managed_origin(candidate.name, VM[1])
+        self.assertEqual((original / "disk.img").read_text(), "baseline disk.img")
+        self.registration = self.registry.find(self.registry.read(), VM)
+        self.workload = execution.Workload(self.workload.project, self.workload.toolkit, (), "install",
+                                           isolation.Requirement("clean-vm", VM[1], host.FRESH_MODE), (), 1)
+        self.registry.adapter = execution.ExecutionAdapter(self.backend, self.workload)
+        transport = self.backend.guest
+
+        def guest(attempt, record, args, **options):
+            mode = (self.storage / "mode").read_text()
+            if args[0] == "/usr/bin/otool":
+                value = "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)"
+            elif args[0] == "/usr/bin/codesign" or args[-1] == "-checkFirstLaunchStatus":
+                value = ""
+            elif args == ("/usr/bin/id", "-un"):
+                value = "qk-test"
+            elif args[-1].endswith(tart_bootstrap.DAEMON_NAME):
+                value = materials[tart_bootstrap.DAEMON_NAME]["sha256"] + "  daemon"
+            elif args[-1] == tart_bootstrap.AGENT_PATH:
+                value = materials[tart_bootstrap.FILES["agent"]]["sha256"] + "  agent"
+            elif args[0] == "/usr/bin/shasum":
+                value = recipe["runnerSha256"] + "  runner"
+            elif args[0] == tart_runner.GUEST_PATH:
+                value = json.dumps(dict(observed, mode=host.FRESH_MODE,
+                                        transportParent="unknown" if mode == "unknown-parent" else "confirmed"))
+            else:
+                return transport(attempt, record, args, **options)
+            return subprocess.CompletedProcess(args, 0, value.encode(), b"")
+
+        with patch.object(self.backend, "guest", side_effect=guest):
+            refused = self.attempt("unknown-parent", expect_error=True)
+            failed = self.attempt("assertion")
+            passed = self.attempt("ok")
+        self.assertIsNone(refused["result"])
+        self.assertEqual(failed["result"], {"exitCode": 1})
+        self.assertEqual(passed["result"], {"exitCode": 0})
+        self.assertEqual(len({refused["name"], failed["name"], passed["name"]}), 3)
+        self.assertEqual(host.attempt_public(passed)["provisioningId"], proof)
+        self.check_originals()
+        origin["freshProvisioning"]["events"].pop()
+        self.backend.base.write_origin(candidate.name, origin)
+        with self.assertRaisesRegex(ValueError, "fresh-provisioning"):
+            self.backend.inspect("tart", candidate.name)
 
     def test_provider_failures_retire_without_a_verdict(self):
         for mode in ('clone-fail', 'boot-fail', 'wrong-identity', 'missing-runner', 'network-fail', 'wrong-result', 'export-fail'):

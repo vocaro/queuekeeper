@@ -12,8 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-RUNNER_VERSION = "qk-cli-2"
-RETIRED_RUNNER_VERSION = "qk-cli-1"
+RUNNER_VERSION = "qk-cli-3"
+RETIRED_RUNNER_VERSIONS = ("qk-cli-1", "qk-cli-2")
 QUALIFICATION_LIMIT = "guest-wide account, signing-key, privacy and console facts remain unobservable through supported standard-login interfaces"
 GUEST_PATH = "/Users/qk-test/.qk-guest"
 MAX_BYTES = 16 * 1024 * 1024
@@ -25,6 +25,7 @@ FAILURES = frozenset({
     "guest-wide privacy grants are not observable through supported process-scoped interfaces",
     "the primary console observation cannot establish absence of other console sessions",
     "remove guest filesystem shares and resolve unknown mounts",
+    "fresh-provisioning scoped observations did not meet the CLI contract",
     "disconnect the guest network and remove non-link-local guest addresses",
 })
 
@@ -54,6 +55,22 @@ def diagnostic(raw):
         return value
     except (TypeError, ValueError):
         raise ValueError("guest diagnostic response is unavailable or incompatible") from None
+
+
+def fresh_probe(raw):
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, dict) or value.pop("mode", None) != "fresh-provisioning":
+            raise ValueError()
+        observed = diagnostic(json.dumps(value))
+        if (any(observed[key] != "confirmed" for key in
+                ("testIdentity", "localMounts", "noRoutableAddresses", "transportParent"))
+                or observed["visibleFileKeysEmpty"] == "refused"
+                or observed["primaryConsole"] == "user-present"):
+            raise ValueError()
+        return observed
+    except (TypeError, ValueError):
+        raise ValueError("fresh-provisioning scoped observations did not meet the CLI contract") from None
 
 
 def system_dependencies(output):
@@ -107,7 +124,7 @@ def build(output):
 
 
 def recipe(digest, args):
-    return {
+    value = {
         "contract": {"version": 1, "os": args.os, "toolchain": args.toolchain, "runnerProtocol": 1,
                      "network": "none", "gui": False},
         "capacity": args.capacity, "osBuild": args.os_build, "xcodeBuild": args.xcode_build,
@@ -115,6 +132,14 @@ def recipe(digest, args):
         "runnerVersion": RUNNER_VERSION, "accountState": "pre-consent", "guiGrants": [],
         "template": args.template, "ipsw": None,
     }
+    if getattr(args, "mode", "strict") == "fresh-provisioning":
+        import re
+        if not args.ipsw or not Path(args.ipsw).is_absolute() or not re.fullmatch(r"[0-9a-f]{64}", args.ipsw_sha256 or ""):
+            raise ValueError("fresh-provisioning requires an approved local IPSW and digest")
+        value["contract"]["mode"] = "fresh-provisioning"
+        value.update(accountState="unknown", guiGrants=None,
+                     ipsw={"path": args.ipsw, "sha256": args.ipsw_sha256})
+    return value
 
 
 def main():
@@ -127,6 +152,9 @@ def main():
     parser.add_argument("--xcode-path", default="/Applications/Xcode.app")
     parser.add_argument("--capacity", type=int, default=1)
     parser.add_argument("--template")
+    parser.add_argument("--mode", choices=("strict", "fresh-provisioning"), default="strict")
+    parser.add_argument("--ipsw")
+    parser.add_argument("--ipsw-sha256")
     parser.add_argument("--existing", action="store_true", help="generate a recipe from an already built private artifact")
     args = parser.parse_args()
     try:

@@ -83,7 +83,7 @@ class TartAttempts:
         if not item or not item.get('verifiedAt') or not item.get('baseline'):
             raise isolation.Unavailable('Tart profile needs stopped-baseline qualification')
         recipe = baseline.recipe_at(self.registry.path.parent, profile)
-        if recipe["runnerVersion"] == tart_runner.RETIRED_RUNNER_VERSION:
+        if recipe["runnerVersion"] in tart_runner.RETIRED_RUNNER_VERSIONS:
             raise isolation.Unavailable("the earlier shipped CLI observer is retired; rebuild and requalify")
         if (item['contract'] != recipe['contract'] or item['source'] != recipe['template'] or
                 item['baseline'].get('recipeId') != tart.plan_id(recipe)):
@@ -97,12 +97,18 @@ class TartAttempts:
                  item['source'] == source and item.get('verifiedAt') and item.get('baseline')]
         if not items: raise isolation.Unavailable('Tart source has no qualified baseline')
         item = items[0]
-        if any(other['baseline'].get('runnerVersion') == tart_runner.RETIRED_RUNNER_VERSION for other in items):
+        if any(other['baseline'].get('runnerVersion') in tart_runner.RETIRED_RUNNER_VERSIONS for other in items):
             raise isolation.Unavailable('the earlier shipped CLI observer is retired; rebuild and requalify')
         if any((other['baselineId'], other['ownership']) != (item['baselineId'], item['ownership']) for other in items):
             raise isolation.Unavailable('Tart source has ambiguous baseline ownership')
         install = self.installation(item['profile'], item['contract']['network'])
         identity = self.base.inspect(install, source, timeout=300)
+        for candidate in items:
+            if host.environment_mode(candidate['contract']) == host.FRESH_MODE:
+                _, recipe = self.registration(candidate['profile'])
+                proof, _ = self.base.fresh_evidence(source, candidate['profile'], recipe, install, identity)
+                if candidate['baseline'].get('provisioningId') != proof:
+                    raise ValueError('fresh-provisioning evidence changed; qualify again')
         ownership = 'managed' if self.base.managed_origin(source, item['profile']) else 'imported'
         return {'id': identity, 'stopped': True, 'ownership': ownership}
 
@@ -185,11 +191,18 @@ class TartAttempts:
             source_facts = incarnation(self.base.vm(source))
             if self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']:
                 raise ValueError('Tart baseline changed before cloning')
+            materials = None
+            if host.environment_mode(item['contract']) == host.FRESH_MODE:
+                proof, materials = self.base.fresh_evidence(source, attempt['profile'], recipe, install, attempt['baselineId'])
+                if proof != item['baseline'].get('provisioningId') or proof != attempt.get('provisioningId'):
+                    raise ValueError('fresh-provisioning evidence changed; qualify again')
             if path.exists() or path.is_symlink() or name in self.inventory(install, timeout=remaining(deadline)):
                 raise ValueError('Tart clone destination changed before allocation')
             record = {'marker': attempt['marker'], 'storage': str(self.base.storage), 'source': source,
                       'baseline': attempt['baselineId'], 'installation': install, 'recipe': recipe,
                       'state': 'creating', 'incarnation': None}
+            if materials:
+                record['bootstrapArtifacts'] = materials
             self.save(attempt, record)
             self.no_create.discard(attempt['id'])
             try:
@@ -217,6 +230,10 @@ class TartAttempts:
             if (incarnation(self.base.vm(source)) != source_facts or
                     self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']):
                 raise ValueError('Tart baseline changed during cloning')
+            if materials:
+                current, _ = self.base.fresh_evidence(source, attempt['profile'], recipe, install, attempt['baselineId'])
+                if current != attempt.get('provisioningId'):
+                    raise ValueError('fresh-provisioning evidence changed during cloning')
         self.boot(attempt, record, deadline)
         return tart.plan_id(facts)
 
@@ -283,14 +300,14 @@ class TartAttempts:
 
     def environment(self):
         return {'HOME': str(self.base.home), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
-                'TART_HOME': str(self.base.storage)}
+                'TART_HOME': str(self.base.storage), 'TART_NO_AUTO_PRUNE': ''}
 
     def verify_guest(self, attempt, record, deadline):
         recipe = record['recipe']
         def read(*args):
             result = self.guest(attempt, record, args, timeout=min(10, remaining(deadline)), canceled=processes.requested)
             if result.returncode:
-                if args[-1] == 'baseline-probe': raise ValueError(tart_runner.refusal(result.stderr))
+                if 'baseline-probe' in args[-2:]: raise ValueError(tart_runner.refusal(result.stderr))
                 raise ValueError('approved Tart guest runner or tool unavailable')
             return result.stdout.decode().strip()
         uid = read('/usr/bin/id', '-u')
@@ -310,6 +327,11 @@ class TartAttempts:
         if ('Build version ' + recipe['xcodeBuild'] not in xcode or
                 'Xcode ' + recipe['contract']['toolchain'].removeprefix('xcode-') not in xcode):
             raise ValueError('Tart guest developer tools differ')
+        if host.environment_mode(recipe['contract']) == host.FRESH_MODE:
+            self.base.check_bootstrap(read, record, recipe)
+            record['freshObservations'] = tart_runner.fresh_probe(read(recipe['runnerPath'], 'baseline-probe', host.FRESH_MODE))
+            self.save(attempt, record)
+            return
         expected = {key: recipe[key] for key in ('runnerVersion', 'accountState', 'guiGrants')}
         expected.update({key: recipe['contract'][key] for key in ('runnerProtocol', 'gui', 'network')},
                         hostShares=False, personalAccounts=False, reusableSigningKeys=False, testIdentity=True)
@@ -494,9 +516,14 @@ class TartAttempts:
             except guest_desktop.PermissionPrompt:
                 from queuekeeper.environment_doctor import ProbeRefusal
                 raise ProbeRefusal('pending-approval') from None
+        if host.environment_mode(attempt['contract']) == host.FRESH_MODE:
+            facts = {'mode': host.FRESH_MODE, 'provisioningId': attempt['provisioningId'],
+                     'unknownGuestFacts': list(host.UNKNOWN_FRESH_FACTS)}
+        else:
+            facts['privacyVerified'] = True
         return {'identity': attempt['identity'], 'runnerIdentity': attempt['marker'], 'contract': attempt['contract'],
                 'toolVersion': record['installation']['version'], 'standardUser': True, 'noHostShares': True,
-                'networkEnforced': True, 'privacyVerified': True, **facts}
+                'networkEnforced': True, **facts}
 
     def collect_workload(self, attempt, *, timeout):
         record = self.record(attempt)

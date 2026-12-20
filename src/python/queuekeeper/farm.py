@@ -429,7 +429,7 @@ def environment_line(item):
     contract = item["contract"]
     return (f"{item['provider']} {item['profile']}  {item['state']}  {item['inUse']}/{item['capacity']} in use  "
             f"contract v{contract['version']}  {contract['os'] or 'OS unknown'}  "
-            f"{contract['toolchain'] or 'toolchain unknown'}  revision {item['revision']}")
+            f"{contract['toolchain'] or 'toolchain unknown'}  mode {offload_host.environment_mode(contract)}  revision {item['revision']}")
 
 
 def list_environments(args):
@@ -473,7 +473,10 @@ def environment_arguments(operations, name, provider, source):
         change.add_argument("--toolchain", help="toolchain version identifier")
         change.add_argument("--runner-protocol", type=int, default=1)
         change.add_argument("--network", choices=("none", "outbound"), default="none")
-        if name == "vm": change.add_argument("--gui", action="store_true")
+        if name == "vm":
+            change.add_argument("--gui", action="store_true")
+            change.add_argument("--mode", choices=(offload_host.STRICT_MODE, offload_host.FRESH_MODE),
+                                default=offload_host.STRICT_MODE)
         change.add_argument("--capacity", type=int, default=1, help="maximum simultaneous reservations")
         change.add_argument("--ownership", choices=("imported", "managed"), default="imported")
 
@@ -490,6 +493,8 @@ def change_environment(args):
     if args.action == "add":
         contract = {"version": args.contract_version, "os": args.os, "toolchain": args.toolchain,
                     "runnerProtocol": args.runner_protocol, "network": args.network, "gui": getattr(args, "gui", False)}
+        if getattr(args, "mode", offload_host.STRICT_MODE) == offload_host.FRESH_MODE:
+            contract["mode"] = args.mode
         options["definition"] = {"source": args.source, "ownership": args.ownership, "capacity": args.capacity,
                                  "contract": contract}
     found = remote.environments(parent, args.action, **options)

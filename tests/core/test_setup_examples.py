@@ -36,7 +36,9 @@ class SetupExamples(unittest.TestCase):
                             if "isolation" not in lane:
                                 continue
                             request = lane["isolation"]
-                            self.assertEqual(set(request), set(isolation["required"]))
+                            self.assertTrue(set(isolation["required"]) <= set(request) <= set(isolation["properties"]))
+                            if "mode" in request:
+                                self.assertIn(request["mode"], isolation["properties"]["mode"]["enum"])
                             self.assertIn(request["kind"], isolation["properties"]["kind"]["enum"])
                             profile = isolation["properties"]["profile"]
                             self.assertRegex(request["profile"], profile["pattern"])

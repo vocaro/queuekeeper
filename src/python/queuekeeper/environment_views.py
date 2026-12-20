@@ -67,7 +67,7 @@ def observed(host, inventory, now):
             pools.append(item)
             continue
         _, refusal = remote.environment_candidate({"environments": inventory, "environmentPlacement": placement},
-                                                  "Mac", {"kind": "clean-vm", "profile": profile},
+                                                  "Mac", {"kind": "clean-vm", "profile": profile, "mode": offload_host.environment_mode(item["contract"])},
                                                   parent_id=parent)
         state = item["state"]
         if state == "ready" and refusal: state = "incompatible" if isinstance(refusal, remote.Unfit) else "blocked"
@@ -93,6 +93,7 @@ def observed(host, inventory, now):
                if key in ("repository", "round", "lane") and offload_host.environment_label(value)}
         group.append({**{key: item[key] for key in ("id", "profile", "profileRevision", "state", "slots")},
                          **{key: item[key] for key in ("admission", "request", "dispatch") if offload_host.attempt_id(item.get(key))},
+                         **({"mode": offload_host.FRESH_MODE} if item.get("mode") == offload_host.FRESH_MODE else {}),
                          "parentId": parent, "job": job, "beganAt": began, "changedAt": changed,
                          "elapsedSeconds": max(0, (changed if item["state"] == "released" else at) - began)})
     count, used = placement.get("vmCount"), placement.get("vmInUse")
@@ -136,12 +137,12 @@ def gate(hosts, found, repository, round_, peers=()):
         fresh = inventory.get("state") == "observed"
         if request and fresh:
             profiles.extend((host, profile) for profile in inventory.get("userPools" if user else "profiles", [])
-                            if profile["profile"] == request.profile)
+                            if profile["profile"] == request.profile and offload_host.environment_mode(profile.get("contract")) == request.mode)
         for attempt in inventory.get("userAttempts" if user else "attempts", []):
             if attempt["state"] == "released": continue
             if identifier and identifier != attempt["id"] or dispatch and dispatch != attempt.get("dispatch"): continue
             if found.get("environmentParent") and found["environmentParent"] != attempt["parentId"]: continue
-            if request and request.profile != attempt["profile"]: continue
+            if request and (request.profile != attempt["profile"] or request.mode != attempt.get("mode", offload_host.STRICT_MODE)): continue
             if not exact:
                 job = attempt.get("job") or {}
                 if not repository or not round_ or not found.get("lane") or job != {
@@ -156,7 +157,8 @@ def gate(hosts, found, repository, round_, peers=()):
                 waiting.append((environment["profile"], inventory.get("capacity") if fresh else None))
     if len(matches) == 1 and (exact or not other_active):
         host, attempt, fresh = matches[0]
-        request = request or requirement("clean-vm:" + attempt["profile"])
+        request = request or requirement({"kind": "clean-vm", "profile": attempt["profile"],
+                                          "mode": attempt.get("mode", offload_host.STRICT_MODE)})
         state = attempt["state"]
         return {**request._asdict(), "host": host.get("role"), "attempt": attempt["id"], "state": state,
                 "physicalHost": selector(host) or attempt["parentId"], "fresh": fresh,
@@ -176,7 +178,8 @@ def gate(hosts, found, repository, round_, peers=()):
             reason = "Awaiting admission"
             if not user and capacity and capacity["used"] >= capacity["limit"]:
                 reason = "The physical Mac's VM limit is full"
-            return {"kind": "clean-user" if user else "clean-vm", "state": "waiting", "profile": profile, "reason": reason}
+            return {**(request._asdict() if request else {"kind": "clean-user" if user else "clean-vm", "profile": profile}),
+                    "state": "waiting", "reason": reason}
     if not request: return None
     result = {**request._asdict(), "state": "waiting"}
     if dispatch: result["dispatch"] = dispatch
@@ -206,6 +209,12 @@ def receipt(record, lane, status):
         if offload_host.attempt_id(record.get(key)): result[key] = record[key]
     for key in ("physicalHost", "parentId"):
         if offload_host.environment_label(record.get(key)): result[key] = record[key]
+    if request.mode == offload_host.FRESH_MODE and offload_host.provisioning_id(record.get("provisioningId")):
+        result.update(provisioningId=record["provisioningId"], unknownGuestFacts=list(offload_host.UNKNOWN_FRESH_FACTS))
+    if isinstance(record.get("vmPolicy"), dict):
+        from . import isolation
+        try: result["vmPolicy"] = isolation.vm_policy({"vmPolicy": {k: v for k, v in record["vmPolicy"].items() if v is not None}})
+        except ValueError: pass
     revision = record.get("profileRevision")
     if type(revision) is int and revision > 0: result["profileRevision"] = revision
     if record.get("state") == "released" and record.get("cleanup") == "confirmed":
@@ -221,7 +230,7 @@ def receipt(record, lane, status):
         if offload_host.environment_label(record.get("blockedPhysicalHost")): result["physicalHost"] = record["blockedPhysicalHost"]
     if result["outcome"] == "no-verdict" and result["state"] != "busy":
         result["next"] = diagnostic(request, record.get("blockedHostSelector") or record.get("hostSelector"))
-    if record.get("stage") in ("collection", "setup", "delivery", "execution", "cleanup", "receipt", "test-count", "receiver"):
+    if record.get("stage") in ("collection", "setup", "delivery", "execution", "cleanup", "receipt", "test-count", "receiver", "project-vm-limit"):
         result["stage"] = record["stage"]
     durations = record.get("phaseSeconds") or {}
     phases = {}

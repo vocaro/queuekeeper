@@ -5,10 +5,11 @@ import Security
 import SystemConfiguration
 import Darwin
 
-let runnerVersion = "qk-cli-2"
+let runnerVersion = "qk-cli-3"
 let runnerProtocol = 1
 
 enum ProbeFailure: String, Error {
+    case fresh = "fresh-provisioning scoped observations did not meet the CLI contract"
     case identity = "use the dedicated standard qk-test login"
     case accounts = "guest-wide personal accounts, data-protection keys and privacy grants cannot be verified through supported standard-login interfaces; inspect baseline-diagnostics"
     case keychain = "guest-wide reusable signing keys are unobservable through the available keychain access groups"
@@ -213,6 +214,16 @@ struct NativeFacts {
                 "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"]
     }
 
+    func freshReport() throws -> [String: Any] {
+        guard testIdentity == true, localMounts == true, noRoutableAddresses == true,
+              transportParent == true, visibleFileKeysEmpty != false, primaryConsole != "user-present" else {
+            throw ProbeFailure.fresh
+        }
+        var report = diagnostic()
+        report["mode"] = "fresh-provisioning"
+        return report
+    }
+
     func baseline() -> Observations {
         // A standard login cannot enumerate other apps' data-protection
         // keychains, guest-wide account stores or all privacy authorizations.
@@ -238,12 +249,19 @@ func measure() -> NativeFacts {
 #if !QK_RUNNER_TEST
 do {
     let operation = Array(CommandLine.arguments.dropFirst())
-    guard operation == ["baseline-probe"] || operation == ["baseline-diagnostics"] else {
+    guard operation == ["baseline-probe"] || operation == ["baseline-diagnostics"] || operation == ["baseline-probe", "fresh-provisioning"] else {
         FileHandle.standardError.write(Data("unsupported guest runner operation\n".utf8))
         exit(2)
     }
     let facts = measure()
-    let result = operation == ["baseline-probe"] ? try facts.baseline().report() : facts.diagnostic()
+    let result: [String: Any]
+    if operation == ["baseline-probe", "fresh-provisioning"] {
+        result = try facts.freshReport()
+    } else if operation == ["baseline-probe"] {
+        result = try facts.baseline().report()
+    } else {
+        result = facts.diagnostic()
+    }
     let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     FileHandle.standardOutput.write(data + Data([10]))
 } catch let failure as ProbeFailure {

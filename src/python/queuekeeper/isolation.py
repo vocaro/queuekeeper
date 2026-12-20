@@ -4,7 +4,7 @@ Keep resolving a request separate from deciding whether a run can start.
 """
 import json
 from pathlib import Path
-from typing import NamedTuple
+from dataclasses import dataclass
 
 from . import git_state, offload_host
 
@@ -14,12 +14,19 @@ FILE = "isolation.json"
 SPLIT = "Split mixed work into separate admitted commands in queue.lanes."
 
 
-class Requirement(NamedTuple):
+@dataclass(frozen=True)
+class Requirement:
     kind: str
     profile: str
+    mode: str = offload_host.STRICT_MODE
+
+    def _asdict(self):
+        return {"kind": self.kind, "profile": self.profile, **(
+            {"mode": self.mode} if self.mode != offload_host.STRICT_MODE else {})}
 
     def __str__(self):
-        return f"{self.kind}:{self.profile}"
+        suffix = ":" + self.mode if self.mode != offload_host.STRICT_MODE else ""
+        return f"{self.kind}:{self.profile}{suffix}"
 
 
 class Invalid(ValueError):
@@ -48,18 +55,26 @@ def declared(project):
 
 
 def requirement(where, value):
-    if not isinstance(value, dict) or set(value) != {"kind", "profile"} or value["kind"] not in KINDS:
-        raise Invalid(f"{where} needs only kind (clean-user or clean-vm) and profile")
+    if (not isinstance(value, dict) or not {"kind", "profile"} <= set(value) <= {"kind", "profile", "mode"}
+            or value["kind"] not in KINDS):
+        raise Invalid(f"{where} needs kind (clean-user or clean-vm), profile and an optional verification mode")
+    mode = value.get("mode", offload_host.STRICT_MODE)
+    if mode not in (offload_host.STRICT_MODE, offload_host.FRESH_MODE) or (
+            mode == offload_host.FRESH_MODE and value["kind"] != "clean-vm"):
+        raise Invalid(f"{where}.mode needs strict, or fresh-provisioning for clean-vm")
     profile = value["profile"]
     if not isinstance(profile, str) or len(profile) > 63 or not PROFILE.fullmatch(profile):
         raise Invalid(f"{where}.profile needs a name of up to 63 lowercase letters and digits with single "
                       "hyphens between parts, beginning with a letter")
-    return Requirement(value["kind"], profile)
+    return Requirement(value["kind"], profile, mode)
 
 
 def addition(word):
-    kind, _, profile = word.partition(":")
-    return requirement("--isolation KIND:PROFILE", {"kind": kind, "profile": profile})
+    parts = word.split(":")
+    if len(parts) not in (2, 3):
+        raise Invalid("--isolation needs KIND:PROFILE[:MODE]")
+    return requirement("--isolation KIND:PROFILE[:MODE]", {"kind": parts[0], "profile": parts[1], **(
+        {"mode": parts[2]} if len(parts) == 3 else {})})
 
 
 def resolve(name, *requests):
@@ -108,9 +123,10 @@ def compatible(project, name, request, *, device=False, screen=False):
     if device or "devices" in lane or "deviceRunMinutes" in lane or any(
             "device-pass" in words for words in (command, lane.get("compileFirst", []))):
         raise Invalid(f"{where} cannot use physical devices. {SPLIT}")
-    if request.kind == "clean-user" and (screen or any(lane.get(key) for key in
+    if (request.kind == "clean-user" or request.mode == offload_host.FRESH_MODE) and (screen or any(lane.get(key) for key in
                                                       ("foreground", "display", "unlockedScreen", "apps", "holdReason"))):
-        raise Invalid(f"{where} cannot use clean-user for GUI work. {SPLIT}")
+        kind = request.kind if request.mode == offload_host.STRICT_MODE else request.mode
+        raise Invalid(f"{where} cannot use {kind} for GUI work. {SPLIT}")
     # The worker also runs a short light docs command and the toolkit docs check unadmitted, even
     # when queue.quick doesn't list them. Judge that route without the isolation key itself.
     ordinary = {key: value for key, value in lane.items() if key != "isolation"}
@@ -123,14 +139,36 @@ def compatible(project, name, request, *, device=False, screen=False):
         raise Invalid(f"{where} cannot run as a quick check or preflight lane. {SPLIT}")
 
 
+def vm_policy(project):
+    value = project.get("vmPolicy", {})
+    if (not isinstance(value, dict) or not set(value) <= {"placement", "maxConcurrent"}
+            or value.get("placement", "either") not in ("either", "local", "remote")
+            or ("maxConcurrent" in value and (type(value["maxConcurrent"]) is not int or value["maxConcurrent"] < 1))):
+        raise Invalid("vmPolicy needs placement (local, remote or either) and an optional positive maxConcurrent")
+    return {"placement": value.get("placement", "either"), "maxConcurrent": value.get("maxConcurrent")}
+
+
+def effective_vm_policy(project, protected=None):
+    current = vm_policy(project)
+    base = vm_policy(protected or {})
+    modes = {current["placement"], base["placement"]} - {"either"}
+    if len(modes) > 1:
+        raise Invalid("conflicting project and protected-base VM placement")
+    caps = [value for value in (current["maxConcurrent"], base["maxConcurrent"]) if value is not None]
+    return {"placement": next(iter(modes), "either"), "maxConcurrent": min(caps) if caps else None}
+
+
 def declarations(project):
     """Check the declarations even on lanes the current command won't run, without loading any hooks."""
+    vm_policy(project)
     lanes = project.get("lanes", {})
     if not isinstance(lanes, dict): raise Invalid("lanes must be an object")
     found = {}
     for name, lane in lanes.items():
         if isinstance(lane, dict) and "isolation" in lane:
             found[name] = requirement(f"{name}.isolation", lane["isolation"])
+            if found[name].kind == "clean-vm" and vm_policy(project)["placement"] == "remote" and lane.get("here"):
+                raise Invalid(f"{name}: local-only lane conflicts with remote VM placement")
             compatible(project, name, found[name])
     return found
 
@@ -138,6 +176,7 @@ def declarations(project):
 def requirements(project, selected, policy, *, protected=None, additions=(), device=False, screen=False):
     """Check the entire selection before starting even its first command. The base supplies requirements
     even when a batch runs a different lane definition. A group runs its members without another qk run."""
+    effective_vm_policy(project, protected)
     if not (policy or additions or declared(project) or declared(protected or {})): return {}
     own = declarations(project)
     base = declarations(protected) if protected else {}
@@ -148,6 +187,8 @@ def requirements(project, selected, policy, *, protected=None, additions=(), dev
     for name in selected:
         request = resolve(name, base.get(name), own.get(name), policy.get(name), *additions)
         if request:
+            if request.kind == "clean-vm" and effective_vm_policy(project, protected)["placement"] == "remote" and lanes.get(name, {}).get("here"):
+                raise Invalid(f"{name}: local-only lane conflicts with remote VM placement")
             compatible(project, name, request, device=device, screen=screen)
             if protected and name in protected.get("lanes", {}):
                 compatible(protected, name, request)
@@ -169,7 +210,7 @@ def check(project, selected, policy, *, protected=None, additions=(), device=Fal
         # For now placement is a diagnosis only. Even a ready offer must stop before any project code.
         effective = {**lanes, name: {**lanes[name], "isolation": request._asdict()}}
         try:
-            found = remote.isolated_placement(effective, name, screen=screen, **(placement or {})).words()
+            found = remote.isolated_placement(effective, name, screen=screen, vm_placement=effective_vm_policy(project, protected)["placement"], **(placement or {})).words()
         except (OSError, ValueError, remote.Unavailable) as error:
             found = str(error)
         raise Unavailable(f"{name} requires isolation {request}. {found}. "

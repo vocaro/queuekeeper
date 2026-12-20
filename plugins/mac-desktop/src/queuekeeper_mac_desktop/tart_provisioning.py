@@ -1,0 +1,78 @@
+"""Private host evidence for a freshly restored and supervised CLI baseline."""
+from queuekeeper import offload_host as host
+from . import tart_host as tart, tart_bootstrap, tart_runner
+
+
+def policy(recipe):
+    # The operator names the candidate after restore. Every other approval stays pinned.
+    return tart.plan_id({key: value for key, value in recipe.items() if key != "template"})
+
+
+def materials_valid(materials):
+    return (tart_bootstrap.valid_public(materials)
+            and set(materials) == set(tart_bootstrap.FILES.values()) | {tart_bootstrap.DAEMON_NAME})
+
+
+def restored(plan, identity):
+    return {"parentId": plan["parentId"], "policyId": plan["provisioningPolicy"],
+            "installationId": tart.plan_id(plan["installation"]),
+            "events": [{"phase": "restored", "before": None, "after": identity}]}
+
+
+def advance(origin, phase, before, after, **evidence):
+    history = origin["freshProvisioning"]
+    return dict(origin, freshProvisioning=dict(history, events=[
+        *history["events"], {"phase": phase, "before": before, "after": after, **evidence}]))
+
+
+def verify(origin, parent, recipe, installation, identity, *, staged=False):
+    """The receiving host validates its private record against the actual stopped generation."""
+    try:
+        image = origin["image"]
+        history = origin["freshProvisioning"]
+        if (image["sha256"] != recipe["ipsw"]["sha256"] or image["path"] != recipe["ipsw"]["path"]
+                or image["build"] != recipe["osBuild"]
+                or image["os"].removesuffix(".0") != recipe["contract"]["os"][6:].removesuffix(".0")
+                or set(history) != {"parentId", "policyId", "installationId", "events"}
+                or history["parentId"] != parent or history["policyId"] != policy(recipe)
+                or history["installationId"] != tart.plan_id(installation)):
+            raise ValueError()
+        previous = None
+        materials = None
+        ready = False
+        for index, event in enumerate(history["events"]):
+            phase = event["phase"]
+            keys = {"phase", "before", "after"}
+            if event["before"] != previous or not host.provisioning_id(event["after"]):
+                raise ValueError()
+            if index == 0:
+                if phase != "restored" or set(event) != keys:
+                    raise ValueError()
+            elif phase == "attended":
+                if set(event) != keys | {"materials"} or not materials_valid(event["materials"]):
+                    raise ValueError()
+                materials = event["materials"]
+                ready = False
+            elif phase in ("stage-check", "staged"):
+                if not materials:
+                    raise ValueError()
+                if phase == "staged":
+                    import json
+                    if set(event) != keys | {"observations"}:
+                        raise ValueError()
+                    tart_runner.fresh_probe(json.dumps(dict(event["observations"], mode=host.FRESH_MODE)))
+                    ready = True
+                else:
+                    if set(event) != keys:
+                        raise ValueError()
+                    ready = False
+            else:
+                raise ValueError()
+            previous = event["after"]
+        if previous != identity or (staged and not ready):
+            raise ValueError()
+        if materials != origin.get("bootstrapArtifacts"):
+            raise ValueError()
+        return tart.plan_id({"image": image, "history": history, "generation": identity}), materials
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ValueError("fresh-provisioning history is missing, changed or incomplete; restore and prepare a new approved candidate") from None

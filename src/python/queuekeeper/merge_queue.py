@@ -1027,7 +1027,7 @@ def check_landing(root, protected, candidate, changed):
         paths = changed()
         selected = docs_lanes(settings, paths) or lanes_of(settings, paths)
         required = isolation.requirements(candidate, selected, policy, protected=protected)
-        isolated_execution.check_queue(candidate, required)
+        isolated_execution.check_queue(candidate, required, protected=protected)
         return required
     except (AttributeError, KeyError, TypeError) as error:
         # These selectors usually see validated data. A malformed lane list must not start the project either.
@@ -4787,7 +4787,7 @@ def diagnose(root):
     if config.get("lanes"):
         from . import environment_doctor
         try:
-            rows = environment_doctor.inspect_lanes(config, isolation.operator(root))
+            rows = environment_doctor.inspect_lanes(config, isolation.operator(root), root=root)
             findings.extend(environment_doctor.attempt_findings(rows))
         except (OSError, ValueError) as error:
             found("environment diagnosis", str(error), "qk doctor --check-only")
@@ -5373,7 +5373,8 @@ class Worker:
         try: hosts = farm.destinations()
         except ValueError: hosts = ()
         if isolated:
-            return remote.retry_macs(() if lane == self.local_retry_lane else hosts, lanes, lane, lane in self.unlocked)
+            return remote.retry_macs(() if lane == self.local_retry_lane else hosts, lanes, lane, lane in self.unlocked,
+                                     vm_placement=isolation.effective_vm_policy(config, getattr(self, "protected", {}))["placement"])
         if not hosts: return [runner.ran_on], None
         if stays(lanes, lane): return [None], f"this Mac, since {lane} runs only there"
         # A foreground lane goes only to a Mac marked for it, where it waits for the screen, never by capacity.
@@ -6298,7 +6299,7 @@ class Worker:
                     entry['isolationRequirements'] = {**entry.get('isolationRequirements', {}),
                                                       **{name: str(request) for name, request in required.items()}}
                     self.queue.save(entry)
-        isolated_execution.check_queue(candidate, required)
+        isolated_execution.check_queue(candidate, required, protected=getattr(self, "protected", {}))
         if required:
             # A provision inserted for an input probe or later native check belongs only to that
             # check. Earlier preflight lanes do not justify provisioning an isolated gate here.
@@ -6575,7 +6576,8 @@ class Worker:
         dispatch = secrets.token_hex(16)
         receipt_path = isolation_receipts.path_of(self.checkout, dispatch)
         placement = {'here': '--offload-only' not in where and '--offload-wait' not in where,
-                     'if_free': '--if-free' in where or '--offload-only' in where, 'entries': list(self.gating)}
+                     'if_free': '--if-free' in where or '--offload-only' in where, 'entries': list(self.gating),
+                     'vmPolicy': isolation.effective_vm_policy(isolation.working_tree(self.checkout), getattr(self, 'protected', {}))}
         if '--here' in where: placement['hosts'] = []
         if remote.GATE_OFFER_HOSTS in where:
             placement['hosts'] = json.loads(where[where.index(remote.GATE_OFFER_HOSTS) + 1])
@@ -6621,7 +6623,7 @@ class Worker:
         if record.get('physicalHost'):
             self.ran_where = f" on {record['physicalHost']}"
         if status_ not in (WITHDRAWN, CANCELED, resources.BUSY):
-            if not isolation_receipts.verified(record, lane, request, tested, dispatch) or status_ != record.get('exitStatus'):
+            if not isolation_receipts.verified(record, lane, request, tested, dispatch, vm_policy=placement['vmPolicy']) or status_ != record.get('exitStatus'):
                 status_ = lane_results.UNMEASURED
             elif status_ == 0:
                 self.gate_executions[lane] = {'testedRevision': tested, 'toolkitRevision': record['workload']['toolkit'],
@@ -8962,8 +8964,10 @@ class Worker:
                 continue
             final = {older[-1], newer[-1]}
             # The first gate will choose its own Mac. Check both orders before deferring part of its batch.
-            if any(self.stack_room((), None, (), settings, lane)
-                   or self.stack_room(hosts, None, ("--offload-only",), settings, lane) for lane in final):
+            vm_placement = isolation.effective_vm_policy(config, getattr(self, "protected", {}))["placement"]
+            if any(self.stack_room((), None, (), settings, lane, vm_placement=vm_placement)
+                   or self.stack_room(hosts, None, ("--offload-only",), settings, lane, vm_placement=vm_placement)
+                   for lane in final):
                 continue
             prefix, suffix = batch[:split], batch[split:]
             self.parallel_prefix = {entry["id"] for entry in prefix}
@@ -9593,7 +9597,8 @@ class Worker:
             said.add(why)
             return
         # No Mac that could take it has room: an attempt would only wait to be declined (STACK_ROOMLESS).
-        busy = self.stack_room(hosts, excluded, where, config.get("lanes", {}), lanes[-1])
+        busy = self.stack_room(hosts, excluded, where, config.get("lanes", {}), lanes[-1],
+                               vm_placement=isolation.effective_vm_policy(config, getattr(self, "protected", {}))["placement"])
         if busy:
             if STACK_ROOMLESS not in said: self.say(f"the entries behind the batch wait, since {busy}")
             said.add(STACK_ROOMLESS)
@@ -9611,7 +9616,7 @@ class Worker:
             if stacked.begin(): self.pending = stacked
             elif parallel: self.stack_retry_after = time.monotonic() + STACK_ADMISSION_BACKOFF
 
-    def stack_room(self, hosts, excluded, where, lanes, lane):
+    def stack_room(self, hosts, excluded, where, lanes, lane, *, vm_placement="either"):
         """None when a Mac a stacked gate may go to (apart: hosts but excluded, and this Mac unless where keeps it
         off) has spare capacity for lane, the stack's final lane among lanes, a configuration's lanes, by the test
         placement reads before it offers a lane (remote.spare, as remote.retry_macs reads it): a slot free, its CPU
@@ -9626,7 +9631,7 @@ class Worker:
         if "isolation" in settings:
             placement = remote.isolated_placement(
                 lanes, lane, hosts=[] if "--here" in where else [host for host in hosts if host != excluded],
-                here="--offload-only" not in where and "--offload-wait" not in where)
+                here="--offload-only" not in where and "--offload-wait" not in where, vm_placement=vm_placement)
             return None if placement.ready else placement.words()
         needs = bool(settings.get("wholeHost")), settings.get("resource") == "exclusive", unlocked_screen(lanes, lane)
         fits = remote.lane_needs(lanes, lane)

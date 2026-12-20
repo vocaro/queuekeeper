@@ -1781,15 +1781,33 @@ def environment_label(value):
     return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,126}", value)
 
 
+STRICT_MODE = "strict"
+FRESH_MODE = "fresh-provisioning"
+UNKNOWN_FRESH_FACTS = ("personalAccounts", "reusableSigningKeys", "accountState", "guiGrants", "allConsoleSessions")
+
+
+def environment_mode(contract):
+    return contract.get("mode", STRICT_MODE) if isinstance(contract, dict) else STRICT_MODE
+
+
+def provisioning_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
 def environment_contract(provider, value, pending=False):
     """The portable parts of a profile. A pending import may still have to discover two versions."""
-    if not (isinstance(value, dict) and set(value) == {"version", "os", "toolchain", "runnerProtocol", "network", "gui"}
+    if not (isinstance(value, dict) and set(value) in ({"version", "os", "toolchain", "runnerProtocol", "network", "gui"},
+                                                     {"version", "os", "toolchain", "runnerProtocol", "network", "gui", "mode"})
             and all(type(value[k]) is int and value[k] > 0 for k in ("version", "runnerProtocol"))
             and all((pending and value[k] is None) or environment_label(value[k]) for k in ("os", "toolchain"))
             and value["network"] in ("none", "outbound") and type(value["gui"]) is bool):
         raise ValueError("invalid environment contract, OS, toolchain or protocol version")
     if provider == "users" and value["gui"]: raise ValueError("a clean-user pool cannot provide GUI work")
-    return value
+    mode = environment_mode(value)
+    if mode not in (STRICT_MODE, FRESH_MODE) or (mode == FRESH_MODE and (
+            provider != "tart" or value["gui"] or value["network"] != "none")):
+        raise ValueError("fresh-provisioning requires a disconnected command-line Tart profile")
+    return {key: field for key, field in value.items() if key != "mode" or mode == FRESH_MODE}
 
 
 def environment_registration(item, revision, held, uncertain):
@@ -1808,6 +1826,9 @@ def environment_registration(item, revision, held, uncertain):
     # Accept only the public protocol label when reconstructing a survey. Never export the recipe.
     measured = item.get("baseline") if "leases" in item else item
     desktop = measured.get("desktopProtocol") if verified and contract["gui"] and isinstance(measured, dict) else None
+    fresh_id = measured.get("provisioningId") if isinstance(measured, dict) else None
+    if verified and environment_mode(contract) == FRESH_MODE and not provisioning_id(fresh_id):
+        raise ValueError("fresh-provisioning registration lacks verified preparation evidence")
     repairing = bool(item.get("doctorReplacement") or item.get("repairPending"))
     if repairing: state = "repairing"
     elif uncertain: state = "uncertain"
@@ -1819,6 +1840,8 @@ def environment_registration(item, revision, held, uncertain):
             "ownership": item["ownership"], "capacity": item["capacity"], "verifiedAt": verified,
             "paused": item["paused"], "state": state, "inUse": held, "uncertain": uncertain,
             **({"desktopProtocol": desktop} if environment_label(desktop) else {}),
+            **({"provisioningId": fresh_id, "unknownGuestFacts": list(UNKNOWN_FRESH_FACTS)}
+               if verified and environment_mode(contract) == FRESH_MODE else {}),
             **({"repairPending": True} if repairing else {})}
 
 
@@ -1988,6 +2011,10 @@ def validate_attempts(data):
             raise ValueError("invalid environment attempt journal record")
         registration = EnvironmentRegistry.find(data, environment_key(item.get("provider"), item.get("profile")))
         lease = registration and registration["leases"].get(item["lease"])
+        if environment_mode(item["contract"]) == FRESH_MODE:
+            if not provisioning_id(item.get("provisioningId")) or (item["state"] != "released" and
+                    (not registration or item["provisioningId"] != registration.get("baseline", {}).get("provisioningId"))):
+                raise ValueError("environment attempt has no matching fresh-provisioning evidence")
         if item["state"] == "released":
             unused = len(item["history"]) >= 2 and item["history"][-2].get("state") == "reserved"
             if lease or owner is not None or not (unused or item["absenceConfirmed"]):
@@ -2011,7 +2038,9 @@ def attempt_event(item, state, detail):
 def attempt_public(item):
     """Attach by dispatch or attempt ID without disclosing private ownership or provider identity."""
     return {**{key: item[key] for key in ("id", "dispatch", "parentId", "provider", "profile", "profileRevision",
-                                         "revision", "state", "result", "history", "absenceConfirmed")}, **attempt_job(item)}
+                                         "revision", "state", "result", "history", "absenceConfirmed")}, **attempt_job(item),
+            **({"mode": FRESH_MODE, "provisioningId": item.get("provisioningId")}
+               if environment_mode(item.get("contract")) == FRESH_MODE else {})}
 
 
 def attempt_job(item):
@@ -2052,7 +2081,8 @@ def environment_view(at, maximum):
         first, last = item["history"][0]["at"], item["history"][-1]["at"]
         return {**{key: item[key] for key in ("id", "provider", "profile", "profileRevision", "state", "slots")},
                 **({"dispatch": item["dispatch"]} if attempt_id(item.get("dispatch")) else {}),
-                **attempt_job(item), "beganAt": first, "changedAt": last}
+                **attempt_job(item), "beganAt": first, "changedAt": last,
+                **({"mode": FRESH_MODE} if environment_mode(item.get("contract")) == FRESH_MODE else {})}
     reserved = {slot for item in live for slot in item["slots"]}
     if maximum is not None:
         excess = sum(slot >= maximum for slot in reserved)
@@ -2226,10 +2256,10 @@ class EnvironmentRegistry:
                         and environment_label(definition["source"]) and type(definition["capacity"]) is int
                         and definition["capacity"] > 0 and definition["ownership"] in ("managed", "imported")):
                     raise ValueError("give a local template or pool name, ownership and a positive capacity")
-                environment_contract(provider, definition["contract"], pending=True)
-                item = dict(definition, provider=provider, profile=profile, paused=False, leases={},
+                contract = environment_contract(provider, definition["contract"], pending=True)
+                item = dict(definition, contract=contract, provider=provider, profile=profile, paused=False, leases={},
                             baselineId=None, verifiedAt=None)
-                if self.adapter is not None: self.verify(item)
+                if self.adapter is not None and environment_mode(item["contract"]) != FRESH_MODE: self.verify(item)
                 data["registrations"].append(item)
             elif not item: raise ValueError(f"no {provider} profile {profile} registered on this Mac")
             elif item.get("doctorReplacement"):
@@ -2242,7 +2272,8 @@ class EnvironmentRegistry:
                     # This only forgets the binding, regardless of ownership.
                     data["registrations"].remove(item)
                 else:
-                    if self.adapter is None and item.get("baseline") is not None:
+                    if (environment_mode(item["contract"]) == FRESH_MODE or
+                            self.adapter is None and item.get("baseline") is not None):
                         raise ValueError("use the Tart baseline setup command to qualify this template")
                     try: self.verify(item)
                     except (ValueError, OSError, RuntimeError) as error:
@@ -2258,7 +2289,7 @@ class EnvironmentRegistry:
         environment_operator()
         return self._reserve(provider, profile, revision, contract)
 
-    def _reserve(self, provider, profile, revision, contract, *, admitted_width=None, guest_gui=False, attempt=None):
+    def _reserve(self, provider, profile, revision, contract, *, admitted_width=None, guest_gui=False, attempt=None, expected_provisioning=None):
         """Only the host's admission code supplies admitted_width, with its slot locks already held."""
         key = environment_key(provider, profile)
         with self._changing() as data:
@@ -2296,6 +2327,11 @@ class EnvironmentRegistry:
                               contract=contract, name="qk-" + attempt["id"], marker=os.urandom(16).hex(),
                               identity=None, evidence=None, result=None, commandResult=None, absenceConfirmed=False,
                               revision=0, history=[])
+                if environment_mode(contract) == FRESH_MODE:
+                    proof = item.get("baseline", {}).get("provisioningId")
+                    if proof != expected_provisioning or not provisioning_id(proof):
+                        raise ValueError("fresh-provisioning evidence is missing or stale")
+                    record["provisioningId"] = proof
                 attempt_event(record, "reserved", "host admission reserved")
                 data.setdefault("attempts", {})[record["id"]] = record
         if attempt is not None:

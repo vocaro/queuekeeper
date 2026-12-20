@@ -41,6 +41,15 @@
         ]
       }
     },
+    "vmPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional project-wide VM placement and concurrent attempt limit. Each explicitly isolated lane is a fresh boundary.",
+      "properties": {
+        "placement": {"enum": ["either", "local", "remote"], "default": "either"},
+        "maxConcurrent": {"type": "integer", "minimum": 1}
+      }
+    },
     "repository": {
       "type": "string"
     },
@@ -354,12 +363,17 @@
             "required": ["kind", "profile"],
             "properties": {
               "kind": {"enum": ["clean-user", "clean-vm"]},
+              "mode": {"enum": ["strict", "fresh-provisioning"]},
               "profile": {
                 "type": "string",
                 "maxLength": 63,
                 "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\s\\S])"
               }
-            }
+            },
+            "allOf": [
+              {"if": {"required": ["mode"], "properties": {"mode": {"const": "fresh-provisioning"}}},
+               "then": {"properties": {"kind": {"const": "clean-vm"}}}}
+            ]
           },
           "sandbox": {
             "description": "Run an admitted lane's command, and its compileFirst, under a macOS Seatbelt sandbox (sandbox-exec) made on the Mac that runs it: it writes only to the checkout it runs in, its git directory, its run's directory, the temporary and cache folders and the paths write names, and reaches the network only as network says, by default not at all. true takes the defaults. A self lane cannot have one, and the Apple plugin refuses one for a lane that runs Xcode or SwiftPM, which apply sandboxes of their own and cannot inside another",

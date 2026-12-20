@@ -264,7 +264,7 @@ def doctor_errors(root):
     except Exception: config = {}  # noqa: BLE001 - these checks also read the Macs and the device record
     if config.get("lanes"):
         try:
-            rows = environment_doctor.inspect_lanes(config, isolation.operator(root))
+            rows = environment_doctor.inspect_lanes(config, isolation.operator(root), root=root)
             errors += [f"{row['lane']}: {row['reason']}" for row in rows if row["severity"] == "error"]
         except (ValueError, OSError) as failure:
             unrun.append({"check": "isolation", "error": str(failure)})

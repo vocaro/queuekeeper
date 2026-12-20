@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import plistlib
 import re
 import shutil
 import socket
@@ -17,7 +18,7 @@ import uuid
 import sys
 
 from queuekeeper import isolated_wire as wire, offload_host as host, remote, resources
-from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner
+from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
@@ -66,16 +67,19 @@ def recipe_at(directory, profile):
                 "runnerVersion", "accountState", "guiGrants", "template", "ipsw"}
     if not isinstance(value, dict) or set(value) not in (expected, expected | {"desktop"}):
         raise ValueError("invalid operator baseline recipe fields")
-    host.environment_contract("tart", value["contract"])
+    value["contract"] = host.environment_contract("tart", value["contract"])
+    fresh = host.environment_mode(value["contract"]) == host.FRESH_MODE
+    state_valid = (value["accountState"] == "unknown" and value["guiGrants"] is None
+                   if fresh else value["accountState"] in ("signed-out", "pre-consent")
+                   and isinstance(value["guiGrants"], list)
+                   and all(grant in ("accessibility", "screen-capture", "automation") for grant in value["guiGrants"])
+                   and len(set(value["guiGrants"])) == len(value["guiGrants"])
+                   and not (value["guiGrants"] and (not value["contract"]["gui"] or value["accountState"] == "pre-consent")))
     if (type(value["capacity"]) is not int or value["capacity"] < 1 or
             not all(label(value[key]) for key in ("osBuild", "xcodeBuild", "runnerVersion")) or
             not all(absolute(value[key]) for key in ("xcodePath", "runnerPath")) or
             not isinstance(value["runnerSha256"], str) or not SHA.fullmatch(value["runnerSha256"]) or
-            value["accountState"] not in ("signed-out", "pre-consent") or
-            not isinstance(value["guiGrants"], list) or
-            any(grant not in ("accessibility", "screen-capture", "automation") for grant in value["guiGrants"]) or
-            len(set(value["guiGrants"])) != len(value["guiGrants"]) or
-            (value["guiGrants"] and (not value["contract"]["gui"] or value["accountState"] == "pre-consent")) or
+            not state_valid or
             (value["template"] is not None and not label(value["template"]))):
         raise ValueError("invalid baseline recipe contract, tools, account state or grants")
     if value["runnerVersion"] == tart_runner.RUNNER_VERSION and info.st_mode & 0o077:
@@ -86,6 +90,9 @@ def recipe_at(directory, profile):
                               not absolute(image["path"]) or not isinstance(image["sha256"], str) or
                               not SHA.fullmatch(image["sha256"])):
         raise ValueError("approved IPSW needs an absolute path and independently checked SHA-256")
+    if fresh and (image is None or value["runnerVersion"] != tart_runner.RUNNER_VERSION
+                  or value["runnerPath"] != tart_runner.GUEST_PATH or "desktop" in value):
+        raise ValueError("fresh-provisioning requires the current CLI runner and an approved local IPSW")
     return value
 
 
@@ -140,6 +147,25 @@ def fingerprint(path, *, deadline=None):
     return tart.plan_id(facts)
 
 
+def apfs_volume(path):
+    """Read the filesystem of the actual VM storage, without mounting or modifying it."""
+    try:
+        output = subprocess.run(["/bin/df", "-P", str(path)], check=True, capture_output=True,
+                                text=True, timeout=10, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout
+        rows = output.splitlines()
+        if len(rows) != 2:
+            return False
+        device = rows[1].split(maxsplit=1)[0]
+        if not re.fullmatch(r"/dev/disk[0-9]+(?:s[0-9]+)*", device):
+            return False
+        result = subprocess.run(["/usr/sbin/diskutil", "info", "-plist", device],
+                                check=True, capture_output=True, timeout=10)
+        facts = plistlib.loads(result.stdout)
+        return facts.get("FilesystemType") == "apfs"
+    except (AttributeError, IndexError, OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        return False
+
+
 class GuestAgentUnavailable(ValueError):
     pass
 
@@ -163,6 +189,22 @@ class Baselines:
         self.vms = self.storage / "vms"
         if self.vms.is_symlink(): raise ValueError("Tart VM storage must not be a symlink")
 
+    def clone_storage(self, source=None):
+        """A fresh local copy uses Tart's temporary and VM directories on the same APFS volume."""
+        location = self.storage
+        while not location.exists() and location != location.parent:
+            location = location.parent
+        if not apfs_volume(location):
+            raise ValueError("fresh-provisioning requires verified local APFS storage for copy-on-write clones")
+        device = location.stat().st_dev
+        paths = [self.vms, self.storage / "tmp"]
+        if source:
+            paths.append(self.vm(source))
+        for path in paths:
+            if path.is_symlink() or path.exists() and path.stat().st_dev != device:
+                raise ValueError("fresh-provisioning Tart directories must share one local APFS volume")
+        return location
+
     def vm(self, name):
         if not label(name): raise ValueError("invalid local Tart VM name")
         return self.vms / name
@@ -171,10 +213,10 @@ class Baselines:
         try:
             found = subprocess.run([installation["executable"], *words], stdin=subprocess.DEVNULL,
                                    capture_output=True, text=True, timeout=timeout, check=True,
-                                   env={**os.environ, "TART_HOME": str(self.storage)})
+                                   env={**os.environ, "TART_HOME": str(self.storage), "TART_NO_AUTO_PRUNE": ""})
             return found.stdout.strip()
         except subprocess.CalledProcessError as error:
-            if words[-1] == "baseline-probe":
+            if "baseline-probe" in words[-2:]:
                 raise ValueError(tart_runner.refusal(error.stderr or "")) from None
             raise ValueError("Tart " + words[0] + " did not confirm success") from None
         except (OSError, subprocess.SubprocessError):
@@ -205,8 +247,14 @@ class Baselines:
                 "template": source, "storage": str(self.storage)}
         try: recipe = recipe_at(self.registry.path.parent, profile)
         except ValueError as error: return dict(plan, action="pending", reason=str(error))
-        if recipe["runnerVersion"] == tart_runner.RETIRED_RUNNER_VERSION:
+        if recipe["runnerVersion"] in tart_runner.RETIRED_RUNNER_VERSIONS:
             return dict(plan, action="pending", reason="build and approve the current shipped CLI runner; the earlier observer is retired")
+        plan["mode"] = host.environment_mode(recipe["contract"])
+        fresh = plan["mode"] == host.FRESH_MODE
+        if fresh:
+            plan.update(provisioningPolicy=tart_provisioning.policy(recipe))
+            if request.get("prepare") or selection == "latest":
+                return dict(plan, action="pending", reason="fresh-provisioning requires --from-ipsw approved, followed by supervised preparation")
         plan.update(recipeId=tart.plan_id(recipe), registrationRevision=item["revision"] if item else None,
                     network=recipe["contract"]["network"], accountState=recipe["accountState"],
                     guiGrants=recipe["guiGrants"], osBuild=recipe["osBuild"], xcodeBuild=recipe["xcodeBuild"],
@@ -217,7 +265,7 @@ class Baselines:
         if request.get("network") not in (None, plan["network"]):
             return dict(plan, action="pending", reason="requested network differs from the operator's approved recipe")
         if item and item["source"] == source and (item["capacity"] != recipe["capacity"] or any(
-                value is not None and value != recipe["contract"][key] for key, value in item["contract"].items())):
+                value is not None and value != recipe["contract"].get(key) for key, value in item["contract"].items())):
             return dict(plan, action="pending", reason="recipe differs from the registered profile contract or capacity")
         tool = self.tool.plan({**request, "network": plan["network"], "install": False})
         if tool["action"] != "use-existing":
@@ -238,6 +286,9 @@ class Baselines:
         if cost["diskGiB"] > 65535:
             return dict(plan, action="pending", reason="profile disk budget exceeds Tart's supported size")
         volume = self.storage if self.storage.exists() else self.home
+        if fresh:
+            try: volume = self.clone_storage(source)
+            except ValueError as error: return dict(plan, action="pending", reason=str(error))
         if shutil.disk_usage(volume).free < (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
             return dict(plan, action="pending", reason="insufficient disk space in Tart storage")
         plan.update(cost=cost, capacity=recipe["capacity"], expectedContract=recipe["contract"])
@@ -256,7 +307,11 @@ class Baselines:
             name = "qk-base-" + profile + "-" + tart.plan_id({"image": image, "recipe": plan["recipeId"], "cost": cost})[:16]
             plan["candidate"] = name
             owned = self.managed_origin(name, profile)
-            if owned and owned["image"] == image and owned["recipeId"] == plan["recipeId"]:
+            if owned and owned.get("image") == image and owned["recipeId"] == plan["recipeId"]:
+                if fresh:
+                    try: self.fresh_evidence(name, profile, recipe, installation,
+                                             self.inspect(installation, name), staged=False)
+                    except ValueError as error: return dict(plan, action="pending", reason=str(error))
                 return dict(plan, action="attended", template=name)
             if self.vm(name).exists() or self.origin_path(name).exists():
                 return dict(plan, action="pending", reason="managed candidate ownership is uncertain")
@@ -276,6 +331,15 @@ class Baselines:
             return dict(plan, action="pending", reason="Tart lacks guest isolation switches")
         identity = self.inspect(installation, source)
         plan["baselineId"] = identity
+        if fresh:
+            try:
+                proof, materials = self.fresh_evidence(source, profile, recipe, installation, identity,
+                                                       staged=not (request.get("stage") or request.get("bootstrap")))
+            except ValueError as error:
+                return dict(plan, action="pending", reason=str(error))
+            plan.update(provisioningId=proof, bootstrapArtifacts=materials)
+            if request.get("stage") and not materials:
+                return dict(plan, action="pending", reason="complete the reviewed attended --prepare-bootstrap first")
         if request.get("stage") or request.get("bootstrap"):
             if not self.managed_origin(source, profile):
                 return dict(plan, action="pending", reason="guest preparation requires a QK-owned stopped candidate")
@@ -302,6 +366,8 @@ class Baselines:
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
                 files = tart_bootstrap.public(artifacts)
+                if fresh and not tart_provisioning.materials_valid(files):
+                    return dict(plan, action="pending", reason="fresh-provisioning requires approved offline agent, Python and Xcode artifacts")
                 required = sum(entry["size"] for entry in files.values())
                 storage = self.tool.root if self.tool.root.exists() else self.registry.path.parent
                 if shutil.disk_usage(storage).free < required + (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
@@ -337,10 +403,21 @@ class Baselines:
         if item and item["source"] == source and item["baselineId"] not in (None, identity):
             return dict(plan, action="pending", reason="baseline drift; approve a new template generation")
         if item and item["source"] == source and item["baselineId"] == identity and item.get("baseline", {}).get("recipeId") == plan["recipeId"] and item["verifiedAt"]:
-            return dict(plan, action="ready")
-        if recipe["runnerVersion"] == tart_runner.RUNNER_VERSION:
+            if not fresh or item["baseline"].get("provisioningId") == plan["provisioningId"]:
+                return dict(plan, action="ready")
+        if not fresh and recipe["runnerVersion"] == tart_runner.RUNNER_VERSION:
             plan["qualificationLimit"] = tart_runner.QUALIFICATION_LIMIT
         return dict(plan, action="qualify")
+
+    def fresh_evidence(self, name, profile, recipe, installation, identity, *, staged=True):
+        self.clone_storage(name)
+        origin = self.managed_origin(name, profile)
+        if not origin:
+            raise ValueError("fresh-provisioning requires a locally restored managed candidate")
+        info = self.origin_path(name).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("fresh-provisioning evidence is not private")
+        return tart_provisioning.verify(origin, self.registry.parent, recipe, installation, identity, staged=staged)
 
     def origin_path(self, name):
         return self.registry.path.parent / "tart-baselines" / (name + ".json")
@@ -524,9 +601,12 @@ class Baselines:
             self.created(name)
         self.info(plan["installation"], name)
         identity = self.vm(name).stat()
+        origin = {"profile": plan["profile"], "image": image, "recipeId": plan["recipeId"],
+                  "directory": [identity.st_dev, identity.st_ino]}
+        if plan.get("mode") == host.FRESH_MODE:
+            origin["freshProvisioning"] = tart_provisioning.restored(plan, self.inspect(plan["installation"], name))
         with os.fdopen(os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
-            json.dump({"profile": plan["profile"], "image": image, "recipeId": plan["recipeId"],
-                       "directory": [identity.st_dev, identity.st_ino]}, stream)
+            json.dump(origin, stream)
             stream.flush()
             os.fsync(stream.fileno())
         self.clear(name, plan, pending=True)
@@ -623,7 +703,11 @@ class Baselines:
             self.info(installation, name)
             if self.managed_origin(name, plan["profile"]) != origin:
                 raise ValueError("managed candidate ownership changed")
-            self.write_origin(name, dict(origin, bootstrapArtifacts=plan["artifacts"]))
+            updated = dict(origin, bootstrapArtifacts=plan["artifacts"])
+            if plan.get("mode") == host.FRESH_MODE:
+                updated = tart_provisioning.advance(updated, "attended", plan["baselineId"],
+                                                    self.inspect(installation, name), materials=plan["artifacts"])
+            self.write_origin(name, updated)
             origin = self.managed_origin(name, plan["profile"])
             if not origin: raise ValueError("managed candidate ownership changed")
             result = dict(plan, action="attended", reason="candidate stopped; review a fresh --prepare-runner plan")
@@ -739,6 +823,11 @@ class Baselines:
                     raise GuestPrerequisiteUnavailable("guest runner could not verify the local standard test identity")
                 if plan.get("bootstrapArtifacts") and diagnostics["transportParent"] != "confirmed":
                     raise GuestPrerequisiteUnavailable("the reviewed RPC-only guest agent is not the observed runner parent")
+                if plan.get("mode") == host.FRESH_MODE:
+                    try:
+                        diagnostics = tart_runner.fresh_probe(guest(recipe["runnerPath"], "baseline-probe", host.FRESH_MODE))
+                    except ValueError:
+                        raise GuestPrerequisiteUnavailable("fresh-provisioning scoped observations did not meet the CLI contract") from None
             result = dict(plan, action="attended", diagnostics=diagnostics,
                           reason="runner staged; scoped diagnostics are not guest-wide qualification")
         except GuestPrerequisiteUnavailable as error:
@@ -754,6 +843,13 @@ class Baselines:
                 if not self.managed_origin(name, plan["profile"]):
                     raise ValueError("managed candidate ownership is uncertain; reservation retained")
                 self.info(installation, name)
+                if plan.get("mode") == host.FRESH_MODE and "result" in locals():
+                    if self.managed_origin(name, plan["profile"]) != origin:
+                        raise ValueError("managed candidate ownership changed")
+                    evidence = {"observations": result["diagnostics"]} if "diagnostics" in result else {}
+                    updated = tart_provisioning.advance(origin, "staged" if evidence else "stage-check",
+                                                        plan["baselineId"], self.inspect(installation, name), **evidence)
+                    self.write_origin(name, updated)
                 self.clear(name)
         return result
 
@@ -801,6 +897,15 @@ class Baselines:
             plan["managed"] = True
             if "image" in origin: measured["image"] = origin["image"]
             else: measured["sourceTemplate"] = origin["sourceTemplate"]
+        if plan.get("mode") == host.FRESH_MODE:
+            try:
+                proof, _ = self.fresh_evidence(source, plan["profile"], recipe, installation, plan["baselineId"])
+                if proof != plan["provisioningId"]:
+                    raise ValueError("fresh-provisioning evidence changed during clone verification")
+            except (OSError, ValueError):
+                self.clear(name)
+                raise
+            measured.update(provisioningId=proof, mode=host.FRESH_MODE, unknownGuestFacts=list(host.UNKNOWN_FRESH_FACTS))
         measured["recipeId"] = plan["recipeId"]
         self.clear(name, plan, measured)
         return dict(plan, action="ready")
@@ -874,6 +979,11 @@ class Baselines:
                 raise ValueError("guest qualification requires Python 3.14 or newer")
             # The pinned, operator-approved guest runner is responsible for measurements that
             # require the guest desktop or a particular login. Its only output is typed facts.
+            if plan.get("mode") == host.FRESH_MODE:
+                self.check_bootstrap(guest, plan, recipe)
+                observed = tart_runner.fresh_probe(guest(recipe["runnerPath"], "baseline-probe", host.FRESH_MODE))
+                return {"runnerVersion": recipe["runnerVersion"], "observations": observed,
+                        "osBuild": guest_build, "xcodeBuild": recipe["xcodeBuild"], "runnerSha256": recipe["runnerSha256"]}
             raw = guest(recipe["runnerPath"], "baseline-probe")
             try: observed = json.loads(raw)
             except ValueError: raise ValueError("guest baseline probe did not confirm permissions") from None

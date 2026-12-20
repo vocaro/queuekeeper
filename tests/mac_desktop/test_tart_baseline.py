@@ -16,6 +16,7 @@ from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, 
 
 
 REAL_RESTORE = baseline.restore_image
+REAL_APFS = baseline.apfs_volume
 
 
 class Baseline(PrivateMac):
@@ -46,6 +47,7 @@ class Baseline(PrivateMac):
         self.enterContext(patch.object(host, "output", return_value=str(16 << 30)))
         self.enterContext(patch.object(host, "environment_space", return_value=(200, 100)))
         self.enterContext(patch.object(host, "memory_level", return_value=1))
+        self.enterContext(patch.object(baseline, "apfs_volume", return_value=True))
         self.enterContext(patch.object(baseline.shutil, "disk_usage", return_value=SimpleNamespace(free=100 << 30)))
         self.enterContext(patch.object(host, "environment_supervisor", return_value={"pid": 1, "token": "f" * 32,
                                                                                      "boot": "fixture-boot", "start": "1"}))
@@ -111,6 +113,19 @@ class Baseline(PrivateMac):
 
     def registration(self): return self.registry.find(self.registry.read(), VM)
 
+    def test_local_apfs_observation_requires_a_recognized_device_and_filesystem(self):
+        # Exercise the production parser without querying the test machine's disks.
+        with patch.object(baseline.subprocess, "run") as command:
+            command.side_effect = [
+                SimpleNamespace(stdout="Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/disk3s1 100 1 99 1% /private/fixture"),
+                SimpleNamespace(stdout=plistlib.dumps({"FilesystemType": "apfs"}))]
+            self.assertTrue(REAL_APFS(self.home))
+            command.side_effect = [SimpleNamespace(stdout="Filesystem 512-blocks Used Available Capacity Mounted on\nserver:/share 100 1 99 1% /private/fixture")]
+            self.assertFalse(REAL_APFS(self.home))
+            command.side_effect = [
+                SimpleNamespace(stdout="Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/disk3s1 100 1 99 1% /private/fixture"),
+                SimpleNamespace(stdout=plistlib.dumps({"FilesystemType": "hfs"}))]
+            self.assertFalse(REAL_APFS(self.home))
     def test_import_clones_only_and_is_idempotent(self):
         plan = self.plan()
         self.assertEqual(plan["action"], "qualify")
@@ -214,7 +229,8 @@ class Baseline(PrivateMac):
         if candidate is None: candidate = self.apply(prepare=True)["candidate"]
         self.recipe.update(template=candidate, runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH)
         self.approve()
-        self.installation["runOptions"].append("--dir")
+        if "--dir" not in self.installation["runOptions"]:
+            self.installation["runOptions"].append("--dir")
         manifest = self.recipe_dir / (VM[1] + "-bootstrap.json")
         agent = self.home / "approved-agent"
         agent.write_bytes(b"synthetic approved agent")
@@ -253,14 +269,46 @@ class Baseline(PrivateMac):
         self.assertEqual(self.baselines.managed_origin(candidate, VM[1])["bootstrapArtifacts"], reviewed["artifacts"])
         self.assertEqual(host.environment_reservations(4), (set(), False))
 
+    def test_fresh_restore_bootstrap_and_qualification(self):
+        self.restore_bootstrap_checks(fresh=True)
+
     def test_restore_bootstrap_checks_installed_agent_and_prerequisites_before_transfer(self):
+        self.restore_bootstrap_checks(fresh=False)
+
+    def restore_bootstrap_checks(self, fresh):
         # Restore and attended material delivery have the same verification path
         # as a copied template; no synthetic success asserts guest-wide state.
-        candidate = self.apply(template=None, ipsw="latest")["template"]
-        candidate, _ = self.bootstrap_fixture(candidate)
         artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
         artifact.write_bytes(b"synthetic compiled runner")
         self.recipe["runnerSha256"] = tart.digest(artifact)
+        if fresh:
+            image = self.home / "approved.ipsw"
+            image.write_bytes(b"synthetic restore image")
+            self.recipe.update(contract=dict(CONTRACT, mode=host.FRESH_MODE), template=None,
+                               runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                               accountState="unknown", guiGrants=None,
+                               ipsw={"path": str(image), "sha256": tart.digest(image)})
+            self.installation["runOptions"].append("--dir")
+            self.restore.return_value = {**self.recipe["ipsw"], "os": "15.4", "build": "24E248", "size": image.stat().st_size}
+            self.approve()
+            self.assertEqual(self.plan(template=None, ipsw="latest")["action"], "pending")
+            with patch.object(baseline, "apfs_volume", return_value=False):
+                self.assertIn("APFS", self.plan(template=None, ipsw="approved")["reason"])
+        candidate = self.apply(template=None, ipsw="approved" if fresh else "latest")["template"]
+        if fresh:
+            self.assertEqual(self.apply(template=None, ipsw="approved")["template"], candidate)
+            origin = self.baselines.managed_origin(candidate, VM[1])
+            self.baselines.write_origin(candidate, {key: value for key, value in origin.items() if key != "freshProvisioning"})
+            self.assertEqual(self.plan(template=None, ipsw="approved")["action"], "pending")
+            self.baselines.write_origin(candidate, origin)
+        candidate, _ = self.bootstrap_fixture(candidate)
+        if fresh:
+            manifest = self.recipe_dir / (VM[1] + "-bootstrap.json")
+            xcode = self.home / "approved-xcode"
+            xcode.write_bytes(b"synthetic approved Xcode")
+            entries = json.loads(manifest.read_text())
+            entries["xcode"] = {"path": str(xcode), "sha256": tart.digest(xcode)}
+            manifest.write_text(json.dumps(entries))
         self.approve()
         self.assertIn("attended", self.plan(template=candidate, stage=True)["reason"])
         with patch.object(self.baselines, "operator_console", return_value=True), \
@@ -271,7 +319,7 @@ class Baseline(PrivateMac):
         @contextlib.contextmanager
         def running(plan, name):
             self.assertTrue(self.admitted)
-            self.assertEqual(name, candidate)
+            self.assertTrue(name == candidate or (fresh and name.startswith("qk-probe-")))
             def guest(*words):
                 if words == ("/usr/bin/id", "-u"): return "501"
                 if words == ("/usr/bin/id", "-Gn"): return "staff"
@@ -290,8 +338,9 @@ class Baseline(PrivateMac):
                 if words[0] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
                 if words[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)"
                 if words[0] == "/usr/bin/codesign": return ""
-                if words[-1] == "baseline-diagnostics":
-                    return json.dumps({"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+                if words[-1] == "baseline-diagnostics" or words[-2:] == ("baseline-probe", host.FRESH_MODE):
+                    mode = {"mode": host.FRESH_MODE} if words[-1] == host.FRESH_MODE else {}
+                    return json.dumps({**mode, "runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
                         "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown", "primaryConsole": "loginwindow",
                         "localMounts": "confirmed", "noRoutableAddresses": "confirmed", "transportParent": "confirmed",
                         "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
@@ -311,9 +360,20 @@ class Baseline(PrivateMac):
             self.assertEqual(result["diagnostics"]["guestWideSigningKeys"], "unknown")
             self.assertEqual(result["diagnostics"]["transportParent"], "confirmed")
             send.assert_called_once()
-        self.assertFalse(self.registration().get("verifiedAt"))
+            if fresh:
+                self.probes.side_effect = lambda plan, recipe, name: baseline.Baselines.probe(self.baselines, plan, recipe, name)
+                self.assertEqual(self.apply(template=candidate)["action"], "ready")
+                registration = self.registration()
+                self.assertEqual(registration["contract"]["mode"], host.FRESH_MODE)
+                self.assertTrue(host.provisioning_id(registration["baseline"]["provisioningId"]))
+                self.assertEqual(registration["baseline"]["observations"]["guestWideSigningKeys"], "unknown")
+                self.assertEqual(self.plan(template=candidate)["action"], "ready")
+                (self.baselines.vm(candidate) / "disk.img").write_text("unmeasured modification")
+                self.assertEqual(self.plan(template=candidate)["action"], "pending")
+        if not fresh:
+            self.assertFalse(self.registration().get("verifiedAt"))
+            self.assertIn("qualificationLimit", self.plan(template=candidate))
         self.assertEqual(host.environment_reservations(4), (set(), False))
-        self.assertIn("qualificationLimit", self.plan(template=candidate))
 
     def test_offline_bootstrap_drift_and_uncertain_shutdown(self):
         candidate, agent = self.bootstrap_fixture()
@@ -544,7 +604,7 @@ class Baseline(PrivateMac):
             send.assert_not_called()
 
     def test_retired_private_observer_requires_a_new_recipe(self):
-        self.recipe["runnerVersion"] = tart_runner.RETIRED_RUNNER_VERSION
+        self.recipe["runnerVersion"] = tart_runner.RETIRED_RUNNER_VERSIONS[0]
         self.approve()
         plan = self.plan()
         self.assertEqual(plan["action"], "pending")

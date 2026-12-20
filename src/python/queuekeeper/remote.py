@@ -4874,6 +4874,8 @@ def environment_candidate(reading, mac, environment, guest_gui=False, parent_id=
         return None, Unfit(f"{mac} has no unique registered profile for {request}")
     item = matching[0]
     contract = item["contract"]
+    if offload_host.environment_mode(contract) != request.mode:
+        return item, Unfit(f"{mac}'s {request.profile} uses {offload_host.environment_mode(contract)} verification; {request.mode} required")
     if contract["runnerProtocol"] != offload_host.ENVIRONMENT_RUNNER_PROTOCOL:
         return item, Unfit(f"{mac}'s {request} has an incompatible runner protocol")
     if guest_gui and not contract["gui"]:
@@ -4955,7 +4957,8 @@ class EnvironmentPlacement:
         return 0 if self.ready else BUSY if self.waiting else MISCONFIGURED
 
     def words(self):
-        accepted = [f"{mac['name']} offers {item['profile']} (registration {item['revision']})"
+        accepted = [f"{mac['name']} offers {item['profile']} (registration {item['revision']}, "
+                    f"{offload_host.environment_mode(item.get('contract'))} verification)"
                     for _headroom, _order, mac, item in self.ready]
         if len(self.ready) > 1:
             accepted.append(headroom_words([(room, order, mac["name"]) for room, order, mac, _ in self.ready]))
@@ -4963,12 +4966,17 @@ class EnvironmentPlacement:
 
 
 def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, screen=False,
-                       read_here=None, read_there=None, limit=SETTINGS_TIMEOUT, diagnostic=False):
+                       read_here=None, read_there=None, limit=SETTINGS_TIMEOUT, diagnostic=False, vm_placement="either"):
     """Read eligible physical Macs, preserving the farm's order and ordinary headroom ranking.
     The logical contract has one meaning across parents, even when their resource costs differ."""
     lane = lanes[name]
     needs = lane_needs(lanes, name)
     if lane.get("here"): hosts = ()
+    if needs["environment"]["kind"] == "clean-vm":
+        if vm_placement == "local":
+            hosts = ()
+        elif vm_placement == "remote":
+            here = False
     options = {"diagnostic": True} if diagnostic else {}
     read_here = read_here or functools.partial(offload_host.capacity, **options)
     read_there = read_there or functools.partial(capacity_there, timeout=limit, **options)
@@ -4996,7 +5004,7 @@ def isolated_placement(lanes, name, *, hosts=None, here=True, target=None, scree
             continue
         item, reason = environment_candidate(reading, label, needs["environment"],
                                              needs["guest_gui"] or screen, mac["id"])
-        if item and item["verifiedAt"]:
+        if item and item["verifiedAt"] and offload_host.environment_mode(item["contract"]) == needs["environment"].get("mode", offload_host.STRICT_MODE):
             contracts.append((label, (item["contract"], item.get("desktopProtocol"))))
         if not isinstance(reason, Unfit):
             reason = spare(reading, label, bool(lane.get("wholeHost")), lane.get("resource") == "exclusive",
@@ -5115,8 +5123,9 @@ def unplaceable_lanes(config, read_here=settings_here, read_there=None, limit=SE
         needs = {**lane_needs(lanes, name), "whole_host": bool(lane.get("wholeHost")), "exclusive": exclusive}
         if "environment" in needs:
             if not include_isolation: continue
+            from . import isolation
             placement = isolated_placement(lanes, name, read_here=None if read_here is settings_here else read_here,
-                                           read_there=read_there, limit=limit)
+                                           read_there=read_there, limit=limit, vm_placement=isolation.vm_policy(config)["placement"])
             found.append(f"{name}: {placement.words()}. No isolation executor is available")
             continue
         # A lane that stays here and takes the foreground runs only within its owner's window, whatever the settings.
@@ -5343,7 +5352,7 @@ def limit_words(reading, key, value, mac):
     return resources.limit_words(key, value, *limit_from(reading, key), mac)
 
 
-def retry_macs(hosts, lanes, lane, screen=False):
+def retry_macs(hosts, lanes, lane, screen=False, *, vm_placement="either"):
     """([each Mac, one of the farm's by its SSH destination and this Mac as None], why them, to follow "next on")
     that a run of lanes' lane, about to start, could use, by each Mac's capacity now as Offer.attempt reads it: the
     merge queue's settle wait before a retry reads these. hosts are the farm's Macs the lane
@@ -5354,7 +5363,7 @@ def retry_macs(hosts, lanes, lane, screen=False):
     if not by its configuration."""
     settings = lanes[lane]
     if "isolation" in settings:
-        placement = isolated_placement(lanes, lane, hosts=(hosts,) if isinstance(hosts, str) else hosts, screen=screen)
+        placement = isolated_placement(lanes, lane, hosts=(hosts,) if isinstance(hosts, str) else hosts, screen=screen, vm_placement=vm_placement)
         return ([placement.ready[0][2]["ssh"]] if placement.ready else placement.waiting), placement.words()
     needs = bool(settings.get("wholeHost")), settings.get("resource") == "exclusive", screen or unlocked_screen(lanes, lane)
     fits = lane_needs(lanes, lane)

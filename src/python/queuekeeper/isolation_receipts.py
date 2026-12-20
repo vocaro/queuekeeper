@@ -11,6 +11,10 @@ from . import count_history, farm, offload_host, remote
 EXPORTS = ('run.log', 'compile.log', 'provision.log', 'source.json')
 
 
+class ProjectBusy(ValueError):
+    """The originating project's shared dispatch journal is at its configured VM limit."""
+
+
 class Pending(ValueError):
     """A dispatch may still own an environment. Do not allocate a replacement."""
 
@@ -35,7 +39,14 @@ def path_of(root, dispatch):
     return remote.store(root) / 'isolated-attempts' / f'{dispatch}.json'
 
 
-def begin(root, mac, registration, workload, dispatch, entries=()):
+def project_usage(root):
+    """Read a conservative snapshot of the originating project's unresolved VM dispatches."""
+    directory = remote.store(root) / 'isolated-attempts'
+    return sum(1 for path in directory.glob('*.json') if (
+        (record := json.loads(path.read_text())).get('provider') == 'tart' and record.get('state') == 'pending'))
+
+
+def begin(root, mac, registration, workload, dispatch, entries=(), *, vm_policy=None):
     path = path_of(root, dispatch)
     identity = workload.identity()
     safe_identity = {key: value for key, value in identity.items() if key != 'arguments'}
@@ -46,29 +57,67 @@ def begin(root, mac, registration, workload, dispatch, entries=()):
               'provider': registration['provider'], 'profile': registration['profile'],
               'profileRevision': registration['revision'], 'contract': registration['contract'],
               'state': 'pending', 'stage': 'delivery', 'outcome': 'no-verdict'}
+    if vm_policy and registration['provider'] == 'tart':
+        record['vmPolicy'] = vm_policy
     if registration.get('desktopProtocol'): record['desktopProtocol'] = registration['desktopProtocol']
-    with remote.results_lock(path.parent, workload.lane):
+    if offload_host.environment_mode(registration['contract']) == offload_host.FRESH_MODE:
+        record.update(mode=offload_host.FRESH_MODE, provisioningId=registration['provisioningId'],
+                      unknownGuestFacts=list(offload_host.UNKNOWN_FRESH_FACTS))
+    with remote.results_lock(path.parent, "project-vm-attempts"):
+        if path.exists():
+            existing = json.loads(path.read_text())
+            # Only an attempt that never left project admission may reuse its dispatch
+            # identifier while waiting for the project limit.
+            if (existing.get("state") != "not-started" or existing.get("stage") != "project-vm-limit"
+                    or any(existing.get(key) != record.get(key) for key in
+                           ("workload", "requested", "parentId", "provider", "profile", "profileRevision", "vmPolicy"))):
+                raise Pending(f"isolated dispatch {dispatch} already has a receipt; follow the original attempt")
+        cap = vm_policy.get('maxConcurrent') if vm_policy else None
+        pending = []
         for previous in path.parent.glob('*.json'):
             old = json.loads(previous.read_text())
-            if old.get('state') != 'pending' or old['workload']['lane'] != workload.lane:
-                continue
-            # Independent tested revisions may run beside each other. A lost dispatcher for the
-            # same revision must be resolved on its original physical Mac before a fresh attempt.
-            if old['workload']['project'] != identity['project'] and not set(entries).intersection(old.get('entries', ())):
+            if old.get('state') == 'pending':
+                pending.append((previous, old))
+        vm = registration['provider'] == 'tart'
+        active_caps = []
+        # A worktree with a looser or earlier policy cannot bypass the cap of an
+        # already pending VM dispatch from the same repository.
+        capped = vm and (cap is not None or any(old.get('provider') == 'tart' and
+                     (old.get('vmPolicy') or {}).get('maxConcurrent') is not None for _, old in pending))
+        occupied = 0
+        for previous, old in pending:
+            same_work = (old['workload']['lane'] == workload.lane and
+                         (old['workload']['project'] == identity['project'] or
+                          set(entries).intersection(old.get('entries', ()))))
+            counts = capped and old.get('provider') == 'tart'
+            if not (same_work or counts):
                 continue
             parents = [*farm.read(), farm.environment_parent('here')]
             parent = next((item for item in parents if item['id'] == old['parentId']), None)
             try:
                 ended = remote.environment_attempt(parent, old['dispatch']) if parent else None
             except (OSError, ValueError, remote.Unavailable): ended = None
-            if not ended or ended.get('state') != 'released':
-                write(path, {**record, 'state': 'blocked', 'stage': 'recovery', 'blockedBy': old['dispatch'],
-                             'blockedPhysicalHost': old['physicalHost'], 'blockedHostSelector': old.get('hostSelector')})
-                raise Pending(f"isolated dispatch {old['dispatch']} may still be live on {old['physicalHost']}; "
-                              'resolve the original attempt with qk doctor --isolation before retrying')
+            if not ended or ended.get('state') != 'released' or not offload_host.attempt_id(ended.get('id')):
+                if same_work:
+                    write(path, {**record, 'state': 'blocked', 'stage': 'recovery', 'blockedBy': old['dispatch'],
+                                 'blockedPhysicalHost': old['physicalHost'], 'blockedHostSelector': old.get('hostSelector')})
+                    raise Pending(f"isolated dispatch {old['dispatch']} may still be live on {old['physicalHost']}; "
+                                  'resolve the original attempt with qk doctor --isolation before retrying')
+                occupied += 1
+                previous_cap = (old.get('vmPolicy') or {}).get('maxConcurrent')
+                if previous_cap is not None:
+                    if type(previous_cap) is not int or previous_cap < 1:
+                        raise Pending("project VM concurrency evidence is invalid")
+                    active_caps.append(previous_cap)
+                continue
             write(previous, {**old, 'state': 'released', 'attempt': ended['id'], 'outcome': 'no-verdict',
                              'history': ended.get('history', []), 'cleanup':
                              'confirmed' if ended.get('absenceConfirmed') else 'unused'})
+        caps = active_caps + ([cap] if cap is not None else [])
+        if caps and occupied >= min(caps):
+            limit = min(caps)
+            write(path, {**record, 'state': 'not-started', 'stage': 'project-vm-limit', 'exitStatus': 75})
+            raise ProjectBusy(f"project VM concurrency limit {limit} is occupied; waiting for confirmed cleanup")
         write(path, record)
     return path, record
 
@@ -78,7 +127,9 @@ def finish(root, path, record, public, evidence, definition, *, whole):
     if (not isinstance(public, dict) or public.get('dispatch') != record['dispatch']
             or public.get('parentId') != record['parentId'] or public.get('state') != 'released'
             or public.get('absenceConfirmed') is not True or not offload_host.attempt_id(public.get('id'))
-            or any(public.get(key) != record[key] for key in ('provider', 'profile', 'profileRevision'))):
+            or any(public.get(key) != record[key] for key in ('provider', 'profile', 'profileRevision'))
+            or public.get('mode', offload_host.STRICT_MODE) != record.get('mode', offload_host.STRICT_MODE)
+            or public.get('provisioningId') != record.get('provisioningId')):
         raise Pending('isolated receiver did not confirm the original environment and its disposal; inspect with qk doctor --isolation')
     result = public.get('result')
     version = public.get('providerVersion')
@@ -137,7 +188,8 @@ def finish(root, path, record, public, evidence, definition, *, whole):
         record['stage'] = ('setup' if 'running' not in states else 'collection' if not source or not valid_files else 'execution')
     elif record.get('stage') != 'test-count': record['stage'] = 'work'
     record['exitStatus'] = status
-    write(path, record)
+    with remote.results_lock(path.parent, "project-vm-attempts"):
+        write(path, record)
     if whole and status in (0, 1, 2):
         commit, lane = record['workload']['project'], record['workload']['lane']
         try:
@@ -152,15 +204,37 @@ def finish(root, path, record, public, evidence, definition, *, whole):
     return status
 
 
-def verified(record, lane, request, head, dispatch=None):
+def verified(record, lane, request, head, dispatch=None, *, vm_policy=None):
     """A worker may accept only the confirmed result of the selected environment and workload."""
     workload = record.get('workload', {})
     provider = 'tart' if request.kind == 'clean-vm' else 'users'
+    if provider == 'tart':
+        from . import isolation
+        default = isolation.vm_policy({})
+        recorded = record.get('vmPolicy', default)
+        if vm_policy is not None and recorded != vm_policy:
+            return False
+        if recorded != default:
+            if (not isinstance(recorded, dict) or workload.get('vmPolicy') != recorded
+                    or not offload_host.environment_label(workload.get('originParent'))):
+                return False
+            try:
+                if isolation.vm_policy({"vmPolicy": {k: v for k, v in recorded.items() if v is not None}}) != recorded:
+                    return False
+            except ValueError:
+                return False
+            local = workload['originParent'] == record.get('parentId')
+            if recorded['placement'] == 'local' and not local or recorded['placement'] == 'remote' and local:
+                return False
     return (record.get('version') == 1 and offload_host.attempt_id(record.get('dispatch'))
             and (dispatch is None or record['dispatch'] == dispatch) and offload_host.attempt_id(record.get('attempt'))
             and offload_host.environment_label(record.get('parentId')) and record.get('provider') == provider
             and record.get('profile') == request.profile and type(record.get('profileRevision')) is int
             and record['profileRevision'] > 0 and record.get('requested') == record.get('actual') == str(request)
+            and record.get('mode', offload_host.STRICT_MODE) == request.mode
+            and offload_host.environment_mode(record.get('contract')) == request.mode
+            and (request.mode != offload_host.FRESH_MODE or (offload_host.provisioning_id(record.get('provisioningId'))
+                 and record.get('unknownGuestFacts') == list(offload_host.UNKNOWN_FRESH_FACTS)))
             and record.get('state') == 'released' and record.get('cleanup') == 'confirmed'
             and workload.get('lane') == lane and workload.get('project') == head and bool(workload.get('toolkit'))
             and ((record.get('exitStatus') == 0 and record.get('outcome') == 'passed')
