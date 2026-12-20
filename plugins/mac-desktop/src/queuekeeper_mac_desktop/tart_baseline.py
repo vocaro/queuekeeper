@@ -18,7 +18,7 @@ import uuid
 import sys
 
 from queuekeeper import isolated_wire as wire, offload_host as host, remote, resources
-from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning
+from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
@@ -65,7 +65,7 @@ def recipe_at(directory, profile):
         raise ValueError("missing or unreadable operator baseline recipe") from None
     expected = {"contract", "capacity", "osBuild", "xcodeBuild", "xcodePath", "runnerPath", "runnerSha256",
                 "runnerVersion", "accountState", "guiGrants", "template", "ipsw"}
-    if not isinstance(value, dict) or set(value) not in (expected, expected | {"desktop"}):
+    if not isinstance(value, dict) or not expected <= set(value) <= expected | {"desktop", "pickerArtifact"}:
         raise ValueError("invalid operator baseline recipe fields")
     value["contract"] = host.environment_contract("tart", value["contract"])
     fresh = host.environment_mode(value["contract"]) == host.FRESH_MODE
@@ -85,6 +85,11 @@ def recipe_at(directory, profile):
     if value["runnerVersion"] in tart_runner.PACKAGED_RUNNER_VERSIONS and info.st_mode & 0o077:
         raise ValueError("the shipped runner requires a private mode-0600 operator recipe")
     if "desktop" in value: guest_desktop.protocol(value)
+    if "pickerArtifact" in value:
+        if (value.get("desktop", {}).get("mode") != "picker"
+                or value["desktop"]["bundle"] != tart_picker.BUNDLE):
+            raise ValueError("the packaged picker artifact requires its separate pre-consent desktop profile")
+        tart_picker.approved(value["pickerArtifact"])
     if fresh and value["contract"]["gui"] and "desktop" not in value:
         raise ValueError("fresh-provisioning GUI needs an independently qualified desktop recipe")
     image = value["ipsw"]
@@ -350,8 +355,8 @@ class Baselines:
                    for registration in data["registrations"] if registration["provider"] == "tart"):
                 return dict(plan, action="pending", reason="prepare a separate candidate before modifying a ready baseline")
             if (recipe["runnerVersion"] not in tart_runner.PACKAGED_RUNNER_VERSIONS or recipe["runnerPath"] != tart_runner.GUEST_PATH
-                    or plan["network"] != "none" or (recipe["contract"]["gui"] and not fresh)):
-                return dict(plan, action="pending", reason="runner staging requires a pinned runner and disconnected CLI or fresh desktop profile")
+                    or plan["network"] != "none" or (recipe["contract"]["gui"] and "desktop" not in recipe)):
+                return dict(plan, action="pending", reason="runner staging requires a pinned runner and a disconnected CLI or desktop profile")
             if request.get("bootstrap"):
                 if "--dir" not in installation["runOptions"]:
                     return dict(plan, action="pending", reason="Tart lacks the attended read-only directory delivery option")
@@ -381,6 +386,12 @@ class Baselines:
                 artifact = self.runner_artifact(recipe)
             except (OSError, ValueError):
                 return dict(plan, action="pending", reason="build the pinned runner artifact on this Mac and approve its digest")
+            if "pickerArtifact" in recipe:
+                try:
+                    tart_picker.payload(recipe["pickerArtifact"])
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return dict(plan, action="pending", reason="build and approve the intact signed picker artifact")
+                plan["pickerManifestId"] = tart.plan_id(recipe["pickerArtifact"]["manifest"])
             origin = self.managed_origin(source, profile)
             if not origin:
                 return dict(plan, action="pending", reason="managed candidate ownership changed")
@@ -804,6 +815,7 @@ class Baselines:
         name = plan["template"]
         installation = plan["installation"]
         data = self.runner_artifact(recipe)
+        picker = tart_picker.payload(recipe["pickerArtifact"]) if "pickerArtifact" in recipe else None
         origin = self.managed_origin(name, plan["profile"])
         if not origin or self.inspect(installation, name) != plan["baselineId"]:
             raise ValueError("managed candidate changed before runner staging")
@@ -823,6 +835,13 @@ class Baselines:
                 if not guest("/usr/bin/shasum", "-a", "256", recipe["runnerPath"]).startswith(recipe["runnerSha256"] + " "):
                     raise ValueError("installed guest runner digest mismatch")
                 tart_runner.check_executable(guest, recipe["runnerPath"])
+                if picker is not None:
+                    result = wire.call([installation["executable"], "exec", "-i", name, *python,
+                                        "-c", tart_picker.STAGE], data=picker, timeout=60, limit=65536,
+                                       env={**os.environ, "TART_HOME": str(self.storage)})
+                    if result.returncode or result.stdout.strip() != b"installed":
+                        raise ValueError("picker staging refused; prepare a new owned candidate if incomplete")
+                    tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
                 diagnostics = tart_runner.diagnostic(guest(recipe["runnerPath"], "baseline-diagnostics"),
                                                      version=recipe["runnerVersion"])
                 if diagnostics["testIdentity"] != "confirmed":
@@ -986,7 +1005,9 @@ class Baselines:
             # The pinned, operator-approved guest runner is responsible for measurements that
             # require the guest desktop or a particular login. Its only output is typed facts.
             if plan.get("mode") == host.FRESH_MODE:
-                self.check_bootstrap(guest, plan, recipe)
+                python = self.check_bootstrap(guest, plan, recipe)
+                if "pickerArtifact" in recipe:
+                    tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
                 observed = tart_runner.read_fresh(guest, recipe)
                 measured = {"runnerVersion": recipe["runnerVersion"], "observations": observed,
                             "osBuild": guest_build, "xcodeBuild": recipe["xcodeBuild"],
@@ -994,6 +1015,9 @@ class Baselines:
                 if "desktop" in recipe:
                     measured["desktopProtocol"] = self.probe_desktop(installation, name, recipe, uid)
                 return measured
+            if "pickerArtifact" in recipe:
+                python = self.check_bootstrap(guest, plan, recipe)
+                tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
             raw = guest(recipe["runnerPath"], "baseline-probe")
             try: observed = json.loads(raw)
             except ValueError: raise ValueError("guest baseline probe did not confirm permissions") from None

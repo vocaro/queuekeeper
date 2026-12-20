@@ -1832,7 +1832,9 @@ without a recognized independently measured desktop protocol are refused.
 
 The packaged runner also supports read-only `desktop-diagnostics`. This checks
 the standard test identity, the console session and scoped display and permission
-preflights. It never requests permission or claims a capture or unlocked screen.
+preflights. Independent, explicit console and registry readings are required
+to establish a scoped unlocked observation. It never requests permission or
+claims a capture.
 The packaged operations `desktop-v1` and `desktop-work-v1` currently refuse:
 they need a protected persistent service in the real login. The standard UID
 used for the Tart agent and the project workload is insufficient to protect a
@@ -1884,6 +1886,32 @@ isolated from project code. Both commands below run through the owned clone's pr
   by attempt and lease. A recovering parent may have only those identifiers. Refuse
   changes without ownership. The parent tries restoration even after cancellation and
   still disposes the clone on any error. A command exit alone cannot publish a pass.
+
+The separate instrumented picker fixture is built from `guest_runner/picker.swift`
+and the same native observer source. Its build tool `queuekeeper_mac_desktop.tart_picker`
+produces an ad-hoc signed, hardened-runtime app with a fixed bundle identifier
+and a digest manifest of every regular bundle file. The tool builds locally and
+does not install or launch the app. The optional `pickerArtifact` object in a
+private picker recipe pins the local app path and complete manifest. The normal
+managed `--prepare-runner` plan validates the bundle and stages its exact files
+through the same disconnected agent channel. It cannot overwrite an existing
+bundle or certify a partial installation. Receiver qualification and each
+attempt verify the installed manifest, code signature and system dependencies.
+The app requires the disconnected standard test console, a challenged request and
+the exact private scratch EPUB at `~/.qk-desktop/LEASE/scratch/ID.epub`.
+It opens its own Documents panel and records cancellation with no import, then
+opens its own scratch panel and accepts only the verified file identity. The file
+is measured again after actual selection before the app records an in-memory
+import. It reads no Documents files and requests no privacy grants. The fixture
+deliberately reports Documents consent as unknown. It does not supply the
+protected service, synthesize a selection, or establish the continuous desktop
+guard. The future service must provide these conditions and independently bind
+its operation observations to the parent supervisor. The current fixture is an
+interactive in-process harness for the eventual physical comparison, independent
+of the packaged CLI lane.
+
+Use `mac_desktop.test_tart_picker` for the fixture build and controlled file,
+cancellation and selection state checks. It does not launch either picker panel.
 
 Use `mac_desktop.test_guest_desktop`, `mac_desktop.test_tart_baseline` and
 `mac_desktop.test_tart_attempt` for the synthetic protocol and failure cases. Real

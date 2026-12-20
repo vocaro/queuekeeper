@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import host_isolation
 from queuekeeper import farm, farm_vm, offload_host as host, remote, resources
-from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap
+from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker
 from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
 
@@ -224,6 +224,56 @@ class Baseline(PrivateMac):
         self.recipe["template"] = self.template.name
         self.approve()
         self.assertIn("QK-owned", self.plan(stage=True)["reason"])
+
+    def test_picker_artifact_is_bound_to_plan_and_delivered_with_runner(self):
+        self.apply()
+        previous = self.registration()
+        candidate = self.apply(prepare=True)["candidate"]
+        artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
+        artifact.write_bytes(b"synthetic runner")
+        self.recipe.update(profile("picker"), contract=dict(CONTRACT, gui=True), template=candidate,
+                           runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                           runnerSha256=tart.digest(artifact))
+        self.recipe["desktop"]["bundle"] = tart_picker.BUNDLE
+        manifest = {"version": tart_picker.VERSION, "bundle": tart_picker.BUNDLE,
+                    "files": {name: "b" * 64 for name in tart_picker.FILES}}
+        self.recipe["pickerArtifact"] = {"path": str(self.home / tart_picker.APP_NAME), "manifest": manifest}
+        self.approve()
+
+        @contextlib.contextmanager
+        def running(plan, name):
+            self.assertEqual(name, candidate)
+            def read(*words):
+                if words[0] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
+                if words[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"
+                if words[0] == "/usr/bin/codesign": return ""
+                if words[-1] == "baseline-diagnostics":
+                    return json.dumps({"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+                        "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown", "primaryConsole": "loginwindow",
+                        "localMounts": "confirmed", "noRoutableAddresses": "confirmed", "transportParent": "unknown",
+                        "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
+                        "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"})
+                self.fail("unexpected guest command")
+            yield read
+
+        with (patch.object(tart_picker, "payload", return_value=b"approved picker"),
+              patch.object(tart_picker, "verify_guest") as verify,
+              patch.object(self.baselines, "running_guest", side_effect=running),
+              patch.object(self.baselines, "check_bootstrap", return_value=["fixture-python"]),
+              patch.object(baseline.wire, "call", return_value=SimpleNamespace(returncode=0, stdout=b"installed\n")) as send):
+            plan = self.plan(template=candidate, stage=True)
+            self.assertEqual(plan["action"], "stage")
+            self.assertEqual(plan["pickerManifestId"], tart.plan_id(manifest))
+            result = self.apply(template=candidate, stage=True)
+        self.assertEqual(result["action"], "attended")
+        self.assertEqual([call.kwargs["data"] for call in send.call_args_list], [artifact.read_bytes(), b"approved picker"])
+        self.assertEqual(send.call_args_list[1].args[0][-1], tart_picker.STAGE)
+        verify.assert_called_once()
+        self.assertEqual(self.registration(), previous)
+        self.recipe["desktop"]["bundle"] = "other.picker"
+        self.approve()
+        with self.assertRaisesRegex(ValueError, "packaged picker artifact"):
+            baseline.recipe_at(self.here, VM[1])
 
     def bootstrap_fixture(self, candidate=None):
         if candidate is None: candidate = self.apply(prepare=True)["candidate"]

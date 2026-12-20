@@ -50,6 +50,16 @@ let desktop = desktopReadiness(identity: true, console: "test-user-present", ses
 precondition(desktop["desktopQualified"] as? Bool == false)
 precondition(desktop["unlocked"] as? String == "unknown")
 precondition(desktop["continuousGuard"] as? String == "unavailable")
+let session = ["CGSSessionScreenIsLocked": false]
+let console: [String: Any] = ["kCGSSessionOnConsoleKey": true, "kCGSSessionUserIDKey": getuid(),
+                              "CGSSessionScreenIsLocked": false]
+precondition(unlockedObservation(uid: getuid(), session: session, users: [console], consoleLocked: false) == true)
+precondition(unlockedObservation(uid: getuid(), session: session, users: [console], consoleLocked: true) == false)
+precondition(unlockedObservation(uid: getuid(), session: session, users: [console], consoleLocked: nil) == nil)
+precondition(unlockedObservation(uid: getuid(), session: [:], users: [console], consoleLocked: false) == nil)
+precondition(unlockedObservation(uid: getuid(), session: session, users: [console], consoleLocked: 0) == nil)
+precondition(unlockedObservation(uid: getuid(), session: session, users: [console, console], consoleLocked: false) == nil)
+
 let wrong = desktopReadiness(identity: true, console: "test-user-present", sessionUID: nil,
                              onConsole: true, loginDone: true, displayAwake: nil,
                              accessibility: nil, capture: nil)
