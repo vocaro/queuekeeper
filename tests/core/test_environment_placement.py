@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import host_isolation
-from queuekeeper import cli, config, environment_doctor, farm, isolation, merge_queue, offload_host as host, processes, remote, resources
+from queuekeeper import cli, config, environment_doctor, farm, isolation, isolation_receipts, merge_queue, offload_host as host, processes, remote, resources
 from test_support.environments import AdmissionMac, BUDGET, VM, FREE, HERE, PEER, lane, reading
 
 
@@ -67,6 +67,33 @@ class Placement(unittest.TestCase):
                 patch.object(remote, "capacity_there", return_value=FREE):
             native = {**project, "lanes": {"gate": lanes["gate"]}, "queue": {"lanes": ["gate"]}}
             self.assertEqual(environment_doctor.inspect_lanes(native), [])
+
+    def test_project_placement_and_verification_mode_on_the_same_farm(self):
+        local, other = reading(HERE), reading(PEER)
+        fresh = other["environments"]["registrations"][0]
+        fresh["contract"] = dict(fresh["contract"], mode=host.FRESH_MODE, gui=False)
+        fresh["provisioningId"] = "c" * 64
+        fresh["unknownGuestFacts"] = list(host.UNKNOWN_FRESH_FACTS)
+        strict_lane = lane()
+        fresh_lane = lane()
+        fresh_lane["run"]["isolation"]["mode"] = host.FRESH_MODE
+        self.assertEqual([mac["name"] for _, _, mac, _ in self.place(strict_lane, local, other).ready], ["here"])
+        self.assertEqual([mac["name"] for _, _, mac, _ in self.place(fresh_lane, local, other).ready], ["worker"])
+        self.assertEqual(self.place(strict_lane, local, other, vm_placement="remote").status, 78)
+        self.assertEqual(self.place(fresh_lane, local, other, vm_placement="local").status, 78)
+        self.assertEqual(self.place(fresh_lane, local, other, vm_placement="remote", hosts=()).status, 78)
+        self.assertEqual(self.place(strict_lane, local, other, vm_placement="local", here=False, target="worker").status, 78)
+        with patch.object(farm, "read", return_value=[]):
+            self.assertEqual(self.place(strict_lane, local, FREE).status, 0)
+        capped = {"lanes": strict_lane, "vmPolicy": {"placement": "local", "maxConcurrent": 1}}
+        uncapped = {"lanes": strict_lane}
+        with (patch.object(host, "capacity", return_value=local),
+              patch.object(remote, "capacity_there", return_value=other),
+              patch.object(isolation_receipts, "project_usage", return_value=1)):
+            row, = environment_doctor.inspect_lanes(capped, root="fixture")
+            self.assertEqual((row["state"], row["projectVmPending"]), ("waiting", 1))
+            row, = environment_doctor.inspect_lanes(uncapped, root="different")
+            self.assertEqual(row["state"], "eligible")
 
     def test_contract_generation_protocol_identity_and_parent_pause(self):
         local, other = reading(HERE), reading(PEER)
@@ -160,7 +187,7 @@ class Placement(unittest.TestCase):
 
     def test_queue_retry_and_stack_use_guest_placement_and_narrow_explicit_local_retry(self):
         lanes = lane(foreground=True)
-        worker = Mock(local_retry_lane=None, unlocked=set())
+        worker = Mock(local_retry_lane=None, unlocked=set(), protected={})
         runner = Mock(lane_now=("run", None, None))
         with patch.object(host, "capacity", return_value=FREE), \
                 patch.object(remote, "capacity_there", return_value=reading(PEER)):
@@ -174,7 +201,7 @@ class Placement(unittest.TestCase):
     def test_effective_operator_isolation_also_controls_retry_and_stack_placement(self):
         lanes = lane(foreground=True)
         request = isolation.requirement('run', lanes['run'].pop('isolation'))
-        worker = Mock(local_retry_lane='run', unlocked=set(), required_isolation={'run': request})
+        worker = Mock(local_retry_lane='run', unlocked=set(), required_isolation={'run': request}, protected={})
         runner = Mock(lane_now=('run', None, None), required_isolation={'run': request})
         with (patch.object(host, 'capacity', return_value=FREE),
               patch.object(remote, 'capacity_there', return_value=reading(PEER))):

@@ -33,7 +33,7 @@ def next_for(mac, provider, profile, registration, details):
     return command(mac, provider, profile, "probe")
 
 
-def inspect_lanes(config, policy=None):
+def inspect_lanes(config, policy=None, *, root=None):
     """The same physical placement as execution, with diagnostic (non-recording) capacity readings."""
     lanes = dict(config.get("lanes", {}))
     for name, request in (policy or {}).items():
@@ -49,18 +49,34 @@ def inspect_lanes(config, policy=None):
                 pending.append(name)
     found = []
     users_health = None
+    vm = isolation.vm_policy(config)
+    project_usage = None
+    if root is not None and vm["maxConcurrent"] is not None:
+        from . import isolation_receipts
+        try: project_usage = isolation_receipts.project_usage(root)
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError): pass
     for name, lane in sorted(lanes.items()):
         if "isolation" not in lane: continue
         request = isolation.requirement(name, lane["isolation"])
         provider = "tart" if request.kind == "clean-vm" else "users"
-        placement = remote.isolated_placement(lanes, name, diagnostic=True)
+        placement = remote.isolated_placement(lanes, name, diagnostic=True, vm_placement=vm["placement"])
         error = placement.status == remote.MISCONFIGURED and name in required
-        row = {"lane": name, "provider": provider, "profile": request.profile, "required": name in required,
+        row = {"lane": name, "provider": provider, "profile": request.profile, "mode": request.mode, "required": name in required,
                "state": "eligible" if placement.ready else "waiting" if placement.waiting else "unavailable",
                "severity": "error" if error else "warning" if name in required and not placement.ready and
                any(mac["state"] == "unknown" for mac in placement.observations) else "info",
                "reason": placement.words(), "hosts": placement.observations,
                "execution": "placement does not establish availability of an isolation executor"}
+        if provider == "tart":
+            row["vmPolicy"] = vm
+            if vm["maxConcurrent"] is not None and root is not None:
+                row["projectVmPending"] = project_usage
+                if project_usage is None or project_usage >= vm["maxConcurrent"]:
+                    if row["state"] == "eligible":
+                        row.update(state="waiting", severity="info",
+                                   reason="Project VM dispatch capacity is unknown" if project_usage is None else
+                                   f"Project VM limit {vm['maxConcurrent']} has {project_usage} pending dispatches; "
+                                   "confirm cleanup on their original parents")
         for mac in row["hosts"]:
             details = mac.get("details") or {}
             registration = mac.get("registration")
@@ -126,7 +142,14 @@ def probe_facts(record, measured, *, picker=False):
             measured.get("identity") != record["identity"] or measured.get("runnerIdentity") != record["marker"] or \
             not host.environment_label(measured.get("toolVersion")):
         raise ProbeRefusal("capability-mismatch")
-    for fact in ("standardUser", "noHostShares", "networkEnforced", "privacyVerified") + (
+    facts = ("standardUser", "noHostShares", "networkEnforced")
+    if host.environment_mode(record["contract"]) == host.FRESH_MODE:
+        if (measured.get("mode") != host.FRESH_MODE or measured.get("provisioningId") != record.get("provisioningId")
+                or measured.get("unknownGuestFacts") != list(host.UNKNOWN_FRESH_FACTS)):
+            raise ProbeRefusal("capability-mismatch")
+    else:
+        facts += ("privacyVerified",)
+    for fact in facts + (
             ("desktopVerified", "pickerVerified" if picker else "captureVerified") if record["contract"]["gui"] else ()):
         if measured.get(fact) is not True: raise ProbeRefusal("capability-mismatch")
     return measured["toolVersion"]
@@ -303,7 +326,7 @@ def target(mac, profile, provider, action, *, registry=None):
     if action != "check" and registry.adapter is None and (item["provider"] == "users" or item.get("baseline")):
         from .isolated_execution import provider_for
         registry.adapter = provider_for(item["provider"])
-    result = {"host": mac["name"], "provider": item["provider"], "profile": profile, "profileRevision": item["revision"]}
+    result = {"host": mac["name"], "provider": item["provider"], "profile": profile, "profileRevision": item["revision"], "mode": host.environment_mode(item["contract"])}
     if action == "probe":
         ok, reason, identifier = probe(registry, item)
         ids = [identifier]
@@ -376,6 +399,9 @@ def main(argv):
     if args.json: print(json.dumps(found, indent=2))
     else:
         print(f"{found['host']} {found.get('provider') or 'environment'}:{found['profile']}: {found['state']} — {found['reason']}")
+        if found.get("mode"): print(f"  verification mode: {found['mode']}")
+        if found.get("mode") == host.FRESH_MODE:
+            print("  guest-wide observations unknown: " + ", ".join(host.UNKNOWN_FRESH_FACTS))
         if found.get("registration"):
             print(f"  registration: {found['registration']['state']} (revision {found['revision']})")
             print(f"  baseline identity: {found['baselineIdentity'] or 'unknown'}; disk margin: "

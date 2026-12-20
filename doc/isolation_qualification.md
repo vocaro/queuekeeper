@@ -11,7 +11,7 @@ on landed Queuekeeper revisions. No live provider qualification is claimed.
 | Protected requirements, registration, planner, physical admission and durable ownership | `core.test_isolation`, `core.test_farm_environments`, `core.test_environment_placement`, `core.test_environment_attempts` | Provider-independent; real capacity and admission comparison pending |
 | Inspection, probe and recovery | `core.test_environment_doctor` (#568, `dff132bfa0a1`, 5,155 gate passes) | Actual provider probes and interrupted recovery pending |
 | Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561, `97678985f323`, 5,118 gate passes and one unrelated skip) | Actual Tart executable, archive and signing assessment pending |
-| Packaged CLI runner and prepared candidate | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#584) | Scoped file-keychain/identity/interface diagnostics and admitted offline bootstrap tested with private fixtures; guest-wide account, data-protection key, privacy and all-console observations unavailable through the documented standard-login APIs. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits). |
+| Packaged CLI runner and prepared candidate | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#584) | Strict and explicit fresh-provisioning paths, offline restore and preparation history, scoped diagnostics and disposable clone qualification use private fixtures; guest-wide account, data-protection key, privacy and all-console observations unavailable through the documented standard-login APIs. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits). |
 | Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | Earlier compatible macOS and macOS 27 first-boot capability pending; attended passwords |
 | Local clean-user deployment | `mac_desktop.test_clean_user_deployment` and `mac_desktop.test_clean_users` (#585; staged package, simulated signer/service manager, guarded drain, interrupted installation/removal and replacement) | Signing, runtime provenance, launchd approval, real service startup and native retirement still require the disposable pilot |
 | Fresh account, isolation and retirement | `mac_desktop.test_clean_users` (#565, `5df95d9af259`, 5,190 gate passes) | Needs separately signed/deployed approved service and disposable unmanaged Mac; remote delivery and spares unavailable |
@@ -32,15 +32,14 @@ against the isolation schema. This run used fake providers and private test dire
 ## Real measurement record
 
 No row below has been measured. The tool version, OS and guest/toolchain builds,
-setup time, startup time, work time, disposal time, baseline disk usage, peak disk
-usage, post-disposal disk usage and result are all pending unless recorded in a
+one-time restore/setup time, baseline fingerprint verification (full disk reads before and after clone), Tart copy-on-write clone creation, startup, work and disposal time, logical image size, physical baseline/peak/post-disposal disk growth and conservative admission budget and result are all pending unless recorded in a
 subsequent approved pilot. Tart 2.43.0 is the pinned optional archive version,
 not a measured installation. Synthetic fixture versions and identity values are
 artificial and cannot establish platform compatibility.
 
 | Combination | Status | Required operator input |
 | --- | --- | --- |
-| Secondary Mac, external Tart, prepared stopped CLI template | Pending | Approved disposable Apple Silicon Mac, compatible Tart and template, pinned runner, resource budget and window |
+| Eligible local or remote Mac, external Tart, prepared stopped CLI baseline | Pending | Approved disposable Apple Silicon Mac, compatible Tart and template, pinned runner, resource budget and window |
 | Same CLI contract on sender and receiver | Pending | Second approved disposable Mac, existing trusted SSH relationship, same toolkit revision and matching contract |
 | Direct archive installation | Pending | Separate approval to download and activate the pinned archive on disposable equipment |
 | Earlier compatible macOS / macOS 27 assisted restore | Pending, capability dependent | Approved restore image provenance and attended setup on compatible hardware |
@@ -50,7 +49,7 @@ artificial and cannot establish platform compatibility.
 
 For each attempted combination publish a comparison ID, date, toolkit revision,
 provider and runner versions, actual macOS/Xcode builds and architecture, test counts
-and disposition, setup/startup/work/disposal times, disk measurements, and whether
+and disposition, setup/verification/clone/startup/work/disposal times, disk measurements, and whether
 all owned resources were independently confirmed absent. Record skipped combinations
 and the reason. Include operator-observed limitations and whether parent state outside
 the approved changes was preserved. Keep raw captures, credentials, actual host names,
@@ -61,3 +60,13 @@ The integration and opt-in behavior are covered by synthetic tests. Closing #569
 #556 requires actual operator-approved qualification of the supported combinations and
 publication of the measured results. The presence of a Mac in a farm does not establish
 permission to alter it.
+
+For the CLI VM pilot, record both the explicit strict or fresh-provisioning choice
+and its matching host profile. Use the project-specific placement and concurrency
+settings if the project declares them. A remote-only, one-VM project is one
+optional test case, whereas a single-Mac project and a project without an extra
+cap exercise the neutral defaults. Measure independently runnable test/batch
+lanes separately, and record the explicit suite-sharing boundary when several
+tests intentionally execute together in one lane. A retry must have a different
+guest identity and confirmed original disposal. Do not restore or install
+software per attempt.

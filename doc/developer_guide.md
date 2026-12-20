@@ -1640,7 +1640,7 @@ both receiving host validators require absolute system-library load paths for
 this version and verify its code signature and pinned digest. Manual runner
 versions continue to use their existing recipe contract.
 
-The packaged `qk-cli-2` runner reports scoped native observations separately
+The packaged `qk-cli-3` runner reports scoped native observations separately
 through `baseline-diagnostics`. Its `baseline-probe` still implements the original
 typed qualification protocol and refuses when any fact is unavailable. It verifies
 the executing standard identity against the local directory record and effective
@@ -1648,7 +1648,7 @@ groups, queries the visible file keychains through Security without exporting
 keys, and checks the primary console, filesystem mounts and interface addresses.
 It does not read the private Accounts or TCC databases. The independent parent
 checks the OS, Xcode, Python, artifact and disconnected socket. No account, key or
-database records are transported. The older `qk-cli-1` runner is retired.
+database records are transported. The earlier `qk-cli-1` and `qk-cli-2` runners are retired.
 
 `--prepare-template` uses the existing setup journal to copy a stopped original
 into a generated managed candidate. Its private origin record pins the source
@@ -1727,22 +1727,39 @@ Disk Access or accessing private store formats would change privacy state or
 depend on unsupported implementation details and would still fail to provide the
 documented access-group inventory.
 
-The remaining decision for #584 is whether the product requires the existing
-guest-wide measured facts or a separately reviewed, narrower fresh-provisioning
-contract. For the former, obtain a supported macOS interface or vendor-confirmed
-observation mechanism that establishes all required scopes while preserving
-privacy and using a standard CLI workload identity. A disposable pilot could
-confirm RPC-only launch under the standard daemon account on earlier and current
-macOS, independently compare the primary-console reading with actual sessions,
-and check that a synthetic throwaway key belonging to a separate test-app access
-group is invisible to the runner. That last negative observation demonstrates
-the boundary; it must not be treated as absence. For the latter, owner approval
-would be required to define a distinct contract and its threat model before any
-activation: pin restore provenance, account creation and supplied offline bytes,
-exclude all unreviewed sources and network activity, and state exactly which
-properties remain unmeasured. A provenance record alone cannot publish the
-existing guest-wide protocol. Real qualification and any such experiment require
-the separately approved disposable equipment in #569.
+The owner approved the separate fresh-provisioning mode in #584. The current
+runner's explicit `baseline-probe fresh-provisioning` operation requires the
+standard test identity, observed RPC parent executable, local mounts and disconnected
+addresses. It preserves unknown observations and rejects known visible signing
+keys or a primary console user. The host also checks the actual installed agent
+and launch daemon, OS, toolchain and first-launch status, Python, runner digest,
+signature and dependencies. Host evidence binds the approved local IPSW, recipe
+policy, Tart identity, actual restore and supervised offline material delivery
+to a chain of stopped fingerprints. The final staged event binds the supported
+observations and exact generation. A separate disposable qualification clone
+must succeed and leave the source unchanged before the registration publishes
+the provenance ID. Every attempt rechecks this evidence before cloning and the
+native observations before delivering a workload. The origin record is private
+host state, not submitted by a project; approved attended guest actions remain
+operator-supervised. The strict protocol still refuses unknown guest-wide facts.
+
+Project VM placement is an additional restriction on the existing farm survey
+and the receiver verifies the origin-relative choice. Project concurrency uses
+the common Git repository's durable isolation dispatch journal under an exclusive
+lock shared across its lanes, worktrees and queue workers. Unconfirmed releases
+remain charged independently of the receiving physical Mac. The optional cap
+supplements each physical Mac's own admission and environment journal. A project
+that initiates runs from independent Git repositories needs separate coordination;
+use one originating repository for its farm. Finer test or batch boundaries are
+explicit independently runnable top-level lanes; selecting these lanes together
+does not combine their disposable instances.
+
+Actual RPC-only daemon behavior across supported macOS releases, complete
+operator-supervised preparation, and the scope of the native observations need
+the approved disposable pilot in #569. Measure baseline full-disk fingerprint
+reads before and after local Tart clone creation separately from clone operation,
+boot, workload and disposal. Compare logical image size, physical disk growth
+and admission reservations. No live result is implied by synthetic fixtures.
 
 For [#586](https://github.com/vocaro/queuekeeper/issues/586), extend the same
 `guest_runner/main.swift` command dispatcher with the `desktop-v1` and

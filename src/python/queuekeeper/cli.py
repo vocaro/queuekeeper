@@ -1932,7 +1932,11 @@ def check_isolation(root, args):
                 or lane.get("resource") == "self"):
             raise isolation.Invalid("unsupported nested isolated lane")
     if required:
-        return isolated_execution.execute(root, project, args, required, placement, TOOLKIT_ROOT)
+        vm = None
+        if any(request.kind == "clean-vm" for request in required.values()):
+            protected = merge_queue.isolation_data(root, merge_queue.MAIN)
+            vm = isolation.effective_vm_policy(project, protected)
+        return isolated_execution.execute(root, project, args, required, placement, TOOLKIT_ROOT, vm_policy=vm)
 
 
 def perform(argv, report, *, start_project=None):
@@ -1956,7 +1960,7 @@ def perform(argv, report, *, start_project=None):
         "changes no path, and refuse the push "
         f"when one fails or is unmeasured; a project's hook is `exec {qk_said('pre-push')} \"$@\"`")
     hook.add_argument("remote", nargs="*", help="the remote's name and URL, as Git gives a pre-push hook")
-    run = commands.add_parser("run", usage="%(prog)s [-h] [--isolation KIND:PROFILE] [--expect N] [--repeat N [--erase|--template] [--only TEST]] "
+    run = commands.add_parser("run", usage="%(prog)s [-h] [--isolation KIND:PROFILE[:MODE]] [--expect N] [--repeat N [--erase|--template] [--only TEST]] "
         "lane [-- ARGUMENTS ...]\n       %(prog)s --status lane [--run-id ID]",
         help="run a configured lane, admitting a heavy or exclusive one, on the Mac that has spare capacity for "
         "it now and the most headroom under its own CPU limit, this Mac or one of the farm's, unless "
@@ -2125,7 +2129,7 @@ def perform(argv, report, *, start_project=None):
         "LANE says whether the whole lane passed there at a commit; qk remote foreground says whether its "
         "foreground is ready")
     operations = distant.add_subparsers(dest="operation", required=True)
-    remote_run = operations.add_parser("run", usage="%(prog)s [-h] [--host HOST] [--isolation KIND:PROFILE] [--serial] [--expect N] "
+    remote_run = operations.add_parser("run", usage="%(prog)s [-h] [--host HOST] [--isolation KIND:PROFILE[:MODE]] [--serial] [--expect N] "
         "[--device KEY] [--device-owner SESSION] [--checkout-slot N] [--checkout-wait SECONDS] "
         "lane [-- ARGUMENTS ...]",
         help="run a configured lane on another Mac at HEAD, or at a snapshot commit of uncommitted work")
@@ -2175,7 +2179,7 @@ def perform(argv, report, *, start_project=None):
         "commit must be one NAME's origin holds")
     remote_run.add_argument("lane")
     for choice in (run, remote_run):
-        choice.add_argument("--isolation", action="append", default=[], metavar="KIND:PROFILE",
+        choice.add_argument("--isolation", action="append", default=[], metavar="KIND:PROFILE[:MODE]",
                             help="require clean-user or clean-vm with the named profile for this run. "
                             "All requirements must agree. No executor is available yet (exit 78).")
     kind = remote_admit.add_mutually_exclusive_group()
@@ -2446,7 +2450,7 @@ def perform(argv, report, *, start_project=None):
             policy = isolation.operator(root)
             warnings += remote.unplaceable_lanes(config, policy=policy, include_isolation=False)
             from . import environment_attempts, environment_doctor
-            isolated = environment_doctor.inspect_lanes(config, policy)
+            isolated = environment_doctor.inspect_lanes(config, policy, root=root)
             warnings += [f"{row['lane']}: {row['reason']}" for row in isolated if row["severity"] == "warning"]
             warnings += environment_attempts.doctor_warnings()
             # Each Mac where sandbox-exec applies no profile, when a lane has a sandbox (vocaro/queuekeeper#268).

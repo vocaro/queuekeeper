@@ -27,6 +27,17 @@ precondition(expectedTransportParent("/Library/Application Support/Queuekeeper/t
 precondition(expectedTransportParent("/usr/local/bin/tart-guest-agent") == false)
 let scoped = NativeFacts(testIdentity: true, visibleFileKeysEmpty: true, primaryConsole: "loginwindow",
                          localMounts: true, noRoutableAddresses: true)
+var fresh = scoped
+fresh.transportParent = true
+fresh.visibleFileKeysEmpty = nil
+let report = try fresh.freshReport()
+precondition(report["mode"] as? String == "fresh-provisioning")
+precondition(report["guestWideSigningKeys"] as? String == "unknown")
+fresh.localMounts = nil
+do {
+    _ = try fresh.freshReport()
+    fatalError("unknown local mounts qualified")
+} catch ProbeFailure.fresh {}
 let diagnostic = scoped.diagnostic()
 precondition(diagnostic["visibleFileKeysEmpty"] as? String == "confirmed")
 precondition(diagnostic["guestWideSigningKeys"] as? String == "unknown")

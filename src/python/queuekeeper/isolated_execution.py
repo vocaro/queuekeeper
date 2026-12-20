@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from . import config, isolation_receipts, isolation, offload_host as host, pins, processes, remote, resources
 
@@ -197,11 +198,14 @@ class Workload:
     requirement: isolation.Requirement
     arguments: tuple
     expect: int | None
+    vm_policy: dict | None = None
+    origin_parent: str | None = None
 
     def identity(self):
         return {'project': self.project.commit, 'toolkit': self.toolkit.commit, 'lane': self.lane,
                 'siblings': {item.name: item.tree.commit for item in self.siblings},
-                'isolation': str(self.requirement), 'arguments': list(self.arguments), 'expect': self.expect}
+                'isolation': str(self.requirement), 'arguments': list(self.arguments), 'expect': self.expect,
+                **({'vmPolicy': self.vm_policy, 'originParent': self.origin_parent} if self.vm_policy else {})}
 
 
 def plugin_paths(project):
@@ -221,7 +225,7 @@ def plugin_paths(project):
     return found
 
 
-def package(root, toolkit, project, lane, request, arguments, expect):
+def package(root, toolkit, project, lane, request, arguments, expect, *, vm_policy=None):
     root, toolkit = Path(root), Path(toolkit)
     if safe_path(lane).name != lane: raise isolation.Invalid("invalid isolated lane name")
     commit = revision(root, 'HEAD')
@@ -259,7 +263,7 @@ def package(root, toolkit, project, lane, request, arguments, expect):
                     raise isolation.Invalid(f'conflicting sibling declarations for {more}')
                 if more not in pending or value: pending[more] = value
     workload = Workload(Tree.take(root, commit), Tree.take(toolkit, kit), tuple(selected.values()), lane,
-                        request, tuple(arguments), expect)
+                        request, tuple(arguments), expect, vm_policy, host.hardware_id() if vm_policy else None)
     if sum(len(tree.pack) for tree in [workload.project, workload.toolkit, *(s.tree for s in workload.siblings)]) > MAX_TREE:
         raise isolation.Unavailable('isolated workload exceeds its input size limit')
     return workload
@@ -502,8 +506,22 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
                                       additions=[workload.requirement])
     request = required[workload.lane]
     provider = 'tart' if request.kind == 'clean-vm' else 'users'
-    if (registration['provider'], registration['profile']) != (provider, request.profile):
+    if ((registration['provider'], registration['profile']) != (provider, request.profile)
+            or host.environment_mode(registration.get('contract')) != request.mode):
         raise isolation.Invalid('receiving registration does not meet the workload requirement')
+    if request.kind == 'clean-vm':
+        policy = isolation.vm_policy(project)
+        effective = workload.vm_policy
+        if effective is not None:
+            expected = isolation.effective_vm_policy(project, {"vmPolicy": {
+                key: value for key, value in effective.items() if value is not None}})
+            if effective != expected or not host.environment_label(workload.origin_parent):
+                raise isolation.Invalid('dispatched VM policy differs from the project rule')
+            same_parent = workload.origin_parent == mac['id']
+            if effective['placement'] == 'local' and not same_parent or effective['placement'] == 'remote' and same_parent:
+                raise isolation.Invalid('receiving Mac conflicts with project VM placement')
+        elif policy != isolation.vm_policy({}):
+            raise isolation.Invalid('project VM policy is absent from the dispatch')
     lane = project['lanes'][workload.lane]
     needs = remote.lane_needs({workload.lane: {**lane, 'isolation': request._asdict()}}, workload.lane)
     if not compatible(backend, registration, lane, needs['guest_gui']):
@@ -548,8 +566,10 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
             'physicalHost': host.mac_name()}, ended.get('evidence')
 
 
-def execute(root, project, args, required, placement, toolkit, *, queue_dispatch=None, queue_entries=()):
+def execute(root, project, args, required, placement, toolkit, *, queue_dispatch=None, queue_entries=(), vm_policy=None):
     name, request = next(iter(required.items()))
+    vm = vm_policy or isolation.vm_policy(project)
+    placement = dict(placement, vm_placement=vm["placement"])
     lanes = {**project['lanes'], name: {**project['lanes'][name], 'isolation': request._asdict()}}
     provider = 'tart' if request.kind == 'clean-vm' else 'users'
     guest_gui = remote.lane_needs(lanes, name)['guest_gui'] or getattr(args, 'unlocked_screen', False)
@@ -580,13 +600,25 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
             or (os.environ.get(remote.QUEUE_GATE) and queue_dispatch is None) or os.environ.get(remote.DISPATCHER)):
         raise isolation.Unavailable('this isolated executor cannot cover the requested run options or nesting. Nothing ran')
     if args.expect is not None and args.expect < 1: raise isolation.Invalid('--expect needs at least 1 test')
-    workload = package(root, toolkit, project, name, request, args.passed or [], args.expect)
+    workload = package(root, toolkit, project, name, request, args.passed or [], args.expect,
+                       vm_policy=vm if provider == 'tart' and vm != isolation.vm_policy({}) else None)
     _, _, mac, registration = found.ready[0]
     deliver = delivery(mac, provider)
     if deliver is None: raise isolation.Unavailable("selected isolated executor became unavailable")
     dispatch = queue_dispatch or os.urandom(16).hex()
     try:
-        path, record = isolation_receipts.begin(root, mac, registration, workload, dispatch, queue_entries)
+        deadline = time.monotonic() + 5400
+        with processes.forwarding_signals():
+            while True:
+                try:
+                    path, record = isolation_receipts.begin(root, mac, registration, workload, dispatch, queue_entries,
+                                                            vm_policy=vm if provider == "tart" else None)
+                    break
+                except isolation_receipts.ProjectBusy as error:
+                    if immediate or time.monotonic() >= deadline or processes.requested() is not None:
+                        print(f'queuekeeper: {error}', file=sys.stderr)
+                        return resources.BUSY
+                    time.sleep(2)
     except isolation_receipts.Pending as error:
         print(f'queuekeeper: {error}', file=sys.stderr)
         return 3
@@ -646,12 +678,12 @@ def placements(lanes, name, provider, placement, *, screen=False):
     return observed, remote.EnvironmentPlacement(capable, waiting, observed.refusals)
 
 
-def check_queue(project, required):
+def check_queue(project, required, *, protected=None):
     """Check availability before entering project startup, even for a mixed queue."""
     for name, request in required.items():
         provider = 'tart' if request.kind == 'clean-vm' else 'users'
         lanes = {**project['lanes'], name: {**project['lanes'][name], 'isolation': request._asdict()}}
-        try: observed, found = placements(lanes, name, provider, {})
+        try: observed, found = placements(lanes, name, provider, {"vm_placement": isolation.effective_vm_policy(project, protected)["placement"]})
         except (OSError, ValueError, remote.Unavailable) as error:
             raise isolation.Unavailable(f'{name} requires isolation {request}: {error}. Nothing ran') from error
         if not (found.ready or found.waiting):
@@ -669,7 +701,8 @@ def queue_main(root, toolkit, name, requested, dispatch, scope):
         placement = json.loads(scope)
         args = SimpleNamespace(expect=None, passed=[], if_free=placement.pop('if_free', False))
         entries = placement.pop('entries', [])
-        return execute(root, project, args, required, placement, toolkit, queue_dispatch=dispatch, queue_entries=entries)
+        vm = placement.pop('vmPolicy', isolation.vm_policy(project))
+        return execute(root, project, args, required, placement, toolkit, queue_dispatch=dispatch, queue_entries=entries, vm_policy=vm)
     except (OSError, ValueError, remote.Unavailable, subprocess.SubprocessError) as error:
         print(f'queuekeeper: isolated lane could not establish a verdict: {error}', file=sys.stderr)
         return 3

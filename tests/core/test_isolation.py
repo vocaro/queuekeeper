@@ -41,7 +41,7 @@ class Settings(unittest.TestCase):
         self.assertIn("isolation", lane["oneOf"][0]["propertyNames"]["enum"])
         self.assertNotIn("isolation", lane["oneOf"][1]["propertyNames"]["enum"])
         self.assertFalse(field["additionalProperties"])
-        self.assertEqual(set(field["properties"]), set(field["required"]))
+        self.assertEqual(set(field["properties"]), set(field["required"]) | {"mode"})
         self.assertEqual(set(field["required"]), {"kind", "profile"})
         self.assertEqual(field["properties"]["kind"]["enum"], list(isolation.KINDS))
         profile = field["properties"]["profile"]
@@ -55,6 +55,24 @@ class Settings(unittest.TestCase):
                     {**USER, "url": "oops"}, {**USER, "kind": "native"}, {**VM, "profile": 42}):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "install.isolation"):
                 config.parse(json.dumps(project(isolation=bad)))
+
+    def test_project_vm_choices_have_neutral_defaults_and_protected_limits(self):
+        default = project(isolation=VM)
+        self.assertEqual(isolation.vm_policy(default), {"placement": "either", "maxConcurrent": None})
+        local = dict(default, vmPolicy={"placement": "local", "maxConcurrent": 2})
+        remote_policy = dict(default, vmPolicy={"placement": "remote", "maxConcurrent": 1})
+        self.assertEqual(config.parse(json.dumps(local)), local)
+        self.assertEqual(isolation.effective_vm_policy(default, remote_policy),
+                         {"placement": "remote", "maxConcurrent": 1})
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            isolation.effective_vm_policy(local, remote_policy)
+        for malformed in ({"placement": "somewhere"}, {"maxConcurrent": 0}, {"maxConcurrent": True}):
+            with self.assertRaisesRegex(ValueError, "vmPolicy"):
+                config.parse(json.dumps(dict(default, vmPolicy=malformed)))
+        self.assertNotEqual(isolation.addition("clean-vm:books-ui-v1:fresh-provisioning"),
+                            isolation.addition("clean-vm:books-ui-v1"))
+        with self.assertRaisesRegex(ValueError, "fresh-provisioning"):
+            isolation.addition("clean-user:cli-v1:fresh-provisioning")
 
     def test_only_admitted_top_level_commands(self):
         for invalid in ({"resource": "self"}, {"devices": ["phone"]}, {"deviceRunMinutes": 1},

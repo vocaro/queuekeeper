@@ -259,7 +259,7 @@ def parse(source):
     if not isinstance(value, dict) or value.get("schemaVersion") != 1:
         raise ValueError("queuekeeper.json requires schemaVersion 1")
     allowed = {"schemaVersion", "name", "plugins", "lanes", "integration", "pullRequests", "repository",
-               "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels"}
+               "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels", "vmPolicy"}
     if "spelling" in value: raise ValueError(f"spelling {SPELLING_GONE}")
     if "extensions" in value: raise ValueError(EXTENSIONS_RENAMED)
     if set(value) - allowed - set(PLUGIN_CONFIG_KEYS):

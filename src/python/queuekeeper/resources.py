@@ -1242,6 +1242,7 @@ class EnvironmentClaim:
             slot for slot, _fd in admission.descriptors]
         self.token = self.registry._reserve(item["provider"], item["profile"], item["revision"], item["contract"],
                                             admitted_width=width, guest_gui=self.guest_gui,
+                                            expected_provisioning=item.get("provisioningId", item.get("baseline", {}).get("provisioningId") if item.get("baseline") else None),
                                             attempt={"id": self.attempt_id, "dispatch": self.dispatch,
                                                      "owner": offload_host.environment_supervisor(), "slots": slots,
                                                      "model": admission.model, "admission": admission.identity,
