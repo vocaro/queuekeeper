@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes
-from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker
+from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker, tart_desktop_service
 
 FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
 BOOT_LIMIT = 180
@@ -323,6 +323,11 @@ class TartAttempts:
             raise ValueError('Tart guest runner digest differs')
         if recipe['runnerVersion'] in tart_runner.PACKAGED_RUNNER_VERSIONS:
             tart_runner.check_executable(read, recipe['runnerPath'])
+        if 'desktopService' in recipe:
+            def endpoint(args, *, data, timeout, interactive, restoring):
+                return self.guest(attempt, record, args, data=data, timeout=min(timeout, remaining(deadline)),
+                                  interactive=True, canceled=processes.requested)
+            tart_desktop_service.verify_guest(recipe, endpoint)
         xcode = read(recipe['xcodePath'] + '/Contents/Developer/usr/bin/xcodebuild', '-version').splitlines()
         if ('Build version ' + recipe['xcodeBuild'] not in xcode or
                 'Xcode ' + recipe['contract']['toolchain'].removeprefix('xcode-') not in xcode):
@@ -448,7 +453,7 @@ class TartAttempts:
         else:
             command = ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin',
                        'python3', '-I', '-c', script]
-        payload = wire.pack(request)
+        payload = wire.pack(guest_desktop.signed_request(record['recipe'], request) if desktop else request)
         pending = bytearray()
         partial = bytearray()
         final = None
@@ -460,6 +465,8 @@ class TartAttempts:
             pending.extend(data)
             while (end := pending.find(b'\n')) >= 0:
                 frame = json.loads(pending[:end])
+                if desktop:
+                    frame = guest_desktop.signed_reply(record['recipe'], frame)
                 del pending[:end + 1]
                 if (final is not None or frame.get('challenge') != challenge or frame.get('attempt') != attempt['id']):
                     raise ValueError('Tart guest sent an unbound output frame')

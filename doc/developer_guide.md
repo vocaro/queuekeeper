@@ -1640,7 +1640,7 @@ both receiving host validators require absolute system-library load paths for
 this version and verify its code signature and pinned digest. Manual runner
 versions continue to use their existing recipe contract.
 
-The packaged `qk-cli-4` runner reports scoped native observations separately
+The packaged `qk-cli-5` runner reports scoped native observations separately
 through `baseline-diagnostics`. Its `baseline-probe` still implements the original
 typed qualification protocol and refuses when any fact is unavailable. It verifies
 the executing standard identity against the local directory record and effective
@@ -1835,19 +1835,55 @@ the standard test identity, the console session and scoped display and permissio
 preflights. Independent, explicit console and registry readings are required
 to establish a scoped unlocked observation. It never requests permission or
 claims a capture.
-The packaged operations `desktop-v1` and `desktop-work-v1` currently refuse:
-they need a protected persistent service in the real login. The standard UID
-used for the Tart agent and the project workload is insufficient to protect a
-same-UID mutable control endpoint. A service must establish that boundary and
-independently implement the application and continuous-guard observations below.
+The packaged qk-cli-5 operations `desktop-v1` and `desktop-work-v1` relay
+bounded requests through a fixed Unix socket to the optional root-owned broker
+in the disposable guest. The relay does not hold the key. The root broker
+authenticates the actual Tart daemon's child and a fresh challenge using
+HMAC-SHA-256 with the operator's private per-baseline service key. The parent
+authenticates every reply and each workload frame, so a replaced same-UID
+relay cannot forge native evidence. The root journal, launchd job, native
+helper, Python bootstrap and secret are inaccessible for writes by project code.
+The hardened helper runs under the dedicated standard user in its real GUI
+bootstrap domain on an inherited pipe; the root broker launches the approved
+isolated Python workload as that standard user without the lease key or
+authentication envelope. Disconnection, stale challenge, guard interruption,
+unknown process state or an unconfirmed restoration yields no verdict.
+
+`desktop_service.Service` is the durable command coordinator. It journals
+original state before native mutation, checks operation order and binding,
+consumes each challenge once, fences work and watchdog checks, and records each
+completed restoration step for retry. A restarted broker latches interruption.
+It refuses to claim quiescence after losing ownership of a live process tree.
+The parent still owns clone disposal. `tart_desktop_service` builds and pins the
+offline payload and installer, using the same native artifact as the scoped
+CLI probe. The attended installation/removal tool is intentionally separate
+from routine gated execution. See the user guide for approved installation and
+recovery. This service uses no host foreground hook.
+
+The native helper's authorized UI path independently queries the frontmost
+process, its visible Quartz window and matching Accessibility focused window,
+uses a real no-prompt Apple event and checks the actual ScreenCaptureKit
+frame metadata and pixels. It keeps an asynchronous focus, sleep, session
+and display interruption latch with an independent visibility watchdog.
+It creates and verifies a guest-only display assertion. The supported
+notification observer requires an explicitly active Do Not Disturb and
+explicit no-exception settings in a recognized Accessibility surface; a
+Focus preference alone does not prove suppression. Apple's documented
+[Focus status](https://developer.apple.com/documentation/intents/infocusstatus/isfocused-78wbx)
+describes a preference, and [Focus settings](https://support.apple.com/guide/mac-help/mchl613dc43f/mac)
+allow people, apps, calls and time-sensitive exceptions. The runner refuses
+unknown layouts before mutation. These specific native observations and
+their behavior on approved guest builds still require physical qualification.
 
 
 `queuekeeper_mac_desktop.guest_desktop.Desktop` defines the exchange with the operator's
 pinned runner. The runner must own a persistent service in the actual console login,
 isolated from project code. Both commands below run through the owned clone's private
-`tart exec -i` channel. Queuekeeper installs neither a service nor permissions.
+`tart exec -i` channel. Service installation is an explicit attended disposable
+guest step, separate from qualification and ordinary lanes.
 
-- `RUNNER desktop-v1` reads one JSON request and returns one JSON reply (64 KiB limit).
+- `RUNNER desktop-v1` reads one bounded authenticated JSON request and returns a
+  signed JSON reply (64 KiB limit).
   Echo the protocol, attempt, lease, fresh challenge and operation, then the session,
   runner PID, target and fixture as they become bound. No guest-supplied command or
   path is executed by the parent. Report permission prompts as `prompt` with the grant

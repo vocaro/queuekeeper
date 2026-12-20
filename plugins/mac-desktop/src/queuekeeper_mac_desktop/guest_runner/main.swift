@@ -7,8 +7,9 @@ import Darwin
 import CoreGraphics
 import ApplicationServices
 import IOKit
+import AppKit
 
-let runnerVersion = "qk-cli-4"
+let runnerVersion = "qk-cli-5"
 let runnerProtocol = 1
 
 enum ProbeFailure: String, Error {
@@ -328,6 +329,63 @@ func desktopDiagnostics() -> [String: Any] {
                             unlocked: dedicated ? session.flatMap { nativeUnlocked($0, uid: getuid()) } : nil)
 }
 
+// Relay a bounded signed message to the protected root broker. The relay owns
+// no key, cannot create a valid reply and forwards no local desktop action.
+func desktopRelay(work: Bool) throws {
+    let limit = work ? (256 * 1024 * 1024 * 4 / 3 + 1024 * 1024 + 65536) : 65536
+    guard try standardIdentity(), transportParent() == true else { throw ProbeFailure.identity }
+    var request = Data()
+    while let block = try FileHandle.standardInput.read(upToCount: min(65536, limit + 1 - request.count)),
+          !block.isEmpty {
+        request.append(block)
+        guard request.count <= limit else { throw ProbeFailure.fresh }
+    }
+    guard !request.isEmpty else { throw ProbeFailure.fresh }
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw ProbeFailure.fresh }
+    let connection = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? connection.close() }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let path = Array("/var/run/queuekeeper-desktop/control.sock".utf8CString)
+    guard path.count <= MemoryLayout.size(ofValue: address.sun_path) else { throw ProbeFailure.fresh }
+    withUnsafeMutableBytes(of: &address.sun_path) { destination in
+        path.withUnsafeBytes { source in
+            destination.copyBytes(from: source)
+        }
+    }
+    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    let connected = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard connected == 0 else { throw ProbeFailure.fresh }
+    var length = UInt64(request.count).bigEndian
+    try withUnsafeBytes(of: &length) { try connection.write(contentsOf: Data($0)) }
+    try connection.write(contentsOf: request)
+    var forwarded = 0
+    let outputLimit = work ? 96 * 1024 * 1024 : 65536
+    while let block = try connection.read(upToCount: 65536), !block.isEmpty {
+        forwarded += block.count
+        guard forwarded <= outputLimit else { throw ProbeFailure.fresh }
+        try FileHandle.standardOutput.write(contentsOf: block)
+    }
+    guard forwarded > 0 else { throw ProbeFailure.fresh }
+}
+
+// The persistent console helper is started by the root broker in the assigned
+// GUI bootstrap domain. Its code is the same reviewed hardened artifact. No
+// project or arbitrary parent receives a native command channel.
+func rootParent() -> Bool {
+    let parent = getppid()
+    var info = proc_bsdinfo()
+    let count = proc_pidinfo(parent, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
+    return parent > 1 && count == Int32(MemoryLayout<proc_bsdinfo>.size) &&
+        info.pbi_uid == 0 && getppid() == parent
+}
+
+
 #if !QK_RUNNER_TEST && !QK_PICKER_BUILD
 do {
     let operation = Array(CommandLine.arguments.dropFirst())
@@ -339,8 +397,17 @@ do {
         exit(0)
     }
     if operation == ["desktop-v1"] || operation == ["desktop-work-v1"] {
-        FileHandle.standardError.write(Data("guest desktop: protected console service unavailable; run desktop-diagnostics\n".utf8))
-        exit(2)
+        do {
+            try desktopRelay(work: operation == ["desktop-work-v1"])
+            exit(0)
+        } catch {
+            FileHandle.standardError.write(Data("guest desktop: protected console service unavailable; run desktop-diagnostics\n".utf8))
+            exit(2)
+        }
+    }
+    if operation == ["desktop-console-v1"] {
+        try MainActor.assumeIsolated { try desktopConsole() }
+        exit(0)
     }
     guard operation == ["baseline-probe"] || operation == ["baseline-diagnostics"] || fresh || desktopFresh else {
         FileHandle.standardError.write(Data("unsupported guest runner operation\n".utf8))

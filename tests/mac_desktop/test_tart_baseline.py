@@ -229,10 +229,10 @@ class Baseline(PrivateMac):
         self.apply()
         previous = self.registration()
         candidate = self.apply(prepare=True)["candidate"]
-        artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
+        artifact = self.recipe_dir / "qk-cli-4"
         artifact.write_bytes(b"synthetic runner")
         self.recipe.update(profile("picker"), contract=dict(CONTRACT, gui=True), template=candidate,
-                           runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                           runnerVersion="qk-cli-4", runnerPath=tart_runner.GUEST_PATH,
                            runnerSha256=tart.digest(artifact))
         self.recipe["desktop"]["bundle"] = tart_picker.BUNDLE
         manifest = {"version": tart_picker.PICKER_VERSION, "bundle": tart_picker.BUNDLE,
@@ -248,7 +248,7 @@ class Baseline(PrivateMac):
                 if words[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"
                 if words[0] == "/usr/bin/codesign": return ""
                 if words[-1] == "baseline-diagnostics":
-                    return json.dumps({"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+                    return json.dumps({"runnerVersion": "qk-cli-4", "diagnosticProtocol": 1,
                         "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown", "primaryConsole": "loginwindow",
                         "localMounts": "confirmed", "noRoutableAddresses": "confirmed", "transportParent": "unknown",
                         "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
@@ -747,14 +747,14 @@ class Baseline(PrivateMac):
 
     def test_fresh_desktop_requires_separate_qualified_session(self):
         self.recipe.update(profile("books"), contract=dict(CONTRACT, gui=True, mode=host.FRESH_MODE),
-                           runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                           runnerVersion="qk-cli-4", runnerPath=tart_runner.GUEST_PATH,
                            ipsw={"path": "/approved.ipsw", "sha256": "a" * 64})
         self.approve()
         recipe_path = self.here / "tart-baselines" / (VM[1] + ".json")
         recipe_path.chmod(0o600)
         recipe = baseline.recipe_at(self.here, VM[1])
         plan = dict(self.plan(), mode=host.FRESH_MODE, network="none", installation=self.installation)
-        observed = {"runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+        observed = {"runnerVersion": "qk-cli-4", "diagnosticProtocol": 1,
                     "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown",
                     "primaryConsole": "test-user-present", "localMounts": "confirmed",
                     "noRoutableAddresses": "confirmed", "transportParent": "confirmed",

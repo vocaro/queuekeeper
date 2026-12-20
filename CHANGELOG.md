@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- The optional qk-cli-5 desktop service has a reviewed offline payload and attended guest installer. Its authenticated broker owns a durable lease and restoration journal, and its hardened console helper observes actual target, Accessibility, Automation and advancing capture frames for supported authorized UI profiles. Existing CLI profiles remain optional and compatible. Books and pre-consent picker observations and real qualification remain pending (vocaro/queuekeeper#586).
+
 - The optional `queuekeeper_mac_desktop.tart_picker` build tool creates the instrumented guest picker app and its signed bundle manifest for operator review. A separate picker recipe can pin the artifact for managed `--prepare-runner` delivery and per-attempt identity checks. Its in-process observations require cancellation of Documents and confirm the exact synthetic scratch file after selection. Driver integration and real pre-consent qualification remain outstanding (vocaro/queuekeeper#586).
 
 - The `qk-cli-4` Tart runner's optional `desktop-diagnostics` command reports scoped console and permission readiness without requesting permission. Fresh-provisioning desktop profiles require an independently verified desktop protocol in addition to restored-baseline provenance. The packaged runner still refuses desktop execution without a protected console service (vocaro/queuekeeper#586).

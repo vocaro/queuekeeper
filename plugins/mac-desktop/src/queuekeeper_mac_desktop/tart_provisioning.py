@@ -1,6 +1,6 @@
 """Private host evidence for a freshly restored and supervised CLI baseline."""
 from queuekeeper import offload_host as host
-from . import tart_host as tart, tart_bootstrap, tart_runner
+from . import tart_host as tart, tart_bootstrap, tart_runner, tart_desktop_service
 
 
 def policy(recipe):
@@ -10,7 +10,9 @@ def policy(recipe):
 
 def materials_valid(materials):
     return (tart_bootstrap.valid_public(materials)
-            and set(materials) == set(tart_bootstrap.FILES.values()) | {tart_bootstrap.DAEMON_NAME})
+            and set(tart_bootstrap.FILES.values()) | {tart_bootstrap.DAEMON_NAME} <= set(materials)
+            and (not set(materials) & set(tart_bootstrap.DESKTOP_FILES.values())
+                 or set(tart_bootstrap.DESKTOP_FILES.values()) <= set(materials)))
 
 
 def restored(plan, identity):
@@ -52,6 +54,7 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                 if set(event) != keys | {"materials"} or not materials_valid(event["materials"]):
                     raise ValueError()
                 materials = event["materials"]
+                tart_desktop_service.verify_materials(recipe, materials)
                 ready = False
             elif phase in ("stage-check", "staged"):
                 if not materials:

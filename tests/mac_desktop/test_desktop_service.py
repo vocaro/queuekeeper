@@ -1,0 +1,290 @@
+"""Exercise the real protected broker against controlled console boundaries."""
+import hashlib
+import json
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+import host_isolation
+from queuekeeper_mac_desktop import desktop_service as broker, guest_desktop as gui, tart_desktop_service
+from test_support.guest_desktop import profile
+
+KEY = "a" * 64
+ATTEMPT = "1" * 32
+
+
+class Console:
+    def __init__(self, recipe):
+        self.recipe = recipe
+        self.frame = 0
+        self.book = None
+        self.library = []
+        self.restoration = []
+        self.lost = False
+        self.fault = None
+        self.stopped = False
+        self.voice = False
+
+    def status(self):
+        return {"testConsole": "confirmed", "continuousGuard": "confirmed"}
+
+    def snapshot(self, policy):
+        return {"voiceOver": False, "focus": "fixture", "notifications": "quiet"}
+
+    def reserve(self, policy, original):
+        self.original = original
+
+    def observe(self):
+        self.frame += 1
+        policy = self.recipe["desktop"]
+        target = {"bundle": policy["bundle"], "owned": True, "uid": 501, "pid": 77, "start": 5, "window": 9}
+        observed = dict(held=True, exclusive=True, active=True, unlocked=True, awake=True, virtual=True,
+                        displayAssertion=True, guarded=True, notificationsSuppressed=True, uninterrupted=not self.lost,
+                        uid=501, consoleUid=501, dedicated=True, standard=True, width=1440, height=900,
+                        runnerSha256=self.recipe["runnerSha256"], runnerPath=self.recipe["runnerPath"],
+                        context="console", grants=self.recipe["guiGrants"], session="fixture-login", runnerPid=12,
+                        target=target, frame=self.frame, voiceOver=self.voice, frontmostPid=target["pid"],
+                        windowPid=target["pid"], visible=True, responsibleBundle=target["bundle"],
+                        responsiblePid=target["pid"], launch="console")
+        if policy["mode"] == "picker":
+            observed.update(documentsConsent="undetermined", syntheticHome=True)
+        else:
+            observed.update(automationPid=77, axPid=77, capturePid=12, captureWindow=9, captureSource="on-screen",
+                            captureFrame=self.frame, rgb=gui.wire.bytes_out(bytes(range(256)) * 3))
+        if self.fault == "prompt":
+            raise broker.Refused("prompt-automation")
+        if self.fault == "stale":
+            observed["frame"] = 1
+        return observed
+
+    def stage(self, book, data, lease):
+        self.book = book
+        self.data = data
+        return {"scratch": book, "regular": True, "private": True, "links": 1}
+
+    def application(self, operation, book):
+        if operation == "library":
+            return {"library": {**broker.EMPTY_LIBRARY, "items": list(self.library)}}
+        if operation == "import":
+            self.library.append(book["id"])
+            return {"imported": [book], "library": {**broker.EMPTY_LIBRARY, "items": list(self.library)}}
+        if operation == "read":
+            self.voice = True
+            return dict(voiceOver=True, visibleBook=book["id"], speechSource="VoiceOver-published", speechPid=77,
+                        speechWindow=9, speechBook=book["id"], phrase="old phrase" if self.fault == "speech" else gui.PHRASE,
+                        banner=False)
+        if operation == "open-documents":
+            return dict(directory="synthetic-documents", selected=[], imports=[])
+        if operation == "cancel":
+            return dict(canceled=True, imports=[])
+        if operation == "open-scratch":
+            return dict(directory="private-scratch", candidates=[book], imports=[])
+        if operation == "select":
+            return dict(selected=[book], imports=[book])
+        raise AssertionError(operation)
+
+    def work(self, request, guard, emit, end):
+        self.assert_sanitized = request["desktop"] is True and "mac" not in request
+        guard()
+        if self.fault == "work":
+            self.lost = True
+            try:
+                guard()
+            finally:
+                self.lost = False
+        emit({"challenge": request["challenge"], "attempt": request["attempt"], "uid": 501})
+        return {"exitCode": 0, "quiescent": True}
+
+    def stop_work(self):
+        self.stopped = True
+        return True
+
+    def restore(self, step, record):
+        if self.fault == step:
+            return False
+        self.restoration.append(step)
+        if step == "voiceRestored":
+            self.voice = False
+        if step == "fixtureAbsent":
+            self.book = None
+            self.library = []
+        return True
+
+    def restored(self, record):
+        return dict(quiescent=True, voiceRestored=True, fixtureAbsent=True, focusRestored=True,
+                    notificationsRestored=True, assertionReleased=True, released=True, remaining=[],
+                    unrelatedChanges=False, voiceOver=False, library=broker.EMPTY_LIBRARY)
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="qk-desktop-broker-")
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+
+    def setup_service(self, mode):
+        root = self.directory / mode
+        root.mkdir(mode=0o700)
+        self.recipe = profile(mode)
+        self.recipe["desktopService"] = {"key": KEY}
+        self.console = Console(self.recipe)
+        self.config = {"key": KEY, "policy": self.recipe["desktop"]}
+        self.journal = broker.Journal(root)
+        self.runner = {"path": self.recipe["runnerPath"], "sha256": self.recipe["runnerSha256"]}
+        self.service = broker.Service(self.journal, self.console, self.recipe["desktop"], self.runner)
+        self.desktop = gui.Desktop(self.recipe, ATTEMPT, self.endpoint, time.monotonic() + host_isolation.stretched(60))
+
+    def endpoint(self, args, *, data, **options):
+        # The same framed socket handler as the daemon, with only peer identity
+        # and native operations substituted. No system socket or GUI is used.
+        client, server = socket.socketpair()
+        def receive():
+            with server:
+                try:
+                    broker.serve_connection(server, self.service, self.config, peer=lambda _: 501)
+                except broker.Refused:
+                    pass
+        thread = threading.Thread(target=receive)
+        thread.start()
+        with client:
+            client.sendall(struct.pack("!Q", len(data)) + data)
+            output = b""
+            while chunk := client.recv(65536):
+                output += chunk
+        thread.join(timeout=host_isolation.stretched(10))
+        self.assertFalse(thread.is_alive())
+        return subprocess.CompletedProcess(args, 0 if output else 2, output, b"")
+
+    def test_authenticated_status_binds_installed_components_without_qualifying(self):
+        self.setup_service("ui")
+        approval = dict(key=KEY, payloadSha256="c" * 64, installerSha256="d" * 64,
+                        serviceSha256="e" * 64, bootstrapSha256="f" * 64,
+                        pythonSha256="1" * 64, agentSha256="2" * 64)
+        self.recipe["desktopService"] = approval
+        self.config.update(serviceSha256=approval["serviceSha256"], bootstrapSha256=approval["bootstrapSha256"],
+                           agentSha256=approval["agentSha256"], runner=self.runner,
+                           python={"sha256": approval["pythonSha256"]})
+        status = tart_desktop_service.verify_guest(self.recipe, self.endpoint)
+        self.assertEqual(status["testConsole"], "confirmed")
+        self.assertIsNone(self.journal.load())
+        self.config["serviceSha256"] = "0" * 64
+        with self.assertRaises(ValueError):
+            tart_desktop_service.verify_guest(self.recipe, self.endpoint)
+
+    def test_actual_service_protocol_through_parent_all_scenarios(self):
+        for mode in ("ui", "books", "picker"):
+            with self.subTest(mode=mode):
+                self.setup_service(mode)
+                with self.desktop.guarded():
+                    self.desktop.probe_launcher()
+                self.assertTrue(self.desktop.restored)
+                self.assertTrue(self.console.assert_sanitized)
+                self.assertEqual(self.journal.load()["phase"], "restored")
+                self.assertEqual(self.console.restoration, ["quiescent", "voiceRestored", "fixtureAbsent",
+                                                            "focusRestored", "notificationsRestored", "assertionReleased"])
+                self.desktop.restore()
+                self.assertEqual(len(self.console.restoration), 6)
+
+    def test_failed_guard_latches_even_if_focus_returns(self):
+        self.setup_service("books")
+        with self.assertRaises(ValueError):
+            with self.desktop.guarded():
+                self.console.fault = "work"
+                self.desktop.probe_launcher()
+        self.assertTrue(self.console.stopped)
+        self.assertFalse(self.console.lost)
+        self.assertEqual(self.journal.load()["phase"], "restored")
+        self.assertEqual(self.journal.load()["failure"], "observation-refused")
+        self.assertIsNone(self.console.book)
+
+    def test_replay_and_unauthenticated_request_never_acquire_or_mutate(self):
+        self.setup_service("ui")
+        request = self.desktop.request("reserve", policy=self.recipe["desktop"], duration=60)
+        forged = broker.seal("b" * 64, request)
+        result = self.endpoint([], data=broker.canonical(forged))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(self.journal.load())
+        reply = self.endpoint([], data=broker.canonical(broker.seal(KEY, request)))
+        self.assertIn("target", broker.unseal(KEY, json.loads(reply.stdout)))
+        again = self.endpoint([], data=broker.canonical(broker.seal(KEY, request)))
+        self.assertEqual(broker.unseal(KEY, json.loads(again.stdout))["error"], "replayed-challenge")
+        self.desktop.restore()
+
+    def test_interrupted_restoration_restarts_at_unconfirmed_step(self):
+        self.setup_service("books")
+        self.desktop.reserve()
+        self.desktop.exercise()
+        self.console.fault = "focusRestored"
+        with self.assertRaises(ValueError):
+            self.desktop.restore()
+        self.assertEqual(self.journal.load()["restored"], ["quiescent", "voiceRestored", "fixtureAbsent"])
+        self.console.fault = None
+        self.service = broker.Service(self.journal, self.console, self.recipe["desktop"], self.runner)
+        self.desktop.restore()
+        self.assertTrue(self.desktop.restored)
+        self.assertEqual(self.console.restoration.count("voiceRestored"), 1)
+
+    def test_prompt_and_stale_speech_fail_with_restoration(self):
+        self.setup_service("ui")
+        self.desktop.reserve()
+        self.console.fault = "prompt"
+        with self.assertRaises(gui.PermissionPrompt):
+            self.desktop.call("before-work")
+        self.console.fault = None
+        self.desktop.restore()
+        self.setup_service("books")
+        self.desktop.reserve()
+        self.console.fault = "speech"
+        with self.assertRaises(ValueError):
+            self.desktop.exercise()
+        self.console.fault = None
+        self.desktop.restore()
+        self.assertTrue(self.desktop.restored)
+        self.assertEqual(self.console.library, [])
+
+    def test_fixture_mismatch_and_work_disconnect_latch_failure(self):
+        self.setup_service("books")
+        self.desktop.reserve()
+        book = {"id": "12345678-1234-1234-1234-123456789012",
+                "name": "12345678-1234-1234-1234-123456789012.epub", "sha256": "a" * 64}
+        self.desktop.binding["fixture"] = book
+        with self.assertRaises(ValueError):
+            self.desktop.call("stage", data=gui.wire.bytes_out(b"not the approved fixture"))
+        self.assertIsNone(self.console.book)
+        self.setup_service("ui")
+        self.desktop.reserve()
+        request = dict(self.desktop.work(broker.PROBE), attempt=ATTEMPT, challenge="d" * 32, timeout=10)
+        with self.assertRaises(broker.Refused):
+            self.service.work(request, lambda _: None, lambda: True)
+        self.assertTrue(self.console.stopped)
+        self.assertEqual(self.journal.load()["failure"], "work-interrupted")
+        self.desktop.restore()
+
+    def test_idle_guard_latches_and_restores_without_new_request(self):
+        self.setup_service("ui")
+        self.desktop.reserve()
+        self.console.lost = True
+        self.service.tick()
+        self.assertEqual(self.journal.load()["phase"], "restored")
+        self.assertEqual(self.journal.load()["failure"], "observation-refused")
+        self.console.lost = False
+        self.desktop.restore()
+        self.assertTrue(self.desktop.restored)
+
+    def test_nonempty_library_and_stale_frame_are_refused(self):
+        self.setup_service("books")
+        self.console.library = ["foreign"]
+        with self.assertRaises(ValueError):
+            self.desktop.reserve()
+            self.desktop.exercise()
+        self.assertEqual(self.console.library, ["foreign"])
+        self.setup_service("ui")
+        self.console.fault = "stale"
+        with self.assertRaises(ValueError):
+            self.desktop.reserve()
+        self.assertEqual(self.journal.load()["failure"], "stale-display")

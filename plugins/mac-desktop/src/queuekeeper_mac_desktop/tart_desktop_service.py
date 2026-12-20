@@ -1,0 +1,116 @@
+"""Prepare the operator-reviewed offline guest desktop service payload.
+
+Build only; this module never installs, contacts a VM or starts a service.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+
+from . import desktop_service, guest_desktop, tart_runner
+
+PAYLOAD = "desktop-service.json"
+INSTALLER = "install-desktop.py"
+APPROVAL = "desktop-service-approval.json"
+SHA = re.compile(r"[0-9a-f]{64}")
+SOURCE = Path(__file__).with_name("desktop_service.py")
+INSTALL_SOURCE = Path(__file__).with_name("desktop_install.py")
+BOOTSTRAP = Path(__file__).with_name("tart_guest.py")
+
+
+def approval(value):
+    if (not isinstance(value, dict) or set(value) != {"key", "payloadSha256", "installerSha256",
+                                                      "serviceSha256", "bootstrapSha256", "pythonSha256", "agentSha256"}
+            or any(not isinstance(digest, str) or not SHA.fullmatch(digest) for digest in value.values())):
+        raise ValueError("invalid private desktop service approval")
+    return value
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def write_new(path, raw):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as stream:
+        stream.write(raw)
+
+
+def build(directory, recipe, runner, python, python_sha256, agent_sha256, *, key=None):
+    guest_desktop.protocol(recipe)
+    if (not directory.is_dir() or directory.is_symlink() or directory.stat().st_uid != os.getuid()
+            or directory.stat().st_mode & 0o077 or recipe["runnerVersion"] != tart_runner.RUNNER_VERSION
+            or recipe["runnerPath"] != tart_runner.GUEST_PATH or not Path(python).is_absolute()
+            or not SHA.fullmatch(python_sha256) or not SHA.fullmatch(agent_sha256)):
+        raise ValueError("use a private directory and the approved current runner and guest Python")
+    native = tart_runner.artifact_bytes(runner)
+    if digest(native) != recipe["runnerSha256"]:
+        raise ValueError("runner artifact differs from approved recipe")
+    service, bootstrap, installer = SOURCE.read_bytes(), BOOTSTRAP.read_bytes(), INSTALL_SOURCE.read_bytes()
+    config = {"key": key or secrets.token_hex(32), "policy": recipe["desktop"],
+              "runner": {"path": recipe["runnerPath"], "sha256": digest(native)},
+              "python": {"path": python, "sha256": python_sha256},
+              "serviceSha256": digest(service), "bootstrapSha256": digest(bootstrap), "agentSha256": agent_sha256}
+    files = {"runner": native, "service.py": service, "bootstrap.py": bootstrap,
+             "config.json": desktop_service.canonical(config)}
+    payload = desktop_service.canonical({name: base64.b64encode(raw).decode("ascii") for name, raw in files.items()})
+    record = approval({"key": config["key"], "payloadSha256": digest(payload), "installerSha256": digest(installer),
+                       "serviceSha256": digest(service), "bootstrapSha256": digest(bootstrap),
+                       "pythonSha256": python_sha256, "agentSha256": agent_sha256})
+    for name, raw in ((PAYLOAD, payload), (INSTALLER, installer), (APPROVAL, desktop_service.canonical(record))):
+        write_new(directory / name, raw)
+    return {key: value for key, value in record.items() if key != "key"}
+
+
+def verify_materials(recipe, materials):
+    if "desktopService" not in recipe:
+        if materials and ({PAYLOAD, INSTALLER} & set(materials)):
+            raise ValueError("desktop service artifacts need a matching private desktop approval")
+        return
+    service = approval(recipe["desktopService"])
+    if (not materials or materials.get(PAYLOAD, {}).get("sha256") != service["payloadSha256"]
+            or materials.get(INSTALLER, {}).get("sha256") != service["installerSha256"]
+            or materials.get("tart-guest-agent", {}).get("sha256") != service["agentSha256"]):
+        raise ValueError("review the approved offline desktop service payload and installer")
+
+
+def verify_guest(recipe, endpoint):
+    service = approval(recipe["desktopService"])
+    challenge = os.urandom(16).hex()
+    request = guest_desktop.signed_request(recipe, {"operation": "status", "challenge": challenge})
+    result = endpoint([recipe["runnerPath"], "desktop-v1"], data=desktop_service.canonical(request),
+                      timeout=30, interactive=True, restoring=False)
+    if result.returncode or len(result.stdout) > desktop_service.LIMIT:
+        raise ValueError("protected desktop service unavailable")
+    reply = guest_desktop.signed_reply(recipe, json.loads(result.stdout))
+    guest_desktop.require(reply, challenge=challenge, protected=True, runnerSha256=recipe["runnerSha256"],
+                          serviceSha256=service["serviceSha256"], bootstrapSha256=service["bootstrapSha256"],
+                          pythonSha256=service["pythonSha256"], agentSha256=service["agentSha256"])
+    return reply.get("console")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("recipe", type=Path)
+    parser.add_argument("runner", type=Path)
+    parser.add_argument("--python", required=True)
+    parser.add_argument("--python-sha256", required=True)
+    parser.add_argument("--agent-sha256", required=True)
+    args = parser.parse_args()
+    try:
+        result = build(args.directory, json.loads(args.recipe.read_text()), args.runner,
+                       args.python, args.python_sha256, args.agent_sha256)
+        print(json.dumps(result, indent=2))
+        return 0
+    except (OSError, TypeError, KeyError, ValueError):
+        print("desktop service payload build refused", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

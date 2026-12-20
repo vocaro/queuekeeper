@@ -12,6 +12,8 @@ from . import tart_host as tart
 AGENT_PATH = "/Library/Application Support/Queuekeeper/tart-guest-agent"
 DAEMON_NAME = "org.queuekeeper.tart-guest-rpc.plist"
 FILES = {"agent": "tart-guest-agent", "python": "python.pkg", "xcode": "Xcode.xip"}
+DESKTOP_FILES = {"desktop-service": "desktop-service.json", "desktop-installer": "install-desktop.py"}
+ALL_FILES = FILES | DESKTOP_FILES
 # The upstream agent's RPC-only mode supports launchd. UserName drops the
 # daemon to the dedicated standard account without requiring a GUI login.
 DAEMON = plistlib.dumps({
@@ -32,7 +34,9 @@ def approved(directory, profile):
                 or info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise ValueError()
         value = json.loads(path.read_text())
-        if not isinstance(value, dict) or not {"agent"} <= set(value) <= set(FILES):
+        if not isinstance(value, dict) or not {"agent"} <= set(value) <= set(ALL_FILES):
+            raise ValueError()
+        if bool(set(value) & set(DESKTOP_FILES)) and not set(DESKTOP_FILES) <= set(value):
             raise ValueError()
         result = {}
         for key, entry in value.items():
@@ -45,7 +49,7 @@ def approved(directory, profile):
                 raise ValueError()
             with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
                 before = os.fstat(stream.fileno())
-                if not private_artifact(before):
+                if not private_artifact(before) or (key == "desktop-service" and before.st_mode & 0o077):
                     raise ValueError()
                 checksum = hashlib.sha256()
                 remaining = before.st_size
@@ -72,7 +76,7 @@ def identity(info):
 
 
 def public(artifacts):
-    return {FILES[key]: {"sha256": entry["sha256"], "size": entry["size"]}
+    return {ALL_FILES[key]: {"sha256": entry["sha256"], "size": entry["size"]}
             for key, entry in artifacts.items()} | {
                 DAEMON_NAME: {"sha256": hashlib.sha256(DAEMON).hexdigest(), "size": len(DAEMON)}
             }
@@ -80,7 +84,10 @@ def public(artifacts):
 
 def valid_public(value):
     if (not isinstance(value, dict) or not {FILES["agent"], DAEMON_NAME} <= set(value)
-            <= set(FILES.values()) | {DAEMON_NAME}):
+            <= set(ALL_FILES.values()) | {DAEMON_NAME}):
+        return False
+    desktop = set(value) & set(DESKTOP_FILES.values())
+    if desktop and desktop != set(DESKTOP_FILES.values()):
         return False
     if value[DAEMON_NAME] != {"sha256": hashlib.sha256(DAEMON).hexdigest(), "size": len(DAEMON)}:
         return False
@@ -93,7 +100,7 @@ def stage(artifacts, directory):
     """Copy verified bytes into an exclusive, otherwise empty private directory."""
     for key, entry in artifacts.items():
         source = Path(entry["path"])
-        destination = directory / FILES[key]
+        destination = directory / ALL_FILES[key]
         with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as incoming:
             before = os.fstat(incoming.fileno())
             if not private_artifact(before) or before.st_size != entry["size"]:
