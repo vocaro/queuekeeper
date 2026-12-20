@@ -12,6 +12,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- VoiceOver foreground hang guards resample load during command delivery and verification, allow the capped stretch when CPU saturation contradicts modest load, and keep stage timing evidence beside the foreground lease (vocaro/queuekeeper#43).
 - Slow native process censuses now retain host-level pending and completed diagnostics in `slow-census.jsonl`, and the developer process-listing probe supports `--native` and `--kernel-stack` for live investigation (vocaro/queuekeeper#76).
 - A timed-out process listing now returns unknown while a killed child that is still blocked in the kernel is reaped separately. Matching retries return unknown until that child leaves the kernel, and slow-listing diagnostics have their own three-second budget (vocaro/queuekeeper#76).
 - `qk farm vm setup` verifies the pinned Tart Developer ID using the inline codesign requirement syntax and reads restore-image metadata with a temporary ad-hoc signed Virtualization helper. Signature or compatibility failures still refuse setup (vocaro/queuekeeper#569).

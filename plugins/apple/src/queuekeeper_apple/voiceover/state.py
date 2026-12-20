@@ -6,7 +6,7 @@ VoiceOver inside either context; its inner restoration finishes before the outer
 No preference is written: a checked Command-F5 is sent only when a known state differs.
 
 Every bound is stretched by the host's load (#137): on another Mac at a load average near 200 a fixed
-5 s Command-F5 timed out, and the late key left VoiceOver on. A load under one per core beside a saturated CPU
+5 s Command-F5 timed out, and the late key left VoiceOver on. A modest load beside a saturated CPU
 is doubted and stretches by the limit (vocaro/queuekeeper#43). A transition that fails inside a
 preserved() scope is not yet uncertainty: the scope restores the original state, watches it stay
 there for a stretched settle window, and only an unverified restoration retains the lease.
@@ -41,6 +41,7 @@ MEASURED_KEPT = 50
 MEASURED_MARGIN = 3
 VOICEOVER = "/System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver"
 _CURRENT = contextvars.ContextVar("voiceover_lease", default=None)
+_STAGE_PATH = contextvars.ContextVar("voiceover_stage_path", default=None)
 READ = """ObjC.import('AppKit');
 var enabled = $.NSWorkspace.sharedWorkspace.isVoiceOverEnabled;
 if (typeof enabled !== 'boolean') { throw new Error('VoiceOver state is not a boolean'); }
@@ -63,17 +64,16 @@ class TransitionFailed(RuntimeError):
 
 def stretch_reading():
     """The reading this module's bounds stretch by now, as waiting.stretch_reading gives it, its factor at most
-    STRETCH_LIMIT and the limit itself when the load cannot be read or reads under one per core beside a saturated
+    STRETCH_LIMIT and the limit itself when the load cannot be read or reads alongside a saturated
     CPU: on 2026-11-12 worker's load read 10 or less on 10 cores, with the CPU 100% busy and the loads around
     it 490 to 630, and a 5 s Command-F5 bound ended KEY_LATE (vocaro/queuekeeper#43)."""
-    reading = waiting.stretch_reading()
+    reading = waiting.stretch_reading(foreground=True)
     factor = STRETCH_LIMIT if reading["load"] is None else min(STRETCH_LIMIT, reading["factor"])
     return {**reading, "factor": factor}
 
 
 def stretched(seconds, reading=None):
-    """seconds scaled by stretch_reading's factor, or by that of reading, a reading already taken: the one-minute
-    load average per core, as the tests' host_isolation.stretched scales theirs, at most STRETCH_LIMIT times."""
+    """seconds scaled by stretch_reading's factor, or by that of reading, a reading already taken: the recent peak load per core or CPU saturation, at most STRETCH_LIMIT times."""
     return seconds * (reading or stretch_reading())["factor"]
 
 
@@ -95,12 +95,12 @@ def measured(path, desired):
     return found[-MEASURED_KEPT:]
 
 
-def _keep_measurement(path, desired, seconds, reading):
+def _keep_measurement(path, desired, seconds, reading, *, bound, restoring):
     """Add one verified transition to path, keeping the file to a few times MEASURED_KEPT lines. A measurement that
     cannot be kept is lost, never a failure of the transition."""
     if path is None: return
     line = json.dumps({"at": reservations.now(), "to": desired, "seconds": round(seconds, 3),
-                       "factor": round(reading["factor"], 3), "load": reading.get("load")})
+                       "factor": round(reading["factor"], 3), "load": reading.get("load"), "reading": reading, "bound": bound, "restoring": restoring})
     try:
         with open(path, "a") as stream: stream.write(line + "\n")
         lines = path.read_text().splitlines()
@@ -111,6 +111,96 @@ def _keep_measurement(path, desired, seconds, reading):
     except OSError:
         pass
 
+
+
+def _stage_path(lease):
+    path = _measured_path(lease)
+    return path.with_name("voiceover-stages.jsonl") if path is not None else None
+
+
+def _stage_bound(stage, reading, path):
+    """Use up to three times the slowest recent successful command on this Mac."""
+    bound = stretched(WAIT, reading)
+    try:
+        lines = path.read_text().splitlines() if path is not None else []
+    except OSError:
+        lines = []
+    seconds = []
+    for line in lines:
+        try: item = json.loads(line)
+        except ValueError: continue
+        if (isinstance(item, dict) and item.get("stage") == stage and item.get("ok") is True
+                and isinstance(item.get("seconds"), (int, float))):
+            seconds.append(item["seconds"])
+    return min(WAIT * STRETCH_LIMIT, max(bound, MEASURED_MARGIN * max(seconds[-MEASURED_KEPT:], default=0)))
+
+
+def _keep_stage(path, stage, began, reading, bound, ok):
+    if path is None: return
+    item = {"at": reservations.now(), "stage": stage, "seconds": round(time.monotonic() - began, 3),
+            "bound": bound, "reading": reading, "ok": ok}
+    try:
+        with path.open("a") as stream: stream.write(json.dumps(item) + "\n")
+        lines = path.read_text().splitlines()
+        if len(lines) > 20 * MEASURED_KEPT:
+            staged = path.with_name(path.name + f".{os.getpid()}")
+            staged.write_text("\n".join(lines[-10 * MEASURED_KEPT:]) + "\n")
+            os.replace(staged, path)
+    except OSError:
+        pass
+
+
+class _Deadline:
+    """A stage never loses time already granted, and never exceeds its wall-clock ceiling."""
+    def __init__(self, seconds, reading, bound=None):
+        self.began = time.monotonic()
+        self.seconds = seconds
+        self.reading = reading
+        self.bound = max(stretched(seconds, reading), bound or 0)
+
+    def remaining(self):
+        reading = stretch_reading()
+        bound = stretched(self.seconds, reading)
+        if bound > self.bound:
+            self.bound, self.reading = bound, reading
+        return self.began + self.bound - time.monotonic()
+
+
+def _run(command, *, stage, timeout=None, check=False, reading=None):
+    """Communicate with one child, resampling its hang guard between short waits.
+
+    An explicit timeout belongs to an enclosing deadline. Never retry a command (especially a key).
+    """
+    path = _STAGE_PATH.get()
+    reading = reading or stretch_reading()
+    began = time.monotonic()
+    deadline = _Deadline(WAIT, reading, _stage_bound(stage, reading, path)) if timeout is None else None
+    bound = deadline.bound if deadline else timeout
+    ok = False
+    try:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            try:
+                while True:
+                    remaining = deadline.remaining() if deadline else began + timeout - time.monotonic()
+                    try:
+                        output, errors = process.communicate(timeout=max(0, min(0.25, remaining)))
+                        break
+                    except subprocess.TimeoutExpired:
+                        if remaining <= 0:
+                            error = subprocess.TimeoutExpired(command, deadline.bound if deadline else timeout)
+                            error.reading = deadline.reading if deadline else reading
+                            raise error
+            except BaseException:
+                process.kill()
+                process.wait()
+                raise
+            result = subprocess.CompletedProcess(command, process.returncode, output, errors)
+            if check: result.check_returncode()
+            ok = result.returncode == 0 or (stage == "pgrep" and result.returncode == 1 and not output.strip() and not errors)
+            return result
+    finally:
+        _keep_stage(path, stage, began, deadline.reading if deadline else reading,
+                    deadline.bound if deadline else bound, ok)
 
 def verification_bound(desired, reading, path=None):
     """(seconds, words): how long a transition to desired is watched for after its key, the larger of WAIT stretched
@@ -131,8 +221,7 @@ def verification_bound(desired, reading, path=None):
 def _public(timeout=None):
     """Public NSWorkspace.isVoiceOverEnabled, with exact boolean output and a bounded query."""
     try:
-        result = subprocess.run(["osascript", "-l", "JavaScript", "-e", READ],
-                                capture_output=True, text=True, timeout=stretched(WAIT) if timeout is None else timeout)
+        result = _run(["osascript", "-l", "JavaScript", "-e", READ], stage="public state", timeout=timeout)
         if result.returncode: raise UnknownState("Public VoiceOver state query failed")
         value = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
@@ -162,7 +251,7 @@ def _process(query):
 
 def _bounded(command):
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=stretched(WAIT))
+        result = _run(command, stage=command[0])
     except (OSError, subprocess.SubprocessError) as error:
         raise UnknownState(f"VoiceOver process could not be read: {error}") from error
     if result.stderr: raise UnknownState("VoiceOver process query reported an error")
@@ -180,22 +269,26 @@ def _read(public=None, running=None, *, wait=None, poll=POLL):
     public = public or _public
     running = running or (lambda: _process(_bounded))
     if not public(): return False
-    deadline = time.monotonic() + (stretched(WAIT) if wait is None else wait)
+    deadline = _Deadline(WAIT, stretch_reading()) if wait is None else None
+    end = time.monotonic() + (wait or 0)
     while True:
         if running(): return True
-        if time.monotonic() >= deadline: return False
+        if (deadline.remaining() if deadline else end - time.monotonic()) <= 0: return False
         time.sleep(poll)
 
 
 def _toggle():
     # Stretched: on a loaded Mac a fixed 5 s timed out and System Events delivered the key later (#137).
     reading = stretch_reading()
-    timeout = stretched(WAIT, reading)
     try:
-        subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 96 using {command down}'],
-                       check=True, capture_output=True, text=True, timeout=timeout)
+        _run(["osascript", "-e", 'tell application "System Events" to key code 96 using {command down}'],
+             stage="Command-F5", check=True, reading=reading)
     except subprocess.TimeoutExpired as error:
-        raise UnknownState(f"Command-F5 exceeded its {timeout:g}s bound ({waiting.stretch_words(reading)})") from error
+        decisive = getattr(error, "reading", reading)
+        words = waiting.stretch_words(decisive)
+        if error.timeout > stretched(WAIT, decisive):
+            words += "; increased by prior successful key durations"
+        raise UnknownState(f"Command-F5 exceeded its {error.timeout:g}s bound ({words})") from error
 
 
 class _Lease:
@@ -290,7 +383,9 @@ def _lease(owner, record):
 
 def _known(lease, reader, *, restoring=False):
     lease.check(restoring=restoring)
-    value = reader()
+    token = _STAGE_PATH.set(_stage_path(lease))
+    try: value = reader()
+    finally: _STAGE_PATH.reset(token)
     if type(value) is not bool:
         raise UnknownState("VoiceOver state is not a known boolean")
     lease.check(restoring=restoring)
@@ -309,7 +404,9 @@ def _ready_to_enable(lease, *, restoring=False, timeout=None):
         remaining = deadline - time.monotonic()
         if remaining <= 0: raise NotReady("VoiceOver enable-readiness query exceeded its bound")
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=remaining)
+            token = _STAGE_PATH.set(_stage_path(lease))
+            try: result = _run(command, stage=command[0], timeout=remaining)
+            finally: _STAGE_PATH.reset(token)
         except (OSError, subprocess.SubprocessError) as error:
             lease.check(restoring=restoring)
             raise UnknownState(f"VoiceOver enable readiness could not be read: {error}") from error
@@ -321,18 +418,20 @@ def _ready_to_enable(lease, *, restoring=False, timeout=None):
 
 
 def _wait_to_enable(lease, ready, *, restoring=False, wait=None, poll=POLL):
-    wait = stretched(QUIT_WAIT) if wait is None else wait
+    adaptive = _Deadline(QUIT_WAIT, stretch_reading()) if wait is None else None
+    wait = adaptive.bound if adaptive else wait
     deadline = time.monotonic() + wait
     while True:
         lease.check(restoring=restoring)
-        remaining = deadline - time.monotonic()
+        remaining = adaptive.remaining() if adaptive else deadline - time.monotonic()
+        if adaptive: wait = adaptive.bound
         if remaining <= 0:
             raise NotReady(f"VoiceOver is off but has not finished quitting within {wait:g}s; no enable key sent")
         value = ready(lease, restoring=restoring, timeout=min(stretched(WAIT), remaining))
         lease.check(restoring=restoring)
         if type(value) is not bool: raise UnknownState("VoiceOver enable readiness is not a known boolean")
         if value: return
-        time.sleep(min(poll, max(0, deadline - time.monotonic())))
+        time.sleep(min(poll, max(0, adaptive.remaining() if adaptive else deadline - time.monotonic())))
 
 
 def read(owner=None, *, record=None):
@@ -351,21 +450,28 @@ def _set(lease, desired, reader, toggle, *, restoring=False, wait=None, poll=POL
         if _known(lease, reader, restoring=restoring): return
     lease.check(restoring=restoring)
     try:
-        toggle()
+        token = _STAGE_PATH.set(_stage_path(lease))
+        try: toggle()
+        finally: _STAGE_PATH.reset(token)
         # A slow key command can outlast the conditions it started under. Sample at verification's start.
         reading, bound, path = (stretch_reading(), None, _measured_path(lease)) if wait is None else (None, None, None)
         if reading is not None: wait, bound = verification_bound(desired, reading, path)
         began = time.monotonic()
-        deadline = began + wait
+        deadline = _Deadline(WAIT, reading, wait) if reading is not None else None
         while True:
             try:
                 if _known(lease, reader, restoring=restoring) == desired:
-                    if reading is not None: _keep_measurement(path, desired, time.monotonic() - began, reading)
+                    if deadline is not None:
+                        _keep_measurement(path, desired, time.monotonic() - began, deadline.reading,
+                                          bound=deadline.bound, restoring=restoring)
                     return
             except UnknownState:
                 # A temporary query failure while the known transition settles is bounded.
                 pass
-            if time.monotonic() >= deadline:
+            if (deadline.remaining() if deadline else began + wait - time.monotonic()) <= 0:
+                if deadline and deadline.bound > wait:
+                    wait = deadline.bound
+                    bound = waiting.stretch_words(deadline.reading)
                 evidence = f" ({bound})" if bound is not None else ""
                 raise UnknownState(f"VoiceOver did not reach {'on' if desired else 'off'} within {wait:g}s{evidence}")
             time.sleep(poll)
@@ -380,13 +486,23 @@ def _set(lease, desired, reader, toggle, *, restoring=False, wait=None, poll=POL
         raise TransitionFailed(f"VoiceOver transition was not verified; foreground lease retained: {said}") from error
 
 
-def _steady(lease, desired, reader, *, wait, poll=POLL):
-    """Whether desired holds at every read for wait seconds: a key that arrives late shows here."""
-    deadline = time.monotonic() + wait
-    while True:
-        if _known(lease, reader, restoring=True) != desired: return False
-        if time.monotonic() >= deadline: return True
-        time.sleep(min(poll, max(0, deadline - time.monotonic())))
+def _steady(lease, desired, reader, *, wait=None, poll=POLL):
+    """Whether desired holds through the settling window: a key that arrives late shows here."""
+    reading = stretch_reading()
+    deadline = _Deadline(SETTLE, reading) if wait is None else None
+    began = time.monotonic()
+    ok = False
+    try:
+        while True:
+            if _known(lease, reader, restoring=True) != desired: return False
+            remaining = deadline.remaining() if deadline else began + wait - time.monotonic()
+            if remaining <= 0:
+                ok = True
+                return True
+            time.sleep(min(poll, remaining))
+    finally:
+        _keep_stage(_stage_path(lease), "restoration settle", began, deadline.reading if deadline else reading,
+                    deadline.bound if deadline else wait, ok)
 
 
 def _restore(lease, original, reader, toggle, *, settle, attempts=None):
@@ -398,7 +514,7 @@ def _restore(lease, original, reader, toggle, *, settle, attempts=None):
     for _ in range(RESTORE_ATTEMPTS if attempts is None else attempts):
         try:
             _set(lease, original, reader, toggle, restoring=True)
-            if not settle or _steady(lease, original, reader, wait=stretched(SETTLE)): return
+            if not settle or _steady(lease, original, reader): return
             error = UnknownState(f"VoiceOver left its original {'on' if original else 'off'} after restoration")
         except (TransitionFailed, UnknownState) as failure:
             # A restoration key that failed may also arrive late: watch the next attempt settle.

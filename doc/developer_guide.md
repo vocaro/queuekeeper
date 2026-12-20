@@ -3583,9 +3583,11 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   user's VoiceOver process within a stretched 5 seconds. `set_enabled` sends Command-F5 through System
   Events only when the state differs, and before an ON key waits up to 20 seconds for a quitting
   VoiceOver to finish. Every bound stretches with the one-minute load per core, up to
-  `state.STRETCH_LIMIT` (24) times; a load under one per core with the CPU 95% or more busy is doubted and
-  stretched fully. A Command-F5 timeout reports the reading taken just before the command. A timeout
-  waiting for VoiceOver to reach the requested state reports the reading used for that verification bound.
+  `state.STRETCH_LIMIT` (24) times; CPU 95% or more busy permits the full stretch even at modest load. Command delivery and verification
+  resample the load while waiting and retain the largest bound they have granted. Each command records its
+  elapsed time, bound and reading in `voiceover-stages.jsonl` beside the device record; successful command
+  timings can increase a future bound, up to the same ceiling. A timeout reports the reading that decided
+  its bound.
 - **`preserved(owner, target=None, settle=False)`** captures the state under the checked lease and
   restores it on every exit. A failed transition inside it raises `TransitionFailed`, restores under the
   same lease, and watches for `state.SETTLE` (5 seconds, stretched) so a late key is seen and undone, up

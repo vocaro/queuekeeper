@@ -49,20 +49,20 @@ class PublicReadTests(unittest.TestCase):
 
     def test_only_exact_public_boolean_output_is_accepted(self):
         for output, expected in [("true\n", True), ("false\n", False)]:
-            with self.subTest(output), patch.object(state.subprocess, "run", return_value=
+            with self.subTest(output), patch.object(state, "_run", return_value=
                     subprocess.CompletedProcess([], 0, output)) as command:
                 self.assertIs(state._public(), expected)
                 self.assertEqual(command.call_args.args[0][:3], ["osascript", "-l", "JavaScript"])
                 self.assertIn("isVoiceOverEnabled", command.call_args.args[0][-1])
-                self.assertEqual(command.call_args.kwargs["timeout"], state.WAIT)
+                self.assertIsNone(command.call_args.kwargs["timeout"])
         for output in ['"true"', "1", "0", "null", "undefined", "", "false\nwarning", "{}"]:
-            with self.subTest(output), patch.object(state.subprocess, "run", return_value=
+            with self.subTest(output), patch.object(state, "_run", return_value=
                     subprocess.CompletedProcess([], 0, output)), self.assertRaises(state.UnknownState):
                 state._public()
         for error in [OSError("missing"), subprocess.TimeoutExpired("osascript", state.WAIT)]:
-            with self.subTest(error), patch.object(state.subprocess, "run", side_effect=error), \
+            with self.subTest(error), patch.object(state, "_run", side_effect=error), \
                     self.assertRaises(state.UnknownState): state._read()
-        with patch.object(state.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "true")), \
+        with patch.object(state, "_run", return_value=subprocess.CompletedProcess([], 1, "true")), \
                 self.assertRaises(state.UnknownState): state._read()
 
 
@@ -73,7 +73,7 @@ class StaleKeyTests(unittest.TestCase):
 
     def test_on_with_voiceovers_process_reads_on(self):
         run, calls = system(processes=["4242"])
-        with patch.object(state.subprocess, "run", side_effect=run):
+        with patch.object(state, "_run", side_effect=run):
             self.assertIs(state._read(), True)
         self.assertEqual([command[0] for command, _ in calls], ["osascript", "pgrep", "ps"])
         self.assertEqual(calls[2][0], ["ps", "-p", "4242", "-o", "comm="])
@@ -82,13 +82,13 @@ class StaleKeyTests(unittest.TestCase):
         # The getter says on and no VoiceOver runs: the key an AppleScript quit left. Before #137 this read on,
         # so the next run sent no Command-F5 and every session skipped.
         run, calls = system(processes=())
-        with patch.object(state, "WAIT", 0.2), patch.object(state.subprocess, "run", side_effect=run):
+        with patch.object(state, "WAIT", 0.2), patch.object(state, "_run", side_effect=run):
             self.assertIs(state._read(), False)
         self.assertIn("pgrep", [command[0] for command, _ in calls])
 
     def test_off_reads_off_without_a_process_query(self):
         run, calls = system(public="false\n", processes=["4242"])
-        with patch.object(state.subprocess, "run", side_effect=run):
+        with patch.object(state, "_run", side_effect=run):
             self.assertIs(state._read(), False)
         self.assertEqual([command[0] for command, _ in calls], ["osascript"])
 
@@ -103,7 +103,7 @@ class StaleKeyTests(unittest.TestCase):
             self.assertIs(state._read(public=lambda: True, running=lambda: False), False)
             self.assertGreaterEqual(clock[0], state.WAIT)
         run, _ = system(processes=["4242"], comm="/tmp/VoiceOver")
-        with patch.object(state.subprocess, "run", side_effect=run), self.assertRaises(state.UnknownState):
+        with patch.object(state, "_run", side_effect=run), self.assertRaises(state.UnknownState):
             state._read()
 
 
@@ -118,7 +118,7 @@ class StretchTests(unittest.TestCase):
     def test_a_low_load_beside_a_saturated_cpu_stretches_to_the_limit(self):
         # worker on 2026-11-12: a 5 s Command-F5 bound ended KEY_LATE with the load at or below 10 on 10 cores,
         # the CPU 100% busy and the load around it 490 to 630 (vocaro/queuekeeper#43).
-        for load, busy, expected in [(7.45, 100.0, 5 * state.STRETCH_LIMIT), (10, 99.0, 5),
+        for load, busy, expected in [(7.45, 100.0, 5 * state.STRETCH_LIMIT), (10, 99.0, 120),
                                      (7.45, 50.0, 5), (7.45, None, 5), (250, 100.0, 5 * state.STRETCH_LIMIT)]:
             state.waiting.forget_loads()
             with self.subTest(load=load, busy=busy), patch.object(state.os, "getloadavg", return_value=(load,) * 3), \
@@ -128,14 +128,14 @@ class StretchTests(unittest.TestCase):
                 self.assertEqual(state.stretch_reading()["factor"], expected / 5)
 
     def test_a_command_f5_timeout_reports_the_reading_taken_when_the_key_was_sent(self):
-        def timed_out(command, *, timeout, **_):
-            self.assertEqual(timeout, 120)
-            raise subprocess.TimeoutExpired(command, timeout)
+        def timed_out(command, *, reading, **_):
+            self.assertEqual(state.stretched(state.WAIT, reading), 120)
+            raise subprocess.TimeoutExpired(command, 120)
         lease = type("Lease", (), {"check": lambda self, restoring=False: None, "scopes": [[]]})()
         with patch.object(state.os, "getloadavg", side_effect=[(7.45,) * 3]), \
                 patch.object(state.os, "cpu_count", return_value=10), \
                 patch.object(state.waiting, "busy_now", side_effect=[100.0]), \
-                patch.object(state.subprocess, "run", side_effect=timed_out), \
+                patch.object(state, "_run", side_effect=timed_out), \
                 self.assertRaises(state.TransitionFailed) as failed:
             state._set(lease, False, lambda: True, state._toggle)
         evidence = ("Command-F5 exceeded its 120s bound (stretched 24 times, by a one-minute load of 7.45 on 10 cores "
@@ -229,10 +229,67 @@ class StretchTests(unittest.TestCase):
             state.waiting.forget_loads()
             with self.subTest(load=load), patch.object(state.os, "getloadavg", return_value=load), \
                     patch.object(state.os, "cpu_count", return_value=10), \
-                    patch.object(state.subprocess, "run") as command:
+                    patch.object(state, "_run") as command:
                 state._toggle()
             self.assertIn("key code 96 using {command down}", command.call_args.args[0][-1])
-            self.assertAlmostEqual(command.call_args.kwargs["timeout"], expected)
+            self.assertAlmostEqual(state.stretched(state.WAIT, command.call_args.kwargs["reading"]), expected)
+
+
+class AdaptiveStageTests(unittest.TestCase):
+    def setUp(self):
+        idle(self)
+
+    def test_saturated_modest_load_after_the_key_extends_verification(self):
+        clock = [0.0]
+        lease = type("Lease", (), {"check": lambda self, restoring=False: None, "scopes": [[]]})()
+        def sleep(seconds): clock[0] += seconds
+        with patch.object(state.os, "getloadavg", return_value=(15,) * 3), \
+                patch.object(state.os, "cpu_count", return_value=10), \
+                patch.object(state.waiting, "busy_now", side_effect=lambda: 100 if clock[0] >= 2 else 25), \
+                patch.object(state.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(state.time, "sleep", side_effect=sleep):
+            state._set(lease, False, lambda: clock[0] < 20, lambda: None, poll=1)
+        self.assertEqual(clock[0], 20)
+        self.assertEqual(lease.scopes, [[]])
+
+    def test_one_command_survives_increasing_load_and_a_hang_still_stops(self):
+        for completes in (True, False):
+            with self.subTest(completes=completes):
+                state.waiting.forget_loads()
+                clock = [0.0]
+                with patch.object(state.os, "getloadavg", return_value=(15,) * 3), \
+                        patch.object(state.os, "cpu_count", return_value=10), \
+                        patch.object(state.waiting, "busy_now", side_effect=lambda: 100 if clock[0] >= 2 else 25), \
+                        patch.object(state.time, "monotonic", side_effect=lambda: clock[0]), \
+                        patch.object(state.subprocess, "Popen") as started:
+                    process = started.return_value.__enter__.return_value
+                    process.returncode = 0
+                    def communicate(timeout):
+                        clock[0] += timeout
+                        if completes and clock[0] >= 20: return "", ""
+                        raise subprocess.TimeoutExpired("key", timeout)
+                    process.communicate.side_effect = communicate
+                    if completes:
+                        self.assertEqual(state._run(["key"], stage="Command-F5").returncode, 0)
+                        self.assertEqual(clock[0], 20)
+                        process.kill.assert_not_called()
+                    else:
+                        with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                            state._run(["key"], stage="Command-F5")
+                        self.assertEqual(failure.exception.timeout, 120)
+                        self.assertEqual(failure.exception.reading["busy"], 100)
+                        self.assertEqual(clock[0], 120)
+                        process.kill.assert_called_once()
+                    started.assert_called_once()
+
+    def test_only_successful_matching_stage_measurements_increase_the_bound(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / "voiceover-stages.jsonl"
+        reading = {"load": 1, "peak": 1, "cores": 10, "busy": 2, "factor": 1}
+        path.write_text('{"stage":"Command-F5","seconds":8,"ok":true}\n{"stage":"Command-F5","seconds":100,"ok":false}\n{"stage":"public state","seconds":30,"ok":true}\n')
+        self.assertEqual(state._stage_bound("Command-F5", reading, path), 24)
+        self.assertEqual(state._stage_bound("public state", reading, path), 90)
+        self.assertEqual(state._stage_bound("pgrep", reading, path), 5)
 
 
 class ReadinessQueryTests(unittest.TestCase):
@@ -249,7 +306,7 @@ class ReadinessQueryTests(unittest.TestCase):
     def test_absence_is_readiness_only_for_current_user_and_exact_empty_success(self):
         result = subprocess.CompletedProcess([], 1, "", "")
         with patch.object(state.os, "getuid", return_value=501), \
-             patch.object(state.subprocess, "run", return_value=result) as command:
+             patch.object(state, "_run", return_value=result) as command:
             self.assertIs(state._ready_to_enable(self.lease), True)
         self.assertEqual(command.call_args.args[0], ["pgrep", "-u", "501", "-x", "VoiceOver"])
         self.assertGreater(command.call_args.kwargs["timeout"], 0)
@@ -258,7 +315,7 @@ class ReadinessQueryTests(unittest.TestCase):
     def test_recognized_process_means_not_ready_and_every_query_checks_the_lease(self):
         results = [subprocess.CompletedProcess([], 0, "123\n", ""),
                    subprocess.CompletedProcess([], 0, state.VOICEOVER + "\n", "")]
-        with patch.object(state.subprocess, "run", side_effect=results) as command, \
+        with patch.object(state, "_run", side_effect=results) as command, \
              patch.object(self.lease, "check", wraps=self.lease.check) as checked:
             self.assertIs(state._ready_to_enable(self.lease), False)
         self.assertEqual(command.call_count, 2)
@@ -271,26 +328,26 @@ class ReadinessQueryTests(unittest.TestCase):
                        subprocess.CompletedProcess([], 0, "", ""),
                        subprocess.CompletedProcess([], 0, "not-a-pid", ""),
                        subprocess.CompletedProcess([], 2, "", "")]:
-            with self.subTest(result), patch.object(state.subprocess, "run", return_value=result), \
+            with self.subTest(result), patch.object(state, "_run", return_value=result), \
                     self.assertRaises(state.UnknownState): state._ready_to_enable(self.lease)
         for process in [subprocess.CompletedProcess([], 0, "/tmp/VoiceOver", ""),
                         subprocess.CompletedProcess([], 0, state.VOICEOVER, "query error")]:
-            with self.subTest(process), patch.object(state.subprocess, "run", side_effect=[
+            with self.subTest(process), patch.object(state, "_run", side_effect=[
                     subprocess.CompletedProcess([], 0, "123", ""), process]), \
                     self.assertRaises(state.UnknownState): state._ready_to_enable(self.lease)
-        with patch.object(state.subprocess, "run", side_effect=subprocess.TimeoutExpired("pgrep", 5)), \
+        with patch.object(state, "_run", side_effect=subprocess.TimeoutExpired("pgrep", 5)), \
                 self.assertRaises(state.UnknownState): state._ready_to_enable(self.lease)
 
     def test_a_process_ending_between_queries_needs_fresh_absence_confirmation(self):
-        with patch.object(state.subprocess, "run", side_effect=[
+        with patch.object(state, "_run", side_effect=[
                 subprocess.CompletedProcess([], 0, "123", ""), subprocess.CompletedProcess([], 1, "", "")]):
             self.assertIs(state._ready_to_enable(self.lease), False)
-        with patch.object(state.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
+        with patch.object(state, "_run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             self.assertIs(state._ready_to_enable(self.lease), True)
 
     def test_readiness_allows_only_the_same_scope_to_restore_its_own_exact_uncertainty(self):
         self.lease.uncertain("owned transition failure")
-        with patch.object(state.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")) as query:
+        with patch.object(state, "_run", return_value=subprocess.CompletedProcess([], 1, "", "")) as query:
             self.assertIs(state._ready_to_enable(self.lease, restoring=True), True)
             with self.assertRaises(devices.Refused): state._ready_to_enable(self.lease)
         self.assertEqual(query.call_count, 1)
@@ -304,7 +361,7 @@ class ReadinessQueryTests(unittest.TestCase):
             self.record.reserve(devices.FOREGROUND, owner="other", revision=entry["revision"] + 1,
                                 purpose="new holder", release_by=entry["expectedReleaseBy"])
             return subprocess.CompletedProcess([], 0, "123", "")
-        with patch.object(state.subprocess, "run", side_effect=replaced) as command, \
+        with patch.object(state, "_run", side_effect=replaced) as command, \
                 self.assertRaises(devices.Refused): state._ready_to_enable(self.lease)
         self.assertEqual(command.call_count, 1)
 
