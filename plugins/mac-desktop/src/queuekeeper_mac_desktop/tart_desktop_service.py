@@ -12,7 +12,7 @@ import re
 import secrets
 import sys
 
-from . import desktop_service, guest_desktop, tart_runner
+from . import desktop_service, guest_desktop, tart_picker, tart_runner
 
 PAYLOAD = "desktop-service.json"
 INSTALLER = "install-desktop.py"
@@ -55,8 +55,15 @@ def build(directory, recipe, runner, python, python_sha256, agent_sha256, *, key
               "runner": {"path": recipe["runnerPath"], "sha256": digest(native)},
               "python": {"path": python, "sha256": python_sha256},
               "serviceSha256": digest(service), "bootstrapSha256": digest(bootstrap), "agentSha256": agent_sha256}
-    files = {"runner": native, "service.py": service, "bootstrap.py": bootstrap,
-             "config.json": desktop_service.canonical(config)}
+    files = {"runner": native, "service.py": service, "bootstrap.py": bootstrap}
+    if recipe["desktop"]["mode"] == "picker":
+        picker = json.loads(tart_picker.payload(recipe["pickerArtifact"]))
+        if picker["manifest"]["version"] != tart_picker.PICKER_VERSION:
+            raise ValueError("the protected broker requires a command-capable picker artifact")
+        config["pickerManifest"] = picker["manifest"]
+        files.update({"picker.app/" + name: base64.b64decode(raw, validate=True)
+                      for name, raw in picker["data"].items()})
+    files["config.json"] = desktop_service.canonical(config)
     payload = desktop_service.canonical({name: base64.b64encode(raw).decode("ascii") for name, raw in files.items()})
     record = approval({"key": config["key"], "payloadSha256": digest(payload), "installerSha256": digest(installer),
                        "serviceSha256": digest(service), "bootstrapSha256": digest(bootstrap),
@@ -90,6 +97,8 @@ def verify_guest(recipe, endpoint):
     guest_desktop.require(reply, challenge=challenge, protected=True, runnerSha256=recipe["runnerSha256"],
                           serviceSha256=service["serviceSha256"], bootstrapSha256=service["bootstrapSha256"],
                           pythonSha256=service["pythonSha256"], agentSha256=service["agentSha256"])
+    if recipe["desktop"]["mode"] == "picker":
+        guest_desktop.require(reply, pickerManifest=recipe["pickerArtifact"]["manifest"])
     return reply.get("console")
 
 

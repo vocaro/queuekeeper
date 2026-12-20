@@ -4092,6 +4092,9 @@ candidate, prepare a private service payload using the actual approved guest
 Python executable path and SHA-256 from the reviewed Python runtime, and the
 approved Tart agent SHA-256. Use the guest's canonical root-owned Python
 executable path, not a user-managed shim. The tool builds local artifacts only.
+For a picker recipe, build and approve the qk-picker-2 artifact below first,
+then include `pickerArtifact` in the recipe before building this payload.
+The payload pins the complete root-owned picker bundle as well as the runner.
 
 ```sh
 settings="$HOME/Library/Application Support/queuekeeper"
@@ -4160,10 +4163,16 @@ visible display. It restores original voice and focus when independently safe,
 checks that the preconfigured notification state stayed intact and releases
 only its own display assertion. Any prompt or guard loss gives no verdict.
 
-Books and pre-consent picker qualification still require their distinct
-application observations. Use only the approved pilot procedure; an unknown
-Books library, sign-in/sync state, published speech source or Documents consent
-refuses before unsafe input or import.
+Books and pre-consent picker profiles currently refuse before native mutation.
+The protected Books diagnostic may show a scoped sign-in or sign-out menu
+indicator and a readable VoiceOver publication. The entire library and both
+sync settings remain unknown. VoiceOver's last phrase alone cannot establish
+that the intended book just spoke. The picker has no documented preflight for
+undetermined Documents consent, and the grant-free baseline cannot use the
+authorized Accessibility notification observer. A completed picker exchange
+with synthetic console facts cannot qualify that baseline. The specific
+[guest desktop runner limitations](developer_guide.md#guest-desktop-runner)
+need resolution before these profiles can be enabled.
 
 
 Use disposable test equipment and a dedicated standard login with a synthetic home.
@@ -4212,11 +4221,17 @@ and requires explicit apply for delivery into the managed, disconnected candidat
 at `/Users/qk-test/.qk-picker/qk-picker.app`. The receiver rechecks the installed
 manifest, code signature and dependencies during qualification and every attempt.
 An interrupted incomplete bundle refuses a repeat; prepare a new owned candidate.
-The fixture app is intended for
-a dedicated disconnected guest console and receives its synthetic file and
-challenge from a driver. It measures actual panel actions within its own process.
-It does not establish untouched Documents consent or qualify a desktop profile;
-the protected service and independent consent observation are still outstanding.
+For the protected service, the payload also delivers a root-owned, reviewed
+copy of the qk-picker-2 app. The broker's pipe binds each interactive command
+to the attempt, lease, fixture and challenge. The app observes its actual
+panel completion and rechecks the synthetic file. A remote panel that refuses
+app-local selection gives a bounded refusal. The previous one-shot harness
+remains available for attended comparison. The native guard must independently
+establish untouched Documents consent and notification suppression before the
+broker starts the picker. These observations are currently unavailable without
+the forbidden privacy changes or grants, so the packaged native picker refuses
+reservation. Record the unsupported result in the physical comparison rather
+than installing a permissive helper.
 
 For a successful comparison, set `gui` to true and `network` to `none` in the
 [baseline recipe](#preparing-and-qualifying-a-tart-baseline). Add a `desktop` object

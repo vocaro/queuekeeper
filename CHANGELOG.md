@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- The optional qk-picker-2 guest fixture adds a challenged private command channel, root-owned delivery in the approved desktop service payload and exclusive scratch file staging with journaled identity checks. The hardened console helper can inspect VoiceOver's published phrase and cursor and the Books Account menu. Picker consent and grant-free notification observation, complete Books library state and speech attribution remain unavailable, so these native profiles still refuse before reservation (vocaro/queuekeeper#586).
+
 - The optional qk-cli-5 desktop service has a reviewed offline payload and attended guest installer. Its authenticated broker owns a durable lease and restoration journal, and its hardened console helper observes actual target, Accessibility, Automation and advancing capture frames for supported authorized UI profiles. Existing CLI profiles remain optional and compatible. Books and pre-consent picker observations and real qualification remain pending (vocaro/queuekeeper#586).
 
 - The optional `queuekeeper_mac_desktop.tart_picker` build tool creates the instrumented guest picker app and its signed bundle manifest for operator review. A separate picker recipe can pin the artifact for managed `--prepare-runner` delivery and per-attempt identity checks. Its in-process observations require cancellation of Documents and confirm the exact synthetic scratch file after selection. Driver integration and real pre-consent qualification remain outstanding (vocaro/queuekeeper#586).

@@ -76,6 +76,23 @@ func rejects(_ operation: () throws -> Void) {
     do { try operation(); fatalError("unsafe picker observation accepted") }
     catch is PickerError {} catch { fatalError("unexpected picker error") }
 }
+func command(_ operation: String, _ challenge: String, _ fixture: PickerBook?) -> PickerCommand {
+    PickerCommand(attempt: request.attempt, lease: request.lease,
+                  challenge: String(repeating: challenge, count: 32), operation: operation, fixture: fixture)
+}
+var session = PickerSession()
+rejects { try session.accept(command("stage", "1", request.fixture)) }
+try session.accept(command("ready", "1", nil))
+rejects { try session.accept(command("stage", "1", request.fixture)) }
+try session.accept(command("stage", "2", request.fixture))
+rejects { try session.accept(command("select", "3", request.fixture)) }
+rejects { try session.accept(command("open-documents", "3", nil)) }
+try session.accept(command("open-documents", "3", request.fixture))
+try session.accept(command("cancel", "4", request.fixture))
+try session.accept(command("open-scratch", "5", request.fixture))
+try session.accept(command("select", "6", request.fixture))
+try session.accept(command("restore", "7", request.fixture))
+precondition(session.phase == "restore")
 var observations = PickerObservations()
 rejects { try observations.scratchCompleted(selection: file.url, file: file, directoryUnchanged: true) }
 rejects { try observations.documentsCompleted(canceled: false, selection: file.url, directoryUnchanged: true) }

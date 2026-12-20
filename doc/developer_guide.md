@@ -1933,21 +1933,78 @@ managed `--prepare-runner` plan validates the bundle and stages its exact files
 through the same disconnected agent channel. It cannot overwrite an existing
 bundle or certify a partial installation. Receiver qualification and each
 attempt verify the installed manifest, code signature and system dependencies.
-The app requires the disconnected standard test console, a challenged request and
-the exact private scratch EPUB at `~/.qk-desktop/LEASE/scratch/ID.epub`.
-It opens its own Documents panel and records cancellation with no import, then
-opens its own scratch panel and accepts only the verified file identity. The file
-is measured again after actual selection before the app records an in-memory
-import. It reads no Documents files and requests no privacy grants. The fixture
-deliberately reports Documents consent as unknown. It does not supply the
-protected service, synthesize a selection, or establish the continuous desktop
-guard. The future service must provide these conditions and independently bind
-its operation observations to the parent supervisor. The current fixture is an
-interactive in-process harness for the eventual physical comparison, independent
-of the packaged CLI lane.
+The qk-picker-2 app additionally accepts bounded commands on an inherited pipe
+opened by the root broker. Its attempt, lease, fixture and fresh challenges
+are bound to one exclusive in-process state machine. The protected desktop
+payload includes a second root-owned copy of the reviewed bundle with its
+complete manifest. The daemon verifies the bundle's root ownership, exact
+file digests and hardened signature; the authenticated status binds that
+manifest to the parent's recipe. The broker forwards commands and validates
+replies independently of project code. Its scratch helper runs as the
+standard user, creates a private lease directory and one exclusive regular
+file using parent-relative, no-follow opens, and records the verified
+file's device and inode in the root journal. Restoration checks that same
+identity and digest before unlinking, and an absent verified file can be
+confirmed again. An interrupted staging operation with unknown file identity
+requires clone disposal.
 
-Use `mac_desktop.test_tart_picker` for the fixture build and controlled file,
-cancellation and selection state checks. It does not launch either picker panel.
+The picker opens a Documents panel, invokes cancellation and requires the
+actual cancellation completion before opening the scratch panel. The positive
+panel permits only its verified candidate. AppKit's selected URLs are
+read-only. The driver attempts selection with an app-local event directed to
+the owning key panel, requires the exact selected URL, calls OK and verifies
+the actual completion and fixture again. It refuses unsupported panel behavior
+or timeout. The harness reads no Documents files and requests no privacy
+grants. Its one-shot comparison mode is retained. Apple documents that
+macOS draws Open panels in a separate process and adds access according to
+user selection. Consequently an app-local selection event may not work on
+a particular system build, and the panel's observation alone does not
+establish the separate responsible process or pre-existing Documents consent.
+See [NSOpenPanel](https://developer.apple.com/documentation/appkit/nsopenpanel)
+and [accessing files from the macOS App Sandbox](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
+
+The native broker refuses picker reservation before launching the app because
+there is no supported scoped preflight for the undetermined Documents privacy
+consent decision. A direct Documents access could itself change consent or
+raise a prompt. The authorized-UI Focus observer also uses Accessibility,
+which the separate pre-consent baseline must leave unapproved. Do not use the
+private TCC database or grant Accessibility to establish those facts. An
+independently approved observer that can establish untouched consent,
+notification suppression and responsible remote-panel ownership without
+changing permissions is required before the native picker can be enabled.
+The production driver and supervisor are exercised together with a synthetic
+native observation boundary, which cannot qualify a live profile.
+
+For Books, an authenticated diagnostic reads the recognized Account menu
+in the identified system Books app when it is the guarded console target.
+A sign-in or sign-out indicator is scoped to that menu. Books uses separate
+account and iCloud synchronization settings, and hidden purchases can be
+omitted from its library view. A visible empty grid cannot verify the entire
+library. The installed Books app exposes no scripting dictionary for library,
+account or sync state. See [Books sign-in](https://support.apple.com/en-ca/guide/books/ibkf3a2b450-d05f-419e-8fe0-fa1ae7da6048/9.0/mac/27),
+[Books iCloud synchronization](https://support.apple.com/en-euro/guide/icloud/-mm3941ae3362/icloud)
+and [hidden purchases](https://support.apple.com/en-ca/guide/books/ibks888f2d84/mac).
+The native reservation therefore refuses the Books profile before staging or
+import. A supported, independent observer or an explicitly reviewed change
+to the library contract is needed to establish all required library facts.
+
+VoiceOver's published scripting interface exposes `last phrase` / `content`
+and `vo cursor` / `bounds`. The helper can read those properties with a
+noninteracting Apple event to the identified system VoiceOver process, after
+checking automation permission without prompting. The publication contains
+no independently attributable book ID or timestamp. The freshness decision
+requires a changed actual phrase, same VoiceOver PID and start identity,
+observed navigation, cursor containment and an uninterrupted target guard.
+Raw speech stays in the helper; status only says whether publication could
+be read. Until the Books guard can establish the intended book and safe
+navigation, that decision cannot publish qualified speech. See Apple's
+[VoiceOver last spoken phrase guide](https://support.apple.com/guide/voiceover/repeat-copy-or-save-the-last-spoken-phrase-vo2725/mac).
+
+Use `mac_desktop.test_tart_picker`, `mac_desktop.test_desktop_native`,
+`mac_desktop.test_desktop_service` and `mac_desktop.test_desktop_install` for
+compiled native code, real private scratch operations, challenged picker
+commands, protected payload delivery and controlled broker/parent
+interaction. These tests use no GUI or deployed service.
 
 Use `mac_desktop.test_guest_desktop`, `mac_desktop.test_tart_baseline` and
 `mac_desktop.test_tart_attempt` for the synthetic protocol and failure cases. Real

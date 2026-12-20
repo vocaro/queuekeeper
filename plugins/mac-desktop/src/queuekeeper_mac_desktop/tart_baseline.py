@@ -90,6 +90,10 @@ def recipe_at(directory, profile):
                 or value["runnerPath"] != tart_runner.GUEST_PATH or info.st_mode & 0o077):
             raise ValueError("protected desktop service requires the current private desktop recipe")
         tart_desktop_service.approval(value["desktopService"])
+        if value["desktop"]["mode"] == "picker":
+            picker = value.get("pickerArtifact")
+            if not picker or tart_picker.approved(picker)["version"] != tart_picker.PICKER_VERSION:
+                raise ValueError("protected picker baseline needs the current command-capable picker artifact")
     elif "desktop" in value and value["runnerVersion"] == tart_runner.RUNNER_VERSION:
         raise ValueError("approve the protected desktop service for the packaged desktop runner")
     if "pickerArtifact" in value:

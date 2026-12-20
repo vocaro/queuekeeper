@@ -1,10 +1,12 @@
 """Offline service packaging and attended installer logic in private directories."""
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import host_isolation
 from queuekeeper_mac_desktop import desktop_install, desktop_service, tart_desktop_service, tart_runner, tart_bootstrap
@@ -72,6 +74,46 @@ class Installation(unittest.TestCase):
             self.assertFalse(active)
             self.assertFalse(installed.exists())
             self.assertFalse(state.exists())
+
+    def test_protected_picker_bundle_is_part_of_payload_and_removed_with_it(self):
+        with tempfile.TemporaryDirectory(prefix="qk-desktop-picker-install-") as folder:
+            root = Path(folder).resolve()
+            artifact = root / tart_runner.RUNNER_VERSION
+            artifact.write_bytes(b"native fixture")
+            artifact.chmod(0o600)
+            files = {name: name.encode() for name in desktop_service.PICKER_FILES}
+            manifest = {"version": "qk-picker-2", "bundle": "org.queuekeeper.guest-picker",
+                        "files": {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}}
+            bundle = {"manifest": manifest, "data": {name: base64.b64encode(raw).decode() for name, raw in files.items()}}
+            recipe = profile("picker")
+            recipe["desktop"]["bundle"] = manifest["bundle"]
+            recipe.update(runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
+                          runnerSha256=hashlib.sha256(artifact.read_bytes()).hexdigest(), pickerArtifact={"manifest": manifest})
+            directory = root / "offline"
+            directory.mkdir(mode=0o700)
+            with mock.patch.object(tart_desktop_service.tart_picker, "payload", return_value=json.dumps(bundle)):
+                approval = tart_desktop_service.build(directory, recipe, artifact, "/approved/python3.14", "c" * 64, "d" * 64)
+            contents, config = desktop_install.approved(directory / tart_desktop_service.PAYLOAD, approval["payloadSha256"])
+            self.assertEqual(config["pickerManifest"], manifest)
+            installed = root / "installed"
+            active = False
+
+            def launch(*args, check=True):
+                nonlocal active
+                if args[0] == "bootstrap":
+                    active = True
+                elif args[0] == "bootout":
+                    active = False
+                return active
+
+            options = dict(root=installed, state=root / "state", plist=root / "daemon.plist",
+                           owner=os.getuid(), launch=launch, boundary=root)
+            desktop_install.install(contents, config, **options)
+            executable = installed / "picker.app/Contents/MacOS/qk-picker"
+            self.assertEqual(executable.read_bytes(), files["Contents/MacOS/qk-picker"])
+            self.assertEqual(executable.stat().st_mode & 0o777, 0o755)
+            desktop_install.remove(contents, config, socket=root / "socket", **options)
+            self.assertFalse(installed.exists())
 
     def test_bootstrap_materials_pair_and_private_approval(self):
         with tempfile.TemporaryDirectory(prefix="qk-desktop-bootstrap-") as folder:
