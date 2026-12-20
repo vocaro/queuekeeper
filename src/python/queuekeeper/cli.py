@@ -644,7 +644,7 @@ def stoppable_sleep(seconds, what):
         time.sleep(min(STOP_POLL, left))
 
 
-def screen_wait(name, seconds, said):
+def screen_wait(name, seconds, said, on_locked=None):
     """None once this Mac's screen reads unlocked, within seconds, for a lane that needs it unlocked; otherwise why
     not, after the wait. Each new reading that refuses is said once (said keeps the last); the lane waits instead
     of running unmeasured."""
@@ -652,6 +652,7 @@ def screen_wait(name, seconds, said):
     while True:
         found = offload_host.screen()
         if found["state"] == "unlocked": return None
+        if on_locked is not None: on_locked()
         refused, key = remote.screen_refusal(found, this_mac()), (found["state"], found.get("reason"))
         lane_wait.waiting(lane_wait.SCREEN, refused)
         if not said or said[-1] != key:
@@ -841,10 +842,17 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
     identity of the lane whose own work can be compared with earlier passes on this Mac."""
     refused, said = [], []
     place = resources.Place()
+    place.screen = screen
     if offered is not None: place.started = getattr(offered, "started", place.started)
     # Its own place is no request queued ahead of it when queuekeeper reads this Mac's capacity for it (#186); its
     # label names the places it takes in the other Macs' queues while it waits (remote.Places).
     if offered is not None: offered.place, offered.label = place, label
+
+    def still_eligible():
+        found = offload_host.screen(timeout=5)
+        if found["state"] != "unlocked":
+            reason = remote.screen_refusal(found, this_mac())
+            raise resources.AdmissionDeferred(reason)
 
     def take_slots(seconds, destination):
         deadline = time.monotonic() + max(seconds, 0)
@@ -855,7 +863,7 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
                     refused.append(short)
                     return None
             if screen:
-                locked = screen_wait(name, max(deadline - time.monotonic(), 0), said)
+                locked = screen_wait(name, max(deadline - time.monotonic(), 0), said, on_locked=place.leave)
                 if locked is not None:
                     refused.append(locked)
                     return None
@@ -865,8 +873,19 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
                 left = max(deadline - time.monotonic(), 0) if space or screen else seconds
                 context = resources.Admission(label, exclusive=exclusive, timeout=left,
                                               model=model, whole_host=whole_host, place=place, placement=placement,
-                                              supervised=True, wait_lane=wait_lane, limit=limit, timing_lane=timing_lane, width=width)
+                                              supervised=True, wait_lane=wait_lane, limit=limit, timing_lane=timing_lane, width=width,
+                                              eligibility=still_eligible if screen else None,
+                                              waiting_assertion=(plugins.FOREGROUND.waiting_display_awake
+                                                                 if screen and whole_host and os.environ.get(remote.QUEUE_GATE)
+                                                                 else None))
                 admission = context.__enter__()
+            except resources.AdmissionDeferred as error:
+                # The pending record is gone; the same Place reinserts at its original arrival
+                # after the lock ends, without holding eligible requests back meanwhile.
+                if time.monotonic() >= deadline:
+                    refused.append(str(error))
+                    return None
+                continue
             except TimeoutError as error:
                 # Admission published nothing but the place, which the finally below leaves.
                 refused.append(error)

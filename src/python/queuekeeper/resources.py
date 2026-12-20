@@ -1079,6 +1079,7 @@ class Place:
         # The request id its sender's `qk admissions withdraw` names, kept across this place's local waits (the first
         # wait's), and what a withdrawn line says of the work, both set by the Admission that waits in it.
         self.request, self.profile = None, None
+        self.screen = False
 
     def register_remote_wait(self, label):
         """Publish a sender-owned farm-only request without reserving a place on this Mac.
@@ -1135,6 +1136,11 @@ class Place:
         """Say that the work still waits for this Mac though its process is not asking now: the place goes on holding
         later work back as if it had just asked. `asked` keeps when it last did, for `qk admissions now`; its next
         attempt removes it. A place no longer in the queue, admitted or left, is not put back."""
+        if self.screen:
+            from . import offload_host
+            if offload_host.screen(timeout=5)["state"] != "unlocked":
+                self.leave()
+                return
         directory = slot_directory()
         if not (directory / QUEUE).exists():
             return
@@ -1189,6 +1195,10 @@ class Place:
 
 class AdmissionRecordError(RuntimeError):
     """An admission could not record its opening, before any command started."""
+
+
+class AdmissionDeferred(RuntimeError):
+    """A pending request temporarily cannot run here; its caller retains its arrival."""
 
 
 class Withdrawn(RuntimeError):
@@ -1273,7 +1283,10 @@ class EnvironmentClaim:
 
 class Admission:
     def __init__(self, label, exclusive=False, timeout=5400, model=False, whole_host=False, place=None, placement=None,
-                 supervised=False, *, wait_lane=None, limit=None, timing_lane=None, width=1, environment=None):
+                 supervised=False, *, wait_lane=None, limit=None, timing_lane=None, width=1, environment=None,
+                 eligibility=None, waiting_assertion=None):
+        self.eligibility, self.waiting_assertion = eligibility, waiting_assertion
+        self.near_front = False
         self.label, self.exclusive, self.timeout = label, exclusive, timeout
         # The seconds its command may run, when its caller states a limit of its own (`qk admit --time-limit`): its
         # entry then says when that limit ends (limitEndsAt), which a waiter behind exclusive or whole-host work
@@ -1656,7 +1669,8 @@ class Admission:
                 error = self._withdrawn()
             outcome = ("withdrawn" if isinstance(error, Withdrawn)
                        else "stopped" if isinstance(error, (Interrupted, KeyboardInterrupt))
-                       else "timed-out" if isinstance(error, TimeoutError) else "failed")
+                       else "timed-out" if isinstance(error, TimeoutError)
+                       else "ineligible" if isinstance(error, AdmissionDeferred) else "failed")
             if self.queued:
                 # A timed-out wait keeps its place for another offer, with no active request left to withdraw.
                 if self.place is not None and outcome == "timed-out":
@@ -2049,6 +2063,10 @@ class Admission:
             mine["request"] = self.request
             mine["seen"] = time.time()
             self._record(waiters)
+            if self.waiting_assertion is not None:
+                own = (self.queued_as, self.kin)
+                first = next(waiter for waiter in waiters if waiter["identity"] in own or self._holds(waiter))
+                self.near_front = first["identity"] in own
             state = self._guard()
             if self.holders is None:
                 # The admissions the guard records when the request asks, a dead or uncertain one among them.
@@ -2251,8 +2269,17 @@ class Admission:
         reported, said_progress, progress_at, progress_next = None, None, 0, 0
         # The wait's deadline as a time, to judge a holder's stated limit by (late), and the holder last judged.
         ends, judged, late = datetime.now(timezone.utc) + timedelta(seconds=self.timeout), None, ""
+        assertion = contextlib.ExitStack()
+        asserting = False
         try:
             while not self._attempt():
+                # Only a near-front request on this Mac may hold a waiting assertion. A lock
+                # removes the pending request, not just the slots it would have taken.
+                if self.eligibility is not None: self.eligibility()
+                if self.waiting_assertion is not None and self.near_front != asserting:
+                    if self.near_front: assertion.enter_context(self.waiting_assertion())
+                    else: assertion.close()
+                    asserting = self.near_front
                 self._count()
                 if self.blocking_holder != judged:
                     judged = self.blocking_holder
@@ -2282,6 +2309,7 @@ class Admission:
                 if elapsed >= self.timeout:
                     raise TimeoutError(self._gave_up(waited) + late)
                 time.sleep(self.poll)
+                if self.eligibility is not None: self.eligibility()
             if self.environment is not None and requested() is not None:
                 raise Interrupted(requested(), "before environment allocation")
         except BaseException as error:
@@ -2309,6 +2337,7 @@ class Admission:
         finally:
             # Admitted, timed out, stopped or failed: it waits no more.
             self._unobserve()
+            assertion.close()
         _held[self.identity] = self
         lane_wait.running()
         print(f"heavy: slot {','.join(str(slot) for slot, _fd in self.descriptors)}"

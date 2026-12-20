@@ -1,7 +1,9 @@
 """What the Mac desktop plugin does around a lane's run and an admitted command's: another Mac's foreground it
 holds, and the crash-report alerts and notifications it clears. The core's lane runner calls these through
 queuekeeper.plugins.FOREGROUND."""
+import contextlib
 import os
+import subprocess
 import sys
 
 from queuekeeper import plugins, lane_results, resources
@@ -15,6 +17,27 @@ def this_mac():
 
 
 class Foreground(plugins.Foreground):
+    @contextlib.contextmanager
+    def waiting_display_awake(self):
+        # Do not request user activity or wake the display; manual locking still works.
+        # -w also releases the assertion if this process ends without cleanup.
+        try:
+            assertion = subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL)
+        except OSError:
+            yield
+            return
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                if assertion.poll() is None: assertion.terminate()
+                try: assertion.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    assertion.kill()
+                    assertion.wait(timeout=5)
+
     def foreground_mac(self):
         return foreground.farm_mac()
 
