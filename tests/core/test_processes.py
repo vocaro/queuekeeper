@@ -1220,6 +1220,9 @@ class SnapshotTests(unittest.TestCase):
         self.assertGreater(kernel["processes"], 0)
         self.assertGreaterEqual(kernel["wallSeconds"], kernel["callSeconds"])
         self.assertGreaterEqual(kernel["threadCpuSeconds"], 0)
+        self.assertGreaterEqual(kernel["sizeCallSeconds"], 0)
+        self.assertGreaterEqual(kernel["readCallSeconds"], 0)
+        self.assertGreaterEqual(kernel["callSeconds"], kernel["sizeCallSeconds"] + kernel["readCallSeconds"])
         self.assertNotIn("fallback", kernel)
         for name, value, why in [("locale", "en_GB.UTF-8", "locale"), ("unreadable", "C", "kernel-unreadable")]:
             with self.subTest(name), patch.dict(os.environ, {"LC_ALL": value}), \
@@ -1251,6 +1254,28 @@ class SnapshotTests(unittest.TestCase):
         with patch.object(processes, "snapshot", side_effect=OSError("no ps")):
             with self.assertRaises(OSError): processes.timed_snapshot(told.append)
         self.assertTrue(told[0]["failed"])
+
+    def test_slow_census_evidence_distinguishes_pending_and_completed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            here = Path(directory)
+            release = threading.Event()
+            log = processes.log_slow_census
+            def record(row):
+                log(row, directory=here)
+                if row["state"] == "pending": release.set()
+            def slow():
+                release.wait(stretched(10))
+                return {1: "row"}
+            with patch.object(processes, "SLOW_CENSUS_SECONDS", 0), \
+                 patch.object(processes, "log_slow_census", side_effect=record), \
+                 patch.object(processes, "snapshot", side_effect=slow):
+                self.assertEqual(processes.census_unless_hurried(lambda _: None, lambda: False, None, {}), {1: "row"})
+            rows = [json.loads(line) for line in (here / "slow-census.jsonl").read_text().splitlines()]
+            self.assertEqual([row["state"] for row in rows], ["pending", "completed"])
+            self.assertEqual(rows[0]["thread"], rows[1]["thread"])
+            self.assertEqual(rows[0]["pid"], os.getpid())
+            self.assertEqual(len(rows[0]["load"]), 3)
+            self.assertGreater(rows[1]["wallSeconds"], 0)
 
 
 class NestedAdmissionTests(unittest.TestCase):

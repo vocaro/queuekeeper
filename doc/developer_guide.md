@@ -1469,7 +1469,11 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   the sysctl or `ps` call alone, and for `ps` the `fallback` reason (`locale` or `kernel-unreadable`),
   `kernelSeconds` spent trying the kernel first and `childCpuSeconds`. Wall time far above the thread's CPU
   with a short call means the supervisor was not running (scheduler delay); wall time inside `callSeconds`
-  means the kernel or `ps` blocked, or the thread was descheduled inside it. No PID is kept.
+  means the kernel or `ps` blocked, or the thread was descheduled inside it. Native readings also split the
+  sysctl time into `sizeCallSeconds` and `readCallSeconds`. No PID is kept in the receipt. On the host,
+  `slow-census.jsonl` beside the admission log records censuses over five seconds and pending supervision
+  censuses that have reached five seconds, with the supervisor PID, thread ID, load and completed timings
+  (including memory pressure where available). It keeps one previous generation and starts no process listing.
   `logUnavailableSamples` distinguishes a missing log from other errors reading its metadata.
   A successful receipt write after an error records the count
   of failed writes under `publicationFailures`. `lastLogUnavailable` and `lastPublicationFailure`
@@ -3940,13 +3944,26 @@ the probe run as your user. If admission chooses another Mac, authorization must
 there; an unavailable authorization is recorded in the sample's status file. An exact-PID
 capture authorized on the Mac admission chose can also be taken separately.
 
+Add `--native` to compare the same pairs with the native supervision census, including the two
+sysctl calls' durations. The native child runs as the admitted user and can be sampled by PID.
+For a kernel stack, `--kernel-stack` uses previously authorized `sudo -n /usr/sbin/spindump`
+with `-onlyTarget` for the slow process. It never prompts. A pending entry in `slow-census.jsonl`
+can also identify the supervisor to sample during a real gate, while the census is still blocked.
+Run `python3 tools/process-listing-probe.py --watch-live 3600` on that Mac to watch the log for an
+hour and sample fresh pending censuses by their verified supervisor PIDs. This observer starts no
+process census or build and takes no admission slot. Add `--kernel-stack` after authorizing sudo
+in that Terminal to capture kernel stacks. The output folder retains the pending rows, the exact
+target samples and their statuses.
+
 The printed output folder, under `.build/process-listings/` on the Mac that ran it, keeps
 `run.json`, `timings.jsonl` and a folder per trial with the samples and their status files.
 `--output PATH` chooses a new folder instead. Timings include sample overhead on slow trials;
 use them to identify a wait, not to claim a speedup. The probe keeps row counts, not the listed
-processes' command arguments, and records pressure and swap before and after each pair. Slow
+processes' command arguments, and records pressure and swap before and after each pair. It reads the
+slow target's wait channel with a separate single-PID `ps` while it is alive. Slow
 production listings in `slow-listings.jsonl` record only the state after the command ends, so
-cannot identify its blocked stack. A quiet probe does not rule out an intermittent stall, and
+cannot identify its blocked stack; they include the wait channels of other processes still in
+uninterruptible wait when that state is read. A quiet probe does not rule out an intermittent stall, and
 a timeout without arguments does not establish that argument reads never stall too.
 
 ### No hosted CI

@@ -1,5 +1,7 @@
 """Bounded supervision of the process group this invocation creates."""
 import contextlib
+from datetime import datetime, timezone
+import fcntl
 from functools import partial
 import os
 import json
@@ -59,6 +61,9 @@ LISTING_POLL = 0.05
 # Seconds a stop may wait before supervise acts on it without saying so: past it, the signal's arrival and what
 # supervise was doing then are logged (vocaro/queuekeeper#76).
 LATE_STOP = 1
+# Keep host-wide evidence of blocked censuses even after their individual run directories are pruned (#76).
+SLOW_CENSUS_SECONDS = 5
+SLOW_CENSUS_LIMIT = 1 << 20
 # When each stop signal arrived (time.time()) and what supervise was doing then, parallel to _stops.
 _arrivals = []
 _doing = [""]
@@ -130,16 +135,24 @@ def kernel_table():
     if not kernel_locale(): return None
     import ctypes
     sysctl_began = time.monotonic()
+    detail = census_detail()
+    detail.update(sizeCallSeconds=0.0, readCallSeconds=0.0)
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         mib = (ctypes.c_int * 4)(1, 14, 0, 0)  # CTL_KERN, KERN_PROC, KERN_PROC_ALL
         # The table can grow between the question of its size and the read; room for more, then ask again.
         for _attempt in range(3):
             size = ctypes.c_size_t(0)
-            if libc.sysctl(mib, 4, None, ctypes.byref(size), None, 0) != 0: return None
+            began = time.monotonic()
+            status = libc.sysctl(mib, 4, None, ctypes.byref(size), None, 0)
+            detail["sizeCallSeconds"] += time.monotonic() - began
+            if status != 0: return None
             found = ctypes.create_string_buffer(size.value + 64 * KINFO_SIZE)
             size = ctypes.c_size_t(len(found))
-            if libc.sysctl(mib, 4, found, ctypes.byref(size), None, 0) == 0: break
+            began = time.monotonic()
+            status = libc.sysctl(mib, 4, found, ctypes.byref(size), None, 0)
+            detail["readCallSeconds"] += time.monotonic() - began
+            if status == 0: break
         else:
             return None
     except (OSError, AttributeError):
@@ -189,6 +202,38 @@ def snapshot():
     return result
 
 
+def log_slow_census(timing, *, directory=None):
+    """Keep bounded census evidence without starting another process listing or waiting for the log's lock."""
+    try:
+        if directory is None:
+            from queuekeeper.resources import log_path
+            directory = log_path().parent
+        row = {"time": datetime.now(timezone.utc).isoformat(), "pid": os.getpid(),
+               "load": list(os.getloadavg()), "toolkit": __file__, **timing}
+        if sys.platform == "darwin" and timing.get("state") == "completed":
+            with contextlib.suppress(OSError, AttributeError):
+                import ctypes
+                level = ctypes.c_int()
+                size = ctypes.c_size_t(ctypes.sizeof(level))
+                if ctypes.CDLL(None).sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level),
+                                                ctypes.byref(size), None, 0) == 0:
+                    row["pressure"] = level.value
+        path = directory / "slow-census.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = (json.dumps(row) + "\n").encode()
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with contextlib.suppress(FileNotFoundError):
+                if path.stat().st_size + len(data) > SLOW_CENSUS_LIMIT:
+                    path.replace(path.with_name("slow-census.1.jsonl"))
+            descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o600)
+            try: os.write(descriptor, data)
+            finally: os.close(descriptor)
+    except Exception:
+        # Diagnostics cannot fail a census or hold up a concurrent supervisor.
+        pass
+
+
 def measured_snapshot():
     """(listing, error, timing): snapshot() and how it went, as timed_snapshot reports it. One of listing and error is
     None. It runs wherever it is called, so that a thread of its own can take it without the thread-local detail
@@ -198,9 +243,12 @@ def measured_snapshot():
     listed = error = None
     try: listed = snapshot()
     except BaseException as raised: error = raised
-    return listed, error, {"wallSeconds": max(0.0, time.monotonic() - began),
-                           "threadCpuSeconds": max(0.0, time.thread_time() - thread),
-                           "failed": error is not None, **census_detail()}
+    timing = {"wallSeconds": max(0.0, time.monotonic() - began),
+              "threadCpuSeconds": max(0.0, time.thread_time() - thread),
+              "failed": error is not None, **census_detail()}
+    if timing["wallSeconds"] >= SLOW_CENSUS_SECONDS:
+        log_slow_census({"state": "completed", "thread": threading.get_native_id(), **timing})
+    return listed, error, timing
 
 
 def timed_snapshot(report):
@@ -223,13 +271,18 @@ def census_unless_hurried(report, hurry, previous, pending):
     run and drops with it, holds the listing still running, so that no later run picks it up."""
     job = pending.get("job")
     if job is None:
-        job = pending["job"] = {"done": threading.Event()}
+        job = pending["job"] = {"done": threading.Event(), "began": time.monotonic()}
         def run():
+            job["thread"] = threading.get_native_id()
             job["listed"], job["error"], job["timing"] = measured_snapshot()
             job["done"].set()
         threading.Thread(target=run, daemon=True, name="census").start()
     while not job["done"].wait(LISTING_POLL):
         if previous is not None and hurry(): return previous
+        elapsed = time.monotonic() - job["began"]
+        if elapsed >= SLOW_CENSUS_SECONDS and not job.get("reported"):
+            job["reported"] = True
+            log_slow_census({"state": "pending", "thread": job.get("thread"), "wallSeconds": elapsed})
     pending.clear()
     report(job["timing"])
     if job["error"] is not None: raise job["error"]

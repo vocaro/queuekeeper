@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 
 
@@ -32,7 +33,29 @@ def memory():
         return {"error": str(error)}
 
 
-def measure(command, output, *, timeout=30, sample_after=2, sudo_sample=False, clock=time.monotonic):
+def sampler_command(pid, path, *, sudo_sample=False, kernel_stack=False):
+    """Sample one exact PID, requesting sudo only for the explicitly privileged modes."""
+    if kernel_stack:
+        return ["/usr/bin/sudo", "-n", "/usr/sbin/spindump", str(pid), "1", "10", "-onlyTarget", "-o", str(path)]
+    prefix = ["/usr/bin/sudo", "-n"] if sudo_sample else []
+    return [*prefix, "/usr/bin/sample", str(pid), "1", "10", "-file", str(path)]
+
+
+def target_state(pid, timeout=2):
+    """Read just the target's start and kernel wait channel, without its command arguments."""
+    try:
+        env = dict(os.environ, LC_ALL="C")
+        found = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "stat=,wchan=WAIT_CHANNEL__________,lstart=,comm="],
+                               capture_output=True, text=True, timeout=timeout, check=True, env=env).stdout.splitlines()
+        state, wait, *rest = found[-1].split(maxsplit=7)
+        started = datetime.strptime(" ".join(rest[:5]), "%a %b %d %H:%M:%S %Y").timestamp()
+        return {"state": state, "waitChannel": wait, "startedAt": started, "name": Path(rest[5]).name}
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def measure(command, output, *, timeout=30, sample_after=2, sudo_sample=False, kernel_stack=False,
+            capture_wait=False, clock=time.monotonic):
     """Sample once after the threshold, without extending the listing's timeout for sampling.
 
     The native sampler runs beside ps and gets at most five more seconds to finish after
@@ -41,6 +64,8 @@ def measure(command, output, *, timeout=30, sample_after=2, sudo_sample=False, c
     """
     began = clock()
     sampler = None
+    native = command[-1] == "--native-child"
+    name = "native" if native else "ps"
     row = {"command": command, "time": datetime.now(timezone.utc).isoformat(), "sample": None}
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
         row["pid"] = process.pid
@@ -50,14 +75,16 @@ def measure(command, output, *, timeout=30, sample_after=2, sudo_sample=False, c
             except subprocess.TimeoutExpired:
                 remaining = timeout - (clock() - began)
                 if remaining > 0:
-                    path = output / f"ps-{process.pid}.sample.txt"
+                    path = output / f"{name}-{process.pid}.sample.txt"
                     try:
-                        prefix = ["/usr/bin/sudo", "-n"] if sudo_sample else []
-                        sampler = subprocess.Popen([*prefix, "/usr/bin/sample", str(process.pid), "1", "10", "-file", str(path)],
-                                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                        sample_command = sampler_command(process.pid, path, sudo_sample=sudo_sample, kernel_stack=kernel_stack)
+                        sampler = subprocess.Popen(sample_command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                         row["sample"] = str(path)
                     except OSError as error:
                         row["sampleError"] = str(error)
+                    if capture_wait:
+                        remaining = timeout - (clock() - began)
+                        if remaining > 0: row["targetState"] = target_state(process.pid, min(2, remaining))
                 try:
                     stdout, stderr = process.communicate(timeout=max(0, timeout - (clock() - began)))
                 except subprocess.TimeoutExpired:
@@ -66,6 +93,9 @@ def measure(command, output, *, timeout=30, sample_after=2, sudo_sample=False, c
                     stdout, stderr = process.communicate()
             row.update(seconds=round(clock() - began, 4), status=process.returncode,
                        rows=len(stdout.splitlines()), stderr=stderr[:500])
+            if native and process.returncode == 0:
+                row["nativeTiming"] = json.loads(stdout)
+                row["rows"] = row["nativeTiming"].get("processes")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -78,8 +108,73 @@ def measure(command, output, *, timeout=30, sample_after=2, sudo_sample=False, c
                     status, _ = sampler.communicate()
                     row["sampleTimedOut"] = True
                 row["sampleStatus"] = sampler.returncode
-                (output / f"ps-{process.pid}.sample-status.txt").write_text(status)
+                (output / f"{name}-{process.pid}.sample-status.txt").write_text(status)
     return row
+
+
+def live_target(row):
+    """A fresh pending census belonging to the same still-running Python supervisor, or None."""
+    pid = row.get("pid")
+    if row.get("state") != "pending" or type(pid) is not int or pid <= 0 or not row.get("thread"):
+        return None
+    try:
+        observed = datetime.fromisoformat(row["time"]).timestamp()
+        if not 0 <= time.time() - observed <= 5: return None
+        # Verify the process predates the blocked call, even if its PID was reused between the log and the sample.
+        found = target_state(pid)
+        if found and found["startedAt"] <= observed - row["wallSeconds"] and found["name"].lower().startswith("python"):
+            row["targetState"] = found
+            return pid
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def watch_live(log, output, seconds, *, sudo_sample=False, kernel_stack=False):
+    """Observe pending production censuses without starting one. Follow the log across its rotation."""
+    deadline = time.monotonic() + seconds
+    seen, inode, offset = {}, None, 0
+    try:
+        info = log.stat()
+        inode, offset = info.st_ino, info.st_size
+    except FileNotFoundError:
+        pass
+    with (output / "live-samples.jsonl").open("x") as recorded:
+        while time.monotonic() < deadline:
+            try:
+                with log.open() as source:
+                    info = os.fstat(source.fileno())
+                    if inode != info.st_ino or info.st_size < offset:
+                        inode, offset = info.st_ino, 0
+                    source.seek(offset)
+                    lines = source.readlines()
+                    offset = source.tell()
+            except FileNotFoundError:
+                lines = []
+            for line in lines:
+                if not line.endswith("\n"):
+                    offset -= len(line.encode())
+                    break  # The writer has yet to finish this line.
+                try: row = json.loads(line)
+                except ValueError: continue
+                pid = live_target(row)
+                if pid is None or time.monotonic() - seen.get(pid, -float("inf")) < 60: continue
+                seen[pid] = time.monotonic()
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+                path = output / f"native-{pid}-{stamp}.sample.txt"
+                command = sampler_command(pid, path, sudo_sample=sudo_sample, kernel_stack=kernel_stack)
+                row["sample"] = str(path)
+                # Record the target before the sampler runs, including when the sampler itself stalls.
+                recorded.write(json.dumps(row) + "\n")
+                recorded.flush()
+                try:
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+                    status = f"exit {result.returncode}\n{result.stdout}\n{result.stderr}"
+                except (OSError, subprocess.SubprocessError) as error:
+                    status = str(error)
+                path.with_suffix(".status.txt").write_text(status)
+                print(f"{row['time']}: sampled census supervisor {pid}: {status.splitlines()[0]}", flush=True)
+            time.sleep(min(0.25, max(0, deadline - time.monotonic())))
 
 
 def positive(value):
@@ -90,12 +185,23 @@ def positive(value):
 
 
 def main():
+    if sys.argv[1:] == ["--native-child"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/python"))
+        from queuekeeper import processes
+        os.environ["LC_ALL"] = "C"
+        listed, error, timing = processes.measured_snapshot()
+        print(json.dumps(timing))
+        return int(error is not None or listed is None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trials", type=int, default=60)
     parser.add_argument("--interval", type=positive, default=2)
     parser.add_argument("--timeout", type=positive, default=30)
     parser.add_argument("--sample-after", type=positive, default=2)
     parser.add_argument("--sudo-sample", action="store_true", help="use previously authorized sudo for sample, without prompting")
+    parser.add_argument("--native", action="store_true", help="also time the native supervision census")
+    parser.add_argument("--kernel-stack", action="store_true", help="use previously authorized sudo for target-only spindump")
+    parser.add_argument("--watch-live", type=positive, metavar="SECONDS",
+                        help="observe pending production censuses for this long without starting any census")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.trials < 1:
@@ -106,18 +212,29 @@ def main():
     (output / "run.json").write_text(json.dumps({"host": host, "system": list(os.uname()),
                                                "trials": args.trials, "interval": args.interval,
                                                "timeout": args.timeout, "sampleAfter": args.sample_after,
-                                               "sudoSample": args.sudo_sample}) + "\n")
+                                               "sudoSample": args.sudo_sample, "native": args.native,
+                                               "kernelStack": args.kernel_stack, "watchLive": args.watch_live}) + "\n")
     print(f"{host}: process listing evidence: {output.resolve()}", flush=True)
-    with (output / "timings.jsonl").open("x") as log, ThreadPoolExecutor(2) as pool:
+    if args.watch_live:
+        import pwd
+        base = Path(os.environ["HEAVY_SLOT_DIR"]) if os.environ.get("HEAVY_SLOT_DIR") else \
+            Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Application Support/queuekeeper"
+        watch_live(base / "slow-census.jsonl", output, args.watch_live,
+                   sudo_sample=args.sudo_sample, kernel_stack=args.kernel_stack)
+        return 0
+    commands = [["/bin/ps", "-axww", "-o", fields] for fields in FIELDS]
+    if args.native: commands.append([sys.executable, str(Path(__file__).resolve()), "--native-child"])
+    with (output / "timings.jsonl").open("x") as log, ThreadPoolExecutor(len(commands)) as pool:
         for trial in range(args.trials):
             began = time.monotonic()
             load = list(os.getloadavg())
             before = memory()
             trial_output = output / f"trial-{trial}"
             trial_output.mkdir()
-            futures = [pool.submit(measure, ["/bin/ps", "-axww", "-o", fields], trial_output,
+            futures = [pool.submit(measure, command, trial_output,
                                    timeout=args.timeout, sample_after=args.sample_after,
-                                   sudo_sample=args.sudo_sample) for fields in FIELDS]
+                                   sudo_sample=args.sudo_sample, kernel_stack=args.kernel_stack,
+                                   capture_wait=True) for command in commands]
             rows = [future.result() for future in futures]
             after = memory()
             for found in rows:

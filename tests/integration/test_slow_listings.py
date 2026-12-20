@@ -11,11 +11,12 @@ from unittest import mock
 
 from queuekeeper import offload_host
 
-STATES = """    1 Ss   16:30:41 /sbin/launchd
-  501 U       00:03 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
-  502 R       00:02 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
-  503 S    01:00:00 /usr/bin/xcodebuild
-  504 S  2-01:00:00 /usr/sbin/cfprefsd
+STATES = """WAIT_CHANNEL
+    1 Ss   16:30:41 - /sbin/launchd
+  501 U       00:03 proc_refwait /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
+  502 R       00:02 - /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
+  503 S    01:00:00 - /usr/bin/xcodebuild
+  504 S  2-01:00:00 - /usr/sbin/cfprefsd
 """
 
 
@@ -55,6 +56,7 @@ class SlowListings(unittest.TestCase):
         self.assertEqual(line["processes"], 5)
         self.assertEqual(len(line["uninterruptible"]), 1)
         self.assertIn("501 U", line["uninterruptible"][0])
+        self.assertEqual(line["uninterruptibleWaitChannels"], {"501": "proc_refwait"})
         self.assertEqual(line["startedDuring"], {"swift-frontend": 2})
         self.assertEqual(len(line["load"]), 3)
 

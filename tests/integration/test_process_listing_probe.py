@@ -2,6 +2,7 @@
 import host_isolation  # noqa: F401 -- first, as every test module
 
 import importlib.util
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import tempfile
@@ -52,6 +53,40 @@ class ProcessListingProbe(unittest.TestCase):
         self.assertEqual(row["rows"], 1)
         self.assertIn("sample unavailable", row["sampleError"])
         self.assertIsNone(row["sample"])
+
+    def test_native_census_keeps_its_kernel_call_timings(self):
+        self.process.communicate.return_value = ('{"path":"kernel","processes":12,"sizeCallSeconds":0.1,"readCallSeconds":0.2}\n', "")
+        with mock.patch.object(probe.subprocess, "Popen", return_value=self.process):
+            row = probe.measure(["python3", "probe.py", "--native-child"], self.output, clock=iter([0, 1]).__next__)
+        self.assertEqual(row["nativeTiming"]["readCallSeconds"], 0.2)
+        self.assertEqual(row["rows"], 12)
+
+    def test_kernel_stack_sampling_targets_only_the_slow_process(self):
+        self.process.communicate.side_effect = [subprocess.TimeoutExpired(["ps"], 2), ("123\n", "")]
+        with mock.patch.object(probe.subprocess, "Popen", side_effect=[self.process, self.sampler]) as launch:
+            probe.measure(["ps"], self.output, timeout=10, sample_after=2, kernel_stack=True,
+                          clock=iter([0, 2, 3, 4]).__next__)
+        command = launch.call_args_list[1].args[0]
+        self.assertEqual(command[:4], ["/usr/bin/sudo", "-n", "/usr/sbin/spindump", "123"])
+        self.assertIn("-onlyTarget", command)
+
+    def test_live_target_requires_a_fresh_pending_census_and_the_same_supervisor(self):
+        now = datetime.now(timezone.utc).timestamp()
+        row = {"state": "pending", "pid": 123, "thread": 456, "wallSeconds": 5,
+               "time": datetime.fromtimestamp(now, timezone.utc).isoformat()}
+        started = datetime.fromtimestamp(now - 10).strftime("%a %b %d %H:%M:%S %Y")
+        reused = datetime.fromtimestamp(now - 1).strftime("%a %b %d %H:%M:%S %Y")
+        with mock.patch.object(probe.time, "time", return_value=now), \
+             mock.patch.object(probe.subprocess, "run") as read:
+            read.return_value.stdout = f"WAIT_CHANNEL\nU proc_ref {started} /usr/local/bin/python3\n"
+            self.assertEqual(probe.live_target(row), 123)
+            self.assertEqual(row["targetState"]["waitChannel"], "proc_ref")
+            read.return_value.stdout = f"WAIT_CHANNEL\nU proc_ref {reused} /usr/local/bin/python3\n"
+            self.assertIsNone(probe.live_target(row))
+            read.return_value.stdout = f"WAIT_CHANNEL\nS - {started} /usr/bin/other\n"
+            self.assertIsNone(probe.live_target(row))
+            self.assertIsNone(probe.live_target(dict(row, state="completed")))
+            self.assertIsNone(probe.live_target(dict(row, time=datetime.fromtimestamp(now - 10, timezone.utc).isoformat())))
 
     def test_privileged_sampling_is_explicit_and_never_prompts(self):
         for privileged in (False, True):
