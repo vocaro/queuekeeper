@@ -15,7 +15,7 @@ import tempfile
 
 from . import tart_runner
 
-VERSION = "qk-picker-1"
+PICKER_VERSION = "qk-picker-1"
 BUNDLE = "org.queuekeeper.guest-picker"
 APP_NAME = "qk-picker.app"
 SOURCE = tart_runner.SOURCE.with_name("picker.swift")
@@ -30,7 +30,7 @@ def approved(value):
         raise ValueError("picker needs a private approved bundle path and manifest")
     identity = value["manifest"]
     if (not isinstance(identity, dict) or set(identity) != {"version", "bundle", "files"}
-            or identity["version"] != VERSION or identity["bundle"] != BUNDLE
+            or identity["version"] != PICKER_VERSION or identity["bundle"] != BUNDLE
             or not isinstance(identity["files"], dict) or set(identity["files"]) != FILES
             or any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                    for digest in identity["files"].values())):
@@ -80,7 +80,7 @@ def manifest(app):
         files[str(path.relative_to(app))] = hashlib.sha256(tart_runner.artifact_bytes(path)).hexdigest()
     if set(files) != FILES:
         raise ValueError("picker bundle is incomplete")
-    return {"version": VERSION, "bundle": BUNDLE, "files": files}
+    return {"version": PICKER_VERSION, "bundle": BUNDLE, "files": files}
 
 
 def build(output):
