@@ -49,6 +49,8 @@ class Fixture(unittest.TestCase):
         (self.checkout / "src/python/queuekeeper/merge_queue.py").write_text("")
         (self.checkout / ".gitignore").write_text("__pycache__/\n")
         git(self.checkout, "init", "-q", "-b", "main")
+        # A detached Git repack can still be writing .git/objects when the fixture is removed.
+        git(self.checkout, "config", "maintenance.auto", "false")
         self.first = self.land("first")
 
     def writable(self):
