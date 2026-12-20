@@ -287,7 +287,7 @@ class Clones(AdmissionMac):
             @contextlib.contextmanager
             def console(*args):
                 with guest_desktop.Desktop(recipe, "fixture-attempt", login.endpoint,
-                                           time.monotonic() + 120).guarded() as desktop:
+                                           time.monotonic() + host_isolation.stretched(120)).guarded() as desktop:
                     yield desktop
 
             with (patch.object(self.backend, "record", return_value=record),

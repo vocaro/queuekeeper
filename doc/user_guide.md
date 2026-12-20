@@ -4063,9 +4063,10 @@ The parent takes ordinary physical admission. Leave its foreground settings alon
 The packaged native runner's `desktop-diagnostics` command is available through the
 approved guest-agent channel in a disposable guest. It reports whether it is in the
 dedicated console session, whether the display is awake, and the scoped Accessibility
-and screen-capture preflight results. These are diagnostics only. No permission is
-requested. It cannot establish that the screen is unlocked, continuously guard the
-process and its window, or verify a Books library, fresh VoiceOver speech or a
+and screen-capture preflight results. It reports an unlocked screen only when
+both console and registry lock readings explicitly agree. These are diagnostics
+only. No permission is requested. It cannot continuously guard the process and
+its window or verify a Books library, fresh VoiceOver speech or a
 pre-consent picker. Its desktop execution commands refuse until a protected console
 service is available. Keep CLI-only recipes unchanged.
 
@@ -4103,6 +4104,32 @@ only sanitized results.
 4. Keep hardware timing, physical audio output, display hardware and device checks
    native. Never infer these capabilities from speech text or a virtual display.
    Leave any unsupported combination disabled.
+
+The optional instrumented picker app can be built for review without installing
+or invoking it. From the toolkit checkout, create a private artifact directory and
+run:
+
+```sh
+settings="$HOME/Library/Application Support/queuekeeper"
+mkdir -m 700 "$settings/tart-picker"
+qk admit --here -- env PYTHONPATH=plugins/mac-desktop/src:src/python \
+  python3 -m queuekeeper_mac_desktop.tart_picker "$settings/tart-picker/qk-picker.app"
+```
+
+The build prints the signed bundle's digest manifest. Keep the reviewed artifact
+and manifest in the operator's private settings. In the separate private picker
+baseline recipe, set `desktop.bundle` to `org.queuekeeper.guest-picker` and add
+`pickerArtifact` containing the absolute app `path` and the complete printed
+`manifest` object. The existing `--prepare-runner` plan checks this signed artifact
+and requires explicit apply for delivery into the managed, disconnected candidate
+at `/Users/qk-test/.qk-picker/qk-picker.app`. The receiver rechecks the installed
+manifest, code signature and dependencies during qualification and every attempt.
+An interrupted incomplete bundle refuses a repeat; prepare a new owned candidate.
+The fixture app is intended for
+a dedicated disconnected guest console and receives its synthetic file and
+challenge from a driver. It measures actual panel actions within its own process.
+It does not establish untouched Documents consent or qualify a desktop profile;
+the protected service and independent consent observation are still outstanding.
 
 For a successful comparison, set `gui` to true and `network` to `none` in the
 [baseline recipe](#preparing-and-qualifying-a-tart-baseline). Add a `desktop` object

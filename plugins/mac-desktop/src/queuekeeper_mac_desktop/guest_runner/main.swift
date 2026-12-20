@@ -6,6 +6,7 @@ import SystemConfiguration
 import Darwin
 import CoreGraphics
 import ApplicationServices
+import IOKit
 
 let runnerVersion = "qk-cli-4"
 let runnerProtocol = 1
@@ -250,13 +251,43 @@ func measure() -> NativeFacts {
                        noRoutableAddresses: noRoutableAddresses(), transportParent: transportParent())
 }
 
+// Use the same two independent lock observations as Queuekeeper's native
+// host check, but do not infer the unlocked guest state from an absent flag.
+// Neither the console registry nor its private account fields leave the process.
+func booleanFact(_ value: Any?) -> Bool? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+    return number.boolValue
+}
+
+func unlockedObservation(uid: uid_t, session: [String: Any], users: [[String: Any]]?,
+                         consoleLocked: Any?) -> Bool? {
+    guard let users else { return nil }
+    let consoles = users.filter { booleanFact($0["kCGSSessionOnConsoleKey"]) == true }
+    guard consoles.count == 1, consoles[0]["kCGSSessionUserIDKey"] as? uid_t == uid else { return nil }
+    let facts = [booleanFact(session["CGSSessionScreenIsLocked"]),
+                 booleanFact(consoles[0]["CGSSessionScreenIsLocked"]), booleanFact(consoleLocked)]
+    if facts.contains(where: { $0 == true }) { return false }
+    return facts.allSatisfy { $0 == false } ? true : nil
+}
+
+func nativeUnlocked(_ session: [String: Any], uid: uid_t) -> Bool? {
+    let root = IORegistryGetRootEntry(kIOMainPortDefault)
+    guard root != 0 else { return nil }
+    defer { IOObjectRelease(root) }
+    let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, nil, 0)?
+        .takeRetainedValue() as? [[String: Any]]
+    let lock = IORegistryEntryCreateCFProperty(root, "IOConsoleLocked" as CFString, nil, 0)?
+        .takeRetainedValue()
+    return unlockedObservation(uid: uid, session: session, users: users, consoleLocked: lock)
+}
+
 // These are scoped readiness observations. The OS's permission bits do not
 // prove a successful capture or automation event, and a console without a
 // protected service has no continuous guard. Never return qualification facts
 // from this diagnostic command.
 func desktopReadiness(identity: Bool, console: String, sessionUID: uid_t?,
                       onConsole: Bool?, loginDone: Bool?, displayAwake: Bool?,
-                      accessibility: Bool?, capture: Bool?) -> [String: Any] {
+                      accessibility: Bool?, capture: Bool?, unlocked: Bool? = nil) -> [String: Any] {
     func status(_ measured: Bool?) -> String {
         guard let measured else { return "unknown" }
         return measured ? "confirmed" : "refused"
@@ -265,7 +296,7 @@ func desktopReadiness(identity: Bool, console: String, sessionUID: uid_t?,
     return ["runnerVersion": runnerVersion, "desktopDiagnosticProtocol": 1,
             "testConsole": status(dedicatedConsole && onConsole == true && loginDone == true),
             "displayAwake": status(displayAwake), "accessibilityPreflight": status(accessibility),
-            "capturePreflight": status(capture), "unlocked": "unknown",
+            "capturePreflight": status(capture), "unlocked": status(unlocked),
             "continuousGuard": "unavailable", "desktopQualified": false]
 }
 
@@ -293,10 +324,11 @@ func desktopDiagnostics() -> [String: Any] {
                             onConsole: onConsole, loginDone: loginDone,
                             displayAwake: dedicated && display != 0 ? CGDisplayIsAsleep(display) == 0 : nil,
                             accessibility: dedicated ? AXIsProcessTrusted() : nil,
-                            capture: dedicated ? CGPreflightScreenCaptureAccess() : nil)
+                            capture: dedicated ? CGPreflightScreenCaptureAccess() : nil,
+                            unlocked: dedicated ? session.flatMap { nativeUnlocked($0, uid: getuid()) } : nil)
 }
 
-#if !QK_RUNNER_TEST
+#if !QK_RUNNER_TEST && !QK_PICKER_BUILD
 do {
     let operation = Array(CommandLine.arguments.dropFirst())
     let fresh = operation == ["baseline-probe", "fresh-provisioning"]

@@ -19,6 +19,7 @@ on landed Queuekeeper revisions. No live provider qualification is claimed.
 | Queue selection, whole-lane retry, receipts and reuse prevention | `integration.test_merge_queue_isolation` (#566, `52e90c2e26bc`, 5,201 gate passes) | Real mixed gate, interruption and bisection pending |
 | Guest login, Books and pre-consent privacy picker | `mac_desktop.test_tart_attempt` (#567, `f4b44b76db76`, 5,235 gate passes) | Needs pinned console runner, separate baselines and dedicated physical comparison; hardware audio, timing and devices remain native |
 | Scoped desktop readiness and independent fresh-provisioning desktop qualification | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#586) | Read-only console and permission preflights; protected login service, real capture, speech, Books and picker instrumentation remain unavailable in the packaged runner. |
+| Instrumented picker fixture | `mac_desktop.test_tart_picker` (#586) | Compiled app and controlled file and result evidence. Actual panel interaction, pre-consent state, guard and physical comparison pending. |
 | Farm and historical view | #570 (`889af74f6986`, 5,161 gate passes), #571 (`d0d5ba44395f`, 5,223 gate passes) | Synthetic screenshot and scope checks completed; live Farm, Now, Codex, Claude, watch and post-disposal history comparison pending |
 
 ## Integrated synthetic checks

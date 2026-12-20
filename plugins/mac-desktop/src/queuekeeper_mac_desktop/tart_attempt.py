@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes
-from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner
+from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker
 
 FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
 BOOT_LIMIT = 180
@@ -328,10 +328,15 @@ class TartAttempts:
                 'Xcode ' + recipe['contract']['toolchain'].removeprefix('xcode-') not in xcode):
             raise ValueError('Tart guest developer tools differ')
         if host.environment_mode(recipe['contract']) == host.FRESH_MODE:
-            self.base.check_bootstrap(read, record, recipe)
+            python = self.base.check_bootstrap(read, record, recipe)
+            if 'pickerArtifact' in recipe:
+                tart_picker.verify_guest(read, recipe['pickerArtifact'], python)
             record['freshObservations'] = tart_runner.read_fresh(read, recipe)
             self.save(attempt, record)
             return
+        if 'pickerArtifact' in recipe:
+            python = self.base.check_bootstrap(read, record, recipe)
+            tart_picker.verify_guest(read, recipe['pickerArtifact'], python)
         expected = {key: recipe[key] for key in ('runnerVersion', 'accountState', 'guiGrants')}
         expected.update({key: recipe['contract'][key] for key in ('runnerProtocol', 'gui', 'network')},
                         hostShares=False, personalAccounts=False, reusableSigningKeys=False, testIdentity=True)
