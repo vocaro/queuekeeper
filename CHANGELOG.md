@@ -13,6 +13,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ### Changes
 
 - Slow native process censuses now retain host-level pending and completed diagnostics in `slow-census.jsonl`, and the developer process-listing probe supports `--native` and `--kernel-stack` for live investigation (vocaro/queuekeeper#76).
+- A timed-out process listing now returns unknown while a killed child that is still blocked in the kernel is reaped separately. Matching retries return unknown until that child leaves the kernel, and slow-listing diagnostics have their own three-second budget (vocaro/queuekeeper#76).
 
 - The optional native guest UI guard maintains a ScreenCaptureKit stream through the lease and refuses blank or stalled complete frames, system prompt windows, and lost isolation or permission checks during work (vocaro/queuekeeper#586).
 

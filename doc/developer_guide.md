@@ -3950,10 +3950,19 @@ For a kernel stack, `--kernel-stack` uses previously authorized `sudo -n /usr/sb
 with `-onlyTarget` for the slow process. It never prompts. A pending entry in `slow-census.jsonl`
 can also identify the supervisor to sample during a real gate, while the census is still blocked.
 Run `python3 tools/process-listing-probe.py --watch-live 3600` on that Mac to watch the log for an
-hour and sample fresh pending censuses by their verified supervisor PIDs. This observer starts no
+hour and sample fresh pending censuses by their verified supervisor PIDs. It also reads the wait
+channel of pending or still-reaping `ps` listings by exact PID, and samples them with either privileged option.
+This observer starts no full
 process census or build and takes no admission slot. Add `--kernel-stack` after authorizing sudo
 in that Terminal to capture kernel stacks. The output folder retains the pending rows, the exact
 target samples and their statuses.
+
+`offload_host.listing` returns unknown at its deadline, sends SIGKILL to the listing and leaves a daemon
+thread to reap it if it is still blocked in the kernel. A retry of the same command in that process returns
+unknown until the killed child ends. The shared pending census log names the live `ps` PID before the
+deadline and records when a delayed reap starts and completes, if the caller is still present. The slow
+listing log's extra pressure and process-state readings share a three-second budget and do not wait
+for a killed child to reap either.
 
 The printed output folder, under `.build/process-listings/` on the Mac that ran it, keeps
 `run.json`, `timings.jsonl` and a folder per trial with the samples and their status files.
