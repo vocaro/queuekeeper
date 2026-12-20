@@ -1640,7 +1640,7 @@ both receiving host validators require absolute system-library load paths for
 this version and verify its code signature and pinned digest. Manual runner
 versions continue to use their existing recipe contract.
 
-The packaged `qk-cli-3` runner reports scoped native observations separately
+The packaged `qk-cli-4` runner reports scoped native observations separately
 through `baseline-diagnostics`. Its `baseline-probe` still implements the original
 typed qualification protocol and refuses when any fact is unavailable. It verifies
 the executing standard identity against the local directory record and effective
@@ -1820,6 +1820,25 @@ digest. See [operator qualification](user_guide.md#qualifying-a-guest-desktop).
 offers before packaging. The receiver checks the committed lane, registration revision,
 private recipe and measured protocol and takes a guest GUI admission. A CLI request
 cannot use a qualified desktop profile. No host foreground hooks participate.
+
+Fresh-provisioning profiles retain the approved image and stopped-generation
+checks. The scoped `baseline-probe fresh-provisioning desktop` operation permits a
+dedicated test user's console, while the ordinary fresh-provisioning probe refuses
+an observed user session. The resulting observation alone cannot publish
+`desktopProtocol`. Qualification still exercises the scenario, launcher and
+restoration in the disposable clone, and the receiver repeats the guarded
+scenario for each attempt. Registrations claiming fresh-provisioning GUI support
+without a recognized independently measured desktop protocol are refused.
+
+The packaged runner also supports read-only `desktop-diagnostics`. This checks
+the standard test identity, the console session and scoped display and permission
+preflights. It never requests permission or claims a capture or unlocked screen.
+The packaged operations `desktop-v1` and `desktop-work-v1` currently refuse:
+they need a protected persistent service in the real login. The standard UID
+used for the Tart agent and the project workload is insufficient to protect a
+same-UID mutable control endpoint. A service must establish that boundary and
+independently implement the application and continuous-guard observations below.
+
 
 `queuekeeper_mac_desktop.guest_desktop.Desktop` defines the exchange with the operator's
 pinned runner. The runner must own a persistent service in the actual console login,

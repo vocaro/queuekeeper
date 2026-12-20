@@ -60,7 +60,8 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                     import json
                     if set(event) != keys | {"observations"}:
                         raise ValueError()
-                    tart_runner.fresh_probe(json.dumps(dict(event["observations"], mode=host.FRESH_MODE)))
+                    tart_runner.fresh_probe(json.dumps(dict(event["observations"], mode=host.FRESH_MODE)),
+                                            desktop="desktop" in recipe, version=recipe["runnerVersion"])
                     ready = True
                 else:
                     if set(event) != keys:

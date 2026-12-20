@@ -7,11 +7,12 @@ from pathlib import Path
 import sys
 import signal
 import subprocess
+import time
 from unittest.mock import patch
 
 import host_isolation
 from queuekeeper import environment_attempts, isolated_execution as execution, isolated_transport, isolated_wire, isolation, offload_host as host, remote, resources, processes
-from queuekeeper_mac_desktop import tart_attempt, tart_baseline, tart_guest, tart_host, tart_runner
+from queuekeeper_mac_desktop import guest_desktop, tart_attempt, tart_baseline, tart_guest, tart_host, tart_runner
 from test_support.guest_desktop import Login, profile
 from test_support.environments import AdmissionMac, CONTRACT, DEFINITION, VM
 
@@ -272,6 +273,35 @@ class Clones(AdmissionMac):
                         self.assertIn('review Automation', errors.getvalue())
                     else: self.assertIn('work', login.calls)
                     self.check_originals()
+
+    def test_fresh_desktop_doctor_retains_independent_scenario_facts(self):
+        from queuekeeper import environment_doctor
+        for mode in ("books", "picker"):
+            recipe = profile(mode)
+            contract = dict(CONTRACT, gui=True, mode=host.FRESH_MODE)
+            attempt = {"contract": contract, "provisioningId": "c" * 64,
+                       "identity": "guest", "marker": "runner"}
+            record = {"recipe": recipe, "installation": self.installation}
+            login = Login(mode)
+
+            @contextlib.contextmanager
+            def console(*args):
+                with guest_desktop.Desktop(recipe, "fixture-attempt", login.endpoint,
+                                           time.monotonic() + 120).guarded() as desktop:
+                    yield desktop
+
+            with (patch.object(self.backend, "record", return_value=record),
+                  patch.object(self.backend, "owned"),
+                  patch.object(self.backend, "verify_guest"),
+                  patch.object(self.backend, "console", side_effect=console)):
+                measured = self.backend.probe(attempt, timeout=120)
+            self.assertEqual(measured["unknownGuestFacts"], list(host.UNKNOWN_FRESH_FACTS))
+            self.assertTrue(measured["desktopVerified"])
+            self.assertEqual(measured["pickerVerified"], mode == "picker")
+            self.assertEqual(environment_doctor.probe_facts(attempt, measured, picker=mode == "picker"),
+                             self.installation["version"])
+            with self.assertRaises(environment_doctor.ProbeRefusal):
+                environment_doctor.probe_facts(attempt, dict(measured, desktopVerified=False), picker=mode == "picker")
 
     def test_guest_bootstrap_stages_private_trees_and_frames_evidence(self):
         _, workload = self.packaged_project()

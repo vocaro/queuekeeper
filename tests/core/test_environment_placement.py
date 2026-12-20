@@ -95,6 +95,27 @@ class Placement(unittest.TestCase):
             row, = environment_doctor.inspect_lanes(uncapped, root="different")
             self.assertEqual(row["state"], "eligible")
 
+    def test_fresh_gui_registration_requires_both_independent_measurements(self):
+        item = reading(HERE)["environments"]["registrations"][0]
+        item["contract"] = dict(item["contract"], gui=True, mode=host.FRESH_MODE)
+        for protocol in (None, "desktop-v1-books", "other"):
+            if protocol:
+                item["desktopProtocol"] = protocol
+            else:
+                item.pop("desktopProtocol", None)
+            with self.assertRaisesRegex(ValueError, "preparation evidence"):
+                host.environment_registration(item, 1, 0, 0)
+        item["provisioningId"] = "c" * 64
+        for protocol in (None, "other"):
+            item["desktopProtocol"] = protocol
+            with self.assertRaisesRegex(ValueError, "desktop evidence"):
+                host.environment_registration(item, 1, 0, 0)
+        for protocol in ("desktop-v1-books", "desktop-v1-ui", "desktop-v1-picker"):
+            item["desktopProtocol"] = protocol
+            registered = host.environment_registration(item, 1, 0, 0)
+            self.assertEqual(registered["desktopProtocol"], protocol)
+            self.assertEqual(registered["unknownGuestFacts"], list(host.UNKNOWN_FRESH_FACTS))
+
     def test_contract_generation_protocol_identity_and_parent_pause(self):
         local, other = reading(HERE), reading(PEER)
         item = other["environments"]["registrations"][0]

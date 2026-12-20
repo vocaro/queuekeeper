@@ -33,6 +33,28 @@ fresh.visibleFileKeysEmpty = nil
 let report = try fresh.freshReport()
 precondition(report["mode"] as? String == "fresh-provisioning")
 precondition(report["guestWideSigningKeys"] as? String == "unknown")
+fresh.primaryConsole = "test-user-present"
+do {
+    _ = try fresh.freshReport()
+    fatalError("desktop session accepted for a command-line profile")
+} catch ProbeFailure.fresh {}
+_ = try fresh.freshReport(desktop: true)
+fresh.primaryConsole = "user-present"
+do {
+    _ = try fresh.freshReport(desktop: true)
+    fatalError("other user's session accepted")
+} catch ProbeFailure.fresh {}
+let desktop = desktopReadiness(identity: true, console: "test-user-present", sessionUID: getuid(),
+                               onConsole: true, loginDone: true, displayAwake: true,
+                               accessibility: true, capture: true)
+precondition(desktop["desktopQualified"] as? Bool == false)
+precondition(desktop["unlocked"] as? String == "unknown")
+precondition(desktop["continuousGuard"] as? String == "unavailable")
+let wrong = desktopReadiness(identity: true, console: "test-user-present", sessionUID: nil,
+                             onConsole: true, loginDone: true, displayAwake: nil,
+                             accessibility: nil, capture: nil)
+precondition(wrong["testConsole"] as? String == "refused")
+fresh.primaryConsole = "loginwindow"
 fresh.localMounts = nil
 do {
     _ = try fresh.freshReport()
@@ -86,6 +108,12 @@ print(String(decoding: result, as: UTF8.self))
             result = subprocess.run([str(output), "unsupported"], capture_output=True, timeout=host_isolation.stretched(10))
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
+            for command in ("desktop-v1", "desktop-work-v1"):
+                result = subprocess.run([str(output), command], input=b"{}", capture_output=True,
+                                        timeout=host_isolation.stretched(10))
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(result.stdout)
+                self.assertIn(b"protected console service unavailable", result.stderr)
             with self.assertRaises(ValueError):
                 runner.build(output)
 
@@ -131,6 +159,17 @@ print(String(decoding: result, as: UTF8.self))
                     "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
                     "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"}
         self.assertEqual(runner.diagnostic(json.dumps(observed)), observed)
+        older = dict(observed, runnerVersion="qk-cli-3")
+        self.assertEqual(runner.fresh_probe(json.dumps(dict(older, mode="fresh-provisioning")),
+                                            version="qk-cli-3"), older)
+        with self.assertRaises(ValueError):
+            runner.fresh_probe(json.dumps(dict(older, mode="fresh-provisioning")))
+        logged_in = dict(observed, primaryConsole="test-user-present")
+        with self.assertRaises(ValueError):
+            runner.fresh_probe(json.dumps(dict(logged_in, mode="fresh-provisioning")))
+        self.assertEqual(runner.fresh_probe(json.dumps(dict(logged_in, mode="fresh-provisioning")),
+                                            desktop=True), logged_in)
+
         for change in ({"guestWideSigningKeys": "confirmed"}, {"primaryConsole": "private user"},
                        {"credentials": "private fixture"}, {"diagnosticProtocol": True}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "unavailable or incompatible"):

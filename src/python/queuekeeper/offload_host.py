@@ -1805,8 +1805,8 @@ def environment_contract(provider, value, pending=False):
     if provider == "users" and value["gui"]: raise ValueError("a clean-user pool cannot provide GUI work")
     mode = environment_mode(value)
     if mode not in (STRICT_MODE, FRESH_MODE) or (mode == FRESH_MODE and (
-            provider != "tart" or value["gui"] or value["network"] != "none")):
-        raise ValueError("fresh-provisioning requires a disconnected command-line Tart profile")
+            provider != "tart" or value["network"] != "none")):
+        raise ValueError("fresh-provisioning requires a disconnected Tart profile")
     return {key: field for key, field in value.items() if key != "mode" or mode == FRESH_MODE}
 
 
@@ -1829,6 +1829,9 @@ def environment_registration(item, revision, held, uncertain):
     fresh_id = measured.get("provisioningId") if isinstance(measured, dict) else None
     if verified and environment_mode(contract) == FRESH_MODE and not provisioning_id(fresh_id):
         raise ValueError("fresh-provisioning registration lacks verified preparation evidence")
+    if (verified and environment_mode(contract) == FRESH_MODE and contract["gui"]
+            and desktop not in ("desktop-v1-ui", "desktop-v1-books", "desktop-v1-picker")):
+        raise ValueError("fresh-provisioning GUI registration lacks independently verified desktop evidence")
     repairing = bool(item.get("doctorReplacement") or item.get("repairPending"))
     if repairing: state = "repairing"
     elif uncertain: state = "uncertain"

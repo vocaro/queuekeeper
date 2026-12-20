@@ -3742,7 +3742,7 @@ lanes continue to exit 78 until that provider can enforce the whole lane boundar
 
 #### Preparing the packaged command-line runner
 
-Queuekeeper includes the standalone `qk-cli-3` executable's Swift source. It can
+Queuekeeper includes the standalone `qk-cli-4` executable's Swift source. Existing pinned `qk-cli-3` CLI baselines remain supported. It can
 be built on the receiving Apple Silicon Mac using Xcode and installed through the
 private Tart guest-agent channel. The command-line path requires neither a GUI
 login service nor the clean-user provider. The executable and preparation path
@@ -3763,7 +3763,7 @@ umask 077
 settings="$HOME/Library/Application Support/queuekeeper"
 mkdir -p "$settings/tart-baselines"
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-3" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-4" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --template cli-base \
   > "$settings/tart-baselines/cli-v1.json"
 ```
@@ -3792,7 +3792,7 @@ already exists, add `--existing` to generate the recipe without rebuilding it.
 
 ```sh
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-3" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-4" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --mode fresh-provisioning \
   --ipsw /private/operator/approved.ipsw --ipsw-sha256 APPROVED_SHA256 \
   > "$settings/tart-baselines/cli-v1.json"
@@ -3802,7 +3802,7 @@ qk farm vm setup cli-v1 --host here --from-ipsw approved --apply PLAN_ID
 
 Update only the private recipe's `template` to the reported stopped managed
 candidate. Fresh-provisioning refuses imported template preparation and an
-unreviewed or changed restore image. The recipe explicitly records account and
+unreviewed or changed restore image. The CLI recipe explicitly records account and
 GUI grant state as unknown. The operator must supervise each preparation boot
 through Queuekeeper and use reviewed synthetic local accounts and materials.
 
@@ -3944,7 +3944,7 @@ qualification instead verifies the recorded restore, supervised offline boot,
 installed tool/agent identities, staged runner, and exact stopped disk generation.
 On its disposable probe and every workload clone it checks the runner's standard
 local identity, RPC parent, local mounts and disconnected addresses independently.
-It refuses a reported visible key or primary console user. Inaccessible file
+For CLI profiles it refuses a reported visible key or primary console user. Inaccessible file
 keychains or primary-console readings remain unknown, as do guest-wide account,
 signing-key, privacy and complete console state. The receiving Mac checks the
 mode and provenance identifier on every attempt. Unmeasured modifications to
@@ -4059,6 +4059,24 @@ unavailable until the operator completes the comparison below for
 supervisor. The operator must provide a pinned [guest login runner](developer_guide.md#guest-desktop-runner)
 that can observe and guard the real login session. A Tart guest agent alone cannot do this.
 The parent takes ordinary physical admission. Leave its foreground settings alone.
+
+The packaged native runner's `desktop-diagnostics` command is available through the
+approved guest-agent channel in a disposable guest. It reports whether it is in the
+dedicated console session, whether the display is awake, and the scoped Accessibility
+and screen-capture preflight results. These are diagnostics only. No permission is
+requested. It cannot establish that the screen is unlocked, continuously guard the
+process and its window, or verify a Books library, fresh VoiceOver speech or a
+pre-consent picker. Its desktop execution commands refuse until a protected console
+service is available. Keep CLI-only recipes unchanged.
+
+A fresh-provisioning desktop recipe still needs an approved local IPSW, the
+offline preparation history and the exact stopped generation. It also needs
+`gui: true`, the independent `desktop` recipe below and the requested scenario's
+account state and grants. A fresh-provisioning desktop lane must explicitly request
+the matching mode. The parent qualifies the desktop with the same guarded scenario
+and launcher as strict mode, and refuses a registration carrying only CLI evidence.
+The scoped console observation never proves guest-wide account, key or privacy state.
+
 
 Use disposable test equipment and a dedicated standard login with a synthetic home.
 First qualify a disconnected command lane. Then repeat the following checks on a

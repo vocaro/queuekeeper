@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-RUNNER_VERSION = "qk-cli-3"
+RUNNER_VERSION = "qk-cli-4"
+PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", RUNNER_VERSION)
 RETIRED_RUNNER_VERSIONS = ("qk-cli-1", "qk-cli-2")
 QUALIFICATION_LIMIT = "guest-wide account, signing-key, privacy and console facts remain unobservable through supported standard-login interfaces"
 GUEST_PATH = "/Users/qk-test/.qk-guest"
@@ -38,7 +39,7 @@ def refusal(stderr):
     return "guest baseline probe did not confirm permissions"
 
 
-def diagnostic(raw):
+def diagnostic(raw, *, version=RUNNER_VERSION):
     """Only these fixed, scoped observations can appear in an operator result."""
     fields = {"testIdentity", "visibleFileKeysEmpty", "localMounts", "noRoutableAddresses", "transportParent"}
     unknown = {"guestWidePersonalAccounts", "guestWideSigningKeys", "guestWidePrivacyGrants", "allConsoleSessions"}
@@ -46,31 +47,43 @@ def diagnostic(raw):
         value = json.loads(raw)
         if (not isinstance(value, dict)
                 or set(value) != fields | unknown | {"runnerVersion", "diagnosticProtocol", "primaryConsole"}
-                or value["runnerVersion"] != RUNNER_VERSION or type(value["diagnosticProtocol"]) is not int
+                or value["runnerVersion"] != version or type(value["diagnosticProtocol"]) is not int
                 or value["diagnosticProtocol"] != 1
                 or any(value[field] not in ("confirmed", "refused", "unknown") for field in fields)
                 or any(value[field] != "unknown" for field in unknown)
-                or value["primaryConsole"] not in ("loginwindow", "user-present", "unknown")):
+                or value["primaryConsole"] not in ("loginwindow", "user-present", "test-user-present", "unknown")):
             raise ValueError()
         return value
     except (TypeError, ValueError):
         raise ValueError("guest diagnostic response is unavailable or incompatible") from None
 
 
-def fresh_probe(raw):
+def fresh_probe(raw, *, desktop=False, version=RUNNER_VERSION):
     try:
         value = json.loads(raw)
         if not isinstance(value, dict) or value.pop("mode", None) != "fresh-provisioning":
             raise ValueError()
-        observed = diagnostic(json.dumps(value))
+        observed = diagnostic(json.dumps(value), version=version)
         if (any(observed[key] != "confirmed" for key in
                 ("testIdentity", "localMounts", "noRoutableAddresses", "transportParent"))
                 or observed["visibleFileKeysEmpty"] == "refused"
-                or observed["primaryConsole"] == "user-present"):
+                or observed["primaryConsole"] == "user-present"
+                or (not desktop and observed["primaryConsole"] == "test-user-present")):
             raise ValueError()
         return observed
     except (TypeError, ValueError):
         raise ValueError("fresh-provisioning scoped observations did not meet the CLI contract") from None
+
+
+def read_fresh(read, recipe):
+    # A desktop-capable candidate may have the dedicated user on its console.
+    # This scoped reading never qualifies the desktop. The parent separately
+    # exercises the guarded service, capture and application protocol.
+    desktop = "desktop" in recipe
+    args = [recipe["runnerPath"], "baseline-probe", "fresh-provisioning"]
+    if desktop:
+        args.append("desktop")
+    return fresh_probe(read(*args), desktop=desktop, version=recipe["runnerVersion"])
 
 
 def system_dependencies(output):
