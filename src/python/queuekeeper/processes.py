@@ -96,6 +96,9 @@ except Exception as error:
 # each process, on arm64 and x86_64 alike. Its extern_proc begins with p_starttime (a timeval, seconds first) and has
 # p_pid at byte 40; its eproc has e_ppid and e_pgid at bytes 560 and 564 of the whole (resources.kernel_start).
 KINFO_SIZE, KINFO_PID, KINFO_PPID, KINFO_PGID = 648, 40, 560, 564
+# Reuse the most recently successful table size, with room for new processes. A stale capacity only costs an
+# extra size query; each call still reads its own fresh table and keeps no process data from another call.
+_kernel_capacity = 0
 # How wide ps pads the lstart column, which it prints left-justified even as the last column.
 LSTART_WIDTH = 28
 # The locales whose %c, which ps prints a start by, is C's: a process's start that this toolkit reads from the kernel is
@@ -129,27 +132,36 @@ def kernel_table():
     80 ms for as long as each command runs, here and in every lane and test process under it: in one merge-queue test, 201
     samples took 10 s of its 24 (vocaro/queuekeeper#257). This one takes 2.4 ms. Rows are byte for byte ps's, its
     padding too, and the kernel's own PID 0, which ps -ax leaves out, is left out."""
+    global _kernel_capacity
     if not kernel_locale(): return None
     import ctypes
     sysctl_began = time.monotonic()
     detail = census_detail()
-    detail.update(sizeCallSeconds=0.0, readCallSeconds=0.0)
+    detail.update(sizeCallSeconds=0.0, readCallSeconds=0.0, sizeCalls=0, readCalls=0)
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         mib = (ctypes.c_int * 4)(1, 14, 0, 0)  # CTL_KERN, KERN_PROC, KERN_PROC_ALL
-        # The table can grow between the question of its size and the read; room for more, then ask again.
-        for _attempt in range(3):
-            size = ctypes.c_size_t(0)
-            began = time.monotonic()
-            status = libc.sysctl(mib, 4, None, ctypes.byref(size), None, 0)
-            detail["sizeCallSeconds"] += time.monotonic() - began
-            if status != 0: return None
-            found = ctypes.create_string_buffer(size.value + 64 * KINFO_SIZE)
+        # KERN_PROC_ALL even walks the process list to count its rows (including taking a reference to each).
+        # Usually a single fresh read into the last successful capacity suffices. If it has grown, ask its size
+        # and retry as before, with room for more processes between the size query and the read (#76).
+        capacity = _kernel_capacity
+        for _attempt in range(4 if capacity else 3):
+            if not capacity:
+                size = ctypes.c_size_t(0)
+                began = time.monotonic()
+                status = libc.sysctl(mib, 4, None, ctypes.byref(size), None, 0)
+                detail["sizeCallSeconds"] += time.monotonic() - began
+                detail["sizeCalls"] += 1
+                if status != 0: return None
+                capacity = size.value + 64 * KINFO_SIZE
+            found = ctypes.create_string_buffer(capacity)
             size = ctypes.c_size_t(len(found))
             began = time.monotonic()
             status = libc.sysctl(mib, 4, found, ctypes.byref(size), None, 0)
             detail["readCallSeconds"] += time.monotonic() - began
+            detail["readCalls"] += 1
             if status == 0: break
+            capacity = 0
         else:
             return None
     except (OSError, AttributeError):
@@ -164,7 +176,9 @@ def kernel_table():
         result[pid] = (number(raw[at + KINFO_PPID:at + KINFO_PPID + 4]), number(raw[at + KINFO_PGID:at + KINFO_PGID + 4]),
                        started.ljust(LSTART_WIDTH))
     # A table without this process is not one this reading understood.
-    return result if os.getpid() in result else None
+    if os.getpid() not in result: return None
+    _kernel_capacity = size.value + 64 * KINFO_SIZE
+    return result
 
 
 def snapshot():

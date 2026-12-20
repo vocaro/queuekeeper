@@ -2,6 +2,7 @@
 listings of another Mac whose home is a temporary directory, with its own admission guard and log. No test signals
 a process: every stop goes to a fake kill, and every fake PID lies above macOS's highest, 99998."""
 import json
+import ctypes
 import os
 from pathlib import Path
 import shlex
@@ -9,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import offload_host, remote
 from queuekeeper_apple.simulators import pool as simulator_pool
 import host_isolation
+from host_isolation import stretched
 from test_support import farm as farm_fixture
 
 RUN, LEFTOVER, OTHER_RUN, SHELL, CHILD = 105000, 108000, 105500, 109000, 108100
@@ -59,10 +62,11 @@ class Fixture(unittest.TestCase):
         self.table[pid] = (parent, self.uid if uid is None else uid, start or ago(60), args)
         self.directories[pid] = cwd
 
-    def listed(self, command):
+    def listed(self, command, **_options):
         if command[0] == "ps":
             return "".join(f"{pid:>6} {parent:>6} {uid:>5} {start} {args}\n"
-                           for pid, (parent, uid, start, args) in self.table.items())
+                           for pid, (parent, uid, start, args) in self.table.items()
+                           if "-p" not in command or str(pid) == command[command.index("-p") + 1])
         if command[0] == "lsof":
             return "".join(f"p{pid}\nfcwd\nn{cwd}\n" for pid, cwd in [(os.getpid(), self.home), *self.directories.items()])
         return None
@@ -331,13 +335,18 @@ class RequestTests(Fixture):
 
 
 class LaunchesTests(Fixture):
-    def launches(self, census=None, listed=None):
+    def launches(self, census=None, listed=None, candidates=None):
         if census is None:
             census = lambda pids: {pid: self.table[pid][2] for pid in pids if pid in self.table}
+        if candidates is None:
+            candidates = lambda uid, claimed, _deadline: [
+                (pid, offload_host.started(start)) for pid, (parent, owner, start, _) in self.table.items()
+                if parent == 1 and owner == uid and offload_host.started(start) >= claimed - 1]
         with patch.object(offload_host, "output", return_value=self.run_start), \
                 patch.object(offload_host.os, "getpid", return_value=RUN), \
                 patch.object(offload_host, "census", side_effect=census):
-            return offload_host.Launches(self.checkouts, 1, listed=listed or self.listed, clock=lambda: self.claimed)
+            return offload_host.Launches(self.checkouts, 1, listed=listed or self.listed, clock=lambda: self.claimed,
+                                         candidates=candidates)
 
     def lines(self):
         return [json.loads(line) for line in (self.checkouts / f"1.{offload_host.LAUNCHED}").read_text().splitlines()]
@@ -381,7 +390,11 @@ class LaunchesTests(Fixture):
     def test_it_records_what_launchd_starts_from_its_slot_after_the_claim_and_nothing_else(self):
         (self.checkouts / f"1.{offload_host.LAUNCHED}").unlink()
         del self.table[LEFTOVER]
-        launches = self.launches()
+        commands = []
+        def listed(command, **options):
+            commands.append(command)
+            return self.listed(command, **options)
+        launches = self.launches(listed=listed)
         # One reading of the clock, so that a second passing between the fixture and the check changes nothing.
         after = ago(7100)
         other = str(self.checkouts / "2") + self.appex[len(str(self.slot)):]
@@ -397,10 +410,73 @@ class LaunchesTests(Fixture):
         self.assertEqual((line["pid"], line["start"], line["args"]), (LEFTOVER, after, self.appex))
         self.assertEqual(line["run"], {"pid": RUN, "start": self.run_start})
         self.assertEqual(line["claimed"], self.claimed)
+        self.assertEqual([int(command[command.index("-p") + 1]) for command in commands],
+                         [LEFTOVER, LEFTOVER + 1, LEFTOVER + 5, LEFTOVER + 1, LEFTOVER + 5])
+
+    def test_native_candidates_read_recent_launchd_children_metadata_only(self):
+        helper = {"__name__": "candidate_fixture"}
+        exec(offload_host.LAUNCH_CANDIDATES_SCRIPT, helper)
+        class Lib:
+            def proc_listpids(self, category, parent, buffer, _size):
+                self_call.assertEqual((category, parent), (6, 1))
+                for index, pid in enumerate((LEFTOVER, LEFTOVER + 1, LEFTOVER + 2, LEFTOVER + 3)):
+                    buffer[index] = pid
+                return 4 * ctypes.sizeof(ctypes.c_int)
+            def proc_pidinfo(self, pid, flavor, _arg, target, size):
+                self_call.assertEqual(flavor, 3)
+                info = ctypes.cast(target, ctypes.POINTER(helper["BSDInfo"])).contents
+                info.pid, info.parent, info.uid = pid, 1, self_call.uid
+                info.started = int(self_call.claimed + 1)
+                if pid == LEFTOVER + 1: info.uid += 1
+                if pid == LEFTOVER + 2: info.started = int(self_call.claimed - 10)
+                if pid == LEFTOVER + 3: return 0
+                return size
+        self_call = self
+        candidates = helper["candidates"](Lib(), self.uid, self.claimed, time.monotonic() + stretched(10))
+        self.assertEqual(candidates, [(LEFTOVER, int(self.claimed + 1))])
+
+    def test_native_bsd_info_matches_the_kernels_identity_for_this_process(self):
+        helper = {"__name__": "candidate_fixture"}
+        exec(offload_host.LAUNCH_CANDIDATES_SCRIPT, helper)
+        info = helper["BSDInfo"]()
+        library = ctypes.CDLL("/usr/lib/libproc.dylib")
+        self.assertEqual(library.proc_pidinfo(os.getpid(), 3, ctypes.c_uint64(0), ctypes.byref(info), ctypes.sizeof(info)),
+                         ctypes.sizeof(info))
+        self.assertEqual((info.pid, info.parent, info.uid), (os.getpid(), os.getppid(), os.getuid()))
+        self.assertEqual(f"{info.started}.{info.microseconds:06d}", offload_host.kernel_start(os.getpid(), precise=True))
+
+    def test_a_reused_candidate_pid_is_not_recorded(self):
+        journal = self.checkouts / f"1.{offload_host.LAUNCHED}"
+        journal.unlink()
+        old = offload_host.started(self.started)
+        launches = self.launches(candidates=lambda *_: [(LEFTOVER, old)])
+        self.process(LEFTOVER, 1, self.appex, start=ago(100))
+        launches.sample()
+        self.assertFalse(journal.exists())
+
+    def test_a_stopped_dispatch_does_not_wait_for_or_write_a_late_launch_sample(self):
+        journal = self.checkouts / f"1.{offload_host.LAUNCHED}"
+        journal.unlink()
+        entered, release = threading.Event(), threading.Event()
+        def delayed(*_):
+            entered.set()
+            release.wait(stretched(10))
+            return [(LEFTOVER, offload_host.started(self.started))]
+        launches = self.launches(candidates=delayed)
+        try:
+            launches.begin_sample()
+            self.assertTrue(entered.wait(stretched(2)))
+            launches.final_sample(stopped=True)
+            self.assertFalse(journal.exists())
+            self.assertFalse(launches.pending["done"].is_set())
+        finally:
+            release.set()
+            self.assertTrue(launches.pending["done"].wait(stretched(5)))
+        self.assertFalse(journal.exists())
 
     def test_a_sample_that_fails_records_nothing_more_and_never_raises(self):
         launches = self.launches()
-        launches.listed = lambda command: (_ for _ in ()).throw(OSError("ps broke"))
+        launches.listed = lambda command, **_options: (_ for _ in ()).throw(OSError("ps broke"))
         with patch.object(offload_host, "say") as said:
             launches.sample()
             launches.sample()

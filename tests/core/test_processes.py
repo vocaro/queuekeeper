@@ -1183,6 +1183,34 @@ class SnapshotTests(unittest.TestCase):
                          " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True,
                                                  text=True, timeout=stretched(60)).stdout.split()))
 
+    def test_a_warm_kernel_census_uses_one_fresh_read_and_retries_a_grown_table(self):
+        import ctypes
+        raw = bytearray(2 * processes.KINFO_SIZE)
+        for index, pid in enumerate((os.getpid(), os.getpid() + 1)):
+            at = index * processes.KINFO_SIZE
+            raw[at + processes.KINFO_PID:at + processes.KINFO_PID + 4] = pid.to_bytes(4, sys.byteorder)
+            raw[at:at + 8] = int(time.time()).to_bytes(8, sys.byteorder)
+        class Lib:
+            def sysctl(self, _mib, _length, buffer, size_pointer, _new, _new_length):
+                size = ctypes.cast(size_pointer, ctypes.POINTER(ctypes.c_size_t)).contents
+                if buffer is None:
+                    size.value = len(raw)
+                    return 0
+                if size.value < len(raw): return -1
+                ctypes.memmove(buffer, bytes(raw), len(raw))
+                size.value = len(raw)
+                return 0
+        with patch.dict(os.environ, {"LC_ALL": "C"}), patch.object(ctypes, "CDLL", return_value=Lib()), \
+             patch.object(processes, "_kernel_capacity", 0):
+            first = processes.kernel_table()
+            self.assertIn(os.getpid(), first)
+            self.assertEqual((processes.census_detail()["sizeCalls"], processes.census_detail()["readCalls"]), (1, 1))
+            self.assertEqual(processes.kernel_table(), first)
+            self.assertEqual((processes.census_detail()["sizeCalls"], processes.census_detail()["readCalls"]), (0, 1))
+            processes._kernel_capacity = processes.KINFO_SIZE
+            self.assertEqual(processes.kernel_table(), first)
+            self.assertEqual((processes.census_detail()["sizeCalls"], processes.census_detail()["readCalls"]), (1, 2))
+
     def test_a_locale_whose_starts_ps_prints_otherwise_lists_by_ps(self):
         """en_GB's ps prints "Sat 28 Nov": the kernel's rows, in C's form, would match no identity ps recorded."""
         for name, value in [("LC_ALL", "en_GB.UTF-8"), ("LC_TIME", "de_DE.UTF-8"), ("LANG", "fr_FR.UTF-8")]:

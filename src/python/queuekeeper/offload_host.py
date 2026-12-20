@@ -1544,6 +1544,76 @@ def disk_writes(pid):
     return usage.logicalWrites
 
 
+# Run these native calls in a child so a proc reference blocked in the kernel cannot keep the remote dispatch's
+# Python process from exiting. The host program itself can run from `python -c`, without a checkout to import.
+LAUNCH_CANDIDATES_SCRIPT = """
+import ctypes
+import json
+import sys
+import time
+
+class BSDInfo(ctypes.Structure):
+    # The public <sys/proc_info.h> proc_bsdinfo returned by PROC_PIDTBSDINFO.
+    _fields_ = [("flags", ctypes.c_uint32), ("status", ctypes.c_uint32), ("exitStatus", ctypes.c_uint32),
+                ("pid", ctypes.c_uint32), ("parent", ctypes.c_uint32), ("uid", ctypes.c_uint32),
+                ("credentials", ctypes.c_uint32 * 6), ("comm", ctypes.c_char * 16), ("name", ctypes.c_char * 32),
+                ("files", ctypes.c_uint32), ("group", ctypes.c_uint32), ("job", ctypes.c_uint32),
+                ("tty", ctypes.c_uint32), ("ttyGroup", ctypes.c_uint32), ("nice", ctypes.c_int32),
+                ("started", ctypes.c_uint64), ("microseconds", ctypes.c_uint64)]
+
+
+def candidates(library, uid, claimed, deadline):
+    try:
+        capacity = 1024
+        for _ in range(3):
+            buffer = (ctypes.c_int * capacity)()
+            size = library.proc_listpids(6, 1, buffer, ctypes.sizeof(buffer))  # PROC_PPID_ONLY
+            if size <= 0 or size % ctypes.sizeof(ctypes.c_int): return None
+            if size < ctypes.sizeof(buffer): break
+            capacity *= 2
+        else:
+            return None
+        candidates = []
+        for pid in buffer[:size // ctypes.sizeof(ctypes.c_int)]:
+            if time.monotonic() >= deadline: break
+            if pid <= 0: continue
+            info = BSDInfo()
+            if library.proc_pidinfo(pid, 3, ctypes.c_uint64(0), ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
+                continue  # It ended or its identity is unreadable.
+            if info.pid == pid and info.parent == 1 and info.uid == uid and info.started >= claimed - 1:
+                candidates.append((pid, info.started))
+        return candidates
+    except (OSError, AttributeError):
+        return None
+
+if __name__ == "__main__":
+    try: library = ctypes.CDLL("/usr/lib/libproc.dylib")
+    except OSError: library = None
+    print(json.dumps(None if library is None else candidates(library, int(sys.argv[1]), float(sys.argv[2]),
+                                                             time.monotonic() + float(sys.argv[3]))))
+"""
+
+
+def launch_candidates(uid, claimed, deadline):
+    """PID and birth of this account's recent launchd children, without a full proc-reference or argument census.
+
+    PROC_PPID_ONLY lists PID numbers under the kernel's process-list lock; it need not take a reference to every
+    process as KERN_PROC_ALL does. Query metadata only for those children and leave unknown identities unrecorded.
+    A missing PID-list API falls back to the former listing; an individual unreadable child is not evidence.
+    A child whose native calls outlast the sample deadline is killed and reaped separately, like ps."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0: return []
+    try:
+        output = listing_output([sys.executable, "-I", "-S", "-c", LAUNCH_CANDIDATES_SCRIPT, str(uid), str(claimed),
+                                 str(LAUNCH_SAMPLE_SECONDS)], remaining)
+        found = json.loads(output)
+        return None if found is None else [tuple(candidate) for candidate in found]
+    except subprocess.TimeoutExpired:
+        return []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def census_event(event, directory=None):
     """Keep bounded live census evidence, shared with the native supervisor, without listing any processes."""
     try:
@@ -4052,8 +4122,9 @@ class Launches:
     alone cannot give: a path, parent 1 and no live owner say only that nothing claims it now. A failure to sample or
     to write never stops the run; it leaves the process unrecorded, which only keeps it running."""
 
-    def __init__(self, base, index, listed=listing, clock=time.time):
+    def __init__(self, base, index, listed=listing, clock=time.time, candidates=launch_candidates):
         self.path, self.listed, self.clock = base / f"{index}.{LAUNCHED}", listed, clock
+        self.candidates, self.pending = candidates, None
         self.prefixes, self.uid, self.broken = forms(base / str(index)), os.getuid(), False
         self.run = {"pid": os.getpid(), "start": collapsed(output(["ps", "-p", str(os.getpid()), "-o", "lstart="]))}
         self.claimed, self.seen = clock(), set()
@@ -4078,26 +4149,87 @@ class Launches:
         except (OSError, OverflowError, ValueError):
             pass
 
+    def collect(self, seen):
+        """Look up just the recent launchd children, using a single-PID argument lookup for each unreconciled identity."""
+        deadline = time.monotonic() + LAUNCH_SAMPLE_SECONDS
+        candidates = self.candidates(self.uid, self.claimed, deadline)
+        if candidates is None:
+            # A Mac whose targeted API cannot be read keeps the old best-effort census, within this sample's budget.
+            remaining = deadline - time.monotonic()
+            return process_table(self.listed(PS, timeout=remaining)) if remaining > 0 else {}
+        recorded = {(pid, started(birth)) for pid, birth in seen}
+        table = {}
+        for pid, birth in candidates:
+            if (pid, birth) in recorded: continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0: break
+            found = process_table(self.listed(["ps", "-ww", "-p", str(pid), "-o", PS[-1]], timeout=remaining)).get(pid)
+            if found is not None and started(found["start"]) == birth:
+                table[pid] = found
+        return table
+
+    def record(self, table, now):
+        """The slot owner alone writes its journal; a late background reading can never write after slot release."""
+        lines = []
+        for pid, process in table.items():
+            bundle = BUNDLE.match(process["args"])
+            began = started(process["start"])
+            if process["uid"] != self.uid or process["parent"] != 1 or bundle is None or began is None \
+                    or began < self.claimed - 1 or (pid, process["start"]) in self.seen \
+                    or not any(bundle.group(0).startswith(prefix) for prefix in self.prefixes): continue
+            self.seen.add((pid, process["start"]))
+            lines.append({"pid": pid, "start": process["start"], "args": process["args"], "run": self.run,
+                          "claimed": self.claimed, "seen": now})
+        if lines:
+            with open(self.path, "a") as stream: stream.write("".join(json.dumps(line) + "\n" for line in lines))
+
+    def failed(self, error):
+        self.broken = True
+        with contextlib.suppress(Exception):
+            say(f"records no further process launched from this checkout slot, which stays running after the run "
+                f"rather than be stopped by a later cleanup: {type(error).__name__}: {error}")
+
     def sample(self):
         if self.broken or self.run["start"] is None: return
         try:
-            table, now, lines = process_table(self.listed(PS)), self.clock(), []
-            for pid, process in table.items():
-                bundle = BUNDLE.match(process["args"])
-                began = started(process["start"])
-                if process["uid"] != self.uid or process["parent"] != 1 or bundle is None or began is None \
-                        or began < self.claimed - 1 or (pid, process["start"]) in self.seen \
-                        or not any(bundle.group(0).startswith(prefix) for prefix in self.prefixes): continue
-                self.seen.add((pid, process["start"]))
-                lines.append({"pid": pid, "start": process["start"], "args": process["args"], "run": self.run,
-                              "claimed": self.claimed, "seen": now})
-            if lines:
-                with open(self.path, "a") as stream: stream.write("".join(json.dumps(line) + "\n" for line in lines))
+            self.record(self.collect(self.seen.copy()), self.clock())
         except Exception as error:
-            self.broken = True
-            with contextlib.suppress(Exception):
-                say(f"records no further process launched from this checkout slot, which stays running after the run "
-                    f"rather than be stopped by a later cleanup: {type(error).__name__}: {error}")
+            self.failed(error)
+
+    def begin_sample(self):
+        """Harvest a completed reading and start at most one new one, without blocking the dispatch's stop checks."""
+        self.finish_sample()
+        if self.pending is not None or self.broken or self.run["start"] is None: return
+        job = self.pending = {"done": threading.Event()}
+        seen = self.seen.copy()
+        def read():
+            try:
+                job["table"], job["time"] = self.collect(seen), self.clock()
+            except Exception as error:
+                job["error"] = error
+            finally:
+                job["done"].set()
+        try: threading.Thread(target=read, daemon=True, name="launch census").start()
+        except RuntimeError as error:
+            self.pending = None
+            self.failed(error)
+
+    def finish_sample(self, timeout=0):
+        job = self.pending
+        if job is None or not job["done"].wait(timeout): return
+        self.pending = None
+        try:
+            if "error" in job: raise job["error"]
+            self.record(job["table"], job["time"])
+        except Exception as error:
+            self.failed(error)
+
+    def final_sample(self, *, stopped=False):
+        """A final best-effort observation, bounded by one sample interval and abandoned on a stop."""
+        self.finish_sample()
+        if not stopped:
+            if self.pending is None: self.begin_sample()
+            self.finish_sample(LAUNCH_SAMPLE_SECONDS)
 
 
 def launch_records(path, limit=NOW_BYTES * 4):
@@ -5720,15 +5852,15 @@ def step(command, directory, environment, lock, log, wait=None, work=False, laun
     _step = child
     forwarded, killed, sampled = None, False, time.monotonic()
     while child.poll() is None:
-        if launches is not None and time.monotonic() - sampled >= LAUNCH_SAMPLE_SECONDS:
-            launches.sample()
-            sampled = time.monotonic()
         if _stop.is_set() and forwarded is None:
             reason = _stop_details.get("reason", "stop requested")
             say(f"{reason}; sending SIGTERM to the run, which stops its command and leaves admission")
             try: os.killpg(child.pid, signal.SIGTERM)
             except ProcessLookupError: pass
             forwarded = time.monotonic()
+        if launches is not None and forwarded is None and time.monotonic() - sampled >= LAUNCH_SAMPLE_SECONDS:
+            launches.begin_sample()
+            sampled = time.monotonic()
         # An attended stop has its dispatcher's wait after it; one that bounds a run nobody attends has only this.
         if _overran.is_set() and forwarded is not None and not killed \
                 and time.monotonic() - forwarded > OVERRUN_KILL_SECONDS:
@@ -5738,7 +5870,7 @@ def step(command, directory, environment, lock, log, wait=None, work=False, laun
             killed = True
         # Wakes when the command ends, rather than up to 0.1 s later.
         with contextlib.suppress(subprocess.TimeoutExpired): child.wait(0.1)
-    if launches is not None: launches.sample()
+    if launches is not None: launches.final_sample(stopped=_stop.is_set())
     _step = None
     done.set()
     for thread in threads: thread.join(DRAIN_SECONDS)
