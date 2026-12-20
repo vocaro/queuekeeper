@@ -4615,6 +4615,54 @@ with nothing changed. With `--check`, setup only reads. It reports the installed
 formula you name on this Mac and the selected Mac. Formula version differences only warn. Setup
 also checks for the project's plugin folders and names the `git clone` to run.
 
+#### Declared toolchains
+
+A project's `toolchains` may name host tools by placement label. Setup prepares host tools; a
+`provision` lane prepares the checkout. Use labels to give qualified Macs work instead of pinning a
+lane to one Mac with `here`.
+
+```json
+{
+  "toolchains": {
+    "book-tools": {
+      "paths": ["~/bin", "/opt/homebrew/opt/openjdk@21/bin"],
+      "tools": {
+        "quarto": {"verify": {"command": ["quarto", "--version"], "atLeast": "1.11.9"}},
+        "chrome": {"verify": {"path": "/Applications/Google Chrome.app"}}
+      }
+    }
+  },
+  "labels": ["book-tools"]
+}
+```
+
+The example is part of `queuekeeper.json`. A `verify` command is an argv, never shell source. It
+must be a read-only host check independent of the checked-out project, since it runs from the
+account's home directory. A command must exit zero, and with `atLeast` its first dotted numeric
+version on stdout or stderr must meet the minimum. A path check tests existence. All added paths
+must be absolute or start with `~/`; they apply to verification and the named admitted lanes'
+commands without changing the login profile. The existing build-tool wrappers still apply.
+A group uses the ordered paths of all its labels and verifies all its declared tools together.
+
+```sh
+qk remote setup --check --toolchain book-tools --host NAME
+```
+
+The check fetches the latest landed `origin/main` declaration and prints the exact commit. `--rev COMMIT` explicitly selects another
+committed revision, which the output identifies. Add `--json` for the structured report. With a declaration, `qk remote setup --check`
+without formulae or `--import` verifies each named toolchain independently with its own search directories.
+It reports each tool and its resolved
+path, version when requested and verdict. It exits 1 if any check fails, and keeps the latest
+advisory result per project and toolchain on the receiving Mac. The owner still assigns labels;
+verification changes no label or installed tool. Install missing tools separately; declared
+installation providers are not yet available. Explicit formula setup continues to work.
+
+An admitted `qk run` lane verifies its declared toolchains on the Mac running it before the lane's
+own command starts. Failure ends it with exit 78 without a test verdict. The latest advisory
+result never substitutes for a fresh check. On a remote run the existing checkout-provision step
+can precede this guard. `qk admit` and a bare runner in the project verify their required labels as
+well, with the same executable search directories.
+
 #### Simulator runtimes
 
 ```sh
