@@ -3912,6 +3912,8 @@ def reading(root, recent=5):
     # The one command the session at root runs next (agent_results.queue_next_action).
     from . import agent_results
     state["nextAction"] = agent_results.queue_next_action(queue, root, state)
+    state["actionableOutcomes"] = agent_results.actionable_outcomes(
+        entries, recovery.read_hold(queue.hold_file, why), root)
     return state, ungated
 
 

@@ -291,6 +291,33 @@ def outcomes(queue, root, now=None):
     return found, branch
 
 
+
+def actionable_outcomes(entries, held, root, now=None):
+    """Outstanding holds and send-backs from every branch, with the outcome inbox's lifetime.
+
+    Use all entries, rather than a queue snapshot's bounded recent list, so unrelated landings
+    cannot hide a failure. A newer submission of the same branch supersedes its earlier outcomes.
+    """
+    from . import recovery
+
+    now = time.time() if now is None else now
+    newest = {}
+    for entry in entries:
+        if entry.get("branch"):
+            newest[entry["branch"]] = entry
+    found = []
+    if held:
+        found.append({"kind": "hold", "recovery": recovery.in_project(held, root)})
+    for entry in entries:
+        if entry.get("branch") and newest[entry["branch"]] is not entry: continue
+        if entry.get("state") not in ("failed", "conflict") or entry.get("confirmed"): continue
+        if now - (entry.get("settled") or 0) > INBOX_DAYS * 86400: continue
+        found.append({"kind": "send-back", "entry": entry["id"], "subject": entry.get("subject"),
+                      "state": entry["state"], "at": entry.get("settled"),
+                      "log": Path(entry["log"]).name if entry.get("log") else None,
+                      "recovery": recovery.in_project(recovery.for_entry(entry), root)})
+    return found
+
 def inbox(root, as_json=False):
     """`qk queue inbox`: exit 0 once read, whatever it holds."""
     from . import merge_queue, recovery

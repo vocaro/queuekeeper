@@ -121,6 +121,7 @@
       }
       return h("section", { class: "card attention", "aria-label": found.heading },
         h("h2", null, found.heading, h("span", { class: "muted" }, found.summary)),
+        !found.rows.length && found.empty ? h("p", { class: "muted" }, found.empty) : null,
         h("ul", { class: "rows needs" }, found.rows.map(row => row.level === "notice"
           ? h("li", { class: "notice quiet" }, h("span", { class: "glyph", "aria-hidden": "true" }, "≈"),
             h("div", { class: "what head" }, h("b", null, row.title), row.tag ? QK.tag(row.tag.repository, hues && hues[row.tag.repository]) : null,

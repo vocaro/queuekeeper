@@ -183,6 +183,18 @@ def view(repository):
                        findings=findings(repository), unasked=UNASKED, kept=False)
 
 
+
+def actionable_outcome(found):
+    """Only the inbox facts the dashboard draws, with commands relative to its named repository."""
+    recovery = found["recovery"]
+    commands = []
+    for command in recovery.get("suggestedCommands", []):
+        if command[:2] == ["qk", "--project"] and len(command) >= 3:
+            command = [command[0], *command[3:]]
+        commands.append(command)
+    return {**found, "recovery": {"responsibleParty": recovery.get("responsibleParty"), "message": recovery["message"],
+                                  "suggestedCommands": commands}}
+
 def data(repository, query):
     from . import load
     state = view(repository)
@@ -198,6 +210,7 @@ def data(repository, query):
             "recent": [entry(found) for found in reversed(state.get("recent") or [])],
             "ungated": state.get("ungated") or [], "flow": flow(state, gates, time.time()),
             "attention": state["attention"],
+            "actionableOutcomes": [actionable_outcome(one) for one in state.get("actionableOutcomes", [])],
             # The stack of when each may land, its entries as the page is given them (entry), with no path in them.
             "blocks": [{**block, "entries": [entry(one) for one in block["entries"]]} for block in state["blocks"]]}
     return finish(repository.name, found, query.get("session"))
@@ -344,7 +357,8 @@ def combine(parts, now=None, session=None):
                                   key=lambda one: ({"danger": 0, "warning": 1}.get(one["level"], 2), -(one.get("at") or now))),
               "active": sorted(active, key=submitted), "pending": sorted(pending, key=submitted),
               "flow": {"queues": queues, "agents": agents, "macs": macs_, "back": back}}
-    return {**answer, "sections": sections.everywhere(answer, session), "tower": tower(answer, now)}
+    return {**answer, "sections": sections.everywhere(answer, session), "tower": tower(answer, now),
+            "ownerInbox": sections.owner_inbox(read, [name for name, found, _ in parts if found is None]) if not session else None}
 
 
 # The Queues picture: a column shows its first SHOWN blocks and folds the rest into one; the idle queues are named,

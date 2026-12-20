@@ -208,6 +208,23 @@ class Outcomes(Fixture):
             status = cli.main(["--project", str(self.repo), *words])
         return status, out.getvalue()
 
+    def test_actionable_outcomes_follow_hold_and_unconfirmed_send_backs_across_branches(self):
+        from queuekeeper import agent_results
+        stamp = 2_000_000.0
+        base = {"state": "failed", "settled": stamp, "why": "gate failed"}
+        entries = [{**base, "branch": branch, "id": branch} for branch in ("failed", "confirmed", "replaced", "old")]
+        entries[1]["confirmed"] = stamp
+        entries[3]["settled"] = stamp - 15 * 86400
+        entries.append({"branch": "replaced", "id": "new", "state": "queued"})
+        hold = recovery.for_hold("for the owner: damaged Mac")
+        found = agent_results.actionable_outcomes(entries, hold, self.repo, stamp)
+        self.assertEqual([one["kind"] for one in found], ["hold", "send-back"])
+        self.assertEqual([one["recovery"]["responsibleParty"] for one in found], ["owner", "session"])
+        self.assertEqual(found[1]["entry"], "failed")
+        self.assertIn(str(self.repo), found[0]["recovery"]["suggestedCommands"][0])
+        entries[0]["confirmed"] = stamp
+        self.assertEqual(agent_results.actionable_outcomes(entries, None, self.repo, stamp), [])
+
     def test_a_removal_reason_is_in_the_result_the_wait_and_the_recovery(self):
         self.commit("feature", "feature")
         [identifier] = self.add("feature")

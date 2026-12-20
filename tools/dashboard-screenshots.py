@@ -183,6 +183,10 @@ PANELS = {
              "log": BEFORE + "-gate.log"},
             {"level": "notice", "title": "Flaky", "at": ago(2900), "text": "lumen.test_sync.Tests.test_a_note_edited_offline_merges",
              "issue": "https://github.com/example/lumen/issues/41"}],
+        "actionableOutcomes": [{"kind": "send-back", "entry": "qk0398-offline-merge", "state": "failed", "at": ago(1900),
+                                "subject": "Merge a note edited offline", "log": BEFORE + "-gate.log",
+                                "recovery": {"message": "Its gate failed lumen.test_sync.Tests.test_a_note_edited_offline_merges.",
+                                             "responsibleParty": "session", "suggestedCommands": [["qk", "queue", "logs", "qk0398-offline-merge", "--json"]]}}],
         "health": {"verdict": "good", "level": health.OK, "label": "All good",
                    "sentence": "Testing 2 entries and 2 wait behind them, the gate about as long as its usual 4m; "
                                "the last entry landed 9m ago.",
@@ -445,7 +449,7 @@ def others():
             landed=[(hour * 7 + landed * 3) % 9 // 6 if 8 <= hour <= 20 else 0 for hour in range(24)],
             waiting=[(hour * 3 + landed) % 5 // 4 for hour in range(24)])
         own = {id(notes): JOURNAL, id(harbor): DOCK}.get(id(found), LEVELS)
-        found["queue"].update(recent=[own], waiting=[], round=None, attention=[])
+        found["queue"].update(recent=[own], waiting=[], round=None, attention=[], actionableOutcomes=[])
         found["queue"]["flow"].update(agents=[], back=None)
         for mac in found["queue"]["flow"]["macs"]: mac["gates"] = []
         found["history"].update(gates=[], daily=[{**day, "landed": day["landed"] // 2, "cameBack": 0} for day in found["history"]["daily"]])
@@ -918,7 +922,7 @@ def comparison_cases():
         queue = data[REPOSITORY]["queue"]
         overview = queue["overview"]
         if scenario == "empty":
-            queue.update(worker=False, waiting=[], recent=[], attention=[], round=None, health=None)
+            queue.update(worker=False, waiting=[], recent=[], attention=[], actionableOutcomes=[], round=None, health=None)
             queue["flow"].update(agents=[], back=None, macs=[])
             overview.update(level="idle", headline="Idle", detail="Nothing is waiting.", began=None,
                             counts={"waiting": 0, "landed": 0, "cameBack": 0})

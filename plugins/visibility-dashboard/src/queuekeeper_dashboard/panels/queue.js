@@ -94,6 +94,7 @@
     QK.fill(element,
       h("div", { class: "card hero" }, QK.section(data.sections, "verdict", context)),
       QK.section(data.sections, "attention", context, hues),
+      QK.section([data.ownerInbox].filter(Boolean), "owner-inbox", context, hues),
       h("div", { class: "card" }, h("h2", null, "Queues", h("span", { class: "muted" }, "Tested at the bottom, waiting stacked on top, landed below main")),
         h("div", { class: "tower-wrap" }, tower(data, context, hues))),
       QK.section(data.sections, "queue", context, hues));

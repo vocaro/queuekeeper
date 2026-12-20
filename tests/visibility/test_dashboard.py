@@ -357,6 +357,9 @@ class Panels(Fixture):
         recent, = found["recent"]
         self.assertEqual((recent["id"], recent["state"], recent["why"], recent["log"]),
                          (failed, "failed", "its gate failed", "round-gate.log"))
+        outcome, = found["actionableOutcomes"]
+        self.assertEqual(outcome["recovery"]["suggestedCommands"], [["qk", "queue", "result", failed, "--json"]])
+        self.assertNotIn(str(self.base), json.dumps(queue.combine([(self.one.name, found, None)])))
         self.assertNotIn(str(self.base), json.dumps(found))
 
     def test_the_flow_map_groups_entries_by_branch_prefix_and_puts_each_gate_on_its_mac(self):

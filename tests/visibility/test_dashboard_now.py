@@ -110,6 +110,21 @@ class Sections(unittest.TestCase):
                 self.assertNotIn("/r/alpha", json.dumps(found))
                 self.assertEqual([one["id"] for one in found], ["verdict", "attention", "queue"])
 
+    def test_owner_inbox_prioritizes_owner_holds_and_labels_session_send_backs(self):
+        from queuekeeper import recovery
+        failures = [{"kind": "send-back", "entry": "a", "state": "failed", "at": 40.0, "log": "gate.log",
+                     "subject": "Failed gate", "recovery": recovery.for_entry({"id": "a", "state": "failed", "why": "test failed"})}]
+        alpha = queue.finish("alpha", answer(actionableOutcomes=failures, attention=ITEMS))
+        beta = queue.finish("beta", answer(actionableOutcomes=[{"kind": "hold", "recovery": recovery.for_hold("for the owner: inspect Mac")}]))
+        found = queue.combine([("alpha", alpha, None), ("beta", beta, None), ("gamma", None, "unreadable")])["ownerInbox"]
+        self.assertEqual(found["summary"], "2 outcomes · 1 queue could not be read")
+        self.assertEqual([row["title"] for row in found["rows"]], ["Owner · Held", "Session · Came back"])
+        self.assertEqual([row["repository"] for row in found["rows"]], ["beta", "alpha"])
+        self.assertEqual(found["rows"][1]["links"][-1]["link"], now.to_log("alpha", "gate.log"))
+        self.assertIn("qk queue doctor", found["rows"][0]["detail"]["text"])
+        self.assertEqual(now.owner_inbox([])["empty"], "No outstanding outcomes.")
+        self.assertIsNone(queue.combine([("alpha", alpha, None)], session="s1")["ownerInbox"])
+
     def test_the_queue_lists_gates_and_entries_front_to_back(self):
         found = sections(full())["queue"]
         self.assertEqual((found["heading"], found["summary"]), ("Queue", "2 testing · 2 waiting"))
