@@ -8,6 +8,7 @@ dots moving in it as they do on the page.
     python3 tools/dashboard-screenshots.py --tabs logs activity
     python3 tools/dashboard-screenshots.py --theme light --out /tmp/shots
     python3 tools/dashboard-screenshots.py --compare ../queuekeeper-before
+    python3 tools/dashboard-screenshots.py --demo --open        interactive fictional dashboard
 
 In comparison mode, both checkouts draw the same fixtures with a frozen clock and motion disabled.
 The script compares the rendered HTML and pixels without saving README assets.
@@ -63,6 +64,7 @@ import sys
 import tempfile
 import threading
 import time
+import webbrowser
 
 SCRIPT = Path(__file__).resolve()
 CHECKOUT = globals().get("COMPARISON_CHECKOUT", SCRIPT.parents[1])
@@ -544,7 +546,7 @@ def everywhere(tab, query, data=MADE_UP):
         listed = sorted(({**log, "repository": name} for name, found in ((REPOSITORY, LOGS), *OTHER_LOGS.items()) for log in found),
                         key=lambda log: (log["name"] != "worker.log", -log["modified"]))
         if not query.get("name"): return presented("logs", {"logs": listed, "unread": []}, several=True)
-        found = raw_logs(query)
+        found = raw_logs(query, sample_logs(query.get("repository")))
         return presented("logs", {**found, "repository": query.get("repository"), "log": {**found["log"], "repository": query.get("repository")},
                                   "logs": listed, "unread": []}, several=True)
     parts = [(name, found[tab], None) for name, found in data.items()]
@@ -555,26 +557,35 @@ def everywhere(tab, query, data=MADE_UP):
     return presented(tab, combined) if tab == "activity" else combined
 
 
-def logs(query):
+def sample_logs(name):
+    if name == REPOSITORY: return LOGS
+    if name in OTHER_LOGS: return OTHER_LOGS[name]
+    raise server.Refused(404, "no such sample repository")
+
+
+def logs(query, listed=LOGS):
     """What the Logs panel is answered, its words added (its present) as the server adds them."""
-    return presented("logs", raw_logs(query))
+    return presented("logs", raw_logs(query, listed))
 
 
-def raw_logs(query):
+def raw_logs(query, listed=LOGS):
     """The Logs panel's figures, as the logs view gives them: the logs, and the round's gate log, read and judged by
     the core (queue_logs.read) from a folder of its own, once the page asks for one."""
-    if not query.get("name"): return {"logs": LOGS}
-    row = next((log for log in LOGS if log["name"] == query["name"]), {"name": query["name"]})
+    if not query.get("name"): return {"logs": listed}
+    name = query["name"]
+    if Path(name).name != name or name.startswith(".") or not name:
+        raise server.Refused(404, "no such sample log")
+    row = next((log for log in listed if log["name"] == name), {"name": name})
     with tempfile.TemporaryDirectory() as folder:
         directory = Path(folder)
         (directory / "logs").mkdir()
-        path = directory / "logs" / query["name"]
+        path = directory / ("worker.log" if name == "worker.log" else "logs/" + name)
         path.write_text(LOG)
         os.utime(path, (row.get("modified") or NOW,) * 2)
-        offset = int(query["offset"]) if query.get("offset") else None
-        found = queue_logs.read(directory, [], query["name"], offset=offset, now=NOW)
+        where = {key: int(query[key]) for key in ("offset", "before", "at", "line", "known") if query.get(key)}
+        found = queue_logs.read(directory, [], name, **where, find=query.get("find"), now=NOW)
     return {**found, "path": "/Users/you/lumen/.git/queuekeeper-queue/logs/" + query["name"], "ask": query.get("ask"),
-            "logs": LOGS, "log": row}
+            "logs": listed, "log": row}
 
 
 class App(server.App):
@@ -583,6 +594,10 @@ class App(server.App):
     def __init__(self, data=MADE_UP, repositories=REPOSITORIES):
         self.data, self.repositories = data, repositories
 
+    def event_address(self, identifier):
+        # Notification IDs belong to live queue journals, none of which fixtures can discover.
+        raise server.Refused(404, "no such sample event")
+
     def answer(self, path, query):
         parts = [part for part in path.split("/") if part]
         if parts == ["panels"]: return panels.listed()
@@ -590,14 +605,18 @@ class App(server.App):
         if FROZEN and parts[-2:] == ["panel", "about"]:
             return {**panels.load("about").answer(), "commit": "0" * 40}
         if len(parts) == 3 and parts[:2] == ["all", "panel"] and parts[2] in TABS: return everywhere(parts[2], query, self.data)
-        if len(parts) == 4 and parts[:3] == ["r", REPOSITORY, "panel"] and parts[3] in TABS:
-            own = self.data[REPOSITORY]
+        if len(parts) == 4 and parts[0] == "r" and parts[1] in self.data and parts[2] == "panel" and parts[3] in TABS:
+            name = parts[1]
+            own = self.data[name]
             if parts[3] == "queue" and (query.get("entry") or query.get("gate")):
-                raw = [{**entry, "commits": ["a" * 40] * entry.get("commits", 1)} for entry in [*WAITING, *RECENT]]
-                state = {"waiting": raw, "round": {"round": ROUND, "gates": {
-                    gate["role"]: {**gate, "progress": [{"phase": gate.get("phase")}]} for gate in PANELS["queue"]["round"]["gates"]}}}
-                repository = type("Repository", (), {"name": REPOSITORY, "directory": Path("/nonexistent-dashboard-fixture")})()
-                return {**own["queue"], "detail": panels.load("queue").detail(repository, query, state)}
+                raw = [{**entry, "commits": ["a" * 40] * entry.get("commits", 1)} for entry in [*own["queue"]["waiting"], *own["queue"]["recent"]]]
+                current = own["queue"].get("round") or {}
+                state = {"waiting": raw, "round": {"round": current.get("name"), "gates": {
+                    gate["role"]: {**gate, "progress": [{"phase": gate.get("phase")}]} for gate in current.get("gates", [])}}}
+                # A missing entry may make the panel look for its record. Only an empty private directory is available.
+                with tempfile.TemporaryDirectory() as folder:
+                    repository = type("Repository", (), {"name": name, "directory": Path(folder)})()
+                    return {**own["queue"], "detail": panels.load("queue").detail(repository, query, state)}
             if parts[3] == "farm" and query.get("admission"):
                 detail = panels.load("farm").admission({"hosts": PANELS["farm"]["hosts"]}, query.get("host"), query["admission"])
                 for host in PANELS["farm"]["hosts"]:
@@ -607,13 +626,73 @@ class App(server.App):
                             if entry["id"] == query["admission"]:
                                 detail = {**entry, "state": state, "host": host["name"], "kind": "ordinary", "pid": 4021,
                                           "process": "running", "origin": {"repository": "fieldnotes", "branch": "codex/sync-tests"}}
-                return presented("farm", {**PANELS["farm"], "admission": detail, "flow": None}, REPOSITORY)
+                return presented("farm", {**PANELS["farm"], "admission": detail, "flow": None}, name)
             if parts[3] == "farm":
-                return presented("farm", {**own["farm"], "flow": panels.load("queue").flow_map(own["queue"], REPOSITORY)}, REPOSITORY)
+                return presented("farm", {**own["farm"], "flow": panels.load("queue").flow_map(own["queue"], name)}, name)
             if parts[3] == "history": return presented("history", own["history"], query)
-            if parts[3] == "activity": return presented("activity", own["activity"], REPOSITORY)
-            return logs(query) if parts[3] == "logs" else own[parts[3]]
+            if parts[3] == "activity": return presented("activity", own["activity"], name)
+            return logs(query, sample_logs(name)) if parts[3] == "logs" else own[parts[3]]
         raise server.Refused(404, "no such address")
+
+
+class DemoApp(App):
+    """A browsable fictional queue. An incoming URL never selects a real repository or log."""
+
+    def __init__(self):
+        data = copy.deepcopy(MADE_UP)
+        listings = copy.deepcopy(REPOSITORIES)
+        held = data["harbor-mac"]["queue"]
+        held["held"] = "for the owner: the gate gave no verdict twice"
+        headline, detail = "Queue held", "Waiting for the owner to resume the queue"
+        held["overview"].update(level="danger", headline=headline, detail=detail)
+        held["health"].update(verdict="held", level=health.DANGER, label="Waiting on you",
+                              summary="The queue is held for you.", sentence=detail, forecast=None,
+                              exitStatus=health.ATTENTION)
+        held["health"]["signs"][0] = health.sign("progress", health.DANGER, "the queue is held")
+        held["actionableOutcomes"] = [{"kind": "hold", "at": ago(300),
+                                      "recovery": {"message": "The gate gave no verdict twice.",
+                                                   "responsibleParty": "owner",
+                                                   "suggestedCommands": [["qk", "queue", "resume"]]}}]
+        held["attention"] = [{"level": "warning", "title": "Queue held", "at": ago(300),
+                              "text": "Waiting for the owner to resume the queue", "reason": "The gate gave no verdict twice"}]
+        data["harbor-mac"]["queue"] = panels.load("queue").finish("harbor-mac", held)
+        next(row for row in listings if row["name"] == "harbor-mac").update(
+            level="danger", headline=headline, detail=detail)
+        super().__init__(data=data, repositories=listings)
+
+    def answer(self, path, query):
+        parts = [part for part in path.split("/") if part]
+        if parts[-2:] == ["panel", "logs"] and query.get("name"):
+            repository = parts[1] if len(parts) == 4 and parts[0] == "r" else query.get("repository")
+            if not any(log["name"] == query["name"] for log in sample_logs(repository)):
+                raise server.Refused(404, "no such sample log")
+        return super().answer(path, query)
+
+
+class DemoHandler(server.Handler):
+    def file(self, path):
+        if path.name == "index.html":
+            body = path.read_text().replace("<title>Queuekeeper</title>", "<title>Queuekeeper — Demo</title>")
+            body = body.replace('data-route>Queuekeeper</a>', 'data-route>Queuekeeper · Demo</a>')
+            return self.send(200, body.encode(), server.TYPES[".html"])
+        return super().file(path)
+
+
+def demo_server():
+    made = server.Server((server.BIND, 0), DemoHandler)
+    made.daemon_threads = True
+    made.app, made.bound, made.commit = DemoApp(), server.BIND, None
+    return made
+
+
+def demo(open_browser=False):
+    with demo_server() as made:
+        address = f"http://{server.BIND}:{made.server_address[1]}/"
+        print(f"queuekeeper: fictional dashboard demo at {address}; Ctrl-C stops it", flush=True)
+        if open_browser: webbrowser.open(address)
+        try: made.serve_forever()
+        except KeyboardInterrupt: pass
+    return 0
 
 
 class Handler(server.Handler):
@@ -970,12 +1049,16 @@ def main(argv):
                       help="compare all dashboard pages with another checkout at a fixed time")
     mode.add_argument("--check-motion", type=Path, metavar="FOLDER", help="take no pictures; check that the Flow map's "
                         "dots in --out's dashboard-farm.svg move, saving a still of the map at each time to FOLDER")
+    mode.add_argument("--demo", action="store_true", help="serve a fictional dashboard on a free local port")
+    parser.add_argument("--open", action="store_true", help="open the demo in the default browser (with --demo)")
     args = parser.parse_args(argv)
+    if args.open and not args.demo: parser.error("--open requires --demo")
     if os.environ.get(DISPATCHER):
         print(f"dashboard-screenshots: sent to this Mac by {os.environ[DISPATCHER]}, whose checkout the pictures "
               "belong in; run python3 tools/dashboard-screenshots.py directly there, not through qk admit",
               file=sys.stderr)
         return 2
+    if args.demo: return demo(args.open)
     if not Path(args.chrome).is_file():
         print(f"dashboard-screenshots: no browser at {args.chrome}; name one with --chrome", file=sys.stderr)
         return 2

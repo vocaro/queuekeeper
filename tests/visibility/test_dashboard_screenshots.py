@@ -219,3 +219,71 @@ class SentToAnotherMac(unittest.TestCase):
             self.assertFalse((Path(folder) / "shots").exists())
         serve.assert_not_called()
         self.assertIn("not through qk admit", said.getvalue())
+
+
+class Demo(test_dashboard.Fixture):
+    def test_demo_answers_every_project_and_tab_without_live_data(self):
+        script = loaded()
+        with patch.object(script.server.registry, "known", side_effect=AssertionError("live registry")), \
+                patch.object(script.server.repository, "named", side_effect=AssertionError("live repositories")), \
+                patch.object(views, "queue", side_effect=AssertionError("live queue")), \
+                patch.object(views, "fleet", side_effect=AssertionError("live farm")), \
+                patch.object(views, "logs", side_effect=AssertionError("live logs")), \
+                patch.object(script.queue_logs.farm, "read", side_effect=AssertionError("live farm settings")):
+            app = script.DemoApp()
+            another = script.DemoApp()
+            self.assertEqual(app.answer("/repositories", {}), another.answer("/repositories", {}))
+            for repository in app.answer("/repositories", {}):
+                for tab in script.TABS:
+                    address = f"/r/{repository['name']}/panel/{tab}"
+                    with self.subTest(address=address):
+                        self.assertIsInstance(app.answer(address, {}), dict)
+            for tab in script.TABS:
+                address = f"/all/panel/{tab}"
+                self.assertEqual(app.answer(address, {}), another.answer(address, {}))
+            self.assertTrue(app.answer("/r/harbor-mac/panel/queue", {})["held"])
+            # When the owner inbox is available, its synthetic hold and failure must be shown together.
+            inbox = app.answer("/all/panel/queue", {}).get("ownerInbox")
+            if inbox is not None:
+                self.assertEqual([row["repository"] for row in inbox["rows"]], ["harbor-mac", "lumen-ios"])
+            with self.assertRaises(script.server.Refused) as refused:
+                app.event_address("some-live-event")
+            self.assertEqual(refused.exception.status, 404)
+            self.assertEqual(app.answer("/r/orbit-game/panel/queue", {"entry": script.LEVEL["id"]})["detail"]["kind"], "entry")
+            self.assertEqual(app.answer("/r/orbit-game/panel/queue", {"entry": "not-a-sample"})["detail"]["kind"], "missing")
+            log = app.answer("/all/panel/logs", {"repository": "orbit-game", "name": script.ORBIT + "-gate.log"})
+            self.assertIn("gate:", log["text"])
+
+    def test_demo_refuses_live_routes_traversal_and_mutations(self):
+        import http.client
+        import json
+        import threading
+        script = loaded()
+        made = script.demo_server()
+        threading.Thread(target=made.serve_forever, daemon=True).start()
+        self.addCleanup(made.server_close)
+        self.addCleanup(made.shutdown)
+        connection = http.client.HTTPConnection("127.0.0.1", made.server_address[1], timeout=host_isolation.stretched(20))
+        self.addCleanup(connection.close)
+        connection.request("GET", "/r/orbit-game/queue")
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertIn("Queuekeeper · Demo", response.read().decode())
+        for method, path, status in (("GET", "/api/r/live-project/panel/queue", 404),
+                                      ("GET", "/event/some-live-event", 404),
+                                      ("GET", "/api/all/panel/logs?repository=live-project&name=worker.log", 404),
+                                      ("GET", "/api/r/lumen-ios/panel/logs?name=%2Fetc%2Fpasswd", 404),
+                                      ("GET", "/api/r/lumen-ios/panel/logs?name=..%2Foutside", 404),
+                                      ("POST", "/api/r/lumen-ios/panel/queue", 405)):
+            with self.subTest(path=path):
+                connection.request(method, path)
+                response = connection.getresponse()
+                self.assertEqual(response.status, status)
+                if method == "GET": self.assertIn("error", json.loads(response.read()))
+                else: response.read()
+
+    def test_demo_command_does_not_require_chrome_or_write_screenshots(self):
+        script = loaded()
+        with patch.object(script, "demo", return_value=0) as demo:
+            self.assertEqual(script.main(["--demo", "--open", "--chrome", "/nonexistent"]), 0)
+        demo.assert_called_once_with(True)
