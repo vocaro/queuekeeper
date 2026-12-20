@@ -5681,9 +5681,13 @@ def leftover_lines(host, census, missing):
     rows = census["leftovers"]
     if rows:
         lines.append(f"{host} runs {len(rows)} process{'es' if len(rows) > 1 else ''} left over from runs, which no "
-                     f"live run or admission there accounts for. These were not stopped; tell the owner, unless a stale pool "
-                     f"simulator among them is `qk simulator-pool reap`'s to stop, or a later cleanup proves one an "
-                     f"ended run's:")
+                     f"live run or admission there accounts for. These are still running. A session may stop a process "
+                     f"after independently proving it belongs to ended work and no active run or shared service "
+                     f"depends on it. Retain identity, start time, command line, ownership and dependency evidence. "
+                     f"Recheck identity and ownership immediately before stopping and report the action and outcome. "
+                     f"If attribution or dependencies remain uncertain, ask the owner before stopping. "
+                     f"Use `qk simulator-pool reap` for stale pool simulators. See "
+                     f"Processes left over from runs in the user guide:")
     for row in rows:
         written = row.get("written")
         rate = f", {disk.human(written / row['seconds'])}/s since it started" if written and row.get("seconds") else ""

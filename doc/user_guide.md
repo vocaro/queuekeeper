@@ -7312,15 +7312,22 @@ Android runs share that server even when it started in a checkout, and cleanup l
 Each leftover is listed with its PID, parent, start, command line, where it runs from, and the bytes
 it and its descendants have written.
 
-**The search only reports.** A failed search says why, and the work is sent anyway. Give the owner
-the PID, start time, command line and disk writes for any unexplained process. The owner decides
-whether to stop it. Queuekeeper cleans up two kinds of leftovers automatically:
+**The search only reports.** A failed search says why, and the work is sent anyway. A session may
+stop a listed leftover without asking the owner once it has independently established that the
+process belongs to ended work and that no active run or shared service depends on it. Gather and
+retain the process identity (including the Mac and PID), start time, command line, ownership and
+relevant dependency evidence. Recheck the process identity and ownership immediately before
+stopping it. Report the action and its outcome. If attribution or dependencies remain uncertain,
+ask the owner before stopping the process and give them the evidence gathered.
+
+Queuekeeper cleans up two kinds of leftovers automatically:
 
 - **What an ended run provably launched.** While a dispatch holds a slot, it records each process
   launchd starts from that slot's built executables in `SLOT.launched.jsonl`. Afterward, cleanup
   sends those processes SIGTERM, after checking everything again, and logs each stop in
   `leftover-stops.jsonl` beside the admission log. Anything it keeps is printed with the missing
-  evidence (`did not stop PID …: …`) and left for the owner; `qk doctor` shows what it would stop.
+  evidence (`did not stop PID …: …`). A session can investigate it under the policy above.
+  `qk doctor` shows what Queuekeeper would stop.
 - **Stale pool simulators**, below.
 
 ### Stale pool simulators
