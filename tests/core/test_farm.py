@@ -764,9 +764,14 @@ class RestartTests(FarmCase):
                 patch.object(offload_host, "foreground", return_value={"problems": []}), \
                 patch.object(offload_host, "memory_level", return_value=1), \
                 patch.object(os, "getloadavg", return_value=(0.0, 0.0, 0.0)):
-            self.assertEqual(farm_restart.receiver(request)["status"], "requested")
+            expired = farm_restart.receiver(request)
+            self.assertEqual(expired["status"], "requested")
+            self.assertIn("dismiss any outstanding prompt", expired["message"])
+            self.assertIn("--apply --retry-attended", expired["message"])
             self.assertTrue(offload_host.maintenance_pending())
-            self.assertEqual(farm_restart.receiver(request)["status"], "requested")
+            repeated = farm_restart.receiver(request)
+            self.assertEqual(repeated["status"], "requested")
+            self.assertIn("Do not repeat an automatic request", repeated["message"])
             self.assertEqual(run.call_count, 1)
             self.assertEqual(run.call_args.args[0], ["/usr/bin/osascript", "-e",
                                                     'tell application "System Events" to restart'])
