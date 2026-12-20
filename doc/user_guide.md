@@ -2753,7 +2753,9 @@ timeout = 30 * max(1, os.getloadavg()[0] / os.cpu_count())
 rather than the one just read, because a saturated Mac's load can fall by hundreds within seconds.
 It also doubts a peak under one per core while the CPU is 95% or more busy, and then stretches the
 bound 24 times; the standard-library version does neither. The reading used, with that peak, is what a
-run's evidence records.
+run's evidence records. VoiceOver foreground stages also check CPU saturation at modest loads,
+resample during an operation, and account for successful stage durations measured on the same Mac,
+with each stretch capped at 24 times.
 Keep `# wall-clock: REASON` for bounds that are the behavior under test or a cleanup's grace
 period, not for hang guards.
 

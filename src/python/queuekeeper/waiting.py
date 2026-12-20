@@ -79,7 +79,7 @@ def _peak_load(load, now=None):
         return max(seen for _, seen in _recent)
 
 
-def stretch_reading():
+def stretch_reading(*, foreground=False):
     """What a stretched bound is stretched by now: a dict of the one-minute load (`load`, None when it cannot be
     read), the highest such load this process read in the last LOAD_WINDOW seconds (`peak`), the core count
     (`cores`), the CPU's busy share in percent (`busy`, None when it cannot be read) and the factor these give
@@ -91,7 +91,8 @@ def stretch_reading():
     work that takes seconds on an idle Mac outlived bounds of 20 to 120 s (#81). The peak, not the load just read,
     because that reading drops abruptly under full load. The busy share checks a low load instead: at SATURATED or
     more, the load is doubted and the factor is DOUBTED_STRETCH (vocaro/queuekeeper#43), as it is when the load
-    cannot be read. The busy share is read only when the peak is under one per core. Tests that need a fixed stretch should patch
+    cannot be read. Foreground callers also doubt a modest peak while saturated, so their capped waits can use the full bound.
+    Otherwise the busy share is read only when the peak is under one per core. Tests that need a fixed stretch should patch
     stretch_reading rather than os.getloadavg, since the peak retains earlier readings."""
     cores = os.cpu_count() or 1
     try:
@@ -100,9 +101,9 @@ def stretch_reading():
         load = None
     peak = None if load is None else _peak_load(load)
     factor = DOUBTED_STRETCH if load is None else max(1, peak / cores)
-    busy = busy_now() if load is not None and peak < cores else None
+    busy = busy_now() if load is not None and (foreground or peak < cores) else None
     if busy is not None and busy >= SATURATED:
-        factor = DOUBTED_STRETCH
+        factor = max(factor, DOUBTED_STRETCH)
     return {"load": None if load is None else round(load, 2), "peak": None if peak is None else round(peak, 2),
             "cores": cores, "busy": busy, "factor": factor}
 
