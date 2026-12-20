@@ -8,7 +8,7 @@ import tempfile
 from queuekeeper import processes
 
 SOURCE = Path(__file__).with_name("guest_first_boot") / "main.swift"
-VERSION = "native-first-boot-1"
+FIRST_BOOT_VERSION = "native-first-boot-1"
 # The helper reads this exact version's standalone config layout and uses its
 # config.json POSIX lock. An unknown Tart layout is not an eligible candidate.
 TART_VERSION = "2.43.0"
@@ -22,7 +22,7 @@ def approval(platform, installation, guest_os):
                 or platform["virtualization"] is not True or installation["version"] != TART_VERSION
                 or "--provisioning-opts" not in installation["runOptions"]):
             raise ValueError()
-        return {"version": VERSION, "sourceSha256": hashlib.sha256(SOURCE.read_bytes()).hexdigest()}
+        return {"version": FIRST_BOOT_VERSION, "sourceSha256": hashlib.sha256(SOURCE.read_bytes()).hexdigest()}
     except (KeyError, TypeError, ValueError, OSError):
         raise ValueError("native first boot needs macOS 27 or newer and the reviewed standalone Tart version") from None
 
@@ -31,7 +31,7 @@ def approval(platform, installation, guest_os):
 def built(expected):
     """A locally signed helper, with only the standard Virtualization entitlement."""
     source = SOURCE.read_bytes()
-    if expected != {"version": VERSION, "sourceSha256": hashlib.sha256(source).hexdigest()}:
+    if expected != {"version": FIRST_BOOT_VERSION, "sourceSha256": hashlib.sha256(source).hexdigest()}:
         raise ValueError("first-boot helper changed after review")
     with tempfile.TemporaryDirectory(prefix="qk-first-boot-") as temporary:
         directory = Path(temporary)
