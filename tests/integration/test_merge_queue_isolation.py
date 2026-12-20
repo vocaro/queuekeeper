@@ -208,6 +208,50 @@ class Landing(Fixture):
         self.assertEqual(len(set(dispatches)), 2)
         self.assertTrue(worker.isolated_pass('gate', isolation.requirement('gate', VM), worker.head()))
 
+    def test_mixed_gate_uses_native_lane_and_separate_receipts_for_each_provider(self):
+        data = self.config()
+        data["lanes"].update(account={"command": ["install"], "isolation": USER},
+                             guest={"command": ["install"], "isolation": VM})
+        data["queue"]["lanes"] = ["gate", "account", "guest"]
+        self.publish(data)
+        worker = mq.Worker(mq.Queue(self.repo))
+        worker.prepare()
+        worker.protected = data
+        worker.reset(run(self.repo, "git", "rev-parse", "origin/main"))
+        calls = []
+
+        def native(name, log, removal):
+            calls.append((name, "native"))
+            log.write_text("native fixture passed")
+            return 0
+
+        def supervisor(command, *, cwd, log_path, **options):
+            name, request, dispatch, _ = command[-4:]
+            calls.append((name, request))
+            provider = "users" if name == "account" else "tart"
+            record = {"version": 1, "dispatch": dispatch, "attempt": dispatch,
+                      "parentId": "synthetic-parent", "physicalHost": "synthetic", "provider": provider,
+                      "profile": "cli-v1", "profileRevision": 1, "requested": request, "actual": request,
+                      "state": "released", "cleanup": "confirmed", "outcome": "passed", "exitStatus": 0,
+                      "workload": {"lane": name, "project": worker.head(), "toolkit": "a" * 40}}
+            isolation_receipts.write(isolation_receipts.path_of(cwd, dispatch), record)
+            log_path.write_text("isolated fixture passed")
+            return 0
+
+        with patch.object(mq.isolated_execution, "check_queue"), patch.object(mq, "GateWatch"), \
+                patch.object(worker, "quick", side_effect=native), \
+                patch.object(mq.processes, "run", side_effect=supervisor):
+            status, _ = worker.gate(["gate", "account", "guest"], "mixed", quick=["gate"])
+        self.assertEqual(status, 0)
+        self.assertEqual(calls, [("gate", "native"), ("account", "clean-user:cli-v1"), ("guest", "clean-vm:cli-v1")])
+        account = worker.gate_executions["account"]["isolation"]
+        guest = worker.gate_executions["guest"]["isolation"]
+        self.assertNotEqual(account["dispatch"], guest["dispatch"])
+        self.assertEqual(account["provider"], "users")
+        self.assertEqual(guest["provider"], "tart")
+        self.assertTrue(worker.isolated_pass("account", isolation.requirement("account", USER), worker.head()))
+        self.assertTrue(worker.isolated_pass("guest", isolation.requirement("guest", VM), worker.head()))
+
     def test_native_preflight_does_not_provision_an_isolated_gate_on_the_host(self):
         data = self.preflight_check()
         data['lanes']['gate']['isolation'] = VM

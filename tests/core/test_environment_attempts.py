@@ -222,6 +222,27 @@ class Journal(AdmissionMac):
             self.assertEqual(self.registry.attempt(attempt.record["id"])["state"], "quarantined")
             self.assertIsNone(self.recover(attempt)["result"])
 
+    def test_cancelled_export_keeps_charge_until_recovery_and_never_publishes_pass(self):
+        attempt = self.open("interrupted-export")
+        attempt.prepare(60)
+        attempt.run(60)
+        with patch.object(self.provider, "collect", side_effect=processes.Interrupted(15, "export cancelled")), \
+                self.assertRaises(processes.Unconfirmed):
+            attempt.dispose(60)
+        stopped = self.registry.attempt(attempt.record["id"])
+        self.assertEqual(stopped["state"], "quarantined")
+        self.assertIsNone(stopped["result"])
+        self.assertEqual(host.environment_slots(6), {0, 1})
+        self.assertIsNotNone(self.provider.resource)
+        ended = self.recover(attempt)
+        self.assertEqual(ended["state"], "released")
+        self.assertTrue(ended["absenceConfirmed"])
+        self.assertIsNone(ended["result"])
+        self.assertIsNone(self.provider.resource)
+        self.assertEqual(host.environment_slots(6), set())
+        self.assertEqual(self.recover(attempt), ended)
+        self.assertEqual(self.provider.events.count("dispose"), 1)
+
     def test_abandoned_model_charge_and_unused_recovery_without_provider(self):
         attempt = self.open(model=True)
         self.assertEqual(host.environment_reservations(6), ({0, 1}, True))
