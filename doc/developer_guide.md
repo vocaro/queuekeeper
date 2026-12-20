@@ -1634,10 +1634,18 @@ and ad-hoc signs only that executable with the Virtualization entitlement requir
 by Apple. It checks the signature before reading metadata and discards the helper.
 The provider recognizes the first-boot option through actual Tart and OS capability
 checks, then leaves credentials and tool preparation to the operator within the guest.
-The native first-boot window keeps the generated administrator password masked in
-its private host-side controls. The operator can reveal it temporarily and repeat
-that action during guest login or installation. The helper masks it on timeout
-and window or application deactivation, and clears the display on termination.
+The native first-boot window keeps the generated administrator password in its
+private host-side controls. Its one-row toolbar reveals it in an anchored popover
+on demand, masks it on timeout and window or application deactivation, and clears
+it on termination. The operator may also explicitly type the credential, the
+reviewed installer command, or one bounded printable ASCII clipboard snippet
+through the owning `VZVirtualMachineView` only. The helper constructs the full
+ANSI key sequence before delivery, checks the supported host layout, live guest
+identity and focus before each key pair, and cancels when focus or activation is
+lost. No host events are posted, guest fields are selected by the operator, and
+the helper cannot confirm the guest's keyboard layout or received text. Routine
+tests exercise credential visibility, offscreen toolbar sizing and synthetic key
+encoding without booting a guest or reading the clipboard.
 
 `Baselines.inspect` fingerprints the three private files of a standalone baseline
 and requires a stopped VM. The disposable qualification obtains exclusive physical

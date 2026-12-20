@@ -3835,12 +3835,27 @@ previously booted candidate cannot be reused for automatic first boot.
 Review the normal `--prepare-bootstrap CANDIDATE --plan` on the receiving Mac's
 console using `--host here`, then apply its exact plan ID. The plan identifies
 the native helper source and the generated CLI installer by SHA-256 alongside the
-three independently approved offline artifacts. Confirm the start dialog. Above
-the guest display, Queuekeeper shows the `qk-admin` username and a masked
-password. Click **Reveal password** whenever you need to log in or approve the
-guest installation with `sudo`. Click **Hide password** when done. The password
-masks itself after 15 seconds or when the window loses focus, and can be
-revealed again until the guest shuts down. Keep the credential private.
+three independently approved offline artifacts. Confirm the start dialog. A
+single row above the guest displays the `qk-admin` username and setup actions.
+Click **Reveal Password** to view the private credential when needed, and
+**Hide Password** when done. It hides automatically after 15 seconds or when
+the window loses focus, and can be revealed again until the guest shuts down.
+The reveal stays open while you click into the guest to enter it manually.
+Keep the credential private.
+
+The same toolbar offers **Type Password**, **Type Installer Command** and
+**Paste as Keystrokes** (the latter two are in **More** on a narrow window).
+Select the intended guest password field or Terminal prompt first. Use the U.S.
+or ABC keyboard layout in both the host and guest, with Caps Lock off and all
+modifiers released. Queuekeeper checks the host layout, the focused guest view,
+and the running VM during delivery. Virtualization does not identify the
+currently selected field inside the guest or confirm its received text. These
+actions send only printable ASCII keystrokes to this guest view, never Return.
+Inspect the result before submitting it yourself. If typing is interrupted or
+refused, inspect the field and select it again before reusing an action.
+**Paste as Keystrokes** reads one explicitly requested plain-text host clipboard
+snippet of at most 256 printable US keyboard characters, rejecting line breaks,
+controls and other unsupported characters. It does not enable clipboard sharing.
 Queuekeeper does not place the password in command arguments, environment,
 logs, receipts, history, files or the clipboard. Automatic login and Remote
 Login are disabled. Any Apple prompt still requiring approval belongs to the

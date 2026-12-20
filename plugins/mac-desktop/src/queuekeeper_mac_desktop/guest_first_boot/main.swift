@@ -1,6 +1,7 @@
 // An attended first boot of a pristine, operator-approved, standalone Tart VM.
 // Only this private native process sees the generated administrator password.
 import AppKit
+import Carbon
 import Foundation
 import Virtualization
 import Darwin
@@ -14,75 +15,261 @@ private struct CredentialVisibility {
 
     init(_ password: String) { self.password = password }
 
-    var display: String { revealed ? (password ?? "") : "••••••••••••••••••••••••" }
+    var display: String { revealed ? (password ?? "") : "" }
     var available: Bool { password != nil }
+    var typingValue: String? { password }
 
     mutating func toggle() { if available { revealed.toggle() } }
     mutating func hide() { revealed = false }
     mutating func clear() { hide(); password = nil }
 }
 
+private let installerCommand = "sudo /bin/bash \"/Volumes/My Shared Files/bootstrap/install-cli.sh\""
+
+// VZ receives ANSI virtual key codes. Restrict inputs to the printable US
+// keyboard and validate the whole snippet before delivering any key event.
+private struct GuestKey: Equatable {
+    let code: UInt16
+    let character: Character
+    let shifted: Bool
+
+    static func prepare(_ text: String) -> [GuestKey]? {
+        guard !text.isEmpty, text.utf8.count <= 256,
+              text.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        let rows: [(String, String, [UInt16])] = [
+            ("`1234567890-=", "~!@#$%^&*()_+", [50, 18, 19, 20, 21, 23, 22, 26, 28, 25, 29, 27, 24]),
+            ("qwertyuiop[]\\", "QWERTYUIOP{}|", [12, 13, 14, 15, 17, 16, 32, 34, 31, 35, 33, 30, 42]),
+            ("asdfghjkl;'", "ASDFGHJKL:\"", [0, 1, 2, 3, 5, 4, 38, 40, 37, 41, 39]),
+            ("zxcvbnm,./", "ZXCVBNM<>?", [6, 7, 8, 9, 11, 45, 46, 43, 47, 44]),
+            (" ", " ", [49]),
+        ]
+        var supported: [Character: GuestKey] = [:]
+        for (normal, shifted, codes) in rows {
+            for ((plain, upper), code) in zip(zip(normal, shifted), codes) {
+                supported[plain] = GuestKey(code: code, character: plain, shifted: false)
+                if upper != plain {
+                    supported[upper] = GuestKey(code: code, character: upper, shifted: true)
+                }
+            }
+        }
+        var keys: [GuestKey] = []
+        for character in text {
+            guard let key = supported[character] else { return nil }
+            keys.append(key)
+        }
+        return keys
+    }
+
+    @MainActor func events(windowNumber: Int) -> [NSEvent]? {
+        let flags: NSEvent.ModifierFlags = shifted ? .shift : []
+        func event(_ type: NSEvent.EventType, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags,
+                   _ text: String) -> NSEvent? {
+            // charactersIgnoringModifiers retains Shift, just like AppKit's
+            // ordinary keyboard event; the ANSI hardware code is unchanged.
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
+                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,
+                             context: nil, characters: text, charactersIgnoringModifiers: text,
+                             isARepeat: false, keyCode: code)
+        }
+        guard let down = event(.keyDown, code, flags, String(character)),
+              let up = event(.keyUp, code, flags, String(character)) else { return nil }
+        if shifted {
+            guard let shiftDown = event(.flagsChanged, 56, .shift, ""),
+                  let shiftUp = event(.flagsChanged, 56, [], "") else { return nil }
+            return [shiftDown, down, up, shiftUp]
+        }
+        return [down, up]
+    }
+}
+
+// Independently testable fail-closed predicate, shared by every delivery step.
+private struct TypingContext {
+    let active: Bool
+    let keyWindow: Bool
+    let guestFocused: Bool
+    let running: Bool
+    let sameGuest: Bool
+    let supportedLayout: Bool
+    let modifiersClear: Bool
+    let interrupted: Bool
+
+    var permitted: Bool {
+        active && keyWindow && guestFocused && running && sameGuest && supportedLayout && modifiersClear && !interrupted
+    }
+}
+
 @MainActor
-private final class CredentialControls: NSObject {
-    let view: NSStackView
+private final class GuestWindow: NSWindow {
+    weak var guestView: NSView?
+    weak var toolbarView: NSView?
+    var guestFocusLost: (() -> Void)?
+    private var guestFocusEligible = false
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let hadGuestFocus = firstResponder === guestView
+        let changed = super.makeFirstResponder(responder)
+        if firstResponder === guestView, guestView != nil { guestFocusEligible = true }
+        else if !toolbarHasFocus { guestFocusEligible = false }
+        if hadGuestFocus && firstResponder !== guestView { guestFocusLost?() }
+        return changed
+    }
+
+    private var toolbarHasFocus: Bool {
+        guard let toolbarView, let focused = firstResponder as? NSView else { return false }
+        return focused === toolbarView || focused.isDescendant(of: toolbarView)
+    }
+
+    // An explicit toolbar action may return host focus to the same guest view
+    // after keyboard navigation to a control. Never select a guest field.
+    func focusGuestForToolbarAction() -> Bool {
+        guard isKeyWindow, let guestView else { return false }
+        if firstResponder === guestView { return true }
+        guard guestFocusEligible, toolbarHasFocus else { return false }
+        return makeFirstResponder(guestView) && firstResponder === guestView
+    }
+
+    func forgetGuestFocus() { guestFocusEligible = false }
+}
+
+@MainActor
+private final class ToolbarStack: NSStackView {
+    private var secondary: [NSView] = []
+    private var overflow: NSView?
+    private var expandedWidth: CGFloat = 0
+
+    func configure(primary: [NSView], secondary: [NSView], overflow: NSView) {
+        self.secondary = secondary
+        self.overflow = overflow
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = 6
+        edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        for item in primary + secondary + [overflow] {
+            // Let the window reach its minimum size before layout moves the
+            // secondary actions into More. Primary actions must remain intact.
+            let priority: NSLayoutConstraint.Priority = secondary.contains { $0 === item } ? .defaultLow : .required
+            item.setContentCompressionResistancePriority(priority, for: .horizontal)
+            addArrangedSubview(item)
+        }
+        let expanded = primary + secondary
+        expandedWidth = expanded.reduce(16 + CGFloat(expanded.count - 1) * spacing) {
+            $0 + $1.intrinsicContentSize.width
+        }
+        overflow.isHidden = true
+    }
+
+    override func layout() {
+        let compact = bounds.width < expandedWidth
+        for item in secondary { item.isHidden = compact }
+        overflow?.isHidden = !compact
+        super.layout()
+    }
+}
+
+@MainActor
+private final class CredentialControls: NSObject, NSPopoverDelegate {
+    let view = ToolbarStack()
+    private let username = NSTextField(labelWithString: "Guest username: qk-admin")
+    private let reveal = NSButton(title: "Reveal Password", target: nil, action: nil)
+    private let typePassword = NSButton(title: "Type Password", target: nil, action: nil)
+    private let typeInstaller = NSButton(title: "Type Installer Command", target: nil, action: nil)
+    private let paste = NSButton(title: "Paste as Keystrokes", target: nil, action: nil)
+    private let more = NSPopUpButton(frame: .zero, pullsDown: true)
     private let value = NSTextField(labelWithString: "")
-    private let button = NSButton(title: "Reveal password", target: nil, action: nil)
+    private let popover = NSPopover()
     private var credential: CredentialVisibility
     private var timer: Timer?
+    private let type: (String) -> Void
 
-    init(password: String) {
+    init(password: String, type: @escaping (String) -> Void) {
         credential = CredentialVisibility(password)
-        let username = NSTextField(labelWithString: "Guest username: qk-admin")
-        username.font = .systemFont(ofSize: 13, weight: .semibold)
-        value.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        self.type = type
+        super.init()
+        username.font = .systemFont(ofSize: 12, weight: .semibold)
+        for (button, action, hint) in [
+            (reveal, #selector(toggle), "Show the private guest password for up to 15 seconds"),
+            (typePassword, #selector(sendPassword), "Click the guest password field first. US or ABC keyboard; no submission."),
+            (typeInstaller, #selector(sendInstaller), "Click the guest Terminal prompt first. Types the reviewed command without Return."),
+            (paste, #selector(sendPaste), "Explicitly read one short plain-text host clipboard snippet and type it into the focused guest field."),
+        ] {
+            button.target = self
+            button.action = action
+            button.keyEquivalent = ""
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: 12)
+            button.toolTip = hint
+            button.setAccessibilityHelp(hint)
+        }
+        more.controlSize = .small
+        more.addItem(withTitle: "More")
+        for (title, action) in [(typeInstaller.title, #selector(sendInstaller)), (paste.title, #selector(sendPaste))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            more.menu?.addItem(item)
+        }
+        more.setAccessibilityLabel("More guest typing actions")
+        view.configure(primary: [username, reveal, typePassword], secondary: [typeInstaller, paste], overflow: more)
+        value.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
         value.isSelectable = false
         value.setAccessibilityLabel("Guest password")
-        let row = NSStackView(views: [NSTextField(labelWithString: "Temporary password:"), value, button])
-        row.orientation = .horizontal
-        row.spacing = 8
-        view = NSStackView(views: [username, row])
-        view.orientation = .vertical
-        view.alignment = .leading
-        view.spacing = 4
-        view.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-        super.init()
-        button.target = self
-        button.action = #selector(toggle)
-        button.keyEquivalent = ""
-        value.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
-        render()
+        let body = NSViewController()
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 270, height: 48))
+        value.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(value)
+        NSLayoutConstraint.activate([value.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+                                     value.centerYAnchor.constraint(equalTo: box.centerYAnchor)])
+        body.view = box
+        popover.contentViewController = body
+        popover.contentSize = box.frame.size
+        // Clicking the guest field must leave this visible for manual entry.
+        // The helper owns dismissal on explicit hide, timeout and deactivation.
+        popover.behavior = .applicationDefined
+        popover.delegate = self
     }
 
     @objc private func toggle() {
-        timer?.invalidate()
+        if credential.revealed { hide(); return }
+        guard credential.available, view.window?.isKeyWindow == true, NSApp.isActive else { return }
         credential.toggle()
-        if credential.revealed {
-            let timeout = Timer(timeInterval: 15, target: self, selector: #selector(expired(_:)), userInfo: nil, repeats: false)
-            timer = timeout
-            RunLoop.main.add(timeout, forMode: .common)
-        }
-        render()
+        value.stringValue = credential.display
+        reveal.title = "Hide Password"
+        popover.show(relativeTo: reveal.bounds, of: reveal, preferredEdge: .maxY)
+        let timeout = Timer(timeInterval: 15, target: self, selector: #selector(expired(_:)), userInfo: nil, repeats: false)
+        timer = timeout
+        RunLoop.main.add(timeout, forMode: .common)
     }
 
     @objc private func expired(_ timer: Timer) { hide() }
+    @objc private func sendPassword() { if let password = credential.typingValue { hide(); type(password) } }
+    @objc private func sendInstaller() { hide(); type(installerCommand) }
+    @objc private func sendPaste() {
+        hide()
+        // This is the only host clipboard access, after the explicit action.
+        guard let text = NSPasteboard.general.string(forType: .string) else { type(""); return }
+        type(text)
+    }
 
-    func hide() {
+    func popoverDidClose(_ notification: Notification) { mask() }
+
+    private func mask() {
         timer?.invalidate()
         timer = nil
         credential.hide()
-        render()
+        value.stringValue = ""
+        reveal.title = "Reveal Password"
+    }
+
+    func hide() {
+        mask()
+        if popover.isShown { popover.close() }
     }
 
     func clear() {
         hide()
         credential.clear()
-        render()
-    }
-
-    private func render() {
-        value.stringValue = credential.available ? credential.display : ""
-        button.title = credential.revealed ? "Hide password" : "Reveal password"
-        button.isEnabled = credential.available
+        for button in [reveal, typePassword, typeInstaller, paste] { button.isEnabled = false }
+        more.isEnabled = false
     }
 }
 
@@ -149,8 +336,10 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var configurationLock: ConfigurationLock?
     private var networkPeer: FileHandle?
     private var machine: VZVirtualMachine?
-    private var window: NSWindow?
+    private weak var guestView: VZVirtualMachineView?
+    private var window: GuestWindow?
     private var credentialControls: CredentialControls?
+    private var typingTask: Task<Void, Never>?
     private var signals: [DispatchSourceSignal] = []
     private var startRequested = false
     private var interrupted = false
@@ -251,8 +440,9 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         let view = VZVirtualMachineView()
         view.virtualMachine = vm
         view.capturesSystemKeys = false
+        guestView = view
         let password = generatedPassword()
-        let controls = CredentialControls(password: password)
+        let controls = CredentialControls(password: password) { [weak self] text in self?.typeIntoGuest(text) }
         credentialControls = controls
         let content = NSView()
         for child: NSView in [controls.view, view] {
@@ -269,12 +459,15 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
             view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         let visible = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 720)
-        let guestWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: min(960, visible.width - 20),
+        let guestWindow = GuestWindow(contentRect: NSRect(x: 0, y: 0, width: min(960, visible.width - 20),
                                                         height: min(720, visible.height - 40)),
                                    styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                    backing: .buffered, defer: false)
         guestWindow.title = "Queuekeeper — disconnected guest setup"
         guestWindow.contentView = content
+        guestWindow.guestView = view
+        guestWindow.toolbarView = controls.view
+        guestWindow.guestFocusLost = { [weak self] in self?.typingTask?.cancel() }
         guestWindow.contentMinSize = NSSize(width: 540, height: 360)
         guestWindow.delegate = self
         guestWindow.center()
@@ -283,7 +476,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         window = guestWindow
         let alert = NSAlert()
         alert.messageText = "Start the disconnected disposable guest?"
-        alert.informativeText = "Use Reveal password above the guest whenever you need to log in as qk-admin or approve the offline installation. The control remains available until setup ends."
+        alert.informativeText = "Use the toolbar for the qk-admin password and reviewed installer command. For typing, select the correct guest field, use the US or ABC keyboard in both systems, and turn off Caps Lock. Queuekeeper never submits the text."
         alert.addButton(withTitle: "Start disconnected guest").keyEquivalent = ""
         alert.addButton(withTitle: "Cancel")
         // A sheet leaves the main queue servicing stop signals even while the
@@ -313,14 +506,87 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         return String((0..<24).map { _ in alphabet.randomElement(using: &random)! })
     }
 
+    private func supportedKeyboard() -> Bool {
+        guard let input = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let raw = TISGetInputSourceProperty(input, kTISPropertyInputSourceID) else { return false }
+        let identifier = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+        return ["com.apple.keylayout.US", "com.apple.keylayout.ABC"].contains(identifier)
+    }
+
+    private func typingAllowed(_ view: VZVirtualMachineView, _ window: NSWindow, _ vm: VZVirtualMachine) -> Bool {
+        TypingContext(active: NSApp.isActive, keyWindow: window.isKeyWindow,
+                      guestFocused: window.firstResponder === view, running: vm.state == .running,
+                      sameGuest: self.window === window && guestView === view && view.window === window
+                          && machine === vm && view.virtualMachine === vm,
+                      supportedLayout: supportedKeyboard(),
+                      modifiersClear: NSEvent.modifierFlags.intersection([.shift, .control, .option, .command, .capsLock, .function]).isEmpty,
+                      interrupted: interrupted).permitted
+    }
+
+    private func typingStatus(_ message: String) { window?.subtitle = message }
+
+    private func typeIntoGuest(_ text: String) {
+        guard typingTask == nil else { typingStatus("Typing is already in progress."); return }
+        guard let keys = GuestKey.prepare(text) else {
+            typingStatus("Refused: use 1–256 printable US keyboard characters, without line breaks.")
+            return
+        }
+        guard NSApp.isActive, let view = guestView, let window, let vm = machine,
+              window.focusGuestForToolbarAction(), typingAllowed(view, window, vm) else {
+            typingStatus("Refused: focus the guest field, select US or ABC, and release modifiers.")
+            return
+        }
+        let batches = keys.compactMap { $0.events(windowNumber: window.windowNumber) }
+        guard batches.count == keys.count else {
+            typingStatus("Refused: the complete snippet could not be encoded as guest keystrokes.")
+            return
+        }
+        typingStatus("Typing into the focused guest view; check the destination.")
+        // Each key pair is delivered directly to this view on the main thread.
+        // Yield between pairs so window/focus changes and stop signals cancel.
+        typingTask = Task { @MainActor [weak self, weak view, weak window, weak vm] in
+            guard let self else { return }
+            defer { self.typingTask = nil }
+            for events in batches {
+                guard !Task.isCancelled, let view, let window, let vm,
+                      self.typingAllowed(view, window, vm) else {
+                    self.typingStatus("Typing stopped; inspect the guest field before continuing.")
+                    return
+                }
+                self.deliver(events, to: view)
+                do { try await Task.sleep(for: .milliseconds(25)) }
+                catch { self.typingStatus("Typing stopped; inspect the guest field before continuing."); return }
+            }
+            self.typingStatus("Keystrokes sent; verify the guest field before submitting.")
+        }
+    }
+
+    private func deliver(_ events: [NSEvent], to view: VZVirtualMachineView) {
+        for event in events {
+            switch event.type {
+            case .keyDown: view.keyDown(with: event)
+            case .keyUp: view.keyUp(with: event)
+            case .flagsChanged: view.flagsChanged(with: event)
+            default: return
+            }
+        }
+    }
+
+    private func deactivateControls() {
+        window?.forgetGuestFocus()
+        credentialControls?.hide()
+        typingTask?.cancel()
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { .terminateCancel }
-    func windowDidResignKey(_ notification: Notification) { credentialControls?.hide() }
-    func windowDidMiniaturize(_ notification: Notification) { credentialControls?.hide() }
-    func applicationDidResignActive(_ notification: Notification) { credentialControls?.hide() }
+    func windowDidResignKey(_ notification: Notification) { deactivateControls() }
+    func windowDidMiniaturize(_ notification: Notification) { deactivateControls() }
+    func applicationDidResignActive(_ notification: Notification) { deactivateControls() }
 
     private func interruption() {
         interrupted = true
+        deactivateControls()
         if !startRequested { finish(2); return }
         if let machine, machine.canRequestStop { try? machine.requestStop() }
     }
@@ -336,6 +602,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     private func finish(_ code: Int32, marker: String? = nil) {
+        typingTask?.cancel()
         credentialControls?.clear()
         // Only fixed lifecycle facts, never secrets or framework errors, leave the helper.
         if let marker { print(marker) }
@@ -344,7 +611,11 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 }
 
-#if QK_TEST_CREDENTIAL_VISIBILITY
+#if QK_TEST_FIRST_BOOT_CONTROLS
+private final class SyntheticFocusView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
 private var credential = CredentialVisibility("synthetic-test-password")
 precondition(!credential.revealed && credential.display != "synthetic-test-password")
 credential.toggle()
@@ -359,6 +630,70 @@ precondition(credential.display == "synthetic-test-password")
 credential.clear()
 credential.toggle()
 precondition(!credential.available && !credential.revealed && credential.display != "synthetic-test-password")
+precondition(credential.typingValue == nil)
+precondition(GuestKey.prepare(installerCommand)?.map(\.character) == Array(installerCommand))
+precondition(GuestKey.prepare("Aa !\"")?.map(\.code) == [0, 0, 49, 18, 39])
+precondition(GuestKey.prepare("Aa !\"")?.map(\.shifted) == [true, false, false, true, true])
+for rejected in ["", "a\n", "a\r", "a\t", "a\u{1b}", "aé", "K", "🧪", String(repeating: "a", count: 257)] {
+    precondition(GuestKey.prepare(rejected) == nil)
+}
+for unavailable in -1..<8 {
+    let condition = (0..<8).map { $0 != unavailable }
+    let context = TypingContext(active: condition[0], keyWindow: condition[1], guestFocused: condition[2],
+                                running: condition[3], sameGuest: condition[4], supportedLayout: condition[5],
+                                modifiersClear: condition[6], interrupted: !condition[7])
+    precondition(context.permitted == (unavailable == -1))
+}
+MainActor.assumeIsolated {
+    _ = NSApplication.shared
+    let key = GuestKey.prepare("!")!.first!
+    let events = key.events(windowNumber: 0)!
+    precondition(events.map(\.type) == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+    precondition(events.map(\.keyCode) == [56, 18, 18, 56])
+    precondition(events.map { $0.modifierFlags.contains(.shift) } == [true, true, true, false])
+    precondition(events[1].characters == "!" && events[1].charactersIgnoringModifiers == "!")
+    let controls = CredentialControls(password: "synthetic-test-password") { _ in preconditionFailure("unexpected typing") }
+    let window = GuestWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 360),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    let content = NSView()
+    window.contentView = content
+    window.contentMinSize = NSSize(width: 540, height: 360)
+    controls.view.translatesAutoresizingMaskIntoConstraints = false
+    content.addSubview(controls.view)
+    NSLayoutConstraint.activate([
+        controls.view.topAnchor.constraint(equalTo: content.topAnchor),
+        controls.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+        controls.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+    ])
+    for (width, expected) in [(960.0, 5), (540.0, 4), (960.0, 5)] {
+        window.setContentSize(NSSize(width: width, height: 360))
+        content.layoutSubtreeIfNeeded()
+        controls.view.needsLayout = true
+        content.layoutSubtreeIfNeeded()
+        let visible = controls.view.arrangedSubviews.filter { !$0.isHidden }
+        precondition(abs(controls.view.bounds.width - width) < 1)
+        precondition(controls.view.bounds.height < 32)
+        precondition(visible.count == expected)
+        precondition(visible.allSatisfy { $0.frame.minX >= -1 && $0.frame.maxX <= width + 1 })
+        precondition(visible.allSatisfy { $0.frame.width >= $0.intrinsicContentSize.width - 1 })
+        let buttons = visible.compactMap { ($0 as? NSButton)?.title }
+        precondition(buttons == (width == 540 ? ["Reveal Password", "Type Password", "More"] :
+                                ["Reveal Password", "Type Password", "Type Installer Command", "Paste as Keystrokes"]))
+    }
+    let guest = SyntheticFocusView(frame: .zero)
+    let other = SyntheticFocusView(frame: .zero)
+    content.addSubview(guest)
+    content.addSubview(other)
+    window.guestView = guest
+    window.toolbarView = controls.view
+    var focusLost = 0
+    window.guestFocusLost = { focusLost += 1 }
+    precondition(window.makeFirstResponder(guest) && window.firstResponder === guest)
+    precondition(window.makeFirstResponder(other) && window.firstResponder === other)
+    precondition(focusLost == 1 && !window.focusGuestForToolbarAction())
+    precondition(!window.isVisible)
+    controls.clear()
+}
 #else
 MainActor.assumeIsolated {
     if #available(macOS 27.0, *), CommandLine.arguments.count == 3 {
