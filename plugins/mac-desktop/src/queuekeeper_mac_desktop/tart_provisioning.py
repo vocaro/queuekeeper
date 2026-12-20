@@ -56,7 +56,7 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                     expected |= {"firstBoot"}
                     first_boot = event.get("firstBoot")
                     if (index != 1 or not isinstance(first_boot, dict) or set(first_boot) != {"version", "sourceSha256"}
-                            or first_boot["version"] != tart_first_boot.VERSION
+                            or first_boot["version"] != tart_first_boot.FIRST_BOOT_VERSION
                             or not host.provisioning_id(first_boot["sourceSha256"])
                             or tart_bootstrap.CLI_INSTALLER not in event["materials"]):
                         raise ValueError()

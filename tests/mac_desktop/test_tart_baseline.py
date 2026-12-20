@@ -493,7 +493,7 @@ class Baseline(PrivateMac):
     def test_provisioned_first_boot_is_opt_in_and_rejects_old_host_or_strict_recipe(self):
         plan = self.provisioned_fixture()
         self.assertEqual(plan["action"], "create")
-        self.assertEqual(plan["firstBoot"]["version"], tart_first_boot.VERSION)
+        self.assertEqual(plan["firstBoot"]["version"], tart_first_boot.FIRST_BOOT_VERSION)
         self.discovery["platform"]["macOS"] = "26.6"
         self.assertIn("macOS 27", self.plan(template=None, ipsw="approved")["reason"])
         self.discovery["platform"]["macOS"] = "27.2"
@@ -521,7 +521,7 @@ class Baseline(PrivateMac):
     def test_provisioned_boot_pins_one_command_and_refuses_second_first_boot(self):
         candidate, plan = self.provisioned_candidate()
         self.assertEqual(plan["action"], "bootstrap")
-        self.assertEqual(plan["firstBoot"]["version"], tart_first_boot.VERSION)
+        self.assertEqual(plan["firstBoot"]["version"], tart_first_boot.FIRST_BOOT_VERSION)
 
         def first_boot(reviewed, name, directory):
             self.assertTrue(self.admitted)
