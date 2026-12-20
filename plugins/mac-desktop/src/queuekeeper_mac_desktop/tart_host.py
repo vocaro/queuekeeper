@@ -134,7 +134,7 @@ def validate_bundle(directory, release):
     requirement = (f'anchor apple generic and identifier "{release["identifier"]}" and '
                    f'certificate leaf[subject.OU] = "{release["team"]}" and '
                    'certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
-    command(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", requirement, bundle])
+    command(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R=" + requirement, bundle])
     command(["/usr/sbin/spctl", "--assess", "--type", "execute", bundle])
 
 

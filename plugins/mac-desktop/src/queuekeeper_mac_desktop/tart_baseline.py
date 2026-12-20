@@ -124,9 +124,25 @@ def restore_image(selection, recipe):
         if not path.is_file() or tart.digest(path) != image["sha256"]:
             raise ValueError("approved IPSW digest mismatch")
     try:
-        result = subprocess.run(["/usr/bin/swift", "-e", RESTORE_READER, str(path or "latest")],
-                                capture_output=True, text=True, timeout=150, check=True)
-        found = json.loads(result.stdout)
+        # Virtualization requires its entitlement on the process that reads the restore image.
+        # Compile the fixed reader in private staging and sign only that temporary executable.
+        with tempfile.TemporaryDirectory(prefix="qk-restore-reader-") as temporary:
+            directory = Path(temporary)
+            source = directory / "reader.swift"
+            entitlements = directory / "entitlements.plist"
+            executable = directory / "reader"
+            source.write_text(RESTORE_READER)
+            entitlements.write_bytes(plistlib.dumps({"com.apple.security.virtualization": True}))
+            subprocess.run(["/usr/bin/swiftc", str(source), "-o", str(executable)],
+                           capture_output=True, text=True, timeout=120, check=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--entitlements",
+                            str(entitlements), str(executable)],
+                           capture_output=True, text=True, timeout=60, check=True)
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(executable)],
+                           capture_output=True, text=True, timeout=60, check=True)
+            result = subprocess.run([str(executable), str(path or "latest")],
+                                    capture_output=True, text=True, timeout=150, check=True)
+            found = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         raise ValueError("Apple compatible restore image could not be resolved") from None
     if (not isinstance(found, dict) or set(found) != {"url", "os", "build"} or not label(found["os"]) or

@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- `qk farm vm setup` verifies the pinned Tart Developer ID using the inline codesign requirement syntax and reads restore-image metadata with a temporary ad-hoc signed Virtualization helper. Signature or compatibility failures still refuse setup (vocaro/queuekeeper#569).
+
 - The optional native guest UI guard maintains a ScreenCaptureKit stream through the lease and refuses blank or stalled complete frames, system prompt windows, and lost isolation or permission checks during work (vocaro/queuekeeper#586).
 
 - The optional qk-picker-2 guest fixture adds a challenged private command channel, root-owned delivery in the approved desktop service payload and exclusive scratch file staging with journaled identity checks. The hardened console helper can inspect VoiceOver's published phrase and cursor and the Books Account menu. Picker consent and grant-free notification observation, complete Books library state and speech attribution remain unavailable, so these native profiles still refuse before reservation (vocaro/queuekeeper#586).
