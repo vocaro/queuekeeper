@@ -6,6 +6,7 @@ A panel's script and any other renderer only draw what these sections say: what 
 and how pressing it is are decided here. A renderer fills in only what ticks or depends on its reader's clock, from the
 times the sections give it (at)."""
 import re
+import shlex
 
 from queuekeeper import views
 
@@ -266,6 +267,35 @@ def attention(items, lines, repository, several=False):
     if notices: found["quiet"] = quiet(notices)
     return found
 
+
+
+def owner_inbox(repositories, unread=()):
+    """The outstanding outcomes from all readable repositories, ordered by responsibility and severity."""
+    parties = {"owner": (0, "Owner"), "unknown": (1, "Responsibility unknown"), "session": (2, "Session")}
+    ranked = []
+    for repository, found in repositories:
+        for outcome in found.get("actionableOutcomes", []):
+            recovery = outcome["recovery"]
+            rank, who = parties.get(recovery.get("responsibleParty"), parties["unknown"])
+            hold = outcome["kind"] == "hold"
+            title = "Held" if hold else "Conflict" if outcome["state"] == "conflict" else "Came back"
+            entry = outcome.get("entry")
+            commands = recovery.get("suggestedCommands", [])
+            links = [{"text": "Queue", "link": to_panel("queue", repository)}] if hold else [
+                {"text": "Entry", "link": to_entry(repository, entry)}]
+            if outcome.get("log"): links.append({"text": "Log", "link": to_log(repository, outcome["log"])})
+            row = {"id": f"inbox\n{repository}\n{entry or 'hold'}", "level": "danger" if hold else "warning",
+                   "title": f"{who} · {title}", "tag": tag(repository), "repository": repository,
+                   "text": outcome.get("subject") or recovery["message"], "wrap": True, "links": links,
+                   "reason": recovery["message"], "time": at(outcome.get("at"), "ago")}
+            if commands:
+                row["detail"] = {"heading": "Run in project checkout", "text": "\n".join(shlex.join(command) for command in commands)}
+            ranked.append(((rank, not hold, -(outcome.get("at") or 0), repository.casefold()), row))
+    rows = [row for _, row in sorted(ranked, key=lambda pair: pair[0])]
+    summary = plural(len(rows), "outcome")
+    if unread: summary += f" · {plural(len(unread), 'queue')} could not be read"
+    return {"id": "owner-inbox", "kind": "needs", "heading": "Owner inbox", "summary": summary,
+            "rows": rows, "empty": "No outstanding outcomes in readable queues." if unread else "No outstanding outcomes."}
 
 def quiet(notices):
     """A line for the notices among what needs attention, which need no one now, for a renderer short of room to show
