@@ -170,8 +170,14 @@ class Installer(Fixture):
         plan, request = self.plan(install=True)
         self.assertEqual(self.tart.apply(request), plan)
         self.fetch.assert_called_once()
-        self.assertTrue(any(words[0] == "/usr/bin/codesign" and self.release["team"] in words[-2]
-                            for words, in (entry.args for entry in self.commands.call_args_list)))
+        requirements = [words[-2] for words, in (entry.args for entry in self.commands.call_args_list)
+                        if words[0] == "/usr/bin/codesign"]
+        self.assertTrue(requirements)
+        for requirement in requirements:
+            self.assertTrue(requirement.startswith("-R=anchor apple generic and identifier"))
+            self.assertIn(f'identifier "{self.release["identifier"]}"', requirement)
+            self.assertIn(f'certificate leaf[subject.OU] = "{self.release["team"]}"', requirement)
+            self.assertIn("certificate leaf[field.1.2.840.113635.100.6.1.13] exists", requirement)
         self.assertTrue(any(entry.args[0][0] == "/usr/sbin/spctl" for entry in self.commands.call_args_list))
 
     def test_download_digest_signature_metadata_and_interruption_leave_no_activation(self):

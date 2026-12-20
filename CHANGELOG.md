@@ -12,6 +12,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- `qk farm vm setup` verifies the pinned Tart Developer ID using the inline codesign requirement syntax and reads restore-image metadata with a temporary ad-hoc signed Virtualization helper. Signature or compatibility failures still refuse setup (vocaro/queuekeeper#569).
 - Protected desktop status now reports scoped `desktopStartingConditions` during runner staging and in the private attempt journal. A recorded lease or changed Books/picker test-login identity refuses reuse. Matching continuity cannot establish first application use, library state or Documents consent; these profiles still require their independent checks (vocaro/queuekeeper#586).
 
 - The optional native guest UI guard maintains a ScreenCaptureKit stream through the lease and refuses blank or stalled complete frames, system prompt windows, and lost isolation or permission checks during work (vocaro/queuekeeper#586).

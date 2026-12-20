@@ -804,14 +804,42 @@ class Baseline(PrivateMac):
         path = self.home / "fixture.ipsw"
         path.write_bytes(b"synthetic restore image")
         self.recipe["ipsw"] = {"path": str(path), "sha256": tart.digest(path)}
+        commands = []
+
+        def run(words, **options):
+            commands.append(words)
+            self.assertTrue(options["check"])
+            if words[0] == "/usr/bin/swiftc":
+                self.assertEqual(Path(words[1]).read_text(), baseline.RESTORE_READER)
+            elif "--entitlements" in words:
+                self.assertEqual(plistlib.loads(Path(words[-2]).read_bytes()),
+                                 {"com.apple.security.virtualization": True})
+            return SimpleNamespace(stdout=json.dumps({"url": "file:///fixture.ipsw", "os": "15.4.0",
+                                                       "build": "24E248"}))
+
         # The fixture patches restoration for all other cases. Restore only this function.
         with patch.object(baseline, "restore_image", REAL_RESTORE), \
-                patch.object(baseline.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps({
-                    "url": "file:///fixture.ipsw", "os": "15.4.0", "build": "24E248"}))) as resolve:
+                patch.object(baseline.subprocess, "run", side_effect=run):
             found = baseline.restore_image("approved", self.recipe)
             self.assertEqual(found["sha256"], self.recipe["ipsw"]["sha256"])
-            self.assertEqual(resolve.call_args.args[0][-1], str(path))
+            compile_, sign, verify, reader = commands
+            executable = compile_[-1]
+            self.assertEqual(sign, ["/usr/bin/codesign", "--force", "--sign", "-", "--entitlements",
+                                    str(Path(executable).parent / "entitlements.plist"), executable])
+            self.assertEqual(verify, ["/usr/bin/codesign", "--verify", "--strict", executable])
+            self.assertEqual(reader, [executable, str(path)])
+            self.assertFalse(Path(executable).parent.exists())
             path.write_bytes(b"different image")
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 baseline.restore_image("approved", self.recipe)
-            resolve.assert_called_once()
+            self.assertEqual(len(commands), 4)
+
+    def test_restore_reader_refuses_to_run_without_verified_signature(self):
+        with patch.object(baseline, "restore_image", REAL_RESTORE), \
+                patch.object(baseline.subprocess, "run") as run:
+            run.side_effect = [SimpleNamespace(), SimpleNamespace(),
+                               baseline.subprocess.CalledProcessError(1, "codesign")]
+            with self.assertRaisesRegex(ValueError, "compatible restore image could not be resolved"):
+                baseline.restore_image("latest", self.recipe)
+            self.assertEqual(run.call_count, 3)
+            self.assertFalse(Path(run.call_args.args[0][-1]).parent.exists())

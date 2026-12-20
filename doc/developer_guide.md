@@ -1604,6 +1604,9 @@ provider, `tart_baseline.py`, and verifies the requested parent UUID there. The
 receiving Mac's operator recipe supplies the private image, tool and permission
 contract. Plans pin the registration revision, physical resources, recipe digest,
 provider identity and stopped template fingerprint or Apple restore image identity.
+The restore-image reader compiles fixed Swift source in private temporary staging
+and ad-hoc signs only that executable with the Virtualization entitlement required
+by Apple. It checks the signature before reading metadata and discards the helper.
 The provider recognizes the first-boot option through actual Tart and OS capability
 checks, then leaves credentials and tool preparation to the operator within the guest.
 

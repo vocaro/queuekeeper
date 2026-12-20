@@ -3701,7 +3701,8 @@ qk farm vm setup cli-v1 --host worker --from-ipsw latest --apply PLAN_ID
 ```
 
 Apple's Virtualization framework resolves `latest` to the supported URL and build in
-the plan. Applying a changed URL, version, build or recipe requires another review.
+the plan through a temporary, signed metadata reader. The receiving Mac needs working
+Swift developer tools for this check. Applying a changed URL, version, build or recipe requires another review.
 For an operator-supplied local IPSW set `ipsw` in the recipe to an object with an
 absolute `path` and independently checked `sha256`, and use `--from-ipsw approved`
 in both commands. Queuekeeper checks compatibility and pins the digest, copies the
