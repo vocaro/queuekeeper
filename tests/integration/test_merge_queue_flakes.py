@@ -488,7 +488,8 @@ class FlakyReruns(Fixture):
             self.assertNotIn("current", resumed)
             rest = agent_logs.chunk(resumed, cursor=first["nextCursor"], complete=True)
             self.assertEqual(first["content"] + rest["content"], Path(artifact["path"]).read_text())
-        self.assertEqual(slept, [mq.SETTLE_POLL])
+        self.assertEqual(sum(slept), mq.SETTLE_POLL)
+        self.assertLessEqual(max(slept), mq.REMOVAL_POLL)
         self.assertNotIn("fail together", log)
         self.assertIn(f"gate failed 1 test at ", log)
         self.assertIn(f": {self.TEST}; rerunning each alone up to {mq.RERUNS} times on that commit before a bisect", log)
@@ -514,6 +515,29 @@ class FlakyReruns(Fixture):
         self.assertIn("https://example.invalid/fixture/issues/1", tip)
         self.assertEqual(self.main_messages().count(f"{mq.FLAKY}:"), 1)
         self.assertIn("flaky: test_flaky.Flaky.test_sometimes failed the gate at", mq.describe(entries[0]))
+
+    def test_removing_a_failed_entry_while_the_host_settles_requeues_the_survivor(self):
+        self.plan.write_text("F")
+        self.commit("a", "a"); self.commit("b", "b")
+        removed, survivor = self.add("a", "b")
+        queue = mq.Queue(self.repo)
+        with self.host([self.BUSY]) as (slept, said):
+            pause = mq.pause
+            def withdraw(seconds):
+                pause(seconds)
+                if len(slept) == 1:
+                    self.assertIn("the failed tests run alone", queue.round_state()["waiting"])
+                    mq.remove(queue, removed, quiet=True)
+            with patch.object(mq, "pause", withdraw):
+                self.assertEqual(self.work(), 0)
+        self.assertEqual(slept, [mq.REMOVAL_POLL])
+        self.assertEqual(self.runs_of_the_test(), 2)
+        self.assertEqual(self.state(removed)["state"], mq.REMOVED)
+        self.assertEqual(self.state(survivor)["state"], mq.LANDED)
+        self.assertNotIn("commits fail together", said.getvalue())
+        self.assertIn("left the queue while the failed tests waited to run alone", said.getvalue())
+        self.assertEqual(self.tracked, [])
+        self.assertFalse(queue.round_file.exists())
 
     def test_a_gate_fail_fast_stopped_at_a_failure_that_then_passes_alone_gates_again_rather_than_land(self):
         """--fail-fast stops the gate once a failed test fails again alone there, before the rest of the suite runs.
@@ -1839,6 +1863,28 @@ class DeclaredFlakyReruns(Fixture):
             self.assertTrue(all("ok suite.Flaky.sometimes" in Path(path).read_text() for path in flake["rerunLogs"]))
         [tracked] = self.tracked
         self.assertIn("the batch landed", tracked["outcome"])
+
+    def test_removing_the_only_failed_entry_while_the_host_settles_lets_new_work_run(self):
+        self.plan.write_text("F")
+        self.commit("a", "a"); self.commit("b", "b")
+        [removed] = self.add("a")
+        queue, later = mq.Queue(self.repo), []
+        with self.host([FlakyReruns.BUSY]) as (slept, said):
+            pause = mq.pause
+            def withdraw(seconds):
+                pause(seconds)
+                if len(slept) == 1:
+                    mq.remove(queue, removed, quiet=True)
+                    later.extend(self.add("b"))
+            with patch.object(mq, "pause", withdraw):
+                self.assertEqual(self.work(), 0)
+        self.assertEqual(slept, [mq.REMOVAL_POLL])
+        self.assertEqual(self.runs_of_the_test(), 2)
+        self.assertEqual(self.state(removed)["state"], mq.REMOVED)
+        self.assertEqual(self.state(later[0])["state"], mq.LANDED)
+        self.assertIn("left the queue while the failed tests waited to run alone", said.getvalue())
+        self.assertEqual(self.tracked, [])
+        self.assertFalse(queue.round_file.exists())
 
     def test_a_batch_that_changes_a_path_its_tests_depend_on_bisects_with_the_flake_recorded(self):
         self.gate({"paths": ["tests/", "a"]})

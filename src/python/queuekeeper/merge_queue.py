@@ -5287,6 +5287,7 @@ class Worker:
         # Whether the last rerun ran a failed test that failed again, and whether every failed test it ran passed alone
         # (rerun_each), which a probe of the search for entries that fail together reads (Probe.confirm, #260).
         self.repeated = self.passed_alone = False
+        self.rerun_withdrawn = False  # the last rerun stopped waiting because a gated entry left the queue
         # Whether flakes a batch would land by wait for the round to say what became of it (hold_flakes), as a bisect's
         # halves' do until the round knows whether the search for entries that fail together runs, and those waiting.
         self.withholding, self.withheld = False, []
@@ -5382,18 +5383,22 @@ class Worker:
             return [runner.ran_on], f"where {lane} ran on a Mac that foreground lanes may take the screen of"
         return remote.retry_macs(hosts, lanes, lane, lane in self.unlocked)
 
-    def settle(self, what, host=None, macs=None):
+    def settle(self, what, host=None, macs=None, removal=None):
         """None once the host has spare capacity by admission's test (resources.pressure), so that the retry of
         what gave no verdict does not meet the load that voided it; else, past SETTLE_LIMIT, why it has none.
         With host, another Mac, the test reads that Mac (look). macs, instead, says at each look which Macs
         to read and why them (retry_macs), all of which must have settled. It logs what it saw, and a stop
-        request ends it as one ends a lane (processes.Interrupted)."""
+        request ends it as one ends a lane (processes.Interrupted). A rerun can also stop once removal sees an
+        entry leave the queue."""
         start = reported = now()
         looks, seen, read = 0, None, None
         loads, said = [], {}
         while True:
             if processes.requested():
                 raise processes.Interrupted(processes.requested(), f"while {what} waited for the host to settle")
+            if removal is not None and removal.look():
+                self.queue.note(lambda state: state.update(waiting=None, waitingSince=None))
+                return f"{', '.join(removal.gone)} left the queue"
             hosts, why = macs() if macs else ([host], None)
             if not hosts: return why or "no eligible Mac"
             if hosts != read:
@@ -5425,7 +5430,15 @@ class Worker:
                 self.say(f"{where} did not settle in {int(waited)}s and {looks} looks{span}")
                 self.queue.note(lambda state: state.update(waiting=None, waitingSince=None))
                 return f"{where} did not settle in {int(waited)}s ({reason})"
-            pause(min(SETTLE_POLL, max(0, SETTLE_LIMIT - waited)))
+            delay = min(SETTLE_POLL, max(0, SETTLE_LIMIT - waited))
+            if removal is not None:
+                # Keep the pressure sampling interval, but notice removals as often as a running gate does.
+                while delay > REMOVAL_POLL:
+                    pause(REMOVAL_POLL)
+                    delay -= REMOVAL_POLL
+                    if removal.look(): break
+                if removal.gone: continue
+            pause(delay)
 
     def prepare(self, start=MAIN):
         """The worker's own checkout, made at start when it is new: origin/main, or the tip of the landing that creates
@@ -7613,7 +7626,7 @@ class Worker:
     def weigh_failure(self, config, applied, base, head, log, round_name):
         """rerun's verdict."""
         self.confirmed = self.refused = self.added = self.dropped = self.voided = None
-        self.regate = self.repeated = self.passed_alone = False
+        self.regate = self.repeated = self.passed_alone = self.rerun_withdrawn = False
         lane = self.failed_lane
         if lane and self.isolation_for(isolation.working_tree(self.checkout), [lane]):
             self.regate = head not in self.regated
@@ -7668,10 +7681,7 @@ class Worker:
         self.say(f"{lane} failed {len(tests)} test{'' if len(tests) == 1 else 's'} at {head[:12]}: {', '.join(tests)}; "
                  f"rerunning each alone up to {RERUNS} times on that commit before a bisect")
         self.failure_note(tests=list(tests), reruns=RERUNS)
-        busy = self.settle("the failed tests run alone")
-        if busy:
-            self.say(f"the failed tests are not rerun, as {busy}: bisecting")
-            return None
+        if not self.settle_rerun(): return None
         # A lane's bare qk runs this worker's toolkit, as the gate's qk run ran it (config.launched).
         command = launched(command, self.checkout, self.toolkit_root())
         ran = self.rerun_each(tests, lambda test: [*command, test], applied, head, log, round_name,
@@ -7742,6 +7752,21 @@ class Worker:
         self.say(f"every failed test passed alone {RERUNS} times and no commit of the batch changes its module or a file "
                  "it imports: landing the batch")
         return flakes
+
+    def settle_rerun(self):
+        """Wait until the host settles, unless an entry of the failed gate leaves the queue."""
+        removal = Removal(self.queue, self.gating)
+        busy = self.settle("the failed tests run alone", removal=removal)
+        self.rerun_withdrawn = bool(removal.gone or removal.look())
+        if self.rerun_withdrawn:
+            self.withdrawn = removal.gone
+            self.say(f"{', '.join(removal.gone)} left the queue while the failed tests waited to run alone: "
+                     "gating what is left")
+            return False
+        if busy:
+            self.say(f"the failed tests are not rerun, as {busy}: bisecting")
+            return False
+        return True
 
     def unfinished(self):
         """What a gate cut short left unfinished, as rerun's verdict names it: its group's lanes, or its suite."""
@@ -7870,10 +7895,7 @@ class Worker:
         self.say(f"{lane} failed {len(tests)} test{'' if len(tests) == 1 else 's'} at {head[:12]}: {', '.join(tests)}; "
                  f"rerunning each alone up to {RERUNS} times on that commit before a bisect")
         self.failure_note(tests=list(tests), reruns=RERUNS)
-        busy = self.settle("the failed tests run alone")
-        if busy:
-            self.say(f"the failed tests are not rerun, as {busy}: bisecting")
-            return None
+        if not self.settle_rerun(): return None
         # A bare qk runs this worker's toolkit, as the gate's qk run ran it (config.launched).
         template = launched(reruns.rerun if reruns else settings["rerun"], self.checkout, self.toolkit_root())
         # A plugin whose rerun exits as qk's runners do has an unmeasured or unstarted rerun give no verdict, as a qk
@@ -9338,6 +9360,9 @@ class Worker:
                 return QUEUED
             # A failure that a rerun alone does not repeat lands, when the batch cannot reach the test (#231).
             if not reran: flakes = runner.rerun(config, applied, base, head, log, round_name)
+            if runner.rerun_withdrawn:
+                queue.mark(applied, QUEUED)
+                return QUEUED
             # A gate whose tests all passed gives no verdict, counted with the runs before it (#290).
             voided, runner.voided = getattr(runner, "voided", None), None
             if voided: return self.voided_gate(config, applied, log, runner, *voided)
@@ -10707,6 +10732,10 @@ class Beside(Worker):
         flakes = None
         if result:
             flakes = self.counted(config, base)
+            if self.rerun_withdrawn:
+                self.queue.mark(self.newer, QUEUED)
+                self.outcome = QUEUED
+                return
             if not flakes and self.regate:
                 self.queue.mark(self.newer, QUEUED)
                 self.outcome = QUEUED
@@ -10848,6 +10877,7 @@ class Probe(Beside):
                 raise Unsettled(members, status, repeated_log, head, self)
             return True if status else None
         self.rerun(config, members, base, head, log, round_name)
+        if self.rerun_withdrawn: raise Unsettled(members, WITHDRAWN, log, head, self)
         if self.repeated: return True
         if self.passed_alone:
             self.say(f"every failed test of {', '.join(entry['id'] for entry in members)} passed alone on rerun")
