@@ -398,6 +398,26 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn("queuekeeper: gate not run on Workstation-MacBook-Pro", error)
 
 
+class WaitingDisplayTests(unittest.TestCase):
+    def test_waiting_assertion_does_not_wake_the_display_and_releases_on_exit(self):
+        from queuekeeper_mac_desktop import lane
+        for raised in (None, RuntimeError("the wait ended")):
+            with self.subTest(raised=raised), patch.object(lane.subprocess, "Popen") as popen:
+                child = popen.return_value
+                child.poll.return_value = None
+                context = lane.Foreground().waiting_display_awake()
+                if raised is None:
+                    with context: child.terminate.assert_not_called()
+                else:
+                    with self.assertRaises(RuntimeError):
+                        with context: raise raised
+                popen.assert_called_once_with(["caffeinate", "-d", "-w", str(os.getpid())],
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL)
+                child.terminate.assert_called_once()
+                child.wait.assert_called_once_with(timeout=5)
+
+
 class InheritedAdmissionTests(unittest.TestCase):
     """A generic outer admission cannot promise the nested lane an unlocked console (#366)."""
 

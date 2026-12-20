@@ -5161,8 +5161,11 @@ every group that runs it. Such a lane:
 - **waits while none is**, and is offered again like any waiting lane, instead of running
   unmeasured. A gate reads the screen again once admitted; if it locked meanwhile, the gate gives
   back its admission unstarted and waits again. The same attempt keeps its original arrival time
-  when it asks for slots again. A waiting whole-host lane keeps no reserved place on a locked Mac
-  because that place could hold slots away from work the Mac can run. If the attempt ends before
+  when it asks for slots again. A lock detected during the slot wait also removes the pending request
+  and restores its original position when unlocked. While ineligible it keeps no reserved place,
+  so other eligible requests can proceed without preemption. A whole-host gate waiting on a single
+  chosen Mac keeps its already-unlocked display awake while near the front of admission, using a display
+  assertion released when admission or the wait ends; manual locking remains effective. If the attempt ends before
   it can start, a new attempt has a new place.
 - **has the screen read and logged** as it starts (`queuekeeper: screen: STATE ...`), kept in its
   receipt as `screen`.

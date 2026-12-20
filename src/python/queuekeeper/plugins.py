@@ -97,6 +97,10 @@ class Foreground:
     admitted command's: the foreground it holds for them and the alerts it clears. This one, the core's own, does
     nothing: it knows no foreground. One plugin puts its own in FOREGROUND, with `provide`."""
 
+    def waiting_display_awake(self):
+        """Keep an already-awake display on for a near-front local admission wait."""
+        return contextlib.nullcontext()
+
     def foreground_mac(self):
         """Another Mac whose foreground a foreground run takes, or None: the run holds this Mac's."""
         return None

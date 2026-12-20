@@ -3030,9 +3030,9 @@ each uses.
 20. A lane that needs an unlocked screen goes only to a Mac whose screen reads unlocked, holding no
     slot while it waits; a locked screen holds back only that work, and an entry behind a batch
     waiting for one goes first when its lanes need none. A gate that gives back its admission
-    unstarted keeps its arrival within the attempt, not its place in each Mac's line, so that no
-    place holds slots away from work the Mac can run (the owner may decide otherwise,
-    vocaro/queuekeeper#383). *A run on a locked screen can't be measured.*
+    unstarted or detects a lock while waiting removes its place but keeps its arrival within the attempt.
+    Once unlocked it reenters the admission line at that original arrival, allowing eligible work
+    to proceed while it is locked and without preempting work already admitted. *A run on a locked screen can't be measured.*
 21. One foreground holder per Mac, only on Macs whose settings take foreground work. *The screen is
     the owner's until the owner says otherwise.*
 22. Devices and pool simulators have one holder each, under a reservation; the owner's phone needs

@@ -1551,6 +1551,83 @@ class OrderingControl(Namespace):
         self.assertIn("ordinary work queued ahead of it: ordinary", written[4])
         self.assertEqual(written[6:], ["ordinary", str(["bench"]), "bench", "[]"])
 
+    def test_screen_ineligible_gate_releases_its_place_and_restores_its_arrival(self):
+        os.environ.update(HEAVY_SLOTS="1", HEAVY_SLOTS_MAX="1")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        fd = resources.take_slot(self.directory, 1)[1]
+        gate, later = resources.Place(), resources.Place()
+        queue = self.directory / resources.QUEUE
+        events = []
+
+        @contextlib.contextmanager
+        def assertion():
+            events.append("held")
+            try: yield
+            finally: events.append("released")
+
+        def defer():
+            if events and events[-1] == "held":
+                raise resources.AdmissionDeferred("screen locked")
+
+        try:
+            # Even a repeated screen lock removes the gate's record while preserving its arrival.
+            for _ in range(2):
+                with self.assertRaisesRegex(resources.AdmissionDeferred, "screen locked"):
+                    with resources.Admission("gate", whole_host=True, place=gate, eligibility=defer,
+                                             waiting_assertion=assertion): pass
+                self.assertEqual(events[-2:], ["held", "released"])
+                self.assertFalse(queue.exists())
+                with self.assertRaises(TimeoutError):
+                    with resources.Admission("later", place=later, timeout=0): pass
+                self.assertEqual(resources.queued_requests(queue)[0]["identity"], later.identity)
+                # Unlock: the gate reappears ahead of the later request, with the original timestamp.
+                with self.assertRaises(TimeoutError):
+                    with resources.Admission("gate", whole_host=True, place=gate, timeout=0): pass
+                self.assertEqual([(r["identity"], r["queuedAt"]) for r in resources.queued_requests(queue)],
+                                 [(gate.identity, gate.started), (later.identity, later.started)])
+                gate.leave()
+                later.leave()
+        finally:
+            os.close(fd)
+
+        # The locked gate holds nothing back when a slot becomes free.
+        with resources.Admission("eligible", timeout=0): pass
+
+    def test_a_screen_waiters_place_is_not_renewed_during_an_offer_when_locked(self):
+        os.environ.update(HEAVY_SLOTS="1", HEAVY_SLOTS_MAX="1")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        fd = resources.take_slot(self.directory, 1)[1]
+        gate = resources.Place()
+        gate.screen = True
+        queue = self.directory / resources.QUEUE
+        try:
+            with self.assertRaises(TimeoutError):
+                with resources.Admission("gate", whole_host=True, place=gate, timeout=0): pass
+            with patch.object(offload_host, "screen", return_value={"state": "locked"}):
+                gate.still_waiting()
+            self.assertEqual(resources.queued_requests(queue), [])
+        finally:
+            os.close(fd)
+            gate.leave()
+
+    def test_a_gate_behind_an_older_waiter_does_not_hold_a_display_assertion(self):
+        os.environ.update(HEAVY_SLOTS="1", HEAVY_SLOTS_MAX="1")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        fd = resources.take_slot(self.directory, 1)[1]
+        older, gate = resources.Place(), resources.Place()
+        try:
+            with self.assertRaises(TimeoutError):
+                with resources.Admission("older", place=older, timeout=0): pass
+            def unexpected():
+                self.fail("the gate behind older work should not hold an assertion")
+            with self.assertRaises(TimeoutError):
+                with resources.Admission("gate", whole_host=True, timeout=0, place=gate,
+                                         waiting_assertion=unexpected): pass
+        finally:
+            older.leave()
+            gate.leave()
+            os.close(fd)
+
     def test_a_model_waiter_leaves_a_free_slot_to_later_plain_work(self):
         for mode in ["written", "unwritten"]:
             with self.subTest(mode=mode), contextlib.ExitStack() as stack:
