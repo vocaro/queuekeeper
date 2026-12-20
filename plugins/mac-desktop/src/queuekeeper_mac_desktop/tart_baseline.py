@@ -18,7 +18,7 @@ import uuid
 import sys
 
 from queuekeeper import isolated_wire as wire, offload_host as host, remote, resources
-from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker
+from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
@@ -65,7 +65,7 @@ def recipe_at(directory, profile):
         raise ValueError("missing or unreadable operator baseline recipe") from None
     expected = {"contract", "capacity", "osBuild", "xcodeBuild", "xcodePath", "runnerPath", "runnerSha256",
                 "runnerVersion", "accountState", "guiGrants", "template", "ipsw"}
-    if not isinstance(value, dict) or not expected <= set(value) <= expected | {"desktop", "pickerArtifact"}:
+    if not isinstance(value, dict) or not expected <= set(value) <= expected | {"desktop", "pickerArtifact", "desktopService"}:
         raise ValueError("invalid operator baseline recipe fields")
     value["contract"] = host.environment_contract("tart", value["contract"])
     fresh = host.environment_mode(value["contract"]) == host.FRESH_MODE
@@ -85,6 +85,13 @@ def recipe_at(directory, profile):
     if value["runnerVersion"] in tart_runner.PACKAGED_RUNNER_VERSIONS and info.st_mode & 0o077:
         raise ValueError("the shipped runner requires a private mode-0600 operator recipe")
     if "desktop" in value: guest_desktop.protocol(value)
+    if "desktopService" in value:
+        if ("desktop" not in value or value["runnerVersion"] != tart_runner.RUNNER_VERSION
+                or value["runnerPath"] != tart_runner.GUEST_PATH or info.st_mode & 0o077):
+            raise ValueError("protected desktop service requires the current private desktop recipe")
+        tart_desktop_service.approval(value["desktopService"])
+    elif "desktop" in value and value["runnerVersion"] == tart_runner.RUNNER_VERSION:
+        raise ValueError("approve the protected desktop service for the packaged desktop runner")
     if "pickerArtifact" in value:
         if (value.get("desktop", {}).get("mode") != "picker"
                 or value["desktop"]["bundle"] != tart_picker.BUNDLE):
@@ -98,7 +105,7 @@ def recipe_at(directory, profile):
                               not SHA.fullmatch(image["sha256"])):
         raise ValueError("approved IPSW needs an absolute path and independently checked SHA-256")
     if fresh and (image is None or value["runnerVersion"] not in tart_runner.PACKAGED_RUNNER_VERSIONS
-                  or (value["contract"]["gui"] and value["runnerVersion"] != tart_runner.RUNNER_VERSION)
+                  or (value["contract"]["gui"] and value["runnerVersion"] == "qk-cli-3")
                   or value["runnerPath"] != tart_runner.GUEST_PATH):
         raise ValueError("fresh-provisioning requires the current pinned runner and an approved local IPSW")
     return value
@@ -374,6 +381,10 @@ class Baselines:
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
                 files = tart_bootstrap.public(artifacts)
+                try:
+                    tart_desktop_service.verify_materials(recipe, files)
+                except ValueError as error:
+                    return dict(plan, action="pending", reason=str(error))
                 if fresh and not tart_provisioning.materials_valid(files):
                     return dict(plan, action="pending", reason="fresh-provisioning requires approved offline agent, Python and Xcode artifacts")
                 required = sum(entry["size"] for entry in files.values())
@@ -395,6 +406,10 @@ class Baselines:
             origin = self.managed_origin(source, profile)
             if not origin:
                 return dict(plan, action="pending", reason="managed candidate ownership changed")
+            try:
+                tart_desktop_service.verify_materials(recipe, origin.get("bootstrapArtifacts"))
+            except ValueError as error:
+                return dict(plan, action="pending", reason=str(error))
             if "bootstrapArtifacts" in origin and not tart_bootstrap.valid_public(origin["bootstrapArtifacts"]):
                 return dict(plan, action="pending", reason="offline bootstrap evidence is incomplete; review a new attended bootstrap")
             manifest = self.registry.path.parent / "tart-baselines" / (profile + "-bootstrap.json")
@@ -842,6 +857,8 @@ class Baselines:
                     if result.returncode or result.stdout.strip() != b"installed":
                         raise ValueError("picker staging refused; prepare a new owned candidate if incomplete")
                     tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
+                if "desktopService" in recipe:
+                    tart_desktop_service.verify_guest(recipe, self.desktop_endpoint(installation, name))
                 diagnostics = tart_runner.diagnostic(guest(recipe["runnerPath"], "baseline-diagnostics"),
                                                      version=recipe["runnerVersion"])
                 if diagnostics["testIdentity"] != "confirmed":
@@ -1033,15 +1050,19 @@ class Baselines:
                     "xcodePath": recipe["xcodePath"], "runnerPath": recipe["runnerPath"], "runnerSha256": recipe["runnerSha256"]}
 
 
-    def probe_desktop(self, installation, name, recipe, uid):
-        if uid != str(recipe["desktop"]["uid"]):
-            raise ValueError("desktop qualification requires the dedicated standard login")
-
+    def desktop_endpoint(self, installation, name):
         def endpoint(args, *, data, timeout, interactive, restoring):
             return wire.call([installation["executable"], "exec", "-i", name, *args],
                              data=data, timeout=timeout, limit=65536,
                              env={**os.environ, "TART_HOME": str(self.storage)})
+        return endpoint
 
+    def probe_desktop(self, installation, name, recipe, uid):
+        if uid != str(recipe["desktop"]["uid"]):
+            raise ValueError("desktop qualification requires the dedicated standard login")
+        endpoint = self.desktop_endpoint(installation, name)
+        if "desktopService" in recipe:
+            tart_desktop_service.verify_guest(recipe, endpoint)
         session = guest_desktop.Desktop(recipe, uuid.uuid4().hex, endpoint, time.monotonic() + 120)
         with session.guarded():
             session.probe_launcher()

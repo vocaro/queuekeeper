@@ -15,6 +15,7 @@ import uuid
 import zipfile
 
 from queuekeeper import isolated_wire as wire, offload_host as host
+from . import desktop_service
 
 GRANTS = {'automation': 'Automation', 'accessibility': 'Accessibility', 'screen-capture': 'Screen Recording'}
 MODES = ('ui', 'books', 'picker')
@@ -129,7 +130,10 @@ class Desktop:
         return reply
 
     def reserve(self):
-        reply = self.call('reserve', policy=self.policy)
+        fields = {"policy": self.policy}
+        if self.recipe.get("desktopService"):
+            fields["duration"] = self.deadline - time.monotonic()
+        reply = self.call('reserve', **fields)
         if type(reply.get('voiceOver')) is not bool or not host.environment_label(reply.get('session')):
             raise ValueError('unknown guest session or initial VoiceOver state')
         self.original_voice = reply['voiceOver']
@@ -183,10 +187,10 @@ print(json.dumps(dict(challenge=request['challenge'], attempt=request['attempt']
                        timeout=10)
         timeout = min(10, self.deadline - time.monotonic())
         if timeout <= 0: raise TimeoutError('guest console launcher timed out')
-        result = self.guest([self.recipe['runnerPath'], 'desktop-work-v1'], data=wire.pack(request),
+        result = self.guest([self.recipe['runnerPath'], 'desktop-work-v1'], data=wire.pack(signed_request(self.recipe, request)),
                             timeout=timeout, interactive=True, restoring=False)
         if result.returncode: raise ValueError('guest console launcher failed')
-        require(json.loads(result.stdout), challenge=request['challenge'], attempt=request['attempt'],
+        require(signed_reply(self.recipe, json.loads(result.stdout)), challenge=request['challenge'], attempt=request['attempt'],
                 uid=self.policy['uid'])
         self.finished(request, 0)
 
@@ -209,16 +213,50 @@ print(json.dumps(dict(challenge=request['challenge'], attempt=request['attempt']
             self.reserve()
             self.exercise()
             yield self
-        finally:
+        except BaseException:
+            # Preserve the original refusal while attempting recovery. A
+            # failed restore still leaves restored false for clone disposal.
+            with contextlib.suppress(Exception):
+                self.restore()
+            raise
+        else:
             self.restore()
+
+
+def signed_request(recipe, request):
+    service = recipe.get("desktopService")
+    return desktop_service.seal(service["key"], request) if service else request
+
+
+def signed_reply(recipe, reply):
+    service = recipe.get("desktopService")
+    if not service: return reply
+    try:
+        reply = desktop_service.unseal(service["key"], reply)
+    except (TypeError, ValueError):
+        raise ValueError("guest desktop reply was not authenticated") from None
+    if reply.get("error") is not None:
+        reasons = {"native-notifications": "notification suppression could not be independently verified",
+                   "native-consent": "Documents consent could not be independently verified",
+                   "native-library": "Books account, sync and library state could not be verified",
+                   "native-speech": "fresh published VoiceOver speech could not be verified",
+                   "native-capture": "visible-window capture could not be verified",
+                   "native-console": "dedicated active unlocked console could not be verified",
+                   "native-guard": "continuous native guard is unavailable",
+                   "permission-automation": "review Automation approval for the pinned guest runner",
+                   "permission-accessibility": "review Accessibility approval for the pinned guest runner",
+                   "permission-screen-capture": "review Screen Recording approval for the pinned guest runner"}
+        raise ValueError("guest desktop service refused the operation: " + reasons.get(reply["error"],
+                         "protected operation or observation refused"))
+    return reply
 
 
 def exchange(guest, recipe, request, timeout, restoring):
     """Call only the pinned guest endpoint. Never interpret its output as commands or paths."""
-    result = guest([recipe['runnerPath'], 'desktop-v1'], data=wire.pack(request), timeout=timeout,
+    result = guest([recipe['runnerPath'], 'desktop-v1'], data=wire.pack(signed_request(recipe, request)), timeout=timeout,
                    interactive=True, restoring=restoring)
     if result.returncode and result.stderr.strip() == SERVICE_UNAVAILABLE:
         raise ValueError(SERVICE_UNAVAILABLE.decode())
     if result.returncode or len(result.stdout) > 65536:
         raise ValueError('guest desktop runner unavailable')
-    return json.loads(result.stdout)
+    return signed_reply(recipe, json.loads(result.stdout))

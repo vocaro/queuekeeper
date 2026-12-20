@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 import host_isolation
-from queuekeeper_mac_desktop import tart_runner as runner
+from queuekeeper_mac_desktop import desktop_service, tart_runner as runner
 
 
 class Runner(unittest.TestCase):
@@ -113,6 +113,7 @@ print(String(decoding: result, as: UTF8.self))
         with tempfile.TemporaryDirectory(prefix="qk-runner-build-") as folder:
             output = Path(folder) / runner.RUNNER_VERSION
             digest = runner.build(output)
+            desktop_service.check_hardened(output)
             self.assertEqual(digest, hashlib.sha256(output.read_bytes()).hexdigest())
             # An unsupported operation exercises the shipped command without any guest observations.
             result = subprocess.run([str(output), "unsupported"], capture_output=True, timeout=host_isolation.stretched(10))

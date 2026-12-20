@@ -3742,7 +3742,7 @@ lanes continue to exit 78 until that provider can enforce the whole lane boundar
 
 #### Preparing the packaged command-line runner
 
-Queuekeeper includes the standalone `qk-cli-4` executable's Swift source. Existing pinned `qk-cli-3` CLI baselines remain supported. It can
+Queuekeeper includes the standalone `qk-cli-5` executable's Swift source. Existing pinned `qk-cli-3` and `qk-cli-4` CLI baselines remain supported. It can
 be built on the receiving Apple Silicon Mac using Xcode and installed through the
 private Tart guest-agent channel. The command-line path requires neither a GUI
 login service nor the clean-user provider. The executable and preparation path
@@ -3763,7 +3763,7 @@ umask 077
 settings="$HOME/Library/Application Support/queuekeeper"
 mkdir -p "$settings/tart-baselines"
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-4" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-5" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --template cli-base \
   > "$settings/tart-baselines/cli-v1.json"
 ```
@@ -3792,7 +3792,7 @@ already exists, add `--existing` to generate the recipe without rebuilding it.
 
 ```sh
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-4" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-5" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --mode fresh-provisioning \
   --ipsw /private/operator/approved.ipsw --ipsw-sha256 APPROVED_SHA256 \
   > "$settings/tart-baselines/cli-v1.json"
@@ -4056,8 +4056,8 @@ storage or executable while it is in use. The provider does not install or updat
 Desktop execution is opt-in and has only been tested with synthetic runners. Keep it
 unavailable until the operator completes the comparison below for
 [#569](https://github.com/vocaro/queuekeeper/issues/569). Queuekeeper supplies the
-supervisor. The operator must provide a pinned [guest login runner](developer_guide.md#guest-desktop-runner)
-that can observe and guard the real login session. A Tart guest agent alone cannot do this.
+supervisor and optional protected [guest login service](developer_guide.md#guest-desktop-runner).
+The Tart guest agent is a transport. It cannot establish an actual login guard.
 The parent takes ordinary physical admission. Leave its foreground settings alone.
 
 The packaged native runner's `desktop-diagnostics` command is available through the
@@ -4065,10 +4065,8 @@ approved guest-agent channel in a disposable guest. It reports whether it is in 
 dedicated console session, whether the display is awake, and the scoped Accessibility
 and screen-capture preflight results. It reports an unlocked screen only when
 both console and registry lock readings explicitly agree. These are diagnostics
-only. No permission is requested. It cannot continuously guard the process and
-its window or verify a Books library, fresh VoiceOver speech or a
-pre-consent picker. Its desktop execution commands refuse until a protected console
-service is available. Keep CLI-only recipes unchanged.
+only. No permission is requested. The optional protected service separately
+establishes the real console guard and exercises the requested scenario. Keep CLI-only recipes unchanged.
 
 A fresh-provisioning desktop recipe still needs an approved local IPSW, the
 offline preparation history and the exact stopped generation. It also needs
@@ -4077,6 +4075,95 @@ account state and grants. A fresh-provisioning desktop lane must explicitly requ
 the matching mode. The parent qualifies the desktop with the same guarded scenario
 and launcher as strict mode, and refuses a registration carrying only CLI evidence.
 The scoped console observation never proves guest-wide account, key or privacy state.
+
+
+##### Prepare the protected desktop service
+
+The current packaged desktop runner uses the same pinned qk-cli-5 executable
+for the Tart relay and hardened console helper. The optional root broker runs
+only inside the disposable guest. Its signing key is a randomly generated
+request authentication secret, separate from the executable's ad-hoc code
+signature. Keep it in the receiving Mac's private recipe and the root-owned
+guest config. Do not pass it to a project, the guest workload or a command-line
+argument. Replies and workload frames are authenticated as well.
+
+Build the approved runner first as described above. Before restoring the
+candidate, prepare a private service payload using the actual approved guest
+Python executable path and SHA-256 from the reviewed Python runtime, and the
+approved Tart agent SHA-256. Use the guest's canonical root-owned Python
+executable path, not a user-managed shim. The tool builds local artifacts only.
+
+```sh
+settings="$HOME/Library/Application Support/queuekeeper"
+mkdir -m 700 "$settings/tart-desktop-service"
+qk admit --here -- env PYTHONPATH=plugins/mac-desktop/src:src/python \
+  python3 -m queuekeeper_mac_desktop.tart_desktop_service \
+  "$settings/tart-desktop-service" "$settings/tart-baselines/PROFILE.json" \
+  "$settings/tart-baselines/qk-cli-5" --python GUEST_PYTHON \
+  --python-sha256 PYTHON_SHA256 --agent-sha256 AGENT_SHA256
+```
+
+Merge the complete private `desktop-service-approval.json` object into the
+profile recipe as `desktopService`. The build prints only the nonsecret
+artifact digests. Add two reviewed files to the host's existing
+`PROFILE-bootstrap.json` manifest. The keys are `desktop-service` for
+`desktop-service.json` and `desktop-installer` for `install-desktop.py`, each with
+the same absolute `path` and `sha256` fields as the offline bootstrap artifacts.
+Use the receiving Mac's normal `--prepare-bootstrap` plan and apply procedure.
+The plan refuses missing or changed artifacts and the registered preparation
+history binds the pair along with the approved Tart agent and other tools.
+
+During that explicitly attended, disconnected **guest** bootstrap, after the
+approved standard test account, root-owned Tart agent and Python are installed,
+verify the payload and installer hashes against the reviewed plan from the
+read-only bootstrap share. Inside the disposable guest, invoke the installer
+with its reviewed payload SHA-256. The following example uses the actual
+approved guest Python and the mount's actual path.
+
+```sh
+sudo GUEST_PYTHON -I -S BOOTSTRAP_MOUNT/install-desktop.py \
+  install BOOTSTRAP_MOUNT/desktop-service.json PAYLOAD_SHA256
+```
+
+The installer creates the fixed root-owned broker, hardened native helper,
+trusted Python bootstrap, private configuration and system launch daemon. It
+will not replace an existing service. It never changes the dedicated user's
+permissions or privacy settings. Shut down the candidate and follow the
+existing `--prepare-runner` and disposable qualification workflow. The receiving
+Mac checks a challenged, authenticated service status when staging, qualifying
+and before every attempt. A service status identifies the installed broker and
+artifacts; it does not establish actual console readiness or a qualified lane.
+
+To update, prepare a separate owned candidate with the newly reviewed payload,
+runner and private recipe. A failed replacement leaves the original ready
+generation intact. To remove from a disposable candidate, use the original
+reviewed installer and payload with `remove` in place of `install`. The installer
+fences an in-flight request, refuses unresolved leases, verifies the exact
+installed files and confirms the launch daemon has stopped before removing its
+own files. If the journal is unresolved or the artifact identity has changed,
+retain the evidence and use the managed candidate recovery or disposal path.
+Never invoke either command on the parent Mac.
+
+For the authorized `ui` pilot, the target must already be frontmost in the
+dedicated unlocked login. Prepare Do Not Disturb through the normal guest
+System Settings UI with no allowed people or apps, no calls, repeated calls
+or time-sensitive exceptions, and intelligent breakthrough disabled where
+present. Leave its detail pane open behind the target. The console helper
+accepts only independently observed active Do Not Disturb and explicit
+exception values on a recognized Accessibility layout. Focus status alone
+does not establish suppression; unsupported layouts refuse before mutation.
+The helper monitors target activation, login, sleep, screen lock, display
+reconfiguration and window visibility, creates and verifies its display
+assertion, sends an actual non-interacting Automation query, checks the
+Accessibility window and verifies advancing ScreenCaptureKit frames from the
+visible display. It restores original voice and focus when independently safe,
+checks that the preconfigured notification state stayed intact and releases
+only its own display assertion. Any prompt or guard loss gives no verdict.
+
+Books and pre-consent picker qualification still require their distinct
+application observations. Use only the approved pilot procedure; an unknown
+Books library, sign-in/sync state, published speech source or Documents consent
+refuses before unsafe input or import.
 
 
 Use disposable test equipment and a dedicated standard login with a synthetic home.

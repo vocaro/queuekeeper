@@ -12,13 +12,14 @@ import subprocess
 import sys
 import tempfile
 
-RUNNER_VERSION = "qk-cli-4"
-PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", RUNNER_VERSION)
+RUNNER_VERSION = "qk-cli-5"
+PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", "qk-cli-4", RUNNER_VERSION)
 RETIRED_RUNNER_VERSIONS = ("qk-cli-1", "qk-cli-2")
 QUALIFICATION_LIMIT = "guest-wide account, signing-key, privacy and console facts remain unobservable through supported standard-login interfaces"
 GUEST_PATH = "/Users/qk-test/.qk-guest"
 MAX_BYTES = 16 * 1024 * 1024
 SOURCE = Path(__file__).with_name("guest_runner") / "main.swift"
+CONSOLE_SOURCE = SOURCE.with_name("console.swift")
 FAILURES = frozenset({
     "use the dedicated standard qk-test login",
     "guest-wide personal accounts, data-protection keys and privacy grants cannot be verified through supported standard-login interfaces; inspect baseline-diagnostics",
@@ -127,7 +128,11 @@ def build(output):
     with tempfile.TemporaryDirectory(prefix="qk-runner-", dir=output.parent) as directory:
         artifact = Path(directory) / RUNNER_VERSION
         subprocess.run(["/usr/bin/swiftc", "-O", "-target", "arm64-apple-macos13.0",
-                        str(SOURCE), "-o", str(artifact)], check=True)
+                        str(SOURCE), str(CONSOLE_SOURCE), "-o", str(artifact)], check=True)
+        # A hardened copy of this executable also runs inside the guest's
+        # console domain. Ad-hoc signing uses no operator credential.
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+                        str(artifact)], check=True)
         def read(*args):
             return subprocess.run(args, check=True, capture_output=True, text=True, timeout=30).stdout
         check_executable(read, str(artifact))

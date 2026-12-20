@@ -1,0 +1,689 @@
+// Native observations inside the root broker's hardened standard-user helper.
+// No permission request, real-user action or host foreground hook is used.
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import CoreServices
+import CoreMedia
+import CoreVideo
+import Darwin
+import Foundation
+import IOKit.pwr_mgt
+import ScreenCaptureKit
+
+enum ConsoleRefusal: String, Error {
+    case console, capture, notifications, consent, library, speech
+    case guardLost = "guard"
+    case automation, accessibility, screenCapture = "screen-capture"
+
+    var reply: [String: String] {
+        switch self {
+        case .automation, .accessibility, .screenCapture:
+            return ["permission": rawValue]
+        default:
+            return ["unsupported": rawValue]
+        }
+    }
+}
+
+// This latch can be set by workspace notifications, the display callback or
+// an independent reading. Regaining focus never clears it.
+final class FocusFence {
+    private let lock = NSLock()
+    private let target: pid_t
+    private var lost = false
+    private let onLoss: (() -> Void)?
+
+    init(target: pid_t, onLoss: (() -> Void)? = nil) {
+        self.target = target
+        self.onLoss = onLoss
+    }
+
+    func activated(_ pid: pid_t?) {
+        if pid != target { interrupt() }
+    }
+
+    func interrupt() {
+        lock.lock()
+        let first = !lost
+        lost = true
+        lock.unlock()
+        if first { onLoss?() }
+    }
+
+    var intact: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !lost
+    }
+}
+
+final class ConsoleNotifications {
+    let fence: FocusFence
+    private var tokens: [NSObjectProtocol] = []
+    private var lockToken: NSObjectProtocol?
+    private var displayRegistered = false
+
+    init(target: pid_t, onLoss: (() -> Void)? = nil) {
+        fence = FocusFence(target: target, onLoss: onLoss)
+        let center = NSWorkspace.shared.notificationCenter
+        tokens.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) {
+            [weak self] event in
+            let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.fence.activated(app?.processIdentifier)
+        })
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willSleepNotification,
+                     NSWorkspace.screensDidSleepNotification] {
+            tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.fence.interrupt()
+            })
+        }
+        tokens.append(center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) {
+            [weak self] event in
+            if (event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier == target {
+                self?.fence.interrupt()
+            }
+        })
+        lockToken = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+                self?.fence.interrupt()
+            }
+        let opaque = Unmanaged.passUnretained(fence).toOpaque()
+        displayRegistered = CGDisplayRegisterReconfigurationCallback(interruptedDisplay, opaque) == .success
+        if !displayRegistered { fence.interrupt() }
+    }
+
+    deinit {
+        for token in tokens { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+        if let lockToken { DistributedNotificationCenter.default().removeObserver(lockToken) }
+        if displayRegistered {
+            CGDisplayRemoveReconfigurationCallback(interruptedDisplay, Unmanaged.passUnretained(fence).toOpaque())
+        }
+    }
+}
+
+func interruptedDisplay(_ display: CGDirectDisplayID, _ flags: CGDisplayChangeSummaryFlags,
+                        _ context: UnsafeMutableRawPointer?) {
+    if let context { Unmanaged<FocusFence>.fromOpaque(context).takeUnretainedValue().interrupt() }
+}
+
+struct WindowFact: Equatable {
+    let number: CGWindowID
+    let pid: pid_t
+    let bounds: CGRect
+}
+
+// The ordered Quartz on-screen window list is independent of capture. Refuse
+// unknown geometry, multiple candidates and anything overlapping the target.
+func visibleWindow(_ rows: [[String: Any]], pid: pid_t, display: CGRect) -> WindowFact? {
+    var candidates: [WindowFact] = []
+    var earlier: [CGRect] = []
+    for row in rows {
+        guard let owner = row[kCGWindowOwnerPID as String] as? pid_t,
+              let layer = row[kCGWindowLayer as String] as? Int,
+              let alpha = row[kCGWindowAlpha as String] as? Double,
+              let boundsDict = row[kCGWindowBounds as String] as? [String: Any],
+              let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+              let number = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
+        if alpha <= 0 || bounds.isEmpty { continue }
+        if owner == pid && layer == 0 {
+            guard display.contains(bounds), bounds.width >= 16, bounds.height >= 16,
+                  !earlier.contains(where: { $0.intersects(bounds) }) else { return nil }
+            candidates.append(WindowFact(number: number, pid: owner, bounds: bounds))
+        }
+        earlier.append(bounds)
+    }
+    return candidates.count == 1 ? candidates[0] : nil
+}
+
+func virtualMac() -> Bool {
+    var size = 0
+    guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, 1 < size && size < 128 else { return false }
+    var value = [CChar](repeating: 0, count: size)
+    guard sysctlbyname("hw.model", &value, &size, nil, 0) == 0 else { return false }
+    return String(cString: value).hasPrefix("VirtualMac")
+}
+
+func processStart(_ pid: pid_t) -> UInt64? {
+    var info = proc_bsdinfo()
+    let count = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
+    guard count == Int32(MemoryLayout<proc_bsdinfo>.size), info.pbi_uid == getuid(), info.pbi_start_tvsec > 0 else {
+        return nil
+    }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+}
+
+func axWindow(_ target: WindowFact) throws {
+    guard AXIsProcessTrusted() else { throw ConsoleRefusal.accessibility }
+    let application = AXUIElementCreateApplication(target.pid)
+    AXUIElementSetMessagingTimeout(application, 1.0)
+    var chosen: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &chosen) == .success,
+          let chosen, CFGetTypeID(chosen) == AXUIElementGetTypeID() else { throw ConsoleRefusal.guardLost }
+    let window = unsafeBitCast(chosen, to: AXUIElement.self)
+    var pid: pid_t = 0
+    var position: CFTypeRef?
+    var extent: CFTypeRef?
+    guard AXUIElementGetPid(window, &pid) == .success, pid == target.pid,
+          AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &position) == .success,
+          AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &extent) == .success,
+          let position, let extent, CFGetTypeID(position) == AXValueGetTypeID(),
+          CFGetTypeID(extent) == AXValueGetTypeID() else { throw ConsoleRefusal.guardLost }
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &point),
+          AXValueGetValue(unsafeBitCast(extent, to: AXValue.self), .cgSize, &size),
+          CGRect(origin: point, size: size) == target.bounds else { throw ConsoleRefusal.guardLost }
+}
+
+func automation(_ pid: pid_t) throws {
+    let target = NSAppleEventDescriptor(processIdentifier: pid)
+    let eventClass = AEEventClass(kAECoreSuite)
+    let eventID = AEEventID(kAEGetData)
+    guard AEDeterminePermissionToAutomateTarget(target.aeDesc, eventClass, eventID, false) == noErr else {
+        throw ConsoleRefusal.automation
+    }
+    // Read the identified application's own name through a real Apple event.
+    // The returned string is discarded. The permission check alone is
+    // insufficient and the event must not interact with the operator.
+    let property = NSAppleEventDescriptor.record()
+    property.setDescriptor(NSAppleEventDescriptor(typeCode: DescType(cProperty)), forKeyword: AEKeyword(keyAEDesiredClass))
+    property.setDescriptor(NSAppleEventDescriptor(enumCode: FourCharCode(formPropertyID)), forKeyword: AEKeyword(keyAEKeyForm))
+    property.setDescriptor(NSAppleEventDescriptor(typeCode: DescType(pName)), forKeyword: AEKeyword(keyAEKeyData))
+    property.setDescriptor(NSAppleEventDescriptor.null(), forKeyword: AEKeyword(keyAEContainer))
+    guard let specifier = property.coerce(toDescriptorType: DescType(typeObjectSpecifier)) else { throw ConsoleRefusal.guardLost }
+    let event = NSAppleEventDescriptor(eventClass: eventClass, eventID: eventID, targetDescriptor: target,
+                                       returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+    event.setParam(specifier, forKeyword: AEKeyword(keyDirectObject))
+    do {
+        let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 2)
+        guard (reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber))?.int32Value ?? 0) == 0,
+              let name = reply.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+              !name.isEmpty else { throw ConsoleRefusal.guardLost }
+    } catch {
+        throw ConsoleRefusal.guardLost
+    }
+}
+
+struct FrameFact {
+    let time: UInt64
+    let rgb: Data
+}
+
+final class FrameCollector: NSObject, SCStreamOutput, SCStreamDelegate {
+    private let lock = NSLock()
+    private var first: UInt64?
+    private var latest: FrameFact?
+    private var failed = false
+
+    func record(_ frame: FrameFact) {
+        lock.lock()
+        defer { lock.unlock() }
+        if frame.rgb.count != 768 || frame.time == 0 { return }
+        if first == nil { first = frame.time }
+        if let previous = latest, frame.time <= previous.time { return }
+        latest = frame
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        lock.lock()
+        failed = true
+        lock.unlock()
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sampleBuffer.isValid,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]],
+              let info = attachments.first, let status = info[.status] as? Int,
+              SCFrameStatus(rawValue: status) == .complete,
+              let timestamp = info[.displayTime] as? UInt64,
+              let buffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              CVPixelBufferGetWidth(buffer) == 16, CVPixelBufferGetHeight(buffer) == 16,
+              CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        guard stride >= 64 else { return }
+        var rgb = Data(capacity: 768)
+        for row in 0..<16 {
+            let pixels = base.advanced(by: row * stride).assumingMemoryBound(to: UInt8.self)
+            for column in 0..<16 {
+                let offset = column * 4
+                rgb.append(contentsOf: [pixels[offset + 2], pixels[offset + 1], pixels[offset]])
+            }
+        }
+        record(FrameFact(time: timestamp, rgb: rgb))
+    }
+
+    func advancing() -> FrameFact? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !failed, let first, let latest, latest.time > first else { return nil }
+        let pixels = Array(latest.rgb)
+        guard stride(from: 3, to: pixels.count, by: 3).contains(where: {
+            pixels[$0] != pixels[0] || pixels[$0 + 1] != pixels[1] || pixels[$0 + 2] != pixels[2]
+        }) else { return nil }
+        return latest
+    }
+}
+
+func captureWindow(_ window: WindowFact, display: CGDirectDisplayID, fence: FocusFence) async throws -> FrameFact {
+    guard CGPreflightScreenCaptureAccess() else { throw ConsoleRefusal.screenCapture }
+    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    guard let source = content.displays.first(where: { $0.displayID == display }),
+          content.windows.contains(where: { $0.windowID == window.number &&
+              $0.owningApplication?.processID == window.pid }) else { throw ConsoleRefusal.capture }
+    let filter = SCContentFilter(display: source, excludingWindows: [])
+    let config = SCStreamConfiguration()
+    let bounds = CGDisplayBounds(display)
+    config.sourceRect = window.bounds.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+    config.width = 16
+    config.height = 16
+    config.pixelFormat = kCVPixelFormatType_32BGRA
+    config.showsCursor = false
+    config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+    let collector = FrameCollector()
+    let stream = SCStream(filter: filter, configuration: config, delegate: collector)
+    try stream.addStreamOutput(collector, type: .screen, sampleHandlerQueue: DispatchQueue(label: "qk.capture"))
+    try await stream.startCapture()
+    do {
+        let end = DispatchTime.now().uptimeNanoseconds + 3_000_000_000
+        while DispatchTime.now().uptimeNanoseconds < end {
+            guard fence.intact else { throw ConsoleRefusal.guardLost }
+            if let frame = collector.advancing() {
+                try await stream.stopCapture()
+                return frame
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw ConsoleRefusal.capture
+    } catch {
+        try? await stream.stopCapture()
+        throw error
+    }
+}
+
+// Focus status by itself cannot establish notification suppression. The
+// supported English surface must expose the active Do Not Disturb item and
+// every exception explicitly. Unknown/localized/incomplete layouts refuse.
+struct AXFact {
+    let role: String
+    let title: String
+    let value: String
+    let detail: String
+}
+
+func dndConfirmed(settings: [AXFact], control: [AXFact], needsIntelligent: Bool) -> Bool {
+    func explicit(_ title: String, _ value: String) -> Bool {
+        let matching = settings.filter { $0.title == title }
+        return matching.count == 1 && matching[0].value == value
+    }
+    let active = control.filter {
+        $0.role == "AXMenuBarItem" &&
+            ($0.detail == "Focus: Do Not Disturb, On" || $0.detail == "Do Not Disturb: On")
+    }
+    return active.count == 1 && settings.contains { $0.title == "Do Not Disturb" }
+        && explicit("Allowed People", "None") && explicit("Allowed Apps", "None")
+        && explicit("Allow Calls From", "No One") && explicit("Allow Repeated Calls", "0")
+        && explicit("Time Sensitive Notifications", "0")
+        && (!needsIntelligent || explicit("Intelligent Breakthrough & Silencing", "0"))
+}
+
+func axAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+}
+
+func axElements(_ value: CFTypeRef?) -> [AXUIElement]? {
+    guard let value, CFGetTypeID(value) == CFArrayGetTypeID() else { return nil }
+    return value as? [AXUIElement]
+}
+
+func axFacts(_ roots: [AXUIElement]) -> [AXFact]? {
+    var pending = roots.map { ($0, 0) }
+    var found: [AXFact] = []
+    let deadline = DispatchTime.now().uptimeNanoseconds + 3_000_000_000
+    while let (node, depth) = pending.popLast() {
+        guard depth <= 16, found.count < 600, DispatchTime.now().uptimeNanoseconds < deadline,
+              let role = axAttribute(node, kAXRoleAttribute) as? String else { return nil }
+        let title = axAttribute(node, kAXTitleAttribute) as? String ?? ""
+        let raw = axAttribute(node, kAXValueAttribute)
+        let value = (raw as? String) ?? (raw as? NSNumber)?.stringValue ?? ""
+        let detail = axAttribute(node, kAXDescriptionAttribute) as? String ?? ""
+        found.append(AXFact(role: role, title: title, value: value, detail: detail))
+        if let children = axElements(axAttribute(node, kAXChildrenAttribute)) {
+            pending.append(contentsOf: children.map { ($0, depth + 1) })
+        }
+    }
+    return found
+}
+
+func axApplication(_ bundle: String) -> AXUIElement? {
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
+    guard apps.count == 1, let app = apps.first, processStart(app.processIdentifier) != nil else { return nil }
+    let element = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(element, 0.2)
+    return element
+}
+
+func notificationsConfirmed() -> Bool {
+    guard AXIsProcessTrusted(),
+          let settings = axApplication("com.apple.systempreferences"),
+          let windows = axElements(axAttribute(settings, kAXWindowsAttribute)), windows.count == 1,
+          let control = axApplication("com.apple.controlcenter"),
+          let bar = axAttribute(control, "AXExtrasMenuBar"), CFGetTypeID(bar) == AXUIElementGetTypeID(),
+          let settingsFacts = axFacts(windows),
+          let controlFacts = axFacts([unsafeBitCast(bar, to: AXUIElement.self)]) else { return false }
+    return dndConfirmed(settings: settingsFacts, control: controlFacts,
+                        needsIntelligent: ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15)
+}
+
+func voiceState() -> Bool? {
+    let enabled = NSWorkspace.shared.isVoiceOverEnabled
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.VoiceOver")
+    let voicePath = "/System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOver"
+    if !enabled && apps.isEmpty { return false }
+    guard enabled, apps.count == 1, let app = apps.first,
+          app.executableURL?.path == voicePath, processStart(app.processIdentifier) != nil else { return nil }
+    return true
+}
+
+func consoleSessionID() -> String? {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+          session[kCGSessionUserIDKey as String] as? uid_t == getuid(),
+          let identity = session["kCGSSessionIDKey"] as? Int, identity > 0 else { return nil }
+    return "console-" + String(identity)
+}
+
+struct TargetIdentity: Equatable {
+    let window: WindowFact
+    let start: UInt64
+    let bundle: String
+    let display: CGDirectDisplayID
+    let width: Int
+    let height: Int
+
+    var fields: [String: Any] {
+        ["bundle": bundle, "owned": true, "uid": getuid(), "pid": window.pid,
+         "start": start, "window": window.number]
+    }
+}
+
+func targetIdentity(_ policy: [String: Any]) throws -> TargetIdentity {
+    let ready = desktopDiagnostics()
+    guard let bundle = policy["bundle"] as? String,
+          ready["testConsole"] as? String == "confirmed", ready["unlocked"] as? String == "confirmed",
+          ready["displayAwake"] as? String == "confirmed", virtualMac(),
+          let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == bundle,
+          let started = processStart(front.processIdentifier) else { throw ConsoleRefusal.console }
+    let display = CGMainDisplayID()
+    let width = CGDisplayPixelsWide(display)
+    let height = CGDisplayPixelsHigh(display)
+    guard width == policy["width"] as? Int, height == policy["height"] as? Int,
+          let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]],
+          let target = visibleWindow(rows, pid: front.processIdentifier, display: CGDisplayBounds(display)) else {
+        throw ConsoleRefusal.guardLost
+    }
+    return TargetIdentity(window: target, start: started, bundle: bundle, display: display, width: width, height: height)
+}
+
+// Fast, read-only observations used by the persistent monitor, independent of
+// the slower permission and capture probes used at protocol boundaries.
+func stillVisible(_ target: TargetIdentity, session: String) -> Bool {
+    guard primaryConsole() == "test-user-present", consoleSessionID() == session,
+          let current = CGSessionCopyCurrentDictionary() as? [String: Any],
+          nativeUnlocked(current, uid: getuid()) == true, CGDisplayIsAsleep(target.display) == 0,
+          CGMainDisplayID() == target.display, CGDisplayPixelsWide(target.display) == target.width,
+          CGDisplayPixelsHigh(target.display) == target.height,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == target.window.pid,
+          processStart(target.window.pid) == target.start,
+          let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return false }
+    return visibleWindow(rows, pid: target.window.pid, display: CGDisplayBounds(target.display)) == target.window
+}
+
+@MainActor
+func realEvidence(_ policy: [String: Any], target: TargetIdentity, monitor: ConsoleNotifications) async throws -> FrameFact {
+    guard monitor.fence.intact, try targetIdentity(policy) == target else { throw ConsoleRefusal.guardLost }
+    try axWindow(target.window)
+    try automation(target.window.pid)
+    let frame = try await captureWindow(target.window, display: target.display, fence: monitor.fence)
+    guard monitor.fence.intact, try targetIdentity(policy) == target else { throw ConsoleRefusal.guardLost }
+    return frame
+}
+@MainActor
+func authorizedEvidence(_ policy: [String: Any]) async throws -> [String: Any] {
+    guard policy["mode"] as? String != "picker" else { throw ConsoleRefusal.consent }
+    let target = try targetIdentity(policy)
+    let monitor = ConsoleNotifications(target: target.window.pid)
+    let frame = try await realEvidence(policy, target: target, monitor: monitor)
+    return ["automation": "confirmed", "accessibility": "confirmed", "capture": "confirmed",
+            "advancingFrames": true, "targetVisible": true, "frame": frame.time,
+            "notificationsSuppressed": notificationsConfirmed() ? "confirmed" : "unknown",
+            "desktopQualified": false]
+}
+
+// The native lease owns the display assertion and the asynchronous focus
+// fence. The root broker owns the durability and request authentication.
+func assertionConfirmed() -> Bool? {
+    var raw: Unmanaged<CFDictionary>?
+    guard IOPMCopyAssertionsByProcess(&raw) == kIOReturnSuccess,
+          let dictionary = raw?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return nil }
+    let assertions = dictionary[NSNumber(value: getpid())] ?? []
+    let owned = assertions.filter {
+        $0["AssertName"] as? String == "Queuekeeper isolated guest desktop" &&
+            $0["AssertType"] as? String == kIOPMAssertionTypePreventUserIdleDisplaySleep as String
+    }
+    return owned.count == 1 && owned[0]["AssertLevel"] as? Int == Int(kIOPMAssertionLevelOn)
+}
+
+@MainActor
+final class ConsoleLease {
+    let policy: [String: Any]
+    let target: TargetIdentity
+    let session: String
+    let original: [String: Any]
+    let monitor: ConsoleNotifications
+    private var assertion: IOPMAssertionID = 0
+    private var timer: Timer?
+    private var restored: Set<String> = []
+
+    init(policy: [String: Any], original: [String: Any]) throws {
+        self.policy = policy
+        self.original = original
+        guard policy["mode"] as? String == "ui", notificationsConfirmed(),
+              let session = consoleSessionID(), let voice = voiceState(),
+              original["voiceOver"] as? Bool == voice else { throw ConsoleRefusal.notifications }
+        self.session = session
+        target = try targetIdentity(policy)
+        guard original["focusPid"] as? pid_t == target.window.pid,
+              original["focusStart"] as? UInt64 == target.start else { throw ConsoleRefusal.guardLost }
+        monitor = ConsoleNotifications(target: target.window.pid, onLoss: {
+            // An unsolicited refusal interrupts the broker's bounded pipe
+            // read and causes it to stop the workload, including a lost focus
+            // that returns before the next scheduled observation.
+            FileHandle.standardOutput.write(Data("{\"event\":\"guard-lost\"}\n".utf8))
+        })
+        let result = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                                               IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                               "Queuekeeper isolated guest desktop" as CFString, &assertion)
+        guard result == kIOReturnSuccess else { throw ConsoleRefusal.guardLost }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if !stillVisible(self.target, session: self.session) {
+                    self.monitor.fence.interrupt()
+                }
+            }
+        }
+    }
+
+    func guardCheck() throws {
+        guard assertion != 0, assertionConfirmed() == true, monitor.fence.intact,
+              stillVisible(target, session: session), notificationsConfirmed() else { throw ConsoleRefusal.guardLost }
+    }
+
+    func observe() async throws -> [String: Any] {
+        try guardCheck()
+        guard assertion != 0, assertionConfirmed() == true, monitor.fence.intact, notificationsConfirmed(),
+              consoleSessionID() == session else { throw ConsoleRefusal.guardLost }
+        let frame = try await realEvidence(policy, target: target, monitor: monitor)
+        guard let voice = voiceState() else { throw ConsoleRefusal.speech }
+        return ["held": true, "exclusive": true, "active": true, "unlocked": true, "awake": true,
+                "virtual": true, "displayAssertion": true, "guarded": true, "notificationsSuppressed": true,
+                "uninterrupted": monitor.fence.intact, "uid": getuid(), "consoleUid": getuid(),
+                "dedicated": true, "standard": true, "width": target.width, "height": target.height,
+                "context": "console", "grants": ["automation", "accessibility", "screen-capture"],
+                "session": session, "runnerPid": getpid(), "target": target.fields, "voiceOver": voice,
+                "frame": frame.time, "frontmostPid": target.window.pid, "windowPid": target.window.pid,
+                "visible": true, "responsibleBundle": target.bundle, "responsiblePid": target.window.pid,
+                "launch": "console", "automationPid": target.window.pid, "axPid": target.window.pid,
+                "capturePid": getpid(), "captureWindow": target.window.number, "captureSource": "on-screen",
+                "captureFrame": frame.time, "rgb": frame.rgb.base64EncodedString()]
+    }
+
+    func restore(_ step: String) async -> Bool {
+        if restored.contains(step) { return true }
+        switch step {
+        case "voiceRestored":
+            guard let old = original["voiceOver"] as? Bool, let now = voiceState() else { return false }
+            if old != now {
+                // Global Command-F5 is allowed only while the same owned
+                // window remains visible in the dedicated unlocked login.
+                guard (try? targetIdentity(policy)) == target, AXIsProcessTrusted(), CGPreflightPostEventAccess(),
+                      let down = CGEvent(keyboardEventSource: nil, virtualKey: 96, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: nil, virtualKey: 96, keyDown: false) else { return false }
+                down.flags = .maskCommand
+                up.flags = .maskCommand
+                down.post(tap: .cghidEventTap)
+                up.post(tap: .cghidEventTap)
+                let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+                while voiceState() != old && DispatchTime.now().uptimeNanoseconds < deadline {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard voiceState() == old else { return false }
+            }
+        case "fixtureAbsent":
+            // The generic authorized UI profile never stages a fixture.
+            guard policy["mode"] as? String == "ui" else { return false }
+        case "focusRestored":
+            if (try? targetIdentity(policy)) != target {
+                let ready = desktopDiagnostics()
+                guard ready["testConsole"] as? String == "confirmed", ready["unlocked"] as? String == "confirmed",
+                      processStart(target.window.pid) == target.start,
+                      let app = NSRunningApplication(processIdentifier: target.window.pid),
+                      app.bundleIdentifier == target.bundle else { return false }
+                // Only reacquire the original owned application. Never accept
+                // a substituted process or dismiss a permission prompt.
+                guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                    as? [[String: Any]],
+                      !rows.contains(where: {
+                          let name = $0[kCGWindowOwnerName as String] as? String
+                          return ["SecurityAgent", "UserNotificationCenter", "CoreServicesUIAgent", "NotificationCenter"].contains(name ?? "")
+                      }), app.activate(options: [.activateIgnoringOtherApps]) else { return false }
+                let end = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+                while (try? targetIdentity(policy)) != target && DispatchTime.now().uptimeNanoseconds < end {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                guard (try? targetIdentity(policy)) == target else { return false }
+            }
+        case "notificationsRestored":
+            // This helper requires preconfigured verified Do Not Disturb and
+            // does not change its settings.
+            guard notificationsConfirmed() else { return false }
+        case "assertionReleased":
+            timer?.invalidate()
+            if assertion != 0 {
+                guard IOPMAssertionRelease(assertion) == kIOReturnSuccess else { return false }
+                assertion = 0
+            }
+            guard assertionConfirmed() == false else { return false }
+        default: return false
+        }
+        restored.insert(step)
+        return true
+    }
+
+    func restoration() -> [String: Any]? {
+        let expected = Set(["voiceRestored", "fixtureAbsent", "focusRestored", "notificationsRestored", "assertionReleased"])
+        guard restored == expected, assertion == 0, assertionConfirmed() == false, let voice = voiceState(),
+              voice == original["voiceOver"] as? Bool, (try? targetIdentity(policy)) == target,
+              notificationsConfirmed() else { return nil }
+        return ["quiescent": true, "voiceRestored": true, "fixtureAbsent": true, "focusRestored": true,
+                "notificationsRestored": true, "assertionReleased": true, "released": true,
+                "remaining": [String](), "unrelatedChanges": false, "voiceOver": voice]
+    }
+}
+// Only a root-started helper accepts the private inherited command pipe.
+@MainActor
+final class ConsoleController {
+    var lease: ConsoleLease?
+}
+
+@MainActor
+func desktopConsole() throws {
+    guard try standardIdentity(), rootParent(), primaryConsole() == "test-user-present",
+          localMountsOnly() == true, noRoutableAddresses() == true else { throw ProbeFailure.identity }
+    let input = FileHandle.standardInput
+    let controller = ConsoleController()
+    DispatchQueue.global().async {
+        // One request at a time from the broker. A pipe EOF ends the helper.
+        while let line = readLine() {
+            guard line.utf8.count <= 64 * 1024,
+                  let request = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let operation = request["operation"] as? String,
+                  let requestID = request["requestId"] as? String else { exit(2) }
+            let complete = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                let answer: [String: Any]
+                do {
+                    if operation == "status" {
+                        answer = desktopDiagnostics()
+                    } else if operation == "evidence", let policy = request["policy"] as? [String: Any] {
+                        answer = try await authorizedEvidence(policy)
+                    } else if operation == "snapshot", let policy = request["policy"] as? [String: Any] {
+                        guard policy["mode"] as? String != "picker" else { throw ConsoleRefusal.consent }
+                        let target = try targetIdentity(policy)
+                        _ = try await authorizedEvidence(policy)
+                        if policy["mode"] as? String == "books" { throw ConsoleRefusal.library }
+                        guard notificationsConfirmed(), let voice = voiceState() else { throw ConsoleRefusal.notifications }
+                        answer = ["voiceOver": voice, "focusPid": target.window.pid, "focusStart": target.start,
+                                  "notifications": "do-not-disturb"]
+                    } else if operation == "reserve", let policy = request["policy"] as? [String: Any],
+                              let original = request["original"] as? [String: Any], controller.lease == nil {
+                        controller.lease = try ConsoleLease(policy: policy, original: original)
+                        answer = ["confirmed": true]
+                    } else if operation == "observe", let lease = controller.lease {
+                        answer = try await lease.observe()
+                    } else if operation == "guard", let lease = controller.lease {
+                        try lease.guardCheck()
+                        answer = ["confirmed": true]
+                    } else if operation == "restore", let lease = controller.lease, let step = request["step"] as? String {
+                        answer = ["confirmed": await lease.restore(step)]
+                    } else if operation == "restored", let lease = controller.lease, let restored = lease.restoration() {
+                        answer = restored
+                    } else {
+                        throw ConsoleRefusal.guardLost
+                    }
+                } catch let error as ConsoleRefusal {
+                    answer = error.reply
+                } catch {
+                    answer = ConsoleRefusal.capture.reply
+                }
+                var reply = answer
+                reply["requestId"] = requestID
+                if let raw = try? JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys]) {
+                    FileHandle.standardOutput.write(raw + Data([10]))
+                } else { exit(2) }
+                complete.signal()
+            }
+            if complete.wait(timeout: .now() + 15) != .success { exit(2) }
+        }
+        _ = input
+        exit(0)
+    }
+    RunLoop.main.run()
+}
