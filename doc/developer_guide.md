@@ -1470,7 +1470,9 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   `kernelSeconds` spent trying the kernel first and `childCpuSeconds`. Wall time far above the thread's CPU
   with a short call means the supervisor was not running (scheduler delay); wall time inside `callSeconds`
   means the kernel or `ps` blocked, or the thread was descheduled inside it. Native readings also split the
-  sysctl time into `sizeCallSeconds` and `readCallSeconds`. No PID is kept in the receipt. On the host,
+  sysctl time into `sizeCallSeconds` and `readCallSeconds`, with counts `sizeCalls` and `readCalls`. A warm
+  census uses its last successful buffer capacity for one fresh table read, querying its size again only
+  when that capacity proves insufficient. No PID is kept in the receipt. On the host,
   `slow-census.jsonl` beside the admission log records censuses over five seconds and pending supervision
   censuses that have reached five seconds, with the supervisor PID, thread ID, load and completed timings
   (including memory pressure where available). It keeps one previous generation and starts no process listing.
@@ -4019,12 +4021,33 @@ process census or build and takes no admission slot. Add `--kernel-stack` after 
 in that Terminal to capture kernel stacks. The output folder retains the pending rows, the exact
 target samples and their statuses.
 
+The investigation of #76 reproduced the wait during a cold simulator boot. Simultaneous listings
+with arguments, without arguments, and the native census each took about 28 seconds. Kernel
+stacks from both the size and read queries matched the installed kernel's process-iteration path
+and its `proc_transwait` sleep while another process is in creation or exec. Apple's
+[process iterator and transition wait](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_proc.c)
+and [process-table sysctl handler](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sysctl.c)
+explain how a process transition delays the entire table walk, including a size query. Simulator
+startup supplies a burst of such transitions. Removing command arguments leaves this wait possible;
+the mitigations reduce full table walks and bound the wait experienced by callers.
+
 `offload_host.listing` returns unknown at its deadline, sends SIGKILL to the listing and leaves a daemon
 thread to reap it if it is still blocked in the kernel. A retry of the same command in that process returns
 unknown until the killed child ends. The shared pending census log names the live `ps` PID before the
 deadline and records when a delayed reap starts and completes, if the caller is still present. The slow
 listing log's extra pressure and process-state readings share a three-second budget and do not wait
 for a killed child to reap either.
+
+The remote checkout's `Launches` journal needs arguments only for recent processes with parent PID 1
+that belong to the account. `proc_listpids(PROC_PPID_ONLY, 1)` enumerates launchd's children, and
+`proc_pidinfo(PROC_PIDTBSDINFO)` obtains their UID and birth time. Single-PID `ps` reads the arguments
+for remaining candidate identities and rechecks their birth before the slot owner records them. A
+missing native API falls back to the full census within the five-second sample interval. The native
+candidate enumeration is itself a bounded child command, so a blocked kernel call cannot keep the
+dispatch process alive. While a lane
+runs, these best-effort readings happen on one background thread per slot; only the dispatch's own
+thread can write the journal. A late reading cannot write after the slot is released, and a stop does
+not wait for a final reading.
 
 The printed output folder, under `.build/process-listings/` on the Mac that ran it, keeps
 `run.json`, `timings.jsonl` and a folder per trial with the samples and their status files.
