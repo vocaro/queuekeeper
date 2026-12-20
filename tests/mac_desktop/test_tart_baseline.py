@@ -235,7 +235,7 @@ class Baseline(PrivateMac):
                            runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
                            runnerSha256=tart.digest(artifact))
         self.recipe["desktop"]["bundle"] = tart_picker.BUNDLE
-        manifest = {"version": tart_picker.VERSION, "bundle": tart_picker.BUNDLE,
+        manifest = {"version": tart_picker.PICKER_VERSION, "bundle": tart_picker.BUNDLE,
                     "files": {name: "b" * 64 for name in tart_picker.FILES}}
         self.recipe["pickerArtifact"] = {"path": str(self.home / tart_picker.APP_NAME), "manifest": manifest}
         self.approve()
