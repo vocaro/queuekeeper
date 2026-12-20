@@ -3,12 +3,14 @@ import hashlib
 import json
 import socket
 import struct
+import sys
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import host_isolation
 from queuekeeper_mac_desktop import desktop_service as broker, guest_desktop as gui, tart_desktop_service
@@ -36,7 +38,7 @@ class Console:
     def snapshot(self, policy):
         return {"voiceOver": False, "focus": "fixture", "notifications": "quiet"}
 
-    def reserve(self, policy, original):
+    def reserve(self, policy, original, base):
         self.original = original
 
     def observe(self):
@@ -66,6 +68,9 @@ class Console:
         self.book = book
         self.data = data
         return {"scratch": book, "regular": True, "private": True, "links": 1}
+
+    def confirm_stage(self, book):
+        assert book == self.book
 
     def application(self, operation, book):
         if operation == "library":
@@ -190,6 +195,81 @@ class ServiceTest(unittest.TestCase):
                 self.desktop.restore()
                 self.assertEqual(len(self.console.restoration), 6)
 
+    def test_picker_driver_through_broker_and_parent_with_synthetic_native_boundary(self):
+        self.setup_service("picker")
+        self.config["runner"] = self.runner
+        console = self.console
+        source = """import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    reply = {key: value for key, value in request.items() if key != 'fixture'}
+    book = request.get('fixture')
+    operations = {
+        'ready': dict(pid=77, window=9), 'stage': dict(scratchVerified=True),
+        'open-documents': dict(directory='synthetic-documents', selected=[], imports=[]),
+        'cancel': dict(canceled=True, imports=[]),
+        'open-scratch': dict(directory='private-scratch', candidates=[book], imports=[]),
+        'select': dict(selected=[book], imports=[book]),
+        'restore': dict(imports=[], panelClosed=True),
+    }
+    reply.update(operations[request['operation']], documentsConsent='unknown')
+    print(json.dumps(reply), flush=True)
+"""
+
+        class Adapter(broker.NativeAdapter):
+            def login_command(self, *args):
+                if args != (broker.PICKER_NATIVE, "--broker"):
+                    raise AssertionError(args)
+                return [sys.executable, "-I", "-S", "-c", source]
+
+            def native(self, operation, **fields):
+                if operation == "snapshot":
+                    return console.snapshot(fields["policy"])
+                if operation in {"reserve", "guard", "picker-ready"}:
+                    if operation == "picker-ready":
+                        assert fields["target"] == {"pid": 77, "window": 9}
+                    return {"confirmed": True}
+                if operation == "observe":
+                    return console.observe()
+                if operation == "stage":
+                    book = fields["fixture"]
+                    data = broker.fixture_bytes(book, fields["data"])
+                    return {**console.stage(book, data, fields["lease"]), "fileIdentity": {"device": 1, "inode": 2}}
+                if operation == "restore":
+                    if fields["step"] == "fixtureAbsent":
+                        assert fields["record"]["fileIdentity"] == {"device": 1, "inode": 2}
+                    return {"confirmed": console.restore(fields["step"], fields["record"])}
+                if operation == "restored":
+                    return console.restored(fields["record"])
+                raise AssertionError(operation)
+
+            def work(self, request, guard, emit, end):
+                return console.work(request, guard, emit, end)
+
+        adapter = Adapter(self.config)
+        self.service = broker.Service(self.journal, adapter, self.recipe["desktop"], self.runner)
+        with mock.patch.object(broker, "verify_picker"):
+            try:
+                with self.desktop.guarded():
+                    self.desktop.probe_launcher()
+                self.assertTrue(self.desktop.restored)
+                self.assertIsNone(adapter.picker)
+                self.assertEqual(self.journal.load()["phase"], "restored")
+            finally:
+                if adapter.picker is not None:
+                    adapter.picker.close()
+
+    def test_native_picker_does_not_launch_when_consent_is_unknown(self):
+        self.setup_service("picker")
+        adapter = broker.NativeAdapter(self.config)
+        self.service = broker.Service(self.journal, adapter, self.recipe["desktop"], self.runner)
+        with mock.patch.object(adapter, "native", side_effect=broker.Refused("native-consent")):
+            with mock.patch.object(broker.subprocess, "Popen") as start:
+                with self.assertRaises(ValueError):
+                    self.desktop.reserve()
+                start.assert_not_called()
+        self.assertIsNone(self.journal.load())
+
     def test_failed_guard_latches_even_if_focus_returns(self):
         self.setup_service("books")
         with self.assertRaises(ValueError):
@@ -288,3 +368,28 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.desktop.reserve()
         self.assertEqual(self.journal.load()["failure"], "stale-display")
+
+
+class PickerChannel(unittest.TestCase):
+    def test_private_pipe_correlation_and_unknown_consent(self):
+        source = """import json, sys
+for index, line in enumerate(sys.stdin):
+    request = json.loads(line)
+    reply = {key: value for key, value in request.items() if key != 'fixture'}
+    reply.update(documentsConsent='unknown', pid=77, window=9)
+    if index == 1: reply['challenge'] = '0' * 32
+    if index == 2: reply['documentsConsent'] = 'undetermined'
+    if index == 3: reply['uninterrupted'] = True
+    print(json.dumps(reply), flush=True)
+"""
+        base = {"attempt": ATTEMPT, "lease": "2" * 32}
+        child = subprocess.Popen([sys.executable, "-I", "-S", "-c", source], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        picker = broker.PickerDriver(child, base)
+        try:
+            self.assertEqual(picker.command("ready"), {"pid": 77, "window": 9})
+            for _ in range(3):
+                with self.assertRaises(broker.Refused):
+                    picker.command("ready")
+        finally:
+            self.assertTrue(picker.close())

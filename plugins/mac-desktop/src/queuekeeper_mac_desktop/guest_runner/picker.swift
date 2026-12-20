@@ -7,7 +7,7 @@ import CoreGraphics
 import Foundation
 import Darwin
 
-let pickerVersion = "qk-picker-1"
+let pickerVersion = "qk-picker-2"
 let pickerBundle = "org.queuekeeper.guest-picker"
 let pickerLimit = 64 * 1024
 
@@ -147,6 +147,63 @@ struct PickerObservations {
     }
 }
 
+// Every phase is independently correlated to the broker and the exact staged book.
+struct PickerCommand: Codable {
+    let attempt: String
+    let lease: String
+    let challenge: String
+    let operation: String
+    let fixture: PickerBook?
+
+    static func parse(_ raw: Data) throws -> PickerCommand {
+        guard raw.count <= pickerLimit,
+              let fields = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              Set(fields.keys) == ["attempt", "lease", "challenge", "operation", "fixture"] ||
+              Set(fields.keys) == ["attempt", "lease", "challenge", "operation"] else { throw PickerError.input }
+        if let fixture = fields["fixture"] {
+            guard let book = fixture as? [String: Any], Set(book.keys) == ["id", "name", "sha256"] else {
+                throw PickerError.input
+            }
+        }
+        let command = try JSONDecoder().decode(PickerCommand.self, from: raw)
+        guard [command.attempt, command.lease, command.challenge].allSatisfy({
+            $0.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil
+        }), command.fixture?.valid != false else { throw PickerError.input }
+        return command
+    }
+}
+
+struct PickerSession {
+    private(set) var phase = "initial"
+    private(set) var book: PickerBook?
+    private var attempt: String?
+    private var lease: String?
+    private var challenges = Set<String>()
+
+    mutating func accept(_ request: PickerCommand) throws {
+        guard challenges.count < 32, !challenges.contains(request.challenge) else { throw PickerError.input }
+        if phase == "initial" {
+            guard request.operation == "ready", request.fixture == nil else { throw PickerError.input }
+            attempt = request.attempt
+            lease = request.lease
+        } else {
+            guard request.attempt == attempt, request.lease == lease else { throw PickerError.input }
+            if request.operation == "stage" {
+                guard phase == "ready", request.fixture != nil else { throw PickerError.input }
+                book = request.fixture
+            } else {
+                guard request.fixture == book else { throw PickerError.input }
+            }
+        }
+        let next = ["initial": "ready", "ready": "stage", "stage": "open-documents",
+                    "open-documents": "cancel", "cancel": "open-scratch", "open-scratch": "select"]
+        guard next[phase] == request.operation ||
+              (phase != "initial" && request.operation == "restore") else { throw PickerError.input }
+        challenges.insert(request.challenge)
+        phase = request.operation
+    }
+}
+
 // An actual NSOpenPanel, instrumented in its owning app. No accessibility,
 // automation, screen capture, direct Documents reads, or permission requests.
 final class PickerPanel: NSObject, NSOpenSavePanelDelegate {
@@ -194,6 +251,145 @@ final class PickerPanel: NSObject, NSOpenSavePanelDelegate {
 }
 
 #if !QK_PICKER_TEST
+@MainActor
+final class PickerController {
+    let home: URL
+    var session = PickerSession()
+    var observations = PickerObservations()
+    var file: VerifiedPickerFile?
+    var panel: PickerPanel?
+    var outcome: (NSApplication.ModalResponse, URL?, Bool)?
+    let window = NSWindow(contentRect: CGRect(x: 120, y: 120, width: 640, height: 440),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+
+    init(home: URL) { self.home = home }
+
+    func waitUntil(_ condition: () -> Bool) async throws {
+        let end = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        while !condition() {
+            guard DispatchTime.now().uptimeNanoseconds < end else { throw PickerError.timeout }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    func openPanel(documents: Bool) async throws {
+        guard let file, panel == nil else { throw PickerError.input }
+        try file.verify()
+        let directory = documents ? home.appendingPathComponent("Documents") : file.directory
+        let shown = PickerPanel(file: file, directory: directory, documents: documents)
+        panel = shown
+        outcome = nil
+        shown.begin { result, url, unchanged in self.outcome = (result, url, unchanged) }
+        try await waitUntil { shown.panel.isVisible && shown.panel.directoryURL?.path == directory.path }
+        guard outcome == nil, !shown.changedDirectory else { throw PickerError.selection }
+    }
+
+    func respond(_ command: PickerCommand) async throws -> [String: Any] {
+        try session.accept(command)
+        switch command.operation {
+        case "ready":
+            let app = NSApplication.shared
+            app.setActivationPolicy(.regular)
+            window.title = "Queuekeeper Picker"
+            window.makeKeyAndOrderFront(nil)
+            app.activate(ignoringOtherApps: true)
+            return ["pid": getpid(), "window": window.windowNumber]
+        case "stage":
+            guard let book = command.fixture else { throw PickerError.input }
+            let root = home.appendingPathComponent(".qk-desktop")
+            let lease = root.appendingPathComponent(command.lease)
+            guard privateDirectory(root, uid: getuid()), privateDirectory(lease, uid: getuid()) else { throw PickerError.file }
+            let staged = VerifiedPickerFile(book: book, directory: lease.appendingPathComponent("scratch"), uid: getuid())
+            try staged.verify()
+            file = staged
+            return ["scratchVerified": true]
+        case "open-documents":
+            try await openPanel(documents: true)
+            return ["directory": "synthetic-documents", "selected": [], "imports": []]
+        case "cancel":
+            guard let panel, panel.documents else { throw PickerError.input }
+            panel.panel.cancel(nil)
+            try await waitUntil { self.outcome != nil }
+            guard let (result, chosen, unchanged) = outcome else { throw PickerError.documents }
+            try observations.documentsCompleted(canceled: result == .cancel, selection: chosen, directoryUnchanged: unchanged)
+            self.panel = nil
+            return ["canceled": true, "imports": []]
+        case "open-scratch":
+            try await openPanel(documents: false)
+            guard let book = session.book else { throw PickerError.file }
+            return ["directory": "private-scratch", "candidates": [fields(book)], "imports": []]
+        case "select":
+            guard let panel, !panel.documents, let file else { throw PickerError.selection }
+            try file.verify()
+            // AppKit exposes selected URLs read-only. Send an app-local down
+            // arrow only to the visible, key panel containing the sole verified
+            // candidate. Some remote AppKit panels do not accept this event;
+            // in that case the bounded check refuses without confirming an import.
+            if panel.panel.urls != [file.url] {
+                guard panel.panel.isKeyWindow, panel.panel.isVisible,
+                      let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                   timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: panel.panel.windowNumber, context: nil,
+                                                   characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}",
+                                                   isARepeat: false, keyCode: 125) else { throw PickerError.selection }
+                NSApplication.shared.postEvent(event, atStart: false)
+                try await waitUntil { panel.panel.urls == [file.url] }
+            }
+            try file.verify(candidate: panel.panel.urls.first)
+            guard panel.panel.isKeyWindow, !panel.changedDirectory else { throw PickerError.selection }
+            panel.panel.ok(nil)
+            try await waitUntil { self.outcome != nil }
+            guard let (result, chosen, unchanged) = outcome, result == .OK else { throw PickerError.selection }
+            try observations.scratchCompleted(selection: chosen, file: file, directoryUnchanged: unchanged)
+            self.panel = nil
+            return ["selected": [fields(file.book)], "imports": [fields(file.book)]]
+        case "restore":
+            if let panel, outcome == nil {
+                panel.panel.cancel(nil)
+                try await waitUntil { self.outcome != nil }
+                guard outcome?.0 == .cancel else { throw PickerError.selection }
+            }
+            panel = nil
+            observations = PickerObservations()
+            return ["imports": [], "panelClosed": true]
+        default: throw PickerError.input
+        }
+    }
+
+    func fields(_ book: PickerBook) -> [String: String] {
+        ["id": book.id, "name": book.name, "sha256": book.sha256]
+    }
+}
+
+@MainActor
+func pickerBroker(home: URL) throws {
+    guard rootParent() else { throw PickerError.identity }
+    let controller = PickerController(home: home)
+    DispatchQueue.global().async {
+        while let line = readLine() {
+            guard let command = try? PickerCommand.parse(Data(line.utf8)) else { exit(2) }
+            let done = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                do {
+                    var reply = try await controller.respond(command)
+                    reply["attempt"] = command.attempt
+                    reply["lease"] = command.lease
+                    reply["challenge"] = command.challenge
+                    reply["operation"] = command.operation
+                    reply["documentsConsent"] = "unknown"
+                    let bytes = try JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys])
+                    FileHandle.standardOutput.write(bytes + Data([10]))
+                } catch { exit(2) }
+                done.signal()
+            }
+            if done.wait(timeout: .now() + 10) != .success { exit(2) }
+        }
+        exit(0)
+    }
+    NSApplication.shared.run()
+}
+
+@MainActor
 struct PickerFixtureApp {
     static func main() {
         do {
@@ -206,6 +402,15 @@ struct PickerFixtureApp {
                   session[kCGSessionLoginDoneKey as String] as? Bool == true,
                   nativeUnlocked(session, uid: getuid()) == true,
                   CGMainDisplayID() != 0, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { throw PickerError.identity }
+            if CommandLine.arguments == [CommandLine.arguments[0], "--broker"] {
+                let home = URL(fileURLWithPath: "/Users/qk-test", isDirectory: true)
+                var info = stat()
+                guard lstat(home.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                      info.st_uid == getuid(), info.st_mode & 0o022 == 0 else { throw PickerError.identity }
+                try pickerBroker(home: home)
+                return
+            }
+            guard CommandLine.arguments.count == 1 else { throw PickerError.input }
             // No command-line paths or data from the user's real home. The guarded
             // service stages one fixture under the assigned guest's private lease.
             alarm(15)

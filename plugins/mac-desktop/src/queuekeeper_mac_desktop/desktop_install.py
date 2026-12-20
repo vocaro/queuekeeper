@@ -22,7 +22,21 @@ SOCKET = Path("/private/var/run/queuekeeper-desktop")
 LABEL = "org.queuekeeper.desktop-broker"
 PLIST = Path("/Library/LaunchDaemons") / (LABEL + ".plist")
 MODES = {"runner": 0o755, "service.py": 0o600, "bootstrap.py": 0o600, "config.json": 0o600}
+PICKER_MODES = {"picker.app/Contents/Info.plist": 0o644,
+                "picker.app/Contents/MacOS/qk-picker": 0o755,
+                "picker.app/Contents/_CodeSignature/CodeResources": 0o644}
 LIMIT = 32 * 1024 * 1024
+
+
+def file_modes(config):
+    if config["policy"]["mode"] == "picker":
+        return {**MODES, **PICKER_MODES}
+    return MODES
+
+
+def subdirectories(modes):
+    return sorted({str(parent) for name in modes for parent in Path(name).parents if parent != Path(".")},
+                  key=lambda value: (len(Path(value).parts), value))
 
 
 def digest(data):
@@ -38,10 +52,17 @@ def approved(path, expected):
     if len(raw) > LIMIT or digest(raw) != expected:
         raise ValueError("service payload digest mismatch")
     message = json.loads(raw)
-    if not isinstance(message, dict) or set(message) != set(MODES):
+    if not isinstance(message, dict) or set(message) not in (set(MODES), set(MODES) | set(PICKER_MODES)):
         raise ValueError("invalid service payload files")
     contents = {name: base64.b64decode(encoded, validate=True) for name, encoded in message.items()}
     config = json.loads(contents["config.json"])
+    if set(contents) != set(file_modes(config)):
+        raise ValueError("unexpected service payload for this profile")
+    if config["policy"]["mode"] == "picker":
+        manifest = config["pickerManifest"]
+        hashes = {name.removeprefix("picker.app/"): digest(contents[name]) for name in PICKER_MODES}
+        if manifest != {"version": "qk-picker-2", "bundle": "org.queuekeeper.guest-picker", "files": hashes}:
+            raise ValueError("picker payload identity mismatch")
     if (digest(contents["runner"]) != config["runner"]["sha256"]
             or digest(contents["service.py"]) != config["serviceSha256"]
             or digest(contents["bootstrap.py"]) != config["bootstrapSha256"]):
@@ -87,8 +108,11 @@ def install(contents, config, *, root, state, plist, owner, launch, boundary=Pat
             raise ValueError("service installation already exists; use a fresh candidate")
     root.mkdir(mode=0o755)
     state.mkdir(mode=0o700)
+    modes = file_modes(config)
+    for name in subdirectories(modes):
+        (root / name).mkdir(mode=0o755)
     for name, data in contents.items():
-        write_new(root / name, data, MODES[name])
+        write_new(root / name, data, modes[name])
     write_new(plist, daemon(config, root), 0o644)
     launch("bootstrap", "system", str(plist))
 
@@ -98,10 +122,14 @@ def remove(contents, config, *, root, state, socket, plist, owner, launch, bound
         ancestors(target, owner, boundary)
     safe_directory(root, owner)
     safe_directory(state, owner, private=True)
-    if set(path.name for path in root.iterdir()) != set(MODES):
+    modes = file_modes(config)
+    directories = subdirectories(modes)
+    if set(str(path.relative_to(root)) for path in root.rglob("*")) != set(modes) | set(directories):
         raise ValueError("unexpected installed service files")
+    for name in directories:
+        safe_directory(root / name, owner)
     for name, raw in {**contents, str(plist): daemon(config, root)}.items():
-        path = root / name if name in MODES else plist
+        path = root / name if name in modes else plist
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
                 or path.read_bytes() != raw):
@@ -133,8 +161,10 @@ def remove(contents, config, *, root, state, socket, plist, owner, launch, bound
     for path in state.iterdir():
         path.unlink()
     state.rmdir()
-    for name in MODES:
+    for name in modes:
         (root / name).unlink()
+    for name in reversed(directories):
+        (root / name).rmdir()
     root.rmdir()
     plist.unlink()
 

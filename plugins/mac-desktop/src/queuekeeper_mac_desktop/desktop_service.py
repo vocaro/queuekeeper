@@ -265,7 +265,7 @@ class Service:
                        "frame": 0}
         self.persist()  # Before any change in the native session.
         self.deadline = self.clock() + duration
-        self.adapter.reserve(self.policy, original)
+        self.adapter.reserve(self.policy, original, self.record["base"])
         observed = self.observe(reserve=True)
         require(observed, {"voiceOver": original["voiceOver"]})
         self.record["phase"] = "reserved"
@@ -304,7 +304,18 @@ class Service:
             self.record["binding"]["fixture"] = book
             self.persist()  # Journal intent before creating the file.
             fields = self.adapter.stage(book, data, self.record["base"]["lease"])
-            require(fields, {"scratch": book, "regular": True, "private": True, "links": 1})
+            expected = {"scratch": book, "regular": True, "private": True, "links": 1}
+            require(fields, expected)
+            if "fileIdentity" in fields:
+                identity = fields.pop("fileIdentity")
+                if (not isinstance(identity, dict) or set(identity) != {"device", "inode"}
+                        or type(identity["device"]) is not int or type(identity["inode"]) is not int
+                        or identity["inode"] <= 0):
+                    raise Refused("fixture-identity-unknown")
+                self.record["fileIdentity"] = identity
+                self.persist()
+            self.adapter.confirm_stage(book)
+            fields = {key: fields[key] for key in expected}
         elif operation in {"library", "import", "read", "open-documents", "cancel", "open-scratch", "select"}:
             book = self.record["fixture"]
             if operation in {"import", "read", "select"}:
@@ -325,6 +336,7 @@ class Service:
                 "select": {"selected": [book], "imports": [book]},
             }[operation]
             require(fields, expected)
+            fields = {key: fields[key] for key in expected}
         elif operation == "after-work":
             fields = self.record["work"]
             require(fields, {"loginSession": self.record["binding"]["session"], "quiescent": True})
@@ -332,6 +344,8 @@ class Service:
         # evidence of subsequent work. The independent adapter latches any loss.
         if operation not in {"inspect", "before-work", "after-work"}:
             observed = self.observe()
+            if operation == "read":
+                require(observed, {"voiceOver": True})
         self.record["phase"] = allowed[(phase, operation)]
         self.persist()
         return {**observed, **fields}
@@ -461,6 +475,9 @@ class Service:
 
 CONFIG = ROOT + "/config.json"
 NATIVE = ROOT + "/runner"
+PICKER_APP = ROOT + "/picker.app"
+PICKER_NATIVE = PICKER_APP + "/Contents/MacOS/qk-picker"
+PICKER_FILES = {"Contents/Info.plist", "Contents/MacOS/qk-picker", "Contents/_CodeSignature/CodeResources"}
 BOOTSTRAP = ROOT + "/bootstrap.py"
 SERVICE = ROOT + "/service.py"
 PROBE = """import json, os, sys
@@ -531,7 +548,8 @@ def configuration(path=CONFIG):
     if path.stat().st_mode & 0o077:
         raise Refused("unsafe-service-config")
     config = json.loads(path.read_bytes())
-    if (not isinstance(config, dict) or set(config) != {"key", "policy", "runner", "python", "serviceSha256", "bootstrapSha256", "agentSha256"}
+    fields = {"key", "policy", "runner", "python", "serviceSha256", "bootstrapSha256", "agentSha256"}
+    if (not isinstance(config, dict) or set(config) not in (fields, fields | {"pickerManifest"})
             or not isinstance(config["key"], str) or not SHA.fullmatch(config["key"])
             or not all(isinstance(config[k], str) and SHA.fullmatch(config[k]) for k in ("serviceSha256", "bootstrapSha256", "agentSha256"))):
         raise Refused("invalid-service-config")
@@ -560,7 +578,126 @@ def configuration(path=CONFIG):
     # its observations. Require hardened runtime and no debugging entitlement.
     check_hardened(NATIVE)
     protected_runtime(config["python"])
+    if policy["mode"] == "picker":
+        verify_picker(config.get("pickerManifest"))
+    elif "pickerManifest" in config:
+        raise Refused("invalid-service-config")
     return config
+
+
+def verify_picker(manifest):
+    if (not isinstance(manifest, dict) or set(manifest) != {"version", "bundle", "files"}
+            or manifest["version"] != "qk-picker-2" or manifest["bundle"] != "org.queuekeeper.guest-picker"
+            or not isinstance(manifest["files"], dict) or set(manifest["files"]) != PICKER_FILES):
+        raise Refused("picker-artifact-mismatch")
+    bundle = Path(PICKER_APP)
+    directories = {"Contents", "Contents/MacOS", "Contents/_CodeSignature"}
+    if {str(path.relative_to(bundle)) for path in bundle.rglob("*")} != PICKER_FILES | directories:
+        raise Refused("picker-artifact-mismatch")
+    for name, digest in manifest["files"].items():
+        if root_digest(Path(PICKER_APP) / name) != digest:
+            raise Refused("picker-artifact-mismatch")
+    check_hardened(PICKER_APP)
+    check_hardened(PICKER_NATIVE)
+
+
+class PickerDriver:
+    """One private inherited app channel, tied to the broker's durable lease."""
+    def __init__(self, child, base, *, timeout=10):
+        self.child = child
+        self.base = {name: base[name] for name in ("attempt", "lease")}
+        self.timeout = timeout
+        self.book = None
+        self.pending = bytearray()
+
+    def command(self, operation, book=None, *, guard=None):
+        expected_fields = {
+            "ready": {"pid", "window"}, "stage": {"scratchVerified"},
+            "open-documents": {"directory", "selected", "imports"}, "cancel": {"canceled", "imports"},
+            "open-scratch": {"directory", "candidates", "imports"}, "select": {"selected", "imports"},
+            "restore": {"imports", "panelClosed"},
+        }
+        if operation not in expected_fields or self.child.poll() is not None:
+            raise Refused("picker-process-lost")
+        if operation == "stage":
+            self.book = book
+        if book is None:
+            book = self.book
+        request = {**self.base, "challenge": os.urandom(16).hex(), "operation": operation}
+        if book is not None:
+            request["fixture"] = book
+        raw = canonical(request) + b"\n"
+        end = time.monotonic() + self.timeout
+
+        def ready(selector):
+            while True:
+                if guard is not None:
+                    try:
+                        guard()
+                    except Exception:
+                        self.abort()
+                        raise
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    self.abort()
+                    raise Refused("picker-timeout")
+                if selector.select(min(remaining, 0.2)):
+                    return
+
+        try:
+            fd = self.child.stdin.fileno()
+            os.set_blocking(fd, False)
+            with selectors.DefaultSelector() as writer:
+                writer.register(fd, selectors.EVENT_WRITE)
+                while raw:
+                    ready(writer)
+                    count = os.write(fd, raw)
+                    if count <= 0:
+                        raise Refused("picker-process-lost")
+                    raw = raw[count:]
+            with selectors.DefaultSelector() as reader:
+                reader.register(self.child.stdout, selectors.EVENT_READ)
+                while b"\n" not in self.pending:
+                    ready(reader)
+                    chunk = os.read(self.child.stdout.fileno(), 4096)
+                    if not chunk or len(self.pending) + len(chunk) > LIMIT:
+                        raise Refused("picker-process-lost")
+                    self.pending.extend(chunk)
+            line, _, remaining = self.pending.partition(b"\n")
+            self.pending = bytearray(remaining)
+            reply = json.loads(line)
+            require(reply, {name: value for name, value in request.items() if name != "fixture"})
+            result = {name: value for name, value in reply.items() if name not in request and name != "documentsConsent"}
+            if reply.get("documentsConsent") != "unknown" or set(result) != expected_fields[operation]:
+                raise Refused("picker-observation-invalid")
+            # AppKit does not provide this consent decision. Only an independent
+            # native observer can establish it; the fixture cannot authorize itself.
+            return result
+        except (OSError, ValueError) as error:
+            if isinstance(error, Refused):
+                raise
+            raise Refused("picker-process-lost") from None
+
+    def abort(self):
+        if self.child.poll() is None:
+            try:
+                if os.getpgid(self.child.pid) == self.child.pid:
+                    os.killpg(self.child.pid, signal.SIGKILL)
+                else:
+                    self.child.kill()
+            except ProcessLookupError:
+                pass
+            self.child.wait(timeout=2)
+
+    def close(self):
+        if self.child.poll() is None:
+            try:
+                self.child.stdin.close()
+                self.child.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                self.abort()
+        self.child.stdout.close()
+        return self.child.poll() is not None
 
 
 class NativeAdapter:
@@ -576,6 +713,7 @@ class NativeAdapter:
         self.abandoned = set()
         self.lost = False
         self.reserved = False
+        self.picker = None
 
     def login_command(self, *args):
         return ["/bin/launchctl", "asuser", str(self.uid), "/usr/bin/sudo", "-n", "-u", "qk-test",
@@ -663,18 +801,28 @@ class NativeAdapter:
 
     def status(self):
         try:
-            return self.native("status")
+            return self.native("status", policy=self.config["policy"])
         except Refused:
             return {"testConsole": "unknown", "continuousGuard": "unavailable"}
 
     def snapshot(self, policy):
         return self.native("snapshot", policy=policy)
 
-    def reserve(self, policy, original):
+    def reserve(self, policy, original, base):
         # After any potential native mutation a replacement helper cannot
         # establish uninterrupted ownership of this lease.
         self.reserved = True
         require(self.native("reserve", policy=policy, original=original), {"confirmed": True})
+        if policy["mode"] == "picker":
+            verify_picker(self.config.get("pickerManifest"))
+            child = subprocess.Popen(self.login_command(PICKER_NATIVE, "--broker"),
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, start_new_session=True)
+            self.picker = PickerDriver(child, base)
+            ready = self.picker.command("ready")
+            positive(ready.get("pid"))
+            positive(ready.get("window"))
+            require(self.native("picker-ready", target=ready), {"confirmed": True})
 
     def observe(self):
         if self.lost:
@@ -691,9 +839,21 @@ class NativeAdapter:
     def stage(self, book, data, lease):
         # Native helper writes only to its dedicated disposable home, as the
         # standard user. The broker never follows user-owned paths as root.
-        return self.native("stage", fixture=book, data=base64.b64encode(data).decode("ascii"), lease=lease)
+        staged = self.native("stage", fixture=book, data=base64.b64encode(data).decode("ascii"), lease=lease)
+        if "fileIdentity" not in staged:
+            raise Refused("fixture-identity-unknown")
+        return staged
+
+    def confirm_stage(self, book):
+        if self.picker is not None:
+            require(self.picker.command("stage", book, guard=self.guard), {"scratchVerified": True})
 
     def application(self, operation, book):
+        if self.picker is not None:
+            self.guard()
+            reply = self.picker.command(operation, book, guard=self.guard)
+            self.guard()
+            return reply
         return self.native(operation, fixture=book)
 
     def uid_processes(self):
@@ -788,11 +948,20 @@ class NativeAdapter:
             if record.get("restoringFrom") == "working" and self.child is None:
                 return False
             return self.stop_work()
+        if step == "fixtureAbsent" and self.picker is not None:
+            require(self.picker.command("restore"), {"imports": [], "panelClosed": True})
+            if not self.picker.close():
+                return False
+            self.picker = None
         private_state = {key: record[key] for key in ("base", "binding", "original", "fixture", "restored")}
+        if "fileIdentity" in record:
+            private_state["fileIdentity"] = record["fileIdentity"]
         return self.native("restore", step=step, record=private_state).get("confirmed") is True
 
     def restored(self, record):
         private_state = {key: record[key] for key in ("base", "binding", "original", "fixture", "restored")}
+        if "fileIdentity" in record:
+            private_state["fileIdentity"] = record["fileIdentity"]
         evidence = self.native("restored", record=private_state)
         evidence["quiescent"] = self.quiescent()
         return evidence
@@ -863,9 +1032,13 @@ def serve_connection(connection, service, config, *, peer=peer_uid):
         if request.get("operation") == "status":
             if not token(request.get("challenge")):
                 raise Refused("invalid-request")
-            emit({"challenge": request["challenge"], "serviceSha256": config["serviceSha256"],
-                  "bootstrapSha256": config["bootstrapSha256"], "runnerSha256": config["runner"]["sha256"],
-                  "pythonSha256": config["python"]["sha256"], "agentSha256": config["agentSha256"], "console": service.adapter.status(), "protected": True})
+            status = {"challenge": request["challenge"], "serviceSha256": config["serviceSha256"],
+                      "bootstrapSha256": config["bootstrapSha256"], "runnerSha256": config["runner"]["sha256"],
+                      "pythonSha256": config["python"]["sha256"], "agentSha256": config["agentSha256"],
+                      "console": service.adapter.status(), "protected": True}
+            if "pickerManifest" in config:
+                status["pickerManifest"] = config["pickerManifest"]
+            emit(status)
         elif "desktop" in request:
             connection.settimeout(2)
             service.work(request, emit, disconnected)

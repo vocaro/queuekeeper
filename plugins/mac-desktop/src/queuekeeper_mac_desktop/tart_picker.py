@@ -15,7 +15,8 @@ import tempfile
 
 from . import tart_runner
 
-PICKER_VERSION = "qk-picker-1"
+PICKER_VERSION = "qk-picker-2"
+PICKER_VERSIONS = ("qk-picker-1", PICKER_VERSION)
 BUNDLE = "org.queuekeeper.guest-picker"
 APP_NAME = "qk-picker.app"
 SOURCE = tart_runner.SOURCE.with_name("picker.swift")
@@ -30,7 +31,7 @@ def approved(value):
         raise ValueError("picker needs a private approved bundle path and manifest")
     identity = value["manifest"]
     if (not isinstance(identity, dict) or set(identity) != {"version", "bundle", "files"}
-            or identity["version"] != PICKER_VERSION or identity["bundle"] != BUNDLE
+            or identity["version"] not in PICKER_VERSIONS or identity["bundle"] != BUNDLE
             or not isinstance(identity["files"], dict) or set(identity["files"]) != FILES
             or any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                    for digest in identity["files"].values())):
@@ -80,7 +81,10 @@ def manifest(app):
         files[str(path.relative_to(app))] = hashlib.sha256(tart_runner.artifact_bytes(path)).hexdigest()
     if set(files) != FILES:
         raise ValueError("picker bundle is incomplete")
-    return {"version": PICKER_VERSION, "bundle": BUNDLE, "files": files}
+    version = plistlib.loads(tart_runner.artifact_bytes(app / "Contents/Info.plist")).get("CFBundleVersion")
+    if version not in {"1", "2"}:
+        raise ValueError("unsupported picker bundle version")
+    return {"version": "qk-picker-" + version, "bundle": BUNDLE, "files": files}
 
 
 def build(output):
@@ -96,12 +100,12 @@ def build(output):
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "qk-picker", "CFBundleIdentifier": BUNDLE,
             "CFBundleName": "Queuekeeper Picker", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
+            "CFBundleShortVersionString": "2.0", "CFBundleVersion": "2",
             "LSMinimumSystemVersion": "13.0",
         }))
         with tempfile.TemporaryDirectory(prefix="qk-picker-source-") as source:
             main = Path(source) / "main.swift"
-            main.write_text(tart_runner.SOURCE.read_text() + "\nPickerFixtureApp.main()\n")
+            main.write_text(tart_runner.SOURCE.read_text() + "\nMainActor.assumeIsolated { PickerFixtureApp.main() }\n")
             subprocess.run(["/usr/bin/swiftc", "-O", "-D", "QK_PICKER_BUILD",
                             "-target", "arm64-apple-macos13.0", str(main), str(SOURCE),
                             "-o", str(executable)], check=True)
@@ -147,7 +151,7 @@ def directory(path, *, private=True):
         raise ValueError()
 
 def expected(manifest):
-    if (set(manifest) != {"version", "bundle", "files"} or manifest["version"] != "qk-picker-1"
+    if (set(manifest) != {"version", "bundle", "files"} or manifest["version"] not in ("qk-picker-1", "qk-picker-2")
             or manifest["bundle"] != "org.queuekeeper.guest-picker" or set(manifest["files"]) != set(FILES)):
         raise ValueError()
     return manifest["files"]

@@ -6,6 +6,7 @@ import CoreGraphics
 import CoreServices
 import CoreMedia
 import CoreVideo
+import CryptoKit
 import Darwin
 import Foundation
 import IOKit.pwr_mgt
@@ -176,33 +177,77 @@ func axWindow(_ target: WindowFact) throws {
           CGRect(origin: point, size: size) == target.bounds else { throw ConsoleRefusal.guardLost }
 }
 
-func automation(_ pid: pid_t) throws {
+func appleProperty(_ pid: pid_t, path: [FourCharCode]) throws -> NSAppleEventDescriptor {
     let target = NSAppleEventDescriptor(processIdentifier: pid)
     let eventClass = AEEventClass(kAECoreSuite)
     let eventID = AEEventID(kAEGetData)
     guard AEDeterminePermissionToAutomateTarget(target.aeDesc, eventClass, eventID, false) == noErr else {
         throw ConsoleRefusal.automation
     }
-    // Read the identified application's own name through a real Apple event.
-    // The returned string is discarded. The permission check alone is
-    // insufficient and the event must not interact with the operator.
-    let property = NSAppleEventDescriptor.record()
-    property.setDescriptor(NSAppleEventDescriptor(typeCode: DescType(cProperty)), forKeyword: AEKeyword(keyAEDesiredClass))
-    property.setDescriptor(NSAppleEventDescriptor(enumCode: FourCharCode(formPropertyID)), forKeyword: AEKeyword(keyAEKeyForm))
-    property.setDescriptor(NSAppleEventDescriptor(typeCode: DescType(pName)), forKeyword: AEKeyword(keyAEKeyData))
-    property.setDescriptor(NSAppleEventDescriptor.null(), forKeyword: AEKeyword(keyAEContainer))
-    guard let specifier = property.coerce(toDescriptorType: DescType(typeObjectSpecifier)) else { throw ConsoleRefusal.guardLost }
+    var container = NSAppleEventDescriptor.null()
+    for code in path {
+        let property = NSAppleEventDescriptor.record()
+        property.setDescriptor(NSAppleEventDescriptor(typeCode: DescType(cProperty)), forKeyword: AEKeyword(keyAEDesiredClass))
+        property.setDescriptor(NSAppleEventDescriptor(enumCode: FourCharCode(formPropertyID)), forKeyword: AEKeyword(keyAEKeyForm))
+        property.setDescriptor(NSAppleEventDescriptor(typeCode: code), forKeyword: AEKeyword(keyAEKeyData))
+        property.setDescriptor(container, forKeyword: AEKeyword(keyAEContainer))
+        guard let specifier = property.coerce(toDescriptorType: DescType(typeObjectSpecifier)) else { throw ConsoleRefusal.guardLost }
+        container = specifier
+    }
     let event = NSAppleEventDescriptor(eventClass: eventClass, eventID: eventID, targetDescriptor: target,
                                        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
-    event.setParam(specifier, forKeyword: AEKeyword(keyDirectObject))
+    event.setParam(container, forKeyword: AEKeyword(keyDirectObject))
     do {
         let reply = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 2)
         guard (reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber))?.int32Value ?? 0) == 0,
-              let name = reply.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
-              !name.isEmpty else { throw ConsoleRefusal.guardLost }
-    } catch {
-        throw ConsoleRefusal.guardLost
+              let value = reply.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { throw ConsoleRefusal.guardLost }
+        return value
+    } catch { throw ConsoleRefusal.guardLost }
+}
+
+func automation(_ pid: pid_t) throws {
+    // A successful noninteractive read is required in addition to preflight.
+    guard let name = try appleProperty(pid, path: [DescType(pName)]).stringValue,
+          !name.isEmpty else { throw ConsoleRefusal.guardLost }
+}
+
+struct VoicePublication {
+    let pid: pid_t
+    let start: UInt64
+    let phrase: String
+    let cursor: CGRect
+}
+
+func voiceRectangle(_ bytes: Data) -> CGRect? {
+    guard bytes.count == 8 else { return nil }
+    let input = Array(bytes)
+    let words = stride(from: 0, to: 8, by: 2).map {
+        CGFloat(Int16(bitPattern: UInt16(input[$0]) << 8 | UInt16(input[$0 + 1])))
     }
+    guard words[2] > words[0], words[3] > words[1] else { return nil }
+    return CGRect(x: words[1], y: words[0], width: words[3] - words[1], height: words[2] - words[0])
+}
+
+// VoiceOver's published last phrase and cursor are obtained from the identified
+// system app. They are not read from project output or echoed from a request.
+func voicePublication() throws -> VoicePublication {
+    guard voiceState() == true,
+          let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.VoiceOver").first,
+          let start = processStart(app.processIdentifier) else { throw ConsoleRefusal.speech }
+    let pid = app.processIdentifier
+    // VoiceOver.sdef: last phrase (lapr), content (lptx), vo cursor (vocu), bounds (pbnd).
+    let phrase = try appleProperty(pid, path: [0x6c617072, 0x6c707478])
+    let bounds = try appleProperty(pid, path: [0x766f6375, 0x70626e64])
+    guard let text = phrase.stringValue, !text.isEmpty, text.utf8.count <= 4096,
+          bounds.descriptorType == DescType(typeRectangle), let cursor = voiceRectangle(bounds.data),
+          voiceState() == true, processStart(pid) == start else { throw ConsoleRefusal.speech }
+    return VoicePublication(pid: pid, start: start, phrase: text, cursor: cursor)
+}
+
+func freshVoicePublication(before: VoicePublication, after: VoicePublication, expected: String,
+                           window: CGRect, uninterrupted: Bool, navigated: Bool) -> Bool {
+    uninterrupted && navigated && before.pid == after.pid && before.start == after.start &&
+        before.phrase != expected && after.phrase == expected && window.contains(after.cursor)
 }
 
 struct FrameFact {
@@ -390,6 +435,33 @@ func voiceState() -> Bool? {
     return true
 }
 
+// The Account menu is a scoped UI indicator. It cannot establish sync
+// settings, hidden purchases or the complete local library.
+func booksAccountIndicator(_ titles: [String]) -> String {
+    let signIn = titles.filter { $0 == "Sign In…" || $0 == "Sign In..." || $0 == "Sign In" }.count
+    let signOut = titles.filter { $0 == "Sign Out" }.count
+    if signIn == 1 && signOut == 0 { return "sign-in-shown" }
+    if signOut == 1 && signIn == 0 { return "sign-out-shown" }
+    return "unknown"
+}
+
+func booksAccountIndicator(_ target: TargetIdentity) -> String {
+    guard target.bundle == "com.apple.iBooks", AXIsProcessTrusted(),
+          let app = NSRunningApplication(processIdentifier: target.window.pid),
+          app.executableURL?.path == "/System/Applications/Books.app/Contents/MacOS/Books",
+          processStart(target.window.pid) == target.start else { return "unknown" }
+    let element = AXUIElementCreateApplication(target.window.pid)
+    AXUIElementSetMessagingTimeout(element, 0.2)
+    guard let bar = axAttribute(element, kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID(),
+          let items = axElements(axAttribute(unsafeBitCast(bar, to: AXUIElement.self), kAXChildrenAttribute)),
+          items.count <= 32 else { return "unknown" }
+    let account = items.filter { axAttribute($0, kAXTitleAttribute) as? String == "Account" }
+    guard account.count == 1, let submenus = axElements(axAttribute(account[0], kAXChildrenAttribute)),
+          submenus.count == 1, let menu = axElements(axAttribute(submenus[0], kAXChildrenAttribute)),
+          menu.count <= 64 else { return "unknown" }
+    return booksAccountIndicator(menu.compactMap { axAttribute($0, kAXTitleAttribute) as? String })
+}
+
 func consoleSessionID() -> String? {
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
           session[kCGSessionUserIDKey as String] as? uid_t == getuid(),
@@ -464,6 +536,129 @@ func authorizedEvidence(_ policy: [String: Any]) async throws -> [String: Any] {
             "advancingFrames": true, "targetVisible": true, "frame": frame.time,
             "notificationsSuppressed": notificationsConfirmed() ? "confirmed" : "unknown",
             "desktopQualified": false]
+}
+
+// Scratch writes run as the dedicated user through a hardened helper, never
+// through the privileged broker. Every directory is opened relative to its
+// verified parent; unfamiliar existing lease directories are refused.
+struct ScratchFixture {
+    let id: String
+    let name: String
+    let digest: String
+
+    init(_ raw: [String: Any]) throws {
+        guard Set(raw.keys) == ["id", "name", "sha256"], let id = raw["id"] as? String,
+              UUID(uuidString: id)?.uuidString.lowercased() == id,
+              let name = raw["name"] as? String, name == id + ".epub",
+              let digest = raw["sha256"] as? String,
+              digest.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { throw ConsoleRefusal.guardLost }
+        self.id = id
+        self.name = name
+        self.digest = digest
+    }
+
+    var fields: [String: String] { ["id": id, "name": name, "sha256": digest] }
+
+    func matches(_ data: Data) -> Bool {
+        !data.isEmpty && data.count <= 64 * 1024 &&
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == digest
+    }
+}
+
+struct ScratchStore {
+    let home: String
+    let uid: uid_t
+
+    func checkedDirectory(_ fd: Int32, privateOnly: Bool) throws {
+        var info = stat()
+        guard fd >= 0, fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == uid,
+              info.st_mode & (privateOnly ? 0o077 : 0o022) == 0 else { throw ConsoleRefusal.guardLost }
+    }
+
+    func child(_ parent: Int32, _ name: String, create: Bool, exclusive: Bool = false) throws -> Int32 {
+        if create && mkdirat(parent, name, 0o700) != 0 && (exclusive || errno != EEXIST) {
+            throw ConsoleRefusal.guardLost
+        }
+        let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        do { try checkedDirectory(fd, privateOnly: true) }
+        catch { if fd >= 0 { close(fd) }; throw error }
+        return fd
+    }
+
+    func withScratch<T>(_ lease: String, create: Bool, _ work: (Int32) throws -> T) throws -> T {
+        guard lease.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil else { throw ConsoleRefusal.guardLost }
+        let homeFD = open(home, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        defer { if homeFD >= 0 { close(homeFD) } }
+        try checkedDirectory(homeFD, privateOnly: false)
+        let root = try child(homeFD, ".qk-desktop", create: create)
+        defer { close(root) }
+        let leaseFD = try child(root, lease, create: create, exclusive: true)
+        defer { close(leaseFD) }
+        let scratch = try child(leaseFD, "scratch", create: create, exclusive: true)
+        defer { close(scratch) }
+        return try work(scratch)
+    }
+
+    func stage(_ fixture: ScratchFixture, data: Data, lease: String) throws -> [String: Any] {
+        guard fixture.matches(data) else { throw ConsoleRefusal.guardLost }
+        return try withScratch(lease, create: true) { scratch in
+            let fd = openat(scratch, fixture.name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { throw ConsoleRefusal.guardLost }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? file.close() }
+            try file.write(contentsOf: data)
+            guard fsync(fd) == 0 else { throw ConsoleRefusal.guardLost }
+            let info = try verified(fd, fixture: fixture)
+            guard fsync(scratch) == 0 else { throw ConsoleRefusal.guardLost }
+            return ["scratch": fixture.fields, "regular": true, "private": true, "links": 1,
+                    "fileIdentity": ["device": Int64(info.st_dev), "inode": info.st_ino]]
+        }
+    }
+
+    func verified(_ fd: Int32, fixture: ScratchFixture) throws -> stat {
+        var before = stat()
+        guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG, before.st_uid == uid,
+              before.st_mode & 0o077 == 0, before.st_nlink == 1, before.st_size > 0,
+              before.st_size <= 64 * 1024 else { throw ConsoleRefusal.guardLost }
+        let duplicate = dup(fd)
+        guard duplicate >= 0 else { throw ConsoleRefusal.guardLost }
+        let handle = FileHandle(fileDescriptor: duplicate, closeOnDealloc: true)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: 0)
+        var data = Data()
+        while let chunk = try handle.read(upToCount: 64 * 1024 + 1 - data.count), !chunk.isEmpty {
+            data.append(chunk)
+            guard data.count <= 64 * 1024 else { throw ConsoleRefusal.guardLost }
+        }
+        var after = stat()
+        guard fstat(fd, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+              before.st_size == after.st_size, before.st_size == data.count,
+              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,
+              fixture.matches(data) else { throw ConsoleRefusal.guardLost }
+        return after
+    }
+
+    func remove(_ fixture: ScratchFixture, lease: String, identity: [String: Any]) throws -> Bool {
+        guard let device = identity["device"] as? Int64, let inode = identity["inode"] as? UInt64 else {
+            throw ConsoleRefusal.guardLost
+        }
+        return try withScratch(lease, create: false) { scratch in
+            let fd = openat(scratch, fixture.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            if fd < 0 && errno == ENOENT { return true }
+            guard fd >= 0 else { throw ConsoleRefusal.guardLost }
+            defer { close(fd) }
+            let info = try verified(fd, fixture: fixture)
+            var current = stat()
+            guard Int64(info.st_dev) == device, info.st_ino == inode,
+                  fstatat(scratch, fixture.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  current.st_dev == info.st_dev, current.st_ino == info.st_ino,
+                  unlinkat(scratch, fixture.name, 0) == 0, fsync(scratch) == 0 else { throw ConsoleRefusal.guardLost }
+            return fstatat(scratch, fixture.name, &current, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT
+        }
+    }
 }
 
 // The native lease owns the display assertion and the asynchronous focus
@@ -545,7 +740,7 @@ final class ConsoleLease {
                 "captureFrame": frame.time, "rgb": frame.rgb.base64EncodedString()]
     }
 
-    func restore(_ step: String) async -> Bool {
+    func restore(_ step: String, record: [String: Any]) async -> Bool {
         if restored.contains(step) { return true }
         switch step {
         case "voiceRestored":
@@ -567,8 +762,15 @@ final class ConsoleLease {
                 guard voiceState() == old else { return false }
             }
         case "fixtureAbsent":
-            // The generic authorized UI profile never stages a fixture.
-            guard policy["mode"] as? String == "ui" else { return false }
+            if policy["mode"] as? String != "ui" {
+                // Books additionally needs an independent library observation.
+                guard policy["mode"] as? String == "picker",
+                      let book = record["fixture"] as? [String: Any],
+                      let base = record["base"] as? [String: Any], let token = base["lease"] as? String,
+                      let identity = record["fileIdentity"] as? [String: Any],
+                      let fixture = try? ScratchFixture(book),
+                      (try? ScratchStore(home: "/Users/qk-test", uid: getuid()).remove(fixture, lease: token, identity: identity)) == true else { return false }
+            }
         case "focusRestored":
             if (try? targetIdentity(policy)) != target {
                 let ready = desktopDiagnostics()
@@ -641,14 +843,34 @@ func desktopConsole() throws {
                 let answer: [String: Any]
                 do {
                     if operation == "status" {
-                        answer = desktopDiagnostics()
+                        var diagnostics = desktopDiagnostics()
+                        if let policy = request["policy"] as? [String: Any], policy["mode"] as? String == "books" {
+                            diagnostics["booksLibrary"] = "unknown"
+                            diagnostics["booksSync"] = "unknown"
+                            diagnostics["booksAccountMenu"] = "unknown"
+                            diagnostics["voicePublication"] = "unknown"
+                            if let target = try? targetIdentity(policy) {
+                                diagnostics["booksAccountMenu"] = booksAccountIndicator(target)
+                                if voiceState() == true, (try? voicePublication()) != nil {
+                                    diagnostics["voicePublication"] = "readable"
+                                }
+                            }
+                        }
+                        answer = diagnostics
                     } else if operation == "evidence", let policy = request["policy"] as? [String: Any] {
                         answer = try await authorizedEvidence(policy)
                     } else if operation == "snapshot", let policy = request["policy"] as? [String: Any] {
                         guard policy["mode"] as? String != "picker" else { throw ConsoleRefusal.consent }
                         let target = try targetIdentity(policy)
                         _ = try await authorizedEvidence(policy)
-                        if policy["mode"] as? String == "books" { throw ConsoleRefusal.library }
+                        if policy["mode"] as? String == "books" {
+                            // VoiceOver can expose a real publication, but its last phrase has
+                            // no book/source token. An empty and unsynced Books library still
+                            // must be established independently before any import or navigation.
+                            _ = booksAccountIndicator(target)
+                            if voiceState() == true { _ = try voicePublication() }
+                            throw ConsoleRefusal.library
+                        }
                         guard notificationsConfirmed(), let voice = voiceState() else { throw ConsoleRefusal.notifications }
                         answer = ["voiceOver": voice, "focusPid": target.window.pid, "focusStart": target.start,
                                   "notifications": "do-not-disturb"]
@@ -656,13 +878,26 @@ func desktopConsole() throws {
                               let original = request["original"] as? [String: Any], controller.lease == nil {
                         controller.lease = try ConsoleLease(policy: policy, original: original)
                         answer = ["confirmed": true]
+                    } else if operation == "picker-ready", let lease = controller.lease,
+                              lease.policy["mode"] as? String == "picker", let ready = request["target"] as? [String: Any] {
+                        try lease.guardCheck()
+                        let target = try targetIdentity(lease.policy)
+                        guard ready["pid"] as? pid_t == target.window.pid,
+                              ready["window"] as? CGWindowID == target.window.number else { throw ConsoleRefusal.guardLost }
+                        answer = ["confirmed": true]
                     } else if operation == "observe", let lease = controller.lease {
                         answer = try await lease.observe()
                     } else if operation == "guard", let lease = controller.lease {
                         try lease.guardCheck()
                         answer = ["confirmed": true]
-                    } else if operation == "restore", let lease = controller.lease, let step = request["step"] as? String {
-                        answer = ["confirmed": await lease.restore(step)]
+                    } else if operation == "stage", let lease = controller.lease,
+                              lease.policy["mode"] as? String != "ui", let fixture = request["fixture"] as? [String: Any],
+                              let text = request["data"] as? String, let data = Data(base64Encoded: text),
+                              let token = request["lease"] as? String {
+                        try lease.guardCheck()
+                        answer = try ScratchStore(home: "/Users/qk-test", uid: getuid()).stage(ScratchFixture(fixture), data: data, lease: token)
+                    } else if operation == "restore", let lease = controller.lease, let step = request["step"] as? String, let record = request["record"] as? [String: Any] {
+                        answer = ["confirmed": await lease.restore(step, record: record)]
                     } else if operation == "restored", let lease = controller.lease, let restored = lease.restoration() {
                         answer = restored
                     } else {

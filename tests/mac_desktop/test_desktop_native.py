@@ -14,6 +14,7 @@ class Native(unittest.TestCase):
             root = Path(directory)
             main = root / "main.swift"
             main.write_text(tart_runner.SOURCE.read_text() + '''
+import CryptoKit
 let fence = FocusFence(target: 77)
 fence.activated(77)
 precondition(fence.intact)
@@ -47,6 +48,23 @@ precondition(visibleWindow([original], pid: 77, display: display)?.number == 9)
 precondition(visibleWindow([row(78, 10, bounds), original], pid: 77, display: display) == nil)
 precondition(visibleWindow([original, row(77, 11, CGRect(x: 800, y: 100, width: 100, height: 100))],
                            pid: 77, display: display) == nil)
+precondition(booksAccountIndicator(["Sign In…", "View My Account"]) == "sign-in-shown")
+precondition(booksAccountIndicator(["Sign Out"]) == "sign-out-shown")
+precondition(booksAccountIndicator(["Sign In", "Sign Out"]) == "unknown")
+precondition(booksAccountIndicator([]) == "unknown")
+let cursor = CGRect(x: 110, y: 120, width: 20, height: 15)
+precondition(voiceRectangle(Data([0,120,0,110,0,135,0,130])) == cursor)
+precondition(voiceRectangle(Data([0,135,0,110,0,120,0,130])) == nil)
+let before = VoicePublication(pid: 42, start: 1, phrase: "old", cursor: cursor)
+let spoken = VoicePublication(pid: 42, start: 1, phrase: "fresh", cursor: cursor)
+precondition(freshVoicePublication(before: before, after: spoken, expected: "fresh", window: bounds,
+                                  uninterrupted: true, navigated: true))
+precondition(!freshVoicePublication(before: spoken, after: spoken, expected: "fresh", window: bounds,
+                                   uninterrupted: true, navigated: true))
+precondition(!freshVoicePublication(before: before, after: spoken, expected: "fresh", window: bounds,
+                                   uninterrupted: true, navigated: false))
+precondition(!freshVoicePublication(before: before, after: spoken, expected: "fresh", window: bounds,
+                                   uninterrupted: false, navigated: true))
 let frames = FrameCollector()
 let tile = Data((0..<768).map { UInt8($0 % 256) })
 frames.record(FrameFact(time: 1, rgb: tile))
@@ -58,11 +76,36 @@ let blank = FrameCollector()
 blank.record(FrameFact(time: 1, rgb: Data(repeating: 0, count: 768)))
 blank.record(FrameFact(time: 2, rgb: Data(repeating: 0, count: 768)))
 precondition(blank.advancing() == nil)
+let fixtureData = Data("private synthetic fixture".utf8)
+let name = "12345678-1234-1234-1234-123456789abc"
+let digest = SHA256.hash(data: fixtureData).map { String(format: "%02x", $0) }.joined()
+let fixture = try ScratchFixture(["id": name, "name": name + ".epub", "sha256": digest])
+let store = ScratchStore(home: CommandLine.arguments[1], uid: getuid())
+let lease = String(repeating: "a", count: 32)
+let staged = try store.stage(fixture, data: fixtureData, lease: lease)
+let raw = try JSONSerialization.data(withJSONObject: staged)
+let roundtrip = try JSONSerialization.jsonObject(with: raw) as! [String: Any]
+let identity = roundtrip["fileIdentity"] as! [String: Any]
+func rejectsScratch(_ work: () throws -> Void) {
+    do { try work(); fatalError("unsafe scratch operation accepted") }
+    catch is ConsoleRefusal {} catch { fatalError("unexpected scratch error") }
+}
+rejectsScratch { _ = try store.stage(fixture, data: fixtureData, lease: lease) }
+rejectsScratch { _ = try store.remove(fixture, lease: lease, identity: ["device": 0, "inode": 1]) }
+let scratchFile = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(".qk-desktop/" + lease + "/scratch/" + fixture.name)
+let alias = scratchFile.deletingLastPathComponent().appendingPathComponent("alias")
+try FileManager.default.linkItem(at: scratchFile, to: alias)
+rejectsScratch { _ = try store.remove(fixture, lease: lease, identity: identity) }
+try FileManager.default.removeItem(at: alias)
+let removed = try store.remove(fixture, lease: lease, identity: identity)
+precondition(removed)
+let alreadyRemoved = try store.remove(fixture, lease: lease, identity: identity)
+precondition(alreadyRemoved)
 print("confirmed synthetic evidence decisions")
 ''')
             executable = root / "native-fixture"
             subprocess.run(["/usr/bin/swiftc", "-D", "QK_RUNNER_TEST", str(main), str(tart_runner.CONSOLE_SOURCE),
                             "-o", str(executable)], check=True, timeout=host_isolation.stretched(120))
-            ran = subprocess.run([str(executable)], check=True, capture_output=True,
+            ran = subprocess.run([str(executable), str(root)], check=True, capture_output=True,
                                  timeout=host_isolation.stretched(10))
             self.assertIn(b"confirmed synthetic evidence decisions", ran.stdout)
