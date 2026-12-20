@@ -1863,8 +1863,14 @@ recovery. This service uses no host foreground hook.
 The native helper's authorized UI path independently queries the frontmost
 process, its visible Quartz window and matching Accessibility focused window,
 uses a real no-prompt Apple event and checks the actual ScreenCaptureKit
-frame metadata and pixels. It keeps an asynchronous focus, sleep, session
-and display interruption latch with an independent visibility watchdog.
+frame metadata and pixels. One ScreenCaptureKit stream remains active throughout
+the lease. The helper checks the age of actual advancing complete frames and
+latches a blank or stalled interval even if later frames recover. A static or
+unsupported stream that cannot produce advancing frames refuses. It keeps an
+asynchronous focus, sleep, session and display interruption latch with an
+independent visibility watchdog and rechecks local mounts, network addresses
+and permissions. Visible system permission or notification windows on the
+display cause refusal even outside the target's bounds.
 It creates and verifies a guest-only display assertion. The supported
 notification observer requires an explicitly active Do Not Disturb and
 explicit no-exception settings in a recognized Accessibility surface; a

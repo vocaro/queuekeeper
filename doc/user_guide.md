@@ -4159,7 +4159,9 @@ The helper monitors target activation, login, sleep, screen lock, display
 reconfiguration and window visibility, creates and verifies its display
 assertion, sends an actual non-interacting Automation query, checks the
 Accessibility window and verifies advancing ScreenCaptureKit frames from the
-visible display. It restores original voice and focus when independently safe,
+visible display throughout the guarded lease. A blank or stalled interval, an
+unavailable permission, or a visible system prompt causes refusal even if a
+later frame or focus check succeeds. It restores original voice and focus when independently safe,
 checks that the preconfigured notification state stayed intact and releases
 only its own display assertion. Any prompt or guard loss gives no verdict.
 

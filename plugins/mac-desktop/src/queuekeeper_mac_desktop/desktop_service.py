@@ -1082,15 +1082,20 @@ def main():
             listener.settimeout(0.25)
             operation_fd = os.open(Path(STATE) / "operation.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             with os.fdopen(operation_fd, "w") as operation:
+                next_watch = 0.0
                 while True:
-                    try:
-                        connection, _ = listener.accept()
-                    except socket.timeout:
+                    if time.monotonic() >= next_watch:
+                        # Keep the idle watchdog running even if refused peers
+                        # continually connect to the same-UID socket.
                         fcntl.flock(operation, fcntl.LOCK_EX)
                         try:
                             service.tick()
                         finally:
                             fcntl.flock(operation, fcntl.LOCK_UN)
+                        next_watch = time.monotonic() + 0.25
+                    try:
+                        connection, _ = listener.accept()
+                    except socket.timeout:
                         continue
                     with connection:
                         fcntl.flock(operation, fcntl.LOCK_EX)
