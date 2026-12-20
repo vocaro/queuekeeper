@@ -540,7 +540,7 @@ class Baselines:
             item = data["baselineSetups"][name]
             item["identity"] = [identity.st_dev, identity.st_ino]
 
-    def clear(self, name, plan=None, measured=None, *, pending=False):
+    def clear(self, name, plan=None, measured=None, *, pending=False, recovery=None):
         stale = False
         with self.registry._changing() as data:
             if name not in data.get("baselineSetups", {}): raise ValueError("baseline setup journal changed")
@@ -566,6 +566,10 @@ class Baselines:
                                 ownership="managed" if plan.get("managed") else "imported", capacity=plan["capacity"],
                                 contract=plan["expectedContract"], baseline=measured, revision=data["revision"],
                                 verifiedAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            if recovery:
+                data.setdefault("baselineRecoveries", {})[recovery["profile"]] = {
+                    key: recovery[key] for key in ("journalId", "boot", "disposition")
+                }
             del data["baselineSetups"][name]
         if stale: raise ValueError("registration changed during baseline setup")
 
@@ -584,7 +588,7 @@ class Baselines:
             if plan["action"] == "bootstrap": return self.bootstrap(plan, admission)
             return self.qualify(plan, recipe, admission)
 
-    def recovery_plan(self, request):
+    def recovery_plan(self, request, *, before_restart=False):
         """A lost supervisor's child may still be working. A new boot fences old processes."""
         profile = request["profile"]
         plan = {"parentId": self.registry.parent, "profile": profile, "operation": "recover"}
@@ -596,7 +600,10 @@ class Baselines:
         if item["storage"] != str(self.storage) or item["identity"] is None:
             return dict(plan, action="pending", reason="the setup's concrete resource identity is uncertain")
         boot = host.output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], timeout=5)
-        if not boot or boot == item["owner"]["boot"]:
+        if before_restart:
+            if not boot or boot != item["owner"]["boot"] or host.supervisor_alive(item["owner"]) is not False:
+                return dict(plan, action="pending", reason="the setup's original supervisor is not proved gone on this boot")
+        elif not boot or boot == item["owner"]["boot"]:
             return dict(plan, action="pending", reason="the interrupted setup's outstanding operations cannot be fenced")
         plan["boot"] = boot
         if "bootstrapDirectory" in item:
@@ -608,6 +615,7 @@ class Baselines:
         path = self.vm(name)
         if path.is_symlink(): return dict(plan, action="pending", reason="the setup resource became a symlink")
         if not path.exists():
+            if before_restart: return dict(plan, action="pending", reason="the candidate is missing")
             for other in self.vms.iterdir():
                 if other.is_symlink(): continue
                 identity = other.stat()
@@ -626,6 +634,19 @@ class Baselines:
         disposition = "delete-probe" if name.startswith("qk-probe-") else "keep-candidate"
         if disposition == "keep-candidate" and not self.managed_origin(name, profile):
             return dict(plan, action="pending", reason="the stopped candidate lacks confirmed setup provenance")
+        if before_restart:
+            if disposition != "keep-candidate":
+                return dict(plan, action="pending", reason="only a proven stopped managed candidate permits recovery restart")
+            inventory = json.loads(self.cli(installation, "list", "--source", "local", "--format", "json"))
+            if not isinstance(inventory, list) or any(not isinstance(vm, dict) or vm.get("Source") != "local"
+                    or not label(vm.get("Name")) for vm in inventory):
+                return dict(plan, action="pending", reason="cannot confirm the local VM inventory")
+            names = [vm["Name"] for vm in inventory]
+            if name not in names or len(set(names)) != len(names):
+                return dict(plan, action="pending", reason="candidate has no unique local inventory entry")
+            for other in names:
+                self.info(installation, other)
+            return dict(plan, action="restart", disposition=disposition)
         return dict(plan, action="recover", disposition=disposition, installation=installation)
 
     def recover(self, request):
@@ -645,7 +666,7 @@ class Baselines:
                     raise ValueError("probe removal could not be confirmed")
             if "bootstrapDirectory" in plan:
                 self.remove_bootstrap(name, plan["bootstrapDirectory"])
-            self.clear(name)
+            self.clear(name, recovery=plan)
         return self.recovery_plan(request)
 
     def create(self, plan, admission):
@@ -1165,7 +1186,12 @@ def setup(request):
 if __name__ == "__main__":
     try:
         request = json.loads(sys.argv[1])
-        if request.get("bootstrap") and request.get("planId"):
+        if "restartProof" in request:
+            host.environment_operator()
+            registry = host.EnvironmentRegistry(request["parentId"])
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            answer = Baselines(registry, home).recovery_plan({"profile": request["restartProof"]}, before_restart=True)
+        elif request.get("bootstrap") and request.get("planId"):
             with processes.forwarding_signals(), processes.self_stopping():
                 answer = setup(request)
         else:

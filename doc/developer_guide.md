@@ -4146,6 +4146,27 @@ it off: a project fixes its own hits before turning it on.
 
 ## Maintenance
 
+### Farm maintenance fencing
+
+`farm_restart` binds the sender's pause and receiving maintenance record to the registered
+hardware UUID and a unique request. The receiving record is durable in the account's admission
+directory. A receiver takes the coordination lock before checking admissions and actual slot
+locks, then also fences checkout locks, the worker and landing locks, environment registry and
+device record. Current admission, offload checkout claims, queue workers and device/environment
+reservations check the maintenance record. An SSH disconnect cannot prove that macOS executed
+the request; the recorded request is observed and verified before the sender removes its pause.
+An attended retry is explicit and assumes the owner dismissed any previous prompt.
+
+The interrupted-baseline exception requires the exact exclusive charge and a corresponding
+normal supervised admission recovery record. A by-hand removal is insufficient. The Mac
+desktop provider proves the managed candidate's concrete identity, stopped state, staging
+ownership and local stopped inventory. The restart does not consume or clear that reservation.
+Ordinary baseline recovery after the changed boot writes the recovered journal identity and
+boot into the environment registry as it releases the original setup charge. The restart's
+verification checks that receipt. Use the same deployed toolkit on both Macs; older pinned
+toolkits do not understand the durable maintenance marker and must be quiesced on the target
+for the maintenance window.
+
 ### Changing Queuekeeper while work runs
 
 - **Edit only in a linked worktree.** A dispatch to another Mac sends its selected toolkit commit

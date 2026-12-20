@@ -1809,6 +1809,18 @@ def guard_owners():
                        if isinstance(owner, dict) and isinstance(owner.get("start"), str)])
 
 
+def maintenance_pending():
+    """A durable receiver fence. An unreadable record holds work until reviewed."""
+    try:
+        value = json.loads((admission_directory() / "farm-restart.json").read_text())
+        return not (isinstance(value, dict) and value.get("version") == 1
+                    and attempt_id(value.get("id")) and value.get("state") in ("complete", "cancelled"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
 def admission_directory():
     """Where the admission log is: a HEAVY_SLOT_DIR namespace's own, else in the account's durable state."""
     return Path(os.environ["HEAVY_SLOT_DIR"]) if os.environ.get("HEAVY_SLOT_DIR") else \
@@ -2453,6 +2465,7 @@ class EnvironmentRegistry:
         """Only the host's admission code supplies admitted_width, with its slot locks already held."""
         key = environment_key(provider, profile)
         with self._changing() as data:
+            if maintenance_pending(): raise EnvironmentBusy("this Mac has a pending farm restart")
             if attempt is not None:
                 existing = next((a for a in data.get("attempts", {}).values()
                                  if {a["id"], a["dispatch"]} & {attempt["id"], attempt["dispatch"]}), None)
@@ -2992,6 +3005,7 @@ def capacity(own=None, *, diagnostic=False, before=None):
     passes over a Mac that does not take the work (remote.unfit). A reading it cannot take says why, as
     error, as pressure does. A diagnostic keeps no CPU sample and identifies blockers by admission and process,
     since their command labels can be long and need not identify the work."""
+    maintenance = maintenance_pending()
     sources = {}
     try: found = limits(sources)
     except ValueError as error: return {"error": str(error)}
@@ -3017,7 +3031,10 @@ def capacity(own=None, *, diagnostic=False, before=None):
         if ahead:
             blockers.append({"state": "queued", "kind": kind, "pid": ahead["pid"],
                              "identity": ahead.get("identity"), "processStart": ahead["start"]})
-    return {"slots": found["slots"], "slotsMax": found["slotsMax"], "busy": sorted(set(busy_slots(directory, found["slotsMax"])) | environment_slots(found["slotsMax"])),
+    busy = (list(range(found["slotsMax"])) if maintenance else
+            sorted(set(busy_slots(directory, found["slotsMax"])) | environment_slots(found["slotsMax"])))
+    return {"slots": found["slots"], "slotsMax": found["slotsMax"], "busy": busy,
+            **({"maintenance": True} if maintenance else {}),
             "load": load, "cpuBusy": cpu_busy(directory, record=not diagnostic), "busyLimit": found["busyLimit"],
             "wholeHost": [label(owner) for owner in running
                           if owner.get("wholeHost") and not owner.get("exclusive") and not width_of(owner)],
@@ -4960,6 +4977,22 @@ def unusable(count, directory, busy, passed):
             f"passed over, changed by a run ({shown})")
 
 
+def claim_checkout_lock(path):
+    """Acquire a checkout under the same coordination lock as host maintenance."""
+    directory = slot_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "coordination.lock").open("a+") as bridge:
+        try: fcntl.flock(bridge, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: return None
+        if maintenance_pending(): raise Refusal("this Mac has a pending farm restart", busy=True)
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        try: fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(descriptor)
+            return None
+        return descriptor
+
+
 def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLAIM_TIMEOUT):
     """Lock a free checkout slot without changes, waiting while every one is in use, if wait, for timeout seconds.
 
@@ -4980,14 +5013,11 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
     order, distances = nearest(base, count, directory, commit)
     if slot is not None: order = [slot]
     while not _stop.is_set():
+        if maintenance_pending(): raise Refusal("this Mac has a pending farm restart", busy=True)
         changed, passed = 0, []
         for index in order:
-            descriptor = os.open(base / f"{index}.lock", os.O_RDWR | os.O_CREAT, 0o644)
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                os.close(descriptor)
-                continue
+            descriptor = claim_checkout_lock(base / f"{index}.lock")
+            if descriptor is None: continue
             # Before git status, whose process is this run's too.
             os.ftruncate(descriptor, 0)
             os.pwrite(descriptor, (record + "\n").encode(), 0)

@@ -199,6 +199,8 @@ def keep_device_record(name, *, holds=lambda: []):
     holds now: while it names any, no other Mac is made the keeper, since a live record is moved by hand and only
     while it holds no reservation (the owner's decision, 2026-11-27, vocaro/queuekeeper#211)."""
     with changing() as macs:
+        if any(mac.get("restart") for mac in macs):
+            raise ValueError("the device record keeper cannot change during a farm restart")
         macs.settings.pop(DEVICE_RECORD, None)
         if name.lower() in THIS_MAC: return None
         mac = find(name, macs)
@@ -264,7 +266,13 @@ def pause(name, reason=None, *, owner=None, now=None):
         mac = find(name, macs)
         if mac["state"] == PAUSED:
             before = pause_record(mac)
-            if reason and before["recorded"] and before["owner"] == owner:
+            operation = mac.get("restart")
+            if operation and before["owner"] == operation["id"] and owner != operation["id"]:
+                # A separate pause requested during our maintenance must survive our eventual verification.
+                mac["pausedBecause"] = reason or ""
+                mac[PAUSE] = {"reason": reason, "owner": owner,
+                              "at": (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            elif reason and before["recorded"] and before["owner"] == owner:
                 mac[PAUSE]["reason"] = mac["pausedBecause"] = reason
         else:
             mac["state"] = PAUSED
@@ -277,6 +285,8 @@ def pause(name, reason=None, *, owner=None, now=None):
 def resume(name):
     with changing() as macs:
         mac = find(name, macs)
+        if mac.get("restart"):
+            raise ValueError("a maintenance operation is recorded; use qk farm restart NAME --verify")
         mac["state"] = ACTIVE
         mac.pop("pausedBecause", None)
         mac.pop(PAUSE, None)
@@ -309,6 +319,8 @@ def remove(name, *, running=lambda ssh: []):
     any, the Mac stays."""
     with changing() as macs:
         mac = find(name, macs)
+        if mac.get("restart"):
+            raise ValueError("a maintenance operation is recorded for this Mac")
         keeper = macs.settings.get(DEVICE_RECORD)
         if isinstance(keeper, dict) and keeper.get("id") == mac.get("id"):
             raise ValueError(f"{mac['name']} keeps the farm's device record: name another keeper first, with "
@@ -512,6 +524,8 @@ def main(argv):
     lanes. It reads no project."""
     parser = argparse.ArgumentParser(prog="qk farm", description="the Macs beside this one that take work")
     operations = parser.add_subparsers(dest="operation")
+    from . import farm_restart
+    farm_restart.arguments(operations)
     listing = operations.add_parser("list", help="the farm's Macs, in the order work is offered to them")
     listing.add_argument("--json", action="store_true")
     listing.add_argument("--environments", action="store_true", help="include here and read each Mac's environment registry")
@@ -565,6 +579,8 @@ def main(argv):
             if args.json: print(json.dumps(health, indent=2))
             else: print(f"here clean-user service: {health['state']} — {health['reason']}; {health['next']}")
             return 0 if health["state"] == "available" else 78
+        if args.operation == "restart": return farm_restart.main(args)
+        if args.operation == "_restart-receiver": return farm_restart.receive_main(args.request)
         if args.operation in ("vm", "users"): return change_environment(args)
         if args.operation == "add":
             mac, found = add(args.ssh, args.name, join=remote.join, here=offload_host.hardware_id())
@@ -606,6 +622,9 @@ def main(argv):
             mac = remove(args.name, running=remote.running_on)
             print(f"Removed {mac['name']}. Its checkouts stay on it, under ~/{remote.ROOT}, until they are deleted there")
         return 0
+    except farm_restart.Waiting as error:
+        print(f"qk farm: {error}", file=sys.stderr)
+        return 75
     except remote.Unavailable as error:
         fix = getattr(error, "fix", None)
         print(f"qk farm: {getattr(error, 'problem', error)}" + (f"\nqk farm: to fix it, {fix}" if fix else ""),

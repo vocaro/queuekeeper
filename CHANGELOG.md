@@ -12,6 +12,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- `qk farm restart NAME` adds a read-only plan, recorded drain and graceful or attended restart window, `--logout`, `--verify`, and `--cancel`. A narrowly proved `--recover-setup PROFILE` restart preserves the interrupted VM setup journal until ordinary post-boot recovery completes (vocaro/queuekeeper#572).
 - `qk disk --delete` removes proven queue worker checkouts after seven days idle when their detached HEAD is landed on fetched origin/main, they hold no tracked changes or untracked work, and no process or queue uses them. The queue recreates their build caches as needed.
 
 - `qk admissions now` and `--json` include paused farm Macs with their pause record and current holders and waiters, so an operator can watch work drain. An unreachable paused Mac still reports unknown and gives exit 1 (vocaro/queuekeeper#572).

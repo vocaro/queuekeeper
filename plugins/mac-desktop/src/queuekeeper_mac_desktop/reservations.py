@@ -432,6 +432,8 @@ class Record:
         json.dumps(details)
 
         def change(current, record):
+            if offload_host.maintenance_pending():
+                raise Refused("this Mac has a pending farm restart")
             if current is not None and condition(current) != "released":
                 raise Refused(f"{key} is {condition(current)} by {current.get('ownerChatID')}; obtain its "
                               "release or attended recovery first. Nothing was changed")

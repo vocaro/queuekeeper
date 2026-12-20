@@ -279,6 +279,15 @@ class Tart:
         if before["action"] != "install":
             return before
         with self.locked():
+            try:
+                maintenance = json.loads((self.root.parent / "farm-restart.json").read_text())
+            except FileNotFoundError:
+                pass
+            else:
+                if (not isinstance(maintenance, dict) or maintenance.get("version") != 1
+                        or not re.fullmatch(r"[0-9a-f]{32}", str(maintenance.get("id", "")))
+                        or maintenance.get("state") not in ("complete", "cancelled")):
+                    raise ValueError("this Mac has a pending farm restart")
             before = self.plan(request)
             if plan_id(before) != request["planId"]:
                 raise ValueError("Tart setup plan changed; review a new --plan")

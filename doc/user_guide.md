@@ -3289,6 +3289,84 @@ with no Mac that takes work runs every lane on this Mac.
 Messages and receipts name a farm Mac by its name in `qk farm list`. Older records may call
 another Mac the *build host*; they still count.
 
+### Restarting a farm Mac
+
+Run these commands as the operator from the sending Mac. First review the read-only receiver
+preflight. It reports the current boot, console account, FileVault and automatic-login settings,
+and whether the receiver can drain.
+
+```sh
+qk farm restart NAME --plan
+qk farm restart NAME --apply --reason "maintenance"
+qk farm restart NAME --verify
+```
+
+Use the same Queuekeeper revision with these commands on both Macs. The receiver is the clean
+shared Queuekeeper checkout at `~/Development/queuekeeper` (or the configured absolute
+`QUEUEKEEPER_CHECKOUTS_DIR`); check its revision before the first request. The SSH host key must
+already be trusted and the registered hardware UUID must match on every call. The sender itself
+cannot be the target. Do not run unrelated work or older pinned toolkits directly on the receiver
+during this maintenance window.
+
+The apply pauses new farm offers and waits up to 30 minutes for existing work and reservations
+to drain. Use `--wait SECONDS` to change the wait. It takes the receiving host's actual slot,
+model, admission, environment and device locks before recording a maintenance window. The
+attended window lasts three minutes. Wait until the command prints that the receiver is drained
+and fenced; then at its console choose Restart from the Apple menu, without forcing apps to quit.
+If an app refuses, dismiss the restart prompt. Once the Mac returns, log into the SSH account
+shown in the preflight, even if the Mac automatically logs into another account. Unlock its
+screen. The verification checks the boot change, console login, foreground, SSH login keychain
+and startup load. For a re-login instead of a reboot, supply `--logout` when starting the
+operation and log into the original account again.
+
+The owner can explicitly authorize a graceful macOS System Events request by adding
+`--automatic` to `--apply`. No password, sudo, FileVault unlock or system setting is changed.
+Automatic reboot requires FileVault to be reported off and the intended account on the console.
+If macOS refuses the request, would require an approval, or the connection disappears, the
+operation and pause remain recorded. After confirming any pending restart prompt was dismissed
+and the Mac did not restart, reopen an attended window with
+`qk farm restart NAME --apply --retry-attended`. A repeated ordinary apply does not issue
+the restart a second time. A completed boot is verified with `--verify`. A blocked or interrupted
+verification can be retried. The keychain check measures whether the login keychain can be read
+in the SSH session; checking a particular signing identity is a separate `qk keychain check --identity ID`.
+
+If abandoning an operation, the owner first confirms that no macOS restart/logout prompt or
+request is outstanding, then uses `qk farm restart NAME --cancel`. Cancellation retains the
+pause. The original pause of an already-paused Mac also survives successful verification.
+Only an unchanged pause created by this operation is resumed. Inspect `qk queue status` and
+`qk queue doctor` afterwards; use `qk queue resume` if a queue merely needs its worker started,
+and follow the queue's own recovery guidance for any independent hold.
+
+#### Restarting to recover an interrupted VM setup
+
+If `qk farm vm setup PROFILE --recover-setup` requires a changed boot even though its supervised
+admission has been recovered, the outstanding baseline journal can reserve every slot and
+the model lock. An ordinary restart cannot acquire admission in that situation. Review the
+specific recovery restart instead.
+
+```sh
+qk farm restart NAME --recover-setup PROFILE --plan
+qk farm restart NAME --recover-setup PROFILE --apply
+```
+
+The receiving Mac must prove the original admission's supervised recovery census, a single
+matching baseline setup, no active environment leases or attempts, and the actual stopped
+managed candidate and offline staging identity. Every other admission and device reservation
+must be drained, and the actual slot locks must be available. The durable setup charge, candidate
+and staging remain intact. Re-login cannot fence this state. After the new boot and login,
+while the Mac is still paused, review and apply the normal baseline recovery:
+
+```sh
+qk farm vm setup PROFILE --host NAME --recover-setup --plan
+qk farm vm setup PROFILE --host NAME --recover-setup --apply PLAN_ID
+qk farm restart NAME --verify
+```
+
+Use the exact plan ID printed by the receiving host. If SSH is unavailable, the owner can run
+the same VM recovery command on the receiving Mac with `--host here` after logging into the
+correct account. Verification refuses to resume while the setup charge remains. If a prior
+pause was recorded, its owner decides when to resume it.
+
 ### Registering environments
 
 **Registrations are optional.** They describe where a [clean user or VM](#requiring-a-clean-user-or-vm)

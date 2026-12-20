@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import host_isolation
-from queuekeeper import farm, farm_vm, offload_host as host, remote, resources
+from queuekeeper import farm, farm_restart, farm_vm, offload_host as host, remote, resources
 from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker, tart_first_boot, tart_provisioning
 from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
@@ -605,6 +605,68 @@ class Baseline(PrivateMac):
         self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
         self.assertFalse(self.registration().get("verifiedAt"))
         self.assertIn("interrupted", self.plan(template=candidate, bootstrap=True)["reason"])
+
+    def test_recovery_restart_fences_real_durable_charge_and_keeps_candidate(self):
+        candidate, _ = self.provisioned_candidate()
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "native_first_boot", side_effect=baseline.GuestStopUncertain("no stop marker")):
+            with self.assertRaises(baseline.GuestStopUncertain):
+                self.apply(template=candidate, bootstrap=True)
+        journal = self.registry.read()["baselineSetups"]
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+        reading = {"state": "observed", "holders": [], "waiters": [], "checkpoints": [],
+                   "limits": {"slotsMax": 4}, "unattributed": list(range(4))}
+        request = {"version": 1, "parent": self.registry.parent, "sender": "OTHER",
+                   "id": "a" * 32, "phase": "apply", "profile": VM[1], "logout": False,
+                   "automatic": False, "retryAttended": False}
+        entry = {"identity": "b" * 32, "pid": 1, "kind": "exclusive", "label": "Tart baseline " + VM[1],
+                 "waited": 0, "commands": 1, "processes": 1, "spaces": 1}
+        resources.append_log(dict(entry, event="admitted"))
+        resources.append_log(dict(entry, event="recovered", byHand=True, unproven="unknown"))
+        with self.assertRaisesRegex(ValueError, "no matching confirmed admission recovery"):
+            farm_restart.recovered_setup(journal[candidate])
+        resources.append_log(dict(entry, event="recovered"))
+        def inventory(installation, *words, **kwargs):
+            if words[0] == "list":
+                return json.dumps([{"Source": "local", "Name": path.name} for path in self.baselines.vms.iterdir()])
+            return self.cli(installation, *words, **kwargs)
+        def proof(parent, profile):
+            found = self.baselines.recovery_plan({"profile": profile}, before_restart=True)
+            self.assertEqual(found["action"], "restart")
+            return found["journalId"]
+        with patch.object(host, "output", return_value="fixture-boot"), \
+                patch.object(host, "supervisor_alive", return_value=False), \
+                patch.object(host, "admissions_now", return_value=reading), \
+                patch.object(self.baselines, "cli", side_effect=inventory), \
+                patch.object(farm_restart, "identity", return_value=self.registry.parent), \
+                patch.object(farm_restart, "console", return_value={"login": 42, "user": "fixture"}), \
+                patch.object(farm_restart, "checkout_root", return_value=self.base / "checkouts"), \
+                patch.object(farm_restart, "setup_proof", side_effect=proof), \
+                patch.object(farm_restart, "LIMIT", 0):
+            with farm_restart.lock(self.here / "slot0"):
+                with self.assertRaises(farm_restart.Waiting):
+                    farm_restart.receiver(request)
+            self.assertIsNone(farm_restart.read_journal())
+            self.assertEqual(farm_restart.receiver(request)["status"], "requested")
+            self.assertTrue(host.maintenance_pending())
+            self.assertEqual(farm_restart.receiver(request)["status"], "requested")
+            self.assertEqual(self.registry.read()["baselineSetups"], journal)
+            self.assertTrue(self.baselines.bootstrap_path(candidate).exists())
+            self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+            with self.assertRaisesRegex(ValueError, "actual reboot"):
+                farm_restart.receiver(dict(request, logout=True))
+            with self.assertRaisesRegex(ValueError, "identity"):
+                farm_restart.receiver(dict(request, parent="OTHER"))
+        with patch.object(host, "output", return_value="new-boot"):
+            recovery = {"profile": VM[1], "planId": None}
+            plan = self.baselines.recover(recovery)
+            self.assertEqual(plan["disposition"], "keep-candidate")
+            self.assertEqual(self.baselines.recover(dict(recovery, planId=tart.plan_id(plan)))["action"], "ready")
+        self.assertTrue(self.baselines.vm(candidate).is_dir())
+        self.assertEqual(self.registry.read()["baselineRecoveries"][VM[1]],
+                         {"journalId": tart.plan_id(journal[candidate]), "boot": "new-boot", "disposition": "keep-candidate"})
+        self.assertTrue(host.maintenance_pending())
+        self.assertEqual(host.environment_reservations(4), (set(), False))
 
     def test_local_attended_apply_supervises_provider_instead_of_killing_it_on_interrupt(self):
         mac = {"name": "here", "id": self.registry.parent, "ssh": None}
