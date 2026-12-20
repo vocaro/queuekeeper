@@ -113,16 +113,20 @@ def measure(command, output, *, timeout=30, sample_after=2, sudo_sample=False, k
 
 
 def live_target(row):
-    """A fresh pending census belonging to the same still-running Python supervisor, or None."""
+    """A fresh pending census belonging to the same still-running supervisor or ps process, or None."""
     pid = row.get("pid")
-    if row.get("state") != "pending" or type(pid) is not int or pid <= 0 or not row.get("thread"):
+    ps = row.get("kind") == "ps"
+    if (row.get("state") not in ("pending", "reaping") or type(pid) is not int or pid <= 0
+            or (not ps and not row.get("thread"))):
         return None
     try:
         observed = datetime.fromisoformat(row["time"]).timestamp()
         if not 0 <= time.time() - observed <= 5: return None
         # Verify the process predates the blocked call, even if its PID was reused between the log and the sample.
         found = target_state(pid)
-        if found and found["startedAt"] <= observed - row["wallSeconds"] and found["name"].lower().startswith("python"):
+        if not found or found["startedAt"] > observed - row["wallSeconds"]: return None
+        name = found["name"].lower().strip("()")
+        if (ps and name == "ps") or (not ps and name.startswith("python")):
             row["targetState"] = found
             return pid
     except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
@@ -161,7 +165,14 @@ def watch_live(log, output, seconds, *, sudo_sample=False, kernel_stack=False):
                 if pid is None or time.monotonic() - seen.get(pid, -float("inf")) < 60: continue
                 seen[pid] = time.monotonic()
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-                path = output / f"native-{pid}-{stamp}.sample.txt"
+                ps = row.get("kind") == "ps"
+                if ps and not (sudo_sample or kernel_stack):
+                    recorded.write(json.dumps(row) + "\n")
+                    recorded.flush()
+                    print(f"{row['time']}: ps {pid}: {row['targetState']['waitChannel']}", flush=True)
+                    continue  # ps is setuid root; unprivileged sampling is refused by macOS.
+                name = "ps" if ps else "native"
+                path = output / f"{name}-{pid}-{stamp}.sample.txt"
                 command = sampler_command(pid, path, sudo_sample=sudo_sample, kernel_stack=kernel_stack)
                 row["sample"] = str(path)
                 # Record the target before the sampler runs, including when the sampler itself stalls.

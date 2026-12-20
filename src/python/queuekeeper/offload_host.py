@@ -227,6 +227,12 @@ HOLD_LOG, PREVIOUS_HOLD_LOG, HOLD_LOG_LIMIT = "simulator-holds.jsonl", "simulato
 # (historical issue 386).
 SLOW_LISTING_SECONDS, SLOW_LISTING_KEPT = 5, 40
 SLOW_LISTING_LOG, PREVIOUS_SLOW_LISTING_LOG, SLOW_LISTING_LIMIT = "slow-listings.jsonl", "slow-listings.1.jsonl", 1 << 20
+SLOW_CENSUS_LIMIT = 1 << 20
+LISTING_DIAGNOSTIC_SECONDS = 3
+# A SIGKILL cannot reap a process waiting uninterruptibly in the kernel. Do not start another identical listing
+# in this process until its killed predecessor has left the kernel (#76).
+_listing_reaps_lock = threading.Lock()
+_listing_reaps = {}
 # Set on the reservation `qk simulator-pool take` makes, never a run's own (ALONE), naming the pool, so that
 # reap logs its release in HOLD_LOG.
 TAKEN = "takenFromPool"
@@ -1538,13 +1544,89 @@ def disk_writes(pid):
     return usage.logicalWrites
 
 
+def census_event(event, directory=None):
+    """Keep bounded live census evidence, shared with the native supervisor, without listing any processes."""
+    try:
+        row = {"time": datetime.now(timezone.utc).isoformat(), "pid": os.getpid(),
+               "load": list(os.getloadavg()), **event}
+        if sys.platform == "darwin" and event.get("state") == "completed":
+            with contextlib.suppress(OSError, AttributeError):
+                level = ctypes.c_int()
+                size = ctypes.c_size_t(ctypes.sizeof(level))
+                if ctypes.CDLL(None).sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level),
+                                                ctypes.byref(size), None, 0) == 0:
+                    row["pressure"] = level.value
+        path = (directory or admission_directory()) / "slow-census.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = (json.dumps(row) + "\n").encode()
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with contextlib.suppress(FileNotFoundError):
+                if path.stat().st_size + len(data) > SLOW_CENSUS_LIMIT:
+                    path.replace(path.with_name("slow-census.1.jsonl"))
+            descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o600)
+            try: os.write(descriptor, data)
+            finally: os.close(descriptor)
+    except Exception:
+        pass  # Diagnostics cannot fail a census or hold up a concurrent caller.
+
+
+def listing_output(command, timeout, *, observe=False):
+    """Read stdout by the deadline even when a killed listing cannot be reaped until the kernel releases it."""
+    key = tuple(command)
+    with _listing_reaps_lock:
+        pending = _listing_reaps.get(key, set())
+        pending = {process for process in pending if process.poll() is None}
+        if pending:
+            _listing_reaps[key] = pending
+            raise subprocess.TimeoutExpired(command, timeout)
+        _listing_reaps.pop(key, None)
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    began = time.monotonic()
+    target = {"kind": "ps", "pid": process.pid, "callerPid": os.getpid()}
+    watch = observe and Path(command[0]).name == "ps"
+    try:
+        if watch and timeout > SLOW_LISTING_SECONDS:
+            try:
+                return process.communicate(timeout=SLOW_LISTING_SECONDS)[0]
+            except subprocess.TimeoutExpired:
+                census_event({**target, "state": "pending", "wallSeconds": time.monotonic() - began})
+        return process.communicate(timeout=max(0, timeout - (time.monotonic() - began)))[0]
+    except BaseException:
+        kill_error = None
+        try: process.kill()
+        except OSError as error: kill_error = str(error)
+        if process.poll() is None:
+            with _listing_reaps_lock:
+                _listing_reaps.setdefault(key, set()).add(process)
+            if watch:
+                census_event({**target, "state": "reaping", "wallSeconds": time.monotonic() - began,
+                              **({"killError": kill_error} if kill_error else {})})
+            def reap():
+                try:
+                    process.wait()
+                    if watch:
+                        census_event({**target, "state": "reaped", "wallSeconds": time.monotonic() - began})
+                finally:
+                    with _listing_reaps_lock:
+                        pending = _listing_reaps.get(key, set())
+                        pending.discard(process)
+                        if not pending: _listing_reaps.pop(key, None)
+            with contextlib.suppress(RuntimeError):
+                threading.Thread(target=reap, daemon=True, name="listing reap").start()
+        raise
+    finally:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None: stream.close()
+
+
 def listing(command, timeout=60, clock=time.monotonic):
     """A command's standard output whatever its status, or None when it cannot run: lsof exits 1
     when it finds nothing, or when a process it looked at has ended. One that takes SLOW_LISTING_SECONDS or
     more, or outlasts its timeout after that long, is logged in SLOW_LISTING_LOG (log_slow_listing)."""
     began, outcome, found = clock(), "ended", None
     try:
-        found = subprocess.run(command, capture_output=True, text=True, timeout=timeout).stdout
+        found = listing_output(command, timeout, observe=True)
     except subprocess.TimeoutExpired:
         outcome = "timed out"
     except (OSError, subprocess.SubprocessError):
@@ -1576,8 +1658,11 @@ def log_slow_listing(command, took, outcome, timeout, directory=None):
                 "seconds": round(took, 2), "outcome": outcome, "timeout": timeout, "pid": os.getpid(),
                 "caller": " ".join(sys.argv[:3])[:200]}
         with contextlib.suppress(OSError): line["load"] = [round(value, 1) for value in os.getloadavg()]
+        deadline = time.monotonic() + LISTING_DIAGNOSTIC_SECONDS
         def quick(command):
-            try: return subprocess.run(command, capture_output=True, text=True, timeout=10).stdout.strip() or None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0: return None
+            try: return listing_output(command, remaining).strip() or None
             except (OSError, subprocess.SubprocessError): return None
         line["pressure"] = quick(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"])
         line["swap"] = quick(["sysctl", "-n", "vm.swapusage"])

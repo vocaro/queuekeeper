@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -27,11 +29,11 @@ class SlowListings(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"HEAVY_SLOT_DIR": str(self.directory)})
         patcher.start()
         self.addCleanup(patcher.stop)
-        real = subprocess.run
+        real = offload_host.listing_output
         def run(command, *arguments, **options):
-            if list(command[:2]) == ["ps", "-A"]: return subprocess.CompletedProcess(command, 0, STATES, "")
+            if list(command[:2]) == ["ps", "-A"]: return STATES
             return real(command, *arguments, **options)
-        patcher = mock.patch.object(offload_host.subprocess, "run", run)
+        patcher = mock.patch.object(offload_host, "listing_output", run)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -91,6 +93,46 @@ class SlowListings(unittest.TestCase):
         self.assertEqual([offload_host.elapsed(text) for text in ("00:03", "01:00:00", "2-01:00:00")],
                          [3, 3600, 2 * 86400 + 3600])
         self.assertEqual(offload_host.elapsed("?"), float("inf"))
+
+    def test_a_killed_listing_which_cannot_be_reaped_does_not_hold_up_its_caller(self):
+        command = ["ps", "-axww"]
+        process = mock.Mock(pid=456)
+        process.communicate.side_effect = subprocess.TimeoutExpired(command, 0.1)
+        process.poll.return_value = None
+        reaping, release, finished = threading.Event(), threading.Event(), threading.Event()
+        def wait():
+            reaping.set()
+            release.wait(10)
+            process.poll.return_value = -9
+            finished.set()
+            return -9
+        process.wait.side_effect = wait
+        try:
+            with mock.patch.object(offload_host.subprocess, "Popen", return_value=process) as launch:
+                began = time.monotonic()
+                self.assertIsNone(offload_host.listing(command, 0.1))
+                self.assertLess(time.monotonic() - began, 2)
+                self.assertTrue(reaping.wait(2))
+                process.kill.assert_called_once_with()
+                # A retry cannot accumulate more blocked ps processes while the first is still reaping.
+                self.assertIsNone(offload_host.listing(command, 0.1))
+                launch.assert_called_once()
+                process.stdout.close.assert_called_once()
+                process.stderr.close.assert_called_once()
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(2))
+
+    def test_a_pending_ps_is_identified_before_it_has_finished(self):
+        command = ["ps", "-axww"]
+        process = mock.Mock(pid=456)
+        process.communicate.side_effect = [subprocess.TimeoutExpired(command, 5), ("rows", "")]
+        with mock.patch.object(offload_host.subprocess, "Popen", return_value=process), \
+             mock.patch.object(offload_host, "census_event") as event:
+            self.assertEqual(offload_host.listing_output(command, 60, observe=True), "rows")
+        self.assertEqual(event.call_args.args[0]["state"], "pending")
+        self.assertEqual(event.call_args.args[0]["pid"], 456)
+        process.kill.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -87,6 +87,8 @@ class ProcessListingProbe(unittest.TestCase):
             self.assertIsNone(probe.live_target(row))
             self.assertIsNone(probe.live_target(dict(row, state="completed")))
             self.assertIsNone(probe.live_target(dict(row, time=datetime.fromtimestamp(now - 10, timezone.utc).isoformat())))
+            read.return_value.stdout = f"WAIT_CHANNEL\nU proc_ref {started} /bin/ps\n"
+            self.assertEqual(probe.live_target(dict(row, kind="ps", state="reaping", thread=None)), 123)
 
     def test_privileged_sampling_is_explicit_and_never_prompts(self):
         for privileged in (False, True):

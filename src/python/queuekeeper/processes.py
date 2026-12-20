@@ -1,7 +1,5 @@
 """Bounded supervision of the process group this invocation creates."""
 import contextlib
-from datetime import datetime, timezone
-import fcntl
 from functools import partial
 import os
 import json
@@ -63,7 +61,6 @@ LISTING_POLL = 0.05
 LATE_STOP = 1
 # Keep host-wide evidence of blocked censuses even after their individual run directories are pruned (#76).
 SLOW_CENSUS_SECONDS = 5
-SLOW_CENSUS_LIMIT = 1 << 20
 # When each stop signal arrived (time.time()) and what supervise was doing then, parallel to _stops.
 _arrivals = []
 _doing = [""]
@@ -204,34 +201,8 @@ def snapshot():
 
 def log_slow_census(timing, *, directory=None):
     """Keep bounded census evidence without starting another process listing or waiting for the log's lock."""
-    try:
-        if directory is None:
-            from queuekeeper.resources import log_path
-            directory = log_path().parent
-        row = {"time": datetime.now(timezone.utc).isoformat(), "pid": os.getpid(),
-               "load": list(os.getloadavg()), "toolkit": __file__, **timing}
-        if sys.platform == "darwin" and timing.get("state") == "completed":
-            with contextlib.suppress(OSError, AttributeError):
-                import ctypes
-                level = ctypes.c_int()
-                size = ctypes.c_size_t(ctypes.sizeof(level))
-                if ctypes.CDLL(None).sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(level),
-                                                ctypes.byref(size), None, 0) == 0:
-                    row["pressure"] = level.value
-        path = directory / "slow-census.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = (json.dumps(row) + "\n").encode()
-        with path.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with contextlib.suppress(FileNotFoundError):
-                if path.stat().st_size + len(data) > SLOW_CENSUS_LIMIT:
-                    path.replace(path.with_name("slow-census.1.jsonl"))
-            descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o600)
-            try: os.write(descriptor, data)
-            finally: os.close(descriptor)
-    except Exception:
-        # Diagnostics cannot fail a census or hold up a concurrent supervisor.
-        pass
+    from queuekeeper.offload_host import census_event
+    census_event({"toolkit": __file__, **timing}, directory=directory)
 
 
 def measured_snapshot():
