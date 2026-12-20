@@ -110,3 +110,10 @@ class FirstBoot(unittest.TestCase):
             result = subprocess.run([str(helper)], capture_output=True, timeout=host_isolation.stretched(10))
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
+            subprocess.run(["/usr/bin/swiftc", "-D", "QK_TEST_CREDENTIAL_VISIBILITY", "-target",
+                            "arm64-apple-macos27.0", str(first_boot.SOURCE), "-o", str(helper)],
+                           capture_output=True, check=True, timeout=host_isolation.stretched(120))
+            result = subprocess.run([str(helper)], capture_output=True, timeout=host_isolation.stretched(10))
+            self.assertEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+            self.assertFalse(result.stderr)
