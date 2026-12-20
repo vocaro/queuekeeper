@@ -103,13 +103,13 @@ def fixture_bytes(book, encoded):
 
 class Journal:
     """One clone, one durable lease; the directory is inaccessible to the workload."""
-    def __init__(self, directory, *, owner=None):
+    def __init__(self, directory, *, owner=None, name="lease.json"):
         self.directory = Path(directory)
         self.owner = os.getuid() if owner is None else owner
         info = self.directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != self.owner or info.st_mode & 0o077:
             raise Refused("unsafe-journal")
-        self.path = self.directory / "lease.json"
+        self.path = self.directory / name
 
     def load(self):
         try:
@@ -121,7 +121,10 @@ class Journal:
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.owner or info.st_nlink != 1
                     or info.st_mode & 0o077 or not 0 < info.st_size <= LIMIT):
                 raise Refused("unsafe-journal")
-            return json.load(stream)
+            record = json.load(stream)
+            if not isinstance(record, dict):
+                raise Refused("unsafe-journal")
+            return record
 
     def save(self, record):
         raw = canonical(record)
@@ -143,15 +146,66 @@ class Journal:
                 path.unlink(missing_ok=True)
 
 
+def local_login_identity(uid, *, home=Path("/Users/qk-test"), read=None):
+    """Return a scoped identity digest, never an account or app history claim."""
+    if read is None:
+        def read():
+            return subprocess.run(["/usr/bin/dscl", ".", "-read", "/Users/qk-test",
+                                   "GeneratedUID", "UniqueID", "NFSHomeDirectory"],
+                                  capture_output=True, text=True, check=True, timeout=5).stdout
+    try:
+        lines = read().splitlines()
+        fields = dict(line.split(": ", 1) for line in lines)
+        if len(lines) != 3 or set(fields) != {"GeneratedUID", "UniqueID", "NFSHomeDirectory"}:
+            return None
+        guid = str(uuid.UUID(fields["GeneratedUID"]))
+        if guid == str(uuid.UUID(int=0)) or fields["UniqueID"] != str(uid) or fields["NFSHomeDirectory"] != str(home):
+            return None
+        info = home.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
+            return None
+        # Device numbers may change across boots. Directory inode and creation
+        # time are continuity hints, never evidence of an empty or unused home.
+        birth = getattr(info, "st_birthtime_ns", None)
+        if birth is None:
+            birth = int(info.st_birthtime * 1_000_000_000)
+        if info.st_ino <= 0 or birth <= 0:
+            return None
+        return hashlib.sha256(canonical([uid, guid, info.st_ino, birth])).hexdigest()
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+class LoginCheckpoint:
+    """Root-owned checkpoint of login continuity since the broker observed it."""
+    def __init__(self, journal, observe):
+        self.marker = Journal(journal.directory, owner=journal.owner, name="login.json")
+        self.observe = observe
+        if self.marker.load() is None:
+            # Do not retrospectively establish continuity for a used lease.
+            identity = observe() if journal.load() is None else None
+            self.marker.save({"identity": identity})
+
+    def status(self):
+        marker = self.marker.load()
+        current = self.observe()
+        if (not isinstance(marker, dict) or set(marker) != {"identity"}
+                or not isinstance(marker["identity"], str) or not SHA.fullmatch(marker["identity"])
+                or not isinstance(current, str) or not SHA.fullmatch(current)):
+            return "unknown"
+        return "matched" if hmac.compare_digest(marker["identity"], current) else "changed"
+
+
 class Service:
     """The transaction coordinator; platform effects are confined to its adapter.
 
     The adapter supplies independent observations and performs bounded native
     operations. No expected fixture text or policy value is a substitute for it.
     """
-    def __init__(self, journal, adapter, policy, runner, *, clock=time.monotonic):
+    def __init__(self, journal, adapter, policy, runner, *, clock=time.monotonic, login_checkpoint=None):
         self.journal, self.adapter, self.policy, self.runner = journal, adapter, policy, runner
         self.clock = clock
+        self.login_checkpoint = login_checkpoint
         self.record = journal.load()
         self.deadline = None
         self.recovery_attempted = False
@@ -160,6 +214,17 @@ class Service:
             # of its recorded original state is legal from this point.
             self.record["failure"] = "broker-interrupted"
             self.persist()
+
+    def starting_conditions(self):
+        lease = "no-lease-record" if self.record is None else (
+            "restored" if self.record["phase"] == "restored" else "unresolved")
+        facts = {"brokerLease": lease, "loginContinuity": self.login_checkpoint.status() if self.login_checkpoint else "unknown",
+                 "applicationHistory": "unknown"}
+        if self.policy["mode"] == "books":
+            facts.update(booksAccount="unknown", booksSync="unknown", booksLibrary="unknown")
+        if self.policy["mode"] == "picker":
+            facts.update(documentsConsent="unknown", notificationSuppression="unknown", panelOwnership="unknown")
+        return facts
 
     def persist(self):
         self.journal.save(self.record)
@@ -256,6 +321,8 @@ class Service:
         duration = request.get("duration")
         if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
             raise Refused("invalid-duration")
+        if self.login_checkpoint and self.login_checkpoint.status() == "changed":
+            raise Refused("login-identity-changed")
         original = self.adapter.snapshot(self.policy)
         if not isinstance(original, dict) or type(original.get("voiceOver")) is not bool:
             raise Refused("original-state-unknown")
@@ -1035,7 +1102,8 @@ def serve_connection(connection, service, config, *, peer=peer_uid):
             status = {"challenge": request["challenge"], "serviceSha256": config["serviceSha256"],
                       "bootstrapSha256": config["bootstrapSha256"], "runnerSha256": config["runner"]["sha256"],
                       "pythonSha256": config["python"]["sha256"], "agentSha256": config["agentSha256"],
-                      "console": service.adapter.status(), "protected": True}
+                      "console": service.adapter.status(), "protected": True,
+                      "startingConditions": service.starting_conditions()}
             if "pickerManifest" in config:
                 status["pickerManifest"] = config["pickerManifest"]
             emit(status)
@@ -1064,7 +1132,10 @@ def main():
     journal = Journal(STATE, owner=0)
     with os.fdopen(os.open(Path(STATE) / "broker.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        service = Service(journal, NativeAdapter(config), config["policy"], config["runner"])
+        checkpoint = None
+        if config["policy"]["mode"] in {"books", "picker"}:
+            checkpoint = LoginCheckpoint(journal, lambda: local_login_identity(config["policy"]["uid"]))
+        service = Service(journal, NativeAdapter(config), config["policy"], config["runner"], login_checkpoint=checkpoint)
         path = Path(SOCKET_PATH)
         path.parent.mkdir(mode=0o755, exist_ok=True)
         directory = path.parent.lstat()

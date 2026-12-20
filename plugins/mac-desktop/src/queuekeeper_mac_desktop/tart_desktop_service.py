@@ -85,6 +85,28 @@ def verify_materials(recipe, materials):
         raise ValueError("review the approved offline desktop service payload and installer")
 
 
+def starting_conditions(mode, observed):
+    # Old pinned brokers do not report this diagnostic. Their existing
+    # independent reservation checks still apply; missing evidence is unknown.
+    unknown = {"brokerLease": "unknown", "loginContinuity": "unknown", "applicationHistory": "unknown"}
+    if mode == "books":
+        unknown.update(booksAccount="unknown", booksSync="unknown", booksLibrary="unknown")
+    if mode == "picker":
+        unknown.update(documentsConsent="unknown", notificationSuppression="unknown", panelOwnership="unknown")
+    if observed is None:
+        return unknown
+    if (not isinstance(observed, dict) or set(observed) != set(unknown)
+            or observed["brokerLease"] not in ("no-lease-record", "restored", "unresolved")
+            or observed["loginContinuity"] not in ("matched", "changed", "unknown")
+            or any(observed[name] != "unknown" for name in unknown if name not in {"brokerLease", "loginContinuity"})):
+        raise ValueError("invalid protected desktop starting-condition evidence")
+    if observed["brokerLease"] != "no-lease-record":
+        raise ValueError("protected desktop broker already has a lease; prepare a new candidate or dispose of the clone")
+    if observed["loginContinuity"] == "changed":
+        raise ValueError("dedicated login differs from the protected broker checkpoint")
+    return observed
+
+
 def verify_guest(recipe, endpoint):
     service = approval(recipe["desktopService"])
     challenge = os.urandom(16).hex()
@@ -99,7 +121,10 @@ def verify_guest(recipe, endpoint):
                           pythonSha256=service["pythonSha256"], agentSha256=service["agentSha256"])
     if recipe["desktop"]["mode"] == "picker":
         guest_desktop.require(reply, pickerManifest=recipe["pickerArtifact"]["manifest"])
-    return reply.get("console")
+    console = reply.get("console")
+    if not isinstance(console, dict):
+        raise ValueError("protected desktop console diagnostics unavailable")
+    return {**console, "startingConditions": starting_conditions(recipe["desktop"]["mode"], reply.get("startingConditions"))}
 
 
 def main():

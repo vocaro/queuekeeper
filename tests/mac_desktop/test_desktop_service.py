@@ -176,7 +176,17 @@ class ServiceTest(unittest.TestCase):
                            python={"sha256": approval["pythonSha256"]})
         status = tart_desktop_service.verify_guest(self.recipe, self.endpoint)
         self.assertEqual(status["testConsole"], "confirmed")
+        self.assertEqual(status["startingConditions"], {"brokerLease": "no-lease-record", "loginContinuity": "unknown",
+                                                         "applicationHistory": "unknown"})
         self.assertIsNone(self.journal.load())
+        # A captured authentic status is not evidence for a subsequent request.
+        replay = self.endpoint([], data=broker.canonical(broker.seal(KEY, {"operation": "status", "challenge": "f" * 32})))
+        with self.assertRaises(ValueError):
+            tart_desktop_service.verify_guest(self.recipe, lambda *args, **kwargs: replay)
+        self.journal.save({"phase": "restored"})
+        self.service = broker.Service(self.journal, self.console, self.recipe["desktop"], self.runner)
+        with self.assertRaisesRegex(ValueError, "already has a lease"):
+            tart_desktop_service.verify_guest(self.recipe, self.endpoint)
         self.config["serviceSha256"] = "0" * 64
         with self.assertRaises(ValueError):
             tart_desktop_service.verify_guest(self.recipe, self.endpoint)

@@ -2006,6 +2006,63 @@ be read. Until the Books guard can establish the intended book and safe
 navigation, that decision cannot publish qualified speech. See Apple's
 [VoiceOver last spoken phrase guide](https://support.apple.com/guide/voiceover/repeat-copy-or-save-the-last-spoken-phrase-vo2725/mac).
 
+##### First-use evidence in a fresh offline desktop candidate
+
+The fresh-provisioning history attests to an approved restore image, a
+continuous sequence of stopped-generation fingerprints, the material offered
+during an attended disconnected boot, and scoped runner observations. It does
+not record each action taken during the attended boot. Two separately reviewed
+stopped generations can both verify, with different disk digests and identical
+scoped facts, although one has already imported a synthetic book or launched
+the picker. The digest detects later modification of that specific generation.
+It cannot explain what occurred before it was measured. `mac_desktop.test_desktop_first_use`
+passes both synthetic histories through the production verifier and exercises
+incomplete preparation, a mismatched generation and the protected refusals.
+
+The protected broker now reports `startingConditions` in authenticated status.
+`brokerLease` is `no-lease-record`, `restored` or `unresolved`. The first value
+means the protected broker has no durable reservation record. It cannot attest
+to launches or imports outside the broker. A restored or unresolved record
+refuses preparation or another attempt before workload. A fresh challenge and
+the existing pinned artifact and HMAC checks prevent reuse of a captured status.
+
+For Books and picker the broker also checkpoints the local `qk-test` directory
+record GUID, numeric UID and private home directory identity (inode and creation
+time) in root-owned `login.json` on its first observed startup. The status
+reports `loginContinuity` as `matched`, `changed` or `unknown`, never publishes
+the raw identifiers, and refuses a changed identity before reservation. A missing
+or unreadable observation is unknown; a checkpoint is never retroactively
+established after a recorded lease. The marker measures continuity since the
+checkpoint, including a possible restart, rather than proving account creation or
+first login. The supported directory GUID identifies the account record; it does
+not describe its contents. Creating a new standard user establishes a distinct
+account, but Migration Assistant can also bring over application data, accounts,
+and settings. See [Open Directory GUID](https://developer.apple.com/documentation/opendirectory/kodattributetypeguid),
+[standard local accounts](https://support.apple.com/guide/mac-help/mchl3e281fc9/mac)
+and [Migration Assistant](https://support.apple.com/guide/mac-help/mh27921/mac).
+
+The status intentionally reports `applicationHistory: unknown` and the distinct
+app-specific unknown facts even when login continuity matches and no lease exists.
+Earlier pinned brokers lack this scoped diagnostic and thus report unknown for
+it. The staging result and per-attempt private journal carry the sanitized
+`desktopStartingConditions`. These observations do not change profile selection,
+strict mode, fresh-provisioning eligibility, or the required guarded probe used
+by qualification and doctor.
+
+| Starting condition | Books evidence needed | Picker evidence needed |
+| --- | --- | --- |
+| No prior use | Controlled creation of the administrator and separate fresh test account, no sign-in, migration or imported data, and independently recorded first launch. A new name, UID, GUID or empty-looking library alone cannot establish import history. | A previously unused approved app identity and a separately created test login, with an independently recorded first broker-controlled launch. The current fixed bundle can be launched during attended setup or from another copy. |
+| App state | Independent evidence of both sync settings, signed-out account, and complete library. Offline operation prevents network sync during the test; it does not establish whether sync settings are enabled or existing local data is present. | Independent undetermined per-app Documents consent, grant-free notification suppression, and responsible remote-panel ownership. Prior app launch or copied settings can change the consent state without leaving a broker lease. |
+| Observable behavior | An actual verified synthetic import, intended book/window, and new VoiceOver publication tied to observed navigation. This requires an independently established starting condition. | Actual Documents cancellation and exact scratch selection, with the guard and no privacy grant. Panel completion can describe the tested action, while the pre-existing OS consent value remains unknown. |
+
+The native Books reservation still refuses before staging, and native picker
+reservation still refuses before launching the fixture. A narrower claim about
+an isolated synthetic book or a first broker-controlled panel interaction would
+need a separately approved profile and lane assurance, a new valid qualification
+and independent runtime observations. Neither profile is enabled by the
+checkpoint. The operator guide's experiment is needed to find out which of those
+observations the target OS exposes safely.
+
 Use `mac_desktop.test_tart_picker`, `mac_desktop.test_desktop_native`,
 `mac_desktop.test_desktop_service` and `mac_desktop.test_desktop_install` for
 compiled native code, real private scratch operations, challenged picker
