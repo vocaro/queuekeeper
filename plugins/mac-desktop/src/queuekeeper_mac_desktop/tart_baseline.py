@@ -17,7 +17,7 @@ import uuid
 import sys
 
 from queuekeeper import isolated_wire as wire, offload_host as host, remote, resources
-from . import guest_desktop, tart_host as tart, tart_runner
+from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
@@ -144,6 +144,10 @@ class GuestAgentUnavailable(ValueError):
     pass
 
 
+class GuestPrerequisiteUnavailable(ValueError):
+    pass
+
+
 class GuestStopUncertain(ValueError):
     pass
 
@@ -201,6 +205,8 @@ class Baselines:
                 "template": source, "storage": str(self.storage)}
         try: recipe = recipe_at(self.registry.path.parent, profile)
         except ValueError as error: return dict(plan, action="pending", reason=str(error))
+        if recipe["runnerVersion"] == tart_runner.RETIRED_RUNNER_VERSION:
+            return dict(plan, action="pending", reason="build and approve the current shipped CLI runner; the earlier observer is retired")
         plan.update(recipeId=tart.plan_id(recipe), registrationRevision=item["revision"] if item else None,
                     network=recipe["contract"]["network"], accountState=recipe["accountState"],
                     guiGrants=recipe["guiGrants"], osBuild=recipe["osBuild"], xcodeBuild=recipe["xcodeBuild"],
@@ -270,20 +276,52 @@ class Baselines:
             return dict(plan, action="pending", reason="Tart lacks guest isolation switches")
         identity = self.inspect(installation, source)
         plan["baselineId"] = identity
-        if request.get("stage"):
+        if request.get("stage") or request.get("bootstrap"):
             if not self.managed_origin(source, profile):
-                return dict(plan, action="pending", reason="runner staging requires a QK-owned stopped candidate")
+                return dict(plan, action="pending", reason="guest preparation requires a QK-owned stopped candidate")
             if any(registration["source"] == source and registration["verifiedAt"]
                    for registration in data["registrations"] if registration["provider"] == "tart"):
                 return dict(plan, action="pending", reason="prepare a separate candidate before modifying a ready baseline")
             if (recipe["runnerVersion"] != tart_runner.RUNNER_VERSION or recipe["runnerPath"] != tart_runner.GUEST_PATH
                     or plan["network"] != "none" or recipe["contract"]["gui"]):
                 return dict(plan, action="pending", reason="runner staging supports the pinned command-line runner and disconnected profile")
+            if request.get("bootstrap"):
+                if "--dir" not in installation["runOptions"]:
+                    return dict(plan, action="pending", reason="Tart lacks the attended read-only directory delivery option")
+                try:
+                    host_major = int(tool["platform"]["macOS"].split(".")[0])
+                    guest_major = int(recipe["contract"]["os"].removeprefix("macos-").split(".")[0])
+                except (KeyError, TypeError, ValueError):
+                    return dict(plan, action="pending", reason="cannot confirm macOS compatibility for offline bootstrap")
+                if min(host_major, guest_major) < 13:
+                    return dict(plan, action="pending", reason="offline directory delivery requires macOS 13 or newer on host and guest; use attended manual preparation")
+                if self.bootstrap_path(source).exists() or self.bootstrap_path(source).is_symlink():
+                    return dict(plan, action="pending", reason="offline staging directory needs operator reconciliation")
+                try:
+                    artifacts = tart_bootstrap.approved(self.registry.path.parent, profile)
+                except ValueError as error:
+                    return dict(plan, action="pending", reason=str(error))
+                files = tart_bootstrap.public(artifacts)
+                required = sum(entry["size"] for entry in files.values())
+                storage = self.tool.root if self.tool.root.exists() else self.registry.path.parent
+                if shutil.disk_usage(storage).free < required + (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
+                    return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
+                return dict(plan, action="bootstrap", artifacts=files,
+                            reason="attended guest setup on this Mac; shut down the candidate when finished")
             try:
                 artifact = self.runner_artifact(recipe)
             except (OSError, ValueError):
                 return dict(plan, action="pending", reason="build the pinned runner artifact on this Mac and approve its digest")
-            return dict(plan, action="stage", artifactSha256=hashlib.sha256(artifact).hexdigest())
+            origin = self.managed_origin(source, profile)
+            if not origin:
+                return dict(plan, action="pending", reason="managed candidate ownership changed")
+            if "bootstrapArtifacts" in origin and not tart_bootstrap.valid_public(origin["bootstrapArtifacts"]):
+                return dict(plan, action="pending", reason="offline bootstrap evidence is incomplete; review a new attended bootstrap")
+            manifest = self.registry.path.parent / "tart-baselines" / (profile + "-bootstrap.json")
+            if (manifest.exists() or manifest.is_symlink()) and not origin.get("bootstrapArtifacts"):
+                return dict(plan, action="pending", reason="complete the approved attended --prepare-bootstrap before staging")
+            return dict(plan, action="stage", artifactSha256=hashlib.sha256(artifact).hexdigest(),
+                        bootstrapArtifacts=origin.get("bootstrapArtifacts"))
         if request.get("prepare"):
             provenance = {"template": source, "baselineId": identity}
             name = "qk-base-" + profile + "-" + tart.plan_id(
@@ -300,6 +338,8 @@ class Baselines:
             return dict(plan, action="pending", reason="baseline drift; approve a new template generation")
         if item and item["source"] == source and item["baselineId"] == identity and item.get("baseline", {}).get("recipeId") == plan["recipeId"] and item["verifiedAt"]:
             return dict(plan, action="ready")
+        if recipe["runnerVersion"] == tart_runner.RUNNER_VERSION:
+            plan["qualificationLimit"] = tart_runner.QUALIFICATION_LIMIT
         return dict(plan, action="qualify")
 
     def origin_path(self, name):
@@ -325,7 +365,7 @@ class Baselines:
                 raise ValueError("registration changed before baseline setup")
             if item and item.get("doctorReplacement"):
                 raise ValueError("registration has a pending doctor replacement")
-            if plan["action"] == "stage" and any(
+            if plan["action"] in ("stage", "bootstrap") and any(
                     registration["source"] == name and registration["verifiedAt"]
                     for registration in data["registrations"] if registration["provider"] == "tart"):
                 raise ValueError("candidate became a ready baseline")
@@ -338,7 +378,8 @@ class Baselines:
                                              "cost": plan["cost"], "model": admission.model,
                                              "owner": host.environment_supervisor(), "storage": str(self.storage),
                                              "network": plan["network"], "image": plan.get("image"),
-                                             "recipeId": plan["recipeId"], "identity": None}}
+                                             "recipeId": plan["recipeId"], "identity": None,
+                                             **({"bootstrapDirectory": None} if plan["action"] == "bootstrap" else {})}}
             marker = self.registry.path.parent / host.BASELINE_SETUP_MARKER
             with marker.open("ab") as stream: os.fsync(stream.fileno())
 
@@ -398,6 +439,7 @@ class Baselines:
             if plan["action"] == "create": return self.create(plan, admission)
             if plan["action"] == "copy": return self.copy_candidate(plan, admission)
             if plan["action"] == "stage": return self.stage_runner(plan, recipe, admission)
+            if plan["action"] == "bootstrap": return self.bootstrap(plan, admission)
             return self.qualify(plan, recipe, admission)
 
     def recovery_plan(self, request):
@@ -415,6 +457,12 @@ class Baselines:
         if not boot or boot == item["owner"]["boot"]:
             return dict(plan, action="pending", reason="the interrupted setup's outstanding operations cannot be fenced")
         plan["boot"] = boot
+        if "bootstrapDirectory" in item:
+            staged = self.bootstrap_path(name)
+            if staged.exists() or staged.is_symlink():
+                if not self.bootstrap_owned(name, item["bootstrapDirectory"]):
+                    return dict(plan, action="pending", reason="offline staging directory identity is uncertain")
+                plan["bootstrapDirectory"] = item["bootstrapDirectory"]
         path = self.vm(name)
         if path.is_symlink(): return dict(plan, action="pending", reason="the setup resource became a symlink")
         if not path.exists():
@@ -453,6 +501,8 @@ class Baselines:
                 self.cli(plan["installation"], "delete", name)
                 if self.vm(name).exists() or self.vm(name).is_symlink():
                     raise ValueError("probe removal could not be confirmed")
+            if "bootstrapDirectory" in plan:
+                self.remove_bootstrap(name, plan["bootstrapDirectory"])
             self.clear(name)
         return self.recovery_plan(request)
 
@@ -509,12 +559,157 @@ class Baselines:
         self.clear(name, plan, pending=True)
         return dict(plan, action="attended")
 
+    def write_origin(self, name, origin):
+        destination = self.origin_path(name)
+        with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, prefix=".origin-", delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(origin, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.replace(temporary, destination)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def bootstrap_path(self, name):
+        return self.tool.root / ("bootstrap-" + name)
+
+    def bootstrap_owned(self, name, expected):
+        path = self.bootstrap_path(name)
+        try:
+            info = path.lstat()
+        except OSError:
+            return False
+        return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+                and expected == [info.st_dev, info.st_ino])
+
+    def remove_bootstrap(self, name, expected):
+        if not self.bootstrap_owned(name, expected):
+            raise ValueError("offline staging ownership is uncertain; reservation retained")
+        shutil.rmtree(self.bootstrap_path(name))
+
+    def operator_console(self):
+        return os.stat("/dev/console").st_uid == os.getuid()
+
+    def bootstrap(self, plan, admission):
+        """Attended, disconnected setup of an owned candidate, before guest RPC exists."""
+        name, installation = plan["template"], plan["installation"]
+        if not self.operator_console():
+            raise ValueError("apply attended bootstrap from the receiving Mac's operator console")
+        artifacts = tart_bootstrap.approved(self.registry.path.parent, plan["profile"])
+        if tart_bootstrap.public(artifacts) != plan["artifacts"]:
+            raise ValueError("bootstrap artifact approval changed")
+        origin = self.managed_origin(name, plan["profile"])
+        if not origin or self.inspect(installation, name) != plan["baselineId"]:
+            raise ValueError("managed candidate changed before attended bootstrap")
+        self.record(plan, admission, name)
+        self.created(name)
+        if self.managed_origin(name, plan["profile"]) != origin or self.inspect(installation, name) != plan["baselineId"]:
+            raise ValueError("managed candidate changed during setup; reservation retained")
+        path = self.bootstrap_path(name)
+        if ":" in str(path):
+            raise ValueError("unsupported offline staging path; reservation retained")
+        path.mkdir(mode=0o700)
+        info = path.lstat()
+        identity = [info.st_dev, info.st_ino]
+        with self.registry._changing() as data:
+            data["baselineSetups"][name]["bootstrapDirectory"] = identity
+        uncertain = False
+        try:
+            tart_bootstrap.stage(artifacts, path)
+            if not self.bootstrap_owned(name, identity):
+                raise ValueError("offline staging directory changed")
+            self.attended_guest(plan, name, path)
+            self.info(installation, name)
+            if self.managed_origin(name, plan["profile"]) != origin:
+                raise ValueError("managed candidate ownership changed")
+            self.write_origin(name, dict(origin, bootstrapArtifacts=plan["artifacts"]))
+            origin = self.managed_origin(name, plan["profile"])
+            if not origin: raise ValueError("managed candidate ownership changed")
+            result = dict(plan, action="attended", reason="candidate stopped; review a fresh --prepare-runner plan")
+        except GuestStopUncertain:
+            uncertain = True
+            raise
+        finally:
+            if not uncertain:
+                if not origin or self.managed_origin(name, plan["profile"]) != origin:
+                    raise ValueError("managed candidate ownership changed; reservation retained")
+                self.info(installation, name)
+                self.remove_bootstrap(name, identity)
+                self.clear(name)
+        return result
+
+    def attended_guest(self, plan, name, directory):
+        installation = plan["installation"]
+        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        with left, right:
+            child = subprocess.Popen([installation["executable"], "run", name, "--no-audio", "--no-usb-accessories",
+                                     "--no-clipboard", "--net-fd", str(left.fileno()),
+                                     "--dir=bootstrap:" + str(directory) + ":ro"],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     pass_fds=(left.fileno(),), env={**os.environ, "TART_HOME": str(self.storage)})
+            try:
+                if child.wait(timeout=7200):
+                    raise ValueError("attended VM boot did not complete")
+            except subprocess.TimeoutExpired:
+                raise ValueError("attended setup window expired; review a new plan after shutdown") from None
+            finally:
+                if child.poll() is None:
+                    try:
+                        self.cli(installation, "stop", name, timeout=60)
+                        child.wait(timeout=60)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        raise GuestStopUncertain("attended guest may still be running; reservation retained") from None
+
     def runner_artifact(self, recipe):
         path = self.registry.path.parent / "tart-baselines" / tart_runner.RUNNER_VERSION
         data = tart_runner.artifact_bytes(path)
         if hashlib.sha256(data).hexdigest() != recipe["runnerSha256"]:
             raise ValueError("guest runner artifact digest differs from the approved recipe")
         return data
+
+    def check_bootstrap(self, guest, plan, recipe):
+        try:
+            uid = guest("/usr/bin/id", "-u")
+            groups = guest("/usr/bin/id", "-Gn").split()
+            name = guest("/usr/bin/id", "-un")
+        except ValueError:
+            raise GuestPrerequisiteUnavailable("configure the guest agent to run as the standard qk-test login") from None
+        if not uid.isdecimal() or int(uid) < 501 or not groups or {"wheel", "admin"} & set(groups) or name != "qk-test":
+            raise GuestPrerequisiteUnavailable("configure the guest agent to run as the standard qk-test login")
+        if materials := plan.get("bootstrapArtifacts"):
+            for filename, path in ((tart_bootstrap.FILES["agent"], tart_bootstrap.AGENT_PATH),
+                                   (tart_bootstrap.DAEMON_NAME, "/Library/LaunchDaemons/" + tart_bootstrap.DAEMON_NAME)):
+                try:
+                    digest = guest("/usr/bin/shasum", "-a", "256", path).split()[0]
+                except (IndexError, ValueError):
+                    raise GuestPrerequisiteUnavailable("install the reviewed RPC-only agent and launch daemon in the candidate") from None
+                if digest != materials.get(filename, {}).get("sha256"):
+                    raise GuestPrerequisiteUnavailable("installed guest agent or daemon differs from the reviewed offline artifacts")
+        python = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", "python3", "-I"]
+        try:
+            current = guest(*python, "-c", "import sys; print(sys.version_info >= (3, 14))")
+        except ValueError:
+            current = None
+        if current != "True":
+            raise GuestPrerequisiteUnavailable("install Python 3.14 or newer in the guest, then shut down and review a new plan")
+        try:
+            os_build = guest("/usr/bin/sw_vers", "-buildVersion")
+            os_version = guest("/usr/bin/sw_vers", "-productVersion")
+        except ValueError:
+            raise GuestPrerequisiteUnavailable("confirm the approved macOS build inside the candidate") from None
+        if os_build != recipe["osBuild"] or os_version.removesuffix(".0") != recipe["contract"]["os"][6:].removesuffix(".0"):
+            raise GuestPrerequisiteUnavailable("candidate macOS build differs from the approved recipe")
+        xcode = recipe["xcodePath"] + "/Contents/Developer/usr/bin/xcodebuild"
+        try:
+            lines = guest(xcode, "-version").splitlines()
+            guest(xcode, "-checkFirstLaunchStatus")
+        except ValueError:
+            raise GuestPrerequisiteUnavailable("install the approved Xcode and complete its first launch and licensing in the candidate") from None
+        if ("Build version " + recipe["xcodeBuild"] not in lines or
+                "Xcode " + recipe["contract"]["toolchain"].removeprefix("xcode-") not in lines):
+            raise GuestPrerequisiteUnavailable("installed Xcode build differs from the approved recipe")
+        return python
 
     def stage_runner(self, plan, recipe, admission):
         name = plan["template"]
@@ -530,14 +725,7 @@ class Baselines:
         uncertain = False
         try:
             with self.running_guest(plan, name) as guest:
-                uid = guest("/usr/bin/id", "-u")
-                groups = guest("/usr/bin/id", "-Gn").split()
-                if (not uid.isdecimal() or int(uid) < 501 or not groups or {"wheel", "admin"} & set(groups)
-                        or guest("/usr/bin/id", "-un") != "qk-test"):
-                    raise ValueError("configure the guest agent to run as the standard qk-test login")
-                python = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", "python3", "-I"]
-                if guest(*python, "-c", "import sys; print(sys.version_info >= (3, 14))") != "True":
-                    raise ValueError("install Python 3.14 or newer in the guest before staging")
+                python = self.check_bootstrap(guest, plan, recipe)
                 result = wire.call([installation["executable"], "exec", "-i", name, *python, "-c",
                                     tart_runner.STAGE, recipe["runnerSha256"]], data=data, timeout=60,
                                    limit=65536, env={**os.environ, "TART_HOME": str(self.storage)})
@@ -546,9 +734,17 @@ class Baselines:
                 if not guest("/usr/bin/shasum", "-a", "256", recipe["runnerPath"]).startswith(recipe["runnerSha256"] + " "):
                     raise ValueError("installed guest runner digest mismatch")
                 tart_runner.check_executable(guest, recipe["runnerPath"])
-            result = dict(plan, action="attended", reason="runner staged; qualify this stopped candidate with --from-template")
+                diagnostics = tart_runner.diagnostic(guest(recipe["runnerPath"], "baseline-diagnostics"))
+                if diagnostics["testIdentity"] != "confirmed":
+                    raise GuestPrerequisiteUnavailable("guest runner could not verify the local standard test identity")
+                if plan.get("bootstrapArtifacts") and diagnostics["transportParent"] != "confirmed":
+                    raise GuestPrerequisiteUnavailable("the reviewed RPC-only guest agent is not the observed runner parent")
+            result = dict(plan, action="attended", diagnostics=diagnostics,
+                          reason="runner staged; scoped diagnostics are not guest-wide qualification")
+        except GuestPrerequisiteUnavailable as error:
+            result = dict(plan, action="attended", reason=str(error))
         except GuestAgentUnavailable:
-            result = dict(plan, action="attended", reason="install or start the guest agent in the standard test login, then review a new --prepare-runner plan")
+            result = dict(plan, action="attended", reason="guest agent absent; use --prepare-bootstrap on the receiving Mac, then review a new --prepare-runner plan")
         except GuestStopUncertain:
             uncertain = True
             raise
@@ -705,10 +901,12 @@ class Baselines:
 def setup(request):
     host.environment_operator()
     fields = {"parentId", "profile", "ipsw", "template", "network", "recover", "planId"}
-    if (not isinstance(request, dict) or not fields <= set(request) <= fields | {"prepare", "stage"} or
+    if (not isinstance(request, dict) or not fields <= set(request) <= fields | {"prepare", "stage", "bootstrap"} or
             type(request.get("prepare", False)) is not bool or type(request.get("stage", False)) is not bool or
-            (request.get("prepare") and request.get("stage")) or
-            ((request.get("prepare") or request.get("stage")) and (request["recover"] or request["ipsw"] is not None)) or
+            type(request.get("bootstrap", False)) is not bool or
+            sum(request.get(key, False) for key in ("prepare", "stage", "bootstrap")) > 1 or
+            (any(request.get(key) for key in ("prepare", "stage", "bootstrap")) and
+             (request["recover"] or request["ipsw"] is not None)) or
             not request["parentId"] or request["network"] not in (None, "none", "outbound") or
             type(request["recover"]) is not bool or
             not ((request["recover"] and request["ipsw"] is None and request["template"] is None) or

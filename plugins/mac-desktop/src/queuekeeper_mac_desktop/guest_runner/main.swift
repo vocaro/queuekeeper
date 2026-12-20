@@ -2,19 +2,18 @@
 // The host independently verifies the artifact and its disconnected link.
 import Foundation
 import Security
-import SQLite3
 import SystemConfiguration
 import Darwin
 
-let runnerVersion = "qk-cli-1"
+let runnerVersion = "qk-cli-2"
 let runnerProtocol = 1
 
 enum ProbeFailure: String, Error {
     case identity = "use the dedicated standard qk-test login"
-    case accounts = "confirm the dedicated guest has only the test login and its account store is accessible and empty"
-    case keychain = "confirm the login and system keychains are unlocked and contain no private keys"
-    case privacy = "confirm the privacy databases are accessible and contain no authorization entries"
-    case console = "log out the guest console before qualifying this CLI runner"
+    case accounts = "guest-wide personal accounts, data-protection keys and privacy grants cannot be verified through supported standard-login interfaces; inspect baseline-diagnostics"
+    case keychain = "guest-wide reusable signing keys are unobservable through the available keychain access groups"
+    case privacy = "guest-wide privacy grants are not observable through supported process-scoped interfaces"
+    case console = "the primary console observation cannot establish absence of other console sessions"
     case mounts = "remove guest filesystem shares and resolve unknown mounts"
     case network = "disconnect the guest network and remove non-link-local guest addresses"
 }
@@ -69,73 +68,18 @@ func standardIdentity() throws -> Bool {
           let entry = getpwuid(getuid()),
           String(cString: entry.pointee.pw_dir) == "/Users/qk-test" else { return false }
     let groups = try command("/usr/bin/id", ["-Gn"]).split(separator: " ")
-    return groups.contains("staff") && !groups.contains("admin") && !groups.contains("wheel")
+    let local = try command("/usr/bin/dscl", [".", "-read", "/Users/qk-test", "UniqueID", "NFSHomeDirectory"])
+    return standardRecord(uid: getuid(), groups: groups.map(String.init), local: local)
 }
 
-// Require an actual database and a recognized table. Missing or unreadable databases
-// and changed schema are unknown. Query only counts, never account names or grants.
-func databaseIdentity(_ path: String) -> [Int64]? {
-    var info = stat()
-    guard lstat(path, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), info.st_nlink == 1 else { return nil }
-    // An immutable read cannot see a WAL or journal. Refuse if either exists,
-    // if absence is uncertain, or if the database changes during the read.
-    for suffix in ["-wal", "-shm", "-journal"] {
-        var sidecar = stat()
-        guard lstat(path + suffix, &sidecar) != 0, errno == ENOENT else { return nil }
-    }
-    return [Int64(info.st_dev), Int64(info.st_ino), info.st_size,
-            Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec),
-            Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec)]
+func standardRecord(uid: uid_t, groups: [String], local: String) -> Bool {
+    let fields = local.split(separator: "\n").map(String.init)
+    return uid >= 501 && groups.contains("staff") && !groups.contains("admin") && !groups.contains("wheel")
+        && Set(fields) == Set(["UniqueID: " + String(uid), "NFSHomeDirectory: /Users/qk-test"])
+
 }
 
-func emptyTable(_ path: String, table: String) -> Bool? {
-    guard let before = databaseIdentity(path) else { return nil }
-    let address = URL(fileURLWithPath: path).absoluteString + "?immutable=1&mode=ro"
-    var database: OpaquePointer?
-    guard sqlite3_open_v2(address, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else {
-        sqlite3_close(database)
-        return nil
-    }
-    defer { sqlite3_close(database) }
-    var statement: OpaquePointer?
-    guard sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM " + table, -1, &statement, nil) == SQLITE_OK else {
-        return nil
-    }
-    defer { sqlite3_finalize(statement) }
-    guard sqlite3_step(statement) == SQLITE_ROW, sqlite3_column_type(statement, 0) == SQLITE_INTEGER else {
-        return nil
-    }
-    let empty = sqlite3_column_int64(statement, 0) == 0
-    guard sqlite3_step(statement) == SQLITE_DONE, databaseIdentity(path) == before else { return nil }
-    return empty
-}
-
-func accountsEmpty() -> Bool? {
-    // A standard process cannot prove the state of another interactive user's
-    // protected account store. A second local login is therefore unknown.
-    guard let users = try? command("/usr/bin/dscl", [".", "-list", "/Users", "UniqueID"]) else { return nil }
-    var foundTest = false
-    for line in users.split(separator: "\n") {
-        let fields = line.split(whereSeparator: \.isWhitespace)
-        guard fields.count == 2, let uid = Int(fields[1]) else { return nil }
-        if fields[0] == "qk-test" && uid == Int(getuid()) {
-            foundTest = true
-        } else if uid >= 501 && !(fields[0] == "nobody" && uid == 65534) {
-            return nil
-        }
-    }
-    guard foundTest else { return nil }
-    let directory = "/Users/qk-test/Library/Accounts"
-    guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return nil }
-    let databases = names.filter { $0.range(of: #"^Accounts[0-9]+\.sqlite$"#, options: .regularExpression) != nil }
-    guard !databases.isEmpty, names.filter({ $0.hasSuffix(".sqlite") }).count == databases.count else { return nil }
-    for database in databases {
-        guard emptyTable(directory + "/" + database, table: "ZACCOUNT") == true else { return nil }
-    }
-    return true
-}
-
-func keychainsEmpty() -> Bool? {
+func visibleFileKeysEmpty() -> Bool? {
     // Process-local suppression prevents a locked keychain from prompting for credentials.
     guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return nil }
     var searchList: CFArray?
@@ -170,43 +114,22 @@ func keychainsEmpty() -> Bool? {
         let found = SecItemCopyMatching(query as CFDictionary, &result)
         guard found == errSecItemNotFound else { return found == errSecSuccess ? false : nil }
     }
-    // The search list is configurable. Do not mistake an omitted login keychain
-    // or an unobservable local keychain store for evidence of absence.
+    // This conclusion is scoped to the actual search list and System
+    // keychain. A data-protection access group is a different security domain.
     let login = "/Users/qk-test/Library/Keychains"
-    let systemDirectory = "/Library/Keychains"
     guard inspected.contains(login + "/login.keychain-db") || inspected.contains(login + "/login.keychain"),
-          inspected.contains(systemDirectory + "/System.keychain") else { return nil }
-    for directory in [login, systemDirectory] {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return nil }
-        for name in names where name != ".DS_Store" {
-            let path = directory + "/" + name
-            // Data-protection keychains and additional, unobserved stores
-            // cannot be qualified through the file-keychain enumeration.
-            guard inspected.contains(path),
-                  let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-                  attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
-        }
-    }
+          inspected.contains("/Library/Keychains/System.keychain") else { return nil }
     return true
 }
 
-func privacyEmpty() -> Bool? {
-    let suffix = "/Library/Application Support/com.apple.TCC/TCC.db"
-    guard emptyTable("/Users/qk-test" + suffix, table: "access") == true,
-          emptyTable(suffix, table: "access") == true else { return nil }
-    return true
-}
-
-func consoleAbsent() -> Bool? {
-    // The loginwindow's console device belongs to root. A standard login must
-    // have no console ownership for this CLI probe.
-    var info = stat()
-    guard stat("/dev/console", &info) == 0 else { return nil }
-    guard info.st_uid == 0 else { return false }
+func primaryConsole() -> String {
     var uid: uid_t = 0
     var gid: gid_t = 0
-    guard let user = SCDynamicStoreCopyConsoleUser(nil, &uid, &gid) else { return nil }
-    return user as String == "loginwindow"
+    // Apple documents nil as either no user or an error, and this function
+    // says nothing about fast-switched or secondary consoles.
+    guard let user = SCDynamicStoreCopyConsoleUser(nil, &uid, &gid) else { return "unknown" }
+    if user as String == "loginwindow" { return "loginwindow" }
+    return "user-present"
 }
 
 func localMountsOnly() -> Bool? {
@@ -255,20 +178,72 @@ func noRoutableAddresses() -> Bool? {
     return sawLoopback ? true : nil
 }
 
-func measure() throws -> Observations {
-    guard try standardIdentity() else { throw ProbeFailure.identity }
-    return Observations(testIdentity: true, emptyAccounts: accountsEmpty(), emptyKeychains: keychainsEmpty(),
-                        emptyPrivacy: privacyEmpty(), noConsole: consoleAbsent(), localMounts: localMountsOnly(),
-                        disconnectedAddresses: noRoutableAddresses())
+func expectedTransportParent(_ path: String?) -> Bool? {
+    guard let path else { return nil }
+    return path == "/Library/Application Support/Queuekeeper/tart-guest-agent"
+}
+
+func transportParent() -> Bool? {
+    let parent = getppid()
+    guard parent > 1 else { return nil }
+    var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    let count = path.withUnsafeMutableBytes { proc_pidpath(parent, $0.baseAddress, UInt32($0.count)) }
+    guard count > 0, getppid() == parent else { return nil }
+    return path.withUnsafeBufferPointer { expectedTransportParent(String(cString: $0.baseAddress!)) }
+}
+
+struct NativeFacts {
+    var testIdentity: Bool?
+    var visibleFileKeysEmpty: Bool?
+    var primaryConsole: String
+    var localMounts: Bool?
+    var noRoutableAddresses: Bool?
+    var transportParent: Bool? = nil
+
+    func diagnostic() -> [String: Any] {
+        func status(_ measured: Bool?) -> String {
+            guard let measured else { return "unknown" }
+            return measured ? "confirmed" : "refused"
+        }
+        return ["runnerVersion": runnerVersion, "diagnosticProtocol": 1,
+                "testIdentity": status(testIdentity), "visibleFileKeysEmpty": status(visibleFileKeysEmpty),
+                "primaryConsole": primaryConsole, "localMounts": status(localMounts),
+                "noRoutableAddresses": status(noRoutableAddresses), "transportParent": status(transportParent),
+                "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
+                "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"]
+    }
+
+    func baseline() -> Observations {
+        // A standard login cannot enumerate other apps' data-protection
+        // keychains, guest-wide account stores or all privacy authorizations.
+        // A positive scoped measurement never substitutes for any of these.
+        Observations(testIdentity: testIdentity, emptyAccounts: nil, emptyKeychains: nil,
+                     emptyPrivacy: nil, noConsole: nil, localMounts: localMounts,
+                     disconnectedAddresses: noRoutableAddresses)
+    }
+}
+
+func measure() -> NativeFacts {
+    let standard = try? standardIdentity()
+    // Do not inspect keychains or other guest state under an unexpected user.
+    guard standard == true else {
+        return NativeFacts(testIdentity: standard, visibleFileKeysEmpty: nil, primaryConsole: "unknown",
+                           localMounts: nil, noRoutableAddresses: nil)
+    }
+    return NativeFacts(testIdentity: standard, visibleFileKeysEmpty: visibleFileKeysEmpty(),
+                       primaryConsole: primaryConsole(), localMounts: localMountsOnly(),
+                       noRoutableAddresses: noRoutableAddresses(), transportParent: transportParent())
 }
 
 #if !QK_RUNNER_TEST
 do {
-    guard CommandLine.arguments == [CommandLine.arguments[0], "baseline-probe"] else {
+    let operation = Array(CommandLine.arguments.dropFirst())
+    guard operation == ["baseline-probe"] || operation == ["baseline-diagnostics"] else {
         FileHandle.standardError.write(Data("unsupported guest runner operation\n".utf8))
         exit(2)
     }
-    let result = try measure().report()
+    let facts = measure()
+    let result = operation == ["baseline-probe"] ? try facts.baseline().report() : facts.diagnostic()
     let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     FileHandle.standardOutput.write(data + Data([10]))
 } catch let failure as ProbeFailure {

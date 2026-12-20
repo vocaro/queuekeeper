@@ -3742,12 +3742,15 @@ lanes continue to exit 78 until that provider can enforce the whole lane boundar
 
 #### Preparing the packaged command-line runner
 
-Queuekeeper includes the standalone `qk-cli-1` executable's Swift source. It can
+Queuekeeper includes the standalone `qk-cli-2` executable's Swift source. It can
 be built on the receiving Apple Silicon Mac using Xcode and installed through the
-private Tart guest-agent channel. There is no clean-user service or GUI service
-to install. The executable and preparation path have synthetic verification;
-the native account, keychain, privacy and console observations have yet to be
-qualified on a disposable Mac. The runner refuses observations it cannot establish.
+private Tart guest-agent channel. The command-line path requires neither a GUI
+login service nor the clean-user provider. The executable and preparation path
+have synthetic verification. The currently supported native APIs establish scoped
+facts, while guest-wide account, signing-key, privacy and console observations
+remain unavailable. The packaged runner therefore refuses qualification. The
+earlier `qk-cli-1` observer has been retired because its private database
+assumptions could not establish those facts.
 
 On the receiving Mac, from the Queuekeeper checkout, prepare a private artifact and
 recipe for an empty profile. Substitute the actual approved macOS and Xcode builds.
@@ -3758,7 +3761,7 @@ umask 077
 settings="$HOME/Library/Application Support/queuekeeper"
 mkdir -p "$settings/tart-baselines"
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-1" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-2" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --template cli-base \
   > "$settings/tart-baselines/cli-v1.json"
 ```
@@ -3781,30 +3784,129 @@ qk farm vm setup cli-v1 --host worker --prepare-template cli-base --apply PLAN_I
 For the restore path, omit `--template cli-base` when generating the initial recipe
 and use the earlier `--from-ipsw latest` or `--from-ipsw approved` commands instead.
 Both paths report the stopped managed candidate name. An imported original is
-never booted. Complete attended Setup Assistant or tool installation on the
-candidate only. Configure the guest agent to execute as the dedicated standard
-`qk-test` login with its home at `/Users/qk-test`. Install Python 3.14 or newer and
-the approved Xcode and complete any licensing steps inside the guest. Keep account
-credentials out of commands and receipts. If first boot or a tool requires an
-additional operator approval, stop and obtain it separately before proceeding.
+never booted. Update the private recipe's `template` to the generated candidate.
 
-After the candidate stops, update only the private recipe's `template` to its generated
-name. Review and apply the runner delivery plan:
+##### Attended offline bootstrap without a guest agent
+
+If the candidate lacks a working guest agent or tools, prepare the agent executable
+from an independently reviewed Tart Guest Agent release and, as needed, an approved
+local Python 3.14+ installer package and Apple Xcode archive. Obtain these outside
+Queuekeeper, using their respective vendor instructions. Review the artifact contents
+and independently confirm their digests. Queuekeeper never downloads these artifacts.
+Place the manifest in `tart-baselines/cli-v1-bootstrap.json` beside the mode-0600
+recipe on the receiving Mac. Set mode 0600 and substitute actual paths and SHA-256
+values. Python and Xcode may be omitted when already installed.
+
+```json
+{
+  "agent": {"path": "/private/operator/tart-guest-agent", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  "python": {"path": "/private/operator/python.pkg", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+  "xcode": {"path": "/private/operator/Xcode.xip", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+}
+```
+
+Review the plan from either Mac. Apply it from the receiving Mac's operator console,
+using `--host here` and a plan reviewed on that Mac:
+
+```sh
+qk farm vm setup cli-v1 --host here --prepare-bootstrap CANDIDATE --plan
+qk farm vm setup cli-v1 --host here --prepare-bootstrap CANDIDATE --apply PLAN_ID
+```
+
+The receiving Mac copies only the reviewed bytes into a private temporary directory
+and exposes that directory read-only during this explicitly attended boot. It opens
+the Tart guest window with a disconnected link and clipboard, USB and audio
+integrations disabled. Tart documents the read-only directory mount at
+`/Volumes/My Shared Files/bootstrap` on macOS 13 or newer on both host and guest.
+An earlier compatible guest can use attended manual preparation with a separately
+qualified runner. The setup journal charges the receiving Mac
+until the guest is stopped and the staging directory removed. No guest workload
+or qualification runs during this boot.
+
+Inside the candidate, complete Setup Assistant with a dedicated synthetic local
+administrator, leave Apple Account and Internet Accounts signed out, and create
+a separate standard `qk-test` account with home `/Users/qk-test`. Use only guest-local
+credentials entered interactively. Apple documents the first local user as an
+administrator and standard users as administrator-created accounts. Review the
+[account setup instructions](https://support.apple.com/en-ie/guide/mac-help/mchl3e281fc9/27/mac/27).
+
+In the guest's administrator Terminal, check the copied artifact hashes against the
+reviewed plan. Install the reviewed agent and the generated RPC-only launch daemon,
+which has the fixed `UserName` of `qk-test` and omits clipboard and disk-resize
+options. If the imported candidate already has a different active Tart guest agent,
+resolve its vendor-documented service configuration before installing this one.
+
+```sh
+media="/Volumes/My Shared Files/bootstrap"
+/usr/bin/shasum -a 256 "$media"/*
+sudo /usr/bin/install -d -o root -g wheel -m 0755 "/Library/Application Support/Queuekeeper"
+sudo /usr/bin/install -o root -g wheel -m 0755 "$media/tart-guest-agent" "/Library/Application Support/Queuekeeper/tart-guest-agent"
+sudo /usr/bin/install -o root -g wheel -m 0644 "$media/org.queuekeeper.tart-guest-rpc.plist" "/Library/LaunchDaemons/org.queuekeeper.tart-guest-rpc.plist"
+sudo /bin/launchctl bootstrap system "/Library/LaunchDaemons/org.queuekeeper.tart-guest-rpc.plist"
+```
+
+The upstream [Tart guest agent](https://github.com/openai/tart-guest-agent/blob/main/README.md)
+documents `--run-rpc` for network-independent `tart exec`. Apple's
+[launchd property list reference](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
+documents the identity assigned by `UserName`. The exact standard-user daemon
+behavior on each supported guest OS remains a pilot measurement.
+
+If Python is needed, verify the package's vendor signature and install it inside
+the guest, using the reviewed offline artifact.
+
+```sh
+/usr/sbin/pkgutil --check-signature "$media/python.pkg"
+sudo /usr/sbin/installer -pkg "$media/python.pkg" -target /
+```
+
+If Xcode is needed and the approved destination is empty, expand the reviewed
+Apple-signed XIP in a private guest directory and install the approved Xcode.
+Substitute the recipe's actual Xcode path as needed.
+
+```sh
+mkdir -m 700 "$HOME/qk-xcode-stage"
+cd "$HOME/qk-xcode-stage"
+/usr/bin/xip --expand "$media/Xcode.xip"
+test ! -e /Applications/Xcode.app && sudo /bin/mv Xcode.app /Applications/Xcode.app
+/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -version
+sudo /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -license
+sudo /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch
+```
+
+Complete the vendor prompts and licensing steps inside the guest; Queuekeeper
+does not accept licenses or send credentials. Apple documents
+`xcodebuild -runFirstLaunch` for installing required components. If the candidate
+needs additional network access or approval to complete setup, stop and obtain a
+separately approved provisioning process. Queuekeeper will never switch the
+candidate to a connected network. See [Xcode's component installation instructions](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components).
+
+Shut down the candidate and close its Tart window. A normal stop removes the
+read-only staging share and records the offered artifact identities as preparation
+evidence. It does not claim the tools are installed. If an interrupted stop cannot
+be verified, use `--recover-setup`; recovery retains the setup charge and the
+private staging directory until the old boot and concrete ownership are fenced.
+
+##### Verify the bootstrap and stage the runner
+
+Review and apply the runner delivery plan on the selected parent:
 
 ```sh
 qk farm vm setup cli-v1 --host worker --prepare-runner CANDIDATE --plan
 qk farm vm setup cli-v1 --host worker --prepare-runner CANDIDATE --apply PLAN_ID
 ```
 
-The parent takes exclusive admission and boots the owned candidate with a disconnected
-link and the guest integrations disabled. It checks the actual standard login and
-Python, sends the approved binary on the guest-agent socket, verifies the installed
-digest, system dependencies and code signature, and stops the candidate. It refuses
-to overwrite a different runner or mutate a ready baseline. If the guest agent is
-absent, the apply reports `attended`; install or start it inside the candidate,
-shut down and review a fresh plan. If an interrupted stop cannot be verified, use the
-earlier recovery procedure. Reapplying with a new reviewed plan and the same installed
-binary is safe.
+The parent takes exclusive admission and boots the owned candidate with a
+disconnected link, no shared directories, and the guest integrations disabled.
+It independently checks the actual standard login, approved OS and Xcode versions,
+Xcode first-launch status, and Python 3.14 or newer. After an attended bootstrap it
+also checks the installed agent and daemon digests. It sends the runner on the
+guest-agent socket, checks the installed digest, system dependencies and code
+signature, and reads the runner's scoped diagnostics. The diagnostics check the
+runner's direct parent path for the reviewed RPC agent as well. The candidate is
+stopped before the setup charge is released. An absent agent or missing prerequisite
+produces an attended reason. Review a fresh plan after resolving that step.
+Reapplying the same installed runner is safe, and a different installed artifact
+or ready baseline is protected from replacement.
 
 Qualification remains a separate disposable probe, which must pass before the
 candidate is registered as ready. Run the following from the sender or receiver:
@@ -3815,17 +3917,18 @@ qk farm vm setup cli-v1 --host worker --from-template CANDIDATE --apply PLAN_ID
 qk doctor --isolation --host worker --profile cli-v1 --probe
 ```
 
-The packaged runner currently recognizes only a narrow pre-consent CLI starting
-state. It refuses a second local interactive identity, unavailable or unfamiliar
-account stores, SQLite databases with outstanding journals, inaccessible privacy
-databases, an active console login, locked or unobservable keychain stores,
-unknown mounts and non-link-local guest addresses. These are genuine unresolved
-measurement limits on a typical freshly installed system. Do not change guest
-privacy protections or delete system evidence to make the probe pass. An
-unqualified candidate cannot run an isolated lane. The existing operator-supplied
-runner route remains available for separately verified profiles. Live qualification
-and the remaining native measurements are tracked in [#569](https://github.com/vocaro/queuekeeper/issues/569)
-and [#584](https://github.com/vocaro/queuekeeper/issues/584).
+The current packaged runner's `baseline-diagnostics` is a scoped observation
+report, not the baseline qualification protocol. It establishes what the local
+standard identity, visible file keychains, primary console, mounts and interface
+addresses can report. The guest-wide account, signing-key, privacy and complete
+console fields stay `unknown`. Under the existing contract `baseline-probe` will
+therefore refuse the candidate. The `--from-template` path still tests the exact
+pinned executable on a disposable clone and refuses to activate it. An unqualified
+candidate cannot run an isolated lane. The operator-supplied runner route remains
+available only for separately verified profiles that can establish the existing
+contract. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits)
+for the documented conflict and the decision required before this packaged
+workflow can be declared ready. Live qualification remains [#569](https://github.com/vocaro/queuekeeper/issues/569).
 
 #### Running a command-line lane in a disposable VM
 

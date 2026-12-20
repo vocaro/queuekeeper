@@ -83,6 +83,8 @@ class TartAttempts:
         if not item or not item.get('verifiedAt') or not item.get('baseline'):
             raise isolation.Unavailable('Tart profile needs stopped-baseline qualification')
         recipe = baseline.recipe_at(self.registry.path.parent, profile)
+        if recipe["runnerVersion"] == tart_runner.RETIRED_RUNNER_VERSION:
+            raise isolation.Unavailable("the earlier shipped CLI observer is retired; rebuild and requalify")
         if (item['contract'] != recipe['contract'] or item['source'] != recipe['template'] or
                 item['baseline'].get('recipeId') != tart.plan_id(recipe)):
             raise isolation.Unavailable('Tart profile recipe or generation changed; qualify again')
@@ -95,6 +97,8 @@ class TartAttempts:
                  item['source'] == source and item.get('verifiedAt') and item.get('baseline')]
         if not items: raise isolation.Unavailable('Tart source has no qualified baseline')
         item = items[0]
+        if any(other['baseline'].get('runnerVersion') == tart_runner.RETIRED_RUNNER_VERSION for other in items):
+            raise isolation.Unavailable('the earlier shipped CLI observer is retired; rebuild and requalify')
         if any((other['baselineId'], other['ownership']) != (item['baselineId'], item['ownership']) for other in items):
             raise isolation.Unavailable('Tart source has ambiguous baseline ownership')
         install = self.installation(item['profile'], item['contract']['network'])

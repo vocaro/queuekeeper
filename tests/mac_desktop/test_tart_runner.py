@@ -2,7 +2,6 @@
 import hashlib
 import json
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,15 +15,28 @@ class Runner(unittest.TestCase):
     def test_native_protocol_and_unknown_or_denied_observations(self):
         with tempfile.TemporaryDirectory(prefix="qk-runner-test-") as folder:
             root = Path(folder)
-            database = root / "accounts.sqlite"
-            with sqlite3.connect(database) as connection:
-                connection.execute("CREATE TABLE ZACCOUNT (id INTEGER)")
             main = root / "main.swift"
             main.write_text(runner.SOURCE.read_text() + '''
-let fixture = CommandLine.arguments[1]
-precondition(emptyTable(fixture, table: "ZACCOUNT") == true)
-precondition(emptyTable(fixture, table: "missing") == nil)
-precondition(emptyTable(fixture + ".missing", table: "ZACCOUNT") == nil)
+let local = "UniqueID: 502\\nNFSHomeDirectory: /Users/qk-test"
+precondition(standardRecord(uid: 502, groups: ["staff"], local: local))
+precondition(!standardRecord(uid: 502, groups: ["staff", "admin"], local: local))
+precondition(!standardRecord(uid: 501, groups: ["staff"], local: local))
+precondition(!standardRecord(uid: 502, groups: ["staff"], local: local + "\\nUnexpected: value"))
+precondition(expectedTransportParent(nil) == nil)
+precondition(expectedTransportParent("/Library/Application Support/Queuekeeper/tart-guest-agent") == true)
+precondition(expectedTransportParent("/usr/local/bin/tart-guest-agent") == false)
+let scoped = NativeFacts(testIdentity: true, visibleFileKeysEmpty: true, primaryConsole: "loginwindow",
+                         localMounts: true, noRoutableAddresses: true)
+let diagnostic = scoped.diagnostic()
+precondition(diagnostic["visibleFileKeysEmpty"] as? String == "confirmed")
+precondition(diagnostic["guestWideSigningKeys"] as? String == "unknown")
+precondition(diagnostic["guestWidePersonalAccounts"] as? String == "unknown")
+precondition(diagnostic["guestWidePrivacyGrants"] as? String == "unknown")
+precondition(diagnostic["allConsoleSessions"] as? String == "unknown")
+do {
+    _ = try scoped.baseline().report()
+    fatalError("scoped observations must not qualify guest-wide state")
+} catch ProbeFailure.accounts {}
 let clean = Observations(testIdentity: true, emptyAccounts: true, emptyKeychains: true,
                          emptyPrivacy: true, noConsole: true, localMounts: true, disconnectedAddresses: true)
 let fields: [WritableKeyPath<Observations, Bool?>] = [
@@ -47,7 +59,7 @@ print(String(decoding: result, as: UTF8.self))
             executable = root / "probe-fixture"
             subprocess.run(["/usr/bin/swiftc", "-D", "QK_RUNNER_TEST", str(main), "-o", str(executable)],
                            check=True, capture_output=True, timeout=host_isolation.stretched(120))
-            result = subprocess.run([str(executable), str(database)], check=True, capture_output=True, timeout=host_isolation.stretched(10))
+            result = subprocess.run([str(executable)], check=True, capture_output=True, timeout=host_isolation.stretched(10))
             self.assertEqual(json.loads(result.stdout), {
                 "runnerVersion": runner.RUNNER_VERSION, "runnerProtocol": 1, "accountState": "pre-consent",
                 "guiGrants": [], "gui": False, "network": "none", "personalAccounts": False,
@@ -96,5 +108,19 @@ print(String(decoding: result, as: UTF8.self))
         self.assertFalse(runner.system_dependencies(system.replace("/usr/lib/", "@rpath/")))
         self.assertFalse(runner.system_dependencies("runner:"))
         self.assertNotIn("private fixture", runner.refusal(b"private fixture"))
-        reason = "guest baseline: confirm the dedicated guest has only the test login and its account store is accessible and empty"
+        reason = "guest baseline: guest-wide personal accounts, data-protection keys and privacy grants cannot be verified through supported standard-login interfaces; inspect baseline-diagnostics"
         self.assertEqual(runner.refusal(reason.encode()), reason)
+
+
+    def test_diagnostics_cannot_assert_guest_wide_absence_or_return_raw_data(self):
+        observed = {"runnerVersion": runner.RUNNER_VERSION, "diagnosticProtocol": 1,
+                    "testIdentity": "confirmed", "visibleFileKeysEmpty": "confirmed",
+                    "primaryConsole": "loginwindow", "localMounts": "confirmed",
+                    "noRoutableAddresses": "confirmed", "transportParent": "confirmed",
+                    "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
+                    "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"}
+        self.assertEqual(runner.diagnostic(json.dumps(observed)), observed)
+        for change in ({"guestWideSigningKeys": "confirmed"}, {"primaryConsole": "private user"},
+                       {"credentials": "private fixture"}, {"diagnosticProtocol": True}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "unavailable or incompatible"):
+                runner.diagnostic(json.dumps(dict(observed, **change)))
