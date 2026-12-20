@@ -10,13 +10,22 @@ on landed Queuekeeper revisions. No live provider qualification is claimed.
 | --- | --- | --- |
 | Protected requirements, registration, planner, physical admission and durable ownership | `core.test_isolation`, `core.test_farm_environments`, `core.test_environment_placement`, `core.test_environment_attempts` | Provider-independent; real capacity and admission comparison pending |
 | Inspection, probe and recovery | `core.test_environment_doctor` (#568, `dff132bfa0a1`, 5,155 gate passes) | Actual provider probes and interrupted recovery pending |
-| Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561) | Actual Tart executable, archive and signing assessment pending |
+| Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561, `97678985f323`, 5,118 gate passes and one unrelated skip) | Actual Tart executable, archive and signing assessment pending |
 | Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | Earlier compatible macOS and macOS 27 first-boot capability pending; attended passwords |
 | Fresh account, isolation and retirement | `mac_desktop.test_clean_users` (#565, `5df95d9af259`, 5,190 gate passes) | Needs separately signed/deployed approved service and disposable unmanaged Mac; remote delivery and spares unavailable |
 | CLI VM, local/remote delivery, evidence and disposal | `core.test_isolated_execution`, `mac_desktop.test_tart_attempt` (#564, `ace205e4bc81`, 5,210 gate passes and one unrelated skip) | Needs approved Tart and pinned prepared baseline runner; disconnected networking only |
 | Queue selection, whole-lane retry, receipts and reuse prevention | `integration.test_merge_queue_isolation` (#566, `52e90c2e26bc`, 5,201 gate passes) | Real mixed gate, interruption and bisection pending |
 | Guest login, Books and pre-consent privacy picker | `mac_desktop.test_tart_attempt` (#567, `f4b44b76db76`, 5,235 gate passes) | Needs pinned console runner, separate baselines and dedicated physical comparison; hardware audio, timing and devices remain native |
 | Farm and historical view | #570 (`889af74f6986`, 5,161 gate passes), #571 (`d0d5ba44395f`, 5,223 gate passes) | Synthetic screenshot and scope checks completed; live Farm, Now, Codex, Claude, watch and post-disposal history comparison pending |
+
+## Integrated synthetic checks
+
+The #569 focused run passed 162 tests, zero skipped or unmeasured. It includes the
+native-only path, mixed worker routing with separate host receipts, the command-line
+boundary for both provider kinds with fresh attempt identities, all four local/remote
+registration combinations, planner/doctor agreement, explicit interrupted export
+recovery, provider-specific faults, and parsing the published configuration examples
+against the isolation schema. This run used fake providers and private test directories.
 
 ## Real measurement record
 

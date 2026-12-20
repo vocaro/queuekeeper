@@ -3782,22 +3782,52 @@ experimental lanes outside the queue until their pilot succeeds.
     "account": {"command": ["scripts/check-user"], "timeout": 120,
                 "isolation": {"kind": "clean-user", "profile": "cli-v1"}},
     "guest": {"command": ["scripts/check-vm"], "timeout": 120,
-              "isolation": {"kind": "clean-vm", "profile": "books-ui-v1"}}
+              "isolation": {"kind": "clean-vm", "profile": "cli-vm-v1"}}
   },
   "queue": {"lanes": ["gate", "account", "guest"]}
 }
 ```
 
-The profile names are just identifiers. Here `books-ui-v1` is a command-line contract
-without GUI grants. Use a distinct name for a later desktop contract. Provide executable
-scripts in the committed project. They should report a fixed known test count and check
-synthetic markers only.
+The profile names are identifiers. The `cli-vm-v1` contract has no GUI grants. Use a
+distinct name for a later desktop contract.
+
+For `scripts/check-user` and `scripts/check-vm`, use two copies of this executable
+Python script on the approved synthetic project. Substitute a unique comparison ID for
+`pilot-001` before committing. Use `scripts/unit` for a separate native-only unittest
+that does not create any state. Do not run the marker script directly on a personal Mac.
+
+```python
+#!/usr/bin/env python3
+from pathlib import Path
+import unittest
+
+
+class StartingState(unittest.TestCase):
+    def test_fresh_home(self):
+        marker = Path.home() / ".qk-isolation-pilot-001"
+        self.assertFalse(marker.exists(), "state from an earlier attempt")
+        with marker.open("x") as stream:
+            stream.write("synthetic fixture\n")
+        self.assertFalse(Path("fail-pilot").exists(), "deliberate pilot failure")
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+Commit the scripts and set their executable bits. Commit an empty `fail-pilot` file to
+exercise the first attempt's failure after writing the marker. Remove that file in the
+next commit and rerun. Both attempts should report one test, the first failing and the
+next passing. The latter would fail if the home marker were reused. For the system-scoped
+VM fixture, arrange a separate approved guest-only write and check of a unique synthetic
+file through the pilot harness, with no escalation by Queuekeeper. Record whether the
+system fixture check was supported; the home marker alone verifies user state.
 
 1. On the secondary Mac, follow [Tart discovery](#setting-up-tart-on-a-vm-host). Record
    the version of a manually installed Tart. Separately, if approved on equipment without
    Tart, exercise the direct archive plan and apply; record download, verification and
    activation times. Retain the external copy unchanged. Follow [baseline setup](#preparing-and-qualifying-a-tart-baseline)
-   using `books-ui-v1` and a prepared stopped command-line base with `network: none`.
+   using `cli-vm-v1` and a prepared stopped command-line base with `network: none`.
    Try an earlier compatible macOS; try assisted restore setup on macOS 27 only if the
    discovered host, guest and Tart support it. Record the actual combinations and whether
    first-boot support was detected. Password entry remains attended.
@@ -3806,7 +3836,7 @@ synthetic markers only.
    ```sh
    qk farm list --environments --json
    qk doctor --check-only --json
-   qk doctor --isolation --host worker --provider tart --profile books-ui-v1 --probe --json
+   qk doctor --isolation --host worker --provider tart --profile cli-vm-v1 --probe --json
    qk remote run --host worker guest
    ```
 
@@ -3851,9 +3881,9 @@ synthetic markers only.
    inspection before removal. For the VM example:
 
    ```sh
-   qk farm vm pause books-ui-v1 --host worker
-   qk doctor --isolation --host worker --provider tart --profile books-ui-v1 --check-only
-   qk farm vm remove books-ui-v1 --host worker
+   qk farm vm pause cli-vm-v1 --host worker
+   qk doctor --isolation --host worker --provider tart --profile cli-vm-v1 --check-only
+   qk farm vm remove cli-vm-v1 --host worker
    ```
 
    Repeat for the local registration and follow the clean-user service removal procedure
