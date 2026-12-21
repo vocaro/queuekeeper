@@ -1669,6 +1669,22 @@ from the non-root administrator. The RPC phase binds the authenticated account G
 and UID, refuses conflicting artifacts, and never reinstalls completed toolchain steps.
 Older stopped first-boot evidence remains valid without a new checkpoint.
 
+The optional `tart_guest_copy.py` builder compiles the reviewed GUI-user-only
+companion and shared bounded wire protocol. An explicit `copy-companion` manifest
+entry pins the reviewed source and binary; the native bootstrap plan stages them
+with a digest-checking Finder launcher and provenance record. Older evidence
+and profiles without a companion remain valid. The host connects to the original
+VM's existing virtio socket only after an explicit Copy click, uses a fresh
+challenge and a bounded acknowledgement/reply, and prompts the operator to press
+Command-C in the guest. The companion examines the guest pasteboard only during
+that one request, requires a changed `changeCount` and one plain-text item, and
+never writes a guest clipboard or installs a persistent service. The arm request carries a fresh salted exclusion digest, so the guest can refuse
+the generated credential before returning text without receiving its plaintext.
+The host accepts only the matching reply while focus and identity still hold, checks
+the exclusion again and never reads its pasteboard in this path. Tests exercise the wire
+format, stale or mismatched replies, limits, cancellation predicates, compiled
+companion refusal and offscreen layout without accessing a real clipboard.
+
 `Baselines.inspect` fingerprints the three private files of a standalone baseline
 and requires a stopped VM. The disposable qualification obtains exclusive physical
 host admission and checks the environment budget again. A pending baseline cannot

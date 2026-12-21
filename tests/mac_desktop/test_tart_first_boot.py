@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import host_isolation
-from queuekeeper_mac_desktop import tart_first_boot as first_boot, tart_bootstrap
+from queuekeeper_mac_desktop import tart_first_boot as first_boot, tart_bootstrap, tart_guest_copy
 
 
 class FirstBoot(unittest.TestCase):
@@ -63,7 +63,7 @@ class FirstBoot(unittest.TestCase):
 
     def test_helper_uses_only_private_signed_source_and_argv_has_no_credentials(self):
         expected = self.approval()
-        self.assertEqual(expected["sourceSha256"], hashlib.sha256(first_boot.SOURCE.read_bytes()).hexdigest())
+        self.assertEqual(expected["sourceSha256"], hashlib.sha256(first_boot.SOURCE.read_bytes() + b"\0" + first_boot.COPY_WIRE.read_bytes()).hexdigest())
         commands = []
 
         def command(argv, **options):
@@ -300,6 +300,78 @@ elif name == 'launchctl':
             self.assertEqual(operations.count('shutdown -h now'), 1)
             self.assertIn('sudo -u qk-admin ', operations)
 
+    def test_copy_wire_uses_bounded_fragmented_transport_without_clipboard(self):
+        if int(platform.mac_ver()[0].split(".")[0] or 0) < 27:
+            self.skipTest("the guest copy wire requires macOS 27")
+        sdk = subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"],
+                             capture_output=True, text=True, timeout=host_isolation.stretched(30))
+        if sdk.returncode or int(sdk.stdout.split(".")[0]) < 27:
+            self.skipTest("the guest copy wire requires the macOS 27 SDK")
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "fixture.swift"
+            binary = Path(temporary) / "fixture"
+            source.write_text('''import Darwin
+import Foundation
+@main struct Fixture {
+    @MainActor static func main() async throws {
+        var pair: [Int32] = [-1, -1]
+        precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        defer { close(pair[0]); close(pair[1]) }
+        let reader = SetupCopyWire(fd: pair[0]), writer = SetupCopyWire(fd: pair[1])
+        try reader.prepare(); try writer.prepare()
+        precondition(reader.awaitingRequestOnly())
+        let nonce = SetupCopy.nonce(), request = SetupCopy.request(nonce, credential: "synthetic-credential")!
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        let sender = Task { @MainActor in
+            try await writer.send(Data(request.prefix(3)), deadline: deadline)
+            try await Task.sleep(for: .milliseconds(40))
+            try await writer.send(Data(request.dropFirst(3)), deadline: deadline)
+        }
+        let received = try await reader.receive(request.count, deadline: deadline)
+        precondition(received == request)
+        try await sender.value
+        do {
+            _ = try await reader.receive(1, deadline: ProcessInfo.processInfo.systemUptime + 0.05)
+            preconditionFailure("expired read succeeded")
+        } catch CopyWireError.expired {}
+        let cancelled = Task { @MainActor in try await reader.receive(1, deadline: deadline) }
+        cancelled.cancel()
+        do { _ = try await cancelled.value; preconditionFailure("cancelled read succeeded") }
+        catch is CancellationError {}
+        do { _ = try await reader.receive(SetupCopy.maxBytes + SetupCopy.replySize + 1, deadline: deadline)
+            preconditionFailure("oversized read succeeded")
+        } catch CopyWireError.refused {}
+        shutdown(pair[1], SHUT_RDWR)
+        precondition(!reader.awaitingRequestOnly())
+        do { _ = try await reader.receive(1, deadline: deadline); preconditionFailure("closed read succeeded") }
+        catch CopyWireError.disconnected {}
+    }
+}
+''')
+            subprocess.run(["/usr/bin/swiftc", "-parse-as-library", "-target", "arm64-apple-macos27.0",
+                            str(first_boot.COPY_WIRE), str(source), "-o", str(binary)], check=True,
+                           capture_output=True, timeout=host_isolation.stretched(120))
+            result = subprocess.run([str(binary)], capture_output=True, timeout=host_isolation.stretched(10))
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+            self.assertFalse(result.stdout)
+
+    def test_optional_copy_companion_compiles_and_refuses_non_guest_invocation(self):
+        if int(platform.mac_ver()[0].split(".")[0] or 0) < 27:
+            self.skipTest("the guest copy companion requires macOS 27")
+        sdk = subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"],
+                             capture_output=True, text=True, timeout=host_isolation.stretched(30))
+        if sdk.returncode or int(sdk.stdout.split(".")[0]) < 27:
+            self.skipTest("the guest copy companion requires the macOS 27 SDK")
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / tart_guest_copy.NAME
+            approval = tart_guest_copy.build(binary)
+            self.assertEqual(approval['sourceSha256'], tart_guest_copy.source_digest())
+            self.assertEqual(approval['sha256'], hashlib.sha256(binary.read_bytes()).hexdigest())
+            result = subprocess.run([str(binary), "fixture-refusal"], capture_output=True,
+                                    timeout=host_isolation.stretched(10))
+            self.assertIn(b"Refused", result.stderr)
+            self.assertNotIn(b"Copy ready", result.stdout)
+
     def test_native_helper_compiles_refuses_missing_arguments_and_checks_controls(self):
         if int(platform.mac_ver()[0].split(".")[0] or 0) < 27:
             self.skipTest("native first boot requires macOS 27")
@@ -309,13 +381,13 @@ elif name == 'launchctl':
             self.skipTest("native first boot requires the macOS 27 SDK")
         with tempfile.TemporaryDirectory() as temporary:
             helper = Path(temporary) / "first-boot"
-            subprocess.run(["/usr/bin/swiftc", "-target", "arm64-apple-macos27.0", str(first_boot.SOURCE),
+            subprocess.run(["/usr/bin/swiftc", "-target", "arm64-apple-macos27.0", str(first_boot.SOURCE), str(first_boot.COPY_WIRE),
                             "-o", str(helper)], capture_output=True, check=True, timeout=host_isolation.stretched(120))
             result = subprocess.run([str(helper)], capture_output=True, timeout=host_isolation.stretched(10))
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
             subprocess.run(["/usr/bin/swiftc", "-D", "QK_TEST_FIRST_BOOT_CONTROLS", "-target",
-                            "arm64-apple-macos27.0", str(first_boot.SOURCE), "-o", str(helper)],
+                            "arm64-apple-macos27.0", str(first_boot.SOURCE), str(first_boot.COPY_WIRE), "-o", str(helper)],
                            capture_output=True, check=True, timeout=host_isolation.stretched(120))
             result = subprocess.run([str(helper)], capture_output=True, timeout=host_isolation.stretched(10))
             self.assertEqual(result.returncode, 0)

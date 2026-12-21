@@ -7,7 +7,7 @@ import plistlib
 import re
 import stat
 
-from . import tart_host as tart
+from . import tart_host as tart, tart_guest_copy
 
 AGENT_PATH = "/Library/Application Support/Queuekeeper/tart-guest-agent"
 DAEMON_NAME = "org.queuekeeper.tart-guest-rpc.plist"
@@ -18,6 +18,12 @@ CLI_INSTALLER = "install-cli.sh"
 CLI_SOURCE = Path(__file__).with_name("guest_first_boot") / CLI_INSTALLER
 CLI_LAUNCHER = "Install Queuekeeper CLI.command"
 CLI_LAUNCHER_SOURCE = CLI_SOURCE.with_name(CLI_LAUNCHER)
+COPY_KEY = "copy-companion"
+COPY_BINARY = tart_guest_copy.NAME
+COPY_LAUNCHER = "Enable Queuekeeper Copy.command"
+COPY_PROVENANCE = "qk-guest-copy-source.json"
+COPY_FILES = {COPY_BINARY, COPY_LAUNCHER, COPY_PROVENANCE}
+COPY_LAUNCHER_SOURCE = CLI_SOURCE.with_name(COPY_LAUNCHER)
 # The upstream agent's RPC-only mode supports launchd. UserName drops the
 # daemon to the dedicated standard account without requiring a GUI login.
 DAEMON = plistlib.dumps({
@@ -38,13 +44,14 @@ def approved(directory, profile):
                 or info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise ValueError()
         value = json.loads(path.read_text())
-        if not isinstance(value, dict) or not {"agent"} <= set(value) <= set(ALL_FILES):
+        if not isinstance(value, dict) or not {"agent"} <= set(value) <= set(ALL_FILES) | {COPY_KEY}:
             raise ValueError()
         if bool(set(value) & set(DESKTOP_FILES)) and not set(DESKTOP_FILES) <= set(value):
             raise ValueError()
         result = {}
         for key, entry in value.items():
-            if (not isinstance(entry, dict) or set(entry) != {"path", "sha256"}
+            fields = {"path", "sha256"} | ({"sourceSha256"} if key == COPY_KEY else set())
+            if (not isinstance(entry, dict) or set(entry) != fields
                     or not isinstance(entry["path"], str) or not isinstance(entry["sha256"], str)
                     or not re.fullmatch("[0-9a-f]{64}", entry["sha256"])):
                 raise ValueError()
@@ -64,6 +71,10 @@ def approved(directory, profile):
                     remaining -= len(block)
                 if stream.read(1) or checksum.hexdigest() != entry["sha256"] or identity(before) != identity(os.fstat(stream.fileno())):
                     raise ValueError()
+            if key == COPY_KEY:
+                if entry["sourceSha256"] != tart_guest_copy.source_digest():
+                    raise ValueError("copy companion source differs from the reviewed toolkit")
+                tart_guest_copy.verify_executable(source)
             result[key] = dict(entry, size=before.st_size)
         return result
     except (OSError, ValueError):
@@ -93,9 +104,19 @@ def cli_launcher(installer_sha256):
     return CLI_LAUNCHER_SOURCE.read_text().replace("@@INSTALLER_SHA256@@", installer_sha256).encode()
 
 
+def copy_materials(entry):
+    return {
+        COPY_LAUNCHER: COPY_LAUNCHER_SOURCE.read_text().replace("@@COPY_SHA256@@", entry["sha256"]).encode(),
+        COPY_PROVENANCE: (json.dumps({"sourceSha256": entry["sourceSha256"], "companionSha256": entry["sha256"]},
+                                    sort_keys=True) + "\n").encode(),
+    }
+
+
 def public(artifacts, *, cli=False):
+    if COPY_KEY in artifacts and not cli:
+        raise ValueError("copy companion requires provisioned native CLI bootstrap")
     files = {ALL_FILES[key]: {"sha256": entry["sha256"], "size": entry["size"]}
-             for key, entry in artifacts.items()} | {
+             for key, entry in artifacts.items() if key != COPY_KEY} | {
                  DAEMON_NAME: {"sha256": hashlib.sha256(DAEMON).hexdigest(), "size": len(DAEMON)}
              }
     if cli:
@@ -103,12 +124,17 @@ def public(artifacts, *, cli=False):
         files[CLI_INSTALLER] = {"sha256": hashlib.sha256(installer).hexdigest(), "size": len(installer)}
         launcher = cli_launcher(files[CLI_INSTALLER]["sha256"])
         files[CLI_LAUNCHER] = {"sha256": hashlib.sha256(launcher).hexdigest(), "size": len(launcher)}
+        if COPY_KEY in artifacts:
+            entry = artifacts[COPY_KEY]
+            files[COPY_BINARY] = {"sha256": entry["sha256"], "size": entry["size"]}
+            files.update({name: {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+                          for name, raw in copy_materials(entry).items()})
     return files
 
 
 def valid_public(value):
     if (not isinstance(value, dict) or not {FILES["agent"], DAEMON_NAME} <= set(value)
-            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER, CLI_LAUNCHER}):
+            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER, CLI_LAUNCHER} | COPY_FILES):
         return False
     desktop = set(value) & set(DESKTOP_FILES.values())
     if desktop and desktop != set(DESKTOP_FILES.values()):
@@ -119,6 +145,8 @@ def valid_public(value):
                and isinstance(entry["sha256"], str) and re.fullmatch("[0-9a-f]{64}", entry["sha256"])
                and type(entry["size"]) is int and entry["size"] > 0 for entry in value.values()):
         return False
+    if set(value) & COPY_FILES and (not COPY_FILES <= set(value) or CLI_LAUNCHER not in value or CLI_INSTALLER not in value):
+        return False
     if CLI_INSTALLER in value:
         # Historical evidence pins the script bytes that were offered; a newer
         # toolkit may ship a revised script, so only require its CLI materials.
@@ -128,9 +156,11 @@ def valid_public(value):
 
 def stage(artifacts, directory, *, cli=False):
     """Copy verified bytes into an exclusive, otherwise empty private directory."""
+    if COPY_KEY in artifacts and not cli:
+        raise ValueError("copy companion requires provisioned native CLI bootstrap")
     for key, entry in artifacts.items():
         source = Path(entry["path"])
-        destination = directory / ALL_FILES[key]
+        destination = directory / (COPY_BINARY if key == COPY_KEY else ALL_FILES[key])
         with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as incoming:
             before = os.fstat(incoming.fileno())
             if not private_artifact(before) or before.st_size != entry["size"]:
@@ -145,12 +175,22 @@ def stage(artifacts, directory, *, cli=False):
             if (incoming.read(1) or identity(before) != identity(os.fstat(incoming.fileno()))
                     or tart.digest(destination) != entry["sha256"]):
                 raise ValueError("bootstrap artifact changed during staging")
+        if key == COPY_KEY:
+            destination.chmod(0o755)
+            tart_guest_copy.verify_executable(destination)
     (directory / DAEMON_NAME).write_bytes(DAEMON)
     if cli:
-        installer = cli_installer(public(artifacts))
+        installer = cli_installer(public({key: entry for key, entry in artifacts.items() if key != COPY_KEY}))
         with (directory / CLI_INSTALLER).open("xb") as stream:
             stream.write(installer)
         launcher = directory / CLI_LAUNCHER
         with launcher.open("xb") as stream:
             stream.write(cli_launcher(hashlib.sha256(installer).hexdigest()))
         launcher.chmod(0o755)
+        if COPY_KEY in artifacts:
+            for name, raw in copy_materials(artifacts[COPY_KEY]).items():
+                path = directory / name
+                with path.open("xb") as stream:
+                    stream.write(raw)
+                if name == COPY_LAUNCHER:
+                    path.chmod(0o755)

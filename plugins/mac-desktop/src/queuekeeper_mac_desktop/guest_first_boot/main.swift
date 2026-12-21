@@ -314,17 +314,20 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
     private let reveal = NSButton(title: "Reveal Password", target: nil, action: nil)
     private let typePassword = NSButton(title: "Type Password", target: nil, action: nil)
     private let typeInstaller = NSButton(title: "Type Installer Command", target: nil, action: nil)
-    private let paste = NSButton(title: "Paste as Keystrokes", target: nil, action: nil)
+    private let paste = NSButton(title: "Paste", target: nil, action: nil)
+    private let copy = NSButton(title: "Copy", target: nil, action: nil)
     private let more = NSPopUpButton(frame: .zero, pullsDown: true)
     private let value = NSTextField(labelWithString: "")
     private let popover = NSPopover()
     private var credential: CredentialVisibility
     private var timer: Timer?
     private let type: (GuestInput) -> Void
+    private let copyAction: (() -> Void)?
 
-    init(password: String, type: @escaping (GuestInput) -> Void) {
+    init(password: String, copyAction: (() -> Void)? = nil, type: @escaping (GuestInput) -> Void) {
         credential = CredentialVisibility(password)
         self.type = type
+        self.copyAction = copyAction
         super.init()
         username.font = .systemFont(ofSize: 12, weight: .semibold)
         for (button, action, hint) in [
@@ -332,6 +335,7 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
             (typePassword, #selector(sendPassword), "Click the guest password field first. US or ABC keyboard; no submission."),
             (typeInstaller, #selector(sendInstaller), "Click the guest Terminal prompt first. Types the reviewed command without Return."),
             (paste, #selector(sendPaste), "Explicitly read one short plain-text host clipboard snippet and type it into the focused guest field."),
+            (copy, #selector(requestCopy), "Enable Queuekeeper Copy inside guest Finder first. Select guest text, click Copy, then press Command-C in the guest."),
         ] {
             button.target = self
             button.action = action
@@ -344,13 +348,16 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
         }
         more.controlSize = .small
         more.addItem(withTitle: "More")
-        for (title, action) in [(typeInstaller.title, #selector(sendInstaller)), (paste.title, #selector(sendPaste))] {
+        var menuActions = [(typeInstaller.title, #selector(sendInstaller)), (paste.title, #selector(sendPaste))]
+        if copyAction != nil { menuActions.append((copy.title, #selector(requestCopy))) }
+        for (title, action) in menuActions {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             more.menu?.addItem(item)
         }
-        more.setAccessibilityLabel("More guest typing actions")
-        view.configure(primary: [username, reveal, typePassword], secondary: [typeInstaller, paste], overflow: more)
+        more.setAccessibilityLabel("More guest text actions")
+        let secondary = copyAction == nil ? [typeInstaller, paste] : [typeInstaller, paste, copy]
+        view.configure(primary: [username, reveal, typePassword], secondary: secondary, overflow: more)
         value.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
         value.isSelectable = false
         value.setAccessibilityLabel("Guest password")
@@ -385,6 +392,17 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
     @objc private func sendPassword() { if let password = credential.typingValue { hide(); type(.text(password)) } }
     @objc private func sendInstaller() { hide(); type(.text(installerCommand)) }
     @objc private func sendPaste() { hide(); type(.clipboard) }
+    @objc private func requestCopy() { hide(); copyAction?() }
+
+    func copyRequest(_ nonce: Data) -> Data? {
+        guard let password = credential.typingValue else { return nil }
+        return SetupCopy.request(nonce, credential: password)
+    }
+
+    func permittedCopy(_ data: Data) -> String? {
+        guard let password = credential.typingValue else { return nil }
+        return SetupCopy.permittedText(data, credential: password)
+    }
 
     func popoverDidClose(_ notification: Notification) { mask() }
 
@@ -404,7 +422,7 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
     func clear() {
         hide()
         credential.clear()
-        for button in [reveal, typePassword, typeInstaller, paste] { button.isEnabled = false }
+        for button in [reveal, typePassword, typeInstaller, paste, copy] { button.isEnabled = false }
         more.isEnabled = false
     }
 }
@@ -476,6 +494,8 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var window: GuestWindow?
     private var credentialControls: CredentialControls?
     private var typingTask: Task<Void, Never>?
+    private var copyTask: Task<Void, Never>?
+    private var copyToken: UUID?
     private var signals: [DispatchSourceSignal] = []
     private var startRequested = false
     private var interrupted = false
@@ -578,10 +598,14 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         view.capturesSystemKeys = false
         guestView = view
         let password = GuestPassword.generate()
-        let controls = CredentialControls(password: password) { [weak self] input in self?.typeIntoGuest(input) }
+        let copyAvailable = ["qk-guest-copy", "Enable Queuekeeper Copy.command", "qk-guest-copy-source.json"].allSatisfy {
+            FileManager.default.fileExists(atPath: materials.appendingPathComponent($0).path)
+        }
+        let copyAction: (() -> Void)? = copyAvailable ? { [weak self] in self?.requestGuestCopy() } : nil
+        let controls = CredentialControls(password: password, copyAction: copyAction) { [weak self] input in self?.typeIntoGuest(input) }
         credentialControls = controls
         view.canBeginCommandPaste = { [weak self, weak view, weak vm] in
-            guard let self, let view, let vm, let window = self.window, self.typingTask == nil else { return false }
+            guard let self, let view, let vm, let window = self.window, self.typingTask == nil, self.copyTask == nil else { return false }
             return self.typingAllowed(view, window, vm, requiredModifiers: .command)
         }
         view.requestPaste = { [weak self] in self?.typeIntoGuest(.clipboard, toolbarAction: false) }
@@ -665,7 +689,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func typingStatus(_ message: String) { window?.subtitle = message }
 
     private func typeIntoGuest(_ input: GuestInput, toolbarAction: Bool = true) {
-        guard typingTask == nil else { typingStatus("Typing is already in progress."); return }
+        guard typingTask == nil, copyTask == nil else { typingStatus("A guest text action is already in progress."); return }
         guard NSApp.isActive, let view = guestView, let window, let vm = machine,
               (!toolbarAction || window.focusGuestForToolbarAction()), typingAllowed(view, window, vm) else {
             typingStatus("Refused: focus the guest field, select US or ABC, and release modifiers.")
@@ -718,6 +742,78 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
     }
 
+    private func copyAllowed(_ view: AttendedGuestView, _ window: GuestWindow, _ vm: VZVirtualMachine) -> Bool {
+        NSApp.isActive && window.isKeyWindow && window.firstResponder === view && vm.state == .running &&
+            self.window === window && guestView === view && view.window === window && machine === vm &&
+            view.virtualMachine === vm && !interrupted
+    }
+
+    private func requestGuestCopy() {
+        guard typingTask == nil, copyTask == nil else { typingStatus("A guest text action is already in progress."); return }
+        guard NSApp.isActive, let view = guestView, let window, let vm = machine,
+              window.focusGuestForToolbarAction(), copyAllowed(view, window, vm),
+              let socket = vm.socketDevices.first as? VZVirtioSocketDevice else {
+            typingStatus("Copy refused: select text and focus the running guest."); return
+        }
+        let token = UUID()
+        copyToken = token
+        typingStatus("Connecting to the guest Copy companion…")
+        copyTask = Task { @MainActor [weak self, weak view, weak window, weak vm] in
+            guard let self else { return }
+            defer {
+                if self.copyToken == token { self.copyToken = nil; self.copyTask = nil }
+            }
+            do {
+                let connection = try await socket.connect(toPort: SetupCopy.port)
+                defer { connection.close() }
+                guard !Task.isCancelled, self.copyToken == token, let view, let window, let vm,
+                      self.copyAllowed(view, window, vm) else { return }
+                let wire = SetupCopyWire(fd: connection.fileDescriptor)
+                try wire.prepare()
+                let nonce = SetupCopy.nonce()
+                let acknowledgementDeadline = ProcessInfo.processInfo.systemUptime + 3
+                guard let request = self.credentialControls?.copyRequest(nonce) else { throw CopyWireError.refused }
+                try await wire.send(request, deadline: acknowledgementDeadline)
+                let ack = try await wire.receive(SetupCopy.ackSize, deadline: acknowledgementDeadline)
+                guard let before = SetupCopy.acknowledged(ack, nonce: nonce), self.copyAllowed(view, window, vm),
+                      self.copyToken == token, !Task.isCancelled else { throw CopyWireError.refused }
+                self.typingStatus("Press ⌘C in the guest now to copy the selected text.")
+                let deadline = ProcessInfo.processInfo.systemUptime + SetupCopy.timeout
+                let header = try await wire.receive(SetupCopy.replySize, deadline: deadline)
+                guard let reply = SetupCopy.replyHeader(header, nonce: nonce, before: before) else { throw CopyWireError.refused }
+                let data = try await wire.receive(reply.length, deadline: deadline)
+                guard !Task.isCancelled, self.copyToken == token, self.copyAllowed(view, window, vm),
+                      let text = self.credentialControls?.permittedCopy(data) else { throw CopyWireError.refused }
+                // Never read the host clipboard in this path. Only the explicit,
+                // fresh, bounded guest reply can replace it.
+                let clipboard = NSPasteboard.general
+                clipboard.clearContents()
+                guard clipboard.setString(text, forType: .string) else { throw CopyWireError.refused }
+                self.typingStatus("Copied fresh guest text to the host clipboard.")
+            } catch CopyWireError.expired {
+                if self.copyToken == token { self.typingStatus("Copy timed out; select guest text and try again.") }
+            } catch CopyWireError.refused {
+                if self.copyToken == token { self.typingStatus("Copy refused: no permitted fresh plain text was received.") }
+            } catch {
+                if self.copyToken == token { self.typingStatus("Copy failed: enable the guest companion, select text and try again.") }
+            }
+        }
+        // A delayed connection cannot complete a stale request, even if VZ
+        // reports it after cancellation. The task closes that late connection.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(25))
+            if let self, self.copyToken == token { self.cancelCopy(); self.typingStatus("Copy timed out; no guest text was transferred.") }
+        }
+    }
+
+    private func cancelCopy() {
+        guard copyToken != nil else { return }
+        copyToken = nil
+        copyTask?.cancel()
+        copyTask = nil
+        typingStatus("Copy cancelled; no guest text was transferred.")
+    }
+
     private func deactivateControls() {
         window?.forgetGuestFocus()
         credentialControls?.hide()
@@ -727,6 +823,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func cancelTyping() {
         guestView?.cancelCommandPaste()
         typingTask?.cancel()
+        cancelCopy()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { false }
@@ -883,6 +980,37 @@ MainActor.assumeIsolated {
     shortcutView.cancelCommandPaste()
     shortcutView.flagsChanged(with: commandUp)
     precondition(pasteRequests == 1 && shortcutView.virtualMachine == nil)
+    let nonce = Data(repeating: 0x91, count: SetupCopy.nonceSize)
+    let different = Data(repeating: 0x92, count: SetupCopy.nonceSize)
+    let request = SetupCopy.requestFields(SetupCopy.request(nonce, credential: "synthetic-credential")!)!
+    precondition(request.nonce == nonce)
+    precondition(SetupCopy.requestFields(Data("wrong".utf8)) == nil)
+    precondition(SetupCopy.permittedInGuest(Data("ordinary text".utf8), request: request))
+    precondition(!SetupCopy.permittedInGuest(Data("prefix SYNTHETIC-\nCREDENTIAL suffix".utf8), request: request))
+    let acknowledgement = SetupCopy.acknowledgement(nonce, before: 42)
+    precondition(SetupCopy.acknowledged(acknowledgement, nonce: nonce) == 42)
+    precondition(SetupCopy.acknowledged(acknowledgement, nonce: different) == nil)
+    let plain = Data("synthetic guest text\nline two".utf8)
+    let reply = SetupCopy.reply(nonce, before: 42, after: 43, text: plain)!
+    let header = Data(reply.prefix(SetupCopy.replySize))
+    precondition(SetupCopy.replyHeader(header, nonce: nonce, before: 42)?.length == plain.count)
+    precondition(SetupCopy.replyHeader(header, nonce: different, before: 42) == nil)
+    precondition(SetupCopy.replyHeader(header, nonce: nonce, before: 41) == nil)
+    precondition(SetupCopy.replyHeader(Data(header.dropLast()), nonce: nonce, before: 42) == nil)
+    var oversizedHeader = Data(header.dropLast(4))
+    oversizedHeader.append(contentsOf: [0, 0, 16, 1])
+    precondition(SetupCopy.replyHeader(oversizedHeader, nonce: nonce, before: 42) == nil)
+    precondition(SetupCopy.reply(nonce, before: 42, after: 42, text: plain) == nil)
+    precondition(SetupCopy.reply(nonce, before: 42, after: 43, text: Data(repeating: 65, count: SetupCopy.maxBytes + 1)) == nil)
+    precondition(SetupCopy.validText(Data([0xc0, 0xaf])) == nil)
+    precondition(SetupCopy.validText(Data([65, 0, 66])) == nil)
+    precondition(SetupCopy.freshText(before: 42, after: 42, confirmed: 42, items: 1, data: plain) == nil)
+    precondition(SetupCopy.freshText(before: 42, after: 43, confirmed: 44, items: 1, data: plain) == nil)
+    precondition(SetupCopy.freshText(before: 42, after: 43, confirmed: 43, items: 2, data: plain) == nil)
+    precondition(SetupCopy.freshText(before: 42, after: 43, confirmed: 43, items: 1, data: nil) == nil)
+    precondition(SetupCopy.freshText(before: 42, after: 43, confirmed: 43, items: 1, data: plain) == plain)
+    precondition(SetupCopy.permittedText(plain, credential: "synthetic-credential") != nil)
+    precondition(SetupCopy.permittedText(Data("prefix SYNTHETIC-\nCREDENTIAL suffix".utf8), credential: "synthetic-credential") == nil)
     let controls = CredentialControls(password: "synthetic-test-password") { _ in preconditionFailure("unexpected typing") }
     let window = GuestWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 360),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -909,7 +1037,7 @@ MainActor.assumeIsolated {
         precondition(visible.allSatisfy { $0.frame.width >= $0.intrinsicContentSize.width - 1 })
         let buttons = visible.compactMap { ($0 as? NSButton)?.title }
         precondition(buttons == (width == 540 ? ["Reveal Password", "Type Password", "More"] :
-                                ["Reveal Password", "Type Password", "Type Installer Command", "Paste as Keystrokes"]))
+                                ["Reveal Password", "Type Password", "Type Installer Command", "Paste"]))
     }
     let guest = SyntheticFocusView(frame: .zero)
     let other = SyntheticFocusView(frame: .zero)
@@ -924,6 +1052,39 @@ MainActor.assumeIsolated {
     precondition(focusLost == 1 && !window.focusGuestForToolbarAction())
     precondition(!window.isVisible)
     controls.clear()
+    controls.view.removeFromSuperview()
+    var copyClicks = 0
+    let copyControls = CredentialControls(password: "synthetic-credential", copyAction: { copyClicks += 1 }) {
+        _ in preconditionFailure("unexpected typing")
+    }
+    copyControls.view.translatesAutoresizingMaskIntoConstraints = false
+    content.addSubview(copyControls.view)
+    NSLayoutConstraint.activate([
+        copyControls.view.topAnchor.constraint(equalTo: content.topAnchor),
+        copyControls.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+        copyControls.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+    ])
+    for (width, expected) in [(960.0, 6), (540.0, 4), (960.0, 6)] {
+        window.setContentSize(NSSize(width: width, height: 360))
+        content.layoutSubtreeIfNeeded()
+        copyControls.view.needsLayout = true
+        content.layoutSubtreeIfNeeded()
+        let visible = copyControls.view.arrangedSubviews.filter { !$0.isHidden }
+        precondition(visible.count == expected && copyControls.view.bounds.height < 32)
+        precondition(visible.allSatisfy { $0.frame.minX >= -1 && $0.frame.maxX <= width + 1 })
+        let buttons = visible.compactMap { ($0 as? NSButton)?.title }
+        precondition(buttons == (width == 540 ? ["Reveal Password", "Type Password", "More"] :
+                                ["Reveal Password", "Type Password", "Type Installer Command", "Paste", "Copy"]))
+        if width == 540 {
+            let menu = visible.compactMap { $0 as? NSPopUpButton }.first!.menu!
+            precondition(menu.items.map(\.title) == ["More", "Type Installer Command", "Paste", "Copy"])
+        }
+    }
+    let copyButton = copyControls.view.arrangedSubviews.compactMap { $0 as? NSButton }.first { $0.title == "Copy" }!
+    copyButton.performClick(nil)
+    precondition(copyClicks == 1 && copyControls.permittedCopy(plain) != nil)
+    copyControls.clear()
+    precondition(copyControls.permittedCopy(plain) == nil)
 }
 #else
 MainActor.assumeIsolated {

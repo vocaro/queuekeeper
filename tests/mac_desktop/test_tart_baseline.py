@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import host_isolation
 from queuekeeper import farm, farm_restart, farm_vm, offload_host as host, remote, resources
-from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker, tart_first_boot, tart_provisioning
+from queuekeeper_mac_desktop import tart_baseline as baseline, tart_host as tart, tart_runner, tart_bootstrap, tart_picker, tart_first_boot, tart_provisioning, tart_guest_copy
 from test_support.guest_desktop import Login, profile
 from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, VM
 
@@ -562,6 +562,57 @@ class Baseline(PrivateMac):
         incomplete = dict(event["materials"])
         del incomplete[tart_bootstrap.CLI_INSTALLER]
         self.assertFalse(tart_bootstrap.valid_public(incomplete))
+
+    def test_optional_copy_companion_is_reviewed_and_staged_only_for_native_setup(self):
+        candidate, _ = self.provisioned_candidate()
+        manifest = self.recipe_dir / (VM[1] + "-bootstrap.json")
+        entries = json.loads(manifest.read_text())
+        artifact = host_isolation.executable(self.home / tart_guest_copy.NAME, "#!/bin/sh\nexit 0\n")
+        entries[tart_bootstrap.COPY_KEY] = {"path": str(artifact), "sha256": tart.digest(artifact),
+                                             "sourceSha256": tart_guest_copy.source_digest()}
+        manifest.write_text(json.dumps(entries))
+        with patch.object(tart_guest_copy, "verify_executable"):
+            plan = self.plan(template=candidate, bootstrap=True)
+            self.assertEqual(plan["action"], "bootstrap")
+            self.assertTrue(tart_bootstrap.COPY_FILES <= set(plan["artifacts"]))
+            self.assertEqual(plan["copyCompanion"], {"sourceSha256": tart_guest_copy.source_digest(), "sha256": tart.digest(artifact)})
+            self.assertTrue(tart_bootstrap.valid_public(plan["artifacts"]))
+            historical = {key: value for key, value in plan["artifacts"].items() if key not in tart_bootstrap.COPY_FILES}
+            self.assertTrue(tart_bootstrap.valid_public(historical))
+            incomplete = dict(plan["artifacts"])
+            del incomplete[tart_bootstrap.COPY_LAUNCHER]
+            self.assertFalse(tart_bootstrap.valid_public(incomplete))
+            approved = tart_bootstrap.approved(self.here, VM[1])
+            with self.assertRaisesRegex(ValueError, "native CLI"):
+                tart_bootstrap.public(approved)
+            stage = tart_bootstrap.stage
+            def tamper(artifacts, directory, **options):
+                stage(artifacts, directory, **options)
+                (directory / tart_bootstrap.COPY_LAUNCHER).write_text("changed optional copy launcher")
+            with patch.object(self.baselines, "operator_console", return_value=True), \
+                    patch.object(tart_bootstrap, "stage", side_effect=tamper), \
+                    patch.object(self.baselines, "native_first_boot") as launch:
+                with self.assertRaisesRegex(ValueError, "launcher changed"):
+                    self.apply(template=candidate, bootstrap=True)
+                launch.assert_not_called()
+            self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+            def first_boot(reviewed, name, directory):
+                for filename in tart_bootstrap.COPY_FILES:
+                    self.assertEqual(tart.digest(directory / filename), reviewed["artifacts"][filename]["sha256"])
+                self.assertIn(tart.digest(artifact), (directory / tart_bootstrap.COPY_LAUNCHER).read_text())
+                proof = json.loads((directory / tart_bootstrap.COPY_PROVENANCE).read_text())
+                self.assertEqual(proof["sourceSha256"], tart_guest_copy.source_digest())
+                self.assertEqual((directory / tart_bootstrap.COPY_BINARY).stat().st_mode & 0o777, 0o755)
+                (self.baselines.vm(name) / "disk.img").write_text("synthetic attended copy-enabled setup")
+            with patch.object(self.baselines, "operator_console", return_value=True), \
+                    patch.object(self.baselines, "native_first_boot", side_effect=first_boot):
+                self.assertEqual(self.apply(template=candidate, bootstrap=True)["action"], "attended")
+            self.assertFalse(self.baselines.bootstrap_path(candidate).exists())
+            self.assertEqual(self.plan(template=candidate, stage=True)["action"], "stage")
+            entries[tart_bootstrap.COPY_KEY]["sourceSha256"] = "a" * 64
+            manifest.write_text(json.dumps(entries))
+            with self.assertRaises(ValueError):
+                tart_bootstrap.approved(self.here, VM[1])
 
     def test_changed_cli_launcher_is_refused_before_native_boot(self):
         candidate, _ = self.provisioned_candidate()
