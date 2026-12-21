@@ -545,6 +545,70 @@ class KeepUnlockedTests(unittest.TestCase):
                 self.assertEqual(keychain.unlock_for_run(self.root, unlock), str(self.login))
                 self.assertEqual(unlock.calls, [(str(self.login), b"the right one")])
 
+    def test_restart_readiness_unlocks_only_its_protected_ssh_session_then_checks_status(self):
+        from types import SimpleNamespace
+        home = self.home.resolve()
+        self.kept.write_bytes(b"fixture-secret")
+        self.kept.chmod(0o600)
+        with patch.dict(os.environ, {"HOME": str(home)}), \
+                patch.object(keychain.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))), \
+                patch.object(host_context, "session", return_value=SSH), \
+                patch.object(offload_host, "security_unlock", return_value=(0, True)) as unlock, \
+                patch.object(keychain, "check", return_value={"keychain": {"status": "unlocked"}}) as check:
+            def observed(**kwargs):
+                unlock.assert_called_once_with(home / offload_host.KEYCHAINS / offload_host.LOGIN_KEYCHAIN, b"fixture-secret")
+                self.assertIs(kwargs["session"], SSH)
+                return {"keychain": {"status": "unlocked"}}
+            check.side_effect = observed
+            self.assertEqual(keychain.restart_check(), {"keychain": {"status": "unlocked"}, "unlock": "configured"})
+            check.assert_called_once()
+            check.side_effect = None
+            check.return_value = {"keychain": {"status": "locked"}}
+            self.assertEqual(keychain.restart_check()["keychain"]["status"], "locked")
+
+    def test_restart_readiness_rejects_untrusted_configuration_and_non_ssh_sessions(self):
+        from types import SimpleNamespace
+        home = self.home.resolve()
+        self.kept.write_bytes(b"fixture-secret")
+        self.kept.chmod(0o644)
+        with patch.dict(os.environ, {"HOME": str(home)}), \
+                patch.object(keychain.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))), \
+                patch.object(host_context, "session", return_value=SSH) as session, \
+                patch.object(offload_host, "security_unlock", return_value=(0, True)) as unlock, \
+                patch.object(keychain, "check", return_value={"keychain": {"status": "unlocked"}}) as check:
+            self.assertEqual(keychain.restart_check()["unlock"], "refused")
+            unlock.assert_not_called()
+            check.assert_not_called()
+            self.kept.unlink()
+            self.kept.symlink_to(self.login)
+            self.assertEqual(keychain.restart_check()["unlock"], "refused")
+            unlock.assert_not_called()
+            check.assert_not_called()
+            self.kept.unlink()
+            self.kept.write_bytes(b"fixture-secret")
+            self.kept.chmod(0o600)
+            unlock.side_effect = OSError("fixture-secret")
+            self.assertEqual(keychain.restart_check(), {"keychain": {"status": "unmeasured"}, "unlock": "refused"})
+            check.assert_not_called()
+            unlock.reset_mock()
+            session.return_value = GUI
+            self.assertEqual(keychain.restart_check()["unlock"], "not an SSH session")
+            unlock.assert_not_called()
+            check.assert_not_called()
+
+    def test_restart_without_configured_unlock_still_checks_actual_keychain_status(self):
+        from types import SimpleNamespace
+        home = self.home.resolve()
+        with patch.dict(os.environ, {"HOME": str(home)}), \
+                patch.object(keychain.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))), \
+                patch.object(host_context, "session", return_value=SSH), \
+                patch.object(offload_host, "security_unlock") as unlock, \
+                patch.object(keychain, "check", return_value={"keychain": {"status": "locked"}}) as check:
+            self.assertEqual(keychain.restart_check(), {"keychain": {"status": "locked"}, "unlock": "not configured"})
+            check.return_value = {"keychain": {"status": "unlocked"}}
+            self.assertEqual(keychain.restart_check(), {"keychain": {"status": "unlocked"}, "unlock": "not configured"})
+            unlock.assert_not_called()
+
     def test_a_kept_password_that_does_not_unlock_the_keychain_refuses_the_run_with_the_owner_s_fix(self):
         self.kept.write_bytes(b"an old one")
         for unlock, said in [(Unlocks(), "does not unlock"), (Unlocks(b"an old one", unlocked=False), "OSStatus 0"),

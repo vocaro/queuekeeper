@@ -3327,8 +3327,11 @@ operation and pause remain recorded. After confirming any pending restart prompt
 and the Mac did not restart, reopen an attended window with
 `qk farm restart NAME --apply --retry-attended`. A repeated ordinary apply does not issue
 the restart a second time. A completed boot is verified with `--verify`. A blocked or interrupted
-verification can be retried. The keychain check measures whether the login keychain can be read
-in the SSH session; checking a particular signing identity is a separate `qk keychain check --identity ID`.
+verification can be retried. Verification uses the receiving Mac's existing owner-configured
+`qk keychain keep-unlocked` mechanism, when present, for that SSH session before observing the
+login keychain. It changes no keychain settings. Without a configured unlock, the actual SSH
+session still has to report its login keychain unlocked. Checking a particular signing identity
+is a separate `qk keychain check --identity ID`.
 
 If abandoning an operation, the owner first confirms that no macOS restart/logout prompt or
 request is outstanding, then uses `qk farm restart NAME --cancel`. Cancellation retains the

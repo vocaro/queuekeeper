@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Farm restart verification uses the receiving account’s existing per-run login-keychain unlock when configured, then checks its actual SSH session without signing or exposing credential details (vocaro/queuekeeper#572).
+
 - Farm recovery restarts now bind interrupted Tart setup objects to stable APFS volume UUIDs across a reboot. For an already-restarted legacy setup with a matching proof and no pre-boot UUID, `qk farm vm setup PROFILE --recover-setup --quarantine-interrupted --plan` and the exact approved `--apply PLAN_ID` preserve the stopped candidate and private staging unqualified and settle the reservation (vocaro/queuekeeper#572).
 
 - A farm restart whose guarded window expires now reports whether the requested change was observed and how to reopen an attended window safely; verification of an interrupted VM setup guides the operator to post-boot recovery (vocaro/queuekeeper#572).

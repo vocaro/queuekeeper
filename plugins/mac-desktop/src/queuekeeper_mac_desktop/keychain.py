@@ -25,6 +25,8 @@ not be made is unmeasured, never passed.
 import difflib
 import json
 import os
+import pwd
+import stat
 from pathlib import Path
 import re
 import shlex
@@ -331,23 +333,84 @@ def execute(args, out=print):
     return {PASSED: 0, FAILED: 1}.get(record["outcome"], lane_results.UNMEASURED)
 
 
-def unlock_for_run(root, unlock=None):
+def protected_run_password(root):
+    """Open only the owner's canonical farm credential, without following links or reading other files."""
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if (root != home / remote.ROOT or Path.home() != home or home.resolve() != home):
+        raise ValueError("the receiving account's farm root is not canonical")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    descriptor = os.open(home, flags)
+    try:
+        for part in Path(remote.ROOT).parts:
+            info = os.fstat(descriptor)
+            if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError("the receiving account's farm root is not protected")
+            try: child = os.open(part, flags, dir_fd=descriptor)
+            except FileNotFoundError: return None
+            os.close(descriptor)
+            descriptor = child
+        info = os.fstat(descriptor)
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError("the receiving account's farm root is not protected")
+        try:
+            fd = os.open(offload_host.KEYCHAIN_PASSWORD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=descriptor)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                    or info.st_nlink != 1 or info.st_size > 16384):
+                raise ValueError("the configured farm credential is not a protected regular file")
+            password = stream.read(16385)
+            if len(password) > 16384: raise ValueError("the configured farm credential is too large")
+            return password
+    finally:
+        os.close(descriptor)
+
+
+def restart_check():
+    """Measure the receiving SSH session exactly as work uses it, without reporting secret-related details."""
+    session = host_context.session()
+    if session.get("kind") != "ssh" or session.get("graphicAccess") is not False:
+        return {"keychain": {"status": UNMEASURED}, "unlock": "not an SSH session"}
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    path = home / offload_host.KEYCHAINS / offload_host.LOGIN_KEYCHAIN
+    try:
+        if Path.home() != home or home.resolve() != home:
+            raise ValueError("the receiving login home is not canonical")
+        info = path.lstat()
+        if (path.resolve() != path or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid() or info.st_mode & 0o022):
+            raise ValueError("the receiving login keychain is not protected")
+        unlocked = unlock_for_run(home / remote.ROOT, protected=True)
+        status = check(session=session)["keychain"]["status"]
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, KeyError):
+        return {"keychain": {"status": UNMEASURED}, "unlock": "refused"}
+    return {"keychain": {"status": status}, "unlock": "configured" if unlocked else "not configured"}
+
+
+def unlock_for_run(root, unlock=None, *, protected=False):
     """Unlock the login keychain in this run's own SSH session, when the owner has kept its password
     in root (keep_unlocked): an unlock in another session, the owner's desktop or an earlier SSH login,
     does not reach this one. The path it unlocked,
     or None when no password is kept. A kept password that does not unlock it is the owner's to fix,
     and the run does not start: work that signs would fail later, and less plainly."""
     kept = root / offload_host.KEYCHAIN_PASSWORD
-    if not kept.is_file(): return None
+    if not protected and not kept.is_file(): return None
     path = Path.home() / offload_host.KEYCHAINS / offload_host.LOGIN_KEYCHAIN
     fix = (f"on the Mac that sends work here, run "
            f"`{qk_said(['keychain', 'keep-unlocked', '--target', offload_host.mac_name()])}` and type this Mac's "
            f"login password at its prompt, or delete {kept} to send work without the unlock")
-    if not path.is_file(): raise offload_host.Refusal(f"{kept} holds the password of {path}, which is not there", fix)
+    if not protected and not path.is_file():
+        raise offload_host.Refusal(f"{kept} holds the password of {path}, which is not there", fix)
     try:
-        password = kept.read_bytes()
+        password = protected_run_password(root) if protected else kept.read_bytes()
+        if password is None: return None
     except OSError as error:
         raise offload_host.Refusal(f"{kept} cannot be read: {error}", fix) from None
+    if protected and not path.is_file():
+        raise offload_host.Refusal(f"{kept} holds the password of {path}, which is not there", fix)
     # A file the owner wrote by hand may end in a newline, which no typed password does.
     if password.endswith(b"\n"): password = password[:-1]
     try:
