@@ -232,6 +232,28 @@ def register():
                 self.assertNotIn('QUEUEKEEPER_RESOURCE_TOKEN', self.backend.environment)
         self.assertEqual(self.backend.events.count('dispose'), 2)
 
+    def test_guest_stage_accepts_the_system_temporary_directory_alias(self):
+        storage = self.base / "guest-storage"
+        storage.mkdir()
+        alias = self.base / "guest-alias"
+        alias.symlink_to(storage, target_is_directory=True)
+        self.backend.base = alias
+        self.assertEqual(self.invoke("run", "--here", "--expect", "1", "install"), 0, self.backend.output)
+        self.assertIn("test", self.backend.markers)
+
+    def test_remote_sender_watch_survives_open_input_and_cancels_on_disconnect(self):
+        source = ("import time; from queuekeeper import isolated_transport; "
+                  "isolated_transport.watch_sender(); print('ready', flush=True); ")
+        env = host_isolation.reduced(os.environ, PYTHONPATH=str(cli.TOOLKIT_ROOT / "src/python"))
+        for suffix, disconnect in (("time.sleep(0.2)", False), ("time.sleep(10)", True)):
+            with self.subTest(disconnect=disconnect), subprocess.Popen(
+                    [sys.executable, "-c", source + suffix], env=env, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                self.assertEqual(child.stdout.readline(), b"ready\n")
+                if disconnect:
+                    child.stdin.close()
+                self.assertEqual(child.wait(timeout=5), -15 if disconnect else 0, child.stderr.read())
+
     def test_remote_wire_dispatch_uses_the_receiving_parent(self):
         self.project["vmPolicy"] = {"maxConcurrent": 1}
         (self.root / "queuekeeper.json").write_text(json.dumps(self.project))

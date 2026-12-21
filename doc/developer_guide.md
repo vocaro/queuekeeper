@@ -1847,6 +1847,15 @@ or ambiguous categories refuse the new policy. A missing search-list entry
 is explicitly unobserved and never asserts guest-wide key absence. Strict and
 desktop observations retain their original checks.
 
+Provider staging and the inner guest command use the canonical private
+guest directory. macOS temporary path aliases must resolve to the same
+selected project before the inner CLI checks its lane. The physical receiver
+watches the sender's raw input descriptor; the sender holds it open until
+the receiver exits, and a disconnect still cancels the owned attempt. A
+guest startup failure can retain its bounded authenticated stream when the
+inner lane never produced an artifact. A missing source receipt prevents a
+test verdict.
+
 Project VM placement is an additional restriction on the existing farm survey
 and the receiver verifies the origin-relative choice. Project concurrency uses
 the common Git repository's durable isolation dispatch journal under an exclusive

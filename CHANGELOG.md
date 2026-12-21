@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Isolated guest startup uses canonical macOS temporary paths; a remote receiver returns its receipt while sender input stays open and retains bounded startup output when no workload receipt exists (vocaro/queuekeeper#569).
+
 - Disconnected fresh-provisioning CLI lanes and operator recipes can explicitly agree on `systemKeychain: allow-system-records`; staged and disposable guest probes still refuse visible private keys outside System and unavailable classifications (vocaro/queuekeeper#569).
 
 - Tart file-keychain refusal diagnostics use a private compiler environment and return a phase-only failure code if categories cannot be validated (vocaro/queuekeeper#569).
