@@ -453,8 +453,8 @@ class Baselines:
                     artifacts = tart_bootstrap.approved(self.registry.path.parent, profile)
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
-                files = tart_bootstrap.public(artifacts, cli="firstBoot" in plan)
                 try:
+                    files = tart_bootstrap.public(artifacts, cli="firstBoot" in plan)
                     tart_desktop_service.verify_materials(recipe, files)
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
@@ -466,6 +466,9 @@ class Baselines:
                     return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
                 reason = ("native first boot on this Mac; use the private guest administrator credential and open the reviewed CLI launcher or installer"
                           if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished")
+                if tart_bootstrap.COPY_KEY in artifacts:
+                    copy = artifacts[tart_bootstrap.COPY_KEY]
+                    plan["copyCompanion"] = {"sourceSha256": copy["sourceSha256"], "sha256": copy["sha256"]}
                 return dict(plan, action="bootstrap", artifacts=files, reason=reason)
             try:
                 artifact = self.runner_artifact(recipe)
@@ -930,14 +933,18 @@ class Baselines:
         try:
             tart_bootstrap.stage(artifacts, path, cli=native)
             if native:
-                for filename in (tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER):
+                names = {tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER}
+                names.update(tart_bootstrap.COPY_FILES & set(plan["artifacts"]))
+                for filename in names:
                     staged = path / filename
                     reviewed = plan["artifacts"][filename]
                     if (staged.is_symlink() or not staged.is_file() or staged.stat().st_size != reviewed["size"]
                             or tart.digest(staged) != reviewed["sha256"]):
                         raise ValueError("reviewed CLI installer or launcher changed during staging")
-                if (path / tart_bootstrap.CLI_LAUNCHER).stat().st_mode & 0o777 != 0o755:
-                    raise ValueError("reviewed CLI launcher is not executable")
+                for executable in (tart_bootstrap.CLI_LAUNCHER, tart_bootstrap.COPY_LAUNCHER, tart_bootstrap.COPY_BINARY):
+                    if executable in names and (path / executable).stat().st_mode & 0o777 != 0o755:
+                        raise ValueError("reviewed CLI launcher is not executable" if executable == tart_bootstrap.CLI_LAUNCHER
+                                         else "reviewed copy companion or launcher is not executable")
             if not self.bootstrap_owned(name, identity):
                 raise ValueError("offline staging directory changed")
             if native:

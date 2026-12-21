@@ -8,6 +8,11 @@ import tempfile
 from queuekeeper import processes
 
 SOURCE = Path(__file__).with_name("guest_first_boot") / "main.swift"
+COPY_WIRE = SOURCE.with_name("copy_wire.swift")
+
+
+def source_digest():
+    return hashlib.sha256(SOURCE.read_bytes() + b"\0" + COPY_WIRE.read_bytes()).hexdigest()
 FIRST_BOOT_VERSION = "native-first-boot-1"
 # The helper reads this exact version's standalone config layout and uses its
 # config.json POSIX lock. An unknown Tart layout is not an eligible candidate.
@@ -22,7 +27,7 @@ def approval(platform, installation, guest_os):
                 or platform["virtualization"] is not True or installation["version"] != TART_VERSION
                 or "--provisioning-opts" not in installation["runOptions"]):
             raise ValueError()
-        return {"version": FIRST_BOOT_VERSION, "sourceSha256": hashlib.sha256(SOURCE.read_bytes()).hexdigest()}
+        return {"version": FIRST_BOOT_VERSION, "sourceSha256": source_digest()}
     except (KeyError, TypeError, ValueError, OSError):
         raise ValueError("native first boot needs macOS 27 or newer and the reviewed standalone Tart version") from None
 
@@ -30,8 +35,8 @@ def approval(platform, installation, guest_os):
 @contextmanager
 def built(expected):
     """A locally signed helper, with only the standard Virtualization entitlement."""
-    source = SOURCE.read_bytes()
-    if expected != {"version": FIRST_BOOT_VERSION, "sourceSha256": hashlib.sha256(source).hexdigest()}:
+    source, wire = SOURCE.read_bytes(), COPY_WIRE.read_bytes()
+    if expected != {"version": FIRST_BOOT_VERSION, "sourceSha256": hashlib.sha256(source + b"\0" + wire).hexdigest()}:
         raise ValueError("first-boot helper changed after review")
     with tempfile.TemporaryDirectory(prefix="qk-first-boot-") as temporary:
         directory = Path(temporary)
@@ -39,9 +44,11 @@ def built(expected):
         entitlements = directory / "entitlements.plist"
         executable = directory / "first-boot"
         swift.write_bytes(source)
+        copy_wire = directory / "copy_wire.swift"
+        copy_wire.write_bytes(wire)
         entitlements.write_bytes(plistlib.dumps({"com.apple.security.virtualization": True}))
         commands = [
-            (["/usr/bin/swiftc", "-target", "arm64-apple-macos27.0", str(swift), "-o", str(executable)], 120),
+            (["/usr/bin/swiftc", "-target", "arm64-apple-macos27.0", str(swift), str(copy_wire), "-o", str(executable)], 120),
             (["/usr/bin/codesign", "--force", "--sign", "-", "--entitlements", str(entitlements), str(executable)], 60),
             (["/usr/bin/codesign", "--verify", "--strict", str(executable)], 60),
         ]

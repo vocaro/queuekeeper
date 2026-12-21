@@ -3948,7 +3948,7 @@ Keep the credential private. New credentials use lowercase letters and digits on
 so automated password entry does not depend on Shift.
 
 The same toolbar offers **Type Password**, **Type Installer Command** and
-**Paste as Keystrokes** (the latter two are in **More** on a narrow window).
+**Paste** (the latter two are in **More** on a narrow window).
 Select the intended guest password field or Terminal prompt first. Use the U.S.
 or ABC keyboard layout in both the host and guest, with Caps Lock off and all
 modifiers released. Queuekeeper checks the host layout, the focused guest view,
@@ -3957,7 +3957,7 @@ currently selected field inside the guest or confirm its received text. These
 actions send only printable ASCII keystrokes to this guest view, never Return.
 Inspect the result before submitting it yourself. If typing is interrupted or
 refused, inspect the field and select it again before reusing an action.
-**Paste as Keystrokes** reads one explicitly requested plain-text host clipboard
+**Paste** reads one explicitly requested plain-text host clipboard
 snippet of at most 256 printable US keyboard characters, rejecting line breaks,
 controls and other unsupported characters. It does not enable clipboard sharing.
 In the start dialog, optionally select **Use ⌘V for host text in this guest**.
@@ -3967,6 +3967,37 @@ the guest's ordinary key handling and the explicit toolbar paste remains availab
 The choice lasts for this attended setup window. Guest focus, modifier release
 and character validation are required for every request. Clipboard sharing
 remains disabled throughout setup and workload execution.
+
+An operator can also approve an optional setup-only **Copy** companion. Ordinary
+CLI provisioning needs no companion. On the receiving Mac, build the companion
+from the current trusted toolkit under admission, in a private approved artifact
+directory:
+
+```sh
+qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_guest_copy.py /private/approved/qk-guest-copy
+```
+
+Add the resulting JSON object as the value of `copy-companion` in the existing
+private bootstrap manifest. It pins the executable and its reviewed source digest.
+Review a fresh bootstrap plan; it includes the companion, source provenance and
+**Enable Queuekeeper Copy.command** launcher. No separate guest installation, root
+privilege or persistent service is required. The regular installer works without
+this artifact and without using Copy.
+
+During attended setup, open **My Shared Files → bootstrap → Enable Queuekeeper
+Copy.command** in guest Finder as `qk-admin`, leaving that guest window open.
+Select text in the guest, click **Copy** in Queuekeeper's host toolbar, then follow
+the status prompt to press **⌘C in the guest**. Only a subsequent fresh single-item
+plain-text clipboard change can be returned, within a short bounded request over
+the original VM's isolated socket. The host checks guest focus and identity before
+accepting up to 4096 UTF-8 bytes, rejects the current generated credential on both sides of the socket and does
+not read the host clipboard. A different or stale change, unsupported payload,
+connection failure or lost focus refuses the request. Copy can be repeated using
+a new explicit gesture. The companion has no clipboard access until armed and
+cannot prove which guest application supplied the fresh text. It exits with guest
+shutdown and is never installed in a test clone. Actual guest transport requires
+live qualification; if unavailable, continue with the ordinary offline installer.
+
 Queuekeeper does not place the password in command arguments, environment,
 logs, receipts, history, files or the clipboard. Automatic login and Remote
 Login are disabled. Any Apple prompt still requiring approval belongs to the
