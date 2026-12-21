@@ -121,20 +121,64 @@ MOUNT_TYPES = ("apfs", "devfs", "autofs", "tmpfs", "lifs", "hfs", "nfs", "smbfs"
 
 
 KEYCHAIN_DETAIL = r"""
-import pathlib, subprocess, sys, tempfile
-with tempfile.TemporaryDirectory(prefix="qk-keychain-detail-") as temporary:
-    directory = pathlib.Path(temporary)
-    source, binary = directory / "detail.swift", directory / "detail"
-    source.write_text(sys.argv[1])
-    compiler = sys.argv[2] + "/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
-    built = subprocess.run([compiler, str(source), "-o", str(binary)], capture_output=True, timeout=30)
-    if built.returncode:
-        raise SystemExit(2)
-    result = subprocess.run([str(binary)], capture_output=True, timeout=10)
-    if result.returncode:
-        raise SystemExit(2)
-    sys.stdout.buffer.write(result.stdout)
+import json, pathlib, subprocess, sys, tempfile
+
+def fail(phase):
+    print(json.dumps({"failure": phase}))
+    raise SystemExit(0)
+
+try:
+    with tempfile.TemporaryDirectory(prefix="qk-keychain-detail-") as temporary:
+        directory = pathlib.Path(temporary)
+        source, binary = directory / "detail.swift", directory / "detail"
+        developer = pathlib.Path(sys.argv[2]) / "Contents/Developer"
+        compiler = developer / "Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+        sdk = developer / "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+        if not sdk.is_dir() or not compiler.is_file():
+            fail("sdk-unavailable")
+        source.write_text(sys.argv[1])
+        cache = directory / "module-cache"
+        cache.mkdir()
+        # The RPC Python starts with env -i. Give the compiler a private
+        # home, SDK, temporary directory and module cache, never the user's.
+        environment = {"PATH": "/usr/bin:/bin", "HOME": temporary, "TMPDIR": temporary,
+                       "DEVELOPER_DIR": str(developer), "SDKROOT": str(sdk)}
+        try:
+            built = subprocess.run([str(compiler), "-sdk", str(sdk), "-module-cache-path", str(cache),
+                                    str(source), "-o", str(binary)],
+                                   env=environment, capture_output=True, timeout=120)
+            if built.returncode:
+                fail("compile-failed")
+        except subprocess.TimeoutExpired:
+            fail("compile-timeout")
+        except OSError:
+            fail("compile-unavailable")
+        # Match the reviewed RPC daemon's runtime HOME and search path.
+        # The private compiler HOME must not change the guest keychain list.
+        runtime = {"HOME": "/Users/qk-test", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"}
+        try:
+            result = subprocess.run([str(binary)], env=runtime, capture_output=True, timeout=15)
+            if result.returncode:
+                fail("run-failed")
+        except subprocess.TimeoutExpired:
+            fail("run-timeout")
+        except OSError:
+            fail("run-unavailable")
+        try:
+            value = json.loads(result.stdout)
+            if (not isinstance(value, dict) or set(value) != {"testLogin", "system", "other"}
+                    or not all(status in ("private-key-present", "no-visible-private-key", "unavailable", "not-listed")
+                               for status in value.values())):
+                fail("decode-failed")
+        except (ValueError, TypeError):
+            fail("decode-failed")
+        print(json.dumps(value))
+except (OSError, ValueError):
+    fail("scratch-unavailable")
 """
+
+KEYCHAIN_FAILURES = {"sdk-unavailable", "compile-failed", "compile-timeout", "compile-unavailable",
+                     "run-failed", "run-timeout", "run-unavailable", "decode-failed", "scratch-unavailable"}
 
 
 def keychain_diagnostic_digest(source=None):
@@ -147,16 +191,22 @@ def refusal_keychains(guest, python, xcode, expected):
     try:
         source = KEYCHAIN_DETAIL_SOURCE.read_bytes()
         if keychain_diagnostic_digest(source) != expected:
-            return None
-        raw = guest(*python, "-c", KEYCHAIN_DETAIL, source.decode(), xcode)
-        value = json.loads(raw)
-        if (isinstance(value, dict) and set(value) == {"testLogin", "system", "other"}
-                and all(status in ("private-key-present", "no-visible-private-key", "unavailable", "not-listed")
-                        for status in value.values())):
-            return value
+            return None, "plan-mismatch"
+        raw = guest(*python, "-c", KEYCHAIN_DETAIL, source.decode(), xcode, timeout=165)
     except (OSError, ValueError, TypeError):
+        return None, "transport-failed"
+    try:
+        value = json.loads(raw)
+        if isinstance(value, dict):
+            if set(value) == {"failure"} and value["failure"] in KEYCHAIN_FAILURES:
+                return None, value["failure"]
+            if (set(value) == {"testLogin", "system", "other"}
+                    and all(status in ("private-key-present", "no-visible-private-key", "unavailable", "not-listed")
+                            for status in value.values())):
+                return value, None
+    except (ValueError, TypeError):
         pass
-    return None
+    return None, "decode-failed"
 
 
 def refusal_details(guest, python, observations):

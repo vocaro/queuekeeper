@@ -1155,6 +1155,7 @@ else:
         uncertain = False
         diagnostics = None
         refusal_details = None
+        keychain_failure = None
         try:
             with self.running_guest(plan, name) as guest:
                 python = self.check_bootstrap(guest, plan, recipe)
@@ -1190,7 +1191,7 @@ else:
                         # use them as successful staging evidence.
                         refusal_details = tart_runner.refusal_details(guest, python, diagnostics)
                         if diagnostics["visibleFileKeysEmpty"] == "refused":
-                            keychains = tart_runner.refusal_keychains(guest, python, recipe["xcodePath"],
+                            keychains, keychain_failure = tart_runner.refusal_keychains(guest, python, recipe["xcodePath"],
                                                                      plan.get("keychainDiagnosticSha256"))
                             if keychains is not None:
                                 refusal_details["fileKeychains"] = keychains
@@ -1205,6 +1206,8 @@ else:
                 result["refusalDiagnostics"] = diagnostics
                 if refusal_details:
                     result["refusalCategories"] = refusal_details
+                if keychain_failure:
+                    result["keychainDiagnosticFailure"] = keychain_failure
         except GuestAgentUnavailable:
             result = dict(plan, action="attended", reason="guest agent absent; use --prepare-bootstrap on the receiving Mac, then review a new --prepare-runner plan")
         except GuestStopUncertain:
@@ -1312,7 +1315,7 @@ else:
                     if (not stat.S_ISSOCK(control.st_mode) or control.st_uid != os.getuid()
                             or not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o077):
                         raise ValueError("Tart private guest control socket is unavailable")
-                yield lambda *words: self.cli(installation, "exec", name, *words)
+                yield lambda *words, timeout=60: self.cli(installation, "exec", name, *words, timeout=timeout)
             finally:
                 if child.poll() is None:
                     try:

@@ -45,15 +45,25 @@ class Runner(unittest.TestCase):
     def test_keychain_refusal_categories_are_pinned_and_schema_limited(self):
         expected = runner.keychain_diagnostic_digest()
         facts = {"testLogin": "unavailable", "system": "private-key-present", "other": "not-listed"}
-        def guest(*args):
+        def guest(*args, timeout):
+            self.assertEqual(timeout, 165)
             self.assertEqual(args[-3], runner.KEYCHAIN_DETAIL)
             self.assertEqual(args[-2], runner.KEYCHAIN_DETAIL_SOURCE.read_text())
             return json.dumps(facts)
-        self.assertEqual(runner.refusal_keychains(guest, runner.GUEST_PYTHON, "/Xcode.app", expected), facts)
-        self.assertIsNone(runner.refusal_keychains(lambda *args: self.fail("changed diagnostic ran"),
-                                                   runner.GUEST_PYTHON, "/Xcode.app", "f" * 64))
-        self.assertIsNone(runner.refusal_keychains(lambda *args: '{"system":"private identifier"}',
-                                                   runner.GUEST_PYTHON, "/Xcode.app", expected))
+        self.assertEqual(runner.refusal_keychains(guest, runner.GUEST_PYTHON, "/Xcode.app", expected), (facts, None))
+        self.assertEqual(runner.refusal_keychains(lambda *args: self.fail("changed diagnostic ran"),
+                                                  runner.GUEST_PYTHON, "/Xcode.app", "f" * 64),
+                         (None, "plan-mismatch"))
+        for response, failure in (('{"system":"private identifier"}', "decode-failed"),
+                                  ('{"failure":"compile-timeout"}', "compile-timeout"),
+                                  ('{"failure":"private identifier"}', "decode-failed")):
+            self.assertEqual(runner.refusal_keychains(lambda *args, **kwargs: response,
+                                                      runner.GUEST_PYTHON, "/Xcode.app", expected),
+                             (None, failure))
+        def failed_transport(*args, **kwargs):
+            raise ValueError("private fixture output")
+        self.assertEqual(runner.refusal_keychains(failed_transport, runner.GUEST_PYTHON, "/Xcode.app", expected),
+                         (None, "transport-failed"))
         with tempfile.TemporaryDirectory() as temporary:
             executable = Path(temporary) / "synthetic-keychain-categories"
             subprocess.run(["/usr/bin/swiftc", "-typecheck", str(runner.KEYCHAIN_DETAIL_SOURCE)],
@@ -66,6 +76,27 @@ class Runner(unittest.TestCase):
                                     timeout=host_isolation.stretched(10))
             self.assertEqual(result.stdout, b"")
             self.assertEqual(result.stderr, b"")
+
+    def test_keychain_wrapper_compiles_under_exact_guest_environment_without_real_query(self):
+        # Use the same reviewed source, but make its synthetic compile-time
+        # branch unconditional. Never run the production Security observation.
+        source = runner.KEYCHAIN_DETAIL_SOURCE.read_text().replace("#if QK_TEST_KEYCHAIN", "#if true")
+        facts = {"testLogin": "unavailable", "system": "private-key-present", "other": "not-listed"}
+        source += ( '\nprecondition(ProcessInfo.processInfo.environment["HOME"] == "/Users/qk-test")\n'
+                   'precondition(ProcessInfo.processInfo.environment["SDKROOT"] == nil)\n'
+                   'print(#"' + json.dumps(facts) + '"#)\n')
+        developer = Path(subprocess.check_output(["/usr/bin/xcode-select", "-p"], text=True).strip())
+        xcode = str(developer.parent.parent)
+        result = subprocess.run([*runner.GUEST_PYTHON, "-c", runner.KEYCHAIN_DETAIL, source, xcode],
+                                capture_output=True, text=True, timeout=host_isolation.stretched(165))
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), facts)
+        self.assertEqual(result.stderr, "")
+        invalid = subprocess.run([*runner.GUEST_PYTHON, "-c", runner.KEYCHAIN_DETAIL,
+                                  "synthetic invalid Swift", xcode], capture_output=True, text=True,
+                                 timeout=host_isolation.stretched(165))
+        self.assertEqual(json.loads(invalid.stdout), {"failure": "compile-failed"})
+        self.assertEqual(invalid.stderr, "")
 
     def test_native_protocol_and_unknown_or_denied_observations(self):
         with tempfile.TemporaryDirectory(prefix="qk-runner-test-") as folder:

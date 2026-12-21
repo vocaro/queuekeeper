@@ -372,7 +372,7 @@ class Baseline(PrivateMac):
         def running(plan, name):
             self.assertTrue(self.admitted)
             self.assertTrue(name == candidate or (fresh and name.startswith("qk-probe-")))
-            def guest(*words):
+            def guest(*words, timeout=60):
                 if words == ("/usr/bin/id", "-u"): return "501"
                 if words == ("/usr/bin/id", "-Gn"): return "staff"
                 if words == ("/usr/bin/id", "-un"): return "qk-test"
@@ -383,6 +383,8 @@ class Baseline(PrivateMac):
                 if words[0] == "/usr/bin/env":
                     if words[-1] == "mounts": return '{"other.local": 1}'
                     if words[-3] == tart_runner.KEYCHAIN_DETAIL:
+                        self.assertEqual(timeout, 165)
+                        if state.get("diagnosticFailure"): return '{"failure":"compile-failed"}'
                         return '{"testLogin":"unavailable","system":"private-key-present","other":"not-listed"}'
                     self.assertEqual(words[:5], ("/usr/bin/env", "-i",
                         "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "python3", "-I"))
@@ -425,6 +427,12 @@ class Baseline(PrivateMac):
                 self.assertIn("incomplete", self.plan(template=candidate)["reason"])
                 state["mounts"] = "confirmed"
                 state["keys"] = "refused"
+                state["diagnosticFailure"] = True
+                missing = self.apply(template=candidate, stage=True)
+                self.assertEqual(missing["keychainDiagnosticFailure"], "compile-failed")
+                self.assertNotIn("refusalCategories", missing)
+                self.assertNotIn("diagnostics", missing)
+                state["diagnosticFailure"] = False
                 refused = self.apply(template=candidate, stage=True)
                 self.assertEqual(refused["refusalDiagnostics"]["visibleFileKeysEmpty"], "refused")
                 self.assertEqual(refused["refusalCategories"]["fileKeychains"]["system"], "private-key-present")
