@@ -1,14 +1,15 @@
-"""The Android plugin's read-only items in the host's disk inventory."""
+"""The Android plugin's items in the host's disk inventory."""
 import os
 from pathlib import Path
 
 from queuekeeper import disk
 from queuekeeper_mobile import devices
 
-from .emulators import avd, pool
+from .emulators import avd, disposable, pool
 
 
 CATEGORIES = {
+    disposable.CATEGORY: "Private StaticSVG test emulators",
     "android-avds": "Android emulator pool members and templates",
     "android-logs": "Android emulator test logs in project checkouts",
     "gradle-cache": "Gradle caches and wrapper distributions",
@@ -86,6 +87,7 @@ def avds(host, usage, sizes, projects):
 
 def items(host, usage, sizes, wanted):
     found = []
+    if disposable.CATEGORY in wanted: found += disposable.items(host, usage, sizes)
     if wanted & {"android-avds", "android-logs"}:
         projects = disk.main_checkouts(host)
         if "android-avds" in wanted:
@@ -109,4 +111,4 @@ def items(host, usage, sizes, wanted):
 
 
 def register():
-    disk.extend(CATEGORIES, items)
+    disk.extend(CATEGORIES, items, scoped=(disposable.CATEGORY,))

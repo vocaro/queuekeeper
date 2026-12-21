@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 import uuid
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import cli, disk
@@ -721,6 +722,61 @@ class CacheTests(Fixture):
         self.assertEqual(busy.call_count, 2)
         self.assertTrue(folder.exists())
         self.assertEqual(json.loads(ledger.read_text())["outcome"], "skipped: in use")
+
+
+class BinaryDownloads(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.cache = self.home / "Library/Caches/org.swift.swiftpm"
+        self.root = self.cache / "artifacts"
+        self.root.mkdir(parents=True)
+        self.download = self.root / "https___github_com_owner_release_xcframework_zip"
+        with zipfile.ZipFile(self.download, "w") as archive:
+            archive.writestr("Example.xcframework/Info.plist", "test")
+
+    def test_downloads_are_individual_idle_archives_only(self):
+        (self.cache / "manifests").mkdir()
+        (self.cache / "manifests/manifest.db").touch()
+        (self.root / "unrelated.zip").touch()
+        (self.root / "https___other_com_package_zip").symlink_to(self.download)
+        invalid = self.root / "https___other_com_unfinished_zip"
+        invalid.write_text("not a zip")
+        hard = self.root / "https___other_com_hard_zip"
+        hard.hardlink_to(invalid)
+        items = self.items(self.host(), ["swiftpm-artifacts"])
+        self.assertEqual(set(items), {str(self.download), str(invalid), str(hard)})
+        self.assertEqual(items[str(hard)].status, disk.KEPT)
+        hard.unlink()
+        self.assertEqual(self.items(self.host(), ["swiftpm-artifacts"])[str(invalid)].status, disk.KEPT)
+        self.assertEqual(items[str(self.download)].command, ["rm", "--", str(self.download)])
+        self.assertEqual(items[str(self.download)].status, disk.CANDIDATE)
+        use = disk.Process(5, "swift", paths=(str(self.download),))
+        self.assertEqual(self.items(self.host([use]), ["swiftpm-artifacts"])[str(self.download)].status, disk.KEPT)
+        os.utime(self.download, (LATER - 3600, LATER - 3600))
+        self.assertEqual(self.items(self.host(), ["swiftpm-artifacts"])[str(self.download)].status, disk.KEPT)
+        self.root.rename(self.cache / "elsewhere")
+        self.root.symlink_to(self.cache / "elsewhere")
+        self.assertEqual(self.items(self.host(), ["swiftpm-artifacts"]), {})
+
+    def test_scoped_use_and_replacement_are_rechecked_before_removing_a_file(self):
+        def run(command, **options):
+            if command[0] == "pgrep":
+                self.assertEqual(command[-1], self.download.name)
+                return subprocess.CompletedProcess(command, 1, "", "")
+            self.assertEqual(command, ["lsof", "-nP", "-t", "+w", str(self.download)])
+            return subprocess.CompletedProcess(command, 0, str(os.getpid()), "")
+        def collect(category="swiftpm-artifacts"):
+            return list(self.items(self.host(scoped=True, run=run), [category]).values())
+        ledger = self.root.parent / "ledger"
+        rows = collect()
+        old = self.root / "old"
+        self.download.rename(old)
+        shutil.copy2(old, self.download)
+        self.assertEqual(disk.delete(rows, collect, ledger), 0)
+        self.assertTrue(self.download.exists())
+        self.assertEqual(disk.delete(collect(), collect, ledger), 1)
+        self.assertTrue(old.exists())
+        self.assertFalse(self.download.exists())
 
 
 class DeviceSupportTests(Fixture):

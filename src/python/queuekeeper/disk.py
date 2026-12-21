@@ -229,6 +229,43 @@ def age(seconds):
     return f"{seconds / 86400:.1f} days"
 
 
+def path_state(path):
+    """Walk without resolving links. Only a missing component proves absence."""
+    if not path.is_absolute() or ".." in path.parts: return "unknown"
+    current = Path(path.anchor)
+    try:
+        for name in path.parts[1:]:
+            current /= name
+            mode = current.lstat().st_mode
+            if stat.S_ISLNK(mode): return "unknown"
+    except FileNotFoundError: return "missing"
+    except OSError: return "unknown"
+    return "present"
+
+
+def scoped_use(run, path, pattern, *, directory=True):
+    """Only request matching PIDs. Our open descriptor is a positive control for lsof."""
+    try:
+        args = run(["pgrep", "-aif", pattern], capture_output=True, text=True, timeout=120)
+        if args.returncode == 0: return "a process names this item"
+        if args.returncode != 1 or args.stderr: return "could not check process arguments"
+        descriptor = os.open(path, os.O_NOFOLLOW | (os.O_DIRECTORY if directory else os.O_RDONLY | os.O_NONBLOCK))
+        try:
+            opened = run(["lsof", "-nP", "-t", "+w", *(["+D"] if directory else []), str(path)],
+                         capture_output=True, text=True, timeout=600)
+        finally:
+            os.close(descriptor)
+        pids = set(opened.stdout.split())
+        # macOS lsof returns 1 when any name in +D is unmatched, even when our open
+        # descriptor matched. Require that match and a scan with no warnings.
+        if opened.returncode not in (0, 1) or opened.stderr or str(os.getpid()) not in pids:
+            return "could not verify open files"
+        if len(pids) > 1: return "a process has an open file or working directory inside"
+    except (OSError, subprocess.SubprocessError):
+        return "could not verify process use"
+    return None
+
+
 def census(run=subprocess.run):
     """Every process this account can see, with its working directory, open paths and arguments."""
     listing = run(["lsof", "-nP", "-w", "-F", "pcfn"], capture_output=True, text=True, timeout=600).stdout
@@ -1053,8 +1090,10 @@ def generated_in_worktree(path, worktree, run=subprocess.run):
 def removal_refused(item, run=subprocess.run):
     """Why --delete may not run item's rm, or None: its target lies in no working tree and behind no link, or is a
     folder a tool generates in item.worktree that git ignores and tracks nothing in (generated_in_worktree)."""
-    if item.command[0] != "rm" or outside_checkouts(item.command[-1]): return None
-    if item.worktree and item.command[-1] == item.path:
+    if item.command[0] != "rm": return None
+    targets = item.command[item.command.index("--") + 1:] if "--" in item.command else item.command[-1:]
+    if all(outside_checkouts(target) for target in targets): return None
+    if item.worktree and targets == [item.path]:
         refused = generated_in_worktree(item.path, item.worktree, run)
         return refused and f"a generated folder in a working tree, but {refused}"
     return "inside a repository's working tree or behind a link"

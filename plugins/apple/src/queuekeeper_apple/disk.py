@@ -11,7 +11,9 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import subprocess
+import zipfile
 from xml.parsers.expat import ExpatError
 
 from queuekeeper import disk, farm
@@ -34,6 +36,7 @@ from .simulators import pool as simulator_pool
 
 CATEGORIES = {"simulator": "Simulators", "runtime": "Simulator runtimes", "derived-data": "Xcode DerivedData",
               "device-support": "Xcode device support (symbols copied from connected devices)",
+              "swiftpm-artifacts": "SwiftPM binary downloads",
               "swiftpm-cache": "SwiftPM shared cache",
               "app-builds": "Kept app builds and their build caches (qk app)",
               "python-bytecode": "The system Python's bytecode for Queuekeeper's projects (~/Library/Caches)"}
@@ -689,14 +692,65 @@ def app_builds(host, usage, sizes):
     return items
 
 
+def binary_archive(path):
+    """Check the ZIP directory without extracting anything or following a link."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+            with zipfile.ZipFile(source) as archive:
+                return bool(archive.infolist())
+    except (zipfile.BadZipFile, UnicodeError, NotImplementedError):
+        return False
+
+
+def swiftpm_artifacts(host, usage, sizes):
+    """SwiftPM encodes the HTTPS URL in the name of each cached binary archive."""
+    root = host.home / "Library/Caches/org.swift.swiftpm/artifacts"
+    if disk.path_state(root) != "present" or not root.is_dir(): return []
+    for folder in (root.parent, root):
+        info = folder.lstat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o022: return []
+    items = []
+    for path in sorted(root.iterdir()):
+        if host.target and str(path) != host.target: continue
+        if not re.fullmatch(r"https___[A-Za-z0-9]+_[A-Za-z0-9_]+_zip", path.name): continue
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode): continue
+            idle = host.now - info.st_mtime
+            reason = None
+            if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
+                reason = "not a private, single-link download"
+            elif idle < host.window(host.min_idle):
+                reason = f"changed {age(idle)} ago"
+            elif not binary_archive(path):
+                reason = "not a complete binary archive"
+            elif usage.of(path) or usage.naming(path.name):
+                reason = "in use"
+            elif host.scoped:
+                reason = disk.scoped_use(host.run, path, path.name, directory=False)
+                if not reason and info.st_ctime_ns != path.lstat().st_ctime_ns:
+                    reason = "download changed during inspection"
+        except OSError:
+            items.append(Item("swiftpm-artifacts", str(path), KEPT, "could not verify download"))
+            continue
+        if reason:
+            items.append(Item("swiftpm-artifacts", str(path), KEPT, reason, sizes.of(path), idle=idle))
+        else:
+            items.append(Item("swiftpm-artifacts", str(path), CANDIDATE,
+                              f"SwiftPM can fetch this binary archive again; unused for {age(idle)}",
+                              sizes.of(path), ["rm", "--", str(path)], idle,
+                              identity=f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}:{info.st_size}"))
+    return items
+
+
 def swiftpm_cache(host, usage, sizes):
     root = host.home / "Library/Caches/org.swift.swiftpm"
     items = []
     for kind, what in (("repositories", "a cached clone"), ("artifacts", "a cached binary artifact")):
         directory = root / kind
-        if directory.is_dir():
+        if disk.path_state(directory) == "present" and directory.is_dir():
             items += [cache_item(host, usage, sizes, "swiftpm-cache", child, what + " SwiftPM fetches again when needed")
-                      for child in sorted(directory.iterdir()) if child.is_dir() and not child.is_symlink()]
+                      for child in sorted(directory.iterdir()) if child.is_dir(follow_symlinks=False)]
     return items
 
 
@@ -738,6 +792,7 @@ def items(host, usage, sizes, wanted):
     if "runtime" in wanted: found += runtimes(host)
     if "derived-data" in wanted: found += derived_data(host, usage, sizes)
     if "device-support" in wanted: found += device_support(host, usage, sizes)
+    if "swiftpm-artifacts" in wanted: found += swiftpm_artifacts(host, usage, sizes)
     if "swiftpm-cache" in wanted: found += swiftpm_cache(host, usage, sizes)
     if "app-builds" in wanted: found += app_builds(host, usage, sizes)
     if "python-bytecode" in wanted: found += python_bytecode(host, usage, sizes)
@@ -759,5 +814,5 @@ def pins():
 def register():
     """Add these items to `qk disk`."""
     from queuekeeper import remote  # remote imports the core's disk
-    disk.extend(CATEGORIES, items, prime, Host, scoped=("derived-data",))
+    disk.extend(CATEGORIES, items, prime, Host, scoped=("derived-data", "swiftpm-artifacts"))
     if pins not in remote.PINNED_BUILDS: remote.PINNED_BUILDS.append(pins)

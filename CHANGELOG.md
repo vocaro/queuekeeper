@@ -44,6 +44,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 - `qk farm restart NAME` adds a read-only plan, recorded drain and graceful or attended restart window, `--logout`, `--verify`, and `--cancel`. A narrowly proved `--recover-setup PROFILE` restart preserves the interrupted VM setup journal until ordinary post-boot recovery completes (vocaro/queuekeeper#572).
 - `qk disk` now finds idle DerivedData for missing Codex worktrees and current and former `qk app` source checkouts of known projects. It keeps caches with unverifiable or modified dependencies. Use `qk disk --only derived-data --dry-run` to preview just those Xcode caches and replace `--dry-run` with `--delete` to recheck and remove candidates.
+- `qk disk --only swiftpm-artifacts` finds idle SwiftPM binary ZIP downloads. `qk disk --only android-test-avds` finds private StaticSVG test devices with a verified shutdown. Preview either group with `--dry-run` and use `--delete` to recheck and remove candidates. Emulator logs and Android user files stay.
 
 - `qk disk --delete` removes proven queue worker checkouts after seven days idle when their detached HEAD is landed on fetched origin/main, they hold no tracked changes or untracked work, and no process or queue uses them. The queue recreates their build caches as needed.
 

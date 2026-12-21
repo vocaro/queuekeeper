@@ -58,6 +58,14 @@ From an Android-enabled checkout, `qk disk` measures the host's known pool membe
 logs in the main project checkouts, and Gradle's caches and wrapper distributions. Pool rows show the recorded
 reservation or the time since release when available. These items are kept by `qk disk --delete`.
 
+### Private test devices
+
+Use `qk disk --only android-test-avds --dry-run` to preview disposable API 35 devices left by
+StaticSVG's animation client and Donner test runners. Replace `--dry-run` with `--delete` to
+recheck each device and remove its private `.avd` and matching `.ini` after a verified shutdown
+and an hour of inactivity. Logs and Android user files stay. See the
+[disk checks](../../../../doc/user_guide.md#taking-the-inventory).
+
 ### Deleting unused members
 
 The pool has a retention policy, which is off by default:
