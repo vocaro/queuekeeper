@@ -583,6 +583,145 @@ class CacheTests(Fixture):
         self.assertNotIn(str(gone), items)
         self.assertEqual(items[str(project)].status, disk.CANDIDATE)
 
+    def test_only_project_worktrees_and_app_source_folders_extend_the_inventory(self):
+        (self.main / "queuekeeper.json").write_text("{}")
+        codex = self.home / ".codex/worktrees"
+        app = self.home / "Library/Application Support/queuekeeper/apps"
+        old = app.parent.parent / "vocaro-engineering/apps"
+        gone = [codex / "share-sheet-108/Project/App.xcodeproj",
+                codex / "4b93/Project/.build/verify-119/Project/App.xcworkspace",
+                old / "Project/source/App.xcodeproj", app / "Project/source/App.xcodeproj"]
+        paths = [self.derived(f"Cache{i}-" + "abcd"[i] * 28, path) for i, path in enumerate(gone)]
+        unknown = self.development / "Other"
+        unknown.mkdir()
+        (unknown / ".git").mkdir()
+        outside = [codex / "aaaa/Other/App.xcodeproj", codex / "aaaa/Other/Project/App.xcodeproj",
+                   app / "Other/source/App.xcodeproj", old / "Project/kept/App.xcodeproj",
+                   codex / "abc/Project/random.txt", codex / "Project/App.xcodeproj", self.home / "Documents/App.xcodeproj",
+                   codex / "aaaa/Other/../Project/App.xcodeproj", self.main / "../../../Documents/App.xcodeproj"]
+        for i, path in enumerate(outside): self.derived(f"Other{i}-" + "b" * 28, path)
+        items = self.items(self.host(), ["derived-data"])
+        self.assertEqual(set(items), set(map(str, paths)))
+        for path in paths:
+            self.assertEqual(items[str(path)].status, disk.CANDIDATE)
+            self.assertEqual(items[str(path)].command, ["rm", "-rf", "--", str(path)])
+        gone[0].mkdir(parents=True)
+        os.utime(paths[1] / "Build", (LATER - 60, LATER - 60))
+        use = disk.Process(42, "xcodebuild", args=f"-derivedDataPath {paths[2]}")
+        items = self.items(self.host([use]), ["derived-data"])
+        for path in paths[:3]: self.assertEqual(items[str(path)].status, disk.KEPT)
+        self.assertEqual(items[str(paths[3])].status, disk.CANDIDATE)
+
+    def test_links_and_ambiguous_metadata_never_prove_absence(self):
+        (self.main / "queuekeeper.json").write_text("{}")
+        session = self.home / ".codex/worktrees/abcd"
+        session.mkdir(parents=True)
+        (session / "Project").symlink_to(self.home / "unrelated")
+        linked = self.derived("Linked-" + "a" * 28, session / "Project/App.xcodeproj")
+        other = self.derived("Other-" + "a" * 28)
+        (other / "info.plist").symlink_to(linked / "info.plist")
+        malformed = self.derived("Bad-" + "b" * 28)
+        (malformed / "info.plist").write_bytes(plistlib.dumps({"WorkspacePath": ["/"]}))
+        unknown = self.derived("Unknown-" + "c" * 28, self.main / "unknown/App.xcodeproj")
+        original = Path.lstat
+        def check(path):
+            if path == self.main / "unknown": raise PermissionError()
+            if "unrelated" in path.parts or path.parent == session / "Project": self.fail("followed a link")
+            return original(path)
+        with patch.object(Path, "lstat", check):
+            items = self.items(self.host(), ["derived-data"])
+        for path in (linked, other, unknown): self.assertEqual(items[str(path)].status, disk.KEPT)
+        self.assertNotIn(str(malformed), items)
+
+    def test_only_clean_dependencies_at_the_recorded_revision_can_be_discarded(self):
+        cache = self.derived("Gone-" + "z" * 28, self.main / "gone/App.xcodeproj")
+        packages = cache / "SourcePackages"
+        checkout = packages / "checkouts/Module"
+        checkout.parent.mkdir(parents=True)
+        git(self.main, "clone", "-q", str(self.main), str(checkout))
+        revision = git(checkout, "rev-parse", "HEAD")
+        git(checkout, "checkout", "--detach", revision)
+        dependency = {"subpath": checkout.name, "state": {"name": "sourceControlCheckout",
+                                                        "checkoutState": {"revision": revision}}}
+        record = packages / "workspace-state.json"
+        record.write_text(json.dumps({"object": {"dependencies": [dependency]}}))
+        def status():
+            return self.items(self.host(), ["derived-data"])[str(cache)].status
+        self.assertEqual(status(), disk.CANDIDATE)
+        (checkout / "README").write_text("changed")
+        self.assertEqual(status(), disk.KEPT)
+        git(checkout, "update-index", "--assume-unchanged", "README")
+        self.assertEqual(status(), disk.KEPT)
+        git(checkout, "update-index", "--no-assume-unchanged", "README")
+        git(checkout, "restore", "README")
+        (checkout / "new").write_text("work")
+        self.assertEqual(status(), disk.KEPT)
+        git(checkout, "add", "new")
+        self.assertEqual(status(), disk.KEPT)
+        git(checkout, "commit", "-qm", "local")
+        self.assertEqual(status(), disk.KEPT)
+        git(checkout, "checkout", "--detach", revision)
+        (checkout / ".git/objects/info/alternates").write_text("/outside/objects")
+        self.assertEqual(status(), disk.KEPT)
+        (checkout / ".git/objects/info/alternates").unlink()
+        record.unlink()
+        self.assertEqual(status(), disk.KEPT)
+        stray = self.derived("Stray-" + "k" * 28, self.main / "gone/B.xcodeproj")
+        (stray / "Build/local/.git").mkdir(parents=True)
+        self.assertEqual(self.items(self.host(), ["derived-data"])[str(stray)].status, disk.KEPT)
+
+    def test_each_deletion_rechecks_the_workspace_and_identity_even_after_an_earlier_removal(self):
+        missing = self.main / "missing"
+        folders = [self.derived(name + "-" + "a" * 28, missing / name) for name in ("A", "B", "C")]
+        def fresh(category):
+            return list(self.items(self.host(), [category]).values())
+        def remove(command, **kwargs):
+            self.assertEqual(command[-1], str(folders[0]))
+            (missing / "B").mkdir(parents=True)
+            folders[2].rename(self.root / "old")
+            self.derived(folders[2].name, missing / "C")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        ledger = self.root / "ledger"
+        removed = disk.delete(fresh("derived-data"), fresh, ledger, run=remove, out=lambda text: None)
+        self.assertEqual(removed, 1)
+        reasons = [json.loads(line)["outcome"] for line in ledger.read_text().splitlines()]
+        self.assertIn("exists", reasons[1])
+        self.assertIn("changed since", reasons[2])
+
+    def test_scoped_inventory_checks_only_matching_pids_and_keeps_on_failure(self):
+        folder = self.derived("With Spaces-" + "a" * 28, self.main / "missing")
+        def candidates(args=1, opened=None, warning=""):
+            def run(command, **kwargs):
+                if command[0] == "pgrep":
+                    self.assertEqual(command[-1], "a" * 28)
+                    return subprocess.CompletedProcess(command, args, "", "")
+                self.assertEqual(command, ["lsof", "-nP", "-t", "+w", "+D", str(folder)])
+                return subprocess.CompletedProcess(command, 1, str(os.getpid()) if opened is None else opened, warning)
+            return self.items(self.host(scoped=True, run=run), ["derived-data"])[str(folder)].status
+        self.assertEqual(candidates(), disk.CANDIDATE)
+        self.assertEqual(candidates(args=0), disk.KEPT)
+        self.assertEqual(candidates(args=2), disk.KEPT)
+        self.assertEqual(candidates(opened=""), disk.KEPT)
+        self.assertEqual(candidates(opened=f"{os.getpid()}\n1234"), disk.KEPT)
+        self.assertEqual(candidates(warning="unreadable"), disk.KEPT)
+
+    def test_only_derived_data_stays_scoped_under_pressure_and_at_removal(self):
+        folder = self.derived("Cache-" + "e" * 28, self.main / "missing")
+        os.utime(folder, (LATER - 7200, LATER - 7200))
+        ledger = self.root / "ledger"
+        with patch.object(apple_disk.Host, "local", side_effect=lambda *args: self.host()), \
+                patch.object(disk, "census", side_effect=AssertionError), \
+                patch.object(disk, "prime_items", side_effect=AssertionError), \
+                patch.object(disk, "volume_usage", return_value=(200, 199, 1)), \
+                patch.object(disk, "ledger_path", return_value=ledger), \
+                patch.object(apple_disk.derived_checks, "busy", side_effect=[None, "in use"]) as busy, \
+                contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()):
+            self.assertEqual(cli.main(["--project", str(self.main), "disk", "--only", "derived-data",
+                                       "--low-free-gb", "50", "--delete"]), 0)
+        self.assertEqual(busy.call_count, 2)
+        self.assertTrue(folder.exists())
+        self.assertEqual(json.loads(ledger.read_text())["outcome"], "skipped: in use")
+
 
 class DeviceSupportTests(Fixture):
     # vocaro/queuekeeper#292: 20 GiB of device symbols that neither inventory listed, one folder a beta build of a
