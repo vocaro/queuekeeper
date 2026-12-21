@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 
 from queuekeeper import disk
@@ -12,18 +11,7 @@ from . import app_builds
 APP_STORE = "Library/Application Support/queuekeeper/apps"
 
 
-def state(path):
-    """Walk without resolving links. Only a missing component proves absence."""
-    if not path.is_absolute() or ".." in path.parts: return "unknown"
-    current = Path(path.anchor)
-    try:
-        for name in path.parts[1:]:
-            current /= name
-            mode = current.lstat().st_mode
-            if stat.S_ISLNK(mode): return "unknown"
-    except FileNotFoundError: return "missing"
-    except OSError: return "unknown"
-    return "present"
+state = disk.path_state
 
 
 def workspace_state(host, workspace):
@@ -55,28 +43,8 @@ def workspace_state(host, workspace):
 
 
 def busy(run, path):
-    """Only request matching PIDs. Our open directory is a positive control for lsof."""
-    try:
-        # Every Xcode folder ends with a unique 28-letter suffix. Match it even in arguments
-        # containing spaces, with another spelling of the home folder or a relative path.
-        args = run(["pgrep", "-aif", path.name[-28:]], capture_output=True, text=True, timeout=120)
-        if args.returncode == 0: return "a process names the DerivedData folder"
-        if args.returncode != 1 or args.stderr: return "could not check process arguments"
-        descriptor = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            opened = run(["lsof", "-nP", "-t", "+w", "+D", str(path)],
-                         capture_output=True, text=True, timeout=600)
-        finally:
-            os.close(descriptor)
-        pids = set(opened.stdout.split())
-        # macOS lsof returns 1 when any name in +D is unmatched, even when our open
-        # directory matched. Require that match and a scan with no warnings.
-        if opened.returncode not in (0, 1) or opened.stderr or str(os.getpid()) not in pids:
-            return "could not verify open files"
-        if len(pids) > 1: return "a process has an open file or working directory inside"
-    except (OSError, subprocess.SubprocessError):
-        return "could not verify process use"
-    return None
+    """Match the 28-letter suffix even in arguments with spaces or another spelling of home."""
+    return disk.scoped_use(run, path, path.name[-28:])
 
 
 def clean_checkout(run, checkout, revision):

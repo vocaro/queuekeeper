@@ -7563,6 +7563,8 @@ python3 scripts/qk disk              # everything, with its status and why
 python3 scripts/qk disk --dry-run    # only what --delete would remove
 python3 scripts/qk disk --json
 python3 scripts/qk disk --only derived-data --dry-run  # Apple plugin, just Xcode's default cache
+python3 scripts/qk disk --only swiftpm-artifacts --dry-run
+python3 scripts/qk disk --only android-test-avds --dry-run
 ```
 
 - **What it reads.** Every project in `~/Development` (`--development` names another folder), and
@@ -7575,15 +7577,25 @@ python3 scripts/qk disk --only derived-data --dry-run  # Apple plugin, just Xcod
   it. `--min-size-mb` lists small items only as totals.
 - **Progress.** Stderr names each pass and removal as it starts. Stdout is written line by line,
   so output saved to a file shows how far it got.
-- **What sessions leave** (linked worktrees, scratch builds in `/private/tmp`, evidence) is outside
-  this inventory. Use the project's own cleanup process, then run `qk disk` again, since removed
-  worktrees can make their DerivedData a candidate.
+- **What sessions leave.** Use the project's own cleanup process for linked worktrees, scratch
+  builds and evidence. Then run `qk disk` again, since removed worktrees can make their DerivedData
+  a candidate. The Android plugin recognizes the private test devices described below in scratch
+  folders.
 
-With the Apple plugin, `--only derived-data` limits both the inventory and `--delete` to Xcode's
-default DerivedData. It asks for matching process IDs for each candidate, using the folder's
-28-letter suffix in arguments and checking open files and working directories inside the folder.
-If it cannot verify use, the folder stays. It skips the other inventories and the full process
-listing. The usual idle limits and free-space goal still apply.
+Use `--only` with one of the three categories above to limit both the inventory and `--delete`.
+Queuekeeper skips other inventories and the full process listing. It requests matching process
+IDs for each candidate and checks for open files and working directories. If it cannot verify use,
+the item stays. The free-space goal still applies.
+
+- With the Apple plugin, `derived-data` checks Xcode's default cache, matching the folder's
+  28-letter suffix in arguments. `swiftpm-artifacts` checks individual downloads by filename in
+  `~/Library/Caches/org.swift.swiftpm/artifacts`. Manifests and unrecognized files stay.
+- With the Android plugin, `android-test-avds` checks the StaticSVG runners' private API 35
+  devices under `/private/tmp/agents/issue-*` and `/private/tmp/staticsvg-*/agents/issue-*`.
+  It verifies the runner's launch arguments, local disk paths, file ownership, boot and shutdown
+  log, process IDs, ports and device record. Links and unexpected device files block removal.
+  Only the verified `.avd` directory and its matching `.ini` go. The log, Android user folder
+  and other evidence stay.
 
 ### What may be deleted
 
@@ -7606,7 +7618,8 @@ open file or an argument inside it. The rules for each category:
 | Simulator runtimes | No device uses it and it was last used over 14 days ago, or it is a superseded build of an identifier last used over 14 days ago. Kept if it came with Xcode, is pinned by the toolkit or named by a device record (such as a pool template's `runtimeBuild`), or another Mac still uses its copy |
 | DerivedData | Idle for `--min-idle-hours` (24 by default), unused, and its `info.plist` names a missing project workspace as described below. A folder without an `info.plist` must also be idle and unused and hold only what a stray `xcodebuild` leaves (`Logs`, `SourcePackages`, `TestResults`, or a `Build` with only `ProfileData` or `Intermediates.noindex` or both). Shared folders such as `ModuleCache.noindex` stay |
 | Xcode device support (`~/Library/Developer/Xcode/iOS DeviceSupport`, and watchOS, tvOS and visionOS) | Idle and unused, and for a beta build (its build number ends in a letter, such as `24B5110a`), or the same platform has a later release build for the same device model. A model's newest release build is an owner item. Xcode copies a folder again when a device on that build connects |
-| SwiftPM's cache | Its clones and artifacts, which SwiftPM fetches again |
+| SwiftPM's cache | Unused clones and artifact folders. Individual downloads must also be private, single-link ZIP files with SwiftPM's encoded HTTPS names and idle for `--min-idle-hours` (24 by default) |
+| Private StaticSVG test devices | Verified shutdown, idle for at least an hour, both emulator ports closed, and no process or reservation uses the device |
 | The system Python's bytecode (`~/Library/Caches/com.apple.python`) | Idle and unused, for the folder of each project in `--development` that has a `queuekeeper.json` and of Queuekeeper's own checkout. The rest of that cache, and every other cache in `~/Library/Caches` (such as Homebrew's or VS Code's), is not Queuekeeper's and is not listed |
 | Unity projects' `Library`, `Temp` and `Logs` | Idle, no editor has the project open, and Git ignores the folder and tracks nothing in it. Otherwise kept |
 | Kept lane results | A passing run's, once a later commit's results for the same lane are kept and the process that kept it has ended; removed by `qk remote prune-results CHECKOUT`. A failed or unmeasured run's stay, as do results whose receipt names no process, which earlier versions kept. No age or count decides it. Receipts are never removed |

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "queuekeeper",
   "integration": "direct-main",
-  "plugins": ["queuekeeper_apple"],
+  "plugins": ["queuekeeper_apple", "queuekeeper_android"],
   "simulatorPool": "Queuekeeper",
   "lanes": {
     "gate": {
