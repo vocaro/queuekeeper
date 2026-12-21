@@ -180,6 +180,29 @@ class FirstBoot(unittest.TestCase):
             killed.assert_called_once()
 
     def test_offline_recovery_keeps_toolchain_and_requires_authenticated_standard_account(self):
+        self.offline_recovery(desktop=False)
+
+    def test_desktop_bootstrap_installs_only_reviewed_service_before_rotation(self):
+        self.offline_recovery(desktop=True)
+
+    def test_desktop_password_requires_matching_noecho_guest_input(self):
+        import getpass
+        import warnings
+        source = (first_boot.SOURCE.parent / "install-cli.sh").read_text().split("<<'PY'\n", 1)[1].split("# Begin account creation", 1)[0]
+        namespace = {}
+        exec(compile(source, "<synthetic guest account>", "exec"), namespace)
+        read = namespace["desktop_password"]
+        with patch.object(getpass, "getpass", side_effect=["fixture-only", "fixture-only"]):
+            self.assertEqual(read(), b"fixture-only")
+        for values in (["fixture-only", "different"], ["short", "short"], ["bad\tsecret", "bad\tsecret"]):
+            with self.subTest(values=values), patch.object(getpass, "getpass", side_effect=values):
+                with self.assertRaises(RuntimeError):
+                    read()
+        with patch.object(getpass, "getpass", side_effect=lambda *_: warnings.warn("echo", getpass.GetPassWarning)):
+            with self.assertRaises(getpass.GetPassWarning):
+                read()
+
+    def offline_recovery(self, desktop):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             media = root / 'media'
@@ -195,6 +218,10 @@ class FirstBoot(unittest.TestCase):
             for file in (*tart_bootstrap.FILES.values(), tart_bootstrap.DAEMON_NAME, tart_bootstrap.ROTATION_SOURCE):
                 (media / file).write_text('fixture ' + file)
             (media / tart_bootstrap.ROTATION_GENERATION).write_text('f' * 64 + '\n')
+            if desktop:
+                (media / tart_bootstrap.DESKTOP_FIRST_BOOT).write_bytes(tart_bootstrap.DESKTOP_FIRST_BOOT_BYTES)
+                for name in tart_bootstrap.DESKTOP_FILES.values():
+                    (media / name).write_text('synthetic protected artifact')
             files = {p.name: {'sha256': hashlib.sha256(p.read_bytes()).hexdigest(), 'size': p.stat().st_size} for p in media.iterdir()}
             script = tart_bootstrap.cli_installer(files).decode()
             installer = media / tart_bootstrap.CLI_INSTALLER
@@ -238,13 +265,21 @@ elif name == 'xip':
     p = pathlib.Path.cwd()/'Xcode.app/Contents/Developer/usr/bin/xcodebuild'; p.parent.mkdir(parents=True)
     shutil.copy2(r/'stubs/xcodebuild',p)
 elif name == 'python3':
-    if len(args) >= 2 and args[-2] == '-':
+    if len(args) >= 3 and args[-3] == '-' and pathlib.Path(args[-2]).name == 'desktop-service.json':
+        sys.stdin.read()
+        if args[-1] != '502': sys.exit(2)
+        print(r/'stubs/desktop-python')
+    elif len(args) >= 2 and args[-2] == '-':
         sys.stdin.read()
         sys.exit(subprocess.call([str(r/'stubs/xip'), '--expand', args[-1]]))
     if args[-1] == '-':
         sys.stdin.read()
         if os.environ.get('FIXTURE_CREATE_ACCOUNT','yes') == 'yes': account.touch()
         sys.exit(1)
+elif name == 'desktop-python':
+    assert args[:2] == ['-I','-S'] and pathlib.Path(args[2]).name == 'install-desktop.py' and args[3]=='install'
+    assert pathlib.Path(args[4]).name == 'desktop-service.json'
+    if os.environ.get('FIXTURE_DESKTOP_FAIL') == 'yes': sys.exit(2)
 elif name == 'swiftc':
     shutil.copy2(r/'stubs/rotate-admin', pathlib.Path(args[-1]))
 elif name == 'rotate-admin':
@@ -273,7 +308,7 @@ elif name == 'launchctl':
                 '/bin/launchctl': 'launchctl', '/sbin/shutdown': 'shutdown', '/usr/bin/su': 'su',
                 '/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc': 'swiftc',
             }
-            for name in {*replacements.values(), 'xcodebuild', 'rotate-admin'}:
+            for name in {*replacements.values(), 'xcodebuild', 'rotate-admin', 'desktop-python'}:
                 host_isolation.executable(stubs / name, fixture.replace('#!/usr/bin/env python3', '#!' + sys.executable, 1))
             for original, name in sorted(replacements.items(), key=lambda pair: -len(pair[0])):
                 script = script.replace(original, str(stubs / name))
@@ -331,6 +366,11 @@ elif name == 'launchctl':
             self.assertNotEqual(run('--resume').returncode, 0)
             agent.write_bytes((media / 'tart-guest-agent').read_bytes())
             receipt = agent.parent / 'qk-admin-rotation-v1'
+            if desktop:
+                denied = run(FIXTURE_CHOICE='1', FIXTURE_DESKTOP_FAIL='yes')
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertEqual((journal / 'state').read_text().strip(), 'account-ready')
+                self.assertFalse(receipt.exists())
             failed = run(FIXTURE_CHOICE='1', FIXTURE_ROTATION_FAIL='yes')
             self.assertNotEqual(failed.returncode, 0)
             self.assertEqual((journal / 'state').read_text().strip(), 'rotating-admin')
@@ -356,6 +396,11 @@ elif name == 'launchctl':
             self.assertEqual(operations.count('xcodebuild -runFirstLaunch'), 1)
             self.assertEqual(operations.count('shutdown -h now'), 1)
             self.assertIn('sudo -u qk-admin ', operations)
+            if desktop:
+                self.assertIn('desktop-python -I -S ', operations)
+                self.assertLess(operations.rindex('desktop-python -I -S '), operations.rindex('rotate-admin '))
+            else:
+                self.assertNotIn('desktop-python -I -S ', operations)
 
     def test_native_rotation_uses_verified_directory_results_and_random_secret(self):
         if platform.system() != "Darwin":

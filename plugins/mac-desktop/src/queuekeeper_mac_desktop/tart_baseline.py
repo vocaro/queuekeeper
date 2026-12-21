@@ -103,9 +103,15 @@ def recipe_at(directory, profile):
         tart_picker.approved(value["pickerArtifact"])
     if fresh and value["contract"]["gui"] and "desktop" not in value:
         raise ValueError("fresh-provisioning GUI needs an independently qualified desktop recipe")
-    if "firstBoot" in value and (value["firstBoot"] != "provisioned" or not fresh or value["contract"]["gui"]
-                                 or value["contract"]["network"] != "none"):
-        raise ValueError("provisioned first boot requires an explicitly approved disconnected fresh-provisioning CLI recipe")
+    if "firstBoot" in value:
+        first_boot = value["firstBoot"]
+        if not fresh or value["contract"]["network"] != "none":
+            raise ValueError("provisioned first boot requires an explicitly approved disconnected fresh-provisioning CLI or desktop recipe")
+        if first_boot == "provisioned-desktop":
+            if not value["contract"]["gui"] or "desktopService" not in value:
+                raise ValueError("provisioned desktop first boot needs a separately approved protected GUI recipe")
+        elif first_boot != "provisioned" or value["contract"]["gui"]:
+            raise ValueError("provisioned first boot requires an explicitly approved disconnected fresh-provisioning CLI recipe; use provisioned-desktop for GUI")
     image = value["ipsw"]
     if image is not None and (not isinstance(image, dict) or set(image) != {"path", "sha256"} or
                               not absolute(image["path"]) or not isinstance(image["sha256"], str) or
@@ -346,7 +352,7 @@ class Baselines:
         plan["mode"] = host.environment_mode(recipe["contract"])
         fresh = plan["mode"] == host.FRESH_MODE
         if source_origin.get("setupCredentialPolicy") == tart_bootstrap.ROTATION_POLICY and (
-                not fresh or recipe.get("firstBoot") != "provisioned"):
+                not fresh or recipe.get("firstBoot") not in ("provisioned", "provisioned-desktop")):
             return dict(plan, action="pending", reason="setup-password candidate requires its reviewed native fresh-provisioning recipe")
         if fresh:
             plan.update(provisioningPolicy=tart_provisioning.policy(recipe))
@@ -360,6 +366,8 @@ class Baselines:
                     guiGrants=recipe["guiGrants"], osBuild=recipe["osBuild"], xcodeBuild=recipe["xcodeBuild"],
                     xcodePath=recipe["xcodePath"], runnerVersion=recipe["runnerVersion"], runnerSha256=recipe["runnerSha256"])
         if "desktop" in recipe: plan["desktop"] = recipe["desktop"]
+        if recipe.get("firstBoot") == "provisioned-desktop" and request.get("stage"):
+            plan["attendedDesktopStage"] = True
         if item and item.get("doctorReplacement"):
             return dict(plan, action="pending", reason="registration has a pending doctor replacement")
         if request.get("network") not in (None, plan["network"]):
@@ -375,9 +383,11 @@ class Baselines:
             return dict(plan, action="pending", reason=tool["reason"])
         installation = tool["installation"]
         plan.update(installation=installation, platform=tool["platform"])
-        if recipe.get("firstBoot") == "provisioned" and (selection is not None or request.get("bootstrap")):
+        if recipe.get("firstBoot") in ("provisioned", "provisioned-desktop") and (selection is not None or request.get("bootstrap")):
             try:
                 plan["firstBoot"] = tart_first_boot.approval(tool["platform"], installation, recipe["contract"]["os"])
+                if recipe.get("firstBoot") == "provisioned-desktop":
+                    plan["desktopFirstBoot"] = True
             except ValueError as error:
                 return dict(plan, action="pending", reason=str(error))
         if plan["network"] == "outbound" and not tool.get("networkHelper", {}).get("found"):
@@ -479,7 +489,8 @@ class Baselines:
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
                 try:
-                    files = tart_bootstrap.public(artifacts, cli="firstBoot" in plan, generation=identity)
+                    files = tart_bootstrap.public(artifacts, cli="firstBoot" in plan, desktop=plan.get("desktopFirstBoot", False),
+                                                  generation=identity)
                     tart_desktop_service.verify_materials(recipe, files)
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
@@ -939,7 +950,8 @@ class Baselines:
             raise ValueError("apply attended bootstrap from the receiving Mac's operator console")
         artifacts = tart_bootstrap.approved(self.registry.path.parent, plan["profile"])
         native = "firstBoot" in plan
-        if tart_bootstrap.public(artifacts, cli=native, generation=plan["baselineId"]) != plan["artifacts"]:
+        desktop = plan.get("desktopFirstBoot", False)
+        if tart_bootstrap.public(artifacts, cli=native, desktop=desktop, generation=plan["baselineId"]) != plan["artifacts"]:
             raise ValueError("bootstrap artifact approval changed")
         origin = self.managed_origin(name, plan["profile"])
         if not origin or self.inspect(installation, name) != plan["baselineId"]:
@@ -964,11 +976,13 @@ class Baselines:
                 origin = self.managed_origin(name, plan["profile"])
                 if not origin or origin.get("setupCredentialPolicy") != tart_bootstrap.ROTATION_POLICY:
                     raise ValueError("native credential policy could not be recorded")
-            tart_bootstrap.stage(artifacts, path, cli=native, generation=plan["baselineId"])
+            tart_bootstrap.stage(artifacts, path, cli=native, desktop=desktop, generation=plan["baselineId"])
             if native:
                 names = {tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER,
                          tart_bootstrap.ROTATION_SOURCE, tart_bootstrap.ROTATION_GENERATION}
                 names.update(tart_bootstrap.COPY_FILES & set(plan["artifacts"]))
+                if desktop:
+                    names.add(tart_bootstrap.DESKTOP_FIRST_BOOT)
                 for filename in names:
                     staged = path / filename
                     reviewed = plan["artifacts"][filename]
@@ -1147,6 +1161,8 @@ else:
         return python
 
     def stage_runner(self, plan, recipe, admission):
+        if plan.get("attendedDesktopStage") and not self.operator_console():
+            raise ValueError("apply attended desktop runner staging from the receiving Mac's operator console")
         name = plan["template"]
         installation = plan["installation"]
         data = self.runner_artifact(recipe)
@@ -1162,6 +1178,7 @@ else:
         diagnostics = None
         refusal_details = None
         keychain_failure = None
+        desktop_status = None
         try:
             with self.running_guest(plan, name) as guest:
                 python = self.check_bootstrap(guest, plan, recipe)
@@ -1180,9 +1197,12 @@ else:
                     if result.returncode or result.stdout.strip() != b"installed":
                         raise ValueError("picker staging refused; prepare a new owned candidate if incomplete")
                     tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
-                desktop_status = None
                 if "desktopService" in recipe:
-                    desktop_status = tart_desktop_service.verify_guest(recipe, self.desktop_endpoint(installation, name))
+                    endpoint = self.desktop_endpoint(installation, name)
+                    if plan.get("attendedDesktopStage"):
+                        desktop_status = self.attended_desktop_status(recipe, endpoint)
+                    else:
+                        desktop_status = tart_desktop_service.verify_guest(recipe, endpoint)
                 diagnostics = tart_runner.diagnostic(guest(recipe["runnerPath"], "baseline-diagnostics"),
                                                      version=recipe["runnerVersion"])
                 if diagnostics["testIdentity"] != "confirmed":
@@ -1204,8 +1224,6 @@ else:
                         raise GuestPrerequisiteUnavailable("fresh-provisioning scoped observations did not meet the CLI contract") from None
             result = dict(plan, action="attended", diagnostics=diagnostics,
                           reason="runner staged; scoped diagnostics are not guest-wide qualification")
-            if desktop_status is not None:
-                result["desktopStartingConditions"] = desktop_status["startingConditions"]
         except GuestPrerequisiteUnavailable as error:
             result = dict(plan, action="attended", reason=str(error))
             if diagnostics is not None:
@@ -1233,7 +1251,25 @@ else:
                                                         plan["baselineId"], self.inspect(installation, name), **evidence)
                     self.write_origin(name, updated)
                 self.clear(name)
+        if desktop_status is not None:
+            result["desktopStartingConditions"] = desktop_status["startingConditions"]
+            result["desktopDiagnostics"] = tart_desktop_service.scoped_diagnostics(desktop_status)
         return result
+
+    def attended_desktop_status(self, recipe, endpoint):
+        # No login automation or permission prompts. Allow the operator a
+        # bounded window in the guest, preserving unknown observations on
+        # timeout. Every query is an independently authenticated challenge.
+        end = time.monotonic() + 300
+        while True:
+            if processes.requested():
+                raise GuestPrerequisiteUnavailable("attended desktop staging was canceled")
+            status = tart_desktop_service.verify_guest(recipe, endpoint)
+            console = all(status.get(key) == "confirmed" for key in ("testConsole", "unlocked", "displayAwake"))
+            if (console and (recipe["desktop"]["mode"] != "books" or status.get("booksAccountMenu") in ("sign-in-shown", "sign-out-shown"))
+                    or time.monotonic() >= end):
+                return status
+            time.sleep(2)
 
     def qualify(self, plan, recipe, admission):
         installation, source = plan["installation"], plan["template"]
@@ -1298,6 +1334,10 @@ else:
         flags = ["--no-graphics", "--no-audio", "--no-usb-accessories", "--no-clipboard"]
         if not set(flags) <= set(installation.get("baselineRunOptions", [])):
             raise ValueError("Tart lacks the required guest isolation switches")
+        if plan.get("attendedDesktopStage"):
+            if plan.get("action") != "stage" or plan["network"] != "none" or not self.operator_console():
+                raise ValueError("attended desktop staging needs the reviewed disconnected operator-console plan")
+            flags.remove("--no-graphics")
         left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         with left, right:
             # A disconnected data link permits no guest network traffic. The guest agent uses vsock.

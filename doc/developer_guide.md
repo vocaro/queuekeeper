@@ -1677,6 +1677,21 @@ from the non-root administrator. The RPC phase binds the authenticated account G
 and UID, refuses conflicting artifacts, and never reinstalls completed toolchain steps.
 Older stopped first-boot evidence remains valid without a new checkpoint.
 
+The explicit `firstBoot: provisioned-desktop` variant is confined to new
+fresh-provisioning GUI recipes with a protected desktop service approval and
+disconnected networking. Native first boot uses the same reviewed helper and
+administrator rotation, with a separate fixed `qk-desktop-first-boot-v1`
+material marker and service/installer digests bound into the generated
+bootstrap script. The script securely prompts for a guest-only standard user
+password for later attended login, checks the actual standard UID and approved
+root-owned Python executable, and installs the broker before administrator
+rotation and shutdown. No system privacy grants, account sign-in or automatic
+login are introduced. Historic CLI evidence and its recipe remain distinct.
+The explicit desktop preparation plan allows a bounded attended runner-staging
+window, while qualification/probing and workload dispatch retain their ordinary
+independent guard requirements. Sanitized protected status remains evidence of
+scoped observations even if fresh provisioning refuses.
+
 The optional `tart_guest_copy.py` builder compiles the reviewed GUI-user-only
 companion and shared bounded wire protocol. An explicit `copy-companion` manifest
 entry pins the reviewed source and binary; the native bootstrap plan stages them

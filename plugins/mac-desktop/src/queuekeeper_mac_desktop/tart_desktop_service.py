@@ -107,6 +107,17 @@ def starting_conditions(mode, observed):
     return observed
 
 
+def scoped_diagnostics(status):
+    """Return only fixed native observations, including a refused setup."""
+    readiness = {"confirmed", "refused", "unknown"}
+    allowed = {key: readiness for key in ("testConsole", "displayAwake", "unlocked", "accessibilityPreflight", "capturePreflight")}
+    allowed.update(continuousGuard={"unavailable"},
+                   booksAccountMenu={"sign-in-shown", "sign-out-shown", "unknown"},
+                   booksLibrary={"unknown"}, booksSync={"unknown"}, voicePublication={"readable", "unknown"})
+    return {name: status[name] for name, values in allowed.items()
+            if isinstance(status.get(name), str) and status[name] in values}
+
+
 def verify_guest(recipe, endpoint):
     service = approval(recipe["desktopService"])
     challenge = os.urandom(16).hex()

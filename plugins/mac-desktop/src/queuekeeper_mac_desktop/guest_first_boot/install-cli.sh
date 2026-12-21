@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 media='/Volumes/My Shared Files/bootstrap'
+desktop_setup=@@DESKTOP_SETUP@@
 refuse() { echo "Refused: $1" >&2; exit 2; }
 mode=${1:-start}
 [[ $# == 0 || ( $# == 1 && ( $mode == --resume || $mode == --resume-standard-account ) ) ]] || refuse 'unknown setup option'
@@ -166,6 +167,7 @@ if [[ $phase == tools-ready && $mode != --resume-standard-account ]]; then
 # never as argv, an environment variable, a file or printed output.
 "$python" -I -B - <<'PY'
 import errno
+import getpass
 import os
 import pty
 import re
@@ -174,6 +176,7 @@ import select
 import signal
 import termios
 import time
+import warnings
 
 def secure_prompt(command, password, maximum, category, timeout=300):
     pid, terminal = pty.fork()
@@ -233,8 +236,20 @@ def secure_prompt(command, password, maximum, category, timeout=300):
             os.waitpid(pid, 0)
         os.close(terminal)
 
+def desktop_password():
+    # getpass must never fall back to an echoed input stream. A printable
+    # guest-only password also avoids control characters in the PTY delivery.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        value = getpass.getpass("Choose a new guest-only qk-test password for attended desktop login: ")
+        repeated = getpass.getpass("Repeat the guest-only qk-test password: ")
+    if not 8 <= len(value) <= 128 or not all("!" <= character <= "~" for character in value) or value != repeated:
+        raise RuntimeError("Use matching guest-only passwords of 8-128 printable ASCII characters; reopen the reviewed launcher")
+    return value.encode()
+
 # Begin account creation only after the guest checkpoint and pristine check.
-password = secrets.token_urlsafe(24).encode()
+# The desktop pilot needs an attended standard-account login on fresh boots.
+password = desktop_password() if "@@DESKTOP_SETUP@@" == "1" else secrets.token_urlsafe(24).encode()
 secure_prompt(['/usr/sbin/sysadminctl', '-addUser', 'qk-test', '-fullName', 'Queuekeeper Test',
                '-password', '-', '-home', '/Users/qk-test'], password, 2, 'Standard guest account creation')
 secure_prompt(['/usr/bin/sudo', '-u', 'qk-admin', '/usr/bin/su', 'qk-test', '-c', '/usr/bin/true'],
@@ -310,6 +325,39 @@ if ! /bin/launchctl print system/org.queuekeeper.tart-guest-rpc >/dev/null 2>&1;
     /bin/launchctl bootstrap system "$daemon"
 fi
 /bin/launchctl print system/org.queuekeeper.tart-guest-rpc >/dev/null
+if [[ $desktop_setup == 1 ]]; then
+    # The payload and installer were already verified against their reviewed
+    # hashes. Read only the specific interpreter and dedicated account facts;
+    # the embedded broker authentication key must stay inside the payload.
+    desktop_python=$("$python" -I -B - "$media/desktop-service.json" "${facts%%:*}" <<'DESKTOP_PY'
+import base64
+import hashlib
+import json
+from pathlib import Path
+import stat
+import sys
+
+payload = json.loads(Path(sys.argv[1]).read_bytes())
+config = json.loads(base64.b64decode(payload["config.json"], validate=True))
+assert config["policy"]["uid"] == int(sys.argv[2])
+assert config["policy"]["mode"] in ("ui", "books", "picker")
+python = Path(config["python"]["path"])
+assert python.is_absolute() and python.resolve(strict=True) == python
+for directory in python.parents:
+    info = directory.lstat()
+    assert stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+info = python.lstat()
+assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and not info.st_mode & 0o022
+with python.open("rb") as stream:
+    assert hashlib.file_digest(stream, "sha256").hexdigest() == config["python"]["sha256"]
+print(python)
+DESKTOP_PY
+    ) || refuse 'the desktop payload does not match the dedicated standard account or reviewed interpreter'
+    desktop_digest=$(/usr/bin/shasum -a 256 "$media/desktop-service.json" | /usr/bin/awk '{print $1}')
+    echo 'Installing the reviewed protected desktop service. No privacy permissions are granted.'
+    "$desktop_python" -I -S "$media/install-desktop.py" install "$media/desktop-service.json" "$desktop_digest" ||
+        refuse 'protected desktop installation refused; inspect this disposable candidate before retrying'
+fi
 # Rotate only after every other reviewed phase succeeds. A partial rotation
 # cannot be resumed using the known password. Never store the replacement.
 generation=$(/bin/cat "$media/qk-admin-setup-generation")

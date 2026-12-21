@@ -1,6 +1,7 @@
 """All Tart baseline commands, images and guests here are synthetic."""
 import contextlib
 import hashlib
+import hashlib
 import json
 import os
 import plistlib
@@ -632,6 +633,137 @@ class Baseline(PrivateMac):
         self.recipe.update(accountState="pre-consent", guiGrants=[])
         self.approve()
         self.assertIn("reviewed native fresh-provisioning recipe", self.plan(template=candidate)["reason"])
+
+    def test_provisioned_desktop_requires_distinct_opt_in_and_pins_service_materials(self):
+        self.provisioned_fixture()
+        self.recipe["contract"]["gui"] = True
+        self.recipe.update(accountState="signed-out", guiGrants=["automation", "accessibility", "screen-capture"],
+                           desktop=profile("books")["desktop"])
+        service_payload = self.home / "reviewed-desktop-payload"
+        service_payload.write_bytes(b"private synthetic service payload")
+        service_payload.chmod(0o600)
+        installer = self.home / "reviewed-desktop-installer"
+        installer.write_bytes(b"synthetic installer")
+        self.recipe["desktopService"] = {"key": "a" * 64, "payloadSha256": tart.digest(service_payload),
+                                         "installerSha256": tart.digest(installer), "agentSha256": hashlib.sha256(b"synthetic approved agent").hexdigest(),
+                                         "serviceSha256": "c" * 64, "bootstrapSha256": "d" * 64, "pythonSha256": "e" * 64}
+        self.approve()
+        self.assertIn("provisioned-desktop", self.plan(template=None, ipsw="approved")["reason"])
+        self.recipe["firstBoot"] = "provisioned-desktop"
+        self.approve()
+        plan = self.plan(template=None, ipsw="approved")
+        self.assertEqual(plan["action"], "create")
+        self.assertTrue(plan["desktopFirstBoot"])
+        candidate = self.apply(template=None, ipsw="approved")["template"]
+        self.bootstrap_fixture(candidate)
+        manifest = self.recipe_dir / (VM[1] + "-bootstrap.json")
+        xcode = self.home / "approved-xcode"
+        xcode.write_bytes(b"synthetic Xcode")
+        entries = json.loads(manifest.read_text())
+        entries.update(xcode={"path": str(xcode), "sha256": tart.digest(xcode)},
+                       **{"desktop-service": {"path": str(service_payload), "sha256": tart.digest(service_payload)},
+                          "desktop-installer": {"path": str(installer), "sha256": tart.digest(installer)}})
+        manifest.write_text(json.dumps(entries))
+        self.approve()
+        plan = self.plan(template=candidate, bootstrap=True)
+        self.assertEqual(plan["action"], "bootstrap")
+        self.assertTrue(plan["desktopFirstBoot"])
+        self.assertIn(tart_bootstrap.DESKTOP_FIRST_BOOT, plan["artifacts"])
+
+        def guest_boot(reviewed, name, directory):
+            self.assertTrue(self.admitted)
+            self.assertEqual(name, candidate)
+            script = (directory / tart_bootstrap.CLI_INSTALLER).read_text()
+            self.assertIn("desktop_setup=1", script)
+            self.assertIn(tart.digest(service_payload), script)
+            self.assertIn(tart.digest(installer), script)
+            self.assertEqual(tart.digest(directory / tart_bootstrap.CLI_INSTALLER), reviewed["artifacts"][tart_bootstrap.CLI_INSTALLER]["sha256"])
+            self.assertEqual((directory / tart_bootstrap.DESKTOP_FIRST_BOOT).read_bytes(), tart_bootstrap.DESKTOP_FIRST_BOOT_BYTES)
+            (self.baselines.vm(name) / "disk.img").write_text("synthetic desktop bootstrap")
+
+        with patch.object(self.baselines, "operator_console", return_value=True), patch.object(self.baselines, "native_first_boot", side_effect=guest_boot):
+            self.assertEqual(self.apply(template=candidate, bootstrap=True)["action"], "attended")
+        origin = self.baselines.managed_origin(candidate, VM[1])
+        self.assertEqual(origin["freshProvisioning"]["events"][-1]["materials"], plan["artifacts"])
+        tampered = json.loads(json.dumps(origin))
+        del tampered["bootstrapArtifacts"][tart_bootstrap.DESKTOP_FIRST_BOOT]
+        tampered["freshProvisioning"]["events"][-1]["materials"] = tampered["bootstrapArtifacts"]
+        with self.assertRaisesRegex(ValueError, "history"):
+            tart_provisioning.verify(tampered, self.registry.parent, self.recipe, self.installation,
+                                     self.baselines.inspect(self.installation, candidate))
+        self.assertIn("never-booted", self.plan(template=candidate, bootstrap=True)["reason"])
+        stage = self.plan(template=candidate, stage=True)
+        self.assertEqual(stage["action"], "stage")
+        self.assertTrue(stage["attendedDesktopStage"])
+        self.assertNotIn("attendedDesktopStage", self.plan(template=candidate))
+        self.assertFalse(self.registration().get("verifiedAt"))
+        self.assertEqual(host.environment_reservations(4), (set(), False))
+        diagnostic = {"testIdentity": "confirmed", "transportParent": "confirmed", "visibleFileKeysEmpty": "unknown"}
+        status = {"testConsole": "confirmed", "booksAccountMenu": "sign-in-shown", "booksLibrary": "unknown",
+                  "startingConditions": {"applicationHistory": "unknown"}}
+
+        @contextlib.contextmanager
+        def running(plan, name):
+            self.assertTrue(plan["attendedDesktopStage"])
+            self.assertEqual(name, candidate)
+            def read(*words):
+                if words[0] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
+                if words[0] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"
+                if words[0] == "/usr/bin/codesign": return ""
+                if words[-1] == "baseline-diagnostics": return "synthetic diagnostics"
+                self.fail("unexpected guest command")
+            yield read
+
+        with (patch.object(self.baselines, "operator_console", return_value=True),
+              patch.object(self.baselines, "running_guest", side_effect=running),
+              patch.object(self.baselines, "check_bootstrap", return_value=["fixture-python"]),
+              patch.object(self.baselines, "attended_desktop_status", return_value=status),
+              patch.object(baseline.wire, "call", return_value=SimpleNamespace(returncode=0, stdout=b"installed\n")),
+              patch.object(tart_runner, "diagnostic", return_value=diagnostic),
+              patch.object(tart_runner, "read_fresh", side_effect=ValueError("unverified fresh baseline")),
+              patch.object(tart_runner, "refusal_details", return_value={})):
+            refused = self.apply(template=candidate, stage=True)
+        self.assertNotIn("diagnostics", refused)
+        self.assertEqual(refused["desktopStartingConditions"], status["startingConditions"])
+        self.assertEqual(refused["desktopDiagnostics"]["booksLibrary"], "unknown")
+        self.assertEqual(self.baselines.managed_origin(candidate, VM[1])["freshProvisioning"]["events"][-1]["phase"], "stage-check")
+        self.assertFalse(self.registration().get("verifiedAt"))
+
+    def test_attended_desktop_stage_opens_only_the_guest_window(self):
+        plan = dict(self.plan(), action="stage", attendedDesktopStage=True, runnerVersion="fixture")
+        child = Mock()
+        child.poll.return_value = None
+        with (patch.object(self.baselines, "operator_console", return_value=True),
+              patch.object(baseline.subprocess, "Popen", return_value=child) as boot,
+              patch.object(self.baselines, "cli", return_value="")):
+            with self.baselines.running_guest(plan, "qk-stage-fixture"):
+                argv = boot.call_args.args[0]
+                self.assertNotIn("--no-graphics", argv)
+                self.assertIn("--net-fd", argv)
+                for flag in ("--no-clipboard", "--no-usb-accessories", "--no-audio"):
+                    self.assertIn(flag, argv)
+                self.assertFalse(any(word.startswith("--dir") for word in argv))
+        with patch.object(self.baselines, "operator_console", return_value=False), patch.object(baseline.subprocess, "Popen") as boot:
+            with self.assertRaisesRegex(ValueError, "operator-console"):
+                with self.baselines.running_guest(plan, "qk-stage-fixture"):
+                    self.fail("unattended guest opened")
+            boot.assert_not_called()
+
+    def test_attended_desktop_status_waits_for_guest_and_preserves_unknowns(self):
+        from queuekeeper_mac_desktop import tart_desktop_service
+        recipe = profile("books")
+        unseen = {"testConsole": "unknown", "booksAccountMenu": "unknown"}
+        ready = {"testConsole": "confirmed", "unlocked": "confirmed", "displayAwake": "confirmed",
+                 "booksAccountMenu": "sign-in-shown", "booksLibrary": "unknown", "voicePublication": "unknown"}
+        with patch.object(tart_desktop_service, "verify_guest", side_effect=[unseen, ready]) as verify, \
+                patch.object(baseline.time, "monotonic", side_effect=[0, 1]), patch.object(baseline.time, "sleep"):
+            result = self.baselines.attended_desktop_status(recipe, Mock())
+        self.assertEqual(result, ready)
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual(tart_desktop_service.scoped_diagnostics({**result, "rawSpeech": "synthetic secret"}), ready)
+        with patch.object(tart_desktop_service, "verify_guest", return_value=unseen), \
+                patch.object(baseline.time, "monotonic", side_effect=[0, 301]), patch.object(baseline.time, "sleep"):
+            self.assertEqual(self.baselines.attended_desktop_status(recipe, Mock()), unseen)
 
     def test_strict_import_refuses_reserved_native_admin_without_provenance(self):
         self.baselines.check_strict_import_admin(lambda *args: "absent")
