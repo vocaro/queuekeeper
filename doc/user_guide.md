@@ -4172,7 +4172,9 @@ qk farm vm setup cli-v1 --host worker --prepare-runner CANDIDATE --apply PLAN_ID
 The parent takes exclusive admission and boots the owned candidate with a
 disconnected link, no shared directories, and the guest integrations disabled.
 It independently checks the actual standard login, approved OS and Xcode versions,
-Xcode first-launch status, and Python 3.14 or newer. After an attended bootstrap it
+Xcode first-launch status, and Python 3.14 or newer. The guest probes prefer
+installed Python in /usr/local/bin or /opt/homebrew/bin before the system shim;
+CLI workload commands can use the selected installation. After an attended bootstrap it
 also checks the installed agent and daemon digests. It sends the runner on the
 guest-agent socket, checks the installed digest, system dependencies and code
 signature, and reads the runner's scoped diagnostics. The diagnostics check the

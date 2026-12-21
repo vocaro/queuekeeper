@@ -355,7 +355,7 @@ class TartAttempts:
             raise error
         if tart.plan_id(observed) != tart.plan_id(expected):
             raise ValueError('Tart guest integrations, network or test identity probe failed')
-        if read('/usr/bin/env', '-i', 'PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin', 'python3', '-I', '-c',
+        if read(*tart_runner.GUEST_PYTHON, '-c',
                 'import sys; print(sys.version_info >= (3, 14))') != 'True':
             raise ValueError('Tart guest needs Python 3.14 or newer')
 
@@ -453,8 +453,7 @@ class TartAttempts:
             request.update(desktop.work(script))
             command = [record['recipe']['runnerPath'], 'desktop-work-v1']
         else:
-            command = ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin',
-                       'python3', '-I', '-c', script]
+            command = [*tart_runner.GUEST_PYTHON, '-c', script]
         payload = wire.pack(guest_desktop.signed_request(record['recipe'], request) if desktop else request)
         pending = bytearray()
         partial = bytearray()

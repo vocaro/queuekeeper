@@ -379,7 +379,10 @@ class Baseline(PrivateMac):
                     return state["agent"] + "  artifact"
                 if words[-1].endswith(tart_bootstrap.DAEMON_NAME):
                     return materials[tart_bootstrap.DAEMON_NAME]["sha256"] + "  artifact"
-                if words[0] == "/usr/bin/env": return state["python"]
+                if words[0] == "/usr/bin/env":
+                    self.assertEqual(words[:5], ("/usr/bin/env", "-i",
+                        "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "python3", "-I"))
+                    return state["python"]
                 if words == ("/usr/bin/sw_vers", "-buildVersion"): return self.recipe["osBuild"]
                 if words == ("/usr/bin/sw_vers", "-productVersion"): return "15.4"
                 if words[-1] == "-version": return "Xcode 16.3\nBuild version 16E140"
