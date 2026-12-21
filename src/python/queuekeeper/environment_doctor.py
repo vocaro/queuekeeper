@@ -12,6 +12,7 @@ import time
 from . import config as configuration, environment_attempts, farm, isolation, offload_host as host, processes, remote, resources
 
 PROBE_TIMEOUT = 60
+TART_SCOPED_PROBE_TIMEOUT = 300
 ADMISSION_TIMEOUT = 60
 
 
@@ -62,6 +63,7 @@ def inspect_lanes(config, policy=None, *, root=None):
         placement = remote.isolated_placement(lanes, name, diagnostic=True, vm_placement=vm["placement"])
         error = placement.status == remote.MISCONFIGURED and name in required
         row = {"lane": name, "provider": provider, "profile": request.profile, "mode": request.mode, "required": name in required,
+               **({"systemKeychain": request.system_keychain} if request.system_keychain else {}),
                "state": "eligible" if placement.ready else "waiting" if placement.waiting else "unavailable",
                "severity": "error" if error else "warning" if name in required and not placement.ready and
                any(mac["state"] == "unknown" for mac in placement.observations) else "info",
@@ -327,8 +329,14 @@ def target(mac, profile, provider, action, *, registry=None):
         from .isolated_execution import provider_for
         registry.adapter = provider_for(item["provider"])
     result = {"host": mac["name"], "provider": item["provider"], "profile": profile, "profileRevision": item["revision"], "mode": host.environment_mode(item["contract"])}
+    if item["contract"].get("systemKeychain"):
+        result["systemKeychain"] = item["contract"]["systemKeychain"]
     if action == "probe":
-        ok, reason, identifier = probe(registry, item)
+        # A scoped Tart probe hashes the stopped image twice and compiles
+        # its approved classification source in the guest. Use the normal
+        # workload preparation window for that admitted operation.
+        timeout = TART_SCOPED_PROBE_TIMEOUT if item["contract"].get("systemKeychain") else PROBE_TIMEOUT
+        ok, reason, identifier = probe(registry, item, timeout=timeout)
         ids = [identifier]
     elif action == "repair": ok, reason, ids = repair(registry, item)
     else: ok, reason, ids = True, "registration and journal read without changing them", []
@@ -387,7 +395,7 @@ def main(argv):
             if action == "probe": print("The remote probe uses a disposable VM or consumes a fresh test account.", file=sys.stderr, flush=True)
             return remote.toolkit_qk(mac["ssh"], ["doctor", "--isolation", "--host", "here", "--profile", args.profile,
                     "--parent-id", mac["id"], "--report-host", mac["name"], *(["--provider", args.provider] if args.provider else []),
-                    f"--{'check-only' if action == 'check' else action}", *(["--json"] if args.json else [])], timeout=600)
+                    f"--{'check-only' if action == 'check' else action}", *(["--json"] if args.json else [])], timeout=1200 if action == "probe" and args.provider != "users" else 600)
         found, status = target(dict(mac, name=args.report_host or mac["name"]), args.profile, args.provider, action)
     except subprocess.TimeoutExpired:
         found = {"host": args.host, "profile": args.profile, "provider": args.provider, "state": "unknown",
@@ -400,6 +408,8 @@ def main(argv):
     else:
         print(f"{found['host']} {found.get('provider') or 'environment'}:{found['profile']}: {found['state']} — {found['reason']}")
         if found.get("mode"): print(f"  verification mode: {found['mode']}")
+        if found.get("systemKeychain"):
+            print(f"  System keychain policy: {found['systemKeychain']}")
         if found.get("mode") == host.FRESH_MODE:
             print("  guest-wide observations unknown: " + ", ".join(host.UNKNOWN_FRESH_FACTS))
         if found.get("registration"):

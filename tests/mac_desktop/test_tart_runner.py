@@ -267,6 +267,22 @@ print(String(decoding: result, as: UTF8.self))
         self.assertEqual(runner.fresh_probe(json.dumps(dict(logged_in, mode="fresh-provisioning")),
                                             desktop=True), logged_in)
 
+        scoped = dict(observed, mode="fresh-provisioning", visibleFileKeysEmpty="refused",
+                      fileKeychains={"system": "private-key-present", "testLogin": "not-listed", "other": "not-listed"},
+                      keychainDiagnosticSha256=runner.keychain_diagnostic_digest())
+        self.assertEqual(runner.fresh_probe(json.dumps(scoped), system_keychain=True)["fileKeychains"],
+                         scoped["fileKeychains"])
+        for change in ({"system": "no-visible-private-key"}, {"testLogin": "private-key-present"},
+                       {"other": "private-key-present"}, {"other": "unavailable"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                runner.fresh_probe(json.dumps(dict(scoped, fileKeychains=dict(scoped["fileKeychains"], **change))),
+                                   system_keychain=True)
+        for options in ({}, {"system_keychain": True, "desktop": True}):
+            with self.assertRaises(ValueError):
+                runner.fresh_probe(json.dumps(scoped), **options)
+        with self.assertRaises(ValueError):
+            runner.fresh_probe(json.dumps(dict(scoped, keychainDiagnosticSha256="0" * 64)), system_keychain=True)
+
         for change in ({"guestWideSigningKeys": "confirmed"}, {"primaryConsole": "private user"},
                        {"credentials": "private fixture"}, {"diagnosticProtocol": True}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "unavailable or incompatible"):

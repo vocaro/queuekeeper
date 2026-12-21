@@ -2015,7 +2015,7 @@ def perform(argv, report, *, start_project=None):
         "changes no path, and refuse the push "
         f"when one fails or is unmeasured; a project's hook is `exec {qk_said('pre-push')} \"$@\"`")
     hook.add_argument("remote", nargs="*", help="the remote's name and URL, as Git gives a pre-push hook")
-    run = commands.add_parser("run", usage="%(prog)s [-h] [--isolation KIND:PROFILE[:MODE]] [--expect N] [--repeat N [--erase|--template] [--only TEST]] "
+    run = commands.add_parser("run", usage="%(prog)s [-h] [--isolation KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]] [--expect N] [--repeat N [--erase|--template] [--only TEST]] "
         "lane [-- ARGUMENTS ...]\n       %(prog)s --status lane [--run-id ID]",
         help="run a configured lane, admitting a heavy or exclusive one, on the Mac that has spare capacity for "
         "it now and the most headroom under its own CPU limit, this Mac or one of the farm's, unless "
@@ -2184,7 +2184,7 @@ def perform(argv, report, *, start_project=None):
         "LANE says whether the whole lane passed there at a commit; qk remote foreground says whether its "
         "foreground is ready")
     operations = distant.add_subparsers(dest="operation", required=True)
-    remote_run = operations.add_parser("run", usage="%(prog)s [-h] [--host HOST] [--isolation KIND:PROFILE[:MODE]] [--serial] [--expect N] "
+    remote_run = operations.add_parser("run", usage="%(prog)s [-h] [--host HOST] [--isolation KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]] [--serial] [--expect N] "
         "[--device KEY] [--device-owner SESSION] [--checkout-slot N] [--checkout-wait SECONDS] "
         "lane [-- ARGUMENTS ...]",
         help="run a configured lane on another Mac at HEAD, or at a snapshot commit of uncommitted work")
@@ -2237,7 +2237,7 @@ def perform(argv, report, *, start_project=None):
         "commit must be one NAME's origin holds")
     remote_run.add_argument("lane")
     for choice in (run, remote_run):
-        choice.add_argument("--isolation", action="append", default=[], metavar="KIND:PROFILE[:MODE]",
+        choice.add_argument("--isolation", action="append", default=[], metavar="KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]",
                             help="require clean-user or clean-vm with the named profile for this run. "
                             "All requirements must agree. No executor is available yet (exit 78).")
     kind = remote_admit.add_mutually_exclusive_group()

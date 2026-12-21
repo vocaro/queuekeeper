@@ -6,8 +6,13 @@ from . import tart_host as tart, tart_bootstrap, tart_runner, tart_desktop_servi
 
 
 def policy(recipe):
-    # The operator names the candidate after restore. Every other approval stays pinned.
-    return tart.plan_id({key: value for key, value in recipe.items() if key != "template"})
+    # The operator names the candidate after restore. The separate, opt-in
+    # observation policy is approved at staging and execution, not restore.
+    # All material and restore approvals stay pinned to the original recipe.
+    restored_recipe = {key: value for key, value in recipe.items() if key != "template"}
+    restored_recipe["contract"] = {key: value for key, value in recipe["contract"].items()
+                                   if key != "systemKeychain"}
+    return tart.plan_id(restored_recipe)
 
 
 def materials_valid(materials):
@@ -84,9 +89,11 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                     import json
                     if set(event) != keys | {"observations"}:
                         raise ValueError()
+                    scope = "fileKeychains" in event["observations"]
                     tart_runner.fresh_probe(json.dumps(dict(event["observations"], mode=host.FRESH_MODE)),
-                                            desktop="desktop" in recipe, version=recipe["runnerVersion"])
-                    ready = True
+                                            desktop="desktop" in recipe, version=recipe["runnerVersion"],
+                                            system_keychain=scope)
+                    ready = scope == bool(recipe["contract"].get("systemKeychain"))
                 else:
                     if set(event) != keys:
                         raise ValueError()

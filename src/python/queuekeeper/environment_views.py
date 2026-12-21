@@ -94,6 +94,8 @@ def observed(host, inventory, now):
         group.append({**{key: item[key] for key in ("id", "profile", "profileRevision", "state", "slots")},
                          **{key: item[key] for key in ("admission", "request", "dispatch") if offload_host.attempt_id(item.get(key))},
                          **({"mode": offload_host.FRESH_MODE} if item.get("mode") == offload_host.FRESH_MODE else {}),
+                         **({"systemKeychain": offload_host.SYSTEM_KEYCHAIN_POLICY}
+                            if item.get("systemKeychain") == offload_host.SYSTEM_KEYCHAIN_POLICY else {}),
                          "parentId": parent, "job": job, "beganAt": began, "changedAt": changed,
                          "elapsedSeconds": max(0, (changed if item["state"] == "released" else at) - began)})
     count, used = placement.get("vmCount"), placement.get("vmInUse")
@@ -137,12 +139,13 @@ def gate(hosts, found, repository, round_, peers=()):
         fresh = inventory.get("state") == "observed"
         if request and fresh:
             profiles.extend((host, profile) for profile in inventory.get("userPools" if user else "profiles", [])
-                            if profile["profile"] == request.profile and offload_host.environment_mode(profile.get("contract")) == request.mode)
+                            if profile["profile"] == request.profile and request.matches(profile.get("contract")))
         for attempt in inventory.get("userAttempts" if user else "attempts", []):
             if attempt["state"] == "released": continue
             if identifier and identifier != attempt["id"] or dispatch and dispatch != attempt.get("dispatch"): continue
             if found.get("environmentParent") and found["environmentParent"] != attempt["parentId"]: continue
-            if request and (request.profile != attempt["profile"] or request.mode != attempt.get("mode", offload_host.STRICT_MODE)): continue
+            if request and (request.profile != attempt["profile"] or request.mode != attempt.get("mode", offload_host.STRICT_MODE) or
+                            request.system_keychain != attempt.get("systemKeychain")): continue
             if not exact:
                 job = attempt.get("job") or {}
                 if not repository or not round_ or not found.get("lane") or job != {

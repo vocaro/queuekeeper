@@ -324,10 +324,13 @@ class Baseline(PrivateMac):
     def test_fresh_restore_bootstrap_and_qualification(self):
         self.restore_bootstrap_checks(fresh=True)
 
+    def test_system_keychain_policy_reuses_unqualified_restore_and_restages(self):
+        self.restore_bootstrap_checks(fresh=True, allow_system=True)
+
     def test_restore_bootstrap_checks_installed_agent_and_prerequisites_before_transfer(self):
         self.restore_bootstrap_checks(fresh=False)
 
-    def restore_bootstrap_checks(self, fresh):
+    def restore_bootstrap_checks(self, fresh, allow_system=False):
         # Restore and attended material delivery have the same verification path
         # as a copied template; no synthetic success asserts guest-wide state.
         artifact = self.recipe_dir / tart_runner.RUNNER_VERSION
@@ -385,7 +388,8 @@ class Baseline(PrivateMac):
                     if words[-3] == tart_runner.KEYCHAIN_DETAIL:
                         self.assertEqual(timeout, 165)
                         if state.get("diagnosticFailure"): return '{"failure":"compile-failed"}'
-                        return '{"testLogin":"unavailable","system":"private-key-present","other":"not-listed"}'
+                        return json.dumps({"testLogin": state.get("loginKeys", "unavailable"),
+                                           "system": "private-key-present", "other": state.get("otherKeys", "not-listed")})
                     self.assertEqual(words[:5], ("/usr/bin/env", "-i",
                         "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "python3", "-I"))
                     return state["python"]
@@ -438,7 +442,18 @@ class Baseline(PrivateMac):
                 self.assertEqual(refused["refusalCategories"]["fileKeychains"]["system"], "private-key-present")
                 self.assertNotIn("diagnostics", refused)
                 self.assertEqual(self.baselines.managed_origin(candidate, VM[1])["freshProvisioning"]["events"][-1]["phase"], "stage-check")
-                state["keys"] = "unknown"
+                if allow_system:
+                    self.recipe["contract"]["systemKeychain"] = host.SYSTEM_KEYCHAIN_POLICY
+                    self.approve()
+                    self.assertEqual(self.plan(template=candidate, stage=True)["action"], "stage")
+                    state["loginKeys"] = "private-key-present"
+                    self.assertNotIn("diagnostics", self.apply(template=candidate, stage=True))
+                    state["loginKeys"] = "not-listed"
+                    state["otherKeys"] = "private-key-present"
+                    self.assertNotIn("diagnostics", self.apply(template=candidate, stage=True))
+                    state["otherKeys"] = "not-listed"
+                else:
+                    state["keys"] = "unknown"
                 send.reset_mock()
             result = self.apply(template=candidate, stage=True)
             self.assertEqual(result["diagnostics"]["guestWideSigningKeys"], "unknown")
@@ -450,6 +465,11 @@ class Baseline(PrivateMac):
                 registration = self.registration()
                 self.assertEqual(registration["contract"]["mode"], host.FRESH_MODE)
                 self.assertTrue(host.provisioning_id(registration["baseline"]["provisioningId"]))
+                if allow_system:
+                    self.assertEqual(registration["contract"]["systemKeychain"], host.SYSTEM_KEYCHAIN_POLICY)
+                    self.assertEqual(registration["baseline"]["observations"]["fileKeychains"]["system"],
+                                     "private-key-present")
+                    self.assertEqual(registration["baseline"]["observations"]["visibleFileKeysEmpty"], "refused")
                 self.assertEqual(registration["baseline"]["observations"]["guestWideSigningKeys"], "unknown")
                 self.assertEqual(self.plan(template=candidate)["action"], "ready")
                 (self.baselines.vm(candidate) / "disk.img").write_text("unmeasured modification")

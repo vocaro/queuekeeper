@@ -350,6 +350,9 @@ class Baselines:
             return dict(plan, action="pending", reason="setup-password candidate requires its reviewed native fresh-provisioning recipe")
         if fresh:
             plan.update(provisioningPolicy=tart_provisioning.policy(recipe))
+            if recipe["contract"].get("systemKeychain"):
+                plan["systemKeychain"] = recipe["contract"]["systemKeychain"]
+                plan["keychainDiagnosticSha256"] = tart_runner.keychain_diagnostic_digest()
             if request.get("prepare") or selection == "latest":
                 return dict(plan, action="pending", reason="fresh-provisioning requires --from-ipsw approved, followed by supervised preparation")
         plan.update(recipeId=tart.plan_id(recipe), registrationRevision=item["revision"] if item else None,
@@ -361,6 +364,9 @@ class Baselines:
             return dict(plan, action="pending", reason="registration has a pending doctor replacement")
         if request.get("network") not in (None, plan["network"]):
             return dict(plan, action="pending", reason="requested network differs from the operator's approved recipe")
+        if (item and item["verifiedAt"] and item["source"] == source and
+                item["contract"].get("systemKeychain") != recipe["contract"].get("systemKeychain")):
+            return dict(plan, action="pending", reason="prepare a separate candidate before changing a verified keychain policy")
         if item and item["source"] == source and (item["capacity"] != recipe["capacity"] or any(
                 value is not None and value != recipe["contract"].get(key) for key, value in item["contract"].items())):
             return dict(plan, action="pending", reason="recipe differs from the registered profile contract or capacity")
@@ -1185,7 +1191,7 @@ else:
                     raise GuestPrerequisiteUnavailable("the reviewed RPC-only guest agent is not the observed runner parent")
                 if plan.get("mode") == host.FRESH_MODE:
                     try:
-                        diagnostics = tart_runner.read_fresh(guest, recipe)
+                        diagnostics = tart_runner.read_fresh(guest, recipe, keychain_digest=plan.get("keychainDiagnosticSha256"))
                     except ValueError:
                         # Keep only schema-validated observations, and never
                         # use them as successful staging evidence.
@@ -1358,7 +1364,7 @@ else:
                 python = self.check_bootstrap(guest, plan, recipe)
                 if "pickerArtifact" in recipe:
                     tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
-                observed = tart_runner.read_fresh(guest, recipe)
+                observed = tart_runner.read_fresh(guest, recipe, keychain_digest=plan.get("keychainDiagnosticSha256"))
                 measured = {"runnerVersion": recipe["runnerVersion"], "observations": observed,
                             "osBuild": guest_build, "xcodeBuild": recipe["xcodeBuild"],
                             "runnerSha256": recipe["runnerSha256"]}

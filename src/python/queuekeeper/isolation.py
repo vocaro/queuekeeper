@@ -19,14 +19,23 @@ class Requirement:
     kind: str
     profile: str
     mode: str = offload_host.STRICT_MODE
+    system_keychain: str | None = None
 
     def _asdict(self):
         return {"kind": self.kind, "profile": self.profile, **(
-            {"mode": self.mode} if self.mode != offload_host.STRICT_MODE else {})}
+            {"mode": self.mode} if self.mode != offload_host.STRICT_MODE else {}), **(
+            {"systemKeychain": self.system_keychain} if self.system_keychain else {})}
 
     def __str__(self):
         suffix = ":" + self.mode if self.mode != offload_host.STRICT_MODE else ""
-        return f"{self.kind}:{self.profile}{suffix}"
+        return f"{self.kind}:{self.profile}{suffix}" + (":" + self.system_keychain if self.system_keychain else "")
+
+    def matches(self, contract):
+        # Historical strict receipts may predate the recorded contract.
+        if contract is None:
+            return self.mode == offload_host.STRICT_MODE and self.system_keychain is None
+        return (isinstance(contract, dict) and offload_host.environment_mode(contract) == self.mode and
+                contract.get("systemKeychain") == self.system_keychain)
 
 
 class Invalid(ValueError):
@@ -55,7 +64,7 @@ def declared(project):
 
 
 def requirement(where, value):
-    if (not isinstance(value, dict) or not {"kind", "profile"} <= set(value) <= {"kind", "profile", "mode"}
+    if (not isinstance(value, dict) or not {"kind", "profile"} <= set(value) <= {"kind", "profile", "mode", "systemKeychain"}
             or value["kind"] not in KINDS):
         raise Invalid(f"{where} needs kind (clean-user or clean-vm), profile and an optional verification mode")
     mode = value.get("mode", offload_host.STRICT_MODE)
@@ -66,15 +75,19 @@ def requirement(where, value):
     if not isinstance(profile, str) or len(profile) > 63 or not PROFILE.fullmatch(profile):
         raise Invalid(f"{where}.profile needs a name of up to 63 lowercase letters and digits with single "
                       "hyphens between parts, beginning with a letter")
-    return Requirement(value["kind"], profile, mode)
+    system_keychain = value.get("systemKeychain")
+    if "systemKeychain" in value and (system_keychain != offload_host.SYSTEM_KEYCHAIN_POLICY or mode != offload_host.FRESH_MODE):
+        raise Invalid(f"{where}.systemKeychain requires explicit fresh-provisioning CLI approval")
+    return Requirement(value["kind"], profile, mode, system_keychain)
 
 
 def addition(word):
     parts = word.split(":")
-    if len(parts) not in (2, 3):
-        raise Invalid("--isolation needs KIND:PROFILE[:MODE]")
-    return requirement("--isolation KIND:PROFILE[:MODE]", {"kind": parts[0], "profile": parts[1], **(
-        {"mode": parts[2]} if len(parts) == 3 else {})})
+    if len(parts) not in (2, 3, 4):
+        raise Invalid("--isolation needs KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]")
+    return requirement("--isolation KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]", {"kind": parts[0], "profile": parts[1], **(
+        {"mode": parts[2]} if len(parts) >= 3 else {}), **(
+        {"systemKeychain": parts[3]} if len(parts) == 4 else {})})
 
 
 def resolve(name, *requests):

@@ -41,7 +41,7 @@ class Settings(unittest.TestCase):
         self.assertIn("isolation", lane["oneOf"][0]["propertyNames"]["enum"])
         self.assertNotIn("isolation", lane["oneOf"][1]["propertyNames"]["enum"])
         self.assertFalse(field["additionalProperties"])
-        self.assertEqual(set(field["properties"]), set(field["required"]) | {"mode"})
+        self.assertEqual(set(field["properties"]), set(field["required"]) | {"mode", "systemKeychain"})
         self.assertEqual(set(field["required"]), {"kind", "profile"})
         self.assertEqual(field["properties"]["kind"]["enum"], list(isolation.KINDS))
         profile = field["properties"]["profile"]
@@ -73,6 +73,24 @@ class Settings(unittest.TestCase):
                             isolation.addition("clean-vm:books-ui-v1"))
         with self.assertRaisesRegex(ValueError, "fresh-provisioning"):
             isolation.addition("clean-user:cli-v1:fresh-provisioning")
+
+    def test_system_keychain_policy_round_trips_and_requires_agreement(self):
+        selected = {**VM, "mode": "fresh-provisioning", "systemKeychain": "allow-system-records"}
+        request = isolation.requirement("lane", selected)
+        self.assertEqual(request._asdict(), selected)
+        self.assertEqual(isolation.addition(str(request)), request)
+        self.assertTrue(request.matches({"mode": "fresh-provisioning", "systemKeychain": "allow-system-records"}))
+        self.assertFalse(request.matches({"mode": "fresh-provisioning"}))
+        ordinary = isolation.requirement("lane", {**VM, "mode": "fresh-provisioning"})
+        self.assertFalse(ordinary.matches(selected))
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            isolation.resolve("lane", ordinary, request)
+        for value in ({**selected, "mode": "strict"}, {**selected, "kind": "clean-user"},
+                      {**selected, "systemKeychain": None}, {**selected, "systemKeychain": "anything"}):
+            with self.assertRaises(ValueError):
+                isolation.requirement("lane", value)
+        with self.assertRaises(ValueError):
+            config.parse(json.dumps(project(isolation=selected, foreground=True)))
 
     def test_only_admitted_top_level_commands(self):
         for invalid in ({"resource": "self"}, {"devices": ["phone"]}, {"deviceRunMinutes": 1},

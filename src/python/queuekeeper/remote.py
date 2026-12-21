@@ -4927,6 +4927,8 @@ def environment_candidate(reading, mac, environment, guest_gui=False, parent_id=
     contract = item["contract"]
     if offload_host.environment_mode(contract) != request.mode:
         return item, Unfit(f"{mac}'s {request.profile} uses {offload_host.environment_mode(contract)} verification; {request.mode} required")
+    if not request.matches(contract):
+        return item, Unfit(f"{mac}'s {request.profile} System keychain policy differs; {request} required")
     if contract["runnerProtocol"] != offload_host.ENVIRONMENT_RUNNER_PROTOCOL:
         return item, Unfit(f"{mac}'s {request} has an incompatible runner protocol")
     if guest_gui and not contract["gui"]:
