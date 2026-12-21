@@ -364,6 +364,7 @@
             "properties": {
               "kind": {"enum": ["clean-user", "clean-vm"]},
               "mode": {"enum": ["strict", "fresh-provisioning"]},
+              "systemKeychain": {"const": "allow-system-records"},
               "profile": {
                 "type": "string",
                 "maxLength": 63,
@@ -372,7 +373,9 @@
             },
             "allOf": [
               {"if": {"required": ["mode"], "properties": {"mode": {"const": "fresh-provisioning"}}},
-               "then": {"properties": {"kind": {"const": "clean-vm"}}}}
+               "then": {"properties": {"kind": {"const": "clean-vm"}}}},
+              {"if": {"required": ["systemKeychain"]}, "then": {"required": ["mode"],
+                "properties": {"mode": {"const": "fresh-provisioning"}, "kind": {"const": "clean-vm"}}}}
             ]
           },
           "sandbox": {

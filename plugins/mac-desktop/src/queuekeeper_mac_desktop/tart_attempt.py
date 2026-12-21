@@ -304,8 +304,8 @@ class TartAttempts:
 
     def verify_guest(self, attempt, record, deadline):
         recipe = record['recipe']
-        def read(*args):
-            result = self.guest(attempt, record, args, timeout=min(10, remaining(deadline)), canceled=processes.requested)
+        def read(*args, timeout=10):
+            result = self.guest(attempt, record, args, timeout=min(timeout, remaining(deadline)), canceled=processes.requested)
             if result.returncode:
                 if 'baseline-probe' in args[1:]: raise ValueError(tart_runner.refusal(result.stderr))
                 raise ValueError('approved Tart guest runner or tool unavailable')

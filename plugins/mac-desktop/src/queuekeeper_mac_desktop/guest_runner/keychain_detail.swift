@@ -1,4 +1,4 @@
-// Troubleshooting only: classify the same visible key references as the
+// Classify the same visible key references as the
 // pinned runner, without outputting paths, labels, keys or identities.
 import Foundation
 import Security
@@ -68,11 +68,29 @@ private func observations() -> [String: String] {
         var length: UInt32 = 4096
         var path = [CChar](repeating: 0, count: Int(length))
         guard SecKeychainGetPath(keychain, &length, &path) == errSecSuccess else {
-            categories["other"]!.append(.unknown)
+            // An unclassified reference must never be attributed to System.
+            let presence = visibility(keychain)
+            categories["other"]!.append(presence == .present ? .present : .unknown)
             continue
         }
         let category = path.withUnsafeBufferPointer { classify(String(cString: $0.baseAddress!)) }
         categories[category]!.append(visibility(keychain))
+    }
+    // The headless agent's search list may omit its own login keychain.
+    // Check only the two known standard-login locations without creating them.
+    for path in ["/Users/qk-test/Library/Keychains/login.keychain-db",
+                 "/Users/qk-test/Library/Keychains/login.keychain"] {
+        var info = stat()
+        if lstat(path, &info) != 0 {
+            if errno != ENOENT { categories["testLogin"]!.append(.unknown) }
+            continue
+        }
+        var login: SecKeychain?
+        if SecKeychainOpen(path, &login) == errSecSuccess, let login {
+            categories["testLogin"]!.append(visibility(login))
+        } else {
+            categories["testLogin"]!.append(.unknown)
+        }
     }
     var system: SecKeychain?
     if SecKeychainOpen("/Library/Keychains/System.keychain", &system) == errSecSuccess,

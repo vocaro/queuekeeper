@@ -1833,6 +1833,20 @@ native observations before delivering a workload. The origin record is private
 host state, not submitted by a project; approved attended guest actions remain
 operator-supervised. The strict protocol still refuses unknown guest-wide facts.
 
+The separate CLI-only `systemKeychain: allow-system-records` opt-in must
+match the lane requirement and private recipe contract at placement and
+receiving admission. Restore policy identity excludes this observation-only
+field so an intact, previously unqualified candidate can use newly reviewed
+staging. The staging history records the classifier digest and validated
+categories, and a new policy requires a new staged event. The matching
+provisioning ID, contract and private recipe are checked before each clone.
+The existing pinned runner supplies all other scoped diagnostics. The
+classifier checks each search-list entry and the known test-login locations,
+without retrieving key contents or attempting authentication. Unavailable
+or ambiguous categories refuse the new policy. A missing search-list entry
+is explicitly unobserved and never asserts guest-wide key absence. Strict and
+desktop observations retain their original checks.
+
 Project VM placement is an additional restriction on the existing farm survey
 and the receiver verifies the origin-relative choice. Project concurrency uses
 the common Git repository's durable isolation dispatch journal under an exclusive

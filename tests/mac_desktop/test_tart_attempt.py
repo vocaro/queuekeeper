@@ -84,7 +84,7 @@ elif command == 'exec':
         work = request['workload']
         identity = {key: work[key]['commit'] for key in ('project', 'toolkit')}
         identity.update(lane=work['lane'], siblings={s['name']: s['tree']['commit'] for s in work['siblings']},
-                        isolation=work['requirement']['kind'] + ':' + work['requirement']['profile'] + (':' + work['requirement']['mode'] if 'mode' in work['requirement'] else ''),
+                        isolation=':'.join(work['requirement'][key] for key in ('kind', 'profile', 'mode', 'systemKeychain') if key in work['requirement']),
                         arguments=work['arguments'], expect=work['expect'])
         assert (vm / 'disk.img').read_text() == 'baseline disk.img'
         assert not (vm / 'user-marker').exists()
@@ -393,6 +393,12 @@ class Clones(AdmissionMac):
         self.check_originals()
 
     def test_fresh_provisioned_attempts_refuse_drift_and_retry_in_distinct_guests(self):
+        self.fresh_provisioned_attempts()
+
+    def test_system_keychain_policy_rechecks_all_categories_on_each_attempt(self):
+        self.fresh_provisioned_attempts(allow_system=True)
+
+    def fresh_provisioned_attempts(self, allow_system=False):
         from types import SimpleNamespace
         from queuekeeper_mac_desktop import tart_bootstrap
         original = self.template
@@ -406,6 +412,8 @@ class Clones(AdmissionMac):
                       runnerVersion=tart_runner.RUNNER_VERSION, runnerPath=tart_runner.GUEST_PATH,
                       runnerSha256=tart_host.digest(runner), accountState="unknown", guiGrants=None,
                       ipsw={"path": str(image), "sha256": tart_host.digest(image)})
+        if allow_system:
+            recipe["contract"]["systemKeychain"] = host.SYSTEM_KEYCHAIN_POLICY
         recipe_path.write_text(json.dumps(recipe))
         recipe_path.chmod(0o600)
         self.installation["runOptions"].append("--dir")
@@ -414,6 +422,9 @@ class Clones(AdmissionMac):
                     "localMounts": "confirmed", "noRoutableAddresses": "confirmed", "transportParent": "confirmed",
                     "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
                     "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"}
+        if allow_system:
+            observed["visibleFileKeysEmpty"] = "refused"
+        keychains = {"system": "private-key-present", "testLogin": "not-listed", "other": "not-listed"}
         manifest = recipe_path.parent / (VM[1] + "-bootstrap.json")
         approved = {}
         for key in tart_bootstrap.FILES:
@@ -433,13 +444,16 @@ class Clones(AdmissionMac):
 
         @contextlib.contextmanager
         def running(plan, name):
-            def read(*args):
+            def read(*args, timeout=60):
                 if args == ("/usr/bin/id", "-u"): return "501"
                 if args == ("/usr/bin/id", "-Gn"): return "staff"
                 if args == ("/usr/bin/id", "-un"): return "qk-test"
                 if args == ("/usr/bin/sw_vers", "-buildVersion"): return recipe["osBuild"]
                 if args == ("/usr/bin/sw_vers", "-productVersion"): return "15.4"
                 if args[0] == "/usr/bin/env":
+                    if args[-3] == tart_runner.KEYCHAIN_DETAIL:
+                        self.assertEqual(timeout, 165)
+                        return json.dumps(keychains)
                     self.assertEqual(args[:5], ("/usr/bin/env", "-i",
                         "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "python3", "-I"))
                     return "True"
@@ -474,7 +488,8 @@ class Clones(AdmissionMac):
         self.assertEqual((original / "disk.img").read_text(), "baseline disk.img")
         self.registration = self.registry.find(self.registry.read(), VM)
         self.workload = execution.Workload(self.workload.project, self.workload.toolkit, (), "install",
-                                           isolation.Requirement("clean-vm", VM[1], host.FRESH_MODE), (), 1)
+                                           isolation.Requirement("clean-vm", VM[1], host.FRESH_MODE,
+                                                                 recipe["contract"].get("systemKeychain")), (), 1)
         self.registry.adapter = execution.ExecutionAdapter(self.backend, self.workload)
         transport = self.backend.guest
 
@@ -493,14 +508,21 @@ class Clones(AdmissionMac):
             elif args[0] == "/usr/bin/shasum":
                 value = recipe["runnerSha256"] + "  runner"
             elif args[0] == tart_runner.GUEST_PATH:
-                value = json.dumps(dict(observed, mode=host.FRESH_MODE,
-                                        transportParent="unknown" if mode == "unknown-parent" else "confirmed"))
+                facts = dict(observed, transportParent="unknown" if mode == "unknown-parent" else "confirmed")
+                if args[-1] == host.FRESH_MODE:
+                    facts["mode"] = host.FRESH_MODE
+                value = json.dumps(facts)
+            elif allow_system and args[0] == "/usr/bin/env" and args[-3] == tart_runner.KEYCHAIN_DETAIL:
+                value = json.dumps(dict(keychains, other="private-key-present" if mode == "other-key" else "not-listed"))
             else:
                 return transport(attempt, record, args, **options)
             return subprocess.CompletedProcess(args, 0, value.encode(), b"")
 
         with patch.object(self.backend, "guest", side_effect=guest):
             refused = self.attempt("unknown-parent", expect_error=True)
+            if allow_system:
+                other_refused = self.attempt("other-key", expect_error=True)
+                self.assertIsNone(other_refused["result"])
             failed = self.attempt("assertion")
             passed = self.attempt("ok")
         self.assertIsNone(refused["result"])
@@ -508,6 +530,8 @@ class Clones(AdmissionMac):
         self.assertEqual(passed["result"], {"exitCode": 0})
         self.assertEqual(len({refused["name"], failed["name"], passed["name"]}), 3)
         self.assertEqual(host.attempt_public(passed)["provisioningId"], proof)
+        if allow_system:
+            self.assertEqual(host.attempt_public(passed)["systemKeychain"], host.SYSTEM_KEYCHAIN_POLICY)
         self.check_originals()
         origin["freshProvisioning"]["events"].pop()
         self.backend.base.write_origin(candidate.name, origin)

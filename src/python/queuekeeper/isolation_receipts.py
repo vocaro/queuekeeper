@@ -129,7 +129,8 @@ def finish(root, path, record, public, evidence, definition, *, whole):
             or public.get('absenceConfirmed') is not True or not offload_host.attempt_id(public.get('id'))
             or any(public.get(key) != record[key] for key in ('provider', 'profile', 'profileRevision'))
             or public.get('mode', offload_host.STRICT_MODE) != record.get('mode', offload_host.STRICT_MODE)
-            or public.get('provisioningId') != record.get('provisioningId')):
+            or public.get('provisioningId') != record.get('provisioningId')
+            or public.get('systemKeychain') != record.get('contract', {}).get('systemKeychain')):
         raise Pending('isolated receiver did not confirm the original environment and its disposal; inspect with qk doctor --isolation')
     result = public.get('result')
     version = public.get('providerVersion')
@@ -232,7 +233,7 @@ def verified(record, lane, request, head, dispatch=None, *, vm_policy=None):
             and record.get('profile') == request.profile and type(record.get('profileRevision')) is int
             and record['profileRevision'] > 0 and record.get('requested') == record.get('actual') == str(request)
             and record.get('mode', offload_host.STRICT_MODE) == request.mode
-            and offload_host.environment_mode(record.get('contract')) == request.mode
+            and request.matches(record.get('contract'))
             and (request.mode != offload_host.FRESH_MODE or (offload_host.provisioning_id(record.get('provisioningId'))
                  and record.get('unknownGuestFacts') == list(offload_host.UNKNOWN_FRESH_FACTS)))
             and record.get('state') == 'released' and record.get('cleanup') == 'confirmed'

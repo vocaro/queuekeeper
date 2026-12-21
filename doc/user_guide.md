@@ -4231,6 +4231,19 @@ signing-key, privacy and complete console state. The receiving Mac checks the
 mode and provenance identifier on every attempt. Unmeasured modifications to
 the stopped candidate invalidate its preparation history. After an interrupted
 unverifiable boot, restore a separate candidate rather than re-approving drift.
+For a disconnected fresh-provisioning CLI profile only, the operator may
+explicitly add `"systemKeychain": "allow-system-records"` to its private recipe
+contract (or use `--system-keychain allow-system-records` when generating a recipe).
+An unqualified, intact managed candidate can be staged again under that reviewed
+policy without repeating its restore or attended setup. A verified profile
+requires a separate candidate to change the policy. Each staged, qualified and
+workload observation classifies all listed file keychains and checks the known
+test-login keychain locations. System records are allowed under this policy.
+Detected private keys outside System, unavailable classifications, and an
+unattributed aggregate refusal prevent qualification. A category of `not-listed`
+provides no evidence of absence. System presence provides no evidence of key
+identity, origin, usability or safety. Guest-wide signing facts remain unknown.
+
 The strict path remains available for independent runners that can prove the
 original full contract. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits).
 Live qualification remains [#569](https://github.com/vocaro/queuekeeper/issues/569).
@@ -4240,7 +4253,10 @@ Live qualification remains [#569](https://github.com/vocaro/queuekeeper/issues/5
 After qualifying a `network: none` profile, declare the lane's isolation requirement
 as `{"kind": "clean-vm", "profile": "cli-v1", "mode": "fresh-provisioning"}` for the
 explicit fresh-provisioning profile, or omit `mode` for strict. Both the lane and
-operator profile must agree. Command-line additions use
+operator profile must agree, including the optional `systemKeychain` policy.
+For that explicit policy use the fourth CLI field
+`--isolation clean-vm:cli-v1:fresh-provisioning:allow-system-records`.
+Ordinary command-line additions use
 `--isolation clean-vm:cli-v1:fresh-provisioning`. A conflicting request exits 2 or
 an incompatible profile exits 78. Run the selected lane with `qk run install`,
 `qk run --here install` or `qk remote run --host worker install` according to the

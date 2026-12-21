@@ -1952,6 +1952,7 @@ def environment_label(value):
 
 STRICT_MODE = "strict"
 FRESH_MODE = "fresh-provisioning"
+SYSTEM_KEYCHAIN_POLICY = "allow-system-records"
 UNKNOWN_FRESH_FACTS = ("personalAccounts", "reusableSigningKeys", "accountState", "guiGrants", "allConsoleSessions")
 
 
@@ -1965,8 +1966,8 @@ def provisioning_id(value):
 
 def environment_contract(provider, value, pending=False):
     """The portable parts of a profile. A pending import may still have to discover two versions."""
-    if not (isinstance(value, dict) and set(value) in ({"version", "os", "toolchain", "runnerProtocol", "network", "gui"},
-                                                     {"version", "os", "toolchain", "runnerProtocol", "network", "gui", "mode"})
+    if not (isinstance(value, dict) and {"version", "os", "toolchain", "runnerProtocol", "network", "gui"} <= set(value) <=
+            {"version", "os", "toolchain", "runnerProtocol", "network", "gui", "mode", "systemKeychain"}
             and all(type(value[k]) is int and value[k] > 0 for k in ("version", "runnerProtocol"))
             and all((pending and value[k] is None) or environment_label(value[k]) for k in ("os", "toolchain"))
             and value["network"] in ("none", "outbound") and type(value["gui"]) is bool):
@@ -1976,6 +1977,9 @@ def environment_contract(provider, value, pending=False):
     if mode not in (STRICT_MODE, FRESH_MODE) or (mode == FRESH_MODE and (
             provider != "tart" or value["network"] != "none")):
         raise ValueError("fresh-provisioning requires a disconnected Tart profile")
+    if "systemKeychain" in value and (value["systemKeychain"] != SYSTEM_KEYCHAIN_POLICY or
+            mode != FRESH_MODE or value["gui"]):
+        raise ValueError("System keychain records require explicit fresh-provisioning CLI approval")
     return {key: field for key, field in value.items() if key != "mode" or mode == FRESH_MODE}
 
 
@@ -2211,6 +2215,7 @@ def attempt_public(item):
     """Attach by dispatch or attempt ID without disclosing private ownership or provider identity."""
     return {**{key: item[key] for key in ("id", "dispatch", "parentId", "provider", "profile", "profileRevision",
                                          "revision", "state", "result", "history", "absenceConfirmed")}, **attempt_job(item),
+            **({"systemKeychain": item["contract"]["systemKeychain"]} if item.get("contract", {}).get("systemKeychain") else {}),
             **({"mode": FRESH_MODE, "provisioningId": item.get("provisioningId")}
                if environment_mode(item.get("contract")) == FRESH_MODE else {})}
 
@@ -2254,6 +2259,7 @@ def environment_view(at, maximum):
         return {**{key: item[key] for key in ("id", "provider", "profile", "profileRevision", "state", "slots")},
                 **({"dispatch": item["dispatch"]} if attempt_id(item.get("dispatch")) else {}),
                 **attempt_job(item), "beganAt": first, "changedAt": last,
+                **({"systemKeychain": item["contract"]["systemKeychain"]} if item.get("contract", {}).get("systemKeychain") else {}),
                 **({"mode": FRESH_MODE} if environment_mode(item.get("contract")) == FRESH_MODE else {})}
     reserved = {slot for item in live for slot in item["slots"]}
     if maximum is not None:

@@ -507,7 +507,7 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
     request = required[workload.lane]
     provider = 'tart' if request.kind == 'clean-vm' else 'users'
     if ((registration['provider'], registration['profile']) != (provider, request.profile)
-            or host.environment_mode(registration.get('contract')) != request.mode):
+            or not request.matches(registration.get('contract'))):
         raise isolation.Invalid('receiving registration does not meet the workload requirement')
     if request.kind == 'clean-vm':
         policy = isolation.vm_policy(project)

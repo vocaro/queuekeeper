@@ -63,18 +63,32 @@ def diagnostic(raw, *, version=RUNNER_VERSION):
         raise ValueError("guest diagnostic response is unavailable or incompatible") from None
 
 
-def fresh_probe(raw, *, desktop=False, version=RUNNER_VERSION):
+def fresh_probe(raw, *, desktop=False, version=RUNNER_VERSION, system_keychain=False):
     try:
         value = json.loads(raw)
         if not isinstance(value, dict) or value.pop("mode", None) != "fresh-provisioning":
             raise ValueError()
+        categories = value.pop("fileKeychains", None)
+        digest = value.pop("keychainDiagnosticSha256", None)
+        if system_keychain:
+            if (desktop or digest != keychain_diagnostic_digest() or not isinstance(categories, dict)
+                    or set(categories) != {"system", "testLogin", "other"}
+                    or categories["system"] not in ("private-key-present", "no-visible-private-key")
+                    or any(categories[key] not in ("no-visible-private-key", "not-listed")
+                           for key in ("testLogin", "other"))):
+                raise ValueError()
+        elif categories is not None or digest is not None:
+            raise ValueError()
         observed = diagnostic(json.dumps(value), version=version)
         if (any(observed[key] != "confirmed" for key in
                 ("testIdentity", "localMounts", "noRoutableAddresses", "transportParent"))
-                or observed["visibleFileKeysEmpty"] == "refused"
+                or (observed["visibleFileKeysEmpty"] == "refused" and
+                    (not system_keychain or categories["system"] != "private-key-present"))
                 or observed["primaryConsole"] == "user-present"
                 or (not desktop and observed["primaryConsole"] == "test-user-present")):
             raise ValueError()
+        if system_keychain:
+            observed.update(fileKeychains=categories, keychainDiagnosticSha256=digest)
         return observed
     except (TypeError, ValueError):
         raise ValueError("fresh-provisioning scoped observations did not meet the CLI contract") from None
@@ -230,11 +244,20 @@ def refusal_details(guest, python, observations):
     return details
 
 
-def read_fresh(read, recipe):
+def read_fresh(read, recipe, *, keychain_digest=None):
     # A desktop-capable candidate may have the dedicated user on its console.
     # This scoped reading never qualifies the desktop. The parent separately
     # exercises the guarded service, capture and application protocol.
     desktop = "desktop" in recipe
+    if recipe["contract"].get("systemKeychain"):
+        observed = diagnostic(read(recipe["runnerPath"], "baseline-diagnostics"), version=recipe["runnerVersion"])
+        digest = keychain_digest or keychain_diagnostic_digest()
+        categories, failure = refusal_keychains(read, GUEST_PYTHON, recipe["xcodePath"], digest)
+        if failure:
+            raise ValueError("System keychain classification unavailable: " + failure)
+        return fresh_probe(json.dumps(dict(observed, mode="fresh-provisioning",
+                                           fileKeychains=categories, keychainDiagnosticSha256=digest)),
+                           version=recipe["runnerVersion"], system_keychain=True)
     args = [recipe["runnerPath"], "baseline-probe", "fresh-provisioning"]
     if desktop:
         args.append("desktop")
@@ -311,6 +334,10 @@ def recipe(digest, args):
         value["contract"]["mode"] = "fresh-provisioning"
         value.update(accountState="unknown", guiGrants=None,
                      ipsw={"path": args.ipsw, "sha256": args.ipsw_sha256})
+    if getattr(args, "system_keychain", None):
+        if getattr(args, "mode", "strict") != "fresh-provisioning":
+            raise ValueError("System keychain records require fresh-provisioning mode")
+        value["contract"]["systemKeychain"] = args.system_keychain
     if getattr(args, "first_boot", "attended") == "provisioned":
         if getattr(args, "mode", "strict") != "fresh-provisioning":
             raise ValueError("provisioned first boot needs fresh-provisioning mode")
@@ -329,6 +356,8 @@ def main():
     parser.add_argument("--capacity", type=int, default=1)
     parser.add_argument("--template")
     parser.add_argument("--mode", choices=("strict", "fresh-provisioning"), default="strict")
+    parser.add_argument("--system-keychain", choices=("allow-system-records",),
+                        help="explicitly allow scoped System keychain records for disconnected fresh CLI profiles")
     parser.add_argument("--first-boot", choices=("attended", "provisioned"), default="attended")
     parser.add_argument("--ipsw")
     parser.add_argument("--ipsw-sha256")
