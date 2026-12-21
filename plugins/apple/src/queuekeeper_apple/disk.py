@@ -12,6 +12,7 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
+from xml.parsers.expat import ExpatError
 
 from queuekeeper import disk, farm
 from queuekeeper.config import TOOLKIT_ROOT
@@ -25,10 +26,10 @@ from queuekeeper.disk import (
     described,
     git,
     last_activity,
-    project_workspace,
 )
 from queuekeeper_mobile import devices as device_record
 from . import app_builds as kept_apps, apple_platform  # noqa: F401 -- switches the Apple platform on
+from . import derived_data as derived_checks
 from .simulators import pool as simulator_pool
 
 CATEGORIES = {"simulator": "Simulators", "runtime": "Simulator runtimes", "derived-data": "Xcode DerivedData",
@@ -61,7 +62,7 @@ COVERAGE_ONLY = frozenset({"ProfileData"})
 # one when a build of a workspace it records no info.plist for stops before its products (owner, 2026-11-26).
 NO_PRODUCTS = frozenset({"ProfileData", "Intermediates.noindex"})
 # qk app's store of kept builds under the account's home (app_builds.store_root).
-APP_STORE = "Library/Application Support/queuekeeper/apps"
+APP_STORE = derived_checks.APP_STORE
 # Where Xcode copies a connected device's symbols, one folder for each OS build: "iOS DeviceSupport", and the same
 # for watchOS, tvOS and visionOS. Xcode names a folder "MODEL VERSION (BUILD)", as "iPhone17,1 27.2 (24B119)", or
 # without the model before Xcode 14, and some with the architecture after it, as "16.0 (20A362) arm64e".
@@ -503,44 +504,69 @@ def listed_runtimes(host):
     return items
 
 
+def derived_cache(host, usage, sizes, child, reason, workspace=None):
+    info = child.lstat()
+    item = cache_item(host, usage, sizes, "derived-data", child, reason)
+    if item.status == CANDIDATE:
+        if usage.naming(child.name[-28:]):
+            return Item("derived-data", str(child), KEPT, "a process names the DerivedData folder", item.size)
+        risk = derived_checks.dependency_risk(host.run, child)
+        if not risk and host.scoped: risk = derived_checks.busy(host.run, child)
+        if risk: return Item("derived-data", str(child), KEPT, risk, item.size)
+        item.identity = f"{info.st_dev}:{info.st_ino}:{workspace or ''}"
+    return item
+
+
 def derived_data(host, usage, sizes):
     root = host.home / "Library/Developer/Xcode/DerivedData"
-    if not root.is_dir(): return []
+    if derived_checks.state(root) != "present" or not root.is_dir(): return []
     items = []
     for child in sorted(root.iterdir()):
-        if not child.is_dir() or child.is_symlink(): continue
+        if host.target and host.target != str(child): continue
+        if not child.is_dir(follow_symlinks=False): continue
         if not WORKSPACE_FOLDER.fullmatch(child.name):
             items.append(Item("derived-data", str(child), KEPT, "shared by every Xcode build", sizes.of(child)))
             continue
-        try:
-            with open(child / "info.plist", "rb") as handle:
-                workspace = plistlib.load(handle).get("WorkspacePath")
-        except (OSError, plistlib.InvalidFileException, ValueError):
-            workspace = None
-        if workspace and not project_workspace(host, workspace): continue  # another workspace's build
+        info = child / "info.plist"
+        if (child / ".git").exists(follow_symlinks=False) or info.is_symlink():
+            items.append(Item("derived-data", str(child), KEPT, "working tree or linked metadata", sizes.of(child)))
+            continue
+        workspace = None
+        if info.is_file(follow_symlinks=False):
+            try:
+                with info.open("rb") as handle:
+                    record = plistlib.load(handle)
+                if isinstance(record, dict): workspace = record.get("WorkspacePath")
+            except (OSError, plistlib.InvalidFileException, ValueError, ExpatError):
+                pass
+        if workspace:
+            state = derived_checks.workspace_state(host, workspace)
+            if state is None: continue  # another workspace's build
         if not workspace:
             names = sorted(entry.name for entry in child.iterdir())
             held = ", ".join(names[:5]) or "nothing"
             built = sorted(entry.name for entry in (child / "Build").iterdir()) if "Build" in names \
-                and (child / "Build").is_dir() and not (child / "Build").is_symlink() else None
+                and (child / "Build").is_dir(follow_symlinks=False) else None
             if set(names) - {"Build"} <= UNBUILT and ("Build" not in names or (built and set(built) <= NO_PRODUCTS)):
                 # No project to trace it to, but nothing in it a build could need again: a candidate once
                 # idle and unused, as a folder whose workspace is gone.
                 what = "no build products" if "Build" not in names else \
                     "Build holding only coverage data" if built == sorted(COVERAGE_ONLY) else \
                     "Build holding only " + " and ".join(built) + ", no products"
-                items.append(cache_item(host, usage, sizes, "derived-data", child,
-                                        f"records no workspace; holds only {held}, {what}"))
+                items.append(derived_cache(host, usage, sizes, child,
+                                           f"records no workspace; holds only {held}, {what}"))
                 continue
             use = usage.of(child)
-            items.append(Item("derived-data", str(child), KEPT if use else OWNER,
-                              "in use: " + described(use) if use else f"records no workspace; holds {held}",
-                              sizes.of(child), None if use else ["rm", "-rf", "--", str(child)],
+            busy = derived_checks.busy(host.run, child) if host.scoped else "in use: " + described(use) if use else None
+            items.append(Item("derived-data", str(child), KEPT if busy else OWNER,
+                              busy or f"records no workspace; holds {held}",
+                              sizes.of(child), None if busy else ["rm", "-rf", "--", str(child)],
                               host.now - last_activity(child)))
-        elif os.path.exists(workspace):
-            items.append(Item("derived-data", str(child), KEPT, f"its workspace {workspace} exists", sizes.of(child)))
+        elif state == "missing":
+            items.append(derived_cache(host, usage, sizes, child, f"its workspace {workspace} is gone", workspace))
         else:
-            items.append(cache_item(host, usage, sizes, "derived-data", child, f"its workspace {workspace} is gone"))
+            why = "exists" if state == "present" else "could not be checked without following links"
+            items.append(Item("derived-data", str(child), KEPT, f"its workspace {workspace} {why}", sizes.of(child)))
     return items
 
 
@@ -733,5 +759,5 @@ def pins():
 def register():
     """Add these items to `qk disk`."""
     from queuekeeper import remote  # remote imports the core's disk
-    disk.extend(CATEGORIES, items, prime, Host)
+    disk.extend(CATEGORIES, items, prime, Host, scoped=("derived-data",))
     if pins not in remote.PINNED_BUILDS: remote.PINNED_BUILDS.append(pins)

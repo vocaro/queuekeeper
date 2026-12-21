@@ -81,6 +81,7 @@ class Item:
     # Items that must go together, such as a pool's kind (its members, then its template); they take the longest idle
     # of the group in the order.
     group: str = None
+    identity: str = None  # what must still match at removal, even if the path is a candidate again
 
 
 @dataclass(frozen=True)
@@ -404,19 +405,27 @@ class Host:
     # The idle limit, in seconds, the loosened rules use when the volume is short of space (loosen), or None for
     # the standard limits.
     cutoff: float = None
+    scoped: bool = False  # the plugin checks use at the target instead of taking a host census
+    target: str = None  # rechecking just this item before removing it
 
     def window(self, standard, floor=IDLE_FLOOR):
         return window(self, standard, floor)
 
     @classmethod
     def current(cls, min_idle, development=None, run=subprocess.run):
+        host = cls.local(min_idle, development, run)
+        host.processes = census(run)
+        host.offload_host, host.offload_hosts = farm_mac(), farm_macs()
+        return host
+
+    @classmethod
+    def local(cls, min_idle, development=None, run=subprocess.run):
         home = account_home()
         temp = [(Path("/private/tmp"), 6)]
         user_temp = run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True).stdout.strip()
         if user_temp: temp.append((Path(os.path.realpath(user_temp)), 2))
         return cls(home=home, development=Path(development or home / "Development"), now=time.time(),
-                   min_idle=min_idle, processes=census(run), temp_roots=temp, offload_host=farm_mac(), offload_hosts=farm_macs(),
-                   run=run)
+                   min_idle=min_idle, processes=[], temp_roots=temp, run=run)
 
 
 def window(host, standard, floor=IDLE_FLOOR):
@@ -432,15 +441,18 @@ def window(host, standard, floor=IDLE_FLOOR):
 # folders one du pass measures, and the Host its items read.
 PLUGIN_ITEMS, PLUGIN_PRIMES, PLUGIN_HOSTS = [], [], []
 PLUGIN_CATEGORIES = {}  # each of PLUGIN_ITEMS, to the categories it lists, which its progress line names
+SCOPED = set()  # categories that can check use independently, without the host census
 
 
-def extend(categories, items, prime=None, host=None):
+def extend(categories, items, prime=None, host=None, scoped=()):
     """Add a plugin's disk items: `categories` maps each of its categories to its title; `items(host, usage,
     sizes, wanted)` lists the items of those in `wanted`; `prime(host)` gives the (folder, depth) pairs worth one
     du pass each; `host` is a subclass of Host that reads what its items need. Adding the same items twice
-    changes nothing."""
+    changes nothing. Categories in scoped must check use themselves when host.scoped, and honor host.target
+    for a fresh per-item check before removal."""
     if items in PLUGIN_ITEMS: return
     CATEGORIES.update(categories)
+    SCOPED.update(scoped)
     PLUGIN_ITEMS.append(items)
     PLUGIN_CATEGORIES[items] = list(categories)
     if prime: PLUGIN_PRIMES.append(prime)
@@ -852,6 +864,7 @@ def inventory(host, sizes, categories=None):
         items += queue_workers(host, usage, sizes)
     for listed in PLUGIN_ITEMS:
         named = [category for category in PLUGIN_CATEGORIES.get(listed, ()) if category in wanted]
+        if host.scoped and not named: continue
         if named: sizes.begin(", ".join(named))
         items += listed(host, usage, sizes, wanted)
     return items
@@ -1067,7 +1080,7 @@ def free_space(path=DATA_VOLUME):
 
 
 def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, progress=quiet, free=free_space,
-           goal=None):
+           goal=None, recheck=None):
     """Remove the candidates category by category, each checked again first, without asking: a
     candidate is what the rules prove nobody owns (the owner's decision, 2026-11-05). approval, the
     text given to --yes ("" when given bare), names in each ledger entry who asked for the run.
@@ -1087,10 +1100,10 @@ def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, p
     started = last = free()
     current = {}  # each category's items as the rules find them now
     def checked(category):
+        if category in SCOPED: return  # a fresh check per target, below
         if category not in current:
             progress(f"Checking the {category} candidates again.", force=True)
             current[category] = {found.path: found for found in fresh(category)}
-        return current[category]
     def attempt(item):
         with worker_removal_lock(item) as locked:
             if not locked:
@@ -1098,7 +1111,10 @@ def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, p
                 entry["outcome"] = "skipped: queue locks unavailable"
                 record_removal(ledger, entry, out)
                 return
-            if item.category == "queue-workers":
+            if item.category in SCOPED:
+                found = recheck(item) if recheck else fresh(item.category)
+                current[item.category] = {entry.path: entry for entry in found}
+            elif item.category == "queue-workers":
                 current[item.category] = {found.path: found for found in fresh(item.category)}
             attempt_locked(item)
     def attempt_locked(item):
@@ -1110,6 +1126,8 @@ def delete(items, fresh, ledger, out=print, run=subprocess.run, approval=None, p
             entry["outcome"] = "skipped: already removed with an earlier item"
         elif now is None or now.status != CANDIDATE or now.command != item.command or now.worktree != item.worktree:
             entry["outcome"] = "skipped: " + (now.reason if now else "no longer present")
+        elif now.identity != item.identity:
+            entry["outcome"] = "skipped: the item changed since the inventory"
         elif refused := removal_refused(item, run):
             entry["outcome"] = "skipped: " + refused
         else:
@@ -1179,6 +1197,9 @@ def add_arguments(parser):
                         "without asking; owner items are only listed, with their commands")
     action.add_argument("--prune-pins", action="store_true", help="remove the checkouts runs were pinned to that no "
                         "run has used for a week and no process uses, and nothing else")
+    parser.set_defaults(only=None)
+    if SCOPED:
+        parser.add_argument("--only", choices=sorted(SCOPED), help="inventory and check use only for this category")
     parser.add_argument("--yes", nargs="?", const="", metavar="WHO",
                         help="with --delete, name in each ledger entry who asked for this run (such as 'owner, "
                         "2026-11-05 chat'); --delete asks nobody since 2026-11-05, so this only records the ask")
@@ -1207,17 +1228,25 @@ def execute(args, run=subprocess.run, out=print):
         return 2
     # A run whose output goes to a file or a pipe shows each line as it is printed, not when a block fills.
     if callable(getattr(sys.stdout, "reconfigure", None)): sys.stdout.reconfigure(line_buffering=True)
+    if args.prune_pins and args.only:
+        print("queuekeeper disk: --only cannot be combined with --prune-pins", file=sys.stderr)
+        return 2
     if args.prune_pins: return prune_pins(out)
     progress = Progress()
-    def collect(categories=None, measure=True, cutoff=None):
+    selected = [args.only] if args.only else None
+    def collect(categories=None, measure=True, cutoff=None, target=None):
         idle_hours = 24.0 if args.min_idle_hours is None else args.min_idle_hours
-        if measure: progress("Listing the account's processes with lsof and ps.", force=True)
-        host = host_class().current(idle_hours * 3600, args.development, run)
+        if args.only or target:
+            host = host_class().local(idle_hours * 3600, args.development, run)
+            host.scoped, host.target = True, target
+        else:
+            if measure: progress("Listing the account's processes with lsof and ps.", force=True)
+            host = host_class().current(idle_hours * 3600, args.development, run)
         host.cutoff = cutoff
         sizes = Sizes(run, measure, progress if measure else quiet)
-        if measure: prime_items(host, sizes)
+        if measure and not host.scoped: prime_items(host, sizes)
         return host, sizes, inventory(host, sizes, categories)
-    host, sizes, items = collect()
+    host, sizes, items = collect(selected)
     volume = volume_usage(DATA_VOLUME)
     pressure = None
     if volume:
@@ -1225,7 +1254,7 @@ def execute(args, run=subprocess.run, out=print):
         if pressure.free < pressure.low: progress(f"Short of space: {human(pressure.free)} free is under "
                                                   f"{human(pressure.low)}; finding how far to shorten idle limits.",
                                                   force=True)
-        items, pressure = loosen(host, sizes, items, pressure.free, pressure.low, pressure.goal)
+        items, pressure = loosen(host, sizes, items, pressure.free, pressure.low, pressure.goal, selected)
     goal = pressure.goal if pressure and pressure.free < pressure.low else None
     if args.dry_run: items = [item for item in items if item.status == CANDIDATE]
     if args.json:
@@ -1241,7 +1270,7 @@ def execute(args, run=subprocess.run, out=print):
         cutoff = host.cutoff
         delete(items, lambda category: collect([category], measure=False, cutoff=cutoff)[2], ledger, out=out, run=run,
                approval=args.yes, progress=progress,
-               goal=goal)
+               goal=goal, recheck=lambda item: collect([item.category], False, cutoff, item.path)[2])
     return 0
 
 

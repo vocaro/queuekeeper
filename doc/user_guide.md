@@ -7539,6 +7539,7 @@ registrations are found and, where it is provably safe, cleaned up.
 python3 scripts/qk disk              # everything, with its status and why
 python3 scripts/qk disk --dry-run    # only what --delete would remove
 python3 scripts/qk disk --json
+python3 scripts/qk disk --only derived-data --dry-run  # Apple plugin, just Xcode's default cache
 ```
 
 - **What it reads.** Every project in `~/Development` (`--development` names another folder), and
@@ -7554,6 +7555,12 @@ python3 scripts/qk disk --json
 - **What sessions leave** (linked worktrees, scratch builds in `/private/tmp`, evidence) is outside
   this inventory. Use the project's own cleanup process, then run `qk disk` again, since removed
   worktrees can make their DerivedData a candidate.
+
+With the Apple plugin, `--only derived-data` limits both the inventory and `--delete` to Xcode's
+default DerivedData. It asks for matching process IDs for each candidate, using the folder's
+28-letter suffix in arguments and checking open files and working directories inside the folder.
+If it cannot verify use, the folder stays. It skips the other inventories and the full process
+listing. The usual idle limits and free-space goal still apply.
 
 ### What may be deleted
 
@@ -7574,7 +7581,7 @@ open file or an argument inside it. The rules for each category:
 | Old disposable simulators (UUID in the name) | Shut down, idle, and named by no process and no device record |
 | Xcode's default devices, unavailable devices, orphaned device folders | Always (`qk doctor` deletes this Mac's defaults itself). Any other named device is kept, since it may belong to a pool Queuekeeper cannot see |
 | Simulator runtimes | No device uses it and it was last used over 14 days ago, or it is a superseded build of an identifier last used over 14 days ago. Kept if it came with Xcode, is pinned by the toolkit or named by a device record (such as a pool template's `runtimeBuild`), or another Mac still uses its copy |
-| DerivedData | Its `info.plist` names a workspace that no longer exists; or it has no `info.plist`, no process, has been idle for `--min-idle-hours` (24), and holds only what a stray `xcodebuild` leaves (`Logs`, `SourcePackages`, `TestResults`, or a `Build` with only `ProfileData`). Shared folders such as `ModuleCache.noindex` are kept |
+| DerivedData | Idle for `--min-idle-hours` (24 by default), unused, and its `info.plist` names a missing project workspace as described below. A folder without an `info.plist` must also be idle and unused and hold only what a stray `xcodebuild` leaves (`Logs`, `SourcePackages`, `TestResults`, or a `Build` with only `ProfileData` or `Intermediates.noindex` or both). Shared folders such as `ModuleCache.noindex` stay |
 | Xcode device support (`~/Library/Developer/Xcode/iOS DeviceSupport`, and watchOS, tvOS and visionOS) | Idle and unused, and for a beta build (its build number ends in a letter, such as `24B5110a`), or the same platform has a later release build for the same device model. A model's newest release build is an owner item. Xcode copies a folder again when a device on that build connects |
 | SwiftPM's cache | Its clones and artifacts, which SwiftPM fetches again |
 | The system Python's bytecode (`~/Library/Caches/com.apple.python`) | Idle and unused, for the folder of each project in `--development` that has a `queuekeeper.json` and of Queuekeeper's own checkout. The rest of that cache, and every other cache in `~/Library/Caches` (such as Homebrew's or VS Code's), is not Queuekeeper's and is not listed |
@@ -7582,6 +7589,21 @@ open file or an argument inside it. The rules for each category:
 | Kept lane results | A passing run's, once a later commit's results for the same lane are kept and the process that kept it has ended; removed by `qk remote prune-results CHECKOUT`. A failed or unmeasured run's stay, as do results whose receipt names no process, which earlier versions kept. No age or count decides it. Receipts are never removed |
 | Queue worker checkouts | Queue-owned, detached at a commit on fetched origin/main, clean of tracked changes and untracked work, with no process, running worker or waiting queue entry, and at least seven days idle. Ignored build files go with the checkout, which the queue recreates when needed |
 | Pinned checkouts | Unused by any run for a week and by any process, or a `COMMIT.ready` file with no checkout left beside it; removed by `qk disk --prune-pins` |
+
+For DerivedData, Queuekeeper recognizes workspaces under the development and temporary folders.
+For a main Git checkout named `PROJECT` with a `queuekeeper.json` in the development folder, it
+also recognizes `.xcodeproj`, `.xcworkspace` and `Package.swift` paths under these folders,
+including nested builds.
+
+- `~/.codex/worktrees/SESSION/PROJECT/`
+- `~/Library/Application Support/queuekeeper/apps/PROJECT/source/`
+- `~/Library/Application Support/vocaro-engineering/apps/PROJECT/source/` (the former app store)
+
+The workspace path only identifies the build. Queuekeeper skips unrelated workspaces and keeps
+the cache if a link or read error prevents it from proving the workspace is gone. It keeps a
+cache with a nested working tree unless it can verify a clean SwiftPM dependency checkout at its
+recorded revision. Immediately before each removal it checks again, including whether the same
+cache still names the same workspace. Only the DerivedData folder is removed.
 
 **No runtime is removed while any simulator on this Mac runs or is reserved**, on any runtime: they
 share one launch host, and deleting a runtime can crash it. An unreadable device record keeps every
