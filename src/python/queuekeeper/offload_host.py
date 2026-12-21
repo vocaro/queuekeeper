@@ -1393,16 +1393,26 @@ def foreground():
     """The Mac's name, foreground readiness and mac-foreground entry, for `qk remote foreground`.
     VoiceOver is read under the lease only."""
     try:
-        entry = device_entries().get("mac-foreground")
+        record = device_record_whole()
+        entries, queues = record["devices"], record.get("queues", {})
+        if not all(isinstance(item, dict) for item in entries.values()) or not isinstance(queues, dict) or \
+                not isinstance(queues.get("mac-foreground", []), list):
+            raise ReapProblem(f"{record_path()} is no version 1 device record")
+        entry = entries.get("mac-foreground")
     except ReapProblem as error:
-        entry, condition = {"error": str(error)}, "unknown"
+        entry, condition, waiters = {"error": str(error)}, "unknown", None
     else:
         condition = reservation_condition(entry, foreground_run_state)
+        queued = [item for item in queues.get("mac-foreground", [])
+                  if isinstance(item, dict) and item.get("start") and type(item.get("pid")) is int and item["pid"] > 0]
+        listed = census([item["pid"] for item in queued]) if queued else {}
+        waiters = [{**item, "process": process_state(item, listed)} for item in queued
+                   if process_state(item, listed) != "ended"]
     # VoiceOver may belong to the current holder. Even its baseline is read only after a
     # run acquires the lease; on is a valid baseline, preserved by the foreground state guard.
     system_events = system_events_accessibility()
     return {"mac": mac_name(), "problems": foreground_problems(system_events), "voiceoverManagedUnderLease": True,
-            "entry": entry, "condition": condition, "crashDialogs": crash_dialogs(read_alerts=system_events is True),
+            "entry": entry, "condition": condition, "waiters": waiters, "crashDialogs": crash_dialogs(read_alerts=system_events is True),
             "captureApprovals": screen_capture_approvals()}
 
 

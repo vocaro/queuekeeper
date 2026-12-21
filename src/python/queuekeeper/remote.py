@@ -3342,6 +3342,13 @@ def foreground_report(host, capture_runner=None):
         late = plugins.FOREGROUND.overrun_sentence(entry.get("expectedReleaseBy"))
         if late: holder += f"; {late}"
     print(f"{found.get('mac')}'s foreground: {holder}")
+    if "waiters" in found:
+        if found["waiters"] is None:
+            print("- foreground waiting order unknown")
+        for place, item in enumerate(found["waiters"] or (), 1):
+            print(f"- foreground place {place}: {item.get('owner')} for {item.get('purpose')}, "
+                  f"joined {item.get('joinedAt')}"
+                  + ("; process unverified" if item.get("process") == "unknown" else ""))
     if condition in ("orphan", "uncertain"):
         if entry.get("uncertainReason"):
             print(f"- {entry['uncertainReason']}")
