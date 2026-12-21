@@ -132,7 +132,9 @@ def setup_proof(parent, profile):
     if (result.returncode or proof.get("action") != "restart" or proof.get("parentId") != parent
             or proof.get("profile") != profile or not re.fullmatch("[a-f0-9]{64}", str(proof.get("journalId", "")))):
         raise ValueError("interrupted setup is not proved safe to restart: " + str(proof.get("reason", proof.get("error"))))
-    return proof["journalId"]
+    if not isinstance(proof.get("restartIdentity"), dict):
+        raise ValueError("the provider did not establish durable APFS identity")
+    return {"journalId": proof["journalId"], "identity": proof["restartIdentity"]}
 
 
 def recovered_setup(item):
@@ -296,9 +298,15 @@ def check_return(request, old, current_boot, current_console):
         data = host.EnvironmentRegistry(request["parent"]).read()
         receipt = data.get("baselineRecoveries", {}).get(old["profile"], {})
         if (not isinstance(receipt, dict) or receipt.get("journalId") != old["setup"] or receipt.get("boot") != current_boot
-                or receipt.get("disposition") != "keep-candidate"):
+                or receipt.get("disposition") not in ("keep-candidate", "quarantine-candidate")):
             raise ValueError("review and apply the interrupted setup's post-boot recovery before verification: "
                              "qk farm vm setup PROFILE --host NAME --recover-setup --plan, then --apply PLAN_ID")
+        if receipt["disposition"] == "quarantine-candidate":
+            quarantine = data.get("baselineQuarantines", {}).get(receipt.get("resource"), {})
+            if (not isinstance(quarantine, dict) or quarantine.get("journalId") != old["setup"]
+                    or quarantine.get("boot") != current_boot or quarantine.get("profile") != old["profile"]
+                    or quarantine.get("disposition") != "quarantine-candidate"):
+                raise ValueError("the legacy setup quarantine receipt is incomplete")
 
 
 def ready(request, old):
@@ -343,7 +351,7 @@ def receiver(request):
                 "screen": current_console["state"], "boot": current_boot, "login": current_console["login"],
                 "fileVault": host.output(["/usr/bin/fdesetup", "status"], timeout=5),
                 "autoLogin": host.output(["/usr/bin/defaults", "read", "/Library/Preferences/com.apple.loginwindow", "autoLoginUser"], timeout=5),
-                "slots": maximum, "setup": proof}
+                "slots": maximum, "setup": proof["journalId"] if proof else None}
     with lock(journal().with_suffix(".lock")):
         old = read_journal()
         if old and request["id"] in old.get("retired", []):
@@ -395,7 +403,9 @@ def receiver(request):
             if old and old["id"] != request["id"]: retired.append(old["id"])
             state = {"id": request["id"], "sender": request["sender"], "parent": request["parent"],
                      "retired": retired, "keeper": request.get("keeper"), "account": account, "uid": os.getuid(), "boot": current_boot, "login": current_console["login"],
-                     "logout": request["logout"], "profile": request.get("profile"), "setup": proof, "state": "requested",
+                     "logout": request["logout"], "profile": request.get("profile"),
+                     "setup": proof["journalId"] if proof else None, "setupIdentity": proof["identity"] if proof else None,
+                     "state": "requested",
                      "requestedAt": time.time(), "automatic": request["automatic"]}
             record(state)
             if request["automatic"]:

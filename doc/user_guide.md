@@ -3367,6 +3367,27 @@ the same VM recovery command on the receiving Mac with `--host here` after loggi
 correct account. Verification refuses to resume while the setup charge remains. If a prior
 pause was recorded, its owner decides when to resume it.
 
+APFS may assign a different device number after reboot. New restart proofs bind these
+objects to their persistent APFS volume UUID and inode, so ordinary recovery can confirm
+the stopped candidate and staging after the device number changes. An earlier guarded
+restart may have recorded only device numbers. When that legacy proof matches the
+interrupted setup but cannot establish volume continuity, the owner can review a
+non-destructive quarantine plan:
+
+```sh
+qk farm vm setup PROFILE --host NAME --recover-setup --quarantine-interrupted --plan
+qk farm vm setup PROFILE --host NAME --recover-setup --quarantine-interrupted --apply PLAN_ID
+qk farm restart NAME --verify
+```
+
+This requires the original guarded restart proof, default storage on the current internal
+Data volume, matching stopped candidate and staging inodes and their private provenance,
+and no unaccounted environment work. It preserves the candidate, origin and staging as
+they are, records their quarantine, and releases the setup reservation. The preserved
+candidate cannot be qualified, registered for execution, used as an imported template
+or automatically removed. Prepare a separately approved new candidate before proceeding
+with qualification. Keep the old artifacts for operator review.
+
 ### Registering environments
 
 **Registrations are optional.** They describe where a [clean user or VM](#requiring-a-clean-user-or-vm)
