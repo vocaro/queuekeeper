@@ -177,7 +177,7 @@ if [[ $phase == license-ready && $mode != --resume-standard-account ]]; then
         refuse 'the reviewed toolchain checkpoint has incompatible guest state'
     "$python" -I -B -c 'import sys; assert sys.version_info >= (3, 14)' ||
         refuse 'the checkpointed Python installation is unavailable'
-    /usr/bin/codesign --verify --strict --deep -R 'anchor apple and identifier "com.apple.dt.Xcode"' "$xcode_app" ||
+    /usr/bin/codesign --verify --strict --deep -R '=anchor apple and identifier "com.apple.dt.Xcode"' "$xcode_app" ||
         refuse 'the checkpointed Xcode app does not have its expected valid Apple signature'
     "$xcode" -version || refuse 'the checkpointed Xcode executable is unavailable'
     echo 'Review and accept Xcode license terms yourself if you agree.'

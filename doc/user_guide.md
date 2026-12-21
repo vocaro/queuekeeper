@@ -3943,6 +3943,19 @@ log into that initial administrator account. The standard test login stays atten
 and SSH stays disabled. An attempted, changed or
 previously booted candidate cannot be reused for automatic first boot.
 
+The [macOS guest provisioning options](https://developer.apple.com/documentation/virtualization/vzmacguestprovisioningoptions)
+provide the initial account and login preferences. They do not provide an
+installer or launch-command hook. A guest-side login item or launch agent
+requires prior installation and registration in the guest
+([Service Management](https://developer.apple.com/documentation/servicemanagement/smappservice/register%28%29)),
+so it does not bootstrap itself from a pristine restore. A Virtualization view
+forwards input to the guest, but the framework does not expose the guest's
+logged-in account or focused Finder item to that view. The reviewed Finder
+launcher remains attended, followed by manual vendor licensing and consent.
+An unattended first-boot launcher would need a supported guest-side execution
+entry point with independent identity and starting-condition checks. Keep SSH
+disabled and the guest disconnected for this workflow.
+
 Review the normal `--prepare-bootstrap CANDIDATE --plan` on the receiving Mac's
 console using `--host here`, then apply its exact plan ID. The plan identifies
 the native helper source, generated CLI installer and Finder launcher by SHA-256

@@ -288,7 +288,7 @@ elif name == 'xcodebuild':
 elif name == 'codesign':
     if '--deep' in args:
         assert '--verify' in args and '--strict' in args
-        assert args[args.index('-R')+1] == 'anchor apple and identifier "com.apple.dt.Xcode"'
+        assert args[args.index('-R')+1] == '=anchor apple and identifier "com.apple.dt.Xcode"'
         if os.environ.get('FIXTURE_XCODE_SIGNATURE_FAIL') == 'yes': sys.exit(2)
 elif name == 'swiftc':
     shutil.copy2(r/'stubs/rotate-admin', pathlib.Path(args[-1]))
@@ -452,6 +452,37 @@ elif name == 'launchctl':
                 self.assertLess(operations.rindex('desktop-python -I -S '), operations.rindex('rotate-admin '))
             else:
                 self.assertNotIn('desktop-python -I -S ', operations)
+
+    def test_xcode_signature_requirement_is_valid_literal_and_rejects_synthetic_signer(self):
+        if platform.system() != "Darwin":
+            self.skipTest("codesign requires macOS")
+        source = (first_boot.SOURCE.parent / "install-cli.sh").read_text()
+        command = next(line.strip() for line in source.splitlines()
+                       if line.strip().startswith("/usr/bin/codesign --verify --strict --deep -R "))
+        args = shlex.split(command)
+        requirement = args[args.index("-R") + 1]
+        self.assertEqual(requirement, '=anchor apple and identifier "com.apple.dt.Xcode"')
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Path(temporary) / "synthetic-code"
+            fixture_source = Path(temporary) / "synthetic.swift"
+            fixture_source.write_text("import Foundation\n")
+            subprocess.run(["/usr/bin/swiftc", str(fixture_source), "-o", str(fixture)],
+                           check=True, capture_output=True, timeout=host_isolation.stretched(120))
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier",
+                            "org.queuekeeper.signature-fixture", str(fixture)], check=True,
+                           capture_output=True, timeout=host_isolation.stretched(30))
+            command = args[:args.index("-R") + 1]
+            environment = {**os.environ, "LC_ALL": "C"}
+            allowed = subprocess.run([*command, '=identifier "org.queuekeeper.signature-fixture"', str(fixture)],
+                                     capture_output=True, text=True, env=environment,
+                                     timeout=host_isolation.stretched(30))
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+            denied = subprocess.run([*command, requirement, str(fixture)],
+                                    capture_output=True, text=True, env=environment,
+                                    timeout=host_isolation.stretched(30))
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn("failed to satisfy specified code requirement", denied.stderr)
+            self.assertNotIn("invalid requirement specification", denied.stderr)
 
     def test_native_rotation_uses_verified_directory_results_and_random_secret(self):
         if platform.system() != "Darwin":
