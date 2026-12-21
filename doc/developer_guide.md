@@ -1641,8 +1641,9 @@ it on termination. The operator may also explicitly type the credential, the
 reviewed installer command, or one bounded printable ASCII clipboard snippet
 through the owning `VZVirtualMachineView` only. The helper constructs the full
 ANSI key sequence before delivery, checks the supported host layout, live guest
-identity and focus before each key pair, and cancels when focus or activation is
-lost. No host events are posted, guest fields are selected by the operator, and
+identity and focus before each paced key edge, and cancels when focus or activation
+is lost. Left Shift includes its device-specific flag; cancellation releases only
+pressed synthetic keys in the original still-running guest view. No host events are posted, guest fields are selected by the operator, and
 the helper cannot confirm the guest's keyboard layout or received text. A start
 sheet opt-in lets the same focused guest view consume exact Command-V and request
 clipboard typing only on observed Command release within three seconds; a missing

@@ -60,25 +60,60 @@ private struct GuestKey: Equatable {
         return keys
     }
 
-    @MainActor func events(windowNumber: Int) -> [NSEvent]? {
-        let flags: NSEvent.ModifierFlags = shifted ? .shift : []
-        func event(_ type: NSEvent.EventType, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags,
-                   _ text: String) -> NSEvent? {
-            // charactersIgnoringModifiers retains Shift, just like AppKit's
-            // ordinary keyboard event; the ANSI hardware code is unchanged.
-            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
-                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,
-                             context: nil, characters: text, charactersIgnoringModifiers: text,
-                             isARepeat: false, keyCode: code)
-        }
-        guard let down = event(.keyDown, code, flags, String(character)),
-              let up = event(.keyUp, code, flags, String(character)) else { return nil }
+    var edges: [GuestEdge] {
+        let flags: NSEvent.ModifierFlags = shifted ? GuestEdge.leftShift : []
+        let down = GuestEdge(type: .keyDown, code: code, flags: flags, text: String(character))
+        let up = GuestEdge(type: .keyUp, code: code, flags: flags, text: String(character))
         if shifted {
-            guard let shiftDown = event(.flagsChanged, 56, .shift, ""),
-                  let shiftUp = event(.flagsChanged, 56, [], "") else { return nil }
-            return [shiftDown, down, up, shiftUp]
+            return [GuestEdge(type: .flagsChanged, code: 56, flags: flags, text: ""), down, up,
+                    GuestEdge(type: .flagsChanged, code: 56, flags: [], text: "")]
         }
         return [down, up]
+    }
+}
+
+private struct GuestEdge {
+    // IOKit IOLLEvent.h: NX_DEVICELSHIFTKEYMASK identifies the left Shift key.
+    static let leftShift = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | 0x00000002)
+    let type: NSEvent.EventType
+    let code: UInt16
+    let flags: NSEvent.ModifierFlags
+    let text: String
+
+    @MainActor func event(windowNumber: Int) -> NSEvent? {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,
+                         context: nil, characters: text, charactersIgnoringModifiers: text,
+                         isARepeat: false, keyCode: code)
+    }
+
+    var release: GuestEdge? {
+        if type == .keyDown { return GuestEdge(type: .keyUp, code: code, flags: flags, text: text) }
+        if type == .flagsChanged && flags.contains(.shift) {
+            return GuestEdge(type: .flagsChanged, code: code, flags: [], text: "")
+        }
+        return nil
+    }
+}
+
+// Track only edges actually delivered. Cancellation releases pressed keys in
+// reverse order, without issuing another key-down or routing through the host.
+private struct GuestPressedKeys {
+    private(set) var releases: [GuestEdge] = []
+
+    mutating func delivered(_ edge: GuestEdge) {
+        if let release = edge.release { releases.append(release) }
+        else { releases.removeAll { $0.code == edge.code } }
+    }
+}
+
+private enum GuestPassword {
+    static let alphabet = Array("abcdefghjkmnpqrstuvwxyz23456789")
+    static let length = 30
+
+    static func generate() -> String {
+        var random = SystemRandomNumberGenerator()
+        return String((0..<length).map { _ in alphabet.randomElement(using: &random)! })
     }
 }
 
@@ -320,7 +355,7 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
         value.isSelectable = false
         value.setAccessibilityLabel("Guest password")
         let body = NSViewController()
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 270, height: 48))
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 48))
         value.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(value)
         NSLayoutConstraint.activate([value.centerXAnchor.constraint(equalTo: box.centerXAnchor),
@@ -542,7 +577,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         view.virtualMachine = vm
         view.capturesSystemKeys = false
         guestView = view
-        let password = generatedPassword()
+        let password = GuestPassword.generate()
         let controls = CredentialControls(password: password) { [weak self] input in self?.typeIntoGuest(input) }
         credentialControls = controls
         view.canBeginCommandPaste = { [weak self, weak view, weak vm] in
@@ -609,14 +644,6 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         if interrupted { interruption() }
     }
 
-    private func generatedPassword() -> String {
-        // SystemRandomNumberGenerator uses the system CSPRNG. The alphabet is
-        // unambiguous when transcribing into a guest with clipboard sharing off.
-        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")
-        var random = SystemRandomNumberGenerator()
-        return String((0..<24).map { _ in alphabet.randomElement(using: &random)! })
-    }
-
     private func supportedKeyboard() -> Bool {
         guard let input = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let raw = TISGetInputSourceProperty(input, kTISPropertyInputSourceID) else { return false }
@@ -655,24 +682,35 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
             typingStatus("Refused: use 1–256 printable US keyboard characters, without line breaks.")
             return
         }
-        let batches = keys.compactMap { $0.events(windowNumber: window.windowNumber) }
-        guard batches.count == keys.count else {
+        let edges = keys.flatMap(\.edges)
+        guard edges.allSatisfy({ $0.event(windowNumber: window.windowNumber) != nil }) else {
             typingStatus("Refused: the complete snippet could not be encoded as guest keystrokes.")
             return
         }
         typingStatus("Typing into the focused guest view; check the destination.")
-        // Each key pair is delivered directly to this view on the main thread.
-        // Yield between pairs so window/focus changes and stop signals cancel.
         typingTask = Task { @MainActor [weak self, weak view, weak window, weak vm] in
             guard let self else { return }
-            defer { self.typingTask = nil }
-            for events in batches {
+            var pressed = GuestPressedKeys()
+            defer {
+                // Even if host focus moved, release only in the original live
+                // guest view. Never send text to a different VM or window.
+                if let view, let window, let vm, self.guestView === view,
+                   self.machine === vm, self.window === window, view.window === window,
+                   view.virtualMachine === vm, vm.state == .running {
+                    for release in pressed.releases.reversed() {
+                        if let event = release.event(windowNumber: window.windowNumber) { view.deliver([event]) }
+                    }
+                }
+                self.typingTask = nil
+            }
+            for edge in edges {
                 guard !Task.isCancelled, let view, let window, let vm,
-                      self.typingAllowed(view, window, vm) else {
+                      self.typingAllowed(view, window, vm), let event = edge.event(windowNumber: window.windowNumber) else {
                     self.typingStatus("Typing stopped; inspect the guest field before continuing.")
                     return
                 }
-                view.deliver(events)
+                view.deliver([event])
+                pressed.delivered(edge)
                 do { try await Task.sleep(for: .milliseconds(25)) }
                 catch { self.typingStatus("Typing stopped; inspect the guest field before continuing."); return }
             }
@@ -776,11 +814,48 @@ precondition(!shortcut.releaseCommand(now: 10) && shortcut.releaseV())
 MainActor.assumeIsolated {
     _ = NSApplication.shared
     let key = GuestKey.prepare("!")!.first!
-    let events = key.events(windowNumber: 0)!
+    let events = key.edges.map { $0.event(windowNumber: 0)! }
     precondition(events.map(\.type) == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
     precondition(events.map(\.keyCode) == [56, 18, 18, 56])
     precondition(events.map { $0.modifierFlags.contains(.shift) } == [true, true, true, false])
     precondition(events[1].characters == "!" && events[1].charactersIgnoringModifiers == "!")
+    precondition(events.map { $0.modifierFlags.rawValue } == [0x20002, 0x20002, 0x20002, 0])
+    let password = GuestPassword.generate()
+    precondition(password.count == GuestPassword.length && password.allSatisfy { GuestPassword.alphabet.contains($0) })
+    let oldAlphabet = Set("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")
+    let newAlphabet = Set(GuestPassword.alphabet)
+    precondition(oldAlphabet.count == 57 && newAlphabet.count == GuestPassword.alphabet.count)
+    precondition(Double(GuestPassword.length) * log2(Double(newAlphabet.count)) >= 24 * log2(Double(oldAlphabet.count)))
+    let revealWidth = (password as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)]).width
+    precondition(revealWidth + 24 <= 320)
+    for text in [installerCommand, "AaZz !@#\"", password] {
+        let keys = GuestKey.prepare(text)!
+        let edges = keys.flatMap(\.edges)
+        precondition(edges.filter { $0.type == .keyDown }.map(\.text).joined() == text)
+        precondition(edges.allSatisfy { $0.code != 36 && $0.code != 76 })
+        var pressed = GuestPressedKeys()
+        for edge in edges {
+            pressed.delivered(edge)
+            precondition(pressed.releases.allSatisfy { $0.type != .keyDown })
+            var settled = pressed
+            for release in pressed.releases.reversed() { settled.delivered(release) }
+            precondition(settled.releases.isEmpty)
+        }
+        precondition(pressed.releases.isEmpty)
+    }
+    let installerKeys = GuestKey.prepare(installerCommand)!
+    let expectedShiftedCodes: [Character: UInt16] = ["V": 9, "M": 46, "S": 1, "F": 3, "\"": 39]
+    let shiftedInstaller = installerKeys.filter(\.shifted)
+    precondition(Set(shiftedInstaller.map(\.character)) == Set(expectedShiftedCodes.keys))
+    for key in shiftedInstaller {
+        precondition(key.code == expectedShiftedCodes[key.character])
+        let physical = key.edges.map { $0.event(windowNumber: 0)! }
+        precondition(physical.map(\.keyCode) == [56, key.code, key.code, 56])
+        precondition(physical.map { $0.modifierFlags.rawValue } == [0x20002, 0x20002, 0x20002, 0])
+    }
+    precondition(GuestKey.prepare(password)!.allSatisfy { !$0.shifted })
+    precondition(GuestKey.prepare(installerCommand)!.filter { $0.character == "\"" }.allSatisfy { $0.shifted && $0.code == 39 })
+
     for (flags, expected) in [(NSEvent.ModifierFlags.command, true), ([], false), ([.command, .shift], false),
                               ([.command, .option], false), ([.command, .capsLock], false)] {
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
