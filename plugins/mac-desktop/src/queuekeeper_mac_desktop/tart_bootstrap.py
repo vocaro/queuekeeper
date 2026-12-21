@@ -24,6 +24,11 @@ ROTATION_SOURCE = "rotate-admin.swift"
 ROTATION_GENERATION = "qk-admin-setup-generation"
 ROTATION_RECEIPT = "/Library/Application Support/Queuekeeper/qk-admin-rotation-v1"
 ROTATION_POLICY = "guest-admin-rotation-v1"
+AUTO_LOGIN_POLICY = "guest-admin-autologin-off-v1"
+AUTO_LOGIN_MARKER = "qk-admin-autologin-off-v1"
+AUTO_LOGIN_BYTES = (AUTO_LOGIN_MARKER + "\n").encode()
+AUTO_LOGIN_EVIDENCE = {"sha256": hashlib.sha256(AUTO_LOGIN_BYTES).hexdigest(), "size": len(AUTO_LOGIN_BYTES)}
+AUTO_LOGIN_STATUS = r"^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+ sysadminctl\[[0-9]+:[0-9]+\] )?Automatic login is OFF\.?$"
 COPY_KEY = "copy-companion"
 COPY_BINARY = tart_guest_copy.NAME
 COPY_LAUNCHER = "Enable Queuekeeper Copy.command"
@@ -100,13 +105,17 @@ def cli_installer(files):
     """Bind the guest-side command to the exact reviewed offline artifacts."""
     desktop = DESKTOP_FIRST_BOOT in files
     names = (*FILES.values(), DAEMON_NAME, ROTATION_SOURCE, ROTATION_GENERATION)
+    if AUTO_LOGIN_MARKER in files:
+        names += (AUTO_LOGIN_MARKER,)
     if desktop:
         names += (*DESKTOP_FILES.values(), DESKTOP_FIRST_BOOT)
     if any(name not in files for name in names):
         raise ValueError("the CLI installer needs all three approved offline artifacts")
     checksums = "\n".join(f"{files[name]['sha256']}  {name}" for name in names)
     return (CLI_SOURCE.read_text().replace("@@CHECKSUMS@@", checksums)
-            .replace("@@DESKTOP_SETUP@@", "1" if desktop else "0").encode())
+            .replace("@@DESKTOP_SETUP@@", "1" if desktop else "0")
+            .replace("@@AUTO_LOGIN@@", "1" if AUTO_LOGIN_MARKER in files else "0")
+            .replace("@@AUTO_LOGIN_STATUS@@", AUTO_LOGIN_STATUS).encode())
 
 
 def cli_launcher(installer_sha256):
@@ -144,6 +153,7 @@ def public(artifacts, *, cli=False, desktop=False, generation=None):
         files[ROTATION_SOURCE] = {"sha256": hashlib.sha256(rotation).hexdigest(), "size": len(rotation)}
         binding = rotation_generation(generation)
         files[ROTATION_GENERATION] = {"sha256": hashlib.sha256(binding).hexdigest(), "size": len(binding)}
+        files[AUTO_LOGIN_MARKER] = AUTO_LOGIN_EVIDENCE
         if desktop:
             files[DESKTOP_FIRST_BOOT] = {"sha256": hashlib.sha256(DESKTOP_FIRST_BOOT_BYTES).hexdigest(),
                                          "size": len(DESKTOP_FIRST_BOOT_BYTES)}
@@ -161,7 +171,7 @@ def public(artifacts, *, cli=False, desktop=False, generation=None):
 
 def valid_public(value):
     if (not isinstance(value, dict) or not {FILES["agent"], DAEMON_NAME} <= set(value)
-            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER, CLI_LAUNCHER, ROTATION_SOURCE, ROTATION_GENERATION, DESKTOP_FIRST_BOOT} | COPY_FILES):
+            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER, CLI_LAUNCHER, ROTATION_SOURCE, ROTATION_GENERATION, DESKTOP_FIRST_BOOT, AUTO_LOGIN_MARKER} | COPY_FILES):
         return False
     desktop = set(value) & set(DESKTOP_FILES.values())
     if desktop and desktop != set(DESKTOP_FILES.values()):
@@ -176,6 +186,9 @@ def valid_public(value):
         return False
     rotation = {ROTATION_SOURCE, ROTATION_GENERATION}
     if set(value) & rotation and not rotation | {CLI_INSTALLER, CLI_LAUNCHER} <= set(value):
+        return False
+    if AUTO_LOGIN_MARKER in value and (value[AUTO_LOGIN_MARKER] != AUTO_LOGIN_EVIDENCE
+                                      or not rotation | {CLI_INSTALLER, CLI_LAUNCHER} <= set(value)):
         return False
     if DESKTOP_FIRST_BOOT in value:
         if (desktop != set(DESKTOP_FILES.values()) or not {CLI_INSTALLER, CLI_LAUNCHER, *rotation} <= set(value)
@@ -220,6 +233,7 @@ def stage(artifacts, directory, *, cli=False, desktop=False, generation=None):
         (directory / ROTATION_SOURCE).write_bytes(rotation)
         binding = rotation_generation(generation)
         (directory / ROTATION_GENERATION).write_bytes(binding)
+        (directory / AUTO_LOGIN_MARKER).write_bytes(AUTO_LOGIN_BYTES)
         if desktop:
             (directory / DESKTOP_FIRST_BOOT).write_bytes(DESKTOP_FIRST_BOOT_BYTES)
         installer = cli_installer(reviewed)

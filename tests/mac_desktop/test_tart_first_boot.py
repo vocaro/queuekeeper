@@ -218,6 +218,7 @@ class FirstBoot(unittest.TestCase):
             for file in (*tart_bootstrap.FILES.values(), tart_bootstrap.DAEMON_NAME, tart_bootstrap.ROTATION_SOURCE):
                 (media / file).write_text('fixture ' + file)
             (media / tart_bootstrap.ROTATION_GENERATION).write_text('f' * 64 + '\n')
+            (media / tart_bootstrap.AUTO_LOGIN_MARKER).write_bytes(tart_bootstrap.AUTO_LOGIN_BYTES)
             if desktop:
                 (media / tart_bootstrap.DESKTOP_FIRST_BOOT).write_bytes(tart_bootstrap.DESKTOP_FIRST_BOOT_BYTES)
                 for name in tart_bootstrap.DESKTOP_FILES.values():
@@ -284,7 +285,18 @@ elif name == 'swiftc':
     shutil.copy2(r/'stubs/rotate-admin', pathlib.Path(args[-1]))
 elif name == 'rotate-admin':
     if os.environ.get('FIXTURE_ROTATION_FAIL') == 'yes': sys.exit(2)
+    if os.environ.get('FIXTURE_AUTOLOGIN_AFTER_ROTATION') == 'yes': (r/'auto-login-off').unlink()
     print('qk-admin-rotation-verified-v1')
+elif name == 'sysadminctl':
+    assert args[0] == '-autologin'
+    state = r/'auto-login-off'
+    if args[1] == 'off':
+        if os.environ.get('FIXTURE_AUTOLOGIN_FAIL') == 'yes': sys.exit(2)
+        state.touch()
+    else:
+        assert args[1] == 'status'
+        if os.environ.get('FIXTURE_AUTOLOGIN_UNKNOWN') == 'yes': print('unavailable', file=sys.stderr)
+        else: print('Automatic login is ' + ('OFF' if state.exists() else 'ON'), file=sys.stderr)
 elif name == 'sudo': sys.exit(0 if os.environ.get('FIXTURE_AUTH') == 'yes' else 1)
 elif name == 'createhomedir': (r/'home').mkdir(exist_ok=True)
 elif name == 'install':
@@ -301,7 +313,7 @@ elif name == 'launchctl':
             stubs = root / 'stubs'
             stubs.mkdir()
             replacements = {
-                '/usr/bin/id': 'id', '/usr/bin/dscl': 'dscl', '/usr/sbin/sysctl': 'sysctl', '/usr/sbin/ioreg': 'ioreg',
+                '/usr/bin/id': 'id', '/usr/bin/dscl': 'dscl', '/usr/sbin/sysadminctl': 'sysadminctl', '/usr/sbin/sysctl': 'sysctl', '/usr/sbin/ioreg': 'ioreg',
                 '/usr/bin/stat': 'stat', '/usr/sbin/pkgutil': 'pkgutil', '/usr/sbin/installer': 'installer',
                 '/usr/bin/xip': 'xip', '/usr/local/bin/python3': 'python3', '/usr/bin/sudo': 'sudo',
                 '/usr/sbin/createhomedir': 'createhomedir', '/usr/bin/codesign': 'codesign', '/usr/bin/install': 'install',
@@ -332,6 +344,13 @@ elif name == 'launchctl':
             self.assertNotEqual(run().returncode, 0)
             self.assertFalse(journal.exists())
             account.unlink()
+            (root / 'auto-login-off').unlink(missing_ok=True)
+            denied = run(FIXTURE_AUTOLOGIN_FAIL='yes')
+            self.assertNotEqual(denied.returncode, 0, denied.stderr)
+            self.assertFalse(journal.exists())
+            denied = run(FIXTURE_AUTOLOGIN_UNKNOWN='yes')
+            self.assertNotEqual(denied.returncode, 0, denied.stderr)
+            self.assertFalse(journal.exists())
             first = run(FIXTURE_CREATE_ACCOUNT='no')
             self.assertNotEqual(first.returncode, 0, first.stderr)
             self.assertFalse(account.exists(), first.stderr)
@@ -381,11 +400,18 @@ elif name == 'launchctl':
             # Restore the synthetic pre-rotation checkpoint for a separate
             # success case. Production never resets this checkpoint.
             (journal / 'state').write_text('account-ready\n')
+            failed = run(FIXTURE_CHOICE='1', FIXTURE_AUTOLOGIN_AFTER_ROTATION='yes')
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual((journal / 'state').read_text().strip(), 'rotating-admin')
+            self.assertFalse(receipt.exists())
+            self.assertNotIn('shutdown -h now', log.read_text())
+            # Reset only the synthetic checkpoint for the next case.
+            (journal / 'state').write_text('account-ready\n')
             result = run(FIXTURE_CHOICE='1')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(receipt.read_text().splitlines(), [
                 'qk-admin-rotation-verified-v1', hashlib.sha256(installer.read_bytes()).hexdigest(),
-                '11111111-1111-1111-1111-111111111111', 'f' * 64])
+                '11111111-1111-1111-1111-111111111111', 'f' * 64, tart_bootstrap.AUTO_LOGIN_MARKER])
             self.assertEqual(receipt.stat().st_mode & 0o777, 0o444)
             self.assertTrue(home.is_dir())
             self.assertEqual(agent.read_bytes(), (media / 'tart-guest-agent').read_bytes())
@@ -395,6 +421,9 @@ elif name == 'launchctl':
             self.assertEqual(operations.count('xcodebuild -license'), 1)
             self.assertEqual(operations.count('xcodebuild -runFirstLaunch'), 1)
             self.assertEqual(operations.count('shutdown -h now'), 1)
+            self.assertLess(operations.index('sysadminctl -autologin off'), operations.index('xip --expand'))
+            self.assertLess(operations.rindex('sysadminctl -autologin status'), operations.index('shutdown -h now'))
+            self.assertGreater(operations.rindex('sysadminctl -autologin status'), operations.rindex('rotate-admin '))
             self.assertIn('sudo -u qk-admin ', operations)
             if desktop:
                 self.assertIn('desktop-python -I -S ', operations)

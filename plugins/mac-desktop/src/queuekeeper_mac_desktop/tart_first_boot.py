@@ -13,7 +13,8 @@ COPY_WIRE = SOURCE.with_name("copy_wire.swift")
 
 def source_digest():
     return hashlib.sha256(SOURCE.read_bytes() + b"\0" + COPY_WIRE.read_bytes()).hexdigest()
-FIRST_BOOT_VERSION = "native-first-boot-2"
+FIRST_BOOT_VERSION = "native-first-boot-3"
+MANUAL_ROTATION_VERSION = "native-first-boot-2"
 HISTORICAL_VERSION = "native-first-boot-1"
 # The helper reads this exact version's standalone config layout and uses its
 # config.json POSIX lock. An unknown Tart layout is not an eligible candidate.

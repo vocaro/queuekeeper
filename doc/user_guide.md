@@ -3938,7 +3938,9 @@ model, machine identifier, NVRAM and raw disk and holds Tart's own configuration
 lock for the whole guest lifetime. It shares only the reviewed bootstrap
 materials read-only, with a disconnected link, no clipboard, no audio and no
 USB passthrough. The native first-boot API can provision the initial local
-administrator only on the first boot after restore. An attempted, changed or
+administrator only on the first boot after restore. New native setups automatically
+log into that initial administrator account. The standard test login stays attended,
+and SSH stays disabled. An attempted, changed or
 previously booted candidate cannot be reused for automatic first boot.
 
 Review the normal `--prepare-bootstrap CANDIDATE --plan` on the receiving Mac's
@@ -3950,13 +3952,22 @@ Click **Reveal Password** to view the setup credential when needed, and
 **Hide Password** when done. It hides automatically after 15 seconds or when
 the window loses focus, and can be revealed again until the guest shuts down.
 The reveal stays open while you click into the guest to enter it manually.
-New native CLI setups use the disposable setup password `queuekeeper`. It is
-valid only during attended setup. The installer replaces it with a strong
+New native setups use the disposable setup password `queuekeeper`. It is
+valid only during attended setup. Open the reviewed Finder launcher from
+**My Shared Files → bootstrap**. The installer turns automatic login off inside the
+guest and verifies the system status before proceeding. If it cannot verify Off,
+use guest System Settings → Users & Groups → Automatically log in as → Off and
+reopen the launcher. The installer also checks Off immediately before and after
+password rotation. Vendor licensing and system permission prompts remain attended.
+The installer replaces the setup password with a strong
 unique random administrator password after all other installation steps,
 verifies the new credential and rejection of the old one, then discards it.
 The guest must shut down normally. Queuekeeper requires protected rotation
 evidence for the exact reviewed installer, restored generation and local account before staging,
-qualifying or running a workload. If rotation starts but fails or is
+qualifying or running a workload. The new automatic-login generation also requires
+its protected disablement receipt and a fresh affirmative system status at each
+of those boundaries. Existing manual-login generations retain their original
+reviewed evidence requirements. If rotation starts but fails or is
 interrupted, restore a new candidate. Earlier completed native setups retain
 their reviewed random-password provenance. New strict-import qualification
 reserves the native `qk-admin` account name for its managed fresh-provisioning
