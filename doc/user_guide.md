@@ -6482,16 +6482,17 @@ and its line gives the date. The check reads recorded prompt dates and leaves th
   checkout and copy them, or make the work a lane.
 - **Arguments** after `--` reach the lane's command. Check a session's steps here first with the
   project's own check; the lane checks them again there only after waiting for the screen.
-- **One run holds a Mac's foreground at a time.** A waiting run says who holds it and until when, and
-  takes it as soon as it is free, for up to the 5,400 seconds `qk run` waits for admission. A holder
+- **One run holds a Mac's foreground at a time.** Requests wait in the foreground reservation's order,
+  and a waiting run says who holds it and until when. It waits for up to the 5,400 seconds `qk run` waits
+  for admission. A holder
   expected to finish after that deadline is judged at once: the waiter looks for 180 more seconds in case
   it ends early, then exits 75 naming the command to run again.
 - **A hold's expected release is what the run can take.** An ad hoc `qk admit --foreground` or
   `qk remote admit --foreground` run expects to release its hold by its own `--time-limit` (2 hours
   by default), and a lane by its `timeout`; only a lane with no timeout falls back to 3 hours. A waiter
-  judges the holder by that. The time counts again from admission: a run takes the screen first, so its
-  expected release moves later once it is admitted, and a driver that stops at its lease's release has its
-  whole limit to work in. An agreed window on this Mac never moves. `qk remote foreground` and a waiting
+  judges the holder by that. The time counts from acquisition and can move later at the end of guard setup,
+  so a driver that stops at its lease's release has its whole limit to work in. An agreed window on this Mac
+  never moves. `qk remote foreground` and a waiting
   run say how long a holder has run past its expected release.
 - **Keep one hold short.** A hold expected to last over an hour (`--time-limit` or a lane `timeout`
   above 3,600 seconds) prints a warning at admission, since every other foreground run on that Mac waits
@@ -6504,8 +6505,13 @@ and its line gives the date. The check reads recorded prompt dates and leaves th
   and Queuekeeper saw no new app, and the session recorded no launched app, it prints a warning that the
   hold probably never used the screen and records it in the release's restoration. It is a sign, not
   proof: a run can use an app that was already running. Nothing is refused.
-- **The screen comes before the slot.** A run takes the foreground first and admission after it, so a
-  run waiting for the screen holds no slot. Builds and background tests keep running beside a session.
+- **The foreground and heavy admission are coordinated.** A request eligible for the foreground waits
+  for heavy admission in the ordinary admission queue while the screen remains free. A request waiting
+  for another run's screen holds no heavy slot or place in the heavy queue. Once capacity is available,
+  Queuekeeper claims the screen and retains both resources for the run. If the screen's reservation changes,
+  Queuekeeper returns the capacity immediately and retries with the original arrival. The lease's expected
+  release counts from acquisition, and its guards run only under the acquired lease. Builds and background
+  tests keep running beside a foreground session under the usual admission rules.
 - **Build before the screen.** A lane holds the foreground for its whole command, so a slow build
   belongs in a lane of its own first.
 - **When the other Mac cannot be reached**, ask the owner for a window on this Mac's foreground (see

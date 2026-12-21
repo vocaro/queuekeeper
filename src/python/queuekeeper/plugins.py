@@ -115,15 +115,16 @@ class Foreground:
         without a measurement (vocaro/queuekeeper#362)."""
         return None
 
-    def foreground_held(self, stack, name, label, timeout, expected=None, again=None, why=None):
+    def foreground_held(self, stack, name, label, timeout, expected=None, again=None, why=None, acquire=None):
         """None once another Mac's foreground is held for the work, entered in stack, or BUSY after saying so.
         again is the command that runs the work again, which a wait that gives up names. expected is the seconds
-        the run may hold it; a hold that long warns unless why gives the reason."""
+        the run may hold it; a hold that long warns unless why gives the reason. acquire, when supplied, enters
+        heavy admission in an attempt stack while the foreground is eligible (destination, seconds, eligibility)."""
         return None
 
     def foreground_admitted(self, expected=None):
         """The work foreground_held took another Mac's foreground for has been admitted and starts now: its expected
-        seconds count from here, not from when it took the foreground and began to wait for admission."""
+        seconds count from here, after acquisition and guard setup."""
 
     def overrun_sentence(self, due):
         """What to say of a holder whose expected release, due as ISO 8601 text, has passed, or None."""

@@ -5594,7 +5594,8 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual((found.identity, found.hosts, found.screen), (place.identity, ("fake", "studio"), True))
         # Not an ordinary lane, exclusive work or work asked once; nor a farm with no Mac to ask, or work this Mac's
         # admission gave no place or label.
-        for need in ({}, {"screen": True}, {"exclusive": True}, {"whole_host": True, "exclusive": True}):
+        for need in ({}, {"screen": True}, {"exclusive": True}, {"whole_host": True, "exclusive": True},
+                     {"whole_host": True, "foreground": True}):
             self.assertIsNone(remote.places_for(offered(**need), False), need)
         self.assertIsNone(remote.places_for(offered(whole_host=True), True))
         for missing in ("hosts", "place", "label"):

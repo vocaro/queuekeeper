@@ -25,7 +25,7 @@ import time
 import warnings
 
 from . import opened_apps, reservations
-from queuekeeper import lane_wait, offload_host, processes
+from queuekeeper import lane_wait, offload_host, processes, resources
 from queuekeeper.config import TOOLKIT_ROOT
 
 # Seconds between looks at another Mac's mac-foreground entry while another run holds it.
@@ -199,10 +199,11 @@ def _settle_apps(entry, *, said):
 
 def admitted(expected, *, record=None, said=None):
     """Count the expected seconds of the hold this process took (slot) from now, as its work is admitted: the new
-    expected release, or None when it moved none. A run takes the foreground before its admission, so a release counted
-    from the taking passed while the run still waited behind another project's whole-host lane, and a driver that stops
-    at its lease's release then had no time left to work (vocaro/queuekeeper#225, 2026-12-18). It never moves a release
-    earlier, nor one of a lease this process did not take, such as the window an owner agreed on a workstation.
+    expected release, or None when it moved none. Count from the end of coordinated acquisition and guard setup.
+    Before coordinated admission, a release counted from taking the foreground passed while the run still waited
+    behind another project's whole-host lane, leaving no time for a driver that stops at its lease's release
+    (vocaro/queuekeeper#225, 2026-12-18). It never moves a release earlier, nor one of a lease this process did
+    not take, such as the window an owner agreed on a workstation.
     The release is only an expectation, so a record that cannot be changed is said and the run goes on."""
     record = record or reservations.Record()
     said = said or (lambda text: print(text, file=sys.stderr, flush=True))
@@ -227,9 +228,68 @@ def admitted(expected, *, record=None, said=None):
     return None
 
 
+def _claim(purpose, *, entry, record, owner, expected, deadline, acquire, admitted, eligible, ready):
+    """Try the pair without holding the foreground while admission waits. If the record changes before
+    reserve, give back the host capacity immediately. The attempt owns no screen-changing guards yet."""
+    with contextlib.ExitStack() as attempt:
+        try:
+            if acquire is not None:
+                if not acquire(attempt, max(0, deadline - time.monotonic()), eligible):
+                    raise TimeoutError("heavy-work admission did not become available while waiting for the foreground")
+                eligible()
+                if found := ready(): raise refusal(found)
+                eligible()
+            release_by = (datetime.now(timezone.utc) + timedelta(seconds=expected)).isoformat()
+            try:
+                held = record.reserve(reservations.FOREGROUND, owner=owner, revision=(entry or {}).get("revision", 0),
+                                      purpose=purpose, release_by=release_by,
+                                      title=os.environ.get("QUEUEKEEPER_DISPATCHED_FROM"))
+            except reservations.Stale:
+                raise
+            except reservations.Refused:
+                if acquire is not None: eligible()
+                raise
+        except BaseException as error:
+            # No command or guard has started. Release immediately even if the reservation record refused the claim.
+            stopped = error if isinstance(error, processes.Interrupted) else processes.NotStarted(str(error))
+            attempt.__exit__(type(stopped), stopped, stopped.__traceback__)
+            if not isinstance(error, (resources.ForegroundDeferred, reservations.Stale)): raise
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{offload_host.mac_name()}'s foreground changed during coordinated admission")
+            return None
+        # The slot's guards and lease release run first, then the admission is returned.
+        admitted.enter_context(attempt.pop_all())
+        return held
+
+
 @contextlib.contextmanager
-def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=None, said=None, again=None, **options):
+def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=None, said=None, again=None,
+         acquire=None, **options):
+    """Hold another Mac's foreground and, when acquire is supplied, coordinate the host admission."""
+    admitted = contextlib.ExitStack()
+    unstarted = processes.NotStarted("foreground acquisition or guard setup prevented the work from starting")
+    outcome = (type(unstarted), unstarted, unstarted.__traceback__)
+    try:
+        with _slot(purpose, timeout=timeout, expected=expected, record=record, poll=poll, ready=ready, said=said,
+                   again=again, acquire=acquire, admitted=admitted, **options) as owner:
+            try:
+                yield owner
+                outcome = (None, None, None)
+            except BaseException as error:
+                outcome = (type(error), error, error.__traceback__)
+                raise
+    finally:
+        # The foreground guards account for their own restoration. Host admission records the work's outcome,
+        # including a failure before the guards let the work start.
+        admitted.__exit__(*outcome)
+
+
+@contextlib.contextmanager
+def _slot(purpose, *, timeout, expected, record, poll, ready, said, again, acquire, admitted, **options):
     """Hold another Mac's mac-foreground for the run inside the block, without asking the owner.
+
+    When acquire is supplied, it acquires the host slots in an attempt stack only while this request is eligible
+    for the foreground. A changing reservation gives back a successful admission before the request tries again.
 
     It refuses on any other Mac, and, before taking anything, on another Mac that problems() finds not
     ready, which is a configuration problem for the owner. While another run holds the entry it waits,
@@ -254,6 +314,9 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
     found = (ready or problems)()
     if found: raise refusal(found)
     owner = f"queuekeeper {os.getpid()} on {offload_host.mac_name()}"
+    if acquire is not None and resources.inherited():
+        # This process cannot release the parent's heavy admission while waiting for a new screen.
+        timeout = 0
     began = time.monotonic()
     deadline, announced = began + timeout, None
     # The wait's deadline as a time, to judge a holder's expected release by, and when the wait gives up on a holder
@@ -261,6 +324,17 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
     ends, judged, gives_up = datetime.now(timezone.utc) + timedelta(seconds=timeout), None, None
     again = again or "the same command"
     overrun_said = None
+
+    def eligible():
+        if processes.requested() is not None:
+            raise processes.Interrupted(processes.requested(), "while waiting for the foreground and admission")
+        snapshot = record.load()
+        current = snapshot["devices"].get(reservations.FOREGROUND)
+        line = reservations.waiting(snapshot, reservations.FOREGROUND)
+        if (current is not None and reservations.condition(current) != "released"
+                or not line or line[0]["owner"] != owner):
+            raise resources.ForegroundDeferred("the foreground changed while waiting for admission")
+
     record.join(reservations.FOREGROUND, owner=owner, purpose=purpose)
     acquired = False
     try:
@@ -281,14 +355,12 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
                         raise TimeoutError(f"{offload_host.mac_name()}'s foreground stayed claimed by {ahead} for {timeout:g}s")
                     time.sleep(poll)
                     continue
-                release_by = (datetime.now(timezone.utc) + timedelta(seconds=expected)).isoformat()
-                try:
-                    entry = record.reserve(reservations.FOREGROUND, owner=owner, revision=(entry or {}).get("revision", 0),
-                                           purpose=purpose, release_by=release_by, title=os.environ.get("QUEUEKEEPER_DISPATCHED_FROM"))
+                entry = _claim(purpose, entry=entry, record=record, owner=owner, expected=expected, deadline=deadline,
+                              acquire=acquire, admitted=admitted, eligible=eligible, ready=ready or problems)
+                if entry is not None:
                     acquired = True
                     break
-                except reservations.Stale:
-                    continue
+                continue
             # An uncertain entry whose run still runs is that run's to put right as it ends (the Apple plugin's VoiceOver
             # guard restores over its session's unverified restoration), and one being recovered is about to be free:
             # both are waited for like any holder.

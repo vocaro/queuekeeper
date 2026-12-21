@@ -1480,36 +1480,201 @@ class RoutingTests(unittest.TestCase):
                                        delta=60)
                 self.assertEqual("may hold the foreground for up to" in error, warned, error)
 
-    def test_the_expected_release_counts_from_admission_not_from_taking_the_foreground(self):
-        """vocaro/queuekeeper#225: a run held build-host's foreground for 1,330 s of its 1,400 s limit while it waited
-        for admission, and a driver that stops at the lease's expected release then had no time left to work."""
+    def test_foreground_and_admission_wait_together_without_taking_the_screen(self):
+        """#574: both entry points wait behind a whole-host gate without taking or timing the foreground."""
         self.record.defer(SECOND)
         farm_fixture.takes_foreground(self)
         lane = {**self.lanes["voiceover-mac"], "timeout": 1400}
         (self.project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project",
                                                                    "lanes": {"voiceover-mac": lane}}))
-        admitted_here = cli.admitted_here
-
-        def after_a_long_wait(*args, **options):
-            # As if the run had taken the foreground 1,330 s ago and waited for admission since.
-            entry = self.record.entry(devices.FOREGROUND)
-            self.assertTrue(entry["activeRun"])
-            due = datetime.fromisoformat(entry["expectedReleaseBy"]) - timedelta(seconds=1330)
-            self.record.update(devices.FOREGROUND, owner=entry["ownerChatID"], revision=entry["revision"],
-                               expectedReleaseBy=due.isoformat())
-            return admitted_here(*args, **options)
+        observe = resources.Admission._observe
         for arguments in (("admit", "--foreground", "--time-limit", "1400", "--", *lane["command"]),
                           ("run", "--here", "voiceover-mac")):
-            with self.subTest(arguments[0]):
+            with self.subTest(arguments[0]), contextlib.ExitStack() as gate:
                 self.during.unlink(missing_ok=True)
+                gate.enter_context(resources.Admission("older gate", whole_host=True, timeout=0))
+                os.environ.pop(resources.TOKEN)
+                refused = []
+
+                def while_waiting(request):
+                    refused.append(request.refusal)
+                    entry = self.record.entry(devices.FOREGROUND)
+                    self.assertTrue(entry is None or devices.condition(entry) == "released", entry)
+                    self.assertFalse(self.during.exists())
+                    self.assertEqual(request.descriptors, [])
+                    head, = reservations.waiting(self.record.load(), devices.FOREGROUND)
+                    self.assertEqual(head["pid"], os.getpid())
+                    observe(request)
+                    gate.close()
+
                 with patch.object(foreground, "problems", return_value=[]), \
-                        patch.object(cli, "admitted_here", side_effect=after_a_long_wait):
+                        patch.object(resources.Admission, "_observe", while_waiting):
                     began = datetime.now(timezone.utc)
                     status, error = self.qk(*arguments)
                 self.assertEqual(status, 0, error)
-                due = datetime.fromisoformat(json.loads(self.during.read_text())["entry"]["expectedReleaseBy"])
+                self.assertEqual(refused, ["wholeHost"])
+                during = json.loads(self.during.read_text())["entry"]
+                due = datetime.fromisoformat(during["expectedReleaseBy"])
                 self.assertGreaterEqual((due - began).total_seconds(), 1400)
                 self.assertEqual(self.record.entry(devices.FOREGROUND)["state"], "released")
+
+    def test_a_foreground_waiter_does_not_hold_or_queue_heavy_capacity(self):
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+        held = self.record.reserve(devices.FOREGROUND, owner="other run", revision=0, purpose="other work",
+                                   release_by=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat())
+        passed = []
+
+        def while_waiting(_seconds):
+            self.assertEqual(self.record.entry(devices.FOREGROUND), held)
+            self.assertEqual(resources.queued_requests(resources.slot_directory() / resources.QUEUE), [])
+            with resources.Admission("background gate", whole_host=True, timeout=0):
+                passed.append("gate")
+            self.record.release(devices.FOREGROUND, owner="other run", revision=held["revision"], outcome="done",
+                                restoration="checked", frontmost="restored")
+
+        with patch.object(foreground, "problems", return_value=[]), \
+                patch.object(foreground, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=while_waiting)):
+            status, error = self.qk("run", "--here", "voiceover-mac")
+        self.assertEqual(status, 0, error)
+        self.assertEqual(passed, ["gate"])
+        self.assertEqual(self.record.entry(devices.FOREGROUND)["state"], "released")
+
+    def test_a_lease_change_after_admission_gives_back_the_slot_before_waiting_again(self):
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+        reserve = reservations.Record.reserve
+        raced, observed = [], []
+
+        def lose_race(record, key, **options):
+            if not raced and key == devices.FOREGROUND:
+                self.assertTrue(resources.inherited(), "the heavy capacity has not been acquired")
+                raced.append(True)
+                # Another actor changed the released entry's revision between the read and atomic claim.
+                raise devices.Stale("the foreground changed")
+            self.assertTrue(resources.inherited())
+            return reserve(record, key, **options)
+
+        attempt = resources.Admission._attempt
+        def observe(request):
+            self.assertFalse(resources.inherited(), "a prior attempt's capacity leaked")
+            observed.append(request.place.started)
+            return attempt(request)
+
+        with patch.object(foreground, "problems", return_value=[]), \
+                patch.object(reservations.Record, "reserve", lose_race), \
+                patch.object(resources.Admission, "_attempt", observe):
+            status, error = self.qk("admit", "--foreground", "--", *self.lanes["voiceover-mac"]["command"])
+        self.assertEqual(status, 0, error)
+        self.assertEqual(raced, [True])
+        self.assertEqual(len(observed), 2)
+        self.assertEqual(observed[0], observed[1], "a raced claim lost its original arrival")
+        self.assertEqual(self.record.entry(devices.FOREGROUND)["state"], "released")
+        self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
+        with resources.Admission("next gate", whole_host=True, timeout=0): pass
+
+    def test_foreground_eligibility_lost_during_the_heavy_wait_withdraws_its_heavy_place(self):
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+        observe = resources.Admission._observe
+        queue = reservations.waiting
+        blocked, passed = False, []
+
+        def while_heavy_waits(request):
+            nonlocal blocked
+            observe(request)
+            # Model an unexpected earlier waiter becoming visible while the head waits for heavy capacity.
+            blocked = True
+
+        def with_earlier_waiter(record, key):
+            line = queue(record, key)
+            if blocked and key == devices.FOREGROUND:
+                return [{"owner": "earlier run", "purpose": "foreground work"}, *line]
+            return line
+
+        with contextlib.ExitStack() as gate:
+            gate.enter_context(resources.Admission("older gate", whole_host=True, timeout=0))
+            os.environ.pop(resources.TOKEN)
+
+            def while_foreground_waits(_seconds):
+                nonlocal blocked
+                self.assertTrue(blocked)
+                self.assertIsNone(self.record.entry(devices.FOREGROUND))
+                self.assertEqual(resources.queued_requests(resources.slot_directory() / resources.QUEUE), [])
+                self.assertFalse(resources.inherited())
+                gate.close()
+                with resources.Admission("eligible background gate", whole_host=True, timeout=0):
+                    passed.append("gate")
+                blocked = False
+
+            with patch.object(foreground, "problems", return_value=[]), \
+                    patch.object(resources.Admission, "_observe", while_heavy_waits), \
+                    patch.object(reservations, "waiting", with_earlier_waiter), \
+                    patch.object(foreground, "time", types.SimpleNamespace(monotonic=time.monotonic,
+                                                                          sleep=while_foreground_waits)):
+                status, error = self.qk("run", "--here", "voiceover-mac")
+        self.assertEqual(status, 0, error)
+        self.assertEqual(passed, ["gate"])
+        self.assertEqual(self.record.entry(devices.FOREGROUND)["state"], "released")
+        self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
+
+    def test_timeout_and_cancellation_during_heavy_wait_leave_both_queues(self):
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+
+        def foreground_attempt(stack, seconds, acquire):
+            return cli.plugins.FOREGROUND.foreground_held(stack, "lane", "lane", seconds, acquire=acquire)
+
+        for canceled in (False, True):
+            with self.subTest(canceled=canceled), contextlib.ExitStack() as gate, contextlib.ExitStack() as run:
+                gate.enter_context(resources.Admission("older gate", whole_host=True, timeout=0))
+                os.environ.pop(resources.TOKEN)
+                with patch.object(foreground, "problems", return_value=[]):
+                    if canceled:
+                        stopped = processes.Interrupted(signal.SIGTERM, "while waiting for admission")
+                        with patch.object(resources.Admission, "_observe", side_effect=stopped):
+                            with self.assertRaises(processes.Interrupted):
+                                cli.admitted_here(run, "lane", "lane", stretched(5), foreground=foreground_attempt)
+                    else:
+                        self.assertEqual(cli.admitted_here(run, "lane", "lane", 0, foreground=foreground_attempt),
+                                         resources.BUSY)
+                self.assertIsNone(self.record.entry(devices.FOREGROUND))
+                self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
+                self.assertEqual(resources.queued_requests(resources.slot_directory() / resources.QUEUE), [])
+
+    def test_guard_refusal_after_capacity_is_available_does_not_strand_the_host(self):
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+        problem = [("the screen locked", "unlock it")]
+        with patch.object(foreground, "problems", side_effect=[[], problem]), \
+                contextlib.ExitStack() as run:
+            def foreground_attempt(stack, seconds, acquire):
+                return cli.plugins.FOREGROUND.foreground_held(stack, "lane", "lane", seconds, acquire=acquire)
+            with self.assertRaisesRegex(devices.Refused, "the screen locked"):
+                cli.admitted_here(run, "lane", "lane", stretched(5), foreground=foreground_attempt)
+        self.assertIsNone(self.record.entry(devices.FOREGROUND))
+        self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
+        with resources.Admission("next gate", whole_host=True, timeout=0): pass
+
+    def test_a_guard_that_refuses_before_the_run_gives_back_heavy_capacity(self):
+        self.record.defer(SECOND)
+        farm_fixture.takes_foreground(self)
+
+        @contextlib.contextmanager
+        def guard(owner, **options):
+            raise devices.Refused("the screen guard was not ready")
+            yield
+
+        def foreground_attempt(stack, seconds, acquire):
+            return cli.plugins.FOREGROUND.foreground_held(stack, "lane", "lane", seconds, acquire=acquire)
+
+        with patch.object(foreground, "problems", return_value=[]), patch.object(foreground, "GUARDS", [guard]), \
+                contextlib.ExitStack() as run:
+            with self.assertRaisesRegex(devices.Refused, "the screen guard was not ready"):
+                cli.admitted_here(run, "lane", "lane", stretched(5), foreground=foreground_attempt)
+        self.assertEqual(self.record.entry(devices.FOREGROUND)["state"], "released")
+        self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
+        with resources.Admission("next gate", whole_host=True, timeout=0): pass
 
     def test_admission_moves_only_the_release_of_the_hold_this_process_took_and_only_later(self):
         later = lambda seconds: (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
