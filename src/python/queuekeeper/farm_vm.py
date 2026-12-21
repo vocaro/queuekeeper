@@ -24,6 +24,7 @@ def arguments(actions):
     source.add_argument("--prepare-bootstrap", metavar="BASE", help="attended disconnected boot with approved offline tools")
     source.add_argument("--prepare-runner", metavar="BASE", help="stage the pinned CLI runner into a managed candidate")
     source.add_argument("--recover-setup", action="store_true", help="reconcile a provably stopped interrupted setup")
+    setup.add_argument("--quarantine-interrupted", action="store_true", help="preserve an interrupted legacy candidate and staging unqualified after a proved restart")
     setup.add_argument("--parent-id", help=argparse.SUPPRESS)
     phase = setup.add_mutually_exclusive_group(required=True)
     phase.add_argument("--plan", action="store_true", help="read discovery and the plan without installing anything")
@@ -36,6 +37,8 @@ def setup(mac, args):
     offload_host.environment_key("tart", args.profile)
     if args.parent_id is not None and args.parent_id != mac["id"]:
         raise ValueError("the receiving Mac did not confirm the requested hardware UUID")
+    if getattr(args, "quarantine_interrupted", False) and not args.recover_setup:
+        raise ValueError("--quarantine-interrupted requires --recover-setup")
     if (args.from_ipsw is not None or args.from_template is not None or args.prepare_template is not None
             or args.prepare_runner is not None or args.prepare_bootstrap is not None or args.recover_setup):
         if args.install_tart: raise ValueError("prepare Tart separately before guest setup")
@@ -81,6 +84,7 @@ def baseline_setup(mac, args):
             raise ValueError("apply attended bootstrap on the receiving Mac with --host here and its local console")
         if args.recover_setup:
             source = ["--recover-setup"]
+            if getattr(args, "quarantine_interrupted", False): source.append("--quarantine-interrupted")
         elif args.from_ipsw:
             source = ["--from-ipsw", args.from_ipsw]
         elif args.prepare_bootstrap:
@@ -103,6 +107,7 @@ def baseline_setup(mac, args):
                "template": template, "prepare": args.prepare_template is not None, "stage": args.prepare_runner is not None,
                "bootstrap": args.prepare_bootstrap is not None,
                "network": args.network, "recover": args.recover_setup,
+               **({"quarantine": True} if getattr(args, "quarantine_interrupted", False) else {}),
                "planId": args.apply}
     # Use the toolkit's provider as a separate process, before any project plugins load.
     command = [sys.executable, "-m", "queuekeeper_mac_desktop.tart_baseline", json.dumps(request)]

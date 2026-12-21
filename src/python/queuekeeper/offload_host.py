@@ -2341,6 +2341,17 @@ class EnvironmentRegistry:
                 not attempt_id(setup["owner"].get("token"))
                 for name, setup in setups.items()):
             raise ValueError("invalid baseline setup journal")
+        quarantines = data.get("baselineQuarantines", {})
+        if not isinstance(quarantines, dict) or any(
+                not environment_label(name) or not name.startswith("qk-base-") or not isinstance(item, dict)
+                or item.get("disposition") != "quarantine-candidate" or not environment_label(item.get("profile"))
+                or not re.fullmatch(r"[0-9a-f]{64}", str(item.get("journalId", "")))
+                or not isinstance(item.get("boot"), str) or not isinstance(item.get("preserved"), dict)
+                for name, item in quarantines.items()):
+            raise ValueError("invalid interrupted baseline quarantine")
+        if any(item["provider"] == "tart" and item["source"] in quarantines and
+               (item.get("verifiedAt") or item["leases"]) for item in data["registrations"]):
+            raise ValueError("a quarantined baseline cannot be verified or reserved")
         if (self.path.parent / BASELINE_SETUP_MARKER).exists() and "baselineSetups" not in data:
             raise ValueError("this Mac's baseline setup journal is missing")
         if (self.path.parent / ENVIRONMENT_ATTEMPT_MARKER).exists() and "attempts" not in data:
@@ -2428,6 +2439,8 @@ class EnvironmentRegistry:
                         and environment_label(definition["source"]) and type(definition["capacity"]) is int
                         and definition["capacity"] > 0 and definition["ownership"] in ("managed", "imported")):
                     raise ValueError("give a local template or pool name, ownership and a positive capacity")
+                if provider == "tart" and definition["source"] in data.get("baselineQuarantines", {}):
+                    raise ValueError("the interrupted candidate is quarantined and cannot be registered")
                 contract = environment_contract(provider, definition["contract"], pending=True)
                 item = dict(definition, contract=contract, provider=provider, profile=profile, paused=False, leases={},
                             baselineId=None, verifiedAt=None)
@@ -2444,6 +2457,8 @@ class EnvironmentRegistry:
                     # This only forgets the binding, regardless of ownership.
                     data["registrations"].remove(item)
                 else:
+                    if provider == "tart" and item["source"] in data.get("baselineQuarantines", {}):
+                        raise ValueError("the interrupted candidate is quarantined and cannot be verified")
                     if (environment_mode(item["contract"]) == FRESH_MODE or
                             self.adapter is None and item.get("baseline") is not None):
                         raise ValueError("use the Tart baseline setup command to qualify this template")

@@ -17,7 +17,7 @@ import time
 import uuid
 import sys
 
-from queuekeeper import isolated_wire as wire, offload_host as host, processes, remote, resources
+from queuekeeper import farm_restart, isolated_wire as wire, offload_host as host, processes, remote, resources
 from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service, tart_first_boot
 
 
@@ -204,6 +204,44 @@ def apfs_volume(path):
         return False
 
 
+def volume_identity(path):
+    """The APFS volume UUID, which survives a change in the kernel's device number."""
+    output = subprocess.run(["/bin/df", "-P", str(path)], check=True, capture_output=True,
+                            text=True, timeout=10, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}).stdout
+    rows = output.splitlines()
+    if len(rows) != 2: raise ValueError("cannot establish the APFS volume identity")
+    device = rows[1].split(maxsplit=1)[0]
+    if not re.fullmatch(r"/dev/disk[0-9]+(?:s[0-9]+)*", device):
+        raise ValueError("cannot establish the APFS volume identity")
+    found = plistlib.loads(subprocess.run(["/usr/sbin/diskutil", "info", "-plist", device],
+                                         check=True, capture_output=True, timeout=10).stdout)
+    if found.get("FilesystemType") != "apfs" or not isinstance(found.get("VolumeUUID"), str):
+        raise ValueError("cannot establish the APFS volume identity")
+    return {"uuid": str(uuid.UUID(found["VolumeUUID"])), "internal": found.get("Internal") is True,
+            "mount": found.get("MountPoint")}
+
+
+def path_evidence(path, *, directory):
+    """The concrete private object and its volume. Do not follow an aliased ancestor."""
+    before = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if (path.resolve() != path or not kind(before.st_mode) or before.st_uid != os.getuid()
+            or before.st_mode & 0o077 or (not directory and before.st_nlink != 1)):
+        raise ValueError("the preserved setup object is not private and unaliased")
+    volume = volume_identity(path)
+    after = path.lstat()
+    if before != after: raise ValueError("the preserved setup object changed during inspection")
+    return {"device": before.st_dev, "inode": before.st_ino, "volume": volume, "uid": before.st_uid,
+            "birth": before.st_birthtime, "mtime": before.st_mtime_ns, "ctime": before.st_ctime_ns}
+
+
+def same_object(earlier, current, *, unchanged=True):
+    """The kernel device numbers are only observations. Require the same stable volume and object."""
+    return (isinstance(earlier, dict) and set(earlier) == set(current)
+            and all(earlier[key] == current[key] for key in current
+                    if key != "device" and (unchanged or key not in ("mtime", "ctime"))))
+
+
 class GuestAgentUnavailable(ValueError):
     pass
 
@@ -283,6 +321,8 @@ class Baselines:
         item = self.registry.find(data, ("tart", profile))
         plan = {"parentId": self.registry.parent, "profile": profile, "selection": selection,
                 "template": source, "storage": str(self.storage)}
+        if source in data.get("baselineQuarantines", {}):
+            return dict(plan, action="pending", reason="the interrupted candidate is quarantined and cannot be qualified")
         try: recipe = recipe_at(self.registry.path.parent, profile)
         except ValueError as error: return dict(plan, action="pending", reason=str(error))
         if recipe["runnerVersion"] in tart_runner.RETIRED_RUNNER_VERSIONS:
@@ -488,15 +528,24 @@ class Baselines:
         return self.registry.path.parent / "tart-baselines" / (name + ".json")
 
     def managed_origin(self, name, profile):
+        if name in self.registry.read().get("baselineQuarantines", {}): return None
         path = self.vm(name)
         if (not name.startswith("qk-base-") or path.is_symlink() or not path.is_dir()
                 or self.origin_path(name).is_symlink() or not self.origin_path(name).is_file()): return None
         try: origin = json.loads(self.origin_path(name).read_text())
         except (OSError, ValueError): return None
         identity = path.stat()
-        if (isinstance(origin, dict) and origin.get("profile") == profile and origin.get("directory") ==
-                [identity.st_dev, identity.st_ino] and (isinstance(origin.get("image"), dict) or isinstance(origin.get("sourceTemplate"), dict))):
-            return origin
+        if (isinstance(origin, dict) and origin.get("profile") == profile
+                and (isinstance(origin.get("image"), dict) or isinstance(origin.get("sourceTemplate"), dict))):
+            if origin.get("directory") == [identity.st_dev, identity.st_ino]:
+                return origin
+            binding = self.registry.read().get("baselineRecoveryBindings", {}).get(name)
+            if binding:
+                current = self.restart_evidence(name, staging=False)
+                if (binding.get("originDigest") == current["originDigest"]
+                        and same_object(binding.get("candidate"), current["candidate"], unchanged=False)
+                        and same_object(binding.get("origin"), current["origin"])):
+                    return origin
         return None
 
     def record(self, plan, admission, name):
@@ -567,9 +616,19 @@ class Baselines:
                                 contract=plan["expectedContract"], baseline=measured, revision=data["revision"],
                                 verifiedAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
             if recovery:
-                data.setdefault("baselineRecoveries", {})[recovery["profile"]] = {
-                    key: recovery[key] for key in ("journalId", "boot", "disposition")
-                }
+                if tart.plan_id(data["baselineSetups"][name]) != recovery["journalId"]:
+                    raise ValueError("baseline recovery journal changed before settlement")
+                receipt = {key: recovery[key] for key in ("journalId", "boot", "disposition")}
+                if recovery["disposition"] == "quarantine-candidate":
+                    if any(reg["leases"] or (reg["provider"] == "tart" and reg["source"] == name and reg.get("verifiedAt"))
+                           for reg in data["registrations"]) or any(a["state"] != "released" for a in data.get("attempts", {}).values()):
+                        raise ValueError("environment work changed before quarantine settlement")
+                    data.setdefault("baselineQuarantines", {})[name] = {
+                        **receipt, "profile": recovery["profile"], "preserved": recovery["preserved"]}
+                    receipt["resource"] = name
+                if recovery.get("binding"):
+                    data.setdefault("baselineRecoveryBindings", {})[name] = recovery["binding"]
+                data.setdefault("baselineRecoveries", {})[recovery["profile"]] = receipt
             del data["baselineSetups"][name]
         if stale: raise ValueError("registration changed during baseline setup")
 
@@ -587,6 +646,79 @@ class Baselines:
             if plan["action"] == "stage": return self.stage_runner(plan, recipe, admission)
             if plan["action"] == "bootstrap": return self.bootstrap(plan, admission)
             return self.qualify(plan, recipe, admission)
+
+    def restart_evidence(self, name, *, staging):
+        found = {"candidate": path_evidence(self.vm(name), directory=True),
+                 "origin": path_evidence(self.origin_path(name), directory=False),
+                 "originDigest": tart.digest(self.origin_path(name))}
+        if staging:
+            found["staging"] = path_evidence(self.bootstrap_path(name), directory=True)
+        return found
+
+    def restart_record(self, item, plan):
+        recorded = farm_restart.read_journal()
+        if (recorded and recorded["state"] == "requested" and recorded.get("parent") == self.registry.parent
+                and recorded.get("profile") == plan["profile"] and recorded.get("setup") == plan["journalId"]
+                and recorded.get("boot") == item["owner"]["boot"] and recorded.get("logout") is False
+                and recorded.get("uid") == os.getuid()
+                and recorded.get("account") == pwd.getpwuid(os.getuid()).pw_name):
+            return recorded
+        return None
+
+    def stopped_inventory(self, installation, name):
+        inventory = json.loads(self.cli(installation, "list", "--source", "local", "--format", "json"))
+        if not isinstance(inventory, list) or any(not isinstance(vm, dict) or vm.get("Source") != "local"
+                or not label(vm.get("Name")) for vm in inventory):
+            raise ValueError("cannot confirm the local VM inventory")
+        names = [vm["Name"] for vm in inventory]
+        if name not in names or len(set(names)) != len(names):
+            raise ValueError("candidate has no unique local inventory entry")
+        for other in names:
+            self.info(installation, other)
+
+    def quarantine_plan(self, data, name, item, plan, recorded):
+        """Legacy proof can preserve both objects, but cannot certify volume continuity or qualify either."""
+        if not recorded or recorded.get("setupIdentity") or self.storage != self.home / ".tart":
+            raise ValueError("quarantine requires the matching legacy supervised restart and default local storage")
+        if len(data.get("baselineSetups", {})) != 1 or not name.startswith("qk-base-") or not item.get("bootstrapDirectory"):
+            raise ValueError("quarantine requires a managed candidate and its recorded offline staging")
+        if any(reg["leases"] or reg.get("doctorReplacement") or
+               (reg["provider"] == "tart" and reg["source"] == name and reg.get("verifiedAt"))
+               for reg in data["registrations"]) or any(a["state"] != "released" for a in data.get("attempts", {}).values()):
+            raise ValueError("quarantine cannot release an active or qualified environment")
+        reading = host.admissions_now()
+        maximum = (reading.get("limits") or {}).get("slotsMax")
+        if (reading.get("state") != "observed" or reading.get("holders") != [] or reading.get("waiters") != []
+                or reading.get("checkpoints") != [] or type(maximum) is not int
+                or not isinstance(reading.get("unattributed"), list)
+                or set(reading["unattributed"]) - set(item["slots"]) or set(item["slots"]) != set(range(maximum)) or host.environment_reservations(maximum) != (set(range(maximum)), True)):
+            raise ValueError("the interrupted setup's exact charge or current admission state is uncertain")
+        evidence = self.restart_evidence(name, staging=True)
+        registry = path_evidence(self.registry.path, directory=False)
+        old = item["identity"]
+        stage = item["bootstrapDirectory"]
+        origin = json.loads(self.origin_path(name).read_text())
+        if (not isinstance(origin, dict) or origin.get("profile") != plan["profile"] or origin.get("directory") != old
+                or not (isinstance(origin.get("image"), dict) or isinstance(origin.get("sourceTemplate"), dict))
+                or evidence["candidate"]["inode"] != old[1] or evidence["staging"]["inode"] != stage[1]
+                or old[0] != stage[0] or evidence["candidate"]["device"] == old[0]):
+            raise ValueError("the legacy candidate, provenance and staging do not match the pre-boot proof")
+        objects = [evidence[key] for key in ("candidate", "origin", "staging")] + [registry]
+        volume = evidence["candidate"]["volume"]
+        if (not volume["internal"] or volume["mount"] != "/System/Volumes/Data"
+                or any(obj["volume"] != volume or obj["device"] != evidence["candidate"]["device"] for obj in objects)):
+            raise ValueError("the legacy preserved objects are not on the same current internal Data volume")
+        requested_at = recorded.get("requestedAt")
+        if not isinstance(requested_at, (int, float)) or not 0 < requested_at <= time.time() or not all(
+                0 < obj["birth"] <= requested_at and obj["mtime"] <= requested_at * 1e9
+                and obj["ctime"] <= requested_at * 1e9 for obj in objects):
+            raise ValueError("the legacy objects changed since the guarded restart request")
+        tool = self.tool.plan({"parentId": self.registry.parent, "profile": plan["profile"],
+                               "network": item["network"], "install": False})
+        if tool["action"] != "use-existing": raise ValueError(tool["reason"])
+        self.stopped_inventory(tool["installation"], name)
+        return dict(plan, action="recover", disposition="quarantine-candidate", preserved=evidence,
+                    registryEvidence=registry, reason="legacy boot has no stable pre-boot volume UUID; preserve both objects unqualified")
 
     def recovery_plan(self, request, *, before_restart=False):
         """A lost supervisor's child may still be working. A new boot fences old processes."""
@@ -606,12 +738,26 @@ class Baselines:
         elif not boot or boot == item["owner"]["boot"]:
             return dict(plan, action="pending", reason="the interrupted setup's outstanding operations cannot be fenced")
         plan["boot"] = boot
+        recorded = None if before_restart else self.restart_record(item, plan)
+        if request.get("quarantine"):
+            if before_restart: raise ValueError("quarantine is a post-boot recovery")
+            return self.quarantine_plan(data, name, item, plan, recorded)
+        stable = recorded.get("setupIdentity") if recorded else None
+        staging = "bootstrapDirectory" in item and (self.bootstrap_path(name).exists() or self.bootstrap_path(name).is_symlink())
+        if stable:
+            evidence = self.restart_evidence(name, staging=staging)
+            if (stable.get("originDigest") != evidence["originDigest"] or not all(
+                    same_object(stable.get(key), evidence[key]) for key in ("candidate", "origin"))
+                    or (staging and not same_object(stable.get("staging"), evidence["staging"]))):
+                raise ValueError("the stable APFS recovery proof no longer matches the candidate or staging")
+            plan["binding"] = {key: evidence[key] for key in ("candidate", "origin", "originDigest")}
         if "bootstrapDirectory" in item:
             staged = self.bootstrap_path(name)
             if staged.exists() or staged.is_symlink():
-                if not self.bootstrap_owned(name, item["bootstrapDirectory"]):
-                    return dict(plan, action="pending", reason="offline staging directory identity is uncertain")
-                plan["bootstrapDirectory"] = item["bootstrapDirectory"]
+                if not stable and not self.bootstrap_owned(name, item["bootstrapDirectory"]):
+                    return dict(plan, action="pending", reason="offline staging directory identity is uncertain; review --quarantine-interrupted for a matching legacy restart")
+                plan["bootstrapDirectory"] = ([evidence["staging"]["device"], evidence["staging"]["inode"]]
+                                              if stable else item["bootstrapDirectory"])
         path = self.vm(name)
         if path.is_symlink(): return dict(plan, action="pending", reason="the setup resource became a symlink")
         if not path.exists():
@@ -623,7 +769,7 @@ class Baselines:
                     return dict(plan, action="pending", reason="the baseline setup resource was renamed")
             return dict(plan, action="recover", disposition="absent")
         identity = path.stat()
-        if [identity.st_dev, identity.st_ino] != item["identity"]:
+        if not stable and [identity.st_dev, identity.st_ino] != item["identity"]:
             return dict(plan, action="pending", reason="the setup's concrete resource identity changed")
         tool = self.tool.plan({"parentId": self.registry.parent, "profile": profile,
                                "network": item["network"], "install": False})
@@ -632,21 +778,14 @@ class Baselines:
         installation = tool["installation"]
         self.info(installation, name)
         disposition = "delete-probe" if name.startswith("qk-probe-") else "keep-candidate"
-        if disposition == "keep-candidate" and not self.managed_origin(name, profile):
+        if disposition == "keep-candidate" and not stable and not self.managed_origin(name, profile):
             return dict(plan, action="pending", reason="the stopped candidate lacks confirmed setup provenance")
         if before_restart:
             if disposition != "keep-candidate":
                 return dict(plan, action="pending", reason="only a proven stopped managed candidate permits recovery restart")
-            inventory = json.loads(self.cli(installation, "list", "--source", "local", "--format", "json"))
-            if not isinstance(inventory, list) or any(not isinstance(vm, dict) or vm.get("Source") != "local"
-                    or not label(vm.get("Name")) for vm in inventory):
-                return dict(plan, action="pending", reason="cannot confirm the local VM inventory")
-            names = [vm["Name"] for vm in inventory]
-            if name not in names or len(set(names)) != len(names):
-                return dict(plan, action="pending", reason="candidate has no unique local inventory entry")
-            for other in names:
-                self.info(installation, other)
-            return dict(plan, action="restart", disposition=disposition)
+            self.stopped_inventory(installation, name)
+            return dict(plan, action="restart", disposition=disposition,
+                        restartIdentity=self.restart_evidence(name, staging=staging))
         return dict(plan, action="recover", disposition=disposition, installation=installation)
 
     def recover(self, request):
@@ -726,6 +865,12 @@ class Baselines:
         return dict(plan, action="attended")
 
     def write_origin(self, name, origin):
+        # A stable restart binding proves the old device number described this same managed object.
+        # Carry the current local device number forward when an ordinary preparation writes new evidence.
+        binding = self.registry.read().get("baselineRecoveryBindings", {}).get(name)
+        if binding and self.managed_origin(name, origin["profile"]):
+            current = self.vm(name).stat()
+            origin = {**origin, "directory": [current.st_dev, current.st_ino]}
         destination = self.origin_path(name)
         with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, prefix=".origin-", delete=False) as stream:
             temporary = Path(stream.name)
@@ -1161,7 +1306,8 @@ with left, right:
 def setup(request):
     host.environment_operator()
     fields = {"parentId", "profile", "ipsw", "template", "network", "recover", "planId"}
-    if (not isinstance(request, dict) or not fields <= set(request) <= fields | {"prepare", "stage", "bootstrap"} or
+    if (not isinstance(request, dict) or not fields <= set(request) <= fields | {"prepare", "stage", "bootstrap", "quarantine"} or
+            type(request.get("quarantine", False)) is not bool or (request.get("quarantine") and not request["recover"]) or
             type(request.get("prepare", False)) is not bool or type(request.get("stage", False)) is not bool or
             type(request.get("bootstrap", False)) is not bool or
             sum(request.get(key, False) for key in ("prepare", "stage", "bootstrap")) > 1 or
@@ -1197,7 +1343,7 @@ if __name__ == "__main__":
         else:
             answer = setup(request)
         print(json.dumps(answer, indent=2))
-        sys.exit(2 if answer["action"] == "pending" and request["planId"] else 0)
+        sys.exit(2 if answer["action"] == "pending" and request.get("planId") else 0)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         # Provider errors use controlled reasons; OS errors can contain local paths or raw output.
         print(json.dumps({"error": str(error) if isinstance(error, ValueError) else "baseline setup could not confirm its outcome"}))

@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Farm recovery restarts now bind interrupted Tart setup objects to stable APFS volume UUIDs across a reboot. For an already-restarted legacy setup with a matching proof and no pre-boot UUID, `qk farm vm setup PROFILE --recover-setup --quarantine-interrupted --plan` and the exact approved `--apply PLAN_ID` preserve the stopped candidate and private staging unqualified and settle the reservation (vocaro/queuekeeper#572).
+
 - A farm restart whose guarded window expires now reports whether the requested change was observed and how to reopen an attended window safely; verification of an interrupted VM setup guides the operator to post-boot recovery (vocaro/queuekeeper#572).
 
 - `qk farm restart NAME` adds a read-only plan, recorded drain and graceful or attended restart window, `--logout`, `--verify`, and `--cancel`. A narrowly proved `--recover-setup PROFILE` restart preserves the interrupted VM setup journal until ordinary post-boot recovery completes (vocaro/queuekeeper#572).

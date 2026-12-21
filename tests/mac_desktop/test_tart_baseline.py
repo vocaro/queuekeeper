@@ -5,6 +5,7 @@ import os
 import plistlib
 from pathlib import Path
 import shutil
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -633,7 +634,9 @@ class Baseline(PrivateMac):
         def proof(parent, profile):
             found = self.baselines.recovery_plan({"profile": profile}, before_restart=True)
             self.assertEqual(found["action"], "restart")
-            return found["journalId"]
+            return {"journalId": found["journalId"], "identity": found["restartIdentity"]}
+        volume = {"uuid": "12345678-1234-1234-1234-123456789abc", "internal": True, "mount": "/System/Volumes/Data"}
+        self.enterContext(patch.object(baseline, "volume_identity", return_value=volume))
         with patch.object(host, "output", return_value="fixture-boot"), \
                 patch.object(host, "supervisor_alive", return_value=False), \
                 patch.object(host, "admissions_now", return_value=reading), \
@@ -667,6 +670,101 @@ class Baseline(PrivateMac):
                          {"journalId": tart.plan_id(journal[candidate]), "boot": "new-boot", "disposition": "keep-candidate"})
         self.assertTrue(host.maintenance_pending())
         self.assertEqual(host.environment_reservations(4), (set(), False))
+
+    def test_legacy_recovery_quarantines_candidate_and_staging_without_touching_them(self):
+        candidate, _ = self.provisioned_candidate()
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "native_first_boot", side_effect=baseline.GuestStopUncertain("no stop marker")):
+            with self.assertRaises(baseline.GuestStopUncertain):
+                self.apply(template=candidate, bootstrap=True)
+        path, stage, origin_path = self.baselines.vm(candidate), self.baselines.bootstrap_path(candidate), self.baselines.origin_path(candidate)
+        # Model a kernel device-number change on reboot while the underlying objects remain.
+        earlier_device = path.stat().st_dev + 1
+        with self.registry._changing() as data:
+            item = data["baselineSetups"][candidate]
+            item["identity"][0] = earlier_device
+            item["bootstrapDirectory"][0] = earlier_device
+        origin = json.loads(origin_path.read_text())
+        origin["directory"][0] = earlier_device
+        self.baselines.write_origin(candidate, origin)
+        original = self.registry.read()["baselineSetups"][candidate]
+        journal_id = tart.plan_id(original)
+        farm_restart.record({"id": "a" * 32, "state": "requested", "sender": "OTHER", "parent": self.registry.parent,
+                             "profile": VM[1], "setup": journal_id, "boot": "fixture-boot", "logout": False,
+                             "requestedAt": time.time(), "uid": os.getuid(),
+                             "account": farm_restart.pwd.getpwuid(os.getuid()).pw_name})
+        volume = {"uuid": "12345678-1234-1234-1234-123456789abc", "internal": True, "mount": "/System/Volumes/Data"}
+        def inventory(installation, *words, **kwargs):
+            if words[0] == "list":
+                return json.dumps([{"Source": "local", "Name": p.name} for p in self.baselines.vms.iterdir()])
+            return self.cli(installation, *words, **kwargs)
+        request = {"profile": VM[1], "planId": None, "quarantine": True}
+        before = {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in (path, stage, origin_path)}
+        reading = {"state": "observed", "holders": [], "waiters": [], "checkpoints": [],
+                   "limits": {"slotsMax": 4}, "unattributed": []}
+        with patch.object(host, "output", return_value="new-boot"), \
+                patch.object(host, "admissions_now", return_value=reading) as admissions, \
+                patch.object(baseline, "volume_identity", return_value=volume) as disk, \
+                patch.object(self.baselines, "cli", side_effect=inventory):
+            disk.return_value = dict(volume, internal=False)
+            with self.assertRaisesRegex(ValueError, "current internal Data volume"):
+                self.baselines.recover(request)
+            disk.return_value = volume
+            admissions.return_value = dict(reading, unattributed=[5])
+            with self.assertRaisesRegex(ValueError, "exact charge"):
+                self.baselines.recover(request)
+            admissions.return_value = reading
+            plan = self.baselines.recover(request)
+            self.assertEqual(plan["disposition"], "quarantine-candidate")
+            self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+            self.assertEqual(self.baselines.recover(dict(request, planId=tart.plan_id(plan)))["action"], "ready")
+            self.assertEqual({p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in before}, before)
+            self.assertEqual(json.loads(origin_path.read_text()), origin)
+            self.assertEqual(host.environment_reservations(4), (set(), False))
+            self.assertEqual(self.registry.read()["baselineQuarantines"][candidate]["journalId"], journal_id)
+            self.assertIsNone(self.baselines.managed_origin(candidate, VM[1]))
+            self.assertIn("quarantined", self.baselines.plan(dict(self.request, template=candidate))["reason"])
+            farm_restart.check_return({"parent": self.registry.parent}, farm_restart.read_journal(),
+                                      "new-boot", {"login": "new-login"})
+
+    def test_stable_restart_proof_recovers_across_device_number_change(self):
+        candidate, _ = self.provisioned_candidate()
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "native_first_boot", side_effect=baseline.GuestStopUncertain("no stop marker")):
+            with self.assertRaises(baseline.GuestStopUncertain):
+                self.apply(template=candidate, bootstrap=True)
+        path, stage, origin_path = self.baselines.vm(candidate), self.baselines.bootstrap_path(candidate), self.baselines.origin_path(candidate)
+        earlier_device = path.stat().st_dev + 1
+        with self.registry._changing() as data:
+            item = data["baselineSetups"][candidate]
+            item["identity"][0] = earlier_device
+            item["bootstrapDirectory"][0] = earlier_device
+        origin = json.loads(origin_path.read_text())
+        origin["directory"][0] = earlier_device
+        self.baselines.write_origin(candidate, origin)
+        item = self.registry.read()["baselineSetups"][candidate]
+        volume = {"uuid": "12345678-1234-1234-1234-123456789abc", "internal": True, "mount": "/System/Volumes/Data"}
+        with patch.object(baseline, "volume_identity", return_value=volume) as identity:
+            proof = self.baselines.restart_evidence(candidate, staging=True)
+            for key in ("candidate", "origin", "staging"):
+                proof[key]["device"] = earlier_device
+            farm_restart.record({"id": "a" * 32, "state": "requested", "sender": "OTHER", "parent": self.registry.parent,
+                                 "profile": VM[1], "setup": tart.plan_id(item), "setupIdentity": proof,
+                                 "boot": "fixture-boot", "logout": False, "requestedAt": time.time(), "uid": os.getuid(),
+                             "account": farm_restart.pwd.getpwuid(os.getuid()).pw_name})
+            request = {"profile": VM[1], "planId": None}
+            with patch.object(host, "output", return_value="new-boot"):
+                identity.return_value = dict(volume, uuid="00000000-0000-0000-0000-000000000000")
+                with self.assertRaisesRegex(ValueError, "stable APFS recovery proof"):
+                    self.baselines.recover(request)
+                self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+                identity.return_value = volume
+                plan = self.baselines.recover(request)
+                self.assertEqual(plan["disposition"], "keep-candidate")
+                self.assertEqual(self.baselines.recover(dict(request, planId=tart.plan_id(plan)))["action"], "ready")
+            self.assertEqual(self.baselines.managed_origin(candidate, VM[1]), origin)
+            self.assertFalse(stage.exists())
+            self.assertTrue(path.is_dir())
 
     def test_local_attended_apply_supervises_provider_instead_of_killing_it_on_interrupt(self):
         mac = {"name": "here", "id": self.registry.parent, "ssh": None}
