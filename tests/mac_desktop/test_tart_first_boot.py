@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import host_isolation
 from queuekeeper_mac_desktop import tart_first_boot as first_boot, tart_bootstrap, tart_guest_copy
@@ -55,6 +55,37 @@ class FirstBoot(unittest.TestCase):
                                     timeout=host_isolation.stretched(10))
             self.assertEqual(result.returncode, 0)
             self.assertEqual(receipt.read_text().splitlines(), ["/bin/bash", str(installer)])
+
+    def test_xip_progress_reports_real_exit_and_waits_on_interrupt(self):
+        source = (first_boot.SOURCE.parent / "install-cli.sh").read_text()
+        program = source.split("<<'QK_XIP_PY'\n", 1)[1].split("\nQK_XIP_PY", 1)[0]
+        for outcomes, expected, message in (
+            ([subprocess.TimeoutExpired("xip", 20), 0], 0, "completed (exit status 0"),
+            ([subprocess.TimeoutExpired("xip", 20), 7], 7, "failed (exit status 7"),
+            ([KeyboardInterrupt(), 0], 130, "interrupted"),
+        ):
+            with self.subTest(expected=expected):
+                child = MagicMock()
+                child.__enter__.return_value = child
+                child.pid = 123
+                child.wait.side_effect = outcomes
+                with patch.object(sys, "argv", ["", "/fixture/Xcode.xip"]), \
+                     patch("subprocess.Popen", return_value=child) as launch, \
+                     patch("signal.signal"), patch("os.killpg") as kill, \
+                     patch("time.monotonic", side_effect=[0, 20, 21]), \
+                     patch("builtins.print") as output:
+                    with self.assertRaises(SystemExit) as result:
+                        exec(program, {})
+                self.assertEqual(result.exception.code, expected)
+                launch.assert_called_once_with(["/usr/bin/xip", "--expand", "/fixture/Xcode.xip"], start_new_session=True)
+                messages = " ".join(call.args[0] for call in output.call_args_list)
+                self.assertIn(message, messages)
+                if expected == 130:
+                    kill.assert_called_once()
+                else:
+                    self.assertIn("20 s elapsed", messages)
+                    kill.assert_not_called()
+                self.assertEqual(child.wait.call_count, 2)
 
     def approval(self):
         return first_boot.approval({"macOS": "27.2", "appleSilicon": True, "virtualization": True},
@@ -169,7 +200,7 @@ class FirstBoot(unittest.TestCase):
             # Every account, privilege, system installation and shutdown operation
             # is replaced with a checked executable in this private fixture.
             fixture = r'''#!/usr/bin/env python3
-import os, pathlib, shutil, stat, sys
+import os, pathlib, shutil, stat, subprocess, sys
 r = pathlib.Path(os.environ['FIXTURE'])
 name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -206,6 +237,9 @@ elif name == 'xip':
     p = pathlib.Path.cwd()/'Xcode.app/Contents/Developer/usr/bin/xcodebuild'; p.parent.mkdir(parents=True)
     shutil.copy2(r/'stubs/xcodebuild',p)
 elif name == 'python3':
+    if len(args) >= 2 and args[-2] == '-':
+        sys.stdin.read()
+        sys.exit(subprocess.call([str(r/'stubs/xip'), '--expand', args[-1]]))
     if args[-1] == '-':
         sys.stdin.read()
         if os.environ.get('FIXTURE_CREATE_ACCOUNT','yes') == 'yes': account.touch()

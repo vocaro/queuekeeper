@@ -1645,12 +1645,15 @@ ANSI key sequence before delivery, checks the supported host layout, live guest
 identity and focus before each paced key edge, and cancels when focus or activation
 is lost. Left Shift includes its device-specific flag; cancellation releases only
 pressed synthetic keys in the original still-running guest view. No host events are posted, guest fields are selected by the operator, and
-the helper cannot confirm the guest's keyboard layout or received text. A start
-sheet opt-in lets the same focused guest view consume exact Command-V and request
+the helper cannot confirm the guest's keyboard layout or received text. After applying the reviewed plan, the helper starts without another prompt. The
+window-local default-on shortcut toggle lets the same focused guest view consume exact Command-V and request
 clipboard typing only on observed Command release within three seconds; a missing
 letter key-up cannot delay the action, and its autorepeat is suppressed. Focus loss
 or an incompatible modifier cancels the request. Both paste actions check the live
-context before reading plain text. Routine tests exercise credential visibility,
+context before reading plain text. Password delivery uses slower edge pacing and
+suppresses physical Return or keypad Enter until delivery completes; the operator
+submits separately. The offline Xcode extractor reports elapsed time and exit status
+and waits for its child on interruption. Routine tests exercise credential visibility,
 offscreen toolbar sizing, keyboard encoding and shortcut release/cancellation
 without booting a guest or reading the clipboard.
 

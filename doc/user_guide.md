@@ -3938,7 +3938,7 @@ previously booted candidate cannot be reused for automatic first boot.
 Review the normal `--prepare-bootstrap CANDIDATE --plan` on the receiving Mac's
 console using `--host here`, then apply its exact plan ID. The plan identifies
 the native helper source, generated CLI installer and Finder launcher by SHA-256
-alongside the three independently approved offline artifacts. Confirm the start dialog. A
+alongside the three independently approved offline artifacts. Applying the reviewed plan starts the disconnected guest immediately. A
 single row above the guest displays the `qk-admin` username and setup actions.
 Click **Reveal Password** to view the private credential when needed, and
 **Hide Password** when done. It hides automatically after 15 seconds or when
@@ -3955,12 +3955,16 @@ modifiers released. Queuekeeper checks the host layout, the focused guest view,
 and the running VM during delivery. Virtualization does not identify the
 currently selected field inside the guest or confirm its received text. These
 actions send only printable ASCII keystrokes to this guest view, never Return.
-Inspect the result before submitting it yourself. If typing is interrupted or
-refused, inspect the field and select it again before reusing an action.
+For Type Password, wait for the completion status before pressing Return yourself.
+Terminal password prompts normally show no typed characters. Return and keypad Enter
+are suppressed while password keystrokes are being sent. If typing is interrupted or
+refused, clear the field and select it again before reusing an action. The Xcode
+extraction reports elapsed time periodically and its final exit status in guest Terminal.
 **Paste** reads one explicitly requested plain-text host clipboard
 snippet of at most 256 printable US keyboard characters, rejecting line breaks,
 controls and other unsupported characters. It does not enable clipboard sharing.
-In the start dialog, optionally select **Use ⌘V for host text in this guest**.
+**⌘V host text** is enabled by default for this attended window; turn it off using
+the toolbar checkbox or the checked item in **More**.
 Command-V then requests the same one-way typing operation from the focused
 running guest after you release Command promptly. With the option off, Command-V retains
 the guest's ordinary key handling and the explicit toolbar paste remains available.

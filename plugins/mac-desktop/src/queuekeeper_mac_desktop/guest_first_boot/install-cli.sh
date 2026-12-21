@@ -95,7 +95,47 @@ elif [[ $mode == start ]]; then
     "$python" -I -B -c 'import sys; assert sys.version_info >= (3, 14)'
     stage=$(/usr/bin/mktemp -d /private/tmp/qk-cli-xcode.XXXXXXXX)
     cd "$stage"
-    /usr/bin/xip --expand "$media/Xcode.xip"
+    "$python" -I -B - "$media/Xcode.xip" <<'QK_XIP_PY'
+import os
+import signal
+import subprocess
+import sys
+import time
+
+def interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+signal.signal(signal.SIGTERM, interrupt)
+signal.signal(signal.SIGHUP, interrupt)
+started = time.monotonic()
+print("Extracting Xcode. This can take a while; progress reports elapsed time only.", flush=True)
+with subprocess.Popen(["/usr/bin/xip", "--expand", sys.argv[1]], start_new_session=True) as child:
+    try:
+        while True:
+            try:
+                status = child.wait(timeout=20)
+                break
+            except subprocess.TimeoutExpired:
+                print(f"Xcode extraction is still running ({int(time.monotonic() - started)} s elapsed).", flush=True)
+    except KeyboardInterrupt:
+        # Ignore repeated interrupts during cleanup of our own extraction group.
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+        print("Xcode extraction interrupted.", flush=True)
+        sys.exit(130)
+    status = status if status >= 0 else 128 - status
+    print(f"Xcode extraction {'completed' if status == 0 else 'failed'} (exit status {status}, {int(time.monotonic() - started)} s elapsed).", flush=True)
+    sys.exit(status)
+QK_XIP_PY
     [[ -d Xcode.app && ! -L Xcode.app && ! -e /Applications/Xcode.app ]]
     /bin/mv Xcode.app /Applications/Xcode.app
     xcode=/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild
