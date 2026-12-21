@@ -748,19 +748,20 @@ none of it keeps the queue from reading idle: while `Worker.catch_up` retries, t
 so marked as idle when no entry waits, since nothing is left to test or push and the holder can be
 another project's worker for as long as its gates take (vocaro/queuekeeper#285).
 
-A follow that leaves the checkout at `origin/main` then starts the lanes main's `queue.postflight`
-names (`Worker.start_postflight`, `postflight.py`, vocaro/queuekeeper#500). The worker writes
-the commit each lane is wanted at to `postflight.json` in the queue's directory, under
-`postflight.state.lock`, and spawns a runner in a process group of its own, as the Apple
-plugin's keep after landing is. The runner takes `postflight.lock` without waiting, runs each
-lane wanted at a commit it has not run for as `scripts/qk run --here LANE` in the main checkout,
-and records `running` and then `last`; a runner that finds the lock taken exits, and the holder
-looks again after it lets the lock go, so landings during a run coalesce into one more run at the
-newest commit. A lane running there also holds the next follow back (`Worker.stays`), and
-`catch_up`'s follow once it ends starts the next run. A follow that leaves the checkout records a
-`skipped` with the reason instead (`Worker.skip_postflight`), `deferred` while `catch_up` still
-tries. `qk queue status` shows the record as `postflight` (`postflight.snapshot`, `words`);
-nothing of it can hold or fail the queue.
+Once a push is confirmed, `Worker.settle_pushed` requests postflight for its exact head before
+settling the batch's entries. `postflight.py` writes each wanted revision to `postflight.json`
+under `postflight.state.lock` and spawns a detached runner. The runner claims an attempt under
+the state lock and creates a fresh detached worktree at that revision under the queue's
+`postflight-checkouts` folder. It runs the pinned worktree's launcher as
+`qk run --here LANE`, with local admission. It holds `postflight.lock`, inherited by its
+admitted child so a new runner cannot overlap a child that survived its parent. A new runner
+recovers an interrupted attempt and takes the newest wanted revision. The worker's startup,
+including its idle launcher check, restarts pending work. `qk queue postflight-retry LANE`
+requests another attempt of a failed latest revision. Each attempt has a distinct log and
+worktree. A clean worktree with no generated files is removed without force after the attempt.
+
+`qk queue status` reports the durable requests and attempts via `postflight.snapshot` and
+`words`. Postflight is separate from follow and cannot hold or fail the landing.
 
 ### Narrowing a gate by a function map
 

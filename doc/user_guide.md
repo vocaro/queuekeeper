@@ -1638,35 +1638,36 @@ never affect the queue.
 }
 ```
 
-- **They run in the main checkout once it follows.** After a landing, once the queue has
-  fast-forwarded the project's main checkout to `origin/main`
-  ([Closing a queue for maintenance](#closing-a-queue-for-maintenance) describes the follow), it
-  starts each listed lane there in turn, as `qk run --here LANE` would: admitted like any lane, by
-  its `resource`. The lanes run in a process of their own, detached from the worker, so the queue
-  goes on to its next round at once. Their output is in the queue's logs folder
-  (`.git/queuekeeper-queue/logs/postflight-LANE-COMMIT.log`), and the runner's own lines in
-  `postflight.log` beside it.
+- **They run at the landed revision.** Once the queue confirms a landing, it reads
+  `queue.postflight` from that commit and requests each listed lane. Each attempt runs in its own
+  detached worktree at that commit, as `qk run --here LANE` would, admitted on this Mac by its
+  `resource`. The runner is detached from the worker. The project's main checkout may be dirty,
+  on another branch, in use, or configured with `"followLandings": false`.
+- **Keep durable outputs outside the worktree.** Use the existing
+  `QUEUEKEEPER_PROJECT_CHECKOUT` environment variable for the path to the project's main checkout
+  on this Mac. Read source and build scripts from the postflight worktree. Write durable outputs
+  to a project-selected destination, for example a sibling folder of that main checkout. The
+  queue removes an empty, clean postflight worktree after its attempt. A worktree with changes
+  or generated files is retained, including ignored files. Interrupted worktrees are retained
+  for investigation; a recovered attempt uses a fresh worktree.
 - **They never hold or fail the queue.** A lane that fails is recorded and shown by
-  `qk queue status`, and its landing stays landed:
+  `qk queue status`, with its actual commit and log. Each attempt has its own log in
+  `.git/queuekeeper-queue/logs/postflight-LANE-COMMIT-ATTEMPT.log`. The runner's own lines are
+  in `postflight.log` beside it. `qk queue status --json` carries the record as `postflight`,
+  with each lane's newest requested revision (`wanted`), `running` attempt, `last` completed
+  attempt and, when applicable, `interrupted` attempt. It is `null` when none are configured
+  and none ran.
+- **Landings faster than the lanes coalesce.** A lane already running finishes at its pinned
+  commit, then runs once more at the newest requested commit. Its source and configuration
+  stay at the same revision throughout admission and execution.
+- **Interrupted work recovers when the worker starts again**, including an idle queue's
+  launcher check. To restart pending work yourself, run `qk queue resume`. A stopped attempt
+  is recorded and the newest pending revision runs afresh. Ordinary failures wait for another
+  landing or an explicit `qk queue postflight-retry LANE`, which retries the latest requested
+  unsuccessful revision. A passed revision cannot be retried with this command.
+- **Required version:** Queuekeeper 2.1.0 (the release after 2.0.0), including the changes in
+  vocaro/queuekeeper#589.
 
-  ```text
-  postflight: latest at 4f2a91c03b7e failed (exit 1) 3m ago; its log is …/postflight-latest-4f2a91c03b7e.log
-  ```
-
-  `qk queue status --json` carries it as `postflight`: for each lane, `wanted` (the newest
-  commit it should run at), `running` while it runs, and `last` with `commit`, `exit`, `started`,
-  `ended` and `log`; and `skipped`, below. It is `null` when `main` names no such lane and none
-  ran.
-- **Landings faster than the lanes coalesce.** A lane already running finishes, and runs once more
-  afterwards at the newest landed commit, never once per landing. While a lane runs in the main
-  checkout it holds that checkout back from the next follow, as any run from it does, so its tree
-  never moves under it; the worker moves the checkout once the run ends, and that starts the next
-  run.
-- **A landing that leaves the main checkout where it was starts none.** When the checkout is on
-  another branch, has uncommitted changes, holds commits of its own, or the project sets
-  `"followLandings": false`, nothing runs there for that landing, and `qk queue status` says why:
-  `postflight: latest not started at COMMIT, since the main checkout was left as it is: …`.
-  While a run from the checkout holds it back, the lanes wait instead and start once it follows.
 - **The `provision` lane can't be listed**: a lane that needs it runs it first. Each listed lane
   must be configured, and none may be listed twice.
 

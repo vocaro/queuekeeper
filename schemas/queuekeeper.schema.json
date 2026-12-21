@@ -982,7 +982,7 @@
           "type": "boolean"
         },
         "postflight": {
-          "description": "The project's postflight lanes: those the merge queue starts in its main checkout after each landing, once it has fast-forwarded that checkout to origin/main, each as `qk run --here LANE` runs it, admitted, one after another, detached from the worker. A lane that fails is shown in qk queue status and never sends an entry back; landings that come faster than the lanes run coalesce into one more run, for the newest. A landing that leaves the checkout where it was, as with followLandings false, starts none. Unlike a preflight lane, which can refuse an entry, a postflight lane runs after the entry has landed and never affects the queue. [] or leaving it out for none. Read from main",
+          "description": "The project's postflight lanes: read from each confirmed landed revision and run in detached worktrees pinned to that revision, as qk run --here LANE, admitted locally and detached from the worker. Independent of followLandings. Failures never send an entry back; qk queue status reports attempts. Landings coalesce into one more run at the newest requested revision. Interrupted work recovers on worker startup; qk queue postflight-retry LANE retries a failed latest revision. [] or leaving it out for none.",
           "type": "array",
           "uniqueItems": true,
           "items": {

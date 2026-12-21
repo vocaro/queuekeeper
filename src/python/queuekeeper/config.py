@@ -1069,13 +1069,13 @@ def merge_queue(queue, lanes):
 
 
 def postflight_lanes(queue, lanes):
-    """queue.postflight, checked: distinct configured lanes, never provision, which the merge queue starts in the
-    project's main checkout after each landing that fast-forwarded it (vocaro/queuekeeper#500)."""
+    """queue.postflight, checked: distinct configured lanes, never provision, which the merge queue starts
+    at each confirmed landed revision (vocaro/queuekeeper#589)."""
     named = queue["postflight"]
     if not isinstance(named, list) or any(not isinstance(name, str) or not name.strip() for name in named) \
             or len(set(named)) != len(named):
-        raise ValueError("queue.postflight lists distinct lane names, the lanes the merge queue starts in the "
-                         "project's main checkout after each landing that fast-forwarded it; [] for none")
+        raise ValueError("queue.postflight lists distinct lane names, the lanes the merge queue starts at "
+                         "each confirmed landed revision; [] for none")
     for name in named:
         if name not in lanes: raise ValueError(f"queue.postflight names {name}, which is no configured lane")
         if name == PROVISION:

@@ -5790,7 +5790,6 @@ class Worker:
                              "that origin/main already holds by their changes" if landed else
                              f"fast-forwarded {shared} from {before[:12]} to {after}")
                     self.queue.note_left(None)
-                    self.start_postflight()
                     return
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             why = str(error)
@@ -5799,8 +5798,6 @@ class Worker:
         if why and not quiet:
             self.say(f"left {shared} as it is: {why}" + ("; tried again once nothing waits" if self.deferred else ""))
         self.record_left(shared, why, landing=not quiet)
-        if why == "": self.start_postflight()
-        elif why: self.skip_postflight(why, deferred=bool(self.deferred))
 
     def unfollowed(self):
         """After a landing in a queue that does not follow (follows), record its main checkout as left behind when it
@@ -5816,7 +5813,6 @@ class Worker:
         if not behind:
             self.queue.note_left(None)
             return
-        self.skip_postflight(UNFOLLOWED)
         before, now = self.queue.left_record() or {}, time.time()
         if before.get("cause") != "unfollowed": before = {}
         self.queue.note_left({
@@ -5824,34 +5820,15 @@ class Worker:
             "since": before["since"] if isinstance(before.get("since"), (int, float)) else now,
             "landings": int(before.get("landings") or 0) + 1, "updated": now})
 
-    def postflight_lanes(self):
-        """The lanes main's queue.postflight names (postflight), or [] when main's configuration is unreadable."""
-        try: return postflight.configured(config_at(self.queue.main_checkout, MAIN))
-        except ValueError: return []
-
-    def start_postflight(self):
-        """Once follow has the main checkout at origin/main, start main's queue.postflight lanes there, detached
-        from this worker, for its HEAD (postflight.request); a lane that runs already runs once more when it ends,
-        for the newest commit. Nothing of it holds, slows or fails the queue (vocaro/queuekeeper#500)."""
-        names = self.postflight_lanes()
-        if not names:
-            postflight.forget(self.queue.directory)
-            return
-        shared = self.queue.main_checkout
-        try: commit = text(shared, "rev-parse", "HEAD")
-        except (OSError, RuntimeError, subprocess.SubprocessError): return
-        if postflight.request(self.queue.directory, shared, commit, names, environment()):
-            self.say(f"starting the postflight lanes {', '.join(names)} in {shared} at {commit[:12]} after the landing, in the background; "
-                     f"see {self.queue.logs / 'postflight.log'}")
-
-    def skip_postflight(self, why, deferred=False):
-        """A landing whose follow left the main checkout where it was starts no queue.postflight lane: the record
-        says why, for `qk queue status`."""
-        names = self.postflight_lanes()
-        if not names: return
-        try: commit = text(self.queue.main_checkout, "rev-parse", MAIN)
-        except (OSError, RuntimeError, subprocess.SubprocessError): commit = None
-        postflight.skip(self.queue.directory, commit, names, why, deferred=deferred)
+    def start_postflight(self, commit):
+        """Record lanes from the confirmed landed commit, independently of follow."""
+        try:
+            names = postflight.configured(config_at(self.queue.main_checkout, commit))
+            if postflight.request(self.queue.directory, self.queue.main_checkout, commit, names, environment()):
+                self.say(f"starting the postflight lanes {', '.join(names)} at {commit[:12]} after the landing, "
+                         f"in the background; see {self.queue.logs / 'postflight.log'}")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            self.say(f"could not request postflight at {commit[:12]}: {error}")
 
     def record_left(self, shared, why, landing):
         """Record why follow left the shared checkout behind origin/main, for `qk queue status` and `qk queue doctor`
@@ -7283,6 +7260,8 @@ class Worker:
         """Settle batch as landed by head, pushed on base: each entry its own commit (landed), the push's event,
         the app kept and the shared checkout followed, as after any landing. reconciled says the push's answer
         never came, and a later fetch found head on origin/main (reconcile)."""
+        # Record the confirmed push before settling entries, so a crash during settlement cannot lose it.
+        self.start_postflight(head)
         own = self.landed(batch, base, head)
         replaced = self.keep_replaced(batch, base, head)
         self.queue.emit("batch.pushed", head=head, base=base, entries=[entry["id"] for entry in batch],
@@ -11445,6 +11424,7 @@ def run(root, *, if_waiting=False, start_project=None):
         with queue.worker(lock) as free, contextlib.ExitStack() as observation:
             lock = None
             if not free: return 0
+            postflight.recover(queue.directory, queue.main_checkout, environment())
             # The launcher's look, every two minutes, is when a label a person added is noticed (queue_labeled).
             if if_waiting and not queue.held(): look_at_pull_requests(root, start_project)
             if if_waiting and (queue.held() or not queue.waiting()): return 0
@@ -11570,6 +11550,7 @@ def resume(root):
     was = queue.held()
     with contextlib.suppress(OSError): queue.hold_file.unlink()
     if was: queue.emit("queue.resumed", was=was)
+    postflight.recover(queue.directory, queue.main_checkout, environment())
     queue.start()
     print(f"{len(queue.waiting())} waiting; worker {'running' if queue.working() else 'not needed'}")
     return 0
@@ -11794,6 +11775,7 @@ def add_arguments(parser):
                                        "removing none: 0 no scratch worktree left to look at, 1 otherwise")
     reclaiming.add_argument("--dry-run", action="store_true", help="say what it would remove or delete, changing nothing")
     reclaiming.add_argument("--json", action="store_true")
+    operations.add_parser("postflight-retry", help="retry an unsuccessful postflight lane at its latest requested revision").add_argument("lane")
     running = operations.add_parser("run", help="be the worker in the foreground; `add` starts one by itself")
     running.add_argument("--if-waiting", action="store_true", help="do nothing when the queue is empty or held")
     launcher = operations.add_parser("launcher-plist", help="print this queue's LaunchAgent for a signed launcher app")
@@ -11848,6 +11830,13 @@ def main(root, args):
         from . import agent_results
         if args.operation == "inbox": return agent_results.inbox(root, args.json)
         return agent_results.confirm(root, args.id, args.json)
+    if args.operation == "postflight-retry":
+        queue = Queue(root)
+        try: postflight.retry(queue.directory, queue.main_checkout, args.lane, environment())
+        except (OSError, ValueError) as error:
+            print(f"queuekeeper: {error}", file=sys.stderr)
+            return 1
+        return 0
     if args.operation == "resume": return resume(root)
     if args.operation == "close": return close(root, args.why, args.by, args.lasting, args.extend)
     if args.operation == "closed": return closed(root, args.json)
