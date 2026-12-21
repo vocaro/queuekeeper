@@ -1797,7 +1797,11 @@ available to this implementation:
   absence of other or fast-switched sessions. See
   [SCDynamicStoreCopyConsoleUser](https://developer.apple.com/documentation/systemconfiguration/scdynamicstorecopyconsoleuser%28_%3A_%3A_%3A%29).
 
-An independently pinned Apple restore image, disconnected host link, reviewed
+Tart 2.43.0 selects a default shared network while restoring the approved local IPSW
+([upstream report](https://github.com/openai/tart/issues/1499)). Restore traffic
+has not been measured.
+The disconnected link is installed on subsequent first boot, staging, qualification
+and workload boots. An independently pinned Apple restore image, disconnected host link, reviewed
 offline artifacts, recorded candidate generation and dedicated local setup are
 useful provenance. They establish which bytes were offered and who the observed
 RPC process runs as. They cannot establish that no process has generated or
