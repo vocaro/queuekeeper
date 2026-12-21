@@ -1039,7 +1039,7 @@ with left, right:
                     raise GuestPrerequisiteUnavailable("install the reviewed RPC-only agent and launch daemon in the candidate") from None
                 if digest != materials.get(filename, {}).get("sha256"):
                     raise GuestPrerequisiteUnavailable("installed guest agent or daemon differs from the reviewed offline artifacts")
-        python = ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", "python3", "-I"]
+        python = list(tart_runner.GUEST_PYTHON)
         try:
             current = guest(*python, "-c", "import sys; print(sys.version_info >= (3, 14))")
         except ValueError:
@@ -1257,8 +1257,7 @@ with left, right:
             groups = guest("/usr/bin/id", "-Gn").split()
             if not uid.isdecimal() or int(uid) < 501 or not groups or {"wheel", "admin"} & set(groups):
                 raise ValueError("guest qualification requires a standard test login")
-            if guest("/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
-                     "python3", "-I", "-c", "import sys; print(sys.version_info >= (3, 14))") != "True":
+            if guest(*tart_runner.GUEST_PYTHON, "-c", "import sys; print(sys.version_info >= (3, 14))") != "True":
                 raise ValueError("guest qualification requires Python 3.14 or newer")
             # The pinned, operator-approved guest runner is responsible for measurements that
             # require the guest desktop or a particular login. Its only output is typed facts.

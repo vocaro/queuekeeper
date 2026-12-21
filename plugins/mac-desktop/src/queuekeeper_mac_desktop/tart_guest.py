@@ -43,6 +43,13 @@ def main():
         directory.mkdir(mode=0o700)
         environment = execution.stage(directory, workload)
         environment['DEVELOPER_DIR'] = request['developer']
+        if not request.get('desktop'):
+            # The private RPC launcher selected a supported interpreter. Make
+            # that same interpreter available without changing other command lookup.
+            python_bin = root / 'python-bin'
+            python_bin.mkdir(mode=0o700)
+            (python_bin / 'python3').symlink_to(sys.executable)
+            environment['PATH'] = str(python_bin) + ':' + environment['PATH']
         # Run the selected staged toolkit as a fresh process in the standard guest identity.
         selected = directory / 'toolkit'
         code = '''import json, sys

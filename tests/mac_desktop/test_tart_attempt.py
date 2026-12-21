@@ -317,6 +317,13 @@ class Clones(AdmissionMac):
             self.assertEqual(execution.revision(cwd.parent / 'toolkit', 'HEAD'), workload.toolkit.commit)
             self.assertTrue(Path(options['env']['HOME']).is_dir())
             self.assertEqual(options['env']['DEVELOPER_DIR'], developer)
+            python_bin = Path(options['env']['PATH'].split(':')[0])
+            self.assertEqual(list(python_bin.iterdir()), [python_bin / 'python3'])
+            self.assertEqual((python_bin / 'python3').readlink(), Path(sys.executable))
+            interpreter = subprocess.run(['/usr/bin/env', 'python3', '-I', '-c',
+                                          'import os, sys; print(os.path.realpath(sys.executable))'],
+                                         env=options['env'], capture_output=True, text=True, check=True)
+            self.assertEqual(interpreter.stdout.strip(), os.path.realpath(sys.executable))
             self.assertNotIn('SSH_AUTH_SOCK', options['env'])
             self.assertTrue(options['quiescent'])
             logs = cwd / '.build/queuekeeper/install'
@@ -432,7 +439,10 @@ class Clones(AdmissionMac):
                 if args == ("/usr/bin/id", "-un"): return "qk-test"
                 if args == ("/usr/bin/sw_vers", "-buildVersion"): return recipe["osBuild"]
                 if args == ("/usr/bin/sw_vers", "-productVersion"): return "15.4"
-                if args[0] == "/usr/bin/env": return "True"
+                if args[0] == "/usr/bin/env":
+                    self.assertEqual(args[:5], ("/usr/bin/env", "-i",
+                        "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "python3", "-I"))
+                    return "True"
                 if args[-1] == "-version": return "Xcode 16.3\nBuild version 16E140"
                 if args[-1] == "-checkFirstLaunchStatus" or args[0] == "/usr/bin/codesign": return ""
                 if args[-1] == tart_bootstrap.AGENT_PATH: return materials[tart_bootstrap.FILES["agent"]]["sha256"] + "  agent"

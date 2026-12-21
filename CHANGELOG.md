@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Tart CLI qualification and workloads find the installed guest Python before the older macOS system Python shim (vocaro/queuekeeper#569).
+
 - Attended native CLI guest setup starts immediately after plan apply, enables window-local Command-V host text by default with a toolbar opt-out, shows password typing completion and Xcode extraction elapsed time (vocaro/queuekeeper#569).
 
 - `queue.postflight` runs in isolated worktrees at confirmed landed revisions even when the main checkout cannot follow. Use `QUEUEKEEPER_PROJECT_CHECKOUT` to locate a durable project output destination. Pending and interrupted work recovers when the worker restarts, and `qk queue postflight-retry LANE` retries an unsuccessful latest revision (vocaro/queuekeeper#589).

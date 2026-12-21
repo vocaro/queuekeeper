@@ -17,6 +17,9 @@ PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", "qk-cli-4", RUNNER_VERSION)
 RETIRED_RUNNER_VERSIONS = ("qk-cli-1", "qk-cli-2")
 QUALIFICATION_LIMIT = "guest-wide account, signing-key, privacy and console facts remain unobservable through supported standard-login interfaces"
 GUEST_PATH = "/Users/qk-test/.qk-guest"
+# macOS ships an older /usr/bin/python3 shim. Prefer approved installed guest
+# interpreters over it, using the same fixed search path for probe and execution.
+GUEST_PYTHON = ("/usr/bin/env", "-i", "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "python3", "-I")
 MAX_BYTES = 16 * 1024 * 1024
 SOURCE = Path(__file__).with_name("guest_runner") / "main.swift"
 CONSOLE_SOURCE = SOURCE.with_name("console.swift")
