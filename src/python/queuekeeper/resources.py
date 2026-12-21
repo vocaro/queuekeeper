@@ -1201,6 +1201,10 @@ class AdmissionDeferred(RuntimeError):
     """A pending request temporarily cannot run here; its caller retains its arrival."""
 
 
+class ForegroundDeferred(AdmissionDeferred):
+    """A coordinated foreground request lost eligibility while waiting for host capacity."""
+
+
 class Withdrawn(RuntimeError):
     """The caller withdrew this request before it received admission."""
 

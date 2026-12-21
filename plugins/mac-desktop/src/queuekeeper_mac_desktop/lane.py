@@ -52,7 +52,7 @@ class Foreground(plugins.Foreground):
         measured = resources.measured_seconds(label) if label is not None else None
         return reservations.window_wait(name, window, measured, budget=fallback if measured is None else None)
 
-    def foreground_held(self, stack, name, label, timeout, expected=None, again=None, why=None):
+    def foreground_held(self, stack, name, label, timeout, expected=None, again=None, why=None, acquire=None):
         """None once another Mac's foreground is held for the work label names, entered in stack; or BUSY, after
         saying so, when the wait for it ran out, as admission's does. Nothing ran, and the
         TimeoutError raised, an OSError, would be queuekeeper's own error, exit 2, which the merge queue counts as a
@@ -62,7 +62,8 @@ class Foreground(plugins.Foreground):
         why, warns first (vocaro/queuekeeper#498)."""
         warning = foreground.long_hold(expected, why)
         if warning: print(warning, file=sys.stderr, flush=True)
-        options = {"expected": foreground.EXPECTED if expected is None else expected, "again": again}
+        options = {"expected": foreground.EXPECTED if expected is None else expected, "again": again,
+                   "acquire": acquire}
         try:
             stack.enter_context(foreground.slot(label, timeout=timeout, **options))
         except TimeoutError as error:

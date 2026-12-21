@@ -4538,10 +4538,11 @@ def places_for(offered, once):
     """The Places a waiting offer is to hold on the other Macs, or None: for a whole-host lane that waits here for
     whichever Mac admits it first. A lane that needs an unlocked screen has its place on a Mac only while that Mac's
     screen reads unlocked (vocaro/queuekeeper#214). Not for exclusive work, which holds every later request back
-    where it queues and has its own bound (exclusive_offers); nor work asked once (--if-free); nor work whose label
-    this Mac's admission did not give."""
+    where it queues and has its own bound (exclusive_offers); nor foreground work, whose foreground queue must
+    first make it eligible; nor work asked once (--if-free); nor work whose label this Mac's admission did not give."""
     place, label = getattr(offered, "place", None), getattr(offered, "label", None)
-    if once or place is None or not label or not offered.whole_host or offered.exclusive: return None
+    if (once or place is None or not label or not offered.whole_host or offered.exclusive
+            or getattr(offered, "foreground", False)): return None
     # No place on a Mac whose settings decline the lane (Offer.unfit): it would keep slots for work it never runs.
     hosts = tuple(host for host in offered.hosts or () if host not in getattr(offered, "unfit", {}))
     return Places(offered.name, place.identity, label, place.started, hosts, screen=offered.screen) if hosts else None

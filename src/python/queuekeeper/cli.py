@@ -854,9 +854,14 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
             reason = remote.screen_refusal(found, this_mac())
             raise resources.AdmissionDeferred(reason)
 
-    def take_slots(seconds, destination):
+    def take_slots(seconds, destination, *, foreground_ready=None):
         deadline = time.monotonic() + max(seconds, 0)
+        def eligible():
+            if foreground_ready is not None: foreground_ready()
+            if screen: still_eligible()
+
         while True:
+            if foreground_ready is not None: foreground_ready()
             if space:
                 short = space_wait(name, max(deadline - time.monotonic(), 0), space, floor)
                 if short is not None:
@@ -874,11 +879,14 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
                 context = resources.Admission(label, exclusive=exclusive, timeout=left,
                                               model=model, whole_host=whole_host, place=place, placement=placement,
                                               supervised=True, wait_lane=wait_lane, limit=limit, timing_lane=timing_lane, width=width,
-                                              eligibility=still_eligible if screen else None,
+                                              eligibility=eligible if screen or foreground_ready is not None else None,
                                               waiting_assertion=(plugins.FOREGROUND.waiting_display_awake
                                                                  if screen and whole_host and os.environ.get(remote.QUEUE_GATE)
                                                                  else None))
                 admission = context.__enter__()
+            except resources.ForegroundDeferred:
+                # The screen was claimed since this attempt began. Let the foreground wait rejoin later.
+                raise
             except resources.AdmissionDeferred as error:
                 # The pending record is gone; the same Place reinserts at its original arrival
                 # after the lock ends, without holding eligible requests back meanwhile.
@@ -904,13 +912,26 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
 
     def admit(seconds):
         if foreground is None: return take_slots(seconds, stack)
-        deadline = time.monotonic() + seconds
+        admission = None
+
+        def acquire(destination, remaining, foreground_ready):
+            nonlocal admission
+            try:
+                admission = take_slots(remaining, destination, foreground_ready=foreground_ready)
+                return admission is not None
+            except resources.ForegroundDeferred:
+                place.leave()
+                raise
+
         with contextlib.ExitStack() as attempt:
-            if foreground(attempt, seconds) is not None:
-                refused.append("the Mac's foreground did not become free")
+            if foreground(attempt, seconds, acquire) is not None:
+                # No foreground queue position is held between offers, so retain only the arrival of its place.
+                place.leave()
+                if not refused: refused.append("the Mac's foreground and admission did not become free together")
                 return None
-            admission = take_slots(max(0, deadline - time.monotonic()), attempt)
-            if admission is not None: stack.enter_context(attempt.pop_all())
+            if admission is None:
+                raise RuntimeError("the foreground provider returned without acquiring heavy admission")
+            stack.enter_context(attempt.pop_all())
             return admission
 
     try:
@@ -1449,22 +1470,23 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
         allowed = waiting.seconds if waiting is not None else lambda seconds: seconds
         closed = plugins.DEVICES.window_closed("the command", waiting)
         if closed is not None: return closed
-        # Another Mac's foreground first, so that a command waiting for it holds no slot.
-        waited = plugins.FOREGROUND.foreground_held(stack, "the command", " ".join(command), allowed(args.timeout),
-                                                       expected=args.time_limit, why=args.hold_reason,
-                                                       again=shlex.join(["qk", "admit", "--foreground", "--", *command])) \
-            if second else None
-        if waited is not None: return plugins.DEVICES.not_admitted("the command", waiting, waited)
-        closed = plugins.DEVICES.window_closed("the command", waiting)
-        if closed is not None: return closed
+        def take_foreground(attempt, seconds, acquire):
+            return plugins.FOREGROUND.foreground_held(
+                attempt, "the command", " ".join(command), seconds, expected=args.time_limit,
+                why=args.hold_reason, again=shlex.join(["qk", "admit", "--foreground", "--", *command]),
+                acquire=acquire)
+
         def timed_out(seconds, why):
             json_result.update(outcome="timed-out", commandRan=False, timeoutSeconds=seconds, reason=why)
 
         admission = admitted_here(stack, "the command", " ".join(command), allowed(args.timeout), offered, args.if_free,
                                   args.exclusive, args.model, placement=admission_placement(offered, reason),
+                                  foreground=take_foreground if second else None,
                                   limit=args.time_limit if args.time_limit != processes.DEFAULT_LIMIT else None,
                                   on_timeout=timed_out if json_result is not None else None)
         if isinstance(admission, int): return plugins.DEVICES.not_admitted("the command", waiting, admission)
+        closed = plugins.DEVICES.window_closed("the command", waiting)
+        if closed is not None: return closed
         if second: plugins.FOREGROUND.foreground_admitted(args.time_limit)
         sent = offered.sent if offered is not None else {}
         # Once the tree here is no longer what was sent, the command runs from what was sent (#276).
@@ -2995,28 +3017,19 @@ def perform(argv, report, *, start_project=None):
                             allowed = waiting.seconds if waiting is not None else lambda seconds: seconds
                             closed = plugins.DEVICES.window_closed(args.lane, waiting)
                             if closed is not None: return closed
-                            # Take the foreground before the slots. A paired local attempt keeps both only once
-                            # it is admitted; meanwhile this lane can still try other Macs between local waits.
-                            def take_foreground(attempt, seconds):
+                            # Each local attempt coordinates the foreground with heavy admission.
+                            def take_foreground(attempt, seconds, acquire):
                                 return plugins.FOREGROUND.foreground_held(
                                     attempt, args.lane, lane_label(root, config, args.lane), seconds,
                                     expected=lane.get("timeout"), again=f"qk run {args.lane}",
-                                    why=lane.get("holdReason"))
+                                    why=lane.get("holdReason"), acquire=acquire)
                             offer_id = os.environ.get(offload_host.ADMISSION_OFFER)
                             offer_deadline = os.environ.get(offload_host.ADMISSION_OFFER_DEADLINE)
                             def available(seconds):
                                 if offer_deadline is not None:
                                     seconds = min(seconds, max(0, float(offer_deadline) - time.monotonic()))
                                 return allowed(seconds)
-                            if second and beside is None:
-                                seconds = available(FREE_WAIT if offer_id else remote.OVERFLOW_TIMEOUT)
-                                waited = take_foreground(stack, seconds)
-                                if waited is not None:
-                                    if offer_id: record_admission_decline("the Mac's foreground did not become free")
-                                    return plugins.DEVICES.not_admitted(args.lane, waiting, waited)
-                            closed = plugins.DEVICES.window_closed(args.lane, waiting)
-                            if closed is not None: return closed
-                            remaining = available(remote.OVERFLOW_TIMEOUT)
+                            remaining = available(FREE_WAIT if offer_id and second else remote.OVERFLOW_TIMEOUT)
                             if offer_deadline is not None and remaining <= 0:
                                 why = "the bisect admission wait expired before the lane started"
                                 record_admission_decline(why)
@@ -3036,7 +3049,7 @@ def perform(argv, report, *, start_project=None):
                                                       (disk.DATA_VOLUME, str(root)) if fills_disk(lane, resource)
                                                       and not os.environ.get(resources.TOKEN) else None,
                                                       start_free(config, args.lane, lane), beside=beside,
-                                                      foreground=take_foreground if second and beside is not None else None,
+                                                      foreground=take_foreground if second else None,
                                                       wait_lane=wait_lane,
                                                       # A lane that sets its timeout states its limit, which its entry
                                                       # records for whoever waits behind it (#255). The 2-hour default

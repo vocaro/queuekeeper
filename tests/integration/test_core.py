@@ -6335,31 +6335,27 @@ class LaneLabelTests(unittest.TestCase):
         # The wait took nothing from the run that holds it.
         self.assertEqual(record.entry(devices.FOREGROUND)["revision"], held["revision"])
 
-    def test_canceling_a_foreground_lane_while_waiting_for_admission_releases_its_lease(self):
+    def test_canceling_a_foreground_lane_while_waiting_for_admission_leaves_no_lease(self):
         beta, ran = self.foreground_project()
         self.hold(0, 1, 2)
         record = devices.Record()
-        observed, restored = [], []
+        observed, guarded = [], []
         observe = resources.Admission._observe
 
         @contextlib.contextmanager
         def guard(owner, **options):
-            try:
-                yield
-            finally:
-                entry = record.entry(devices.FOREGROUND)
-                restored.append((entry["ownerChatID"], devices.condition(entry)))
+            guarded.append(owner)
+            yield
 
         def cancel_after_observing(admission):
             observe(admission)
             waiter = json.loads(admission.wait_record.read_text())
-            entry = record.entry(devices.FOREGROUND)
-            self.assertEqual(devices.condition(entry), "active")
-            self.assertEqual((waiter["pid"], waiter["start"]),
-                             (entry["hostProcessIdentifier"], entry["hostProcessStart"]))
+            self.assertIsNone(record.entry(devices.FOREGROUND))
+            head, = foreground.reservations.waiting(record.load(), devices.FOREGROUND)
+            self.assertEqual((waiter["pid"], waiter["start"]), (head["pid"], head["start"]))
             self.assertFalse(admission.descriptors)
             self.assertFalse(ran.exists())
-            observed.append((entry["ownerChatID"], admission.wait_record))
+            observed.append(admission.wait_record)
 
         # Deliver the synthetic stop at the first published host wait, without using a real signal or the desktop.
         with patch.object(foreground, "GUARDS", [guard]), patch.object(foreground, "front", return_value="Finder"), \
@@ -6370,9 +6366,10 @@ class LaneLabelTests(unittest.TestCase):
             with self.assertRaisesRegex(processes.Interrupted, "SIGTERM while waiting for admission"):
                 self.run_lane(beta, "--here", "gate")
 
-        [(owner, wait_record)] = observed
-        self.assertEqual(restored, [(owner, "active")])
-        self.assertEqual(record.entry(devices.FOREGROUND)["state"], "released")
+        [wait_record] = observed
+        self.assertEqual(guarded, [])
+        self.assertIsNone(record.entry(devices.FOREGROUND))
+        self.assertEqual(foreground.reservations.waiting(record.load(), devices.FOREGROUND), [])
         self.assertFalse(wait_record.exists())
         self.assertFalse((resources.slot_directory() / resources.QUEUE).exists())
         self.assertFalse(ran.exists())
@@ -6381,17 +6378,20 @@ class LaneLabelTests(unittest.TestCase):
     def test_a_foreground_release_that_times_out_after_the_lane_ran_is_not_reported_as_not_run(self):
         """Only the wait to enter is BUSY: the same TimeoutError once the lane has run must not say it did not."""
         beta, ran = self.foreground_project()
-        @contextlib.contextmanager
-        def slot(purpose, **options):
-            yield "owner"
-            raise TimeoutError("the device record stayed locked for 30s; nothing was changed")
-        with patch.object(foreground, "slot", slot), patch.object(cli.plugins.FOREGROUND, "guarded_alerts", return_value=None), \
+        failure = TimeoutError("the device record stayed locked for 30s; nothing was changed")
+        with patch.object(foreground.reservations.Record, "release", side_effect=failure), \
+                patch.object(foreground, "GUARDS", []), patch.object(foreground, "front", return_value="Finder"), \
+                patch.object(foreground.opened_apps, "read", return_value=[]), \
+                patch.object(foreground.opened_apps, "settle", return_value=None), \
+                patch.object(cli.plugins.FOREGROUND, "guarded_alerts", return_value=None), \
                 patch.object(cli.plugins.FOREGROUND, "cleared_notifications", return_value=None):
             status, error = self.run_lane(beta, "--here", "gate")
         self.assertEqual(status, 2, error)
         self.assertTrue(ran.exists())
         self.assertIn("stayed locked", error)
         self.assertNotIn("not run on", error)
+        # The screen release failed after work ended. The host's heavy capacity is still free.
+        with resources.Admission("next gate", whole_host=True, timeout=0): pass
 
     def test_the_summary_counts_two_projects_lanes_of_one_name_apart_from_each_other_and_older_lines(self):
         log = resources.log_path()

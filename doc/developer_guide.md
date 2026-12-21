@@ -3043,7 +3043,7 @@ sooner.
 | Exclusive host | Mac | one request | Exclusive work: every slot and the model, once the CPU reads quiet or after 300 s |
 | Model and GPU | Mac | one run | A model run, with one slot |
 | Unlocked screen | Mac | a state | A lane with `"unlockedScreen": true` |
-| Foreground | Mac that takes it | one holder | A foreground lane, taken before admission |
+| Foreground | Mac that takes it | one holder | A foreground lane or command, coordinated with admission |
 | Device, pool simulator | device; project and Mac | one holder each | Device and simulator lanes, under a reservation |
 | Checkout | project, on another Mac | four | Any run sent there |
 | `main` | repository | one worker, one batch, one stacked gate | A queue's entries |
@@ -3133,8 +3133,12 @@ each uses.
     unstarted or detects a lock while waiting removes its place but keeps its arrival within the attempt.
     Once unlocked it reenters the admission line at that original arrival, allowing eligible work
     to proceed while it is locked and without preempting work already admitted. *A run on a locked screen can't be measured.*
-21. One foreground holder per Mac, only on Macs whose settings take foreground work. *The screen is
-    the owner's until the owner says otherwise.*
+21. One foreground holder per Mac, only on Macs whose settings take foreground work. A request waits
+    for its turn in the foreground queue without occupying heavy capacity or reserving heavy queue
+    places on other Macs. When eligible, it joins host admission with its original arrival and claims
+    its screen once admitted. A race releases the heavy capacity before the request waits again.
+    *The screen is the owner's until the owner says otherwise; the two resources must not keep each
+    other idle.*
 22. Devices and pool simulators have one holder each, under a reservation; the owner's phone needs
     the owner's word first.
 23. A Mac takes only the kinds of work its `mac-settings.json` allows, and a lane runs only on a Mac
