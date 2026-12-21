@@ -153,6 +153,8 @@ for variable in (cli.parallel.RESULTS_VARIABLE, cli.parallel.LANE_VARIABLE, "QUE
                  cli.SELF_LANE, 'QUEUEKEEPER_APP_REGISTRATIONS_RUN',
                  'QUEUEKEEPER_DEVICE_WINDOW', 'QUEUEKEEPER_DEVICE_OWNER', "QUEUEKEEPER_ROOT",
                  "QUEUEKEEPER_COPY", "QUEUEKEEPER_INSTALLED",
+                 "QUEUEKEEPER_CURSOR_TRACKING_HELPER", "QUEUEKEEPER_CURSOR_TRACKING_RECOVERY",
+                 "QUEUEKEEPER_CURSOR_TRACKING_PYTHON", "QUEUEKEEPER_CURSOR_TRACKING_QK",
                  cli.PROJECT_CHECKOUT_VARIABLE, cli.resources.UNMOVED_VARIABLE, cli.isolated_execution.GUEST):
     os.environ.pop(variable, None)
 # Nor does a lane a test runs take itself to be inside the sandbox of the lane that runs the suite, and so start its

@@ -6550,6 +6550,29 @@ and its line gives the date. The check reads recorded prompt dates and leaves th
   It closes nothing on this Mac. `qk host notifications` lists them, exiting 0 when none is and 3 when one
   is; `qk host notifications --dismiss` closes them under a lease you hold.
 
+#### Temporarily changing VoiceOver cursor tracking
+
+The keyboard command VO-Shift-F3 switches temporary cursor tracking independently of the
+stored VoiceOver Utility preference. A foreground driver must use an independently qualified
+standalone helper to observe the effective state. `qk cursor-tracking read --helper PATH` reads and
+records the original without changing tracking. `qk cursor-tracking set --helper PATH on|off`
+registers that executable under the currently held Queuekeeper foreground lease, reads the
+original state and journals the intended change before invoking the helper. It requires an
+active run with the original VoiceOver enablement recorded. The helper accepts `read` and
+`set on|off`, reporting exactly `CURSOR TRACKING on` or `CURSOR TRACKING off` on success.
+Before each global input the helper calls `qk cursor-tracking check` using the exact loaded
+Queuekeeper entry point and interpreter named in `QUEUEKEEPER_CURSOR_TRACKING_QK` and
+`QUEUEKEEPER_CURSOR_TRACKING_PYTHON`, with the owner and authorization inherited from Queuekeeper. It sends a toggle only when its effective-state
+observation proves a change is needed, and verifies the result. An unknown observation fails.
+
+The executable is retained with a digest beside the foreground record for recovery if the
+checkout or run goes away. The foreground guard restores and independently verifies the
+recorded effective state before restoring VoiceOver enablement. Abandoned foreground
+recovery likewise restores tracking before enablement. If the helper is missing, changed or
+unable to verify restoration, the lease remains held for recovery. A helper must be reviewed
+and qualified on actual tracking-on and tracking-off controls before using this command on
+a shared Mac. The journal's offline tests do not qualify a particular helper.
+
 #### Recovering the foreground
 
 A lease left orphaned or uncertain is held back from the next run for two reasons. No run may drive
