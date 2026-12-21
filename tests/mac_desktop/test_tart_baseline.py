@@ -611,8 +611,22 @@ class Baseline(PrivateMac):
         with self.assertRaisesRegex(ValueError, "history"):
             tart_provisioning.verify(missing, self.registry.parent, self.recipe, self.installation,
                                      self.baselines.inspect(self.installation, candidate))
+        manual = json.loads(json.dumps(origin))
+        manual["setupCredentialPolicy"] = tart_bootstrap.ROTATION_POLICY
+        manual["bootstrapArtifacts"].pop(tart_bootstrap.AUTO_LOGIN_MARKER)
+        manual_event = manual["freshProvisioning"]["events"][-1]
+        manual_event["firstBoot"]["version"] = tart_first_boot.MANUAL_ROTATION_VERSION
+        manual_event["materials"] = manual["bootstrapArtifacts"]
+        tart_provisioning.verify(manual, self.registry.parent, self.recipe, self.installation,
+                                 self.baselines.inspect(self.installation, candidate))
+        missing_auto = json.loads(json.dumps(origin))
+        missing_auto["bootstrapArtifacts"].pop(tart_bootstrap.AUTO_LOGIN_MARKER)
+        missing_auto["freshProvisioning"]["events"][-1]["materials"] = missing_auto["bootstrapArtifacts"]
+        with self.assertRaisesRegex(ValueError, "history"):
+            tart_provisioning.verify(missing_auto, self.registry.parent, self.recipe, self.installation,
+                                     self.baselines.inspect(self.installation, candidate))
         # Existing native-first-boot evidence predates the optional Finder launcher.
-        historical = json.loads(json.dumps(origin))
+        historical = json.loads(json.dumps(manual))
         del historical["bootstrapArtifacts"][tart_bootstrap.CLI_LAUNCHER]
         del historical["bootstrapArtifacts"][tart_bootstrap.ROTATION_SOURCE]
         del historical["bootstrapArtifacts"][tart_bootstrap.ROTATION_GENERATION]
@@ -685,6 +699,14 @@ class Baseline(PrivateMac):
             self.assertEqual(self.apply(template=candidate, bootstrap=True)["action"], "attended")
         origin = self.baselines.managed_origin(candidate, VM[1])
         self.assertEqual(origin["freshProvisioning"]["events"][-1]["materials"], plan["artifacts"])
+        manual = json.loads(json.dumps(origin))
+        manual["setupCredentialPolicy"] = tart_bootstrap.ROTATION_POLICY
+        manual["bootstrapArtifacts"].pop(tart_bootstrap.AUTO_LOGIN_MARKER)
+        manual_event = manual["freshProvisioning"]["events"][-1]
+        manual_event["firstBoot"]["version"] = tart_first_boot.MANUAL_ROTATION_VERSION
+        manual_event["materials"] = manual["bootstrapArtifacts"]
+        tart_provisioning.verify(manual, self.registry.parent, self.recipe, self.installation,
+                                 self.baselines.inspect(self.installation, candidate))
         tampered = json.loads(json.dumps(origin))
         del tampered["bootstrapArtifacts"][tart_bootstrap.DESKTOP_FIRST_BOOT]
         tampered["freshProvisioning"]["events"][-1]["materials"] = tampered["bootstrapArtifacts"]
@@ -805,6 +827,19 @@ class Baseline(PrivateMac):
                 values[command] = bad
                 with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "rotation"):
                     self.baselines.check_admin_rotation(lambda *args: values[args], material)
+        automatic = {**material, tart_bootstrap.AUTO_LOGIN_MARKER: tart_bootstrap.AUTO_LOGIN_EVIDENCE}
+        status_command = ("/bin/sh", "-c", "LC_ALL=C /usr/sbin/sysadminctl -autologin status 2>&1")
+        proof_command = ("/bin/cat", receipt)
+        for status in ("Automatic login is OFF", "2026-01-02 03:04:05.123 sysadminctl[123:456] Automatic login is OFF."):
+            confirmed = {**commands, proof_command: commands[proof_command] + "\n" + tart_bootstrap.AUTO_LOGIN_MARKER,
+                         status_command: status}
+            self.baselines.check_admin_rotation(lambda *args: confirmed[args], automatic)
+        for status in ("Automatic login is ON", "", "unknown", "Automatic login is OFF\nerror"):
+            rejected = {**confirmed, status_command: status}
+            with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "automatic-login"):
+                self.baselines.check_admin_rotation(lambda *args: rejected[args], automatic)
+        with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "automatic-login"):
+            self.baselines.check_admin_rotation(lambda *args: commands[args], automatic)
         def absent(*args):
             if args == ("/bin/cat", receipt): raise ValueError("absent")
             return commands[args]

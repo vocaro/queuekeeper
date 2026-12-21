@@ -63,25 +63,31 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                     expected |= {"firstBoot"}
                     first_boot = event.get("firstBoot")
                     if (index != 1 or not isinstance(first_boot, dict) or set(first_boot) != {"version", "sourceSha256"}
-                            or first_boot["version"] not in (tart_first_boot.HISTORICAL_VERSION, tart_first_boot.FIRST_BOOT_VERSION)
+                            or first_boot["version"] not in (tart_first_boot.HISTORICAL_VERSION, tart_first_boot.MANUAL_ROTATION_VERSION,
+                                                              tart_first_boot.FIRST_BOOT_VERSION)
                             or not host.provisioning_id(first_boot["sourceSha256"])
                             or tart_bootstrap.CLI_INSTALLER not in event["materials"]):
                         raise ValueError()
                     desktop = recipe.get("firstBoot") == "provisioned-desktop"
                     if (desktop != (tart_bootstrap.DESKTOP_FIRST_BOOT in event["materials"])
-                            or desktop and first_boot["version"] != tart_first_boot.FIRST_BOOT_VERSION):
+                            or desktop and first_boot["version"] == tart_first_boot.HISTORICAL_VERSION):
                         raise ValueError()
-                    rotation = first_boot["version"] == tart_first_boot.FIRST_BOOT_VERSION
+                    automatic = first_boot["version"] == tart_first_boot.FIRST_BOOT_VERSION
+                    rotation = first_boot["version"] != tart_first_boot.HISTORICAL_VERSION
+                    if automatic != (tart_bootstrap.AUTO_LOGIN_MARKER in event["materials"]):
+                        raise ValueError()
                     if rotation != (tart_bootstrap.ROTATION_SOURCE in event["materials"]):
                         raise ValueError()
-                    if rotation != (origin.get("setupCredentialPolicy") == tart_bootstrap.ROTATION_POLICY):
+                    expected_policy = (tart_bootstrap.AUTO_LOGIN_POLICY if automatic else
+                                       tart_bootstrap.ROTATION_POLICY if rotation else None)
+                    if origin.get("setupCredentialPolicy") != expected_policy:
                         raise ValueError()
                     if rotation:
                         binding = tart_bootstrap.rotation_generation(event["before"])
                         if event["materials"].get(tart_bootstrap.ROTATION_GENERATION) != {
                                 "sha256": hashlib.sha256(binding).hexdigest(), "size": len(binding)}:
                             raise ValueError()
-                elif tart_bootstrap.DESKTOP_FIRST_BOOT in event["materials"]:
+                elif {tart_bootstrap.DESKTOP_FIRST_BOOT, tart_bootstrap.AUTO_LOGIN_MARKER} & set(event["materials"]):
                     raise ValueError()
                 if set(event) != expected or not materials_valid(event["materials"]):
                     raise ValueError()

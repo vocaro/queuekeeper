@@ -12,7 +12,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
-- Explicit fresh-provisioning GUI recipes can opt into `firstBoot: provisioned-desktop` for the reviewed native first-boot helper, protected service installation and attended guest-only runner staging. CLI first boot is unchanged, and neither variant enables automatic login or privacy grants. Scoped desktop diagnostics remain distinct from baseline qualification (vocaro/queuekeeper#586).
+- Explicit fresh-provisioning GUI recipes can opt into `firstBoot: provisioned-desktop` for the reviewed native first-boot helper, protected service installation and attended guest-only runner staging. The new GUI and CLI first-boot generations automatically log into the temporary guest administrator, then require verified automatic-login disablement and password rotation before staging, qualification and workload execution. Apple license and grant prompts remain attended. Existing reviewed manual-login generations retain their original requirements. Scoped desktop diagnostics remain distinct from baseline qualification (vocaro/queuekeeper#586).
 
 - Isolated guest startup uses canonical macOS temporary paths; a remote receiver returns its receipt while sender input stays open and retains bounded startup output when no workload receipt exists (vocaro/queuekeeper#569).
 

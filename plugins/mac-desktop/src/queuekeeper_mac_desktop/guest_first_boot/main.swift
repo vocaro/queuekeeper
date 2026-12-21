@@ -6,6 +6,19 @@ import Foundation
 import Virtualization
 import Darwin
 
+// Construct the same options for both the actual boot and the synthetic control test.
+private func initialGuestOptions(password: String) throws -> VZMacOSVirtualMachineStartOptions {
+    let guest = VZMacGuestProvisioningOptions()
+    guest.fullName = "Queuekeeper Test Administrator"
+    guest.username = "qk-admin"
+    guest.password = password
+    guest.logsInAutomatically = true
+    guest.enablesRemoteLogin = false
+    let options = VZMacOSVirtualMachineStartOptions()
+    try options.setGuestProvisioning(guest)
+    return options
+}
+
 private enum Refusal: Error { case invalidConfiguration, stoppedRequired, unsupported }
 
 // The private credential remains available only for this helper's lifetime.
@@ -674,14 +687,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         NSApplication.shared.activate(ignoringOtherApps: true)
         window = guestWindow
         guard !interrupted else { finish(2); return }
-        let guest = VZMacGuestProvisioningOptions()
-        guest.fullName = "Queuekeeper Test Administrator"
-        guest.username = "qk-admin"
-        guest.password = password
-        guest.logsInAutomatically = false
-        guest.enablesRemoteLogin = false
-        let options = VZMacOSVirtualMachineStartOptions()
-        try options.setGuestProvisioning(guest)
+        let options = try initialGuestOptions(password: password)
         startRequested = true
         try await vm.start(options: options)
         if interrupted { interruption() }
@@ -941,6 +947,11 @@ MainActor.assumeIsolated {
     precondition(events.map { $0.modifierFlags.rawValue } == [0x20002, 0x20002, 0x20002, 0])
     let password = setupPassword
     precondition(password == "queuekeeper")
+    let options = try! initialGuestOptions(password: "synthetic-test-password")
+    let provisioning = options.guestProvisioningOptions!
+    precondition(provisioning.username == "qk-admin")
+    precondition(provisioning.password == "synthetic-test-password")
+    precondition(provisioning.logsInAutomatically && !provisioning.enablesRemoteLogin)
     let revealWidth = (password as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)]).width
     precondition(revealWidth + 24 <= 320)
     for text in [installerCommand, "AaZz !@#\"", password] {

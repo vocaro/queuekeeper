@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 media='/Volumes/My Shared Files/bootstrap'
 desktop_setup=@@DESKTOP_SETUP@@
+autologin_setup=@@AUTO_LOGIN@@
 refuse() { echo "Refused: $1" >&2; exit 2; }
 mode=${1:-start}
 [[ $# == 0 || ( $# == 1 && ( $mode == --resume || $mode == --resume-standard-account ) ) ]] || refuse 'unknown setup option'
@@ -14,6 +15,20 @@ cd "$media"
 /usr/bin/shasum -a 256 -c <<'CHECKSUMS'
 @@CHECKSUMS@@
 CHECKSUMS
+# Native first boot may have enabled automatic login for this guest only.
+# Query the documented system tool and accept only its affirmative OFF result.
+automatic_login_off() {
+    local status
+    status=$(LC_ALL=C /usr/sbin/sysadminctl -autologin status 2>&1) || return 1
+    [[ $status != *$'\n'* ]] && /usr/bin/grep -Exq '@@AUTO_LOGIN_STATUS@@' <<< "$status"
+}
+if [[ $autologin_setup == 1 ]]; then
+    if ! automatic_login_off; then
+        LC_ALL=C /usr/sbin/sysadminctl -autologin off </dev/null >/dev/null 2>&1 ||
+            refuse 'turn automatic login Off in guest Users & Groups, then reopen the installer'
+    fi
+    automatic_login_off || refuse 'automatic login Off could not be verified; review guest Users & Groups'
+fi
 # Root-owned, guest-local continuity only. A new installer or guest cannot use
 # a checkpoint from a different setup, and a pre-existing account cannot enroll.
 journal=/var/db/queuekeeper-cli-bootstrap
@@ -364,6 +379,9 @@ generation=$(/bin/cat "$media/qk-admin-setup-generation")
 [[ $generation =~ ^[[:xdigit:]]{64}$ ]] || refuse 'invalid reviewed setup generation'
 receipt="$agent_directory/qk-admin-rotation-v1"
 [[ ! -e $receipt && ! -L $receipt ]] || refuse 'unexpected existing administrator rotation proof'
+if [[ $autologin_setup == 1 ]]; then
+    automatic_login_off || refuse 'automatic login Off could not be verified before administrator rotation'
+fi
 checkpoint rotating-admin
 echo 'Rotating and verifying the disposable guest administrator password.'
 stage=$(/usr/bin/mktemp -d /private/tmp/qk-cli-rotation.XXXXXXXX)
@@ -373,6 +391,10 @@ rotation=$("$stage/rotate-admin" "$admin") || refuse 'administrator password rot
 [[ $rotation == qk-admin-rotation-verified-v1 ]] || refuse 'administrator password rotation did not produce verified success; restore a new candidate'
 temporary=$(/usr/bin/mktemp "$agent_directory/rotation.XXXXXXXX")
 printf '%s\n' "$rotation" "$installer_digest" "$admin" "$generation" > "$temporary"
+if [[ $autologin_setup == 1 ]]; then
+    automatic_login_off || refuse 'automatic login Off could not be verified after administrator rotation'
+    printf '%s\n' qk-admin-autologin-off-v1 >> "$temporary"
+fi
 /bin/chmod 0444 "$temporary"
 /bin/ln "$temporary" "$receipt"
 /bin/rm "$temporary"

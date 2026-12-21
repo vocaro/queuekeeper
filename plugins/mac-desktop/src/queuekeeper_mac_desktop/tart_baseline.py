@@ -338,7 +338,7 @@ class Baselines:
                 if not isinstance(source_origin, dict): raise ValueError()
             except (OSError, ValueError):
                 return dict(plan, action="pending", reason="managed candidate provenance is unreadable")
-            if source_origin.get("setupCredentialPolicy") == tart_bootstrap.ROTATION_POLICY:
+            if source_origin.get("setupCredentialPolicy") in (tart_bootstrap.ROTATION_POLICY, tart_bootstrap.AUTO_LOGIN_POLICY):
                 # A managed known-password candidate cannot be re-imported with
                 # different approvals or promoted through strict preparation.
                 if source_origin.get("profile") != profile:
@@ -351,7 +351,7 @@ class Baselines:
             return dict(plan, action="pending", reason="build and approve the current shipped CLI runner; the earlier observer is retired")
         plan["mode"] = host.environment_mode(recipe["contract"])
         fresh = plan["mode"] == host.FRESH_MODE
-        if source_origin.get("setupCredentialPolicy") == tart_bootstrap.ROTATION_POLICY and (
+        if source_origin.get("setupCredentialPolicy") in (tart_bootstrap.ROTATION_POLICY, tart_bootstrap.AUTO_LOGIN_POLICY) and (
                 not fresh or recipe.get("firstBoot") not in ("provisioned", "provisioned-desktop")):
             return dict(plan, action="pending", reason="setup-password candidate requires its reviewed native fresh-provisioning recipe")
         if fresh:
@@ -500,7 +500,7 @@ class Baselines:
                 storage = self.tool.root if self.tool.root.exists() else self.registry.path.parent
                 if shutil.disk_usage(storage).free < required + (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
                     return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
-                reason = ("native first boot starts immediately on this Mac after apply; Command-V host text is enabled for this setup window and can be turned off in its toolbar; use the disposable qk-admin setup password and open the reviewed CLI installer; successful password rotation is required before qualification"
+                reason = ("native first boot starts immediately on this Mac after apply; Command-V host text is enabled for this setup window and can be turned off in its toolbar; initial qk-admin login is automatic; open the reviewed CLI installer using the disposable setup password; verified automatic-login disablement and password rotation are required before qualification"
                           if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished")
                 if tart_bootstrap.COPY_KEY in artifacts:
                     copy = artifacts[tart_bootstrap.COPY_KEY]
@@ -971,15 +971,16 @@ class Baselines:
         uncertain = False
         try:
             if native:
-                origin = dict(origin, setupCredentialPolicy=tart_bootstrap.ROTATION_POLICY)
+                origin = dict(origin, setupCredentialPolicy=tart_bootstrap.AUTO_LOGIN_POLICY)
                 self.write_origin(name, origin)
                 origin = self.managed_origin(name, plan["profile"])
-                if not origin or origin.get("setupCredentialPolicy") != tart_bootstrap.ROTATION_POLICY:
+                if not origin or origin.get("setupCredentialPolicy") != tart_bootstrap.AUTO_LOGIN_POLICY:
                     raise ValueError("native credential policy could not be recorded")
             tart_bootstrap.stage(artifacts, path, cli=native, desktop=desktop, generation=plan["baselineId"])
             if native:
                 names = {tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER,
-                         tart_bootstrap.ROTATION_SOURCE, tart_bootstrap.ROTATION_GENERATION}
+                         tart_bootstrap.ROTATION_SOURCE, tart_bootstrap.ROTATION_GENERATION,
+                         tart_bootstrap.AUTO_LOGIN_MARKER}
                 names.update(tart_bootstrap.COPY_FILES & set(plan["artifacts"]))
                 if desktop:
                     names.add(tart_bootstrap.DESKTOP_FIRST_BOOT)
@@ -1106,14 +1107,23 @@ else:
             uuid.UUID(admin[1])
             proof = guest("/bin/cat", receipt).splitlines()
             expected = ["qk-admin-rotation-verified-v1", materials[tart_bootstrap.CLI_INSTALLER]["sha256"], admin[1]]
-            if len(proof) != 4 or proof[:3] != expected:
+            automatic = tart_bootstrap.AUTO_LOGIN_MARKER in materials
+            if len(proof) != (5 if automatic else 4) or proof[:3] != expected:
                 raise ValueError()
             binding = tart_bootstrap.rotation_generation(proof[3])
             if materials[tart_bootstrap.ROTATION_GENERATION] != {
                     "sha256": hashlib.sha256(binding).hexdigest(), "size": len(binding)}:
                 raise ValueError()
+            if automatic:
+                if proof[4] != tart_bootstrap.AUTO_LOGIN_MARKER:
+                    raise ValueError()
+                # sysadminctl emits its status on stderr. Read only its exact
+                # affirmative OFF result; an unavailable or ambiguous query refuses.
+                status = guest("/bin/sh", "-c", "LC_ALL=C /usr/sbin/sysadminctl -autologin status 2>&1")
+                if not re.fullmatch(tart_bootstrap.AUTO_LOGIN_STATUS, status):
+                    raise ValueError()
         except (KeyError, ValueError, TypeError, IndexError):
-            raise GuestPrerequisiteUnavailable("the reviewed guest administrator password rotation is missing or unverified; restore a new approved candidate") from None
+            raise GuestPrerequisiteUnavailable("the reviewed guest administrator automatic-login disablement or password rotation is missing or unverified; restore a new approved candidate") from None
 
     def check_bootstrap(self, guest, plan, recipe):
         try:
