@@ -497,6 +497,12 @@ class TartAttempts:
                 emitted = decoder.decode(b'', final=True)
                 if emitted: emit({'stream': channel, 'text': emitted})
             files = {name: wire.bytes_in(value) for name, value in final['files'].items()}
+            # An inner CLI failure can occur before it creates any lane
+            # artifacts. Retain its authenticated bounded output for diagnosis
+            # without manufacturing a source receipt or a test verdict.
+            if (partial and not {"source.json", "run.log", "compile.log"} & files.keys()
+                    and sum(map(len, files.values())) + len(partial) <= execution.MAX_EXPORT):
+                files["run.log"] = bytes(partial)
             evidence = {'attempt': attempt['id'], 'workload': workload.identity(), 'files': files}
             # Retain the bytes before the journal's collecting transition, including
             # across a supervisor restart after the command has returned.

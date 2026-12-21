@@ -283,6 +283,9 @@ def guest_environment(directory, workload):
 
 def stage(directory, workload):
     """Run only inside a fresh provider-owned identity. The provider supplies its private directory."""
+    # macOS temporary paths may pass through /tmp or /var symlinks. The
+    # guest CLI resolves its project root before checking the selected lane.
+    directory = Path(directory).resolve(strict=True)
     metadata = directory / '.git-data'
     metadata.mkdir(mode=0o700)
     for name, tree in [('project', workload.project), ('toolkit', workload.toolkit),
@@ -296,6 +299,7 @@ def guest_main(workload, directory, *, desktop=False):
     """Trusted guest entry after staging, in a fresh process with guest_environment, never on the supervisor."""
     from . import cli
     global _guest_lane
+    directory = Path(directory).resolve(strict=True)
     root = directory / 'project'
     if Path(cli.TOOLKIT_ROOT).resolve() != (directory / 'toolkit').resolve():
         raise isolation.Invalid('isolated bootstrap must use the selected guest toolkit')

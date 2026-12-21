@@ -56,8 +56,13 @@ def send(root, mac, registration, workload, dispatch, *, if_free=False):
 def watch_sender():
     # The sender keeps stdin open after the request. Loss of the SSH session is a
     # cancellation signal to this supervisor, which owns the admission and teardown.
+    descriptor = sys.stdin.fileno()
     def disconnected():
-        sys.stdin.buffer.read(1)
+        # A daemon blocked on Python's buffered stdin holds its lock while
+        # the successful receiver exits. Use the raw descriptor so the
+        # interpreter can shut down while the sender still holds stdin open.
+        with contextlib.suppress(OSError):
+            os.read(descriptor, 1)
         os.kill(os.getpid(), signal.SIGTERM)
     threading.Thread(target=disconnected, daemon=True).start()
 

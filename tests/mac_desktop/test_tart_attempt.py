@@ -94,11 +94,12 @@ elif command == 'exec':
                           'stream': 'stdout', 'data': 'dGVzdCBvdXRwdXQK'}), flush=True)
         if mode == 'lost-connection': sys.exit(1)
         if mode == 'work-cancel': time.sleep(30); sys.exit(1)
-        status = 1 if mode == 'assertion' else 0
+        status = 2 if mode == 'startup-refused' else 1 if mode == 'assertion' else 0
         receipt = {'project': {'revision': identity['project']}, 'toolkit': {'revision': identity['toolkit']},
                    'siblings': {}, 'outcome': 'failed' if status else 'passed', 'tests': {'executed': 1}}
         files = {'source.json': base64.b64encode(json.dumps(receipt).encode()).decode(),
                  'run.log': 'dGVzdCBvdXRwdXQK'}
+        if mode == 'startup-refused': files = {}
         if mode == 'export-fail': files['../escape'] = 'YQ=='
         print(json.dumps({'challenge': 'wrong' if mode == 'wrong-result' else request['challenge'],
                           'attempt': request['attempt'], 'workload': identity, 'exitCode': status,
@@ -544,6 +545,14 @@ class Clones(AdmissionMac):
                 result = self.attempt(mode, expect_error=True)
                 self.assertEqual(result['state'], 'released')
                 self.assertIsNone(result['result'])
+
+    def test_startup_refusal_retains_bounded_output_without_a_verdict(self):
+        ended = self.attempt("startup-refused")
+        self.assertEqual(ended["state"], "released")
+        self.assertTrue(ended["absenceConfirmed"])
+        self.assertIsNone(ended["result"])
+        self.assertFalse(ended["evidence"]["valid"])
+        self.assertEqual((Path(ended["evidence"]["directory"]) / "run.log").read_bytes(), b"test output\n")
 
     def test_workload_cancellation_discards_the_guest(self):
         def canceled():

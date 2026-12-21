@@ -21,7 +21,7 @@ def main():
     # Bootstrap the exact toolkit first, using only data and the guest's system Git.
     # The authenticated parent already verified the toolkit commit and Git object hashes.
     with tempfile.TemporaryDirectory(prefix='qk-guest-') as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve(strict=True)
         toolkit = root / 'bootstrap'
         toolkit.mkdir(mode=0o700)
         env = {'PATH': '/usr/bin:/bin', 'HOME': '/var/empty', 'GIT_CONFIG_NOSYSTEM': '1',
