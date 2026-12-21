@@ -23,6 +23,7 @@ GUEST_PYTHON = ("/usr/bin/env", "-i", "PATH=/usr/local/bin:/opt/homebrew/bin:/us
 MAX_BYTES = 16 * 1024 * 1024
 SOURCE = Path(__file__).with_name("guest_runner") / "main.swift"
 CONSOLE_SOURCE = SOURCE.with_name("console.swift")
+KEYCHAIN_DETAIL_SOURCE = SOURCE.with_name("keychain_detail.swift")
 FAILURES = frozenset({
     "use the dedicated standard qk-test login",
     "guest-wide personal accounts, data-protection keys and privacy grants cannot be verified through supported standard-login interfaces; inspect baseline-diagnostics",
@@ -117,6 +118,45 @@ print(json.dumps(dict(counts)))
 """
 MOUNT_TYPES = ("apfs", "devfs", "autofs", "tmpfs", "lifs", "hfs", "nfs", "smbfs", "virtiofs",
                "exfat", "msdos", "webdav", "fusefs", "afpfs", "udf", "other")
+
+
+KEYCHAIN_DETAIL = r"""
+import pathlib, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory(prefix="qk-keychain-detail-") as temporary:
+    directory = pathlib.Path(temporary)
+    source, binary = directory / "detail.swift", directory / "detail"
+    source.write_text(sys.argv[1])
+    compiler = sys.argv[2] + "/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+    built = subprocess.run([compiler, str(source), "-o", str(binary)], capture_output=True, timeout=30)
+    if built.returncode:
+        raise SystemExit(2)
+    result = subprocess.run([str(binary)], capture_output=True, timeout=10)
+    if result.returncode:
+        raise SystemExit(2)
+    sys.stdout.buffer.write(result.stdout)
+"""
+
+
+def keychain_diagnostic_digest(source=None):
+    if source is None:
+        source = KEYCHAIN_DETAIL_SOURCE.read_bytes()
+    return hashlib.sha256(KEYCHAIN_DETAIL.encode() + b"\0" + source).hexdigest()
+
+
+def refusal_keychains(guest, python, xcode, expected):
+    try:
+        source = KEYCHAIN_DETAIL_SOURCE.read_bytes()
+        if keychain_diagnostic_digest(source) != expected:
+            return None
+        raw = guest(*python, "-c", KEYCHAIN_DETAIL, source.decode(), xcode)
+        value = json.loads(raw)
+        if (isinstance(value, dict) and set(value) == {"testLogin", "system", "other"}
+                and all(status in ("private-key-present", "no-visible-private-key", "unavailable", "not-listed")
+                        for status in value.values())):
+            return value
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 def refusal_details(guest, python, observations):

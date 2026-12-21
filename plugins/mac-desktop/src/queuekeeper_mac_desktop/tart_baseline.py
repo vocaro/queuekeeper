@@ -511,6 +511,8 @@ class Baselines:
             manifest = self.registry.path.parent / "tart-baselines" / (profile + "-bootstrap.json")
             if (manifest.exists() or manifest.is_symlink()) and not origin.get("bootstrapArtifacts"):
                 return dict(plan, action="pending", reason="complete the approved attended --prepare-bootstrap before staging")
+            if fresh:
+                plan["keychainDiagnosticSha256"] = tart_runner.keychain_diagnostic_digest()
             return dict(plan, action="stage", artifactSha256=hashlib.sha256(artifact).hexdigest(),
                         bootstrapArtifacts=origin.get("bootstrapArtifacts"))
         if request.get("prepare"):
@@ -1187,6 +1189,11 @@ else:
                         # Keep only schema-validated observations, and never
                         # use them as successful staging evidence.
                         refusal_details = tart_runner.refusal_details(guest, python, diagnostics)
+                        if diagnostics["visibleFileKeysEmpty"] == "refused":
+                            keychains = tart_runner.refusal_keychains(guest, python, recipe["xcodePath"],
+                                                                     plan.get("keychainDiagnosticSha256"))
+                            if keychains is not None:
+                                refusal_details["fileKeychains"] = keychains
                         raise GuestPrerequisiteUnavailable("fresh-provisioning scoped observations did not meet the CLI contract") from None
             result = dict(plan, action="attended", diagnostics=diagnostics,
                           reason="runner staged; scoped diagnostics are not guest-wide qualification")
