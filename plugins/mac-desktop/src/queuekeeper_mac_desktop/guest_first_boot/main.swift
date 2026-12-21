@@ -135,7 +135,10 @@ private struct TypingContext {
 
 private enum GuestInput {
     case text(String)
+    case password(String)
     case clipboard
+
+    var isPassword: Bool { if case .password = self { return true }; return false }
 }
 
 // AppKit may consume the letter keyUp for a key equivalent. Observe Command
@@ -181,7 +184,17 @@ private struct CommandPasteRequest {
 
 @MainActor
 private final class AttendedGuestView: VZVirtualMachineView {
-    var commandPasteEnabled = false
+    var commandPasteEnabled = true { didSet { if !commandPasteEnabled { shortcut.cancel() } } }
+    var passwordTyping = false
+    private var blockedReturns = Set<UInt16>()
+
+    func suppressReturn(_ code: UInt16, down: Bool, repeatKey: Bool = false) -> Bool {
+        guard code == 36 || code == 76 else { return false }
+        if !down { return blockedReturns.remove(code) != nil }
+        if !repeatKey { blockedReturns.remove(code) }
+        if passwordTyping { blockedReturns.insert(code) }
+        return blockedReturns.contains(code)
+    }
     var canBeginCommandPaste: (() -> Bool)?
     var requestPaste: (() -> Void)?
     private var shortcut = CommandPasteRequest()
@@ -197,12 +210,14 @@ private final class AttendedGuestView: VZVirtualMachineView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if focusedAndActive, suppressReturn(event.keyCode, down: true, repeatKey: event.isARepeat) { return true }
         if focusedAndActive, event.keyCode == 9, event.isARepeat, shortcut.consumeVRepeat(repeated: true) { return true }
         if handleShortcut(event) { return true }
         return super.performKeyEquivalent(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
+        if suppressReturn(event.keyCode, down: true, repeatKey: event.isARepeat) { return }
         if focusedAndActive, event.keyCode == 9, shortcut.consumeVRepeat(repeated: event.isARepeat) { return }
         if handleShortcut(event) { return }
         shortcut.cancel()
@@ -210,6 +225,7 @@ private final class AttendedGuestView: VZVirtualMachineView {
     }
 
     override func keyUp(with event: NSEvent) {
+        if suppressReturn(event.keyCode, down: false) { return }
         if event.keyCode == 9 && shortcut.releaseV() { return }
         super.keyUp(with: event)
     }
@@ -316,6 +332,10 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
     private let typeInstaller = NSButton(title: "Type Installer Command", target: nil, action: nil)
     private let paste = NSButton(title: "Paste", target: nil, action: nil)
     private let copy = NSButton(title: "Copy", target: nil, action: nil)
+    private let shortcutChoice = NSButton(checkboxWithTitle: "⌘V host text", target: nil, action: nil)
+    private let shortcutItem = NSMenuItem(title: "⌘V host text", action: nil, keyEquivalent: "")
+    var onShortcutChange: ((Bool) -> Void)?
+    private var shortcutEnabled = true
     private let more = NSPopUpButton(frame: .zero, pullsDown: true)
     private let value = NSTextField(labelWithString: "")
     private let popover = NSPopover()
@@ -355,8 +375,21 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
             item.target = self
             more.menu?.addItem(item)
         }
+        shortcutChoice.target = self
+        shortcutChoice.action = #selector(toggleShortcut)
+        shortcutChoice.controlSize = .small
+        shortcutChoice.font = .systemFont(ofSize: 12)
+        shortcutChoice.state = .on
+        let shortcutHint = "Type host text with Command-V in this guest on Command release; US or ABC keyboard, no automatic Return."
+        shortcutChoice.toolTip = shortcutHint
+        shortcutChoice.setAccessibilityHelp(shortcutHint)
+        shortcutItem.target = self
+        shortcutItem.action = #selector(toggleShortcut)
+        shortcutItem.state = .on
+        shortcutItem.toolTip = shortcutHint
+        more.menu?.addItem(shortcutItem)
         more.setAccessibilityLabel("More guest text actions")
-        let secondary = copyAction == nil ? [typeInstaller, paste] : [typeInstaller, paste, copy]
+        let secondary = copyAction == nil ? [typeInstaller, paste, shortcutChoice] : [typeInstaller, paste, copy, shortcutChoice]
         view.configure(primary: [username, reveal, typePassword], secondary: secondary, overflow: more)
         value.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
         value.isSelectable = false
@@ -389,7 +422,14 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
     }
 
     @objc private func expired(_ timer: Timer) { hide() }
-    @objc private func sendPassword() { if let password = credential.typingValue { hide(); type(.text(password)) } }
+    @objc private func toggleShortcut() {
+        shortcutEnabled.toggle()
+        shortcutChoice.state = shortcutEnabled ? .on : .off
+        shortcutItem.state = shortcutChoice.state
+        onShortcutChange?(shortcutEnabled)
+    }
+
+    @objc private func sendPassword() { if let password = credential.typingValue { hide(); type(.password(password)) } }
     @objc private func sendInstaller() { hide(); type(.text(installerCommand)) }
     @objc private func sendPaste() { hide(); type(.clipboard) }
     @objc private func requestCopy() { hide(); copyAction?() }
@@ -422,7 +462,7 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
     func clear() {
         hide()
         credential.clear()
-        for button in [reveal, typePassword, typeInstaller, paste, copy] { button.isEnabled = false }
+        for button in [reveal, typePassword, typeInstaller, paste, copy, shortcutChoice] { button.isEnabled = false }
         more.isEnabled = false
     }
 }
@@ -604,6 +644,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         let copyAction: (() -> Void)? = copyAvailable ? { [weak self] in self?.requestGuestCopy() } : nil
         let controls = CredentialControls(password: password, copyAction: copyAction) { [weak self] input in self?.typeIntoGuest(input) }
         credentialControls = controls
+        controls.onShortcutChange = { [weak view] enabled in view?.commandPasteEnabled = enabled }
         view.canBeginCommandPaste = { [weak self, weak view, weak vm] in
             guard let self, let view, let vm, let window = self.window, self.typingTask == nil, self.copyTask == nil else { return false }
             return self.typingAllowed(view, window, vm, requiredModifiers: .command)
@@ -639,22 +680,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         guestWindow.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
         window = guestWindow
-        let alert = NSAlert()
-        alert.messageText = "Start the disconnected disposable guest?"
-        alert.informativeText = "Use the toolbar for the qk-admin password and reviewed installer command. If enabled, Command-V in the focused guest types up to 256 printable host clipboard characters when you release Command promptly. Use the US or ABC keyboard in both systems and turn off Caps Lock. Queuekeeper never submits the text."
-        let shortcutChoice = NSButton(checkboxWithTitle: "Use ⌘V for host text in this guest", target: nil, action: nil)
-        shortcutChoice.state = .off
-        shortcutChoice.sizeToFit()
-        alert.accessoryView = shortcutChoice
-        alert.addButton(withTitle: "Start disconnected guest").keyEquivalent = ""
-        alert.addButton(withTitle: "Cancel")
-        // A sheet leaves the main queue servicing stop signals even while the
-        // operator has not acknowledged the credential dialog.
-        let response = await withCheckedContinuation { continuation in
-            alert.beginSheetModal(for: guestWindow) { continuation.resume(returning: $0) }
-        }
-        guard response == .alertFirstButtonReturn, !interrupted else { finish(2); return }
-        view.commandPasteEnabled = shortcutChoice.state == .on
+        guard !interrupted else { finish(2); return }
         let guest = VZMacGuestProvisioningOptions()
         guest.fullName = "Queuekeeper Test Administrator"
         guest.username = "qk-admin"
@@ -697,7 +723,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         let text: String
         switch input {
-        case .text(let value): text = value
+        case .text(let value), .password(let value): text = value
         // Only an explicit toolbar or enabled, released guest shortcut can
         // enter this path, and only after the live focus checks above.
         case .clipboard: text = NSPasteboard.general.string(forType: .string) ?? ""
@@ -711,7 +737,9 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
             typingStatus("Refused: the complete snippet could not be encoded as guest keystrokes.")
             return
         }
-        typingStatus("Typing into the focused guest view; check the destination.")
+        let passwordTyping = input.isPassword
+        view.passwordTyping = passwordTyping
+        typingStatus(passwordTyping ? "Typing password… wait before pressing Return." : "Typing into the focused guest view; check the destination.")
         typingTask = Task { @MainActor [weak self, weak view, weak window, weak vm] in
             guard let self else { return }
             var pressed = GuestPressedKeys()
@@ -725,6 +753,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
                         if let event = release.event(windowNumber: window.windowNumber) { view.deliver([event]) }
                     }
                 }
+                view?.passwordTyping = false
                 self.typingTask = nil
             }
             for edge in edges {
@@ -735,10 +764,10 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
                 }
                 view.deliver([event])
                 pressed.delivered(edge)
-                do { try await Task.sleep(for: .milliseconds(25)) }
+                do { try await Task.sleep(for: .milliseconds(passwordTyping ? 50 : 25)) }
                 catch { self.typingStatus("Typing stopped; inspect the guest field before continuing."); return }
             }
-            self.typingStatus("Keystrokes sent; verify the guest field before submitting.")
+            self.typingStatus(passwordTyping ? "Password keystrokes sent. Terminal may show nothing; press Return yourself now." : "Keystrokes sent; verify the guest field before submitting.")
         }
     }
 
@@ -961,7 +990,17 @@ MainActor.assumeIsolated {
         precondition(CommandPasteRequest.matches(event) == expected)
     }
     let shortcutView = AttendedGuestView()
-    shortcutView.commandPasteEnabled = true
+    precondition(shortcutView.commandPasteEnabled)
+    shortcutView.passwordTyping = true
+    for code: UInt16 in [36, 76] {
+        precondition(shortcutView.suppressReturn(code, down: true))
+        shortcutView.passwordTyping = false
+        precondition(shortcutView.suppressReturn(code, down: true, repeatKey: true))
+        precondition(shortcutView.suppressReturn(code, down: false))
+        precondition(!shortcutView.suppressReturn(code, down: true))
+        shortcutView.passwordTyping = true
+    }
+    shortcutView.passwordTyping = false
     shortcutView.canBeginCommandPaste = { true }
     var pasteRequests = 0
     shortcutView.requestPaste = { pasteRequests += 1 }
@@ -977,7 +1016,7 @@ MainActor.assumeIsolated {
     shortcutView.flagsChanged(with: commandUp)
     precondition(pasteRequests == 1)
     precondition(shortcutView.performKeyEquivalent(with: commandV))
-    shortcutView.cancelCommandPaste()
+    shortcutView.commandPasteEnabled = false
     shortcutView.flagsChanged(with: commandUp)
     precondition(pasteRequests == 1 && shortcutView.virtualMachine == nil)
     let nonce = Data(repeating: 0x91, count: SetupCopy.nonceSize)
@@ -1024,7 +1063,7 @@ MainActor.assumeIsolated {
         controls.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
         controls.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
     ])
-    for (width, expected) in [(960.0, 5), (540.0, 4), (960.0, 5)] {
+    for (width, expected) in [(960.0, 6), (540.0, 4), (960.0, 6)] {
         window.setContentSize(NSSize(width: width, height: 360))
         content.layoutSubtreeIfNeeded()
         controls.view.needsLayout = true
@@ -1037,7 +1076,7 @@ MainActor.assumeIsolated {
         precondition(visible.allSatisfy { $0.frame.width >= $0.intrinsicContentSize.width - 1 })
         let buttons = visible.compactMap { ($0 as? NSButton)?.title }
         precondition(buttons == (width == 540 ? ["Reveal Password", "Type Password", "More"] :
-                                ["Reveal Password", "Type Password", "Type Installer Command", "Paste"]))
+                                ["Reveal Password", "Type Password", "Type Installer Command", "Paste", "⌘V host text"]))
     }
     let guest = SyntheticFocusView(frame: .zero)
     let other = SyntheticFocusView(frame: .zero)
@@ -1064,7 +1103,9 @@ MainActor.assumeIsolated {
         copyControls.view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
         copyControls.view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
     ])
-    for (width, expected) in [(960.0, 6), (540.0, 4), (960.0, 6)] {
+    var shortcutChanges: [Bool] = []
+    copyControls.onShortcutChange = { shortcutChanges.append($0) }
+    for (width, expected) in [(960.0, 7), (540.0, 4), (960.0, 7)] {
         window.setContentSize(NSSize(width: width, height: 360))
         content.layoutSubtreeIfNeeded()
         copyControls.view.needsLayout = true
@@ -1074,12 +1115,24 @@ MainActor.assumeIsolated {
         precondition(visible.allSatisfy { $0.frame.minX >= -1 && $0.frame.maxX <= width + 1 })
         let buttons = visible.compactMap { ($0 as? NSButton)?.title }
         precondition(buttons == (width == 540 ? ["Reveal Password", "Type Password", "More"] :
-                                ["Reveal Password", "Type Password", "Type Installer Command", "Paste", "Copy"]))
+                                ["Reveal Password", "Type Password", "Type Installer Command", "Paste", "Copy", "⌘V host text"]))
         if width == 540 {
             let menu = visible.compactMap { $0 as? NSPopUpButton }.first!.menu!
-            precondition(menu.items.map(\.title) == ["More", "Type Installer Command", "Paste", "Copy"])
+            precondition(menu.items.map(\.title) == ["More", "Type Installer Command", "Paste", "Copy", "⌘V host text"])
+            let item = menu.items.last!
+            precondition(item.state == .off)
+            precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
+            precondition(item.state == .on)
+        } else {
+            let checkbox = visible.compactMap { $0 as? NSButton }.first { $0.title == "⌘V host text" }!
+            precondition(checkbox.state == .on)
+            if shortcutChanges.isEmpty {
+                checkbox.performClick(nil)
+                precondition(checkbox.state == .off)
+            }
         }
     }
+    precondition(shortcutChanges == [false, true])
     let copyButton = copyControls.view.arrangedSubviews.compactMap { $0 as? NSButton }.first { $0.title == "Copy" }!
     copyButton.performClick(nil)
     precondition(copyClicks == 1 && copyControls.permittedCopy(plain) != nil)

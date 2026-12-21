@@ -464,7 +464,7 @@ class Baselines:
                 storage = self.tool.root if self.tool.root.exists() else self.registry.path.parent
                 if shutil.disk_usage(storage).free < required + (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
                     return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
-                reason = ("native first boot on this Mac; use the private guest administrator credential and open the reviewed CLI launcher or installer"
+                reason = ("native first boot starts immediately on this Mac after apply; Command-V host text is enabled for this setup window and can be turned off in its toolbar; use the private guest administrator credential and open the reviewed CLI launcher or installer"
                           if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished")
                 if tart_bootstrap.COPY_KEY in artifacts:
                     copy = artifacts[tart_bootstrap.COPY_KEY]

@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Attended native CLI guest setup starts immediately after plan apply, enables window-local Command-V host text by default with a toolbar opt-out, shows password typing completion and Xcode extraction elapsed time (vocaro/queuekeeper#569).
+
 - `queue.postflight` runs in isolated worktrees at confirmed landed revisions even when the main checkout cannot follow. Use `QUEUEKEEPER_PROJECT_CHECKOUT` to locate a durable project output destination. Pending and interrupted work recovers when the worker restarts, and `qk queue postflight-retry LANE` retries an unsuccessful latest revision (vocaro/queuekeeper#589).
 
 - Farm restart verification uses the receiving account’s existing per-run login-keychain unlock when configured, then checks its actual SSH session without signing or exposing credential details (vocaro/queuekeeper#572).
