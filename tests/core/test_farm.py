@@ -787,6 +787,7 @@ class RestartTests(FarmCase):
             self.assertFalse(offload_host.maintenance_pending())
             self.assertEqual(farm_restart.receiver(request)["status"], "complete")
             self.assertEqual(run.call_count, 2)
+            self.assertIn("restart_check()", run.call_args.args[0][-1])
 
     def test_new_pause_during_maintenance_survives_verify(self):
         self.add("studio.local")

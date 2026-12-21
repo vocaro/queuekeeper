@@ -318,10 +318,16 @@ def ready(request, old):
         raise ValueError("foreground is not ready; inspect qk remote foreground --host NAME")
     paths = checkout.python_path("queuekeeper_mac_desktop")
     result = subprocess.run([sys.executable, "-c",
-                             "from queuekeeper_mac_desktop.keychain import check; import json; print(json.dumps(check()))"],
+                             "from queuekeeper_mac_desktop.keychain import restart_check; import json; print(json.dumps(restart_check()))"],
                             env={**os.environ, "PYTHONPATH": paths}, capture_output=True, text=True, timeout=90)
-    if result.returncode or json.loads(result.stdout)["keychain"]["status"] != "unlocked":
-        raise ValueError("the SSH login keychain is not confirmed unlocked; inspect qk keychain check on the Mac")
+    try:
+        checked = json.loads(result.stdout) if result.returncode == 0 else {}
+        unlocked = checked.get("keychain", {}).get("status") == "unlocked"
+    except (ValueError, AttributeError):
+        unlocked = False
+    if not unlocked:
+        raise ValueError("the work session's SSH login keychain is not confirmed unlocked; "
+                         "inspect the owner-configured qk keychain keep-unlocked setup")
     load = os.getloadavg()[0]
     if host.memory_level() != 1 or load > (os.cpu_count() or 1):
         raise ValueError("startup load or memory pressure has not settled")
