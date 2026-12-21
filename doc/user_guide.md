@@ -3944,7 +3944,8 @@ Click **Reveal Password** to view the private credential when needed, and
 **Hide Password** when done. It hides automatically after 15 seconds or when
 the window loses focus, and can be revealed again until the guest shuts down.
 The reveal stays open while you click into the guest to enter it manually.
-Keep the credential private.
+Keep the credential private. New credentials use lowercase letters and digits only,
+so automated password entry does not depend on Shift.
 
 The same toolbar offers **Type Password**, **Type Installer Command** and
 **Paste as Keystrokes** (the latter two are in **More** on a narrow window).
