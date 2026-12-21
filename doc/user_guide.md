@@ -6394,7 +6394,7 @@ another Mac whose settings take foreground work (`qk farm foreground NAME`), nev
 with what the owner must change if that Mac is not ready.
 
 ```sh
-qk remote foreground                     # report foreground settings and who holds the lease
+qk remote foreground                     # report foreground settings, holder and waiting order
 qk remote run LANE -- KEY=VALUE ...
 qk remote admit --foreground -- COMMAND  # one command, under that Mac's foreground and admission
 qk admit --foreground -- COMMAND         # on that Mac itself
@@ -6402,6 +6402,14 @@ qk admit --foreground -- COMMAND         # on that Mac itself
 
 `--exclusive` with `admit --foreground` holds the whole Mac for a timing measurement. `--app NAME` names
 the app under test, as a lane's `"apps"` does.
+
+Named foreground lanes and ad hoc foreground runs join the same FIFO reservation queue on the receiving
+Mac once eligible. An earlier live waiter keeps its place even if another process polls the free
+lease first. Cancellation and timeout remove that waiter's place; a proven ended process is omitted.
+An unverified process keeps its place until its state can be established. `qk remote foreground`
+reports the holder and waiting order without changing them. A run using an older toolkit that
+started waiting before it could join the queue has no recorded place. If refused by the reservation
+queue, follow its terminal result and submit the run again with the updated toolkit.
 
 `qk remote foreground` exits 0 when the host is configured and reports whether new runs must wait for
 a holder. A Local Network consent prompt can still block a configured host. Have the owner review

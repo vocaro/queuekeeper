@@ -261,62 +261,79 @@ def slot(purpose, *, timeout, expected=EXPECTED, record=None, poll=POLL, ready=N
     ends, judged, gives_up = datetime.now(timezone.utc) + timedelta(seconds=timeout), None, None
     again = again or "the same command"
     overrun_said = None
-    while True:
-        entry = record.entry(reservations.FOREGROUND)
-        if processes.requested() is not None:
-            raise processes.Interrupted(processes.requested(), f"while waiting for {offload_host.mac_name()}'s foreground")
-        state = reservations.condition(entry) if entry is not None else "released"
-        if state == "released":
-            release_by = (datetime.now(timezone.utc) + timedelta(seconds=expected)).isoformat()
-            try:
-                entry = record.reserve(reservations.FOREGROUND, owner=owner, revision=(entry or {}).get("revision", 0),
-                                       purpose=purpose, release_by=release_by, title=os.environ.get("QUEUEKEEPER_DISPATCHED_FROM"))
-                break
-            except reservations.Stale:
-                continue
-        # An uncertain entry whose run still runs is that run's to put right as it ends (the Apple plugin's VoiceOver
-        # guard restores over its session's unverified restoration), and one being recovered is about to be free:
-        # both are waited for like any holder.
-        live = entry.get("activeRun") and reservations.process_start(entry.get("hostProcessIdentifier")) \
-            == entry.get("hostProcessStart") and entry.get("hostProcessStart") is not None
-        if state in ("orphan", "uncertain") and not live and reservations.recovering(entry) is None:
-            # A run whose work has stopped is recovered by the next one, which then takes the foreground.
-            why = recover(entry, record=record, said=said)
-            if why is None: continue
-            current = record.entry(reservations.FOREGROUND) or entry
-            command = offload_host.recover_command(reservations.FOREGROUND, current.get("revision"), "WHAT",
-                                                   toolkit=TOOLKIT_ROOT)
-            raise reservations.Refused(f"{offload_host.mac_name()}'s {reservations.FOREGROUND} is {state}, held by {entry.get('ownerChatID')} "
-                                  f"for {entry.get('purpose')}, and is not recovered by itself: {why}. It needs "
-                                  f"attended recovery first, on that Mac: `{command}`. To recover it remotely, run "
-                                  "`qk devices recover --host HOST` on the calling Mac with the same recovery "
-                                  "arguments and the holding Mac's SSH name")
-        holder, due = entry.get("ownerChatID"), entry.get("expectedReleaseBy")
-        lane_wait.waiting(lane_wait.FOREGROUND, f"held by {holder} for {entry.get('purpose')}, expected release {due}")
-        now = time.monotonic()
-        if (holder, due) != judged:
-            # Judged against each holder, and again when its expected release moves.
-            gives_up = min(now + GRACE, deadline) if lane_wait.after_deadline(due, ends) is not None else None
-            judged = (holder, due)
-        late_by = overrun(due)
-        if late_by is not None and overrun_said != judged:
-            said(f"queuekeeper: {holder} has held {offload_host.mac_name()}'s foreground {duration(late_by)} past its "
-                 f"expected release, {due}; it may take longer")
-            overrun_said = judged
-        if judged != announced:
-            after = (f", after this wait's deadline, {ends.isoformat()}: looking again for {gives_up - now:.0f}s in case "
-                     f"it releases early, then ending with nothing run; run `{again}` after {due}"
-                     if gives_up is not None else "")
-            said(f"queuekeeper: waiting for {offload_host.mac_name()}'s foreground, held by {holder} for {entry.get('purpose')}, "
-                 f"expected release {due}{after}")
-            announced = judged
-        late = (f"; its expected release, {due}, falls after this wait's deadline, {ends.isoformat()}. Run `{again}` "
-                f"after {due}" if gives_up is not None else "")
-        if now >= deadline:
-            raise TimeoutError(f"{offload_host.mac_name()}'s foreground stayed held by {holder} for {timeout:g}s{late}")
-        if gives_up is not None and now >= gives_up:
-            raise TimeoutError(f"{offload_host.mac_name()}'s foreground stayed held by {holder} for {now - began:.0f}s{late}")
-        time.sleep(poll)
+    record.join(reservations.FOREGROUND, owner=owner, purpose=purpose)
+    acquired = False
+    try:
+        while True:
+            entry = record.entry(reservations.FOREGROUND)
+            if processes.requested() is not None:
+                raise processes.Interrupted(processes.requested(), f"while waiting for {offload_host.mac_name()}'s foreground")
+            state = reservations.condition(entry) if entry is not None else "released"
+            if state == "released":
+                line = reservations.waiting(record.load(), reservations.FOREGROUND)
+                if not line or line[0]["owner"] != owner:
+                    ahead = line[0]["owner"] if line else "unverified waiter"
+                    lane_wait.waiting(lane_wait.FOREGROUND, f"next in line {ahead}")
+                    if announced != ("queue", ahead):
+                        said(f"queuekeeper: waiting for {offload_host.mac_name()}'s foreground, next in line {ahead}")
+                        announced = ("queue", ahead)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"{offload_host.mac_name()}'s foreground stayed claimed by {ahead} for {timeout:g}s")
+                    time.sleep(poll)
+                    continue
+                release_by = (datetime.now(timezone.utc) + timedelta(seconds=expected)).isoformat()
+                try:
+                    entry = record.reserve(reservations.FOREGROUND, owner=owner, revision=(entry or {}).get("revision", 0),
+                                           purpose=purpose, release_by=release_by, title=os.environ.get("QUEUEKEEPER_DISPATCHED_FROM"))
+                    acquired = True
+                    break
+                except reservations.Stale:
+                    continue
+            # An uncertain entry whose run still runs is that run's to put right as it ends (the Apple plugin's VoiceOver
+            # guard restores over its session's unverified restoration), and one being recovered is about to be free:
+            # both are waited for like any holder.
+            live = entry.get("activeRun") and reservations.process_start(entry.get("hostProcessIdentifier")) \
+                == entry.get("hostProcessStart") and entry.get("hostProcessStart") is not None
+            if state in ("orphan", "uncertain") and not live and reservations.recovering(entry) is None:
+                # A run whose work has stopped is recovered by the next one, which then takes the foreground.
+                why = recover(entry, record=record, said=said)
+                if why is None: continue
+                current = record.entry(reservations.FOREGROUND) or entry
+                command = offload_host.recover_command(reservations.FOREGROUND, current.get("revision"), "WHAT",
+                                                       toolkit=TOOLKIT_ROOT)
+                raise reservations.Refused(f"{offload_host.mac_name()}'s {reservations.FOREGROUND} is {state}, held by {entry.get('ownerChatID')} "
+                                      f"for {entry.get('purpose')}, and is not recovered by itself: {why}. It needs "
+                                      f"attended recovery first, on that Mac: `{command}`. To recover it remotely, run "
+                                      "`qk devices recover --host HOST` on the calling Mac with the same recovery "
+                                      "arguments and the holding Mac's SSH name")
+            holder, due = entry.get("ownerChatID"), entry.get("expectedReleaseBy")
+            lane_wait.waiting(lane_wait.FOREGROUND, f"held by {holder} for {entry.get('purpose')}, expected release {due}")
+            now = time.monotonic()
+            if (holder, due) != judged:
+                # Judged against each holder, and again when its expected release moves.
+                gives_up = min(now + GRACE, deadline) if lane_wait.after_deadline(due, ends) is not None else None
+                judged = (holder, due)
+            late_by = overrun(due)
+            if late_by is not None and overrun_said != judged:
+                said(f"queuekeeper: {holder} has held {offload_host.mac_name()}'s foreground {duration(late_by)} past its "
+                     f"expected release, {due}; it may take longer")
+                overrun_said = judged
+            if judged != announced:
+                after = (f", after this wait's deadline, {ends.isoformat()}: looking again for {gives_up - now:.0f}s in case "
+                         f"it releases early, then ending with nothing run; run `{again}` after {due}"
+                         if gives_up is not None else "")
+                said(f"queuekeeper: waiting for {offload_host.mac_name()}'s foreground, held by {holder} for {entry.get('purpose')}, "
+                     f"expected release {due}{after}")
+                announced = judged
+            late = (f"; its expected release, {due}, falls after this wait's deadline, {ends.isoformat()}. Run `{again}` "
+                    f"after {due}" if gives_up is not None else "")
+            if now >= deadline:
+                raise TimeoutError(f"{offload_host.mac_name()}'s foreground stayed held by {holder} for {timeout:g}s{late}")
+            if gives_up is not None and now >= gives_up:
+                raise TimeoutError(f"{offload_host.mac_name()}'s foreground stayed held by {holder} for {now - began:.0f}s{late}")
+            time.sleep(poll)
+    finally:
+        if not acquired: record.leave(reservations.FOREGROUND, owner=owner)
     entry = record.update(reservations.FOREGROUND, owner=owner, revision=entry["revision"], activeRun=True,
                           hostProcessIdentifier=os.getpid())
     held_from = time.monotonic()

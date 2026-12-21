@@ -323,8 +323,14 @@ def recovering(entry):
 
 def waiting(record, key):
     """The sessions in line for key whose waiting process still runs, first first."""
-    return [item for item in record.get(QUEUES, {}).get(key, [])
-            if isinstance(item, dict) and item.get("start") and process_start(item.get("pid")) == item["start"]]
+    candidates = [item for item in record.get(QUEUES, {}).get(key, [])
+                  if isinstance(item, dict) and item.get("start") and type(item.get("pid")) is int and item["pid"] > 0]
+    if key == FOREGROUND and candidates:
+        # An unread process is not proof that its request has ended. The remote
+        # foreground report uses the same census and PID/start identity.
+        listed = offload_host.census([item["pid"] for item in candidates])
+        return [item for item in candidates if offload_host.process_state(item, listed) != "ended"]
+    return [item for item in candidates if process_start(item["pid"]) == item["start"]]
 
 
 def _owned(key, entry, owner):
@@ -817,10 +823,13 @@ def status(record, describe=describe, owner=None):
     foreground = entries.get(FOREGROUND)
     taken = takes_foreground()
     if foreground is not None:
-        print(describe(FOREGROUND, foreground, window=not taken))
+        print(describe(FOREGROUND, foreground, waiting(value, FOREGROUND), window=not taken))
     elif owner is None:
         print(f"{FOREGROUND}: free; " + ("queuekeeper reserves it for each run" if taken else
                                          "agree a window with the owner, then reserve it until the window ends"))
+    if foreground is None and owner is None:
+        line = waiting(value, FOREGROUND)
+        if line: print("  waiting: " + ", ".join(f"{item['owner']} ({item.get('purpose')})" for item in line))
     for key, entry in entries.items():
         if key != FOREGROUND: print(describe(key, entry, waiting(value, key)))
     if owner is not None and not entries: print(f"{owner} holds no reservation in this record")

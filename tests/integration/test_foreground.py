@@ -414,6 +414,7 @@ class SlotTests(unittest.TestCase):
         preserve.assert_not_called()
         self.assertEqual(self.record.entry(devices.FOREGROUND), held)
         self.assertNotIn(devices.OWNER, os.environ)
+        self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
 
     def test_a_stop_seen_as_the_foreground_comes_free_does_not_reserve_it(self):
         self.farm_mac()
@@ -795,7 +796,9 @@ class OpenedAppsTests(unittest.TestCase):
         self.listings = [[self.FINDER], [self.FINDER, self.SAFARI]]
         with patch.object(os, "kill") as kill:
             entry = self.slot()
-        kill.assert_not_called()
+        # The foreground FIFO may query liveness with signal zero. That is
+        # not a termination signal; nothing may force an app to quit.
+        self.assertTrue(all(call.args[1] == 0 for call in kill.call_args_list), kill.call_args_list)
         self.assertEqual(self.asked, [201])
         self.assertIn("Safari (com.apple.Safari, pid 201): it was asked to quit and still ran after 0.3s, perhaps "
                       "asking to save", entry["appsQuit"])
@@ -1042,6 +1045,9 @@ class DeadlineTests(unittest.TestCase):
         clock = Clock()
         self.hold("eng 1", clock.at(self.TIMEOUT + 3600))
         swaps = {60: ("eng 2", clock.at(self.TIMEOUT - 600)), 1200: ("eng 3", clock.at(self.TIMEOUT + 7200))}
+        # Both were already in line before this run arrived.
+        for name, _ in swaps.values():
+            self.record.join(devices.FOREGROUND, owner=name, purpose=f"{name}'s tests")
         def swap(seconds):
             if seconds not in swaps: return
             entry = self.record.entry(devices.FOREGROUND)
@@ -1073,6 +1079,62 @@ class DeadlineTests(unittest.TestCase):
         self.assertIn(f"Run `qk run voiceover-mac` after {held['expectedReleaseBy']}", error.getvalue())
         self.assertEqual(clock.seconds, foreground.GRACE)
         self.assertEqual(self.record.entry(devices.FOREGROUND), held)
+
+    def test_a_later_request_cannot_take_a_free_foreground_before_the_older_request(self):
+        clock = Clock()
+        self.record.join(devices.FOREGROUND, owner="older ad hoc request", purpose="ad hoc foreground")
+        observed = []
+
+        def advance(seconds):
+            line = reservations.waiting(self.record.load(), devices.FOREGROUND)
+            observed.append([item["owner"] for item in line])
+            if len(observed) == 1:
+                self.hold("older ad hoc request", clock.at(120))
+            elif len(observed) == 2:
+                held = self.record.entry(devices.FOREGROUND)
+                self.record.release(devices.FOREGROUND, owner="older ad hoc request", revision=held["revision"],
+                                    outcome="done", restoration="checked", frontmost="restored")
+        clock.hook = advance
+        owner, waited = self.wait(clock)
+        self.assertIsInstance(owner, str)
+        self.assertEqual(observed, [["older ad hoc request", owner], [owner]])
+        self.assertGreater(waited, 0)
+        self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
+        self.assertTrue(any("next in line older ad hoc request" in line for line in self.said))
+
+    def test_timeout_removes_only_its_own_place(self):
+        clock = Clock()
+        self.record.join(devices.FOREGROUND, owner="older", purpose="ad hoc foreground")
+        error, _ = self.wait(clock)
+        self.assertIsInstance(error, TimeoutError)
+        self.assertEqual([item["owner"] for item in reservations.waiting(self.record.load(), devices.FOREGROUND)],
+                         ["older"])
+        self.assertIsNone(self.record.entry(devices.FOREGROUND))
+
+    def test_dead_foreground_waiter_is_discarded_but_unknown_waiter_is_retained(self):
+        self.record.join(devices.FOREGROUND, owner="older", purpose="ad hoc foreground")
+        value = self.record.load()
+        with patch.object(offload_host, "census", return_value=None):
+            self.assertEqual([item["owner"] for item in reservations.waiting(value, devices.FOREGROUND)], ["older"])
+        with patch.object(offload_host, "census", return_value={}):
+            self.assertEqual(reservations.waiting(value, devices.FOREGROUND), [])
+        clock = Clock()
+        def dead_after_first_poll(seconds):
+            self.record.leave(devices.FOREGROUND, owner="older")
+        clock.hook = dead_after_first_poll
+        owner, _ = self.wait(clock)
+        self.assertIsInstance(owner, str)
+
+    def test_new_request_takes_the_foreground_after_a_waiters_process_identity_is_reused(self):
+        # An older record from a different incarnation of this PID must not
+        # occupy a place forever. This fixture never signals a real process.
+        with patch.object(reservations, "process_start", return_value="old process start"):
+            self.record.join(devices.FOREGROUND, owner="old", purpose="abandoned foreground")
+        self.assertEqual(reservations.waiting(self.record.load(), devices.FOREGROUND), [])
+        owner, waited = self.wait(Clock())
+        self.assertIsInstance(owner, str)
+        self.assertEqual(waited, 0)
+        self.assertEqual(self.record.load().get(reservations.QUEUES, {}).get(devices.FOREGROUND, []), [])
 
     def test_a_holder_past_its_expected_release_is_said_to_be_once_to_a_waiter(self):
         clock = Clock()
@@ -1165,6 +1227,25 @@ class ReadinessTests(unittest.TestCase):
             self.assertEqual(alerts.call_count, int(grant is True))
             self.assertEqual(report["crashDialogs"]["alerts"], [] if grant is True else None)
 
+    def test_remote_foreground_reads_waiting_order_without_changing_the_record(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "device-handoff.json"
+        queue = [{"owner": owner, "purpose": "foreground", "pid": pid, "start": "started"}
+                 for owner, pid in (("old", 11), ("dead", 22), ("unverified", 33), ("later", 44))]
+        path.write_text(json.dumps({"vocaroDeviceHandoff": 1, "devices": {},
+                                    "queues": {"mac-foreground": queue}}))
+        before = path.read_bytes()
+        with patch.object(offload_host, "record_path", return_value=path), \
+                patch.object(offload_host, "census", return_value={11: "started", 33: None, 44: "started"}), \
+                patch.object(offload_host, "system_events_accessibility", return_value=False), \
+                patch.object(offload_host, "foreground_problems", return_value=[]), \
+                patch.object(offload_host, "crash_dialogs", return_value={}), \
+                patch.object(offload_host, "screen_capture_approvals", return_value=[]):
+            report = offload_host.foreground()
+        self.assertEqual(report["condition"], "released")
+        self.assertEqual([(item["owner"], item["process"]) for item in report["waiters"]],
+                         [("old", "running"), ("unverified", "unknown"), ("later", "running")])
+        self.assertEqual(path.read_bytes(), before)
+
     def test_eng_remote_foreground_reports_the_owner_fixes_and_the_holder(self):
         answers = [{"mac": "Second", "problems": [["the screen is locked", "unlock it"]], "voiceover": True,
                     "entry": None},
@@ -1180,6 +1261,15 @@ class ReadinessTests(unittest.TestCase):
                  contextlib.redirect_stdout(StringIO()) as output:
                 self.assertEqual(remote.foreground_report("worker"), status)
             self.assertIn(words, output.getvalue())
+
+    def test_remote_foreground_reports_waiting_order(self):
+        response = {"mac": "Second", "problems": [], "condition": "released", "entry": None,
+                    "waiters": [{"owner": "old", "purpose": "ad hoc", "joinedAt": "first", "process": "running"},
+                                {"owner": "new", "purpose": "lane", "joinedAt": "second", "process": "unknown"}]}
+        with patch.object(remote, "ask", return_value=response), contextlib.redirect_stdout(StringIO()) as output:
+            self.assertEqual(remote.foreground_report("worker"), 0)
+        self.assertIn("foreground place 1: old for ad hoc, joined first", output.getvalue())
+        self.assertIn("foreground place 2: new for lane, joined second; process unverified", output.getvalue())
 
     def test_remote_foreground_refuses_when_healthy_ssh_and_screen_have_a_lease_needing_recovery(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "device-handoff.json"
