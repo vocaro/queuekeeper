@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Explicit fresh-provisioning GUI recipes can opt into `firstBoot: provisioned-desktop` for the reviewed native first-boot helper, protected service installation and attended guest-only runner staging. CLI first boot is unchanged, and neither variant enables automatic login or privacy grants. Scoped desktop diagnostics remain distinct from baseline qualification (vocaro/queuekeeper#586).
+
 - Isolated guest startup uses canonical macOS temporary paths; a remote receiver returns its receipt while sender input stays open and retains bounded startup output when no workload receipt exists (vocaro/queuekeeper#569).
 
 - Disconnected fresh-provisioning CLI lanes and operator recipes can explicitly agree on `systemKeychain: allow-system-records`; staged and disposable guest probes still refuse visible private keys outside System and unavailable classifications (vocaro/queuekeeper#569).

@@ -4393,6 +4393,16 @@ For a picker recipe, build and approve the qk-picker-2 artifact below first,
 then include `pickerArtifact` in the recipe before building this payload.
 The payload pins the complete root-owned picker bundle as well as the runner.
 
+For a newly restored, disconnected `fresh-provisioning` GUI profile on the
+supported macOS 27 setup path, the operator can explicitly add
+`"firstBoot": "provisioned-desktop"` to the private desktop recipe before
+reviewing its restore. This is the desktop form of the [native first-boot
+workflow](#provisioning-a-macos-27-command-line-guest-at-first-boot). It requires
+the approved protected `desktopService` and complete offline agent, Python and
+Xcode materials. The existing CLI option `firstBoot: provisioned` remains
+reserved for CLI recipes, and the desktop option cannot use the CLI System
+keychain exception. Use a fresh managed candidate, never a previously booted one.
+
 ```sh
 settings="$HOME/Library/Application Support/queuekeeper"
 mkdir -m 700 "$settings/tart-desktop-service"
@@ -4413,8 +4423,35 @@ Use the receiving Mac's normal `--prepare-bootstrap` plan and apply procedure.
 The plan refuses missing or changed artifacts and the registered preparation
 history binds the pair along with the approved Tart agent and other tools.
 
-During that explicitly attended, disconnected **guest** bootstrap, after the
-approved standard test account, root-owned Tart agent and Python are installed,
+For `provisioned-desktop`, apply the reviewed bootstrap plan on the receiver's
+operator console. The same native guest window provisions the synthetic local
+administrator. Open **Install Queuekeeper CLI.command** in the guest's
+read-only bootstrap share. Its desktop variant pins both service files in
+addition to the tools and installs the protected broker with the approved
+Python executable after authenticating the standard account. Choose a new
+synthetic password for `qk-test` at the guest-only, no-echo prompt and remember
+it for the attended desktop login. There is no automatic login. Review
+vendor license and any guest system administration prompts yourself. No
+privacy permission is granted by the installer. The administrator's temporary
+setup password is rotated by the same verified mechanism used by CLI first
+boot, and the guest shuts down. An uncertain or interrupted installation
+refuses; restore a new candidate if the service was partially installed.
+
+The subsequent `--prepare-runner` apply for an explicitly provisioned desktop
+profile also requires the receiver's operator console. It starts the guest
+with a visible window, the isolated data link and no host clipboard, audio,
+USB or shared folders. Log in to the dedicated `qk-test` using its guest-only
+password. For Books, open the system Books app within that synthetic login if
+requested for the read-only diagnostic. The protected broker waits up to five
+minutes for scoped console observations and, where available, the Books Account
+menu indicator. It reports `desktopStartingConditions` and sanitized
+`desktopDiagnostics` even if fresh-provisioning subsequently refuses. This
+attended staging is an experiment; it never approves a profile or changes the
+independent qualification and native workload guards. A qualified CLI profile
+and ordinary headless GUI probe retain their previous behavior.
+
+For the manual path, during the explicitly attended, disconnected **guest**
+bootstrap, after the approved standard test account, root-owned Tart agent and Python are installed,
 verify the payload and installer hashes against the reviewed plan from the
 read-only bootstrap share. Inside the disposable guest, invoke the installer
 with its reviewed payload SHA-256. The following example uses the actual

@@ -59,13 +59,17 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                     raise ValueError()
             elif phase == "attended":
                 expected = keys | {"materials"}
-                if recipe.get("firstBoot") == "provisioned":
+                if recipe.get("firstBoot") in ("provisioned", "provisioned-desktop"):
                     expected |= {"firstBoot"}
                     first_boot = event.get("firstBoot")
                     if (index != 1 or not isinstance(first_boot, dict) or set(first_boot) != {"version", "sourceSha256"}
                             or first_boot["version"] not in (tart_first_boot.HISTORICAL_VERSION, tart_first_boot.FIRST_BOOT_VERSION)
                             or not host.provisioning_id(first_boot["sourceSha256"])
                             or tart_bootstrap.CLI_INSTALLER not in event["materials"]):
+                        raise ValueError()
+                    desktop = recipe.get("firstBoot") == "provisioned-desktop"
+                    if (desktop != (tart_bootstrap.DESKTOP_FIRST_BOOT in event["materials"])
+                            or desktop and first_boot["version"] != tart_first_boot.FIRST_BOOT_VERSION):
                         raise ValueError()
                     rotation = first_boot["version"] == tart_first_boot.FIRST_BOOT_VERSION
                     if rotation != (tart_bootstrap.ROTATION_SOURCE in event["materials"]):
@@ -77,6 +81,8 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                         if event["materials"].get(tart_bootstrap.ROTATION_GENERATION) != {
                                 "sha256": hashlib.sha256(binding).hexdigest(), "size": len(binding)}:
                             raise ValueError()
+                elif tart_bootstrap.DESKTOP_FIRST_BOOT in event["materials"]:
+                    raise ValueError()
                 if set(event) != expected or not materials_valid(event["materials"]):
                     raise ValueError()
                 materials = event["materials"]
