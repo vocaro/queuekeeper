@@ -281,6 +281,15 @@ elif name == 'desktop-python':
     assert args[:2] == ['-I','-S'] and pathlib.Path(args[2]).name == 'install-desktop.py' and args[3]=='install'
     assert pathlib.Path(args[4]).name == 'desktop-service.json'
     if os.environ.get('FIXTURE_DESKTOP_FAIL') == 'yes': sys.exit(2)
+elif name == 'xcodebuild':
+    if args == ['-license'] and os.environ.get('FIXTURE_LICENSE_FAIL') == 'yes': sys.exit(2)
+    if args == ['-runFirstLaunch'] and os.environ.get('FIXTURE_FIRST_LAUNCH_FAIL') == 'yes': sys.exit(2)
+    if args == ['-checkFirstLaunchStatus'] and os.environ.get('FIXTURE_FIRST_LAUNCH_UNCONFIRMED') == 'yes': sys.exit(2)
+elif name == 'codesign':
+    if '--deep' in args:
+        assert '--verify' in args and '--strict' in args
+        assert args[args.index('-R')+1] == 'anchor apple and identifier "com.apple.dt.Xcode"'
+        if os.environ.get('FIXTURE_XCODE_SIGNATURE_FAIL') == 'yes': sys.exit(2)
 elif name == 'swiftc':
     shutil.copy2(r/'stubs/rotate-admin', pathlib.Path(args[-1]))
 elif name == 'rotate-admin':
@@ -351,7 +360,20 @@ elif name == 'launchctl':
             denied = run(FIXTURE_AUTOLOGIN_UNKNOWN='yes')
             self.assertNotEqual(denied.returncode, 0, denied.stderr)
             self.assertFalse(journal.exists())
-            first = run(FIXTURE_CREATE_ACCOUNT='no')
+            interrupted = run(FIXTURE_LICENSE_FAIL='yes')
+            self.assertNotEqual(interrupted.returncode, 0, interrupted.stderr)
+            self.assertEqual((journal / 'state').read_text().strip(), 'license-ready')
+            self.assertTrue(xcode.is_dir())
+            self.assertFalse(account.exists())
+            self.assertNotEqual(run(FIXTURE_CHOICE='2').returncode, 0)
+            self.assertNotEqual(run('--resume-standard-account').returncode, 0)
+            self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_XCODE_SIGNATURE_FAIL='yes').returncode, 0)
+            self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_FIRST_LAUNCH_FAIL='yes').returncode, 0)
+            self.assertEqual((journal / 'state').read_text().strip(), 'license-ready')
+            self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_FIRST_LAUNCH_UNCONFIRMED='yes').returncode, 0)
+            self.assertEqual((journal / 'state').read_text().strip(), 'license-ready')
+            self.assertFalse(account.exists())
+            first = run(FIXTURE_CHOICE='1', FIXTURE_CREATE_ACCOUNT='no')
             self.assertNotEqual(first.returncode, 0, first.stderr)
             self.assertFalse(account.exists(), first.stderr)
             self.assertEqual((journal / 'state').read_text().strip(), 'tools-ready')
@@ -418,8 +440,8 @@ elif name == 'launchctl':
             self.assertEqual((journal / 'state').read_text().strip(), 'completed')
             operations = log.read_text()
             self.assertEqual(operations.count('xip --expand'), 1)
-            self.assertEqual(operations.count('xcodebuild -license'), 1)
-            self.assertEqual(operations.count('xcodebuild -runFirstLaunch'), 1)
+            self.assertEqual(operations.count('xcodebuild -license'), 4)
+            self.assertEqual(operations.count('xcodebuild -runFirstLaunch'), 3)
             self.assertEqual(operations.count('shutdown -h now'), 1)
             self.assertLess(operations.index('sysadminctl -autologin off'), operations.index('xip --expand'))
             self.assertLess(operations.rindex('sysadminctl -autologin status'), operations.index('shutdown -h now'))

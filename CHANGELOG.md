@@ -24,6 +24,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 - Rejected Tart runner staging reports the validated scoped diagnostic facts in `refusalDiagnostics` without qualifying the baseline (vocaro/queuekeeper#569).
 
+- Attended guest installers checkpoint the reviewed Xcode archive installation separately from interactive licensing and verified first launch. Reopen the same Finder launcher to retry interrupted licensing without repeating extraction (vocaro/queuekeeper#586).
+
 - New native CLI guest setup uses the disposable password `queuekeeper`; the offline installer must rotate it, verify the replacement and protect its proof before qualification (vocaro/queuekeeper#569).
 
 - Tart CLI qualification and workloads find the installed guest Python before the older macOS system Python shim (vocaro/queuekeeper#569).

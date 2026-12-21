@@ -4056,11 +4056,16 @@ on success. It never accepts a license for the operator. If macOS requests guest
 administration approval, review it personally. The installer reports a prompt,
 timeout, authentication or command failure without relaying the password dialogue.
 
-New reviewed installers create a private root-owned continuity checkpoint in the
-same disposable guest. After the toolchain checkpoint, double-click **Install
-Queuekeeper CLI.command** again. The installer validates that checkpoint before
-showing the applicable recovery choice. Select `1` and Return to continue, or `2`
-and Return to cancel. It skips completed Python, Xcode extraction and licensing.
+New reviewed installers create private root-owned continuity checkpoints in the
+same disposable guest. If licensing or first launch was interrupted, double-click
+**Install Queuekeeper CLI.command** again. The installer verifies the completed
+Python installation and Xcode's Apple code signature, then offers to retry
+interactive licensing and first launch without repeating the archive extraction.
+After first launch is independently confirmed, the next checkpoint records a
+completed toolchain. Reopening the launcher validates the applicable checkpoint
+before offering recovery. Select `1` and Return to continue, or `2` and Return
+to cancel. Completed licensing, extraction and Python installation are skipped
+after that checkpoint.
 
 If no standard account exists, choose whether to retry secure creation or cancel
 and create a separate **Standard** `qk-test` in guest **Users & Groups** with a
@@ -4073,8 +4078,8 @@ positively identified account. If macOS asks whether Terminal may administer use
 review that guest-only permission prompt yourself; the automation waits up to five
 minutes, never grants consent and never retries automatically. A changed account,
 conflicting RPC artifact, missing or mismatched checkpoint refuses. An interrupted
-installer before the successful toolchain checkpoint cannot prove completed setup;
-inspect it or restore a new candidate. A completed checkpoint asks the operator to
+installer interrupted before the completed archive-install checkpoint cannot prove
+its toolchain materials were installed; inspect it or restore a new candidate. A completed checkpoint asks the operator to
 shut down normally. For Terminal users the same explicit options are `--resume` and
 `--resume-standard-account`. No shell command is required when using the launcher.
 Do not widen permissions, connect the guest, or use a checkpoint from another setup.

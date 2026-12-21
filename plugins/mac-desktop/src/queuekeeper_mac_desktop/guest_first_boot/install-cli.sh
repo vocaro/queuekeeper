@@ -71,6 +71,11 @@ if [[ $mode == start && ( -e $journal || -L $journal ) ]]; then
     # additional command, clipboard or guest automation is required.
     verify_checkpoint
     case $(/bin/cat "$journal/state") in
+        license-ready)
+            echo 'Python and the reviewed Xcode archive installation are complete. Licensing or first launch did not finish.'
+            echo '1: retry Xcode licensing and first launch. 2: cancel.'
+            continuation=--resume
+            ;;
         tools-ready)
             if account_absent; then
                 echo 'Python and Xcode are complete. No local qk-test account is present.'
@@ -155,23 +160,39 @@ with subprocess.Popen(["/usr/bin/xip", "--expand", sys.argv[1]], start_new_sessi
 QK_XIP_PY
     [[ -d Xcode.app && ! -L Xcode.app && ! -e /Applications/Xcode.app ]]
     /bin/mv Xcode.app /Applications/Xcode.app
-    xcode=/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild
-    "$xcode" -version
-    echo 'Review and accept Xcode license terms yourself if you agree. A refusal stops setup.'
-    "$xcode" -license
-    "$xcode" -runFirstLaunch
     cd /
     /bin/rm -rf "$stage"
     stage=''
-    checkpoint tools-ready
+    checkpoint license-ready
 else
     verify_checkpoint
 fi
 phase=$(/bin/cat "$journal/state")
-[[ $phase == tools-ready || $phase == account-ready ]] || refuse 'toolchain installation did not complete its checkpoint; restore a new candidate'
 python=/usr/local/bin/python3
+xcode_app=/Applications/Xcode.app
+xcode="$xcode_app/Contents/Developer/usr/bin/xcodebuild"
+if [[ $phase == license-ready && $mode != --resume-standard-account ]]; then
+    account_absent && [[ -d $xcode_app && ! -L $xcode_app && -f $xcode && ! -L $xcode &&
+                         ! -e $agent && ! -L $agent && ! -e $daemon && ! -L $daemon ]] ||
+        refuse 'the reviewed toolchain checkpoint has incompatible guest state'
+    "$python" -I -B -c 'import sys; assert sys.version_info >= (3, 14)' ||
+        refuse 'the checkpointed Python installation is unavailable'
+    /usr/bin/codesign --verify --strict --deep -R 'anchor apple and identifier "com.apple.dt.Xcode"' "$xcode_app" ||
+        refuse 'the checkpointed Xcode app does not have its expected valid Apple signature'
+    "$xcode" -version || refuse 'the checkpointed Xcode executable is unavailable'
+    echo 'Review and accept Xcode license terms yourself if you agree.'
+    "$xcode" -license </dev/tty ||
+        refuse 'Xcode licensing did not finish; reopen this launcher to retry the reviewed license phase'
+    "$xcode" -runFirstLaunch ||
+        refuse 'Xcode first launch did not finish; reopen this launcher to retry the reviewed license phase'
+    "$xcode" -checkFirstLaunchStatus ||
+        refuse 'Xcode first launch is incomplete; reopen this launcher to retry the reviewed license phase'
+    checkpoint tools-ready
+    phase=tools-ready
+fi
+[[ $phase == tools-ready || $phase == account-ready ]] || refuse 'toolchain installation did not complete its checkpoint; restore a new candidate'
 "$python" -I -B -c 'import sys; assert sys.version_info >= (3, 14)'
-/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -checkFirstLaunchStatus || refuse 'Xcode first launch is incomplete; inspect it before continuing'
+"$xcode" -checkFirstLaunchStatus || refuse 'Xcode first launch is incomplete; inspect it before continuing'
 if [[ $phase == tools-ready && $mode != --resume-standard-account ]]; then
     account_absent || refuse 'qk-test may have been partially created; review or reset its password in guest Users & Groups, then reopen the launcher or use --resume-standard-account'
     echo 'Creating the standard guest account. macOS may ask whether guest Terminal can administer other users.'
