@@ -18,6 +18,10 @@ CLI_INSTALLER = "install-cli.sh"
 CLI_SOURCE = Path(__file__).with_name("guest_first_boot") / CLI_INSTALLER
 CLI_LAUNCHER = "Install Queuekeeper CLI.command"
 CLI_LAUNCHER_SOURCE = CLI_SOURCE.with_name(CLI_LAUNCHER)
+ROTATION_SOURCE = "rotate-admin.swift"
+ROTATION_GENERATION = "qk-admin-setup-generation"
+ROTATION_RECEIPT = "/Library/Application Support/Queuekeeper/qk-admin-rotation-v1"
+ROTATION_POLICY = "guest-admin-rotation-v1"
 COPY_KEY = "copy-companion"
 COPY_BINARY = tart_guest_copy.NAME
 COPY_LAUNCHER = "Enable Queuekeeper Copy.command"
@@ -92,7 +96,7 @@ def identity(info):
 
 def cli_installer(files):
     """Bind the guest-side command to the exact reviewed offline artifacts."""
-    names = (*FILES.values(), DAEMON_NAME)
+    names = (*FILES.values(), DAEMON_NAME, ROTATION_SOURCE, ROTATION_GENERATION)
     if any(name not in files for name in names):
         raise ValueError("the CLI installer needs all three approved offline artifacts")
     checksums = "\n".join(f"{files[name]['sha256']}  {name}" for name in names)
@@ -112,7 +116,13 @@ def copy_materials(entry):
     }
 
 
-def public(artifacts, *, cli=False):
+def rotation_generation(generation):
+    if not isinstance(generation, str) or not re.fullmatch("[0-9a-f]{64}", generation):
+        raise ValueError("native setup requires the reviewed restored generation")
+    return (generation + "\n").encode()
+
+
+def public(artifacts, *, cli=False, generation=None):
     if COPY_KEY in artifacts and not cli:
         raise ValueError("copy companion requires provisioned native CLI bootstrap")
     files = {ALL_FILES[key]: {"sha256": entry["sha256"], "size": entry["size"]}
@@ -120,6 +130,10 @@ def public(artifacts, *, cli=False):
                  DAEMON_NAME: {"sha256": hashlib.sha256(DAEMON).hexdigest(), "size": len(DAEMON)}
              }
     if cli:
+        rotation = CLI_SOURCE.with_name(ROTATION_SOURCE).read_bytes()
+        files[ROTATION_SOURCE] = {"sha256": hashlib.sha256(rotation).hexdigest(), "size": len(rotation)}
+        binding = rotation_generation(generation)
+        files[ROTATION_GENERATION] = {"sha256": hashlib.sha256(binding).hexdigest(), "size": len(binding)}
         installer = cli_installer(files)
         files[CLI_INSTALLER] = {"sha256": hashlib.sha256(installer).hexdigest(), "size": len(installer)}
         launcher = cli_launcher(files[CLI_INSTALLER]["sha256"])
@@ -134,7 +148,7 @@ def public(artifacts, *, cli=False):
 
 def valid_public(value):
     if (not isinstance(value, dict) or not {FILES["agent"], DAEMON_NAME} <= set(value)
-            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER, CLI_LAUNCHER} | COPY_FILES):
+            <= set(ALL_FILES.values()) | {DAEMON_NAME, CLI_INSTALLER, CLI_LAUNCHER, ROTATION_SOURCE, ROTATION_GENERATION} | COPY_FILES):
         return False
     desktop = set(value) & set(DESKTOP_FILES.values())
     if desktop and desktop != set(DESKTOP_FILES.values()):
@@ -147,6 +161,9 @@ def valid_public(value):
         return False
     if set(value) & COPY_FILES and (not COPY_FILES <= set(value) or CLI_LAUNCHER not in value or CLI_INSTALLER not in value):
         return False
+    rotation = {ROTATION_SOURCE, ROTATION_GENERATION}
+    if set(value) & rotation and not rotation | {CLI_INSTALLER, CLI_LAUNCHER} <= set(value):
+        return False
     if CLI_INSTALLER in value:
         # Historical evidence pins the script bytes that were offered; a newer
         # toolkit may ship a revised script, so only require its CLI materials.
@@ -154,7 +171,7 @@ def valid_public(value):
     return CLI_LAUNCHER not in value
 
 
-def stage(artifacts, directory, *, cli=False):
+def stage(artifacts, directory, *, cli=False, generation=None):
     """Copy verified bytes into an exclusive, otherwise empty private directory."""
     if COPY_KEY in artifacts and not cli:
         raise ValueError("copy companion requires provisioned native CLI bootstrap")
@@ -180,7 +197,14 @@ def stage(artifacts, directory, *, cli=False):
             tart_guest_copy.verify_executable(destination)
     (directory / DAEMON_NAME).write_bytes(DAEMON)
     if cli:
-        installer = cli_installer(public({key: entry for key, entry in artifacts.items() if key != COPY_KEY}))
+        rotation = CLI_SOURCE.with_name(ROTATION_SOURCE).read_bytes()
+        (directory / ROTATION_SOURCE).write_bytes(rotation)
+        binding = rotation_generation(generation)
+        (directory / ROTATION_GENERATION).write_bytes(binding)
+        files = public({key: entry for key, entry in artifacts.items() if key != COPY_KEY})
+        files[ROTATION_SOURCE] = {"sha256": hashlib.sha256(rotation).hexdigest(), "size": len(rotation)}
+        files[ROTATION_GENERATION] = {"sha256": hashlib.sha256(binding).hexdigest(), "size": len(binding)}
+        installer = cli_installer(files)
         with (directory / CLI_INSTALLER).open("xb") as stream:
             stream.write(installer)
         launcher = directory / CLI_LAUNCHER

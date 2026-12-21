@@ -72,6 +72,7 @@ if [[ $mode == start && ( -e $journal || -L $journal ) ]]; then
             echo '1: continue the remaining reviewed RPC installation. 2: cancel.'
             continuation=--resume
             ;;
+        rotating-admin) refuse 'administrator password rotation may have started; restore a new candidate rather than guessing credentials' ;;
         completed) refuse 'setup already completed; shut down the guest normally' ;;
         *) refuse 'toolchain did not complete its checkpoint; inspect the failure or restore a new candidate' ;;
     esac
@@ -309,6 +310,25 @@ if ! /bin/launchctl print system/org.queuekeeper.tart-guest-rpc >/dev/null 2>&1;
     /bin/launchctl bootstrap system "$daemon"
 fi
 /bin/launchctl print system/org.queuekeeper.tart-guest-rpc >/dev/null
+# Rotate only after every other reviewed phase succeeds. A partial rotation
+# cannot be resumed using the known password. Never store the replacement.
+generation=$(/bin/cat "$media/qk-admin-setup-generation")
+[[ $generation =~ ^[[:xdigit:]]{64}$ ]] || refuse 'invalid reviewed setup generation'
+receipt="$agent_directory/qk-admin-rotation-v1"
+[[ ! -e $receipt && ! -L $receipt ]] || refuse 'unexpected existing administrator rotation proof'
+checkpoint rotating-admin
+echo 'Rotating and verifying the disposable guest administrator password.'
+stage=$(/usr/bin/mktemp -d /private/tmp/qk-cli-rotation.XXXXXXXX)
+swiftc=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc
+"$swiftc" "$media/rotate-admin.swift" -o "$stage/rotate-admin" || refuse 'administrator rotation helper could not compile; restore a new candidate'
+rotation=$("$stage/rotate-admin" "$admin") || refuse 'administrator password rotation or verification refused; restore a new candidate'
+[[ $rotation == qk-admin-rotation-verified-v1 ]] || refuse 'administrator password rotation did not produce verified success; restore a new candidate'
+temporary=$(/usr/bin/mktemp "$agent_directory/rotation.XXXXXXXX")
+printf '%s\n' "$rotation" "$installer_digest" "$admin" "$generation" > "$temporary"
+/bin/chmod 0444 "$temporary"
+/bin/ln "$temporary" "$receipt"
+/bin/rm "$temporary"
+[[ ! -L $receipt && $(/usr/bin/stat -f '%u:%g:%Lp:%l' "$receipt") == 0:0:444:1 ]] || refuse 'administrator rotation proof could not be protected'
 checkpoint completed
 echo 'Offline preparation completed; shutting down the disposable guest.'
 /sbin/shutdown -h now

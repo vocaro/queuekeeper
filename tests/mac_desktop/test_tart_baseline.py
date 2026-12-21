@@ -1,5 +1,6 @@
 """All Tart baseline commands, images and guests here are synthetic."""
 import contextlib
+import hashlib
 import json
 import os
 import plistlib
@@ -566,9 +567,19 @@ class Baseline(PrivateMac):
         self.assertEqual(host.environment_reservations(4), (set(), False))
         self.assertIn("never-booted", self.plan(template=candidate, bootstrap=True)["reason"])
         self.assertEqual(self.plan(template=candidate, stage=True)["action"], "stage")
+        missing = json.loads(json.dumps(origin))
+        del missing["bootstrapArtifacts"][tart_bootstrap.ROTATION_SOURCE]
+        missing["freshProvisioning"]["events"][-1]["materials"] = missing["bootstrapArtifacts"]
+        with self.assertRaisesRegex(ValueError, "history"):
+            tart_provisioning.verify(missing, self.registry.parent, self.recipe, self.installation,
+                                     self.baselines.inspect(self.installation, candidate))
         # Existing native-first-boot evidence predates the optional Finder launcher.
         historical = json.loads(json.dumps(origin))
         del historical["bootstrapArtifacts"][tart_bootstrap.CLI_LAUNCHER]
+        del historical["bootstrapArtifacts"][tart_bootstrap.ROTATION_SOURCE]
+        del historical["bootstrapArtifacts"][tart_bootstrap.ROTATION_GENERATION]
+        del historical["setupCredentialPolicy"]
+        historical["freshProvisioning"]["events"][-1]["firstBoot"]["version"] = tart_first_boot.HISTORICAL_VERSION
         historical["freshProvisioning"]["events"][-1]["materials"] = historical["bootstrapArtifacts"]
         proof, materials = tart_provisioning.verify(historical, self.registry.parent, self.recipe, self.installation,
                                                     self.baselines.inspect(self.installation, candidate))
@@ -577,6 +588,59 @@ class Baseline(PrivateMac):
         incomplete = dict(event["materials"])
         del incomplete[tart_bootstrap.CLI_INSTALLER]
         self.assertFalse(tart_bootstrap.valid_public(incomplete))
+        other = self.baselines.plan({"profile": "other-profile", "ipsw": None, "template": candidate})
+        self.assertIn("original profile", other["reason"])
+        del self.recipe["firstBoot"]
+        self.recipe["contract"]["mode"] = host.STRICT_MODE
+        self.recipe.update(accountState="pre-consent", guiGrants=[])
+        self.approve()
+        self.assertIn("reviewed native fresh-provisioning recipe", self.plan(template=candidate)["reason"])
+
+    def test_strict_import_refuses_reserved_native_admin_without_provenance(self):
+        self.baselines.check_strict_import_admin(lambda *args: "absent")
+        for result in ("present", "", "unknown"):
+            with self.subTest(result=result), self.assertRaisesRegex(ValueError, "strict imports"):
+                self.baselines.check_strict_import_admin(lambda *args: result)
+
+    def test_rotation_receipt_is_bound_to_the_reviewed_installer_and_local_admin(self):
+        guid = "11111111-1111-1111-1111-111111111111"
+        binding = tart_bootstrap.rotation_generation("f" * 64)
+        material = {tart_bootstrap.CLI_INSTALLER: {"sha256": "a" * 64},
+                    tart_bootstrap.ROTATION_GENERATION: {"sha256": hashlib.sha256(binding).hexdigest(),
+                                                         "size": len(binding)}}
+        receipt = tart_bootstrap.ROTATION_RECEIPT
+        directory = str(Path(receipt).parent)
+        commands = {
+            ("/bin/test", "!", "-L", directory): "",
+            ("/bin/test", "!", "-L", receipt): "",
+            ("/bin/test", "-d", directory): "",
+            ("/bin/test", "-f", receipt): "",
+            ("/usr/bin/stat", "-f", "%u:%g:%Lp", directory): "0:0:755",
+            ("/usr/bin/stat", "-f", "%u:%g:%Lp:%l", receipt): "0:0:444:1",
+            ("/usr/bin/dscl", ".", "-read", "/Users/qk-admin", "GeneratedUID"): "GeneratedUID: " + guid,
+            ("/usr/bin/id", "-u", "qk-admin"): "501",
+            ("/usr/bin/id", "-Gn", "qk-admin"): "staff admin",
+            ("/bin/cat", receipt): "qk-admin-rotation-verified-v1\n" + "a" * 64 + "\n" + guid + "\n" + "f" * 64,
+        }
+        self.baselines.check_admin_rotation(lambda *args: commands[args], material)
+        for command, bad in (
+            (("/bin/cat", receipt), ""),
+            (("/bin/cat", receipt), "qk-admin-rotation-verified-v1\n" + "b" * 64 + "\n" + guid + "\n" + "f" * 64),
+            (("/bin/cat", receipt), "qk-admin-rotation-verified-v1\n" + "a" * 64 + "\n" + guid + "\n" + "e" * 64),
+            (("/usr/bin/stat", "-f", "%u:%g:%Lp:%l", receipt), "502:20:444:1"),
+            (("/usr/bin/stat", "-f", "%u:%g:%Lp", directory), "0:0:777"),
+            (("/usr/bin/id", "-Gn", "qk-admin"), "staff"),
+        ):
+            with self.subTest(command=command, bad=bad):
+                values = dict(commands)
+                values[command] = bad
+                with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "rotation"):
+                    self.baselines.check_admin_rotation(lambda *args: values[args], material)
+        def absent(*args):
+            if args == ("/bin/cat", receipt): raise ValueError("absent")
+            return commands[args]
+        with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "rotation"):
+            self.baselines.check_admin_rotation(absent, material)
 
     def test_optional_copy_companion_is_reviewed_and_staged_only_for_native_setup(self):
         candidate, _ = self.provisioned_candidate()
@@ -1056,7 +1120,7 @@ class Baseline(PrivateMac):
             self.assertEqual(words[:2], ("exec", "qk-probe-fake"))
             if words[2] == "/usr/bin/true": return ""
             if words[2] == "/usr/bin/id": return "501" if words[3] == "-u" else "staff"
-            if words[2] == "/usr/bin/env": return "True"
+            if words[2] == "/usr/bin/env": return "absent" if "pwd.getpwnam" in words[-1] else "True"
             if words[2] == "/usr/bin/sw_vers": return "24E248" if words[3] == "-buildVersion" else "15.4"
             if words[2] == "/usr/bin/shasum": return self.recipe["runnerSha256"] + "  runner"
             if words[2].endswith("/xcodebuild"): return "Xcode 16.3\nBuild version 16E140"
@@ -1093,7 +1157,7 @@ class Baseline(PrivateMac):
             self.assertEqual(words[:2], ('exec', 'qk-probe-fake'))
             if words[2] == '/usr/bin/true': return ''
             if words[2] == '/usr/bin/id': return '501' if words[3] == '-u' else 'staff'
-            if words[2] == '/usr/bin/env': return 'True'
+            if words[2] == '/usr/bin/env': return 'absent' if 'pwd.getpwnam' in words[-1] else 'True'
             if words[2] == '/usr/bin/sw_vers': return '24E248' if words[3] == '-buildVersion' else '15.4'
             if words[2] == '/usr/bin/shasum': return recipe['runnerSha256'] + '  runner'
             if words[2].endswith('/xcodebuild'): return 'Xcode 16.3\nBuild version 16E140'
@@ -1135,7 +1199,7 @@ class Baseline(PrivateMac):
 
         def guest(installation, *words, **kwargs):
             if words[2] == "/usr/bin/id": return "501" if words[3] == "-u" else "staff"
-            if words[2] == "/usr/bin/env": return "True"
+            if words[2] == "/usr/bin/env": return "absent" if "pwd.getpwnam" in words[-1] else "True"
             if words[2] == "/usr/bin/sw_vers": return "24E248" if words[3] == "-buildVersion" else "15.4"
             if words[2] == "/usr/bin/shasum": return recipe["runnerSha256"] + "  runner"
             if words[2] == "/usr/bin/otool": return "runner:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"

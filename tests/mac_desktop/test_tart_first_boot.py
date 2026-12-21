@@ -192,8 +192,9 @@ class FirstBoot(unittest.TestCase):
             agent = root / 'Queuekeeper' / 'tart-guest-agent'
             daemon = root / 'LaunchDaemons' / tart_bootstrap.DAEMON_NAME
             daemon.parent.mkdir()
-            for file in (*tart_bootstrap.FILES.values(), tart_bootstrap.DAEMON_NAME):
+            for file in (*tart_bootstrap.FILES.values(), tart_bootstrap.DAEMON_NAME, tart_bootstrap.ROTATION_SOURCE):
                 (media / file).write_text('fixture ' + file)
+            (media / tart_bootstrap.ROTATION_GENERATION).write_text('f' * 64 + '\n')
             files = {p.name: {'sha256': hashlib.sha256(p.read_bytes()).hexdigest(), 'size': p.stat().st_size} for p in media.iterdir()}
             script = tart_bootstrap.cli_installer(files).decode()
             installer = media / tart_bootstrap.CLI_INSTALLER
@@ -244,6 +245,11 @@ elif name == 'python3':
         sys.stdin.read()
         if os.environ.get('FIXTURE_CREATE_ACCOUNT','yes') == 'yes': account.touch()
         sys.exit(1)
+elif name == 'swiftc':
+    shutil.copy2(r/'stubs/rotate-admin', pathlib.Path(args[-1]))
+elif name == 'rotate-admin':
+    if os.environ.get('FIXTURE_ROTATION_FAIL') == 'yes': sys.exit(2)
+    print('qk-admin-rotation-verified-v1')
 elif name == 'sudo': sys.exit(0 if os.environ.get('FIXTURE_AUTH') == 'yes' else 1)
 elif name == 'createhomedir': (r/'home').mkdir(exist_ok=True)
 elif name == 'install':
@@ -265,8 +271,9 @@ elif name == 'launchctl':
                 '/usr/bin/xip': 'xip', '/usr/local/bin/python3': 'python3', '/usr/bin/sudo': 'sudo',
                 '/usr/sbin/createhomedir': 'createhomedir', '/usr/bin/codesign': 'codesign', '/usr/bin/install': 'install',
                 '/bin/launchctl': 'launchctl', '/sbin/shutdown': 'shutdown', '/usr/bin/su': 'su',
+                '/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc': 'swiftc',
             }
-            for name in {*replacements.values(), 'xcodebuild'}:
+            for name in {*replacements.values(), 'xcodebuild', 'rotate-admin'}:
                 host_isolation.executable(stubs / name, fixture.replace('#!/usr/bin/env python3', '#!' + sys.executable, 1))
             for original, name in sorted(replacements.items(), key=lambda pair: -len(pair[0])):
                 script = script.replace(original, str(stubs / name))
@@ -275,7 +282,8 @@ elif name == 'launchctl':
                                           ('/Applications/Xcode.app', str(xcode)), ('/Users/qk-test', str(home)),
                                           ('/Library/Application Support/Queuekeeper', str(agent.parent)),
                                           ('/Library/LaunchDaemons', str(daemon.parent)),
-                                          ('/private/tmp/qk-cli-xcode.XXXXXXXX', str(root / 'xcode.XXXXXXXX'))):
+                                          ('/private/tmp/qk-cli-xcode.XXXXXXXX', str(root / 'xcode.XXXXXXXX')),
+                                          ('/private/tmp/qk-cli-rotation.XXXXXXXX', str(root / 'rotation.XXXXXXXX'))):
                 script = script.replace(original, substitute)
             script = script.replace('/dev/tty', str(root / 'choice'))
             installer.write_text(script)
@@ -322,8 +330,23 @@ elif name == 'launchctl':
             agent.write_text('tampered fixture agent')
             self.assertNotEqual(run('--resume').returncode, 0)
             agent.write_bytes((media / 'tart-guest-agent').read_bytes())
+            receipt = agent.parent / 'qk-admin-rotation-v1'
+            failed = run(FIXTURE_CHOICE='1', FIXTURE_ROTATION_FAIL='yes')
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual((journal / 'state').read_text().strip(), 'rotating-admin')
+            self.assertFalse(receipt.exists())
+            self.assertNotIn('shutdown -h now', log.read_text())
+            self.assertNotEqual(run('--resume').returncode, 0)
+            self.assertNotEqual(run(FIXTURE_CHOICE='1').returncode, 0)
+            # Restore the synthetic pre-rotation checkpoint for a separate
+            # success case. Production never resets this checkpoint.
+            (journal / 'state').write_text('account-ready\n')
             result = run(FIXTURE_CHOICE='1')
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(receipt.read_text().splitlines(), [
+                'qk-admin-rotation-verified-v1', hashlib.sha256(installer.read_bytes()).hexdigest(),
+                '11111111-1111-1111-1111-111111111111', 'f' * 64])
+            self.assertEqual(receipt.stat().st_mode & 0o777, 0o444)
             self.assertTrue(home.is_dir())
             self.assertEqual(agent.read_bytes(), (media / 'tart-guest-agent').read_bytes())
             self.assertEqual((journal / 'state').read_text().strip(), 'completed')
@@ -333,6 +356,22 @@ elif name == 'launchctl':
             self.assertEqual(operations.count('xcodebuild -runFirstLaunch'), 1)
             self.assertEqual(operations.count('shutdown -h now'), 1)
             self.assertIn('sudo -u qk-admin ', operations)
+
+    def test_native_rotation_uses_verified_directory_results_and_random_secret(self):
+        if platform.system() != "Darwin":
+            self.skipTest("OpenDirectory requires macOS")
+        source = first_boot.SOURCE.with_name(tart_bootstrap.ROTATION_SOURCE)
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "synthetic-rotation"
+            # Production code is type checked, never executed against the host.
+            subprocess.run(["/usr/bin/swiftc", "-typecheck", str(source)], check=True,
+                           timeout=host_isolation.stretched(120))
+            subprocess.run(["/usr/bin/swiftc", "-D", "QK_TEST_ROTATION", str(source), "-o", str(executable)],
+                           check=True, timeout=host_isolation.stretched(120))
+            result = subprocess.run([str(executable)], check=True, capture_output=True,
+                                    timeout=host_isolation.stretched(10))
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(result.stderr, b"")
 
     def test_copy_wire_uses_bounded_fragmented_transport_without_clipboard(self):
         if int(platform.mac_ver()[0].split(".")[0] or 0) < 27:

@@ -1635,10 +1635,15 @@ and ad-hoc signs only that executable with the Virtualization entitlement requir
 by Apple. It checks the signature before reading metadata and discards the helper.
 The provider recognizes the first-boot option through actual Tart and OS capability
 checks, then leaves credentials and tool preparation to the operator within the guest.
-The native first-boot window keeps the generated administrator password in its
+The native first-boot window keeps the temporary administrator setup password in its
 private host-side controls. Its one-row toolbar reveals it in an anchored popover
 on demand, masks it on timeout and window or application deactivation, and clears
-it on termination. The operator may also explicitly type the credential, the
+it on termination. New native CLI first boot uses the disposable setup password; the reviewed
+installer changes it through local OpenDirectory to a random, discarded credential
+and verifies both the new password and rejection of the setup password. A root-owned
+read-only receipt binds the reviewed installer, restored generation and local admin record, and is
+required during staging, qualification and each fresh attempt. Interrupted rotation
+requires a new candidate. Earlier native first-boot proof remains valid. The operator may also explicitly type the credential, the
 reviewed installer command, or one bounded printable ASCII clipboard snippet
 through the owning `VZVirtualMachineView` only. The helper constructs the full
 ANSI key sequence before delivery, checks the supported host layout, live guest
@@ -1682,7 +1687,7 @@ challenge and a bounded acknowledgement/reply, and prompts the operator to press
 Command-C in the guest. The companion examines the guest pasteboard only during
 that one request, requires a changed `changeCount` and one plain-text item, and
 never writes a guest clipboard or installs a persistent service. The arm request carries a fresh salted exclusion digest, so the guest can refuse
-the generated credential before returning text without receiving its plaintext.
+the setup credential before returning text without receiving its plaintext.
 The host accepts only the matching reply while focus and identity still hold, checks
 the exclusion again and never reads its pasteboard in this path. Tests exercise the wire
 format, stale or mismatched replies, limits, cancellation predicates, compiled
