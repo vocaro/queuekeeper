@@ -4201,7 +4201,11 @@ produces an attended reason. A rejected scoped probe reports the validated
 or address-family counts in `refusalCategories` when a mount or address check
 refuses. A visible-private-key refusal can also report presence categories for
 the guest system, test login and other listed file keychains. It does not reveal
-key material or identifiers, and no refusal category qualifies the candidate. Review a fresh plan after resolving that step.
+key material or identifiers, and no refusal category qualifies the candidate.
+If the diagnostic cannot return validated categories, the result reports an
+allowlisted phase code in `keychainDiagnosticFailure`; no raw guest output is included.
+The compiler runs with a private home and cache; the diagnostic itself uses the
+reviewed standard guest account home. Unavailable or unlisted is inconclusive. Review a fresh plan after resolving that step.
 Reapplying the same installed runner is safe, and a different installed artifact
 or ready baseline is protected from replacement.
 

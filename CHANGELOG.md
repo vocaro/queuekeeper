@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Tart file-keychain refusal diagnostics use a private compiler environment and return a phase-only failure code if categories cannot be validated (vocaro/queuekeeper#569).
+
 - A refused Tart file-keychain observation can report scoped system, test-login and other keychain presence categories without key identifiers or material (vocaro/queuekeeper#569).
 
 - Rejected Tart runner staging reports the validated scoped diagnostic facts in `refusalDiagnostics` without qualifying the baseline (vocaro/queuekeeper#569).
