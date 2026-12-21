@@ -13,7 +13,8 @@ COPY_WIRE = SOURCE.with_name("copy_wire.swift")
 
 def source_digest():
     return hashlib.sha256(SOURCE.read_bytes() + b"\0" + COPY_WIRE.read_bytes()).hexdigest()
-FIRST_BOOT_VERSION = "native-first-boot-1"
+FIRST_BOOT_VERSION = "native-first-boot-2"
+HISTORICAL_VERSION = "native-first-boot-1"
 # The helper reads this exact version's standalone config layout and uses its
 # config.json POSIX lock. An unknown Tart layout is not an eligible candidate.
 TART_VERSION = "2.43.0"
@@ -59,7 +60,7 @@ def built(expected):
 
 
 def run(executable, candidate, materials):
-    """Only the helper's private UI holds the generated password; argv contains paths only."""
+    """The helper's argv contains paths only; the setup password is rotated in the guest."""
     log = executable.parent / "first-boot.log"
     stopped = "qk-first-boot-stopped-v1"
     cancelled = {"qk-first-boot-interrupted-stopped-v1", "qk-first-boot-not-started-v1"}

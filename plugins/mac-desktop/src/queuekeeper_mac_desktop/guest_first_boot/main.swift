@@ -1,5 +1,5 @@
 // An attended first boot of a pristine, operator-approved, standalone Tart VM.
-// Only this private native process sees the generated administrator password.
+// The disposable setup password is rotated inside the reviewed installer before testing.
 import AppKit
 import Carbon
 import Foundation
@@ -107,15 +107,7 @@ private struct GuestPressedKeys {
     }
 }
 
-private enum GuestPassword {
-    static let alphabet = Array("abcdefghjkmnpqrstuvwxyz23456789")
-    static let length = 30
-
-    static func generate() -> String {
-        var random = SystemRandomNumberGenerator()
-        return String((0..<length).map { _ in alphabet.randomElement(using: &random)! })
-    }
-}
+private let setupPassword = "queuekeeper"
 
 // Independently testable fail-closed predicate, shared by every delivery step.
 private struct TypingContext {
@@ -351,7 +343,7 @@ private final class CredentialControls: NSObject, NSPopoverDelegate {
         super.init()
         username.font = .systemFont(ofSize: 12, weight: .semibold)
         for (button, action, hint) in [
-            (reveal, #selector(toggle), "Show the private guest password for up to 15 seconds"),
+            (reveal, #selector(toggle), "Show the disposable setup password for up to 15 seconds; the installer rotates it before testing"),
             (typePassword, #selector(sendPassword), "Click the guest password field first. US or ABC keyboard; no submission."),
             (typeInstaller, #selector(sendInstaller), "Click the guest Terminal prompt first. Types the reviewed command without Return."),
             (paste, #selector(sendPaste), "Explicitly read one short plain-text host clipboard snippet and type it into the focused guest field."),
@@ -637,7 +629,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         view.virtualMachine = vm
         view.capturesSystemKeys = false
         guestView = view
-        let password = GuestPassword.generate()
+        let password = setupPassword
         let copyAvailable = ["qk-guest-copy", "Enable Queuekeeper Copy.command", "qk-guest-copy-source.json"].allSatisfy {
             FileManager.default.fileExists(atPath: materials.appendingPathComponent($0).path)
         }
@@ -670,6 +662,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
                                    styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                    backing: .buffered, defer: false)
         guestWindow.title = "Queuekeeper — disconnected guest setup"
+        guestWindow.subtitle = "Setup password: queuekeeper"
         guestWindow.contentView = content
         guestWindow.guestView = view
         guestWindow.toolbarView = controls.view
@@ -946,12 +939,8 @@ MainActor.assumeIsolated {
     precondition(events.map { $0.modifierFlags.contains(.shift) } == [true, true, true, false])
     precondition(events[1].characters == "!" && events[1].charactersIgnoringModifiers == "!")
     precondition(events.map { $0.modifierFlags.rawValue } == [0x20002, 0x20002, 0x20002, 0])
-    let password = GuestPassword.generate()
-    precondition(password.count == GuestPassword.length && password.allSatisfy { GuestPassword.alphabet.contains($0) })
-    let oldAlphabet = Set("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")
-    let newAlphabet = Set(GuestPassword.alphabet)
-    precondition(oldAlphabet.count == 57 && newAlphabet.count == GuestPassword.alphabet.count)
-    precondition(Double(GuestPassword.length) * log2(Double(newAlphabet.count)) >= 24 * log2(Double(oldAlphabet.count)))
+    let password = setupPassword
+    precondition(password == "queuekeeper")
     let revealWidth = (password as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)]).width
     precondition(revealWidth + 24 <= 320)
     for text in [installerCommand, "AaZz !@#\"", password] {

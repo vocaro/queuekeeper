@@ -1,4 +1,6 @@
 """Private host evidence for a freshly restored and supervised CLI baseline."""
+import hashlib
+
 from queuekeeper import offload_host as host
 from . import tart_host as tart, tart_bootstrap, tart_runner, tart_desktop_service, tart_first_boot
 
@@ -56,10 +58,20 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                     expected |= {"firstBoot"}
                     first_boot = event.get("firstBoot")
                     if (index != 1 or not isinstance(first_boot, dict) or set(first_boot) != {"version", "sourceSha256"}
-                            or first_boot["version"] != tart_first_boot.FIRST_BOOT_VERSION
+                            or first_boot["version"] not in (tart_first_boot.HISTORICAL_VERSION, tart_first_boot.FIRST_BOOT_VERSION)
                             or not host.provisioning_id(first_boot["sourceSha256"])
                             or tart_bootstrap.CLI_INSTALLER not in event["materials"]):
                         raise ValueError()
+                    rotation = first_boot["version"] == tart_first_boot.FIRST_BOOT_VERSION
+                    if rotation != (tart_bootstrap.ROTATION_SOURCE in event["materials"]):
+                        raise ValueError()
+                    if rotation != (origin.get("setupCredentialPolicy") == tart_bootstrap.ROTATION_POLICY):
+                        raise ValueError()
+                    if rotation:
+                        binding = tart_bootstrap.rotation_generation(event["before"])
+                        if event["materials"].get(tart_bootstrap.ROTATION_GENERATION) != {
+                                "sha256": hashlib.sha256(binding).hexdigest(), "size": len(binding)}:
+                            raise ValueError()
                 if set(event) != expected or not materials_valid(event["materials"]):
                     raise ValueError()
                 materials = event["materials"]

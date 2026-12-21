@@ -3946,12 +3946,22 @@ console using `--host here`, then apply its exact plan ID. The plan identifies
 the native helper source, generated CLI installer and Finder launcher by SHA-256
 alongside the three independently approved offline artifacts. Applying the reviewed plan starts the disconnected guest immediately. A
 single row above the guest displays the `qk-admin` username and setup actions.
-Click **Reveal Password** to view the private credential when needed, and
+Click **Reveal Password** to view the setup credential when needed, and
 **Hide Password** when done. It hides automatically after 15 seconds or when
 the window loses focus, and can be revealed again until the guest shuts down.
 The reveal stays open while you click into the guest to enter it manually.
-Keep the credential private. New credentials use lowercase letters and digits only,
-so automated password entry does not depend on Shift.
+New native CLI setups use the disposable setup password `queuekeeper`. It is
+valid only during attended setup. The installer replaces it with a strong
+unique random administrator password after all other installation steps,
+verifies the new credential and rejection of the old one, then discards it.
+The guest must shut down normally. Queuekeeper requires protected rotation
+evidence for the exact reviewed installer, restored generation and local account before staging,
+qualifying or running a workload. If rotation starts but fails or is
+interrupted, restore a new candidate. Earlier completed native setups retain
+their reviewed random-password provenance. New strict-import qualification
+reserves the native `qk-admin` account name for its managed fresh-provisioning
+profile; an imported copy with that account cannot substitute for reviewed
+native setup. Existing registered strict baselines keep their existing receipts.
 
 The same toolbar offers **Type Password**, **Type Installer Command** and
 **Paste** (the latter two are in **More** on a narrow window).
@@ -4000,7 +4010,7 @@ Select text in the guest, click **Copy** in Queuekeeper's host toolbar, then fol
 the status prompt to press **⌘C in the guest**. Only a subsequent fresh single-item
 plain-text clipboard change can be returned, within a short bounded request over
 the original VM's isolated socket. The host checks guest focus and identity before
-accepting up to 4096 UTF-8 bytes, rejects the current generated credential on both sides of the socket and does
+accepting up to 4096 UTF-8 bytes, rejects the current setup credential on both sides of the socket and does
 not read the host clipboard. A different or stale change, unsupported payload,
 connection failure or lost focus refuses the request. Copy can be repeated using
 a new explicit gesture. The companion has no clipboard access until armed and

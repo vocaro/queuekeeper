@@ -321,6 +321,22 @@ class Baselines:
         item = self.registry.find(data, ("tart", profile))
         plan = {"parentId": self.registry.parent, "profile": profile, "selection": selection,
                 "template": source, "storage": str(self.storage)}
+        source_origin = {}
+        if source and label(source) and not selection and self.origin_path(source).exists():
+            try:
+                path = self.origin_path(source)
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise ValueError()
+                source_origin = json.loads(path.read_text())
+                if not isinstance(source_origin, dict): raise ValueError()
+            except (OSError, ValueError):
+                return dict(plan, action="pending", reason="managed candidate provenance is unreadable")
+            if source_origin.get("setupCredentialPolicy") == tart_bootstrap.ROTATION_POLICY:
+                # A managed known-password candidate cannot be re-imported with
+                # different approvals or promoted through strict preparation.
+                if source_origin.get("profile") != profile:
+                    return dict(plan, action="pending", reason="setup-password candidate is bound to its original profile")
         if source in data.get("baselineQuarantines", {}):
             return dict(plan, action="pending", reason="the interrupted candidate is quarantined and cannot be qualified")
         try: recipe = recipe_at(self.registry.path.parent, profile)
@@ -329,6 +345,9 @@ class Baselines:
             return dict(plan, action="pending", reason="build and approve the current shipped CLI runner; the earlier observer is retired")
         plan["mode"] = host.environment_mode(recipe["contract"])
         fresh = plan["mode"] == host.FRESH_MODE
+        if source_origin.get("setupCredentialPolicy") == tart_bootstrap.ROTATION_POLICY and (
+                not fresh or recipe.get("firstBoot") != "provisioned"):
+            return dict(plan, action="pending", reason="setup-password candidate requires its reviewed native fresh-provisioning recipe")
         if fresh:
             plan.update(provisioningPolicy=tart_provisioning.policy(recipe))
             if request.get("prepare") or selection == "latest":
@@ -454,7 +473,7 @@ class Baselines:
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
                 try:
-                    files = tart_bootstrap.public(artifacts, cli="firstBoot" in plan)
+                    files = tart_bootstrap.public(artifacts, cli="firstBoot" in plan, generation=identity)
                     tart_desktop_service.verify_materials(recipe, files)
                 except ValueError as error:
                     return dict(plan, action="pending", reason=str(error))
@@ -464,7 +483,7 @@ class Baselines:
                 storage = self.tool.root if self.tool.root.exists() else self.registry.path.parent
                 if shutil.disk_usage(storage).free < required + (cost["diskGiB"] + placement["diskMarginGiB"]) * (1 << 30):
                     return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
-                reason = ("native first boot starts immediately on this Mac after apply; Command-V host text is enabled for this setup window and can be turned off in its toolbar; use the private guest administrator credential and open the reviewed CLI launcher or installer"
+                reason = ("native first boot starts immediately on this Mac after apply; Command-V host text is enabled for this setup window and can be turned off in its toolbar; use the disposable qk-admin setup password and open the reviewed CLI installer; successful password rotation is required before qualification"
                           if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished")
                 if tart_bootstrap.COPY_KEY in artifacts:
                     copy = artifacts[tart_bootstrap.COPY_KEY]
@@ -912,7 +931,7 @@ class Baselines:
             raise ValueError("apply attended bootstrap from the receiving Mac's operator console")
         artifacts = tart_bootstrap.approved(self.registry.path.parent, plan["profile"])
         native = "firstBoot" in plan
-        if tart_bootstrap.public(artifacts, cli=native) != plan["artifacts"]:
+        if tart_bootstrap.public(artifacts, cli=native, generation=plan["baselineId"]) != plan["artifacts"]:
             raise ValueError("bootstrap artifact approval changed")
         origin = self.managed_origin(name, plan["profile"])
         if not origin or self.inspect(installation, name) != plan["baselineId"]:
@@ -931,9 +950,16 @@ class Baselines:
             data["baselineSetups"][name]["bootstrapDirectory"] = identity
         uncertain = False
         try:
-            tart_bootstrap.stage(artifacts, path, cli=native)
             if native:
-                names = {tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER}
+                origin = dict(origin, setupCredentialPolicy=tart_bootstrap.ROTATION_POLICY)
+                self.write_origin(name, origin)
+                origin = self.managed_origin(name, plan["profile"])
+                if not origin or origin.get("setupCredentialPolicy") != tart_bootstrap.ROTATION_POLICY:
+                    raise ValueError("native credential policy could not be recorded")
+            tart_bootstrap.stage(artifacts, path, cli=native, generation=plan["baselineId"])
+            if native:
+                names = {tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER,
+                         tart_bootstrap.ROTATION_SOURCE, tart_bootstrap.ROTATION_GENERATION}
                 names.update(tart_bootstrap.COPY_FILES & set(plan["artifacts"]))
                 for filename in names:
                     staged = path / filename
@@ -1021,6 +1047,52 @@ with left, right:
             raise ValueError("guest runner artifact digest differs from the approved recipe")
         return data
 
+    def check_strict_import_admin(self, guest):
+        # A strict import has no trustworthy native setup provenance. Reserve
+        # the native administrator name for its managed fresh-provisioning path.
+        # Even a copy renamed outside the managed inventory cannot qualify
+        # through strict import while that account is present.
+        check = """import pwd
+try:
+    pwd.getpwnam("qk-admin")
+except KeyError:
+    print("absent")
+else:
+    print("present")
+"""
+        if guest(*tart_runner.GUEST_PYTHON, "-c", check) != "absent":
+            raise ValueError("strict imports cannot use the reserved native qk-admin account; use its reviewed fresh-provisioning profile")
+
+    def check_admin_rotation(self, guest, materials):
+        """A standard guest can read, but cannot create or replace, this root proof."""
+        receipt = tart_bootstrap.ROTATION_RECEIPT
+        directory = str(Path(receipt).parent)
+        try:
+            for path in (directory, receipt):
+                guest("/bin/test", "!", "-L", path)
+            guest("/bin/test", "-d", directory)
+            guest("/bin/test", "-f", receipt)
+            if (guest("/usr/bin/stat", "-f", "%u:%g:%Lp", directory) != "0:0:755"
+                    or guest("/usr/bin/stat", "-f", "%u:%g:%Lp:%l", receipt) != "0:0:444:1"):
+                raise ValueError()
+            admin = guest("/usr/bin/dscl", ".", "-read", "/Users/qk-admin", "GeneratedUID").split()
+            uid = guest("/usr/bin/id", "-u", "qk-admin")
+            groups = guest("/usr/bin/id", "-Gn", "qk-admin").split()
+            if (len(admin) != 2 or admin[0] != "GeneratedUID:" or not uid.isdecimal() or int(uid) < 501
+                    or "admin" not in groups):
+                raise ValueError()
+            uuid.UUID(admin[1])
+            proof = guest("/bin/cat", receipt).splitlines()
+            expected = ["qk-admin-rotation-verified-v1", materials[tart_bootstrap.CLI_INSTALLER]["sha256"], admin[1]]
+            if len(proof) != 4 or proof[:3] != expected:
+                raise ValueError()
+            binding = tart_bootstrap.rotation_generation(proof[3])
+            if materials[tart_bootstrap.ROTATION_GENERATION] != {
+                    "sha256": hashlib.sha256(binding).hexdigest(), "size": len(binding)}:
+                raise ValueError()
+        except (KeyError, ValueError, TypeError, IndexError):
+            raise GuestPrerequisiteUnavailable("the reviewed guest administrator password rotation is missing or unverified; restore a new approved candidate") from None
+
     def check_bootstrap(self, guest, plan, recipe):
         try:
             uid = guest("/usr/bin/id", "-u")
@@ -1039,6 +1111,8 @@ with left, right:
                     raise GuestPrerequisiteUnavailable("install the reviewed RPC-only agent and launch daemon in the candidate") from None
                 if digest != materials.get(filename, {}).get("sha256"):
                     raise GuestPrerequisiteUnavailable("installed guest agent or daemon differs from the reviewed offline artifacts")
+        if materials and tart_bootstrap.ROTATION_SOURCE in materials:
+            self.check_admin_rotation(guest, materials)
         python = list(tart_runner.GUEST_PYTHON)
         try:
             current = guest(*python, "-c", "import sys; print(sys.version_info >= (3, 14))")
@@ -1281,6 +1355,7 @@ with left, right:
                 if "desktop" in recipe:
                     measured["desktopProtocol"] = self.probe_desktop(installation, name, recipe, uid)
                 return measured
+            self.check_strict_import_admin(guest)
             if "pickerArtifact" in recipe:
                 python = self.check_bootstrap(guest, plan, recipe)
                 tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
