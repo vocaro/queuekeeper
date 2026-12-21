@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Rejected Tart runner staging reports the validated scoped diagnostic facts in `refusalDiagnostics` without qualifying the baseline (vocaro/queuekeeper#569).
+
 - Tart CLI qualification and workloads find the installed guest Python before the older macOS system Python shim (vocaro/queuekeeper#569).
 
 - Attended native CLI guest setup starts immediately after plan apply, enables window-local Command-V host text by default with a toolbar opt-out, shows password typing completion and Xcode extraction elapsed time (vocaro/queuekeeper#569).

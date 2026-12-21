@@ -1,4 +1,6 @@
 """The runner reads only controlled observations and private synthetic files in these tests."""
+import contextlib
+import io
 import hashlib
 import json
 from pathlib import Path
@@ -6,12 +8,40 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import host_isolation
 from queuekeeper_mac_desktop import desktop_service, tart_runner as runner
 
 
 class Runner(unittest.TestCase):
+    def test_refusal_categories_sanitize_fixture_mounts_and_addresses(self):
+        fixtures = {
+            "mounts": "/dev/disk1 on /private/fixture (apfs, local, journaled)\n"
+                      "private-share on /private/another (virtiofs, read-only)\n"
+                      "opaque on /private/test (unrecognized-fs, local)\n",
+            "addresses": "fixture0: flags=0\n    inet 127.0.0.1\n    inet 192.0.2.42\n"
+                         "    inet6 fe80::1%fixture0\n    inet6 2001:db8::1\n",
+        }
+        def guest(*args):
+            self.assertEqual(args[-2], runner.REFUSAL_DETAIL)
+            with patch.object(sys, "argv", ["", args[-1]]), \
+                 patch.object(subprocess, "check_output", return_value=fixtures[args[-1]]), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                exec(runner.REFUSAL_DETAIL, {})
+            return output.getvalue()
+        details = runner.refusal_details(guest, runner.GUEST_PYTHON,
+                                         {"localMounts": "refused", "noRoutableAddresses": "refused"})
+        self.assertEqual(details, {"mounts": {"apfs.local": 1, "virtiofs.local-not-reported": 1,
+                                            "other.local": 1},
+                                   "addresses": {"v4.loopback": 1, "v4.other": 1,
+                                                 "v6.link-local": 1, "v6.other": 1}})
+        self.assertEqual(runner.refusal_details(lambda *args: '{"private path":1}', runner.GUEST_PYTHON,
+                                                {"localMounts": "unknown", "noRoutableAddresses": "confirmed"}), {})
+        self.assertEqual(runner.refusal_details(lambda *args: self.fail("unnecessary diagnostic"),
+                                                runner.GUEST_PYTHON,
+                                                {"localMounts": "confirmed", "noRoutableAddresses": "confirmed"}), {})
+
     def test_native_protocol_and_unknown_or_denied_observations(self):
         with tempfile.TemporaryDirectory(prefix="qk-runner-test-") as folder:
             root = Path(folder)

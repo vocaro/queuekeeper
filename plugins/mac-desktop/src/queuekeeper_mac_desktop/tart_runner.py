@@ -79,6 +79,67 @@ def fresh_probe(raw, *, desktop=False, version=RUNNER_VERSION):
         raise ValueError("fresh-provisioning scoped observations did not meet the CLI contract") from None
 
 
+# These optional troubleshooting queries run through the existing verified
+# standard-login guest channel only after an isolation refusal. Their output is
+# bounded categorical counts, never mount locations, names or addresses.
+REFUSAL_DETAIL = r"""
+import collections, ipaddress, json, subprocess, sys
+
+counts = collections.Counter()
+if sys.argv[1] == "mounts":
+    types = {"apfs", "devfs", "autofs", "tmpfs", "lifs", "hfs", "nfs", "smbfs", "virtiofs",
+             "exfat", "msdos", "webdav", "fusefs", "afpfs", "udf"}
+    raw = subprocess.check_output(["/sbin/mount"], text=True, timeout=5)
+    for line in raw.splitlines():
+        _, separator, tail = line.rpartition(" (")
+        if not separator or not tail.endswith(")"):
+            counts["unparsed"] += 1
+            continue
+        flags = tail[:-1].split(", ")
+        kind = flags[0] if flags[0] in types else "other"
+        counts[kind + (".local" if "local" in flags[1:] else ".local-not-reported")] += 1
+elif sys.argv[1] == "addresses":
+    raw = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True, timeout=5)
+    for line in raw.splitlines():
+        words = line.split()
+        if not words or words[0] not in ("inet", "inet6"):
+            continue
+        try:
+            address = ipaddress.ip_address(words[1].split("%")[0])
+        except (ValueError, IndexError):
+            counts["unparsed"] += 1
+            continue
+        kind = "loopback" if address.is_loopback else "link-local" if address.is_link_local else "other"
+        counts[f"v{address.version}.{kind}"] += 1
+else:
+    raise ValueError("unsupported diagnostic")
+print(json.dumps(dict(counts)))
+"""
+MOUNT_TYPES = ("apfs", "devfs", "autofs", "tmpfs", "lifs", "hfs", "nfs", "smbfs", "virtiofs",
+               "exfat", "msdos", "webdav", "fusefs", "afpfs", "udf", "other")
+
+
+def refusal_details(guest, python, observations):
+    details = {}
+    categories = {
+        "mounts": (observations["localMounts"], {kind + "." + locality for kind in MOUNT_TYPES
+                   for locality in ("local", "local-not-reported")}),
+        "addresses": (observations["noRoutableAddresses"], {f"v{family}.{kind}" for family in (4, 6)
+                      for kind in ("loopback", "link-local", "other")}),
+    }
+    for name, (status, keys) in categories.items():
+        if status == "confirmed":
+            continue
+        try:
+            value = json.loads(guest(*python, "-c", REFUSAL_DETAIL, name))
+            if (isinstance(value, dict) and set(value) <= keys | {"unparsed"}
+                    and all(type(count) is int and 0 < count <= 4096 for count in value.values())):
+                details[name] = value
+        except (ValueError, TypeError):
+            pass
+    return details
+
+
 def read_fresh(read, recipe):
     # A desktop-capable candidate may have the dedicated user on its console.
     # This scoped reading never qualifies the desktop. The parent separately

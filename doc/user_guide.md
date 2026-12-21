@@ -3810,6 +3810,12 @@ qk farm vm setup cli-v1 --host worker --from-ipsw latest --apply PLAN_ID
 Apple's Virtualization framework resolves `latest` to the supported URL and build in
 the plan through a temporary, signed metadata reader. The receiving Mac needs working
 Swift developer tools for this check. Applying a changed URL, version, build or recipe requires another review.
+The approved local IPSW avoids selecting or downloading a different restore
+image. Tart 2.43.0 uses its default shared network during IPSW restore according
+to its [restore implementation](https://github.com/openai/tart/issues/1499).
+Guest restore traffic has not been measured. The
+disconnected link applies to the subsequent supervised first boot, runner staging,
+qualification and workload clones. Do not treat IPSW restore as network-isolated.
 For an operator-supplied local IPSW set `ipsw` in the recipe to an object with an
 absolute `path` and independently checked `sha256`, and use `--from-ipsw approved`
 in both commands. Queuekeeper checks compatibility and pins the digest, copies the
@@ -4180,7 +4186,10 @@ guest-agent socket, checks the installed digest, system dependencies and code
 signature, and reads the runner's scoped diagnostics. The diagnostics check the
 runner's direct parent path for the reviewed RPC agent as well. The candidate is
 stopped before the setup charge is released. An absent agent or missing prerequisite
-produces an attended reason. Review a fresh plan after resolving that step.
+produces an attended reason. A rejected scoped probe reports the validated
+`refusalDiagnostics` facts when available, plus bounded filesystem-type/locality
+or address-family counts in `refusalCategories` when a mount or address check
+refuses. These do not qualify the candidate. Review a fresh plan after resolving that step.
 Reapplying the same installed runner is safe, and a different installed artifact
 or ready baseline is protected from replacement.
 

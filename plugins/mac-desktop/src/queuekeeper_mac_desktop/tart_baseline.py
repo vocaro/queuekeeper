@@ -1077,6 +1077,8 @@ with left, right:
         if self.managed_origin(name, plan["profile"]) != origin or self.inspect(installation, name) != plan["baselineId"]:
             raise ValueError("managed candidate changed during staging; reservation retained")
         uncertain = False
+        diagnostics = None
+        refusal_details = None
         try:
             with self.running_guest(plan, name) as guest:
                 python = self.check_bootstrap(guest, plan, recipe)
@@ -1108,6 +1110,9 @@ with left, right:
                     try:
                         diagnostics = tart_runner.read_fresh(guest, recipe)
                     except ValueError:
+                        # Keep only schema-validated observations, and never
+                        # use them as successful staging evidence.
+                        refusal_details = tart_runner.refusal_details(guest, python, diagnostics)
                         raise GuestPrerequisiteUnavailable("fresh-provisioning scoped observations did not meet the CLI contract") from None
             result = dict(plan, action="attended", diagnostics=diagnostics,
                           reason="runner staged; scoped diagnostics are not guest-wide qualification")
@@ -1115,6 +1120,10 @@ with left, right:
                 result["desktopStartingConditions"] = desktop_status["startingConditions"]
         except GuestPrerequisiteUnavailable as error:
             result = dict(plan, action="attended", reason=str(error))
+            if diagnostics is not None:
+                result["refusalDiagnostics"] = diagnostics
+                if refusal_details:
+                    result["refusalCategories"] = refusal_details
         except GuestAgentUnavailable:
             result = dict(plan, action="attended", reason="guest agent absent; use --prepare-bootstrap on the receiving Mac, then review a new --prepare-runner plan")
         except GuestStopUncertain:
