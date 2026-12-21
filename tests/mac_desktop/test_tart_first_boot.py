@@ -2,7 +2,6 @@
 import hashlib
 import os
 import pty
-import secrets
 import select
 import termios
 import time
@@ -12,6 +11,7 @@ import plistlib
 import shlex
 import subprocess
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -113,25 +113,192 @@ class FirstBoot(unittest.TestCase):
                             first_boot.run(executable, Path("/candidate"), Path("/materials"))
 
     def test_standard_account_prompt_handles_eof_before_exit_and_never_echoes_secret(self):
-        script = (first_boot.SOURCE.parent / "install-cli.sh").read_text().split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-        for prompt, expected in ((b"Password: ", 1), (b"Administrator password: ", 0)):
-            with self.subTest(prompt=prompt), patch.object(pty, "fork", return_value=(123, 8)), \
+        script = (first_boot.SOURCE.parent / "install-cli.sh").read_text().split("<<'PY'\n", 1)[1].split("# Begin account creation", 1)[0]
+        namespace = {}
+        exec(compile(script, "<synthetic guest account>", "exec"), namespace)
+        invoke = namespace["secure_prompt"]
+        for prompt, echo, status, expected in ((b"Password: ", 0, 0, None),
+                                                  (b"Password for new user: ", 0, 0, None),
+                                                  (b"Administrator password: ", 0, 0, "no recognized"),
+                                                  (b"Password: ", termios.ECHO, 0, "no recognized"),
+                                                  (b"Password: ", 0, 256, "command failed")):
+            with self.subTest(prompt=prompt, echo=echo, status=status), patch.object(pty, "fork", return_value=(123, 8)), \
                     patch.object(select, "select", return_value=([8], [], [])), \
                     patch.object(os, "read", side_effect=[prompt, b""]), \
-                    patch.object(termios, "tcgetattr", return_value=[0, 0, 0, 0]), \
+                    patch.object(termios, "tcgetattr", return_value=[0, 0, 0, echo]), \
                     patch.object(os, "write") as written, patch.object(os, "close"), \
-                    patch.object(os, "waitpid", side_effect=[(0, 0), (0, 0), (123, 0)]), \
-                    patch.object(os, "kill") as killed, patch.object(time, "sleep"), \
-                    patch.object(secrets, "token_urlsafe", return_value="fixture-secret"), \
-                    patch.object(subprocess, "check_output", side_effect=["502", "staff", "NFSHomeDirectory: /Users/qk-test"]):
+                    patch.object(os, "waitpid", side_effect=[(0, 0), (123, status)]), \
+                    patch.object(os, "killpg") as killed, patch.object(time, "sleep"):
                 if expected:
-                    exec(compile(script, "<synthetic guest account>", "exec"), {})
-                    written.assert_called_once_with(8, b"fixture-secret\n")
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        invoke(["fixture-command"], b"fixture-secret", 2, "Fixture")
                 else:
-                    with self.assertRaisesRegex(RuntimeError, "securely"):
-                        exec(compile(script, "<synthetic guest account>", "exec"), {})
+                    invoke(["fixture-command"], b"fixture-secret", 2, "Fixture")
+                if prompt.startswith(b"Administrator") or echo:
                     written.assert_not_called()
+                else:
+                    written.assert_called_once_with(8, b"fixture-secret\n")
                 killed.assert_not_called()
+        with patch.object(pty, "fork", return_value=(123, 8)), \
+                patch.object(time, "monotonic", side_effect=[0, 301, 301]), \
+                patch.object(os, "waitpid", return_value=(123, 0)), patch.object(os, "close"), \
+                patch.object(os, "killpg") as killed, patch.object(os, "write") as written:
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                invoke(["fixture-command"], b"fixture-secret", 2, "Fixture")
+            written.assert_not_called()
+            killed.assert_called_once()
+
+    def test_offline_recovery_keeps_toolchain_and_requires_authenticated_standard_account(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            media = root / 'media'
+            media.mkdir()
+            account = root / 'account-created'
+            log = root / 'operations'
+            home = root / 'home'
+            journal = root / 'journal'
+            xcode = root / 'Xcode.app'
+            agent = root / 'Queuekeeper' / 'tart-guest-agent'
+            daemon = root / 'LaunchDaemons' / tart_bootstrap.DAEMON_NAME
+            daemon.parent.mkdir()
+            for file in (*tart_bootstrap.FILES.values(), tart_bootstrap.DAEMON_NAME):
+                (media / file).write_text('fixture ' + file)
+            files = {p.name: {'sha256': hashlib.sha256(p.read_bytes()).hexdigest(), 'size': p.stat().st_size} for p in media.iterdir()}
+            script = tart_bootstrap.cli_installer(files).decode()
+            installer = media / tart_bootstrap.CLI_INSTALLER
+            # Every account, privilege, system installation and shutdown operation
+            # is replaced with a checked executable in this private fixture.
+            fixture = r'''#!/usr/bin/env python3
+import os, pathlib, shutil, stat, sys
+r = pathlib.Path(os.environ['FIXTURE'])
+name = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+account = r/'account-created'
+with (r/'operations').open('a') as out: out.write(name + ' ' + ' '.join(args) + '\n')
+if name == 'id':
+    if args == ['-u']: print(0)
+    elif args == ['-u','qk-admin']: print(501)
+    elif args == ['-Gn','qk-admin']: print('staff admin')
+    elif not account.exists(): sys.exit(1)
+    elif args == ['-u','qk-test']: print(502)
+    elif args == ['-g','qk-test']: print(20)
+    elif args == ['-Gn','qk-test']: print(os.environ.get('FIXTURE_GROUPS','staff everyone localaccounts'))
+    else: print('fixture account')
+elif name == 'dscl':
+    if '-list' in args: print('qk-admin' + ('\nqk-test' if account.exists() else ''))
+    elif 'NFSHomeDirectory' in args: print('NFSHomeDirectory: ' + str(r/'home'))
+    elif 'UniqueID' in args: print('UniqueID: 502')
+    elif 'PrimaryGroupID' in args: print('PrimaryGroupID: 20')
+    elif 'UserShell' in args: print('UserShell: /bin/zsh')
+    else: print('GeneratedUID: ' + ('11111111-1111-1111-1111-111111111111' if 'qk-admin' in args[2] else os.environ.get('FIXTURE_ACCOUNT_GUID','22222222-2222-2222-2222-222222222222')))
+elif name == 'sysctl': print('VirtualMac2,1')
+elif name == 'ioreg': print('"IOPlatformUUID" = "' + os.environ.get('FIXTURE_VM','33333333-3333-3333-3333-333333333333') + '"')
+elif name == 'stat':
+    p = pathlib.Path(args[-1]); info = p.stat(); mode = oct(stat.S_IMODE(info.st_mode))[2:]
+    if args[1] == '%u': print(502 if p == r/'home' else 0)
+    elif args[1] == '%u:%Lp': print('0:' + mode)
+    elif args[1] == '%u:%Lp:%l': print('0:' + mode + ':1')
+    elif args[1] == '%u:%g:%Lp:%l': print('0:0:' + mode + ':1')
+    elif args[1] == '%u:%g:%Lp': print('0:0:' + mode)
+    else: sys.exit(2)
+elif name == 'pkgutil': print('Python Software Foundation')
+elif name == 'xip':
+    p = pathlib.Path.cwd()/'Xcode.app/Contents/Developer/usr/bin/xcodebuild'; p.parent.mkdir(parents=True)
+    shutil.copy2(r/'stubs/xcodebuild',p)
+elif name == 'python3':
+    if args[-1] == '-':
+        sys.stdin.read()
+        if os.environ.get('FIXTURE_CREATE_ACCOUNT','yes') == 'yes': account.touch()
+        sys.exit(1)
+elif name == 'sudo': sys.exit(0 if os.environ.get('FIXTURE_AUTH') == 'yes' else 1)
+elif name == 'createhomedir': (r/'home').mkdir(exist_ok=True)
+elif name == 'install':
+    p=pathlib.Path(args[-1]); mode=int(args[args.index('-m')+1],8)
+    if '-d' in args: p.mkdir(parents=True,exist_ok=True)
+    else: shutil.copyfile(args[-2],p)
+    p.chmod(mode)
+elif name == 'launchctl':
+    if args[0] == 'bootstrap':
+        if os.environ.get('FIXTURE_BOOTSTRAP_FAIL') == 'yes': sys.exit(1)
+        (r/'loaded').touch()
+    else: sys.exit(0 if (r/'loaded').exists() else 1)
+'''
+            stubs = root / 'stubs'
+            stubs.mkdir()
+            replacements = {
+                '/usr/bin/id': 'id', '/usr/bin/dscl': 'dscl', '/usr/sbin/sysctl': 'sysctl', '/usr/sbin/ioreg': 'ioreg',
+                '/usr/bin/stat': 'stat', '/usr/sbin/pkgutil': 'pkgutil', '/usr/sbin/installer': 'installer',
+                '/usr/bin/xip': 'xip', '/usr/local/bin/python3': 'python3', '/usr/bin/sudo': 'sudo',
+                '/usr/sbin/createhomedir': 'createhomedir', '/usr/bin/codesign': 'codesign', '/usr/bin/install': 'install',
+                '/bin/launchctl': 'launchctl', '/sbin/shutdown': 'shutdown', '/usr/bin/su': 'su',
+            }
+            for name in {*replacements.values(), 'xcodebuild'}:
+                host_isolation.executable(stubs / name, fixture.replace('#!/usr/bin/env python3', '#!' + sys.executable, 1))
+            for original, name in sorted(replacements.items(), key=lambda pair: -len(pair[0])):
+                script = script.replace(original, str(stubs / name))
+            for original, substitute in (('/Volumes/My Shared Files/bootstrap', str(media)),
+                                          ('/var/db/queuekeeper-cli-bootstrap', str(journal)),
+                                          ('/Applications/Xcode.app', str(xcode)), ('/Users/qk-test', str(home)),
+                                          ('/Library/Application Support/Queuekeeper', str(agent.parent)),
+                                          ('/Library/LaunchDaemons', str(daemon.parent)),
+                                          ('/private/tmp/qk-cli-xcode.XXXXXXXX', str(root / 'xcode.XXXXXXXX'))):
+                script = script.replace(original, substitute)
+            script = script.replace('/dev/tty', str(root / 'choice'))
+            installer.write_text(script)
+            def run(*arguments, **changes):
+                (root / 'choice').write_text(changes.pop('FIXTURE_CHOICE', '2') + '\n')
+                return subprocess.run(['/bin/bash', str(installer), *arguments],
+                                      env={**os.environ, 'FIXTURE': str(root), 'SUDO_USER': 'qk-admin', 'SUDO_UID': '501', **changes},
+                                      capture_output=True, text=True, timeout=host_isolation.stretched(30))
+            self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes').returncode, 0)
+            account.touch()
+            self.assertNotEqual(run().returncode, 0)
+            self.assertFalse(journal.exists())
+            account.unlink()
+            first = run(FIXTURE_CREATE_ACCOUNT='no')
+            self.assertNotEqual(first.returncode, 0, first.stderr)
+            self.assertFalse(account.exists(), first.stderr)
+            self.assertEqual((journal / 'state').read_text().strip(), 'tools-ready')
+            self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes').returncode, 0)
+            (journal / 'active').mkdir()
+            self.assertNotEqual(run('--resume').returncode, 0)
+            (journal / 'active').rmdir()
+            self.assertNotEqual(run(FIXTURE_CHOICE='2').returncode, 0)
+            retry = run(FIXTURE_CHOICE='1')
+            self.assertNotEqual(retry.returncode, 0, retry.stderr)
+            self.assertTrue(account.exists(), retry.stderr)
+            self.assertFalse(home.exists())
+            self.assertEqual((journal / 'state').read_text().strip(), 'tools-ready')
+            self.assertNotEqual(run('--resume').returncode, 0)
+            reviewed = installer.read_text()
+            installer.write_text(reviewed + '\n# changed fixture\n')
+            self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes').returncode, 0)
+            installer.write_text(reviewed)
+            self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes', FIXTURE_VM='44444444-4444-4444-4444-444444444444').returncode, 0)
+            self.assertNotEqual(run('--resume-standard-account', FIXTURE_AUTH='yes', FIXTURE_GROUPS='staff admin').returncode, 0)
+            self.assertNotEqual(run('--resume-standard-account').returncode, 0)
+            self.assertFalse(agent.exists())
+            self.assertTrue(home.is_dir())  # validated local account, but not yet authenticated
+            self.assertEqual((journal / 'state').read_text().strip(), 'tools-ready')
+            self.assertNotEqual(run(FIXTURE_CHOICE='2').returncode, 0)
+            result = run(FIXTURE_CHOICE='1', FIXTURE_AUTH='yes', FIXTURE_BOOTSTRAP_FAIL='yes')
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((journal / 'state').read_text().strip(), 'account-ready')
+            self.assertNotEqual(run('--resume', FIXTURE_ACCOUNT_GUID='55555555-5555-5555-5555-555555555555').returncode, 0)
+            agent.write_text('tampered fixture agent')
+            self.assertNotEqual(run('--resume').returncode, 0)
+            agent.write_bytes((media / 'tart-guest-agent').read_bytes())
+            result = run(FIXTURE_CHOICE='1')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(home.is_dir())
+            self.assertEqual(agent.read_bytes(), (media / 'tart-guest-agent').read_bytes())
+            self.assertEqual((journal / 'state').read_text().strip(), 'completed')
+            operations = log.read_text()
+            self.assertEqual(operations.count('xip --expand'), 1)
+            self.assertEqual(operations.count('xcodebuild -license'), 1)
+            self.assertEqual(operations.count('xcodebuild -runFirstLaunch'), 1)
+            self.assertEqual(operations.count('shutdown -h now'), 1)
+            self.assertIn('sudo -u qk-admin ', operations)
 
     def test_native_helper_compiles_refuses_missing_arguments_and_checks_controls(self):
         if int(platform.mac_ver()[0].split(".")[0] or 0) < 27:

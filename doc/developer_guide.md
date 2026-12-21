@@ -1659,7 +1659,15 @@ launcher on the read-only share. The launcher embeds the reviewed installer
 digest, verifies the guest administrator and installer before invoking guest
 `sudo`, and runs only the same reviewed script as the manual command. Existing
 attended evidence without a launcher remains valid. A changed launcher or
-incorrect executable mode is refused during staging before first boot.
+incorrect executable mode is refused during staging before first boot. The CLI installer keeps a root-owned guest checkpoint bound to the
+virtual hardware identity, administrator GeneratedUID and exact reviewed installer
+bytes. A repeated Finder launch validates the checkpoint and presents a simple explicit
+continue/cancel choice. Resume starts only after the completed toolchain checkpoint.
+Initial absence of the local account is checked before the checkpoint is created;
+manual account recovery requires local standard-account checks and authentication
+from the non-root administrator. The RPC phase binds the authenticated account GUID
+and UID, refuses conflicting artifacts, and never reinstalls completed toolchain steps.
+Older stopped first-boot evidence remains valid without a new checkpoint.
 
 `Baselines.inspect` fingerprints the three private files of a standalone baseline
 and requires a stopped VM. The disposable qualification obtains exclusive physical

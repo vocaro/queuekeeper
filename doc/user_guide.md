@@ -3990,8 +3990,32 @@ Apple-signed Xcode archive, then lets the operator review the Xcode license.
 It runs Xcode first launch, creates the separate standard `qk-test` account
 using the documented interactive password prompt with a generated secret,
 installs the reviewed RPC-only guest agent and daemon, and shuts down the guest
-on success. It never accepts a license for the operator. If a step fails, stop
-and report the failure without widening permissions or connecting the guest.
+on success. It never accepts a license for the operator. If macOS requests guest
+administration approval, review it personally. The installer reports a prompt,
+timeout, authentication or command failure without relaying the password dialogue.
+
+New reviewed installers create a private root-owned continuity checkpoint in the
+same disposable guest. After the toolchain checkpoint, double-click **Install
+Queuekeeper CLI.command** again. The installer validates that checkpoint before
+showing the applicable recovery choice. Select `1` and Return to continue, or `2`
+and Return to cancel. It skips completed Python, Xcode extraction and licensing.
+
+If no standard account exists, choose whether to retry secure creation or cancel
+and create a separate **Standard** `qk-test` in guest **Users & Groups** with a
+known test-only password. If account creation partially succeeded, review that
+Standard account there and reset its guest-only password if necessary. Reopen the
+same launcher and choose to continue with the standard account; the installer
+checks its local UID, groups, identity and home and authenticates as that standard
+account before installing the RPC agent. A missing home is created only for the
+positively identified account. If macOS asks whether Terminal may administer users,
+review that guest-only permission prompt yourself; the automation waits up to five
+minutes, never grants consent and never retries automatically. A changed account,
+conflicting RPC artifact, missing or mismatched checkpoint refuses. An interrupted
+installer before the successful toolchain checkpoint cannot prove completed setup;
+inspect it or restore a new candidate. A completed checkpoint asks the operator to
+shut down normally. For Terminal users the same explicit options are `--resume` and
+`--resume-standard-account`. No shell command is required when using the launcher.
+Do not widen permissions, connect the guest, or use a checkpoint from another setup.
 The host waits for confirmed shutdown and removes its private staging share.
 The later `--prepare-runner` and `--from-template` qualification independently
 check the actual installed builds, standard identity, agent, runner, guest
