@@ -3,19 +3,19 @@
 This matrix tracks [#569](https://github.com/vocaro/queuekeeper/issues/569) and the
 acceptance criteria in [#556](https://github.com/vocaro/queuekeeper/issues/556).
 Use the [operator runbook](user_guide.md#qualifying-isolated-gates-on-dedicated-macs)
-for independent real measurements. The following evidence is from synthetic fixtures
-on landed Queuekeeper revisions. No live provider qualification is claimed.
+for independent real measurements. The table tracks synthetic fixtures on landed Queuekeeper revisions and the
+measured remote CLI comparison recorded below.
 
 | Capability | Synthetic evidence (landed revision) | Real qualification status |
 | --- | --- | --- |
 | Protected requirements, registration, planner, physical admission and durable ownership | `core.test_isolation`, `core.test_farm_environments`, `core.test_environment_placement`, `core.test_environment_attempts` | Provider-independent; real capacity and admission comparison pending |
-| Inspection, probe and recovery | `core.test_environment_doctor` (#568, `dff132bfa0a1`, 5,155 gate passes) | Actual provider probes and interrupted recovery pending |
-| Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561, `97678985f323`, 5,118 gate passes and one unrelated skip) | Actual Tart executable, archive and signing assessment pending |
+| Inspection, probe and recovery | `core.test_environment_doctor` (#568, `dff132bfa0a1`, 5,155 gate passes) | Remote Tart CLI probe and disposal measured below; other provider probes and interrupted recovery pending |
+| Manual Tart discovery and verified optional archive | `mac_desktop.test_tart_host` (#561, `97678985f323`, 5,118 gate passes and one unrelated skip) | Pinned upstream archive and externally installed Tart executable verified; managed activation pending |
 | Packaged CLI runner and prepared candidate | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#584) | Strict and explicit fresh-provisioning paths, offline restore and preparation history, scoped diagnostics and disposable clone qualification use private fixtures; guest-wide account, data-protection key, privacy and all-console observations unavailable through the documented standard-login APIs. See [native CLI observation limits](developer_guide.md#native-cli-observation-limits). |
-| Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | Earlier compatible macOS and macOS 27 first-boot capability pending; attended passwords |
+| Stopped template and restore setup | `mac_desktop.test_tart_baseline` (#562, `2447d9427494`, 5,179 gate passes) | macOS 27 supervised native first boot measured; earlier compatible macOS and new setup-password rotation remain pending |
 | Local clean-user deployment | `mac_desktop.test_clean_user_deployment` and `mac_desktop.test_clean_users` (#585; staged package, simulated signer/service manager, guarded drain, interrupted installation/removal and replacement) | Signing, runtime provenance, launchd approval, real service startup and native retirement still require the disposable pilot |
 | Fresh account, isolation and retirement | `mac_desktop.test_clean_users` (#565, `5df95d9af259`, 5,190 gate passes) | Needs separately signed/deployed approved service and disposable unmanaged Mac; remote delivery and spares unavailable |
-| CLI VM, local/remote delivery, evidence and disposal | `core.test_isolated_execution`, `mac_desktop.test_tart_attempt` (#564, `ace205e4bc81`, 5,210 gate passes and one unrelated skip) | Needs approved Tart and pinned prepared baseline runner; disconnected networking only |
+| CLI VM, local/remote delivery, evidence and disposal | `core.test_isolated_execution`, `mac_desktop.test_tart_attempt` (#564, `ace205e4bc81`, 5,210 gate passes and one unrelated skip) | Remote-only disconnected pilot measured with the pinned runner; local execution and other contracts pending |
 | Queue selection, whole-lane retry, receipts and reuse prevention | `integration.test_merge_queue_isolation` (#566, `52e90c2e26bc`, 5,201 gate passes) | Real mixed gate, interruption and bisection pending |
 | Guest login, Books and pre-consent privacy picker | `mac_desktop.test_tart_attempt` (#567, `f4b44b76db76`, 5,235 gate passes) | Needs pinned console runner, separate baselines and dedicated physical comparison; hardware audio, timing and devices remain native |
 | Scoped desktop readiness and independent fresh-provisioning desktop qualification | `mac_desktop.test_tart_runner`, `mac_desktop.test_tart_baseline` (#586) | Independent scoped console and permission preflights; native capture and protected service are separately covered below. Actual speech, Books and picker consent remain unqualified. |
@@ -33,24 +33,82 @@ boundary for both provider kinds with fresh attempt identities, all four local/r
 registration combinations, planner/doctor agreement, explicit interrupted export
 recovery, provider-specific faults, and parsing the published configuration examples
 against the isolation schema. This run used fake providers and private test directories.
+The later explicit System-keychain policy passed 164 focused tests and a
+58-test recheck, then 5,379 queue gate tests with one skip at `d6f9e0689b16`.
+The guest startup and remote receipt fixes passed 141 focused tests and
+2,404 selected gate tests (211 classes) at `617de7cb884a`, with zero
+failures or unmeasured tests in either queue gate.
 
 ## Real measurement record
 
-No row below has been measured. The tool version, OS and guest/toolchain builds,
-one-time restore/setup time, baseline fingerprint verification (full disk reads before and after clone), Tart copy-on-write clone creation, startup, work and disposal time, logical image size, physical baseline/peak/post-disposal disk growth and conservative admission budget and result are all pending unless recorded in a
-subsequent approved pilot. Tart 2.43.0 is the pinned optional archive version,
-not a measured installation. Synthetic fixture versions and identity values are
-artificial and cannot establish platform compatibility.
+The following approved CLI comparison measures one supported combination.
+Additional combinations, attributable peak disk growth, and independent
+restore, fingerprint, clone and boot timing measurements remain pending.
 
 | Combination | Status | Required operator input |
 | --- | --- | --- |
-| Eligible local or remote Mac, external Tart, prepared stopped CLI baseline | Pending | Approved disposable Apple Silicon Mac, compatible Tart and template, pinned runner, resource budget and window |
-| Same CLI contract on sender and receiver | Pending | Second approved disposable Mac, existing trusted SSH relationship, same toolkit revision and matching contract |
-| Direct archive installation | Pending | Separate approval to download and activate the pinned archive on disposable equipment |
-| Earlier compatible macOS / macOS 27 assisted restore | Pending, capability dependent | Approved restore image provenance and attended setup on compatible hardware |
+| Eligible local or remote Mac, external Tart, prepared stopped CLI baseline | Remote CLI measured below; local pending | Approved disposable Apple Silicon Mac, compatible Tart and template, pinned runner, resource budget and window for the local comparison |
+| Same CLI contract on sender and receiver | Measured for a remote-only fresh-provisioning policy | Additional contracts and placement combinations need separately approved pilots |
+| Direct archive installation | Verified external installation; managed activation pending | Separate approved managed activation on disposable equipment |
+| Earlier compatible macOS / macOS 27 assisted restore | macOS 27 assisted setup measured; earlier compatible macOS pending | Approved restore image provenance and attended setup on earlier compatible hardware |
 | Local clean-user | Pending | Approved unmanaged disposable installation and signed service deployment, UID range and retirement policy |
 | Guest desktop / Books / pre-consent picker | Pending | Pinned console runner, dedicated physical test session, separate approved templates and synthetic fixtures |
 | Outbound VM networking, remote clean-user and spare pools | Unavailable | Separate implementation and qualification |
+
+### Approved disconnected remote CLI comparison
+
+On 2026-12-21 UTC, an approved Apple Silicon receiver (arm64, macOS 27.2,
+build 26B123, host Python 3.15.3) qualified a managed CLI baseline on
+macOS 27.3 (26C62) with Tart 2.43.0, Xcode 27.2 (27B52), approved guest
+Python 3.14 or newer, and the packaged qk-cli-5 runner. The pinned upstream
+Tart archive and its signature were verified; the executable was discovered as an
+external installation. The local IPSW and offline materials were approved, and the
+disconnected attended boot and preparation were recorded. Tart's ordinary IPSW
+restore uses shared networking during installation. The later CLI preparation,
+qualification and workload clones used disconnected data links.
+
+The matching `fresh-provisioning` CLI profile and lane explicitly selected
+`systemKeychain: allow-system-records`. In a separate matched control,
+macOS was restored using a native Virtualization configuration with no network
+devices. A standard guest login observed a System private-key record while
+the keychain was locked, before installing Xcode, Python, the guest agent,
+project code or custom credentials. The presence-only System query suppressed
+interaction. This establishes the presence of a record in that control.
+Identity, usability and origin of later records remain unmeasured.
+
+The staged candidate and independent qualification clone reported a visible
+System private-key record, with test-login and other categories unlisted.
+The standard test identity, RPC parent, local mounts and disconnected addresses
+were confirmed. The aggregate visible-file-key emptiness observation retained
+its refusal. Guest-wide account, signing, privacy and console facts remained
+unknown. Strict qualification and other provider combinations remain pending.
+
+| Phase (elapsed wall time, including Queuekeeper checks) | Actual result |
+| --- | --- |
+| Restaging reviewed existing managed candidate, toolkit `d6f9e0689b16` | Staged, about 347 seconds; original restore policy and nine pinned offline materials preserved |
+| Independent disposable clone qualification, same toolkit | Ready, about 309 seconds; measured profile retained |
+| Isolation doctor probe, same toolkit | Verified, about 225 seconds; disposable clone absence confirmed |
+| Initial workload delivery, same toolkit | No verdict, command exit 2 and no valid source receipt; original clone absence confirmed. Startup path alias and remote held-open sender shutdown defects reproduced synthetically. |
+| Deliberately failing whole gate, toolkit `617de7cb884a` | Exit 1, one test failed; both markers were initially absent, then written and read back before the intentional assertion. Confirmed clone disposal. About 250 seconds end to end, including 174 seconds preparation, 5.9 seconds workload phase and less than one second collection and disposal. |
+| Fresh whole gate, same toolkit | Exit 0, one test passed, zero skipped or unmeasured; both markers were absent and the retained receipt identified a distinct guest, same stopped baseline and same policy. Confirmed clone disposal. About 230 seconds end to end, including 157 seconds preparation, 5.6 seconds workload phase and less than one second collection and disposal. |
+
+The two synthetic markers were one in the guest standard test account's actual
+home and one in the guest-wide writable temporary directory `/private/var/tmp`.
+The workload verified its virtual Mac and standard login before touching
+either marker. No privileged write was required. All four disposable attempts
+(the doctor probe, initial no-verdict delivery and both judged gates)
+were independently confirmed absent. The qualified reusable baseline and the
+earlier unqualified pilot candidates were stopped and retained. The final
+read-only qualification plan remained ready with the same stopped fingerprint,
+provisioning proof, pinned runner, classifier digest and reviewed materials.
+No pilot lease, staging share, setup journal, admission holder or waiter remained.
+
+The configured per-profile budget was one VM, 120 GiB logical image, 12 GiB
+memory and two admission slots, with a 75 GiB host disk reserve. The APFS
+volume had about 252.7 GiB available before restaging and 251.5 GiB after
+the workload comparison. Those snapshots include unrelated host activity.
+Peak usage attributable to these attempts and separate full-image verification,
+clone and boot timing were not measured.
 
 For each attempted combination publish a comparison ID, date, toolkit revision,
 provider and runner versions, actual macOS/Xcode builds and architecture, test counts
