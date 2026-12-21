@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- `queue.postflight` runs in isolated worktrees at confirmed landed revisions even when the main checkout cannot follow. Use `QUEUEKEEPER_PROJECT_CHECKOUT` to locate a durable project output destination. Pending and interrupted work recovers when the worker restarts, and `qk queue postflight-retry LANE` retries an unsuccessful latest revision (vocaro/queuekeeper#589).
+
 - Farm restart verification uses the receiving account’s existing per-run login-keychain unlock when configured, then checks its actual SSH session without signing or exposing credential details (vocaro/queuekeeper#572).
 
 - Farm recovery restarts now bind interrupted Tart setup objects to stable APFS volume UUIDs across a reboot. For an already-restarted legacy setup with a matching proof and no pre-boot UUID, `qk farm vm setup PROFILE --recover-setup --quarantine-interrupted --plan` and the exact approved `--apply PLAN_ID` preserve the stopped candidate and private staging unqualified and settle the reservation (vocaro/queuekeeper#572).
