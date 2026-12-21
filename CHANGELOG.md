@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- A refused Tart file-keychain observation can report scoped system, test-login and other keychain presence categories without key identifiers or material (vocaro/queuekeeper#569).
+
 - Rejected Tart runner staging reports the validated scoped diagnostic facts in `refusalDiagnostics` without qualifying the baseline (vocaro/queuekeeper#569).
 
 - New native CLI guest setup uses the disposable password `queuekeeper`; the offline installer must rotate it, verify the replacement and protect its proof before qualification (vocaro/queuekeeper#569).

@@ -4199,7 +4199,9 @@ stopped before the setup charge is released. An absent agent or missing prerequi
 produces an attended reason. A rejected scoped probe reports the validated
 `refusalDiagnostics` facts when available, plus bounded filesystem-type/locality
 or address-family counts in `refusalCategories` when a mount or address check
-refuses. These do not qualify the candidate. Review a fresh plan after resolving that step.
+refuses. A visible-private-key refusal can also report presence categories for
+the guest system, test login and other listed file keychains. It does not reveal
+key material or identifiers, and no refusal category qualifies the candidate. Review a fresh plan after resolving that step.
 Reapplying the same installed runner is safe, and a different installed artifact
 or ready baseline is protected from replacement.
 

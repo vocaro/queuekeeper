@@ -367,7 +367,7 @@ class Baseline(PrivateMac):
                 patch.object(self.baselines, "attended_guest"):
             self.apply(template=candidate, bootstrap=True)
         materials = self.baselines.managed_origin(candidate, VM[1])["bootstrapArtifacts"]
-        state = {"agent": "wrong", "python": "False", "xcode": False, "mounts": "confirmed"}
+        state = {"agent": "wrong", "python": "False", "xcode": False, "mounts": "confirmed", "keys": "unknown"}
         @contextlib.contextmanager
         def running(plan, name):
             self.assertTrue(self.admitted)
@@ -382,6 +382,8 @@ class Baseline(PrivateMac):
                     return materials[tart_bootstrap.DAEMON_NAME]["sha256"] + "  artifact"
                 if words[0] == "/usr/bin/env":
                     if words[-1] == "mounts": return '{"other.local": 1}'
+                    if words[-3] == tart_runner.KEYCHAIN_DETAIL:
+                        return '{"testLogin":"unavailable","system":"private-key-present","other":"not-listed"}'
                     self.assertEqual(words[:5], ("/usr/bin/env", "-i",
                         "PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "python3", "-I"))
                     return state["python"]
@@ -397,7 +399,7 @@ class Baseline(PrivateMac):
                 if words[-1] == "baseline-diagnostics" or words[-2:] == ("baseline-probe", host.FRESH_MODE):
                     mode = {"mode": host.FRESH_MODE} if words[-1] == host.FRESH_MODE else {}
                     return json.dumps({**mode, "runnerVersion": tart_runner.RUNNER_VERSION, "diagnosticProtocol": 1,
-                        "testIdentity": "confirmed", "visibleFileKeysEmpty": "unknown", "primaryConsole": "loginwindow",
+                        "testIdentity": "confirmed", "visibleFileKeysEmpty": state["keys"], "primaryConsole": "loginwindow",
                         "localMounts": state["mounts"], "noRoutableAddresses": "confirmed", "transportParent": "confirmed",
                         "guestWidePersonalAccounts": "unknown", "guestWideSigningKeys": "unknown",
                         "guestWidePrivacyGrants": "unknown", "allConsoleSessions": "unknown"})
@@ -422,6 +424,13 @@ class Baseline(PrivateMac):
                 self.assertEqual(self.baselines.managed_origin(candidate, VM[1])["freshProvisioning"]["events"][-1]["phase"], "stage-check")
                 self.assertIn("incomplete", self.plan(template=candidate)["reason"])
                 state["mounts"] = "confirmed"
+                state["keys"] = "refused"
+                refused = self.apply(template=candidate, stage=True)
+                self.assertEqual(refused["refusalDiagnostics"]["visibleFileKeysEmpty"], "refused")
+                self.assertEqual(refused["refusalCategories"]["fileKeychains"]["system"], "private-key-present")
+                self.assertNotIn("diagnostics", refused)
+                self.assertEqual(self.baselines.managed_origin(candidate, VM[1])["freshProvisioning"]["events"][-1]["phase"], "stage-check")
+                state["keys"] = "unknown"
                 send.reset_mock()
             result = self.apply(template=candidate, stage=True)
             self.assertEqual(result["diagnostics"]["guestWideSigningKeys"], "unknown")

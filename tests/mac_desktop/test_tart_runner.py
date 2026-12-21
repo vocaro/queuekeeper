@@ -42,6 +42,31 @@ class Runner(unittest.TestCase):
                                                 runner.GUEST_PYTHON,
                                                 {"localMounts": "confirmed", "noRoutableAddresses": "confirmed"}), {})
 
+    def test_keychain_refusal_categories_are_pinned_and_schema_limited(self):
+        expected = runner.keychain_diagnostic_digest()
+        facts = {"testLogin": "unavailable", "system": "private-key-present", "other": "not-listed"}
+        def guest(*args):
+            self.assertEqual(args[-3], runner.KEYCHAIN_DETAIL)
+            self.assertEqual(args[-2], runner.KEYCHAIN_DETAIL_SOURCE.read_text())
+            return json.dumps(facts)
+        self.assertEqual(runner.refusal_keychains(guest, runner.GUEST_PYTHON, "/Xcode.app", expected), facts)
+        self.assertIsNone(runner.refusal_keychains(lambda *args: self.fail("changed diagnostic ran"),
+                                                   runner.GUEST_PYTHON, "/Xcode.app", "f" * 64))
+        self.assertIsNone(runner.refusal_keychains(lambda *args: '{"system":"private identifier"}',
+                                                   runner.GUEST_PYTHON, "/Xcode.app", expected))
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "synthetic-keychain-categories"
+            subprocess.run(["/usr/bin/swiftc", "-typecheck", str(runner.KEYCHAIN_DETAIL_SOURCE)],
+                           check=True, timeout=host_isolation.stretched(120))
+            subprocess.run(["/usr/bin/swiftc", "-D", "QK_TEST_KEYCHAIN", str(runner.KEYCHAIN_DETAIL_SOURCE),
+                            "-o", str(executable)], check=True, timeout=host_isolation.stretched(120))
+            # The test executable exercises only category combination and
+            # path classification with synthetic strings, never Security APIs.
+            result = subprocess.run([str(executable)], check=True, capture_output=True,
+                                    timeout=host_isolation.stretched(10))
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(result.stderr, b"")
+
     def test_native_protocol_and_unknown_or_denied_observations(self):
         with tempfile.TemporaryDirectory(prefix="qk-runner-test-") as folder:
             root = Path(folder)
