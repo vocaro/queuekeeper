@@ -10,6 +10,7 @@ from . import app_builds, app_registrations, apple_platform, run_results, map_re
 from queuekeeper_mac_desktop import foreground, reservations
 from .simulators import commands as simulator_commands, matrix, pool as simulator_pool
 from .voiceover import state as voiceover_state
+from .voiceover import tracking as cursor_tracking
 
 
 @contextlib.contextmanager
@@ -32,7 +33,8 @@ def preserved_voiceover(owner, *, record, said, voiceover=None):
 def recover_voiceover(entry, *, record, check, said):
     """Put back the VoiceOver state preserved_voiceover recorded for a run whose process is gone
     (foreground.RECOVERIES)."""
-    return voiceover_state.recover_abandoned(entry, record=record, check=check, said=said)
+    evidence = cursor_tracking.restore(entry, record=record, check=check, said=said, recovery=True)
+    return evidence + voiceover_state.recover_abandoned(entry, record=record, check=check, said=said)
 
 
 ABANDONED_VOICEOVER = (voiceover_state.abandoned_problem, recover_voiceover)
@@ -43,6 +45,7 @@ def register():
     platforms.register(apple_platform.PLATFORM)
     map_recorder.register()
     if preserved_voiceover not in foreground.GUARDS: foreground.GUARDS.append(preserved_voiceover)
+    if cursor_tracking.preserved not in foreground.GUARDS: foreground.GUARDS.append(cursor_tracking.preserved)
     # Whatever the guard recorded is put back by itself for a run whose process is gone (vocaro/queuekeeper#496).
     if ABANDONED_VOICEOVER not in getattr(foreground, "RECOVERIES", [ABANDONED_VOICEOVER]):
         foreground.RECOVERIES.append(ABANDONED_VOICEOVER)
@@ -57,6 +60,7 @@ def register():
     # Each runs tests itself, so one started outside an admission is admitted first (cli.bare_runner).
     plugins.RUNNERS.update({("simulator-tests",), ("xctest",)})
     plugins.COMMANDS.update({
+        "cursor-tracking": ("journal and restore effective macOS VoiceOver cursor tracking", cursor_tracking.main),
         "simulator-tests": ("build a scheme's tests once and run them on several members of the project's simulator "
                             "pool side by side: qk simulator-tests --scheme S --runtime R --device T --device T; "
                             "-h for the rest", matrix.main),
