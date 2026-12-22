@@ -839,10 +839,11 @@ class RefusedGates(UnittestGate):
         self.commit("c", "c")
         ids = self.queued("c")
         with contextlib.redirect_stdout(io.StringIO()) as said:
-            self.assertIsNone(worker.blame_refusal([self.state(ids[0])], "gate",
-                                                   "queuekeeper unittest: something else; nothing ran", self.config()))
+            blamed, unblamed = worker.blame_refusal([self.state(ids[0])], "gate",
+                                                    "queuekeeper unittest: something else; nothing ran", self.config())
         self.assertIn("the refusal names no test module, so no commit is blamed", said.getvalue())
-        self.assertEqual(worker.unblamed["line"], "queuekeeper unittest: something else; nothing ran")
+        self.assertIsNone(blamed)
+        self.assertEqual(unblamed["line"], "queuekeeper unittest: something else; nothing ran")
 
     def test_the_same_refusal_from_two_checkouts_is_one(self):
         self.assertEqual(mq.refusal_key(REFUSED_LINE), mq.refusal_key(REFUSED_LINE.replace("/queue/checkout",
