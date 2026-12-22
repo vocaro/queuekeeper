@@ -710,8 +710,11 @@ of a landed commit, a pinned checkout (`offload_host.pinned_checkout`) that noth
   `scripts/qk`, run by its path in another checkout drops both and runs its own checkout.
 - **Staying up.** A process that restarts itself, such as the dashboard's server, watches the link
   (`restartable.head`) and chooses again when it restarts.
-- **Still from the shared checkout:** a project's own `scripts/qk` run with no `QUEUEKEEPER_ROOT`, a
-  program that imports the package through the `.pth` file, and a signed queue launcher's plist
+- **Project launchers.** A refreshed `scripts/qk` without `QUEUEKEEPER_ROOT` enters the same landed copy's
+  `bin/qk` before importing the shared checkout, when the copy exists and the shared checkout is on `main`.
+  An older copied launcher needs refreshing or replacing with the installed command.
+- **Still from the shared checkout:** a program that imports the package through the `.pth` file,
+  and a signed queue launcher's plist
   until its worker moves to its copy. Run `tools/install-checkout.py` once more on a Mac whose `qk`
   is older than this; running it from a copy installs the checkout the copy is of.
 

@@ -209,6 +209,19 @@ class Started(Fixture):
         done = self.qk(self.checkout, QUEUEKEEPER_INSTALLED="1", **{offload_host.PINS_DIRECTORY: str(self.base / "file")})
         self.assertEqual(done, [str(self.checkout), "None", "None", "None"])
 
+    def test_a_projects_launcher_starts_in_the_landed_copy_before_importing_shared_code(self):
+        home = self.base / "home"
+        (home / "Development").mkdir(parents=True)
+        (home / "Development/queuekeeper").symlink_to(self.checkout)
+        project = self.base / "project"
+        (project / "scripts").mkdir(parents=True)
+        shutil.copy(ROOT / "scripts/qk", project / "scripts/qk")
+        copy = str(copies.newest(self.checkout))
+        (self.checkout / "src/python/queuekeeper/cli.py").write_text("this is not Python")
+        self.assertEqual(self.qk(project, script="scripts/qk", HOME=str(home)), [copy, copy, copy, "None"])
+        self.assertEqual(self.qk(project, script="scripts/qk", HOME=str(home), QUEUEKEEPER_ROOT=copy),
+                         [copy, copy, "None", "None"])
+
     def test_the_installed_script_starts_in_the_copy_and_falls_back_to_the_checkout(self):
         home = self.base / "home"
         (home / ".local/bin").mkdir(parents=True)

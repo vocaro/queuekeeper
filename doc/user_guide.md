@@ -619,7 +619,8 @@ off macOS. Doctor never bootstraps, starts, resumes or repairs an agent.
 An agent installed before this default keeps starting from the shared checkout, and doctor says
 so. To move it to the copy, boot it out and remove its plist as
 [Removing the launcher](#removing-the-launcher) shows, then install it again with the commands
-above. A `scripts/qk` you run yourself still loads the checkout it is in.
+above. Queuekeeper's own `scripts/qk` runs its checkout. A refreshed copy in another project
+uses the installed command's landed copy when available, unless `QUEUEKEEPER_ROOT` names a checkout.
 
 To give the signed agent its own stable Queuekeeper worktree, pass `--toolkit-root PATH` to
 `qk queue launcher-plist`. The command checks that the checkout is clean and its commit can import
