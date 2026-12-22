@@ -4419,9 +4419,43 @@ time, CPU, RAM and private writes. The logical image size, actual physical growt
 and the conservative admission budget are different quantities. Queuekeeper's
 baseline verification fingerprints the full disk before and after clone creation;
 those reads may take significant time independently of Tart's clone operation.
-No per-job restore, download or installation is needed. Measure baseline verification
-(including both full disk reads), clone creation, guest boot, work and disposal
-separately on approved equipment in #569.
+No per-job restore, download or installation is needed.
+
+For newly instrumented Tart attempts, the parent journal and the originating project's
+`isolated-attempts/DISPATCH.json` result carry optional `vmPerformance` evidence.
+Queue entries expose the originating result under `environmentAttempts` in
+`qk queue result ID --json`. Each `phases` entry gives monotonic elapsed seconds
+on the receiving host, a call count, and whether the last call returned normally.
+The encompassing `prepare` and `bootAndReadiness` durations overlap their component
+phases. `baselineBeforeClone` and `baselineAfterClone` include full fingerprint reads,
+state checks and any fresh-provisioning verification. `clone` covers the Tart clone
+command. `bootControlReady` covers polling for the challenged control response,
+and `guestReadiness` covers the subsequent guest identity and contract checks.
+`workloadTransport` includes guest command execution, guest RPC, output and artifact
+transfer, and host retention. When available, `guestSeconds` reports the guest bootstrap's
+own monotonic staging, workload subprocess and artifact collection times. These
+are guest-reported observations within the host transport interval. `collection`
+includes stopping the clone and reading
+retained artifacts, with `stop` measured separately. `disposal` includes confirmed
+deletion and provider checks. Calls that raise retain elapsed time when the supervisor
+can still update the journal. A killed supervisor may leave only earlier phases.
+Old records can lack these fields.
+
+`receiverAdmissionSeconds` measures the receiving admission call, including its
+checks and wait. `deliverySeconds` measures the originating delivery call, including
+receiver work and, for remote runs, SSH transport. These intervals overlap; a
+network-only duration is unavailable.
+
+Disk observations in `vmPerformance.disk` are taken at phase boundaries. They
+contain available bytes on the VM storage volume and logical and allocated bytes
+for the baseline and clone's three VM files when readable. Allocated bytes use
+file block counts and can include APFS blocks shared with the baseline. Compare
+the largest observed clone allocation and lowest observed available space with
+`beforePrepare` and `disposal` for the sampled peak and post-cleanup difference.
+Transient peaks between samples, other volume activity, APFS accounting and
+asynchronous reclamation limit this comparison. Volume free-space changes cannot
+quantify exclusive clone growth. Missing observations mean unavailable. No file
+content or guest credentials are included in the measurements.
 
 The host's attempt journal in `environments.json` separates preparation (including boot), the
 lane's execution, and collection and teardown. The supervisor retains bounded logs
@@ -4853,8 +4887,9 @@ system fixture check was supported; the home marker alone verifies user state.
    where separately authorized. The next clone must see neither. Record the exact test
    counts, distinct attempt identifiers, starting-state observations, and parent-confirmed
    absence of each clone. Check that the original stopped template has the same fingerprint.
-   Compare setup, startup, work and teardown durations separately, and record baseline,
-   peak clone and post-disposal disk usage. Compare admission with a concurrent native lane.
+   Compare the per-attempt `vmPerformance` phases, sampled disk observations,
+   and admission and delivery durations described above. Record baseline, sampled
+   clone and post-disposal disk usage, distinguishing shared allocation from available space. Compare admission with a concurrent native lane.
 3. On an approved disposable sender, register the same VM contract with `--host here`
    using its own stopped template, recipe and budget. Repeat qualification and use
    `qk run --here guest`, then `qk run --offload-only guest` and `qk run guest`. Compare the

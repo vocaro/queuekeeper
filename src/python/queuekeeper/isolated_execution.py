@@ -409,6 +409,10 @@ class ExecutionAdapter:
     def __init__(self, backend, workload=None):
         self.backend, self.workload = backend, workload
 
+    def performance(self, attempt):
+        measure = getattr(self.backend, 'performance', None)
+        return measure(attempt) if callable(measure) else {}
+
     def inspect(self, provider, source):
         return self.backend.inspect(provider, source)
 
@@ -537,12 +541,14 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
     limit = lane.get('timeout', processes.DEFAULT_LIMIT)
     if type(limit) not in (int, float) or not 0 < limit <= 86400:
         raise isolation.Invalid('isolated workload needs a finite timeout of at most one day')
+    admission_started = time.monotonic()
     with processes.forwarding_signals():
         try:
             with resources.Admission(workload.lane, environment=claim, timeout=0 if if_free else 5400,
                                      exclusive=config.resource_of(workload.lane, lane) == 'exclusive',
                                      model=bool(lane.get('model')), whole_host=bool(lane.get('wholeHost')),
                                      width=config.lane_width(lane) or 1):
+                admission_seconds = time.monotonic() - admission_started
                 attempt = claim.attempt
                 try:
                     attempt.prepare(300, workload=workload.identity())
@@ -567,7 +573,8 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
     return {**host.attempt_public(ended), 'absenceConfirmed': ended['absenceConfirmed'],
             'providerVersion': version if host.environment_label(version) else None,
             **({'desktopProtocol': backend.desktop_protocol} if needs['guest_gui'] and ended.get('result') else {}),
-            'physicalHost': host.mac_name()}, ended.get('evidence')
+            'physicalHost': host.mac_name(),
+            **({'receiverAdmissionSeconds': round(admission_seconds, 6)} if registration['provider'] == 'tart' else {})}, ended.get('evidence')
 
 
 def execute(root, project, args, required, placement, toolkit, *, queue_dispatch=None, queue_entries=(), vm_policy=None):
@@ -626,6 +633,7 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
     except isolation_receipts.Pending as error:
         print(f'queuekeeper: {error}', file=sys.stderr)
         return 3
+    delivery_started = time.monotonic()
     try:
         public, evidence = deliver(root, mac, registration, workload, dispatch,
                                    if_free=immediate)
@@ -640,6 +648,8 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
         isolation_receipts.write(path, {**record, 'stage': 'cleanup' if isinstance(error, processes.Unconfirmed) else 'delivery'})
         print(f'queuekeeper: isolated attempt {dispatch}: {error}', file=sys.stderr)
         return 3
+    if registration['provider'] == 'tart':
+        record['deliverySeconds'] = round(time.monotonic() - delivery_started, 6)
     try:
         status = isolation_receipts.finish(root, path, record, public, evidence, project['lanes'][name],
                                            whole=not workload.arguments and workload.expect is None)

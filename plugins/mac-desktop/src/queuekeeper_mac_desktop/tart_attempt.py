@@ -52,6 +52,55 @@ class TartAttempts:
         self.no_create = set()
         self.provider_version = None
         self.desktop_protocol = None
+        self.measurements = {}
+
+    def performance(self, attempt):
+        return self.measurements.get(attempt['id'], attempt.get('vmPerformance', {}))
+
+    @contextlib.contextmanager
+    def measure(self, attempt, phase, *, sample=False):
+        """Measure host elapsed time and cheap boundary disk observations."""
+        data = self.measurements.setdefault(attempt['id'], {
+            'phases': dict(attempt.get('vmPerformance', {}).get('phases', {})),
+            'disk': dict(attempt.get('vmPerformance', {}).get('disk', {})),
+            **({'guestSeconds': attempt['vmPerformance']['guestSeconds']}
+               if attempt.get('vmPerformance', {}).get('guestSeconds') else {}),
+        })
+        if sample and phase == 'prepare':
+            self.sample_disk(attempt, 'beforePrepare')
+        started = time.monotonic()
+        completed = False
+        try:
+            yield
+            completed = True
+        finally:
+            previous = data['phases'].get(phase, {})
+            data['phases'][phase] = {
+                'seconds': round(previous.get('seconds', 0) + time.monotonic() - started, 6),
+                'calls': previous.get('calls', 0) + 1, 'completed': completed,
+            }
+            if sample:
+                self.sample_disk(attempt, phase)
+
+    def sample_disk(self, attempt, phase):
+        observation = {}
+        try:
+            volume = os.statvfs(self.base.storage)
+            observation['availableBytes'] = volume.f_bavail * volume.f_frsize
+        except OSError:
+            pass
+        for key, name in (('baseline', attempt['source']), ('clone', attempt['name'])):
+            try:
+                path = self.base.vm(name)
+                self.private_directory(path)
+                files = [(path / name).lstat() for name in baseline.FILES]
+                if all(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 for info in files):
+                    observation[key] = {'logicalBytes': sum(info.st_size for info in files),
+                                        'allocatedBytes': sum(info.st_blocks * 512 for info in files)}
+            except (OSError, ValueError):
+                pass
+        if observation:
+            self.measurements[attempt['id']]['disk'][phase] = observation
 
     def supports_desktop(self, registration):
         return (registration['contract']['network'] == 'none' and
@@ -168,74 +217,78 @@ class TartAttempts:
         return names
 
     def create(self, attempt, *, timeout):
-        self.no_create.add(attempt['id'])
-        deadline = time.monotonic() + timeout
-        self.private_directory(self.base.storage)
-        self.private_directory(self.base.vms)
-        item, recipe = self.registration(attempt['profile'])
-        if (item['revision'], item['baselineId'], item['source'], item['contract']) != (
-                attempt['profileRevision'], attempt['baselineId'], attempt['source'], attempt['contract']):
-            raise ValueError('stale Tart baseline generation')
-        if attempt.get('workload'):
-            required = guest_desktop.protocol(recipe) if 'desktop' in recipe else None
-            if required != self.desktop_protocol or required != item['baseline'].get('desktopProtocol'):
-                raise isolation.Unavailable('Tart command and desktop profiles cannot be substituted')
-        install = self.installation(attempt['profile'], attempt['contract']['network'])
-        self.provider_version = install['version']
-        source, name = attempt['source'], attempt['name']
-        path = self.base.vm(name)
-        if self.record(attempt) or path.exists() or path.is_symlink(): raise ValueError('Tart clone name already exists')
-        # Serialize allocation against operator-managed baseline setup. The durable intent
-        # precedes the CLI mutation, so a killed creator never grants ownership by name.
-        with self.base.tool.locked(timeout=remaining(deadline)):
-            source_facts = incarnation(self.base.vm(source))
-            if self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']:
-                raise ValueError('Tart baseline changed before cloning')
-            materials = None
-            if host.environment_mode(item['contract']) == host.FRESH_MODE:
-                proof, materials = self.base.fresh_evidence(source, attempt['profile'], recipe, install, attempt['baselineId'])
-                if proof != item['baseline'].get('provisioningId') or proof != attempt.get('provisioningId'):
-                    raise ValueError('fresh-provisioning evidence changed; qualify again')
-            if path.exists() or path.is_symlink() or name in self.inventory(install, timeout=remaining(deadline)):
-                raise ValueError('Tart clone destination changed before allocation')
-            record = {'marker': attempt['marker'], 'storage': str(self.base.storage), 'source': source,
-                      'baseline': attempt['baselineId'], 'installation': install, 'recipe': recipe,
-                      'state': 'creating', 'incarnation': None}
-            if materials:
-                record['bootstrapArtifacts'] = materials
-            self.save(attempt, record)
-            self.no_create.discard(attempt['id'])
-            try:
-                self.cli(install, 'clone', source, name, timeout=remaining(deadline))
-            except ValueError:
-                # cli waits for its child, so a failed clone with no installed directory
-                # cannot later publish that destination. A partial clone is quarantined.
-                if (not path.exists() and not path.is_symlink() and
-                        name not in self.inventory(install, timeout=remaining(deadline))):
-                    self.save(attempt, dict(record, state='absent'))
-                raise
-            facts = incarnation(path)
-            if any(fact in source_facts for fact in facts):
-                raise ValueError('Tart clone shares writable VM files with baseline')
-            path.chmod(0o700)
-            fd = os.open(path / OWNER_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'w') as marker:
-                json.dump({'marker': attempt['marker'], 'incarnation': facts}, marker)
-                marker.flush()
-                os.fsync(marker.fileno())
-            execution.sync_directory(path)
-            self.base.info(install, name, timeout=remaining(deadline))
-            record.update(state='owned', incarnation=facts)
-            self.save(attempt, record)
-            if (incarnation(self.base.vm(source)) != source_facts or
-                    self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']):
-                raise ValueError('Tart baseline changed during cloning')
-            if materials:
-                current, _ = self.base.fresh_evidence(source, attempt['profile'], recipe, install, attempt['baselineId'])
-                if current != attempt.get('provisioningId'):
-                    raise ValueError('fresh-provisioning evidence changed during cloning')
-        self.boot(attempt, record, deadline)
-        return tart.plan_id(facts)
+        with self.measure(attempt, 'prepare', sample=True):
+            self.no_create.add(attempt['id'])
+            deadline = time.monotonic() + timeout
+            self.private_directory(self.base.storage)
+            self.private_directory(self.base.vms)
+            item, recipe = self.registration(attempt['profile'])
+            if (item['revision'], item['baselineId'], item['source'], item['contract']) != (
+                    attempt['profileRevision'], attempt['baselineId'], attempt['source'], attempt['contract']):
+                raise ValueError('stale Tart baseline generation')
+            if attempt.get('workload'):
+                required = guest_desktop.protocol(recipe) if 'desktop' in recipe else None
+                if required != self.desktop_protocol or required != item['baseline'].get('desktopProtocol'):
+                    raise isolation.Unavailable('Tart command and desktop profiles cannot be substituted')
+            install = self.installation(attempt['profile'], attempt['contract']['network'])
+            self.provider_version = install['version']
+            source, name = attempt['source'], attempt['name']
+            path = self.base.vm(name)
+            if self.record(attempt) or path.exists() or path.is_symlink(): raise ValueError('Tart clone name already exists')
+            # Serialize allocation against operator-managed baseline setup. The durable intent
+            # precedes the CLI mutation, so a killed creator never grants ownership by name.
+            with self.base.tool.locked(timeout=remaining(deadline)):
+                with self.measure(attempt, 'baselineBeforeClone', sample=True):
+                    source_facts = incarnation(self.base.vm(source))
+                    if self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']:
+                        raise ValueError('Tart baseline changed before cloning')
+                    materials = None
+                    if host.environment_mode(item['contract']) == host.FRESH_MODE:
+                        proof, materials = self.base.fresh_evidence(source, attempt['profile'], recipe, install, attempt['baselineId'])
+                        if proof != item['baseline'].get('provisioningId') or proof != attempt.get('provisioningId'):
+                            raise ValueError('fresh-provisioning evidence changed; qualify again')
+                if path.exists() or path.is_symlink() or name in self.inventory(install, timeout=remaining(deadline)):
+                    raise ValueError('Tart clone destination changed before allocation')
+                record = {'marker': attempt['marker'], 'storage': str(self.base.storage), 'source': source,
+                          'baseline': attempt['baselineId'], 'installation': install, 'recipe': recipe,
+                          'state': 'creating', 'incarnation': None}
+                if materials:
+                    record['bootstrapArtifacts'] = materials
+                self.save(attempt, record)
+                self.no_create.discard(attempt['id'])
+                try:
+                    with self.measure(attempt, 'clone', sample=True):
+                        self.cli(install, 'clone', source, name, timeout=remaining(deadline))
+                except ValueError:
+                    # cli waits for its child, so a failed clone with no installed directory
+                    # cannot later publish that destination. A partial clone is quarantined.
+                    if (not path.exists() and not path.is_symlink() and
+                            name not in self.inventory(install, timeout=remaining(deadline))):
+                        self.save(attempt, dict(record, state='absent'))
+                    raise
+                facts = incarnation(path)
+                if any(fact in source_facts for fact in facts):
+                    raise ValueError('Tart clone shares writable VM files with baseline')
+                path.chmod(0o700)
+                fd = os.open(path / OWNER_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, 'w') as marker:
+                    json.dump({'marker': attempt['marker'], 'incarnation': facts}, marker)
+                    marker.flush()
+                    os.fsync(marker.fileno())
+                execution.sync_directory(path)
+                self.base.info(install, name, timeout=remaining(deadline))
+                record.update(state='owned', incarnation=facts)
+                self.save(attempt, record)
+                with self.measure(attempt, 'baselineAfterClone', sample=True):
+                    if (incarnation(self.base.vm(source)) != source_facts or
+                            self.base.inspect(install, source, timeout=remaining(deadline)) != attempt['baselineId']):
+                        raise ValueError('Tart baseline changed during cloning')
+                    if materials:
+                        current, _ = self.base.fresh_evidence(source, attempt['profile'], recipe, install, attempt['baselineId'])
+                        if current != attempt.get('provisioningId'):
+                            raise ValueError('fresh-provisioning evidence changed during cloning')
+            self.boot(attempt, record, deadline)
+            return tart.plan_id(facts)
 
     def owned(self, attempt, record):
         path = self.base.vm(attempt['name'])
@@ -360,45 +413,48 @@ class TartAttempts:
             raise ValueError('Tart guest needs Python 3.14 or newer')
 
     def boot(self, attempt, record, deadline):
-        self.owned(attempt, record)
-        install = self.current_tool(record)
-        if self.state(install, attempt['name'], remaining(deadline)) != 'stopped':
-            raise ValueError('Tart clone must be stopped before boot')
-        # A connected datagram endpoint with its peer never used as a network bridge:
-        # no NAT, IP transport, host shares, clipboard, audio or USB.
-        left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-        self.links[attempt['id']] = (left, right)
-        record['launch'] = {'boot': host.environment_supervisor()['boot'], 'pending': True}
-        self.save(attempt, record)
-        try:
-            child = subprocess.Popen([install['executable'], 'run', attempt['name'], *FLAGS, '--net-fd', str(left.fileno())],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     env=self.environment(), pass_fds=(left.fileno(),), start_new_session=True)
-        except OSError:
-            record.pop('launch')
+        with self.measure(attempt, 'bootAndReadiness', sample=True):
+            self.owned(attempt, record)
+            install = self.current_tool(record)
+            if self.state(install, attempt['name'], remaining(deadline)) != 'stopped':
+                raise ValueError('Tart clone must be stopped before boot')
+            # A connected datagram endpoint with its peer never used as a network bridge:
+            # no NAT, IP transport, host shares, clipboard, audio or USB.
+            left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+            self.links[attempt['id']] = (left, right)
+            record['launch'] = {'boot': host.environment_supervisor()['boot'], 'pending': True}
             self.save(attempt, record)
-            raise
-        self.children[attempt['id']] = child
-        record['launch'].update(pending=False, pid=child.pid, start=host.kernel_start(child.pid, precise=True))
-        self.save(attempt, record)
-        boot_deadline = min(deadline, time.monotonic() + BOOT_LIMIT)
-        challenge = os.urandom(16).hex()
-        try:
-            while not processes.requested() and child.poll() is None and time.monotonic() < boot_deadline:
-                try:
-                    found = self.guest(attempt, record, ['/bin/echo', challenge], timeout=min(5, remaining(boot_deadline)), canceled=processes.requested)
-                    if found.returncode == 0 and found.stdout.decode().strip() == challenge: break
-                except (OSError, ValueError, TimeoutError): pass
-                time.sleep(0.2)
-            else: raise TimeoutError('Tart boot or private guest control socket not confirmed')
-            self.verify_guest(attempt, record, deadline)
-        except Exception:
-            # A launch can still be acquiring Tart's VM lock. Reap the exact child
-            # before normal recovery observes and removes the clone.
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=5)
-            raise
+            try:
+                child = subprocess.Popen([install['executable'], 'run', attempt['name'], *FLAGS, '--net-fd', str(left.fileno())],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         env=self.environment(), pass_fds=(left.fileno(),), start_new_session=True)
+            except OSError:
+                record.pop('launch')
+                self.save(attempt, record)
+                raise
+            self.children[attempt['id']] = child
+            record['launch'].update(pending=False, pid=child.pid, start=host.kernel_start(child.pid, precise=True))
+            self.save(attempt, record)
+            boot_deadline = min(deadline, time.monotonic() + BOOT_LIMIT)
+            challenge = os.urandom(16).hex()
+            try:
+                with self.measure(attempt, 'bootControlReady', sample=True):
+                    while not processes.requested() and child.poll() is None and time.monotonic() < boot_deadline:
+                        try:
+                            found = self.guest(attempt, record, ['/bin/echo', challenge], timeout=min(5, remaining(boot_deadline)), canceled=processes.requested)
+                            if found.returncode == 0 and found.stdout.decode().strip() == challenge: break
+                        except (OSError, ValueError, TimeoutError): pass
+                        time.sleep(0.2)
+                    else: raise TimeoutError('Tart boot or private guest control socket not confirmed')
+                with self.measure(attempt, 'guestReadiness', sample=True):
+                    self.verify_guest(attempt, record, deadline)
+            except Exception:
+                # A launch can still be acquiring Tart's VM lock. Reap the exact child
+                # before normal recovery observes and removes the clone.
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+                raise
 
     def desktop(self, attempt, record, deadline, canceled):
         def endpoint(args, *, data, timeout, interactive, restoring):
@@ -431,18 +487,19 @@ class TartAttempts:
                 self.save(attempt, record)
 
     def run_workload(self, attempt, workload, *, timeout, canceled, emit):
-        deadline = time.monotonic() + timeout
-        record = self.record(attempt)
-        self.owned(attempt, record)
-        child = self.children.get(attempt['id'])
-        if canceled() or child is None or child.poll() is not None:
-            raise ValueError('Tart clone supervisor stopped before workload')
-        if 'desktop' in record['recipe']:
-            if self.desktop_protocol != guest_desktop.protocol(record['recipe']):
-                raise ValueError('no verified guest desktop executor')
-            with self.console(attempt, record, deadline, canceled) as desktop:
-                return self.run_guest(attempt, record, workload, deadline, canceled, emit, child, desktop)
-        return self.run_guest(attempt, record, workload, deadline, canceled, emit, child)
+        with self.measure(attempt, 'workloadTransport', sample=True):
+            deadline = time.monotonic() + timeout
+            record = self.record(attempt)
+            self.owned(attempt, record)
+            child = self.children.get(attempt['id'])
+            if canceled() or child is None or child.poll() is not None:
+                raise ValueError('Tart clone supervisor stopped before workload')
+            if 'desktop' in record['recipe']:
+                if self.desktop_protocol != guest_desktop.protocol(record['recipe']):
+                    raise ValueError('no verified guest desktop executor')
+                with self.console(attempt, record, deadline, canceled) as desktop:
+                    return self.run_guest(attempt, record, workload, deadline, canceled, emit, child, desktop)
+            return self.run_guest(attempt, record, workload, deadline, canceled, emit, child)
 
     def run_guest(self, attempt, record, workload, deadline, canceled, emit, child, desktop=None):
         challenge = os.urandom(16).hex()
@@ -491,6 +548,12 @@ class TartAttempts:
             if (pending or final is None or final.get('workload') != workload.identity() or
                     type(final.get('exitCode')) is not int or not 0 <= final['exitCode'] < 256):
                 raise ValueError('Tart guest sent a stale or invalid result')
+            guest_seconds = final.get('guestSeconds')
+            if isinstance(guest_seconds, dict) and attempt['id'] in self.measurements:
+                reported = {key: guest_seconds[key] for key in ('staging', 'workload', 'collection')
+                            if type(guest_seconds.get(key)) in (int, float) and 0 <= guest_seconds[key] <= 86400}
+                if reported:
+                    self.measurements[attempt['id']]['guestSeconds'] = reported
             if desktop:
                 desktop.finished(request, final['exitCode'])
             for channel, decoder in decoders.items():
@@ -545,22 +608,24 @@ class TartAttempts:
                 'networkEnforced': True, **facts}
 
     def collect_workload(self, attempt, *, timeout):
-        record = self.record(attempt)
-        deadline = time.monotonic() + timeout
-        if record.get('desktopLease'):
-            # A supervisor may have died between reserve and restoration. Even a disconnected
-            # or refusing runner cannot prevent removal of the exact disposable clone.
-            with contextlib.suppress(Exception):
-                self.desktop(attempt, record, deadline, processes.requested).restore()
-        self.stop(attempt, record, deadline)
-        directory = host.admission_directory() / 'environment-evidence' / attempt['id']
-        if directory.is_dir():
-            files = execution.collect_files(directory, root=directory.parent)
-            return {'attempt': attempt['id'], 'workload': attempt['workload'], 'files': files}
-        if attempt['commandResult'] is not None: raise ValueError('Tart workload artifact transfer was not confirmed')
-        # An abandoned attempt can have no result. Preserve the fact in the common
-        # journal and dispose the guest; no command verdict may follow.
-        return {'attempt': attempt['id'], 'workload': attempt['workload'], 'files': {}}
+        with self.measure(attempt, 'collection', sample=True):
+            record = self.record(attempt)
+            deadline = time.monotonic() + timeout
+            if record.get('desktopLease'):
+                # A supervisor may have died between reserve and restoration. Even a disconnected
+                # or refusing runner cannot prevent removal of the exact disposable clone.
+                with contextlib.suppress(Exception):
+                    self.desktop(attempt, record, deadline, processes.requested).restore()
+            with self.measure(attempt, 'stop', sample=True):
+                self.stop(attempt, record, deadline)
+            directory = host.admission_directory() / 'environment-evidence' / attempt['id']
+            if directory.is_dir():
+                files = execution.collect_files(directory, root=directory.parent)
+                return {'attempt': attempt['id'], 'workload': attempt['workload'], 'files': files}
+            if attempt['commandResult'] is not None: raise ValueError('Tart workload artifact transfer was not confirmed')
+            # An abandoned attempt can have no result. Preserve the fact in the common
+            # journal and dispose the guest; no command verdict may follow.
+            return {'attempt': attempt['id'], 'workload': attempt['workload'], 'files': {}}
 
     def stop(self, attempt, record, deadline):
         self.owned(attempt, record)
@@ -580,12 +645,13 @@ class TartAttempts:
         return install
 
     def dispose(self, attempt, *, timeout):
-        deadline = time.monotonic() + timeout
-        record = self.record(attempt)
-        install = self.stop(attempt, record, deadline)
-        path, _ = self.owned(attempt, record)
-        self.cli(install, 'delete', attempt['name'], timeout=remaining(deadline))
-        if (path.exists() or path.is_symlink() or
-                attempt['name'] in self.inventory(install, timeout=remaining(deadline))):
-            raise ValueError('Tart clone removal is uncertain')
-        self.save(attempt, dict(record, state='absent'))
+        with self.measure(attempt, 'disposal', sample=True):
+            deadline = time.monotonic() + timeout
+            record = self.record(attempt)
+            install = self.stop(attempt, record, deadline)
+            path, _ = self.owned(attempt, record)
+            self.cli(install, 'delete', attempt['name'], timeout=remaining(deadline))
+            if (path.exists() or path.is_symlink() or
+                    attempt['name'] in self.inventory(install, timeout=remaining(deadline))):
+                raise ValueError('Tart clone removal is uncertain')
+            self.save(attempt, dict(record, state='absent'))

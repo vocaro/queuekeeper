@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Tart VM attempts record optional `vmPerformance` timing and disk observations in isolated results and `qk queue result ID --json`, including baseline verification, cloning, boot, guest readiness, workload transport, collection, disposal and sampled volume space (vocaro/queuekeeper#569).
+
 ### Breaking changes
 
 - `queuekeeper_apple.simulators.speech` no longer has its capture helpers: `report`, `events`, `staged`, `stop`, `simulator_app`, `keep_muted`, `now`, `TEST_ENDED`, `FAILURES`, `SIMULATOR_VIEWS` and `ACTIVATION` are removed. A script that imports one of them now fails. To act on it: take `keep_muted` and `now` from AXVerify's `axverify.simulators.mute`, and `events`, `staged`, `stop` and `simulator_app` from its `axverify.voiceover.simulator_runner`; `report` has no direct replacement there, so use the runner's `capture` or keep a copy. The mute, sound-cue and state helpers, such as `hold_mute`, are unchanged (vocaro/queuekeeper#526).

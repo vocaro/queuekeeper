@@ -2225,6 +2225,7 @@ def attempt_public(item):
     """Attach by dispatch or attempt ID without disclosing private ownership or provider identity."""
     return {**{key: item[key] for key in ("id", "dispatch", "parentId", "provider", "profile", "profileRevision",
                                          "revision", "state", "result", "history", "absenceConfirmed")}, **attempt_job(item),
+            **({"vmPerformance": item["vmPerformance"]} if item.get("vmPerformance") else {}),
             **({"systemKeychain": item["contract"]["systemKeychain"]} if item.get("contract", {}).get("systemKeychain") else {}),
             **({"mode": FRESH_MODE, "provisioningId": item.get("provisioningId")}
                if environment_mode(item.get("contract")) == FRESH_MODE else {})}
@@ -2564,7 +2565,7 @@ class EnvironmentRegistry:
                 raise ValueError("invalid environment attempt transition")
             if item["owner"] is None and fields.get("owner") is None:
                 raise ValueError("environment attempt needs a current supervisor")
-            if fields.keys() - {"owner", "identity", "evidence", "commandResult", "result", "absenceConfirmed", "workload"}:
+            if fields.keys() - {"owner", "identity", "evidence", "commandResult", "result", "absenceConfirmed", "workload", "vmPerformance"}:
                 raise ValueError("an environment attempt's reservation and generation are immutable")
             if "workload" in fields and (item["state"] != "reserved" or state != "preparing"
                     or "workload" in item or not isinstance(fields["workload"], dict)):
