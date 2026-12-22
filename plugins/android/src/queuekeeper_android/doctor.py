@@ -62,7 +62,8 @@ def compare_sdk(root, config, reports):
             continue
         ours, theirs = here["packages"], there["packages"]
         differences = [f"{name} is {ours.get(name, 'missing')} on this Mac and {theirs.get(name, 'missing')} on {host}"
-                       for name in sorted(ours.keys() | theirs.keys()) if ours.get(name) != theirs.get(name)]
+                       for name in sorted(ours.keys() | theirs.keys())
+                       if sdk.revision_key(ours.get(name)) != sdk.revision_key(theirs.get(name))]
         if differences:
             report["errors"].append("Android SDK packages differ: " + ", ".join(differences) +
                                     ". Compare `sdkmanager --list_installed` on both Macs and align the revisions")
