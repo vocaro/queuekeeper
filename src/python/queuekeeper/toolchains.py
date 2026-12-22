@@ -12,6 +12,7 @@ import time
 
 
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*\Z")
 
 
@@ -112,8 +113,8 @@ def validate(declarations):
                 raise ValueError(f"{name} must declare verify")
             validate_install(name, settings, tools)
             verify = settings["verify"]
-            if not isinstance(verify, dict) or set(verify) not in ({"path"}, {"command"}, {"command", "atLeast"}):
-                raise ValueError(f"{name}.verify needs a path or a command and optional atLeast")
+            if not isinstance(verify, dict) or set(verify) not in ({"path"}, {"command"}, {"command", "atLeast"}, {"python", "imports"}):
+                raise ValueError(f"{name}.verify needs a path, a command and optional atLeast, or python and imports")
             if "path" in verify and not absolute(verify["path"]):
                 raise ValueError(f"{name}.verify.path must be absolute or start with ~/")
             if "command" in verify:
@@ -121,6 +122,14 @@ def validate(declarations):
                 if (not isinstance(command, list) or not command or not all(isinstance(x, str) and x and "\0" not in x for x in command)
                         or ("/" in command[0] and not absolute(command[0]))):
                     raise ValueError(f"{name}.verify.command needs an argv with a bare or absolute executable")
+            if "python" in verify:
+                python, modules = verify["python"], verify["imports"]
+                if (not isinstance(python, str) or not python or "\0" in python
+                        or ("/" in python and not absolute(python))):
+                    raise ValueError(f"{name}.verify.python needs a bare or absolute interpreter")
+                if (not isinstance(modules, list) or not modules
+                        or not all(isinstance(module, str) and MODULE.fullmatch(module) for module in modules)):
+                    raise ValueError(f"{name}.verify.imports must list one or more dotted Python module names")
             if "atLeast" in verify and (not isinstance(verify["atLeast"], str) or not VERSION.fullmatch(verify["atLeast"])):
                 raise ValueError(f"{name}.verify.atLeast must be a dotted numeric version")
         dependencies(tools)
@@ -147,16 +156,41 @@ def at_least(found, wanted):
     return actual + (0,) * (width - len(actual)) >= minimum + (0,) * (width - len(minimum))
 
 
+def check_imports(path, modules, env):
+    """Check each module with the selected interpreter, within the usual per-tool timeout."""
+    result = {"path": path, "imports": modules, "verdict": "unverified"}
+    deadline = time.monotonic() + 15
+    for module in modules:
+        failure = {**result, "failedModule": module,
+                   "remediation": f"Make {module} importable in {path} and repeat the check"}
+        try:
+            done = subprocess.run(
+                [path, "-B", "-c", "import importlib, sys; importlib.import_module(sys.argv[1])", module],
+                cwd=Path.home(), env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                errors="replace", timeout=max(0, deadline - time.monotonic()))
+        except (OSError, subprocess.TimeoutExpired):
+            return failure
+        if done.returncode:
+            return {**failure, "exitStatus": done.returncode}
+    return {**result, "verdict": "ok"}
+
+
 def check_tool(verify, env):
     if "path" in verify:
         path = os.path.expanduser(verify["path"])
         return {"path": path, "verdict": "ok" if Path(path).exists() else "missing"}
-    command = verify["command"]
-    path = shutil.which(os.path.expanduser(command[0]), path=env.get("PATH", os.defpath))
+    executable = verify["python"] if "python" in verify else verify["command"][0]
+    path = shutil.which(os.path.expanduser(executable), path=env.get("PATH", os.defpath))
     if path is None:
-        return {"verdict": "missing", "executable": command[0]}
+        result = {"verdict": "missing", "executable": executable}
+        if "imports" in verify:
+            result.update(imports=verify["imports"], remediation=f"Put {executable} on the toolchain's effective PATH")
+        return result
     if not Path(path).is_absolute():
         return {"verdict": "unverified", "path": path}
+    if "imports" in verify:
+        return check_imports(path, verify["imports"], env)
+    command = verify["command"]
     result = {"path": path, "verdict": "unverified"}
     try:
         done = subprocess.run([path, *command[1:]], cwd=Path.home(), env=env, stdin=subprocess.DEVNULL,
@@ -200,6 +234,12 @@ def lines(results):
             detail = result.get("path", result.get("executable", ""))
             if "version" in result:
                 detail += f" ({result['version']}, requires {result['atLeast']} or newer)"
+            if "imports" in result:
+                detail += " (imports " + ", ".join(result["imports"]) + ")"
+            if "failedModule" in result:
+                detail += f"; failed import {result['failedModule']}"
+            if "remediation" in result:
+                detail += f". {result['remediation']}"
             if "exitStatus" in result:
                 detail += f" (check exited {result['exitStatus']})"
             yield f"{label}: {name}: {result['verdict']} {detail}".rstrip()

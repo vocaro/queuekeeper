@@ -9368,6 +9368,49 @@ class RemoteSetupTests(unittest.TestCase):
         log = self.prefix / "installs.log"
         return log.read_text().splitlines() if log.exists() else []
 
+    def test_reviewed_script_and_python_check_share_a_pinned_toolchain_across_retries(self):
+        # Exercise the sender, login shell, staged receiver and provider together. The
+        # test admission already owns a slot. Stand in for the remote admission only.
+        checkout = self.home / "Development" / "queuekeeper"
+        (checkout / "bin").mkdir(parents=True)
+        (checkout / "bin" / "qk").write_text(
+            "import os, sys\n"
+            "assert sys.argv[3:6] == ['admit', '--here', '--exclusive']\n"
+            "command = sys.argv[sys.argv.index('--') + 1:]\n"
+            "os.execv(command[0], command)\n")
+        tools = self.home / "bin"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        os.environ.update(FAKE_PATH=f"{tools}:/usr/bin:/bin", FAKE_SLOTS=str(self.home / "slots"),
+                          QUEUEKEEPER_CHECKOUTS_DIR=str(checkout.parent))
+        script = self.project / "prepare demo.sh"
+        marker = self.home / "prepared"
+        host_isolation.executable(script, '#!/bin/sh\necho reviewed >> "$HOME/prepared"\n')
+        declaration = {"schemaVersion": 1, "name": "Example", "toolchains": {"demo": {"tools": {
+            "stdlib": {"verify": {"python": "python3", "imports": ["json", "xml.etree"]}},
+            "demo": {"provider": "script", "script": script.name, "after": ["stdlib"],
+                     "verify": {"path": "~/prepared"}}
+        }}}}
+        (self.project / "queuekeeper.json").write_text(json.dumps(declaration))
+        git(self.project, "init", "-q", "-b", "main")
+        commit_all(self.project)
+        revision = git(self.project, "rev-parse", "HEAD")
+        args = ["--toolchain", "demo", "--rev", revision, "--json"]
+        status, output, error = self.qk("--plan", *args)
+        self.assertEqual(status, 0, output + error)
+        self.assertEqual(json.loads(output)["revision"], revision)
+        self.assertFalse(marker.exists())
+        script.write_text('#!/bin/sh\necho newer >> "$HOME/prepared"\n')
+        commit_all(self.project)
+        for action in ("installed", "already verified"):
+            status, output, error = self.qk(*args)
+            self.assertEqual(status, 0, output + error)
+            report = json.loads(output)
+            self.assertEqual(report["revision"], revision)
+            self.assertEqual(report["toolchains"]["demo"]["demo"]["action"], action)
+            self.assertEqual(marker.read_text(), "reviewed\n")
+        self.assertFalse((self.home / ".zprofile").exists())
+
     def test_a_farm_mac_without_homebrew_is_left_unchanged_and_the_owner_told_to_install_it(self):
         status, output, error = self.qk("numpy")
         self.assertEqual(status, 1)
@@ -9380,6 +9423,8 @@ class RemoteSetupTests(unittest.TestCase):
         self.install_homebrew()
         status, output, error = self.qk("numpy", "epubcheck", "--import", "json")
         self.assertEqual(status, 0, output + error)
+        self.assertIn("--import is deprecated", error)
+        self.assertIn("--toolchain LABEL", error)
         self.assertEqual(self.installs(), [" ".join([*remote.SETUP_FORMULAE, "numpy", "epubcheck"])])
         profile = (self.home / ".zprofile").read_text()
         self.assertEqual(profile.count(f'eval "$({self.brew} shellenv)"'), 1)
@@ -9391,6 +9436,7 @@ class RemoteSetupTests(unittest.TestCase):
         status, output, error = self.qk("numpy", "epubcheck")
         self.assertEqual(status, 0, output + error)
         self.assertEqual((self.home / ".zprofile").read_text(), profile)
+        self.assertNotIn("deprecated", error)
 
     def test_homebrew_after_the_system_on_the_path_is_put_first(self):
         # brew is found, but /usr/bin's python3 comes first.

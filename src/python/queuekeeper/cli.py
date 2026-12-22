@@ -2223,7 +2223,7 @@ def perform(argv, report, *, start_project=None):
         "qk remote sees another Mac; Homebrew itself the owner installs")
     remote_setup.add_argument("formulae", nargs="*", metavar="formula", help="a further Homebrew formula to install")
     remote_setup.add_argument("--import", dest="imports", action="append", metavar="MODULE",
-                              help="check that another Mac's python3 imports MODULE (repeatable)")
+                              help="deprecated: use a declared toolchain verify with python and imports instead (repeatable)")
     remote_setup.add_argument("--check", action="store_true", help="only check, including a comparison of installed "
                               "versions of named formulae on both Macs")
     remote_setup.add_argument("--plan", action="store_true", help="review the committed toolchain installation plan without running it")
