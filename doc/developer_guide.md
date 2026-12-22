@@ -201,6 +201,24 @@ entries settle and the temporary branch is retired. Base drift or withdrawal req
 candidate, and candidate failures reuse the queue's ordered split. The configured App ID
 and exact commit bind each check receipt (`hosted_validation.py`).
 
+**The round and the queue** meet only at `hosted_batches.run_round(round, operations)`, so that neither has to
+know the other's state or recovery order (vocaro/queuekeeper#626):
+
+- `Round` holds the inputs: the chosen entries, the base and main's settings there, the folders.
+- `Operations` is all the round may ask of the queue: read an entry; integrate, stage and gate the exact
+  candidate; take out entries whose original pull request or checks no longer qualify, by the queue's own
+  rules; and record or drop the candidate's evidence. `HostedOperations` in `merge_queue.py` answers it on a
+  `Worker`.
+- The outcome says what is left to do. `Idle`: nothing was. `Continued`: the entries are already moved.
+  `Requeue`: they go back to the queue. `Rejected`: the queue bisects them, or sends a lone one back.
+  `Merged`: the merge is proved, and the journal still unsettled; the queue settles the remaining entries,
+  then calls `retire`, which journals the batch settled and retires its branch and journal.
+
+Only `Worker.hosted_round` acts on an outcome, counting the bisect and moving or settling entries. A round
+returns `Requeue` and `Rejected` after it has retired its candidate, and `Merged` writes nothing first, so a
+worker that dies at any point finds the journal and goes on from it. `tests/integration/test_hosted_write_order.py`
+spells out each path's order of writes, and `tests/architecture/test_hosted_boundary.py` keeps the boundary.
+
 ## How it fits together
 
 ### A landing, end to end

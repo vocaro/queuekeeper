@@ -8617,6 +8617,36 @@ class Worker:
                     required[name] = isolation.resolve(name, required.get(name), request)
         return required
 
+    def hosted_round(self, selected, base, config):
+        """A round of hosted or combined validation: hosted_batches keeps its journal and speaks to GitHub, and its
+        outcome is acted on here, where alone the bisect is counted and the entries are moved and settled
+        (vocaro/queuekeeper#626). False when it found nothing to do."""
+        from . import hosted_batches
+        queue = self.queue
+        inputs = hosted_batches.Round(selected, base, config, queue.root, queue.main_checkout, self.checkout,
+                                      queue.directory, queue.logs)
+        operations = HostedOperations(self, config, base)
+        outcome = hosted_batches.run_round(inputs, operations)
+        if isinstance(outcome, hosted_batches.Idle): return False
+        if isinstance(outcome, hosted_batches.Requeue):
+            queue.mark(outcome.entries, QUEUED)
+        elif isinstance(outcome, hosted_batches.Rejected):
+            if outcome.why and len(outcome.entries) == 1:
+                queue.settle(outcome.entries[0], FAILED, why=outcome.why, log=str(outcome.log))
+                if not self.alone: self.limit, self.suspects = None, 0
+            else:
+                self.failed(outcome.entries, outcome.log)
+        elif isinstance(outcome, hosted_batches.Merged):
+            if outcome.remaining:
+                self.reset(outcome.head)
+                for entry in outcome.remaining:
+                    queue.record(entry, candidateChecks=outcome.checks, batchPullRequest=outcome.number)
+                self.settle_pushed(outcome.remaining, outcome.base, outcome.merge, outcome.base, None, {}, None,
+                                   outcome.gate, executions=outcome.executions)
+                self.passed(len(outcome.remaining))
+            hosted_batches.retire(inputs, operations, outcome)
+        return True
+
     def round(self):
         from . import hosted_batches
         queue = self.queue
@@ -8644,7 +8674,7 @@ class Worker:
                 batch = self.choose(queue.waiting())
             base = text(queue.main_checkout, "rev-parse", MAIN)
             config = config_at(queue.main_checkout, base)
-            return hosted_batches.run_round(self, batch, base, config)
+            return self.hosted_round(batch, base, config)
         if not self.stacked and self.original_checks_failed(batch, self.protected):
             queue.mark(batch, QUEUED)
             return True
@@ -11045,6 +11075,104 @@ class Stack:
         self.worker.say(f"the gate of {', '.join(entry['id'] for entry in self.entries)} stacked on {self.base[:12]} is "
                         f"thrown away, since {why}: queued again")
         self.worker.queue.mark(self.entries, QUEUED)
+
+
+class HostedOperations:
+    """hosted_batches.Operations on a Worker: what a hosted round may ask of the queue, and nothing more of it."""
+    def __init__(self, worker, config, base):
+        self._worker, self._config, self._base, self._round_name = worker, config, base, None
+
+    def say(self, words):
+        self._worker.say(words)
+
+    def prepare(self):
+        self._worker.prepare()
+
+    def entry(self, identifier):
+        return self._worker.queue.read(identifier)
+
+    def withdraw_lapsed(self, github, entries):
+        from . import hosted_batches
+        label = configuration.queue_label(self._config)
+        lapsed = False
+        for entry in entries:
+            why = hosted_batches.original_lapse(github, entry, label)
+            if why:
+                self._worker.queue.settle(entry, REMOVED, removedWhy=why)
+                lapsed = True
+        return lapsed
+
+    def original_checks_failed(self, entries):
+        return self._worker.original_checks_failed(entries, self._config)
+
+    def integrate(self, selected, base):
+        from . import hosted_batches
+        worker = self._worker
+        entries = worker.integrate(selected, base, exact_pull_requests=True)
+        if not entries: return hosted_batches.Candidate(entries)
+        return hosted_batches.Candidate(entries, worker.head(), worker.alone)
+
+    def stage(self, entries, head, alone):
+        worker, base = self._worker, self._base
+        worker.reset(head)
+        worker.alone = alone
+        worker.required_isolation = worker.entry_isolation(entries)
+        selected = check_landing(worker.queue.main_checkout, self._config, isolation_data(worker.checkout, head),
+                                 lambda: worker.changed(base, head))
+        for lane, requirement in selected.items():
+            worker.required_isolation[lane] = isolation.resolve(lane, worker.required_isolation.get(lane), requirement)
+        if worker.required_isolation: worker.start_project = None
+        return bool(worker.required_isolation)
+
+    def reuse_local_pass(self, head, executions):
+        self._worker.gate_executions = executions
+        return self._isolated(head)
+
+    def _isolated(self, head):
+        worker = self._worker
+        return all(worker.isolated_pass(lane, requirement, head)
+                   for lane, requirement in worker.required_isolation.items())
+
+    def begin(self, entries, head, base):
+        worker = self._worker
+        worker.gating = tuple(entry["id"] for entry in entries)
+        worker.queue.mark(entries, TESTING)
+        self._round_name = f"{time.strftime('%Y%m%d-%H%M%S')}-{head[:8]}"
+        worker.begun(self._round_name, head, base, entries)
+
+    def gate(self, head):
+        from . import hosted_batches
+        found = hosted_batches.LocalGate
+        worker, config = self._worker, self._config
+        worker.load_project()
+        worker.toolkit()
+        worker.pin()
+        worker.reset(head)
+        result, log = worker.gate(lanes_of(config), self._round_name, quick=quick_lanes(config, code=True))
+        if result == WITHDRAWN: return found("withdrawn")
+        if result in NO_VERDICT: return found("no verdict", log)
+        if result: return found("failed", log)
+        if not config.get("queue", {}).get("hookCoveredBy"):
+            status, log = worker.pre_push(head)
+            if status in NO_VERDICT: return found("no verdict", log, hook=True)
+            if status: return found("failed", log, hook=True)
+        if worker.head() != head or not self._isolated(head): return found("unverified")
+        return found("passed", measured=worker.measured, executions=worker.gate_executions)
+
+    def record_evidence(self, entries, checks, number, log, status):
+        queue = self._worker.queue
+        for entry in entries:
+            current = queue.read(entry["id"]) or {}
+            logs = [item for item in current.get("logs", []) if item.get("path") != str(log)]
+            logs.append({"lane": "hosted", "path": str(log), "status": status})
+            queue.record(entry, candidateChecks=checks, batchPullRequest=number, logs=logs)
+
+    def forget_evidence(self, entries):
+        self._worker.queue.drop_field(entries, "candidateChecks")
+        self._worker.queue.drop_field(entries, "batchPullRequest")
+
+    def waiting(self, words):
+        self._worker.queue.note(lambda state: state.update(waiting=words, waitingSince=time.time()))
 
 
 class Trial(Worker):
