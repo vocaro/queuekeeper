@@ -872,8 +872,8 @@ def plan_program(source, entries=PLAN_ENTRIES):
     (vocaro/queuekeeper#216); a dispatch runs about a third of the file. The questions (`capacity`, `screen`,
     `admissionsNow`, `leftovers` and the rest) are short requests and are sent the whole file (ask).
 
-    What is kept is everything at the file's top level that is not a function or a class, and each function or
-    class whose name is read, directly or through another kept one, by entries or by those statements. The file's
+    What is kept is everything at the file's top level except its introductory docstring, functions and classes,
+    and each function or class whose name is read, directly or through another kept one, by entries or by those statements. The file's
     last statement, which chooses what to run by the request, is kept and is no reader: of its branches a plan and
     a reattach take only entries'. Names are the whole of it because the file imports nothing of the toolkit and
     looks nothing up by a computed name. A source without entries, or one Python cannot parse, goes whole."""
@@ -892,6 +892,12 @@ def plan_program(source, entries=PLAN_ENTRIES):
             kept.add(name)
             wanted.extend(named(definitions[name]))
     lines = source.splitlines(keepends=True)
+    # The module's introductory documentation is for readers of the checkout, not the running host program.
+    # Blank its lines too, retaining traceback line numbers and space for larger dispatch plans.
+    if (ast.get_docstring(tree) is not None and tree.body[1].lineno > tree.body[0].end_lineno
+            and "__doc__" not in named(tree)):
+        for index in range(tree.body[0].lineno - 1, tree.body[0].end_lineno):
+            lines[index] = "\n" if lines[index].endswith("\n") else ""
     for name, node in definitions.items():
         if name in kept: continue
         first = min([node.lineno, *(decorator.lineno for decorator in node.decorator_list)])
@@ -1970,23 +1976,26 @@ WITHDRAW_ASK_SECONDS = 90
 def withdraw_dispatch(journal, out=print):
     """Withdraw the request a dispatch of this session waits with in another Mac's queue, by the id `qk remote`
     printed for it, and return what `qk admissions withdraw` exits with: 0 for a request withdrawn there before it was
-    admitted, 1 for any other outcome, and nothing is changed here in any case.
+    admitted, 1 for any other outcome.
 
-    The record this Mac keeps of the dispatch (remember_dispatch) must name this session as its owner, and its
-    dispatcher must still run. The receiving Mac's run decides under its admission lock, against its own admission, so
-    a request admitted in the meantime is reported and left alone; a Mac that cannot be asked, or whose toolkit does
-    not take the request, leaves the run as it was and says so. The run then ends there as a withdrawn wait does, and
-    the dispatcher reports its result."""
+    The dispatch must belong to this session. Preserve its identity before asking, so the same session can
+    recover an accepted withdrawal after the dispatcher ends. The receiving Mac decides under its admission lock, so
+    a request admitted in the meantime is reported and left alone. If the reply is lost, the outcome is unknown
+    until a receipt is recovered or the dispatcher reports its result."""
     path = dispatch_records() / f"{journal}.json"
+    # Separate from the active-dispatch records that the dispatcher and crash recovery remove.
+    intent = dispatch_records() / "withdrawals" / f"{journal}.json"
+    receipt_only = False
     try:
-        record = json.loads(path.read_text())
+        try:
+            record = offload_host.read_json(path, 64 << 10)
+        except FileNotFoundError:
+            record = offload_host.read_json(intent, 64 << 10)
+            receipt_only = True
         host = record["host"]
         if record["journal"] != journal or not isinstance(host, str) or not host: raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         out(f"No dispatch {journal} of this Mac is known. Nothing was changed.")
-        return 1
-    if dispatcher_dead(record.get("pid"), record.get("start")):
-        out(f"The dispatcher of {journal} has ended, so its run on {host} stops by itself. Nothing was changed.")
         return 1
     owner = resources.withdrawal_owner()
     if not owner or record.get("withdrawOwner") != owner:
@@ -1996,8 +2005,22 @@ def withdraw_dispatch(journal, out=print):
         out(f"Dispatch {journal} is an offer that declines when {host} cannot start it at once, and the dispatcher "
             "then offers it elsewhere, so it has no wait there to withdraw. Nothing was changed.")
         return 1
+    if dispatcher_dead(record.get("pid"), record.get("start")):
+        if not intent.is_file():
+            out(f"The dispatcher of {journal} has ended, so its run on {host} stops by itself. Nothing was changed.")
+            return 1
+        receipt_only = True
+    if not receipt_only:
+        try:
+            intent.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            with contextlib.suppress(Exception):
+                resources.sweep_waits(intent.parent, keep=offload_host.JOURNAL_KEPT)
+            resources.publish_guard(intent, record)
+        except OSError as error:
+            out(f"Cannot record the withdrawal of {journal}: {error}. Nothing was changed.")
+            return 1
     source = plan_program(Path(offload_host.__file__).read_text())
-    request = json.dumps({"reattach": {"root": ROOT, "id": journal, "withdraw": True}})
+    request = json.dumps({"reattach": {"root": ROOT, "id": journal, "withdraw": True, "receiptOnly": receipt_only}})
     try:
         done = ssh(host, host_command(source, request), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                    timeout=WITHDRAW_ASK_SECONDS)
@@ -2020,11 +2043,12 @@ def withdraw_dispatch(journal, out=print):
             "be admitted there.")
     elif state == "unanswered":
         out(f"{host} did not confirm withdrawal of {journal}: {answer.get('message') or state}. The outcome is "
-            "unknown; follow the dispatcher to its result.")
+            "unknown; repeat this withdrawal to recover its receipt, or follow the dispatcher to its result.")
     else:
         out(f"{host} could not be asked about {journal}"
             + (f" ({done})" if isinstance(done, Exception) else f" (ssh exited {done.returncode})")
-            + ". Nothing was changed here; the withdrawal outcome there is unknown. Follow the dispatcher to its result.")
+            + ". Nothing was changed here; the withdrawal outcome there is unknown. Repeat this withdrawal to recover its "
+            "receipt, or follow the dispatcher to its result.")
     return 1
 
 

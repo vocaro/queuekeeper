@@ -3168,7 +3168,11 @@ runs, and the dispatch finishes with exit 75; if it was admitted first, the comm
 and leaves the run alone. It exits 1 and changes nothing when the id is unknown, belongs to another
 session, was an offer that declines and is offered elsewhere, or when the other Mac cannot be reached
 or runs an older Queuekeeper that does not take the dispatch-bound request; the request may then still
-be admitted there. A lost reply leaves the withdrawal outcome unknown: follow the dispatcher to its result.
+be admitted there. A lost reply leaves the withdrawal outcome unknown. Repeat the same withdrawal in
+its original session to recover the receiving admission’s durable receipt, even after the dispatcher
+and its journal have ended, when the receiving toolkit supports durable withdrawal receipts. Receipts
+are kept for at least seven days. If no receipt is found, the
+outcome remains unknown; follow the dispatcher to its result.
 
 When the wait times out, the request fails with nothing run and no lock reclaimed, naming the
 reason, the Mac and what held it. When no Mac admits the work, the message gives another Mac's

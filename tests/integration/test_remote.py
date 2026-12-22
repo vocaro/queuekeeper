@@ -498,6 +498,8 @@ class HostCommandTests(unittest.TestCase):
         self.assertLess(sent, 128 * 1024 * 2 // 3, "a plan's command has less than a third of its 128 KiB left")
         # The file's own lines, each as it is or blank, so that a traceback from another Mac names the file's line.
         whole, part = source.splitlines(), program.splitlines()
+        self.assertIsNotNone(ast.get_docstring(ast.parse(source)))
+        self.assertIsNone(ast.get_docstring(ast.parse(program)))
         self.assertEqual(len(part), len(whole))
         self.assertFalse([number for number, (was, now) in enumerate(zip(whole, part), 1) if now not in (was, "")])
         compile(program, "<host>", "exec")
@@ -524,6 +526,10 @@ class HostCommandTests(unittest.TestCase):
         # A source with no such entry, as a test's stand-in has none, and one that does not parse, go whole.
         self.assertEqual(remote.plan_program("def main(plan): pass\n"), "def main(plan): pass\n")
         self.assertEqual(remote.plan_program("def main(:\n"), "def main(:\n")
+        # A docstring that shares a line with executable code, or is read by the program, must stay.
+        for first, use in (('"intro"; value = 1', "value"), ('"intro"', "__doc__")):
+            source = f"{first}\ndef main(plan): return {use}\ndef reattach(request): pass\n"
+            self.assertEqual(remote.plan_program(source), source)
 
     def test_a_question_is_sent_the_whole_program_within_the_ssh_packet(self):
         # A question's request is short and has a fixed shape, so the whole file goes with it. Three quarters of
@@ -4747,6 +4753,37 @@ class RemoteTests(unittest.TestCase):
             self.assertNotIn("work ran", log.read_text())
             self.wait_for(lambda: not self.waiting_there(), "the request still waits there")
 
+    def test_a_lost_withdrawal_reply_is_recovered_after_the_dispatcher_and_journal_end(self):
+        with self.busy_mac(kind="--whole-host"), \
+                self.dispatched_admit(sys.executable, "-c", "print('work ran')") as (dispatcher, journal, log):
+            self.wait_for(self.waiting_there, "the request never waited there")
+            connect = remote.ssh
+
+            def lose_reply(*args, **kwargs):
+                result = connect(*args, **kwargs)
+                self.assertEqual(remote.final_object(result)["withdraw"], "withdrawn")
+                return subprocess.CompletedProcess(result.args, 255, "", "connection lost after withdrawal")
+
+            with patch.object(remote, "ssh", side_effect=lose_reply):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("withdrawal outcome there is unknown", output)
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertNotIn("work ran", log.read_text())
+            self.assertEqual(self.dispatch_records_here(), [])
+            self.assertFalse((self.home / remote.ROOT / offload_host.JOURNALS / journal).exists())
+            # Recovery remains restricted to the original sending session, even after its dispatcher is gone.
+            with patch.object(resources, "withdrawal_owner", return_value={"shellSession": 1, "sessionStart": "x"}), \
+                    patch.object(remote, "ssh", side_effect=AssertionError("asked another Mac")):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("not owned by this session", output)
+            for _ in range(2):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+                self.assertEqual(status, 0, output + error)
+                self.assertIn("Withdrawn: fake ended the request", output)
+            self.assertFalse(self.waiting_there())
+
     def test_a_dispatch_s_older_toolkit_refuses_the_bound_withdrawal_without_stopping_the_run(self):
         source = self.toolkit / "src/python/queuekeeper/resources.py"
         text = source.read_text()
@@ -4784,6 +4821,11 @@ class RemoteTests(unittest.TestCase):
                 self.assertIsNone(dispatcher.poll())
             finally:
                 self.reap(pid)
+        # A recorded attempt against admitted work has no acceptance receipt. An ended dispatcher does not
+        # acquire one just because the original session asks again.
+        status, output, error = self.qk("admissions", "withdraw", journal)
+        self.assertEqual(status, 1, output + error)
+        self.assertIn("no durable withdrawal receipt was found", output)
 
     def test_a_dispatch_id_this_mac_does_not_know_is_refused_without_asking_another_mac(self):
         with patch.object(remote, "ssh", side_effect=AssertionError("asked another Mac")):
