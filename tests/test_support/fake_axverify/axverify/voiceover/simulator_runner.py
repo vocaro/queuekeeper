@@ -1,7 +1,7 @@
 """The runner's interface (API_VERSION 1), over Queuekeeper's own mute helpers and the tests' stand-in simulators.
 
 capture runs the probe's command on the booted member as AXVerify's does: sound cues off and the mute held before
-it, the volume read each second while it runs, a stop at the deadline or on `cancel`, VoiceOver switched off after.
+it (the same readings, HOLD_PAUSE apart and not a second), the volume read each second while it runs, a stop at the deadline or on `cancel`, VoiceOver switched off after.
 It judges the run by the command's exit status instead of reading a test's end from its log, and it writes the
 same two files, KIND.log and KIND.transcript.txt. capture_tests does the same for several selections and gives each
 the run's outcome. FAKE_RUNNER_API gives another API_VERSION, and FAKE_RUNNER_ONE_TEST a runner without capture_tests."""
@@ -19,6 +19,9 @@ from queuekeeper_apple.simulators import speech
 
 API_VERSION = int(os.environ.get("FAKE_RUNNER_API", "1"))
 OUTCOMES = ("captured", "failed", "unmeasured", "canceled")
+# Between the mute hold's readings, in place of hold_mute's second: a stand-in's volume settles at once, so the
+# pause shows nothing, and test_speech checks hold_mute's own pacing against a clock of its own (vocaro/queuekeeper#639).
+HOLD_PAUSE = 0.01
 
 
 @dataclass(frozen=True)
@@ -124,7 +127,7 @@ def capture(udid, command, output, *, deadline, probe, kind=None, bundle=None, g
         if not off:
             reason = f"VoiceOver's sound cues could not be switched off ({why}), so the probe did not start"
             return written(finish("unmeasured", 125, [reason], started=False, **kept), reason)
-        try: speech.hold_mute(udid)
+        try: speech.hold_mute(udid, sleep=lambda _: time.sleep(HOLD_PAUSE))
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
             reason = f"the simulator could not be muted ({error}), so the probe did not start"
             return written(finish("unmeasured", 125, [reason], started=False, **kept), reason)
@@ -142,7 +145,9 @@ def capture(udid, command, output, *, deadline, probe, kind=None, bundle=None, g
             stop(process)
             break
         keep_muted(session)
-        cancel.wait(1)
+        # A second to the next reading, cut short by a cancel or by the command's end.
+        due = time.monotonic() + 1  # wall-clock: the pace of the readings, no limit on the wait
+        while process.poll() is None and time.monotonic() < due and not cancel.wait(0.02): pass
     keep_muted(session)
     problems = []
     try:

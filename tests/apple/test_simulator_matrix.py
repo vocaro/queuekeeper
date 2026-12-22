@@ -73,9 +73,10 @@ class Followed:
 # where each simulator is a file of its name, type, runtime, state and last use. A device type
 # named in FAKE_TEST_FAIL, FAKE_UNMEASURED or FAKE_NO_TESTS fails its tests, reports an unmeasured
 # test or runs none. Each test run waits until FAKE_MEET devices have started testing,
-# or fails after FAKE_MEET_LIMIT seconds.
+# or fails after FAKE_MEET_LIMIT seconds. They start without site (-S), which they never use and a run of
+# dozens of them would pay for each time.
 XCRUN = textwrap.dedent("""\
-    #!/usr/bin/env python3
+    #!/usr/bin/env python3 -S
     import datetime, json, os, pathlib, shutil, sys, uuid
     state = pathlib.Path(os.environ["FAKE_STATE"])
     devices = state / "devices"
@@ -151,6 +152,7 @@ XCRUN = textwrap.dedent("""\
         (state / f"stream-{rest[0]}.pid").write_text(str(os.getpid()))
         def ended(number, frame):
             with (state / "simctl.log").open("a") as log: log.write(f"stream ended {rest[0]} {signal.Signals(number).name}\\n")
+            (state / f"stream-ready-{rest[0]}").unlink(missing_ok=True)
             sys.exit(0)
         signal.signal(signal.SIGTERM, ended)
         signal.signal(signal.SIGINT, ended)
@@ -161,6 +163,7 @@ XCRUN = textwrap.dedent("""\
         print("2026-11-26 10:00:00.001 Db MauiAUSP[42:1b] rendered 512 frames")
         print("2026-11-26 10:00:00.002 Db vot[41:1a2] [com.apple.VoiceOverTouch:Speech] Action: 'Button'")
         sys.stdout.flush()
+        (state / f"stream-ready-{rest[0]}").touch()
         while os.getppid() != 1: time.sleep(0.05)
         sys.exit("the stream was left behind by its run")
     elif action == "spawn" and rest[1] == "notifyutil":
@@ -195,7 +198,7 @@ XCRUN = textwrap.dedent("""\
 """)
 # A stand-in for xcodegen that records its working directory and arguments, and fails with FAKE_XCODEGEN_FAIL.
 XCODEGEN = textwrap.dedent("""\
-    #!/usr/bin/env python3
+    #!/usr/bin/env python3 -S
     import json, os, pathlib, sys
     state = pathlib.Path(os.environ["FAKE_STATE"])
     with (state / "xcodegen.log").open("a") as log: log.write(json.dumps([os.getcwd(), *sys.argv[1:]]) + "\\n")
@@ -204,7 +207,7 @@ XCODEGEN = textwrap.dedent("""\
 IPHONE, IPAD = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro","com.apple.CoreSimulator.SimDeviceType.iPad-Air-13-inch-M4"
 RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
 XCODEBUILD = textwrap.dedent("""\
-    #!/usr/bin/env python3
+    #!/usr/bin/env python3 -S
     import json, os, pathlib, sys, time
     state = pathlib.Path(os.environ["FAKE_STATE"])
     arguments = sys.argv[1:]
@@ -254,7 +257,14 @@ XCODEBUILD = textwrap.dedent("""\
             "enabledTests": [{"identifier": test} for test in selected],
             "disabledTests": [{"identifier": test} for test in every if test not in selected]}]}))
         (state / "listed").write_text(str(time.monotonic()))
-        time.sleep(float(os.environ.get("FAKE_ENUMERATE_LINGER", "0")))
+        # FAKE_ENUMERATE_LINGER holds the listing's xcodebuild open until that many shards have started, and a
+        # few seconds more, or for 30 s when they never do, and then says when it ended.
+        if lingering := int(os.environ.get("FAKE_ENUMERATE_LINGER", "0")):
+            starts, limit = pathlib.Path(os.environ["FAKE_SHARD_STARTS"]), time.monotonic() + 30
+            while time.monotonic() < limit and not (starts.exists() and len(starts.read_text().split()) >= lingering):
+                time.sleep(0.05)
+            time.sleep(3)
+            (state / "listing-ended").write_text(str(time.monotonic()))
         if enumeration_failure:
             sys.exit("xcodebuild: error: enumeration failed after writing the listing")
         sys.exit(0)
@@ -263,8 +273,13 @@ XCODEBUILD = textwrap.dedent("""\
     bundle = pathlib.Path(value("-resultBundlePath"))
     if bundle.exists(): sys.exit(f"Existing file at -resultBundlePath {bundle}")
     bundle.mkdir(parents=True)
-    (state / f"testing-{udid}").touch()
     deadline = time.monotonic() + float(os.environ.get("FAKE_MEET_LIMIT", "60"))
+    # FAKE_VOICEOVER_LOG: the member's log stream has written and can be stopped before its tests start.
+    while os.environ.get("FAKE_VOICEOVER_LOG") and not (state / f"stream-ready-{udid}").exists():
+        if time.monotonic() > deadline: sys.exit(f"{kind}'s log stream never started")
+        if os.getppid() == 1: sys.exit(f"{kind} was left behind by its run")
+        time.sleep(0.05)
+    (state / f"testing-{udid}").touch()
     while len(list(state.glob("testing-*"))) < int(os.environ.get("FAKE_MEET", "1")):
         if time.monotonic() > deadline: sys.exit(f"{kind} never met the other devices")
         if os.getppid() == 1: sys.exit(f"{kind} was left behind by its run")
@@ -287,7 +302,13 @@ XCODEBUILD = textwrap.dedent("""\
         if kind in os.environ.get("FAKE_VOICEOVER_LEFT_ON", ""): value["voiceover"] = True
         if kind in os.environ.get("FAKE_UNMUTED", ""): value["volume"] = 60
         record.write_text(json.dumps(value))
-        if kind in os.environ.get("FAKE_UNMUTED", ""): time.sleep(3)
+        # Its tests run on until the runner, which reads the volume meanwhile, has muted it again.
+        while kind in os.environ.get("FAKE_UNMUTED", ""):
+            try:
+                if json.loads(record.read_text())["volume"] == 0: break
+            except ValueError: pass  # Read as the stand-in devicectl wrote it.
+            if time.monotonic() > deadline: sys.exit(f"{kind} was never muted again")
+            time.sleep(0.05)
     if scenario := json.loads(os.environ.get("FAKE_XCTEST_INTERRUPTION", "{}")).get(kind):
         disconnect = "Lost connection to testmanagerd"
         failure = "XCTAssertEqual failed: 0 is not equal to 1"
@@ -1301,6 +1322,7 @@ class SimulatorMatrixTests(unittest.TestCase):
         logs.mkdir(parents=True)
         (logs / "iPad-Air-13-inch-M4.voiceover.log").write_text("an earlier run's\n")
         status, output = self.run_matrix("--voiceover", "--voiceover-log", "--", ONLY, FAKE_VOICEOVER="1",
+                                         FAKE_VOICEOVER_LOG="1",
                                          FAKE_TEST_FAIL="iPad-Air-13-inch-M4")
         self.assertEqual(status, 1, output)
         self.assert_streams_ended(iphone, ipad)
@@ -1319,7 +1341,7 @@ class SimulatorMatrixTests(unittest.TestCase):
 
     def test_voiceover_log_speech_keeps_only_the_speech_requests(self):
         iphone = self.add("Project iPhone 17 Pro 1")
-        status, output = self.run_series("--voiceover", "--voiceover-log", "speech", "--", ONLY)
+        status, output = self.run_series("--voiceover", "--voiceover-log", "speech", "--", ONLY, FAKE_VOICEOVER_LOG="1")
         self.assertEqual(status, 0, output)
         self.assert_streams_ended(iphone)
         kept = self.root / ".build/simulator-tests/logs/iPhone-17-Pro.voiceover.log"
@@ -1333,7 +1355,8 @@ class SimulatorMatrixTests(unittest.TestCase):
 
     def test_voiceover_log_is_kept_for_each_run_of_a_series(self):
         iphone = self.add("Project iPhone 17 Pro 1")
-        status, output = self.run_series("--voiceover", "--voiceover-log", "--repeat", "2", "--only", PROBE)
+        status, output = self.run_series("--voiceover", "--voiceover-log", "--repeat", "2", "--only", PROBE,
+                                         FAKE_VOICEOVER_LOG="1")
         self.assertEqual(status, 0, output)
         for run in (1, 2):
             self.assertIn("SEND req:", (self.root / f".build/simulator-tests/logs/iPhone-17-Pro-run{run}.voiceover.log")
@@ -1355,7 +1378,8 @@ class SimulatorMatrixTests(unittest.TestCase):
                    "--voiceover", "--voiceover-log", "--", ONLY]
         # Three devices never meet, so both runs test until the stop.
         process = subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                   env={**self.environment, "FAKE_MEET": "3", "FAKE_MEET_LIMIT": str(stretched(600))},
+                                   env={**self.environment, "FAKE_MEET": "3", "FAKE_MEET_LIMIT": str(stretched(600)),
+                                        "FAKE_VOICEOVER_LOG": "1"},
                                    preexec_fn=host_isolation.default_signals)
         self.addCleanup(lambda: process.poll() is None and process.kill())
         followed = Followed(process)
@@ -1918,15 +1942,16 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertFalse((self.root / "shard-listings").exists())
 
     def test_the_shards_start_once_the_listing_is_written_without_waiting_for_its_xcodebuild_to_end(self):
-        # The fake listing's xcodebuild lingers 20 s after it writes the list; the shards must not wait for it.
-        started = time.monotonic()
-        status, output = self.run_matrix("--shards", "2", FAKE_TESTS=json.dumps(self.SHARDED), FAKE_ENUMERATE_LINGER="20",
+        # The fake listing's xcodebuild lingers after it writes the list until all four shards have started; the
+        # shards must not wait for it.
+        status, output = self.run_matrix("--shards", "2", FAKE_TESTS=json.dumps(self.SHARDED), FAKE_ENUMERATE_LINGER="4",
                                          FAKE_SHARD_STARTS=str(self.state / "starts"))
         self.assertEqual(status, 0, output)
         starts = [float(line) for line in (self.state / "starts").read_text().split()]
-        listed = float((self.state / "listed").read_text())
-        self.assertLess(max(starts) - listed, 15, output)
-        self.assertGreaterEqual(time.monotonic() - started, 20, "the run still ends after the listing's xcodebuild")
+        ended = self.state / "listing-ended"
+        self.assertTrue(ended.is_file(), "the run still ends after the listing's xcodebuild")
+        self.assertEqual(len(starts), 4, output)
+        self.assertLess(max(starts), float(ended.read_text()), output)
 
     def devices_by_udid(self):
         return {device["udid"]: device["type"].rsplit(".", 1)[-1] for device in self.devices().values()}
