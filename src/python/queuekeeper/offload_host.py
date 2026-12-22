@@ -5235,16 +5235,29 @@ def remove_pin(checkout, ready, clone, days=PIN_DAYS, now=None):
     file, or its folder when it has none, is newer than days. A ready file with no commit's folder beside it is
     deleted alone; and when a run made that commit's checkout after stale_pins looked, it is in use and stays.
     Returns whether it removed anything."""
-    with (checkout.parent.parent / "lock").open("a") as lock:
+    with (checkout.parent.parent / "lock").open("a") as lock, contextlib.ExitStack() as leases:
         fcntl.flock(lock, fcntl.LOCK_EX)
         held = checkout.parent
         if not held.exists() and not held.is_symlink():
             with contextlib.suppress(OSError): ready.unlink()
             return True
+        # The installed command and Python registration both need a validated bootstrap even after a long idle spell.
+        current = checkout.parent.parent / "current"
+        with contextlib.suppress(OSError, RuntimeError):
+            if current.is_symlink() and current.resolve() == checkout.resolve(): return False
         now = time.time() if now is None else now
         try: used = (ready if ready.is_file() else held).stat().st_mtime
         except OSError: used = None
         if used is not None and now - used < days * 24 * 60 * 60: return False
+        if ready.is_file():
+            # A plain Python import has no command-line or working-directory reference to the
+            # pin. Its user-site bootstrap keeps this shared lock until the interpreter exits.
+            try:
+                lease = leases.enter_context(ready.open("rb"))
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if now - os.fstat(lease.fileno()).st_mtime < days * 24 * 60 * 60: return False
+            except OSError:
+                return False
         with contextlib.suppress(OSError): ready.unlink()
         if clone is not None and clone.is_dir():
             subprocess.run(["git", "-C", str(clone), "worktree", "remove", "--force", "--force", str(checkout)],

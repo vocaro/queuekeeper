@@ -713,10 +713,16 @@ of a landed commit, a pinned checkout (`offload_host.pinned_checkout`) that noth
 - **Project launchers.** A refreshed `scripts/qk` without `QUEUEKEEPER_ROOT` enters the same landed copy's
   `bin/qk` before importing the shared checkout, when the copy exists and the shared checkout is on `main`.
   An older copied launcher needs refreshing or replacing with the installed command.
-- **Still from the shared checkout:** a program that imports the package through the `.pth` file,
-  and a signed queue launcher's plist
-  until its worker moves to its copy. Run `tools/install-checkout.py` once more on a Mac whose `qk`
-  is older than this; running it from a copy installs the checkout the copy is of.
+- **Python imports.** `tools/install-checkout.py` registers a small user-site import finder when it
+  installs the main checkout. A Python process that needs the registration selects a validated
+  landed copy on its first package or plugin import, using the existing copy selector if `origin/main`
+  moved. The finder resolves every component from that copy's manifest and holds a shared lock on
+  the copy's ready file until the interpreter exits. Pin reclamation checks the lock, including when
+  a process has no command-line or working-directory reference to the copy. Existing import paths
+  take precedence, so a worker's explicit checkout still stands. Run `tools/install-checkout.py` once
+  more for each interpreter with the old `.pth`; running it from a copy installs the checkout the copy is of.
+- **Signed launchers.** A plist from before the queue-copy selector still starts from the shared
+  checkout until remade.
 
 **The shared checkout follows each Queuekeeper landing.** After each push, Queuekeeper's own worker
 fast-forwards `~/Development/queuekeeper` to `origin/main`, without hooks, only when that checkout

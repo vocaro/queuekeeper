@@ -16,10 +16,10 @@ The command is a short script, `qk`, that runs this checkout with the interprete
 that is on the PATH and can be written, or in ~/.local/bin when none is, which the script then says to add to the
 PATH. A `qk` that this script did not write is left alone and reported.
 
-The .pth file in the interpreter's user site folder names this checkout's core and plugin source roots.
+On main, the interpreter's user-site registration chooses a landed copy on the first Queuekeeper import
+and holds it for the interpreter's lifetime. A release or development worktree registers its own source folders.
 If a project uses another Python, run this script with that Python and --imports-only to leave the command
-and CPU limit alone. A process that names another copy in QUEUEKEEPER_ROOT and runs it through scripts/qk
-still runs that copy, since the launcher puts it first.
+and CPU limit alone. Explicit import paths take precedence.
 
 The CPU limit is `busyLimit` in this Mac's admission limits file.
 The script takes the Mac it runs on to be its owner's workstation and writes 70 there, below the default of 90 that
@@ -50,6 +50,7 @@ COMMAND = "qk"
 BIN = ("~/.local/bin", "~/bin", "/opt/homebrew/bin", "/usr/local/bin")
 # The line that marks a command as this script's, which alone it replaces or removes.
 MARK = "# Queuekeeper's command, written by tools/install-checkout.py"
+IMPORT_HELPER = "_queuekeeper_checkout_imports.py"
 
 
 def update_advice(checkout=CHECKOUT):
@@ -130,6 +131,25 @@ def limit_line():
     return f"{resources.limits_path()}: this Mac's CPU limit is {limit:g}% ({resources.limit_source(source, resources.limits_path())})"
 
 
+def registration(package):
+    """The user-site files that register this checkout, in the order to install them."""
+    if not copies.follows(CHECKOUT):
+        return {package: "".join(f"{path}\n" for path in source_paths(CHECKOUT))}
+    source = (HERE / "tools/checkout-imports.py").read_text()
+    source += f"\n\ndef register():\n    install({str(CHECKOUT)!r}, {str(copies.link(CHECKOUT))!r})\n"
+    # Python 3.15 and newer use .start entry points in preference to executable .pth lines. Python
+    # 3.14 ignores the .start file and uses the same registration through its .pth file.
+    return {package.with_name(IMPORT_HELPER): source,
+            package: "import _queuekeeper_checkout_imports; _queuekeeper_checkout_imports.register()\n",
+            package.with_suffix(".start"): "_queuekeeper_checkout_imports:register\n"}
+
+
+def write_registration(path, text):
+    staged = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    staged.write_text(text)
+    os.replace(staged, path)
+
+
 def check_imports(package):
     """Check the paths registered for this Python. The installer itself puts its core on sys.path."""
     imported = package.read_text(errors="replace").strip() if package.is_file() else None
@@ -138,7 +158,17 @@ def check_imports(package):
     if not site.ENABLE_USER_SITE:
         print("The user site is disabled. Use a Python with the user site enabled.")
         return False
-    if imported != "\n".join(map(str, source_paths(CHECKOUT))):
+    expected = registration(package)
+    correct = all(path.is_file() and path.read_text(errors="replace") == content for path, content in expected.items())
+    if copies.follows(CHECKOUT):
+        for path, content in expected.items():
+            if path == package: continue
+            valid = path.is_file() and path.read_text(errors="replace") == content
+            print(f"{path}: {'current' if valid else 'missing or out of date'}")
+        correct = correct and copies.linked(CHECKOUT) is not None
+    else:
+        correct = correct and not package.with_suffix(".start").exists() and not package.with_name(IMPORT_HELPER).exists()
+    if not correct:
         repair = shlex.join([sys.executable, str(Path(__file__).resolve()), "--imports-only"])
         print(f"To set up imports from {CHECKOUT} for this Python, run `{repair}`.")
         return False
@@ -150,11 +180,20 @@ def change_imports(package, remove):
     if not site.ENABLE_USER_SITE:
         return (f"Python package: the user site is disabled for {sys.executable}. Left {package} alone. "
                 "Use a Python with the user site enabled."), False
+    managed = (package, package.with_name(IMPORT_HELPER), package.with_suffix(".start"))
     if remove:
-        package.unlink(missing_ok=True)
+        for path in managed: path.unlink(missing_ok=True)
         return f"removed {package}", True
+    if copies.follows(CHECKOUT) and copies.newest(CHECKOUT, lambda words: print(f"queuekeeper: {words}", file=sys.stderr)) is None:
+        return (f"Python package: no validated landed copy of {CHECKOUT}. Run this script again after a landed copy "
+                "is available."), False
     package.parent.mkdir(parents=True, exist_ok=True)
-    package.write_text("".join(f"{path}\n" for path in source_paths(CHECKOUT)))
+    expected = registration(package)
+    for path, content in expected.items(): write_registration(path, content)
+    for path in set(managed) - expected.keys(): path.unlink(missing_ok=True)
+    if copies.follows(CHECKOUT):
+        return (f"Python package: {sys.executable} selects a validated landed copy on the first Queuekeeper import. "
+                f"{package} registers the selector."), True
     return (f"Python package: {sys.executable} now imports the queuekeeper package from this checkout "
             f"({CHECKOUT}) for projects whose own scripts use it. {package} names the folders."), True
 
@@ -187,6 +226,9 @@ def main(arguments):
     if imports_only:
         print(imports, file=sys.stdout if changed else sys.stderr)
         return 0 if changed else 1
+    if not changed and site.ENABLE_USER_SITE:
+        print(f"queuekeeper: installing failed: {imports}", file=sys.stderr)
+        return 1
     if arguments == ["--remove"]:
         print(imports)
         if ours(command):

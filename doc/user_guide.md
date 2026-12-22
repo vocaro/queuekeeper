@@ -157,8 +157,16 @@ newest commit of `origin/main` the checkout has fetched, in
   each `qk` it starts.
 - A commit that does not import is passed over with a message, and the copy before it stays in use.
 - A copy no command has used for two days and no process uses is removed when a newer one is made.
+  The current validated copy is kept even during a long idle spell.
 - A `QUEUEKEEPER_ROOT` you set yourself still chooses the Queuekeeper that runs. A command that
   runs from a copy names it there for what it starts, and in `QUEUEKEEPER_COPY` too.
+
+The Python package registration installed on `main` works the same way. On the first Queuekeeper
+package or plugin import, the interpreter selects a validated landed copy and keeps it until exit,
+even when a newer commit lands. Later imports in that interpreter use the same copy. Explicit
+import paths, as used by lanes, take precedence; `QUEUEKEEPER_ROOT` can also select a checkout.
+Run `python3 tools/install-checkout.py --imports-only` again on each Mac and with each Python that uses the old
+shared-checkout registration. A release or linked development checkout registers its own sources.
 
 While the checkout is at a release tag, `qk doctor` asks the remote for its release tags with
 `git ls-remote --tags`, bounded to 10 seconds, and when a newer release is out it says so among its
@@ -173,9 +181,9 @@ alone.
 #### Project scripts that import Queuekeeper
 
 The installer writes `queuekeeper.pth` in the installing Python's user site-packages directory.
-It lists the core and plugin source folders in the checkout. A script that imports `queuekeeper`
-or `queuekeeper_apple` through that file reads the checkout directly, even on `main` where the
-installed command uses a copy.
+For a release or linked worktree it lists the core and plugin source folders. On `main` it registers
+the landed-copy selector, with a companion startup file and helper. A script that imports `queuekeeper`
+or `queuekeeper_apple` then keeps the selected copy for the lifetime of the interpreter.
 
 A Homebrew upgrade can change `python3` from Python 3.14 to 3.15. By default the new Python has
 a different user site, so a project script can lose its imports even while `qk --version` still
@@ -194,7 +202,7 @@ python3.15 -c 'import queuekeeper; print(queuekeeper.__file__)'
 ```
 
 `--imports-only` leaves the `qk` command and the Mac's CPU limit alone. Add `--remove` to remove
-only the file shown by the check. Interpreters that share a user site also share that file.
+only the Python registration shown by the check. Interpreters that share a user site also share that registration.
 To switch the command to the new Python too, run the full installer with that Python. On releases
 through v2.0.0, which lack `--imports-only`, use the full installer or run project scripts with
 the Python that installed `qk`.

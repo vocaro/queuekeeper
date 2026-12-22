@@ -33,7 +33,8 @@ class Fixture(unittest.TestCase):
         # A copy's own pruning is started apart, where no test could wait for it.
         self.pruned = self.enterContext(patch.object(copies, "prune_later"))
         self.checkout = self.base / "queuekeeper"
-        for name in ("bin/qk", "scripts/qk", "pyproject.toml", "queuekeeper-workspace.json", "tools/install-checkout.py"):
+        for name in ("bin/qk", "scripts/qk", "pyproject.toml", "queuekeeper-workspace.json", "tools/install-checkout.py",
+                     "tools/checkout-imports.py"):
             (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.checkout / name)
         shutil.copytree(ROOT / "src/python", self.checkout / "src/python", ignore=shutil.ignore_patterns("__pycache__"))
@@ -252,6 +253,86 @@ class Started(Fixture):
         self.assertEqual(run(command, "--version").split()[0], str(copy))
         git(self.checkout, "checkout", "-q", "--detach")
         self.assertEqual(run(command, "--version").split()[0], str(self.checkout))
+
+    def test_package_imports_hold_a_landed_copy_until_the_interpreter_exits(self):
+        home = self.base / "home"
+        (home / ".local/bin").mkdir(parents=True)
+        environment = host_isolation.reduced(HOME=str(home), PYTHONUSERBASE=str(home / "base"),
+                                             PATH=f"{home}/.local/bin:/usr/bin:/bin", HEAVY_SLOT_DIR=str(home / "slots"),
+                                             **{offload_host.PINS_DIRECTORY: str(self.pins)})
+        plugin = "plugins/apple/src/queuekeeper_apple/__init__.py"
+        (self.checkout / plugin).parent.mkdir(parents=True)
+        (self.checkout / plugin).write_text("VALUE = 'first'\n")
+        first = self.land("plugin")
+        installer = [sys.executable, str(self.checkout / "tools/install-checkout.py"), "--imports-only"]
+        installed = subprocess.run(installer,
+                                   env=environment, cwd=self.base, capture_output=True, text=True,
+                                   timeout=stretched(120))
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertFalse((home / ".local/bin/qk").exists())
+        checked = subprocess.run([*installer, "--check"], env=environment, cwd=self.base, capture_output=True,
+                                 text=True, timeout=stretched(30))
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        copy = self.copy(first)
+        # The core and plugin come from the same copy, including an import deferred until after a new landing.
+        script = ("from queuekeeper import cli; print(cli.__file__, flush=True); input(); "
+                  "import queuekeeper_apple; print(queuekeeper_apple.VALUE, flush=True)")
+        with subprocess.Popen([sys.executable, "-c", script], env=environment, cwd=self.base, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as running:
+            try:
+                came = running.stdout.readline().strip()
+                self.assertEqual(came, str(copy / "src/python/queuekeeper/cli.py"),
+                                 running.stderr.read() if not came else "")
+                (self.checkout / plugin).write_text("VALUE = 'second'\n")
+                second = self.land("new plugin")
+                (self.checkout / "src/python/queuekeeper/cli.py").write_text("this is not Python")
+                fresh = subprocess.run([sys.executable, "-c", "import queuekeeper_apple; print(queuekeeper_apple.VALUE)"],
+                                       env=environment, cwd=self.base, capture_output=True, text=True,
+                                       timeout=stretched(120))
+                self.assertEqual(fresh.returncode, 0, fresh.stderr)
+                self.assertEqual(fresh.stdout.strip(), "second")
+                self.assertEqual(copies.linked(self.checkout), self.copy(second))
+                ready = copy.parent.with_name(f"{first}.ready")
+                later = time.time() + 10 * 24 * 60 * 60
+                newest = self.copy(second)
+                self.assertFalse(offload_host.remove_pin(newest, newest.parent.with_name(f"{second}.ready"),
+                                                         self.checkout, now=later))
+                self.assertFalse(offload_host.remove_pin(copy, ready, self.checkout, now=later))
+                output, errors = running.communicate("\n", timeout=stretched(30))
+                self.assertEqual(running.returncode, 0, errors)
+                self.assertEqual(output.strip(), "first")
+                self.assertTrue(offload_host.remove_pin(copy, ready, self.checkout, now=later))
+                # The fallback does not override a project's explicit import path, and a failed new
+                # landing never causes Python to import mutable shared-checkout code.
+                explicit = self.base / "explicit"
+                (explicit / "queuekeeper_apple").mkdir(parents=True)
+                (explicit / "queuekeeper_apple/__init__.py").write_text("VALUE = 'explicit'\n")
+                command = [sys.executable, "-c", "import queuekeeper_apple; print(queuekeeper_apple.VALUE)"]
+                preferred = subprocess.run(command, env={**environment, "PYTHONPATH": str(explicit)}, cwd=self.base,
+                                           capture_output=True, text=True, timeout=stretched(30))
+                self.assertEqual(preferred.returncode, 0, preferred.stderr)
+                self.assertEqual(preferred.stdout.strip(), "explicit")
+                self.broken()
+                fallback = subprocess.run(command, env=environment, cwd=self.base, capture_output=True, text=True,
+                                          timeout=stretched(120))
+                self.assertEqual(fallback.returncode, 0, fallback.stderr)
+                self.assertEqual(fallback.stdout.strip(), "second")
+                removed = subprocess.run([*installer, "--remove"], env=environment, cwd=self.base,
+                                         capture_output=True, text=True, timeout=stretched(30))
+                self.assertEqual(removed.returncode, 0, removed.stderr)
+                for file in ("queuekeeper.pth", "queuekeeper.start", "_queuekeeper_checkout_imports.py"):
+                    self.assertFalse(list((home / "base").rglob(file)))
+                # With no validated fallback, a broken origin/main cannot register mutable source.
+                copies.link(self.checkout).unlink()
+                for arguments in (installer, installer[:-1]):
+                    refused = subprocess.run(arguments, env=environment, cwd=self.base, capture_output=True, text=True,
+                                             timeout=stretched(30))
+                    self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+                    self.assertIn("no validated landed copy", refused.stderr)
+                    self.assertFalse(list((home / "base").rglob("queuekeeper.pth")))
+                self.assertFalse((home / ".local/bin/qk").exists())
+            finally:
+                if running.poll() is None: running.kill()
 
 
 class Elsewhere(Fixture):
