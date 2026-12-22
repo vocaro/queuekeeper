@@ -23,10 +23,10 @@ import host_isolation  # noqa: F401 -- first, as every test module
 from test_support import farm as farm_fixture
 from queuekeeper import cli, events, health, host_health, landing_estimate, lane_timing, plugins, merge_queue as mq, queue_logs, readings, resources, round_feed, trends, views, visibility
 from queuekeeper import __version__ as queuekeeper_version
-from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
+from queuekeeper_dashboard import admission_ids, flow as flows, panels, registry, repository, server, sources
 from queuekeeper_dashboard.panels import activity, farm, history, home, logs, queue
 
-READ_DEVICES = farm.read_devices
+READ_DEVICES = sources.read_devices
 READ_DETAIL = readings.read_detail  # the core's reading of each Mac's condition, which views.macs reads
 from test_support import queue as test_merge_queue
 
@@ -104,7 +104,8 @@ class AdmissionDetails(unittest.TestCase):
         waiter.update(pid=42, origin={"repository": "project", "branch": "codex/fix",
                                     "requester": "merge-queue", "queue": "round 521"},
                       reason="it waits behind a whole-host lane holding the host: another gate", secret="not a detail field")
-        with patch.object(farm, "current", return_value=(reading, 123.0, None)):
+        observed = sources.Fleet(reading, 123.0, None, {}, None)
+        with patch.object(sources.Live, "fleet", return_value=observed):
             found = farm.data(None, {"host": "here", "admission": "request-1"})
             listing = farm.data(None, {})
         self.assertEqual(listing["hosts"][0]["waiters"][0]["id"], "request-1")
@@ -147,7 +148,7 @@ class QueueDetails(unittest.TestCase):
         guest = {"id": "a" * 32, "dispatch": "b" * 32, "parentId": "hardware", "state": "running"}
         gate = {"lane": "gate", "log": "/logs/exact.log", "isolation": {"attempt": guest["id"], "parentId": "hardware"}}
         state = {"round": {"round": "attempt-round", "gates": {"batch": gate}}}
-        with patch.object(queue, "view", return_value=state):
+        with patch.object(sources, "view", return_value=state):
             detail = {"guest": guest}
             farm.guest_gate(detail, {"reader": self.repository})
             self.assertEqual(detail["gate"]["log"], "exact.log")
@@ -374,9 +375,9 @@ class Panels(Fixture):
                   {"id": "landed", "branch": "claude/z", "state": "landed", "settled": now - 10}]
         state = {"waiting": waiting, "recent": recent, "testing": ["a", "c"]}
         gates = [("batch", {"mac": "this Mac"}), ("stacked", {"mac": "build"}), ("older half", {})]
-        self.assertEqual(queue.flow(state, gates, now)["macs"], [])  # before the farm's first reading
+        self.assertEqual(flows.of(state, gates, sources.LIVE.fleet().reading, now)["macs"], [])  # before the first reading
         self.read_farm()
-        found = queue.flow(state, gates, now)
+        found = flows.of(state, gates, sources.LIVE.fleet().reading, now)
         self.assertEqual(found["agents"], [
             {"name": "Claude", "waiting": 1, "testing": 1}, {"name": "ann", "waiting": 1, "testing": 0},
             {"name": "bob", "waiting": 1, "testing": 0}, {"name": "Codex", "waiting": 0, "testing": 1},
@@ -441,7 +442,7 @@ class Panels(Fixture):
         self.assertEqual(found["overview"]["counts"]["cameBack"], 1)
         # The queue's health is `qk queue health`'s verdict, and before the farm's first reading the Macs are unknown,
         # never well (queuekeeper.health).
-        with patch.dict(farm.STATE, {"detail": {}, "devices": None}):
+        with patch.dict(sources.LIVE._state, {"detail": {}, "devices": None}):
             verdict = queue.data(self.one, {})["health"]
         self.assertEqual([sign["name"] for sign in verdict["signs"]], ["progress", "pace", "macs", "devices", "cameBack"])
         self.assertEqual(verdict["signs"][2]["level"], "unknown")
@@ -697,7 +698,7 @@ class Panels(Fixture):
 
     def test_a_mac_short_of_memory_makes_the_farms_line_a_warning(self):
         short = {"here": {**LOADS["here"], "health": "this Mac is short of memory: ..."}}
-        with patch.object(farm, "read_macs", lambda: views.macs(lambda: HOSTS, lambda: short)):
+        with patch.object(sources, "read_macs", lambda: views.macs(lambda: HOSTS, lambda: short)):
             self.read_farm()
         found = farm.summary(self.one)
         self.assertEqual(found["level"], "warning")
@@ -709,15 +710,15 @@ class Panels(Fixture):
         one = {"schemaVersion": 1, "hosts": HOSTS["hosts"][:1]}
         for condition, said in (({**LOADS["here"], "screen": "locked"}, "has its screen locked"),
                                 ({**LOADS["here"], "screen": "unlocked", "cpuBusy": 80.0}, "is over its CPU limit")):
-            with self.subTest(said=said), patch.object(farm, "read_macs", lambda: views.macs(lambda: one, lambda: {"here": condition})):
-                farm.STATE["at"] = 0.0
+            with self.subTest(said=said), patch.object(sources, "read_macs", lambda: views.macs(lambda: one, lambda: {"here": condition})):
+                sources.LIVE._state["at"] = 0.0
                 self.read_farm()
                 found = farm.summary(self.one)
                 self.assertEqual(found["level"], "warning")
                 self.assertTrue(found["text"].endswith(f"; this Mac (desk) {said}"), found["text"])
         calm = {**LOADS["here"], "screen": "unlocked"}
-        with patch.object(farm, "read_macs", lambda: views.macs(lambda: one, lambda: {"here": calm})):
-            farm.STATE["at"] = 0.0
+        with patch.object(sources, "read_macs", lambda: views.macs(lambda: one, lambda: {"here": calm})):
+            sources.LIVE._state["at"] = 0.0
             self.read_farm()
         self.assertEqual(farm.summary(self.one)["level"], "plain")
 
@@ -768,8 +769,8 @@ class Panels(Fixture):
 
     def test_a_load_that_cannot_be_read_leaves_the_slots_and_the_last_load_shown(self):
         self.read_farm()
-        farm.STATE["at"] = 0.0
-        with patch.object(farm, "read_macs", lambda: views.macs(lambda: HOSTS, failing(RuntimeError("no ioreg")))):
+        sources.LIVE._state["at"] = 0.0
+        with patch.object(sources, "read_macs", lambda: views.macs(lambda: HOSTS, failing(RuntimeError("no ioreg")))):
             self.read_farm()
         found = farm.data(self.one, {})
         self.assertIsNone(found["error"])
@@ -777,8 +778,8 @@ class Panels(Fixture):
 
     def test_a_farm_that_cannot_be_read_says_why_and_keeps_its_last_reading(self):
         self.read_farm()
-        farm.STATE["at"] = 0.0
-        with patch.object(farm, "read_macs", lambda: views.macs(failing(RuntimeError("no slot directory")), lambda: dict(LOADS))):
+        sources.LIVE._state["at"] = 0.0
+        with patch.object(sources, "read_macs", lambda: views.macs(failing(RuntimeError("no slot directory")), lambda: dict(LOADS))):
             self.read_farm()
         found = farm.data(self.one, {})
         self.assertEqual(found["error"], "no slot directory")
@@ -786,7 +787,7 @@ class Panels(Fixture):
 
     def test_the_farm_is_read_at_most_once_while_a_reading_is_fresh(self):
         count = []
-        with patch.object(farm, "read_macs", lambda: views.macs(lambda: count.append(1) or HOSTS, lambda: dict(LOADS))):
+        with patch.object(sources, "read_macs", lambda: views.macs(lambda: count.append(1) or HOSTS, lambda: dict(LOADS))):
             for _ in range(5): self.read_farm()
         self.assertEqual(len(count), 1)
 
@@ -1344,7 +1345,8 @@ class SuppliedViews(unittest.TestCase):
                 (views, "snapshot", lambda root, recent=20: self.state), (views, "queue", lambda root, **given: supplied),
                 (views, "journal", lambda *a, **k: {"mark": [1], "events": []}), (views, "doctor", lambda root: []),
                 (views, "entry", looked), (panels, "available", lambda: ["home", "queue"]),
-                (home, "available", lambda: ["home", "queue"]), (queue, "DOCTOR", {})):
+                (home, "available", lambda: ["home", "queue"]), (sources, "LIVE", sources.Live()),
+                (sources.Live, "fleet", lambda live: sources.Fleet(None, 0.0, None, {}, None))):
             replaced = patch.object(target, name, value)
             replaced.start()
             self.addCleanup(replaced.stop)
@@ -1642,8 +1644,7 @@ class Command(Fixture):
         fleet = views.macs(lambda: {"hosts": [host]}, lambda: {}, previous=[])
         readings.store_fleet({}, None, environment_hosts=views.environment_hosts(fleet))
         with patch.object(mq, "snapshot", return_value=state), patch.object(readings, "start"), \
-                patch.object(farm, "STATE", dict(farm.STATE)), patch.object(queue, "DOCTOR", {}), \
-                patch.object(queue, "UNASKED", queue.UNASKED), patch.object(farm, "read_macs") as poll:
+                patch.object(sources, "read_macs") as poll:
             for scope, codex in (("", False), ("all", True)):
                 mine = command.pane(self.repo, scope, "mine", own_only=codex)
                 self.assertIn("Cleanup quarantined", json.dumps(mine["needs"]))
@@ -1662,9 +1663,7 @@ class Command(Fixture):
         state = mq.snapshot(self.repo)
         for entry, session in zip(state["waiting"], ("other-chat", "mine-chat")):
             entry["agentSession"] = session
-        with patch.object(mq, "snapshot", return_value=state), \
-                patch.object(readings, "start"), patch.object(farm, "STATE", dict(farm.STATE)), \
-                patch.object(queue, "DOCTOR", {}), patch.object(queue, "UNASKED", queue.UNASKED):
+        with patch.object(mq, "snapshot", return_value=state), patch.object(readings, "start"):
             claude = command.pane(self.repo, "", "mine-chat")
             codex = command.pane(self.repo, "all", "mine-chat", own_only=True)
         self.assertEqual(claude["here"], self.repo.name)
@@ -1680,15 +1679,11 @@ class Command(Fixture):
             self.add(name)
         state = mq.snapshot(self.repo)
         for entry, session in zip(state["waiting"], ("s1", "s2")): entry["agentSession"] = session
-        self.addCleanup(queue.DOCTOR.clear)
-        self.addCleanup(setattr, queue, "UNASKED", queue.UNASKED)  # the command asks no Mac, for this process
-        kept = dict(farm.STATE)
-        self.addCleanup(lambda: (farm.STATE.clear(), farm.STATE.update(kept)))
         started = []
         def asked(*words):
             printed, errors = io.StringIO(), io.StringIO()
             with patch("sys.stdout", printed), patch("sys.stderr", errors), \
-                    patch.object(farm, "refresh", side_effect=AssertionError("a Mac was asked")) as refresh, \
+                    patch.object(sources.Live, "refresh", side_effect=AssertionError("a Mac was asked")) as refresh, \
                     patch.object(mq, "diagnose", side_effect=AssertionError("doctor ran")) as diagnose, \
                     patch.object(mq, "snapshot", return_value=state), \
                     patch.object(readings, "start", side_effect=started.append):

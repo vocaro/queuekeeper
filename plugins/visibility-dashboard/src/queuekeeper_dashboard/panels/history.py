@@ -164,7 +164,7 @@ def present(answer, query, several=False):
     return shown
 
 
-def summary(repository):
+def summary(repository, source=None):
     landed = [event for event in repository.events() if event["kind"] == "entry.landed"]
     if not landed: return None
     last = landed[-1]

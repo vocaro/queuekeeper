@@ -19,10 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import cli, events, log_index, plugins, merge_queue as mq, queue_logs, views, visibility
-from queuekeeper_dashboard import admission_ids, panels, registry, repository, server
-from queuekeeper_dashboard.panels import farm, history, home, logs, queue
-
-READ_DEVICES = farm.read_devices
+from queuekeeper_dashboard import admission_ids, panels, registry, repository, server, sources
 from test_support import queue as test_merge_queue
 
 USES = ("queuekeeper_dashboard",)
@@ -50,12 +47,11 @@ class Fixture(test_merge_queue.Fixture):
         names.start()
         self.addCleanup(names.stop)
         for name, value in (("read_macs", lambda: views.macs(lambda: HOSTS, lambda: dict(LOADS))),
-                            ("read_devices", lambda: {"devices": [], "deferredTo": None, "error": None})):
-            reading = patch.object(farm, name, value)
+                            ("read_devices", lambda: {"devices": [], "deferredTo": None, "error": None}),
+                            ("LIVE", sources.Live())):  # each test's readings are its own
+            reading = patch.object(sources, name, value)
             reading.start()
             self.addCleanup(reading.stop)
-        self.addCleanup(farm.STATE.update, reading=None, detail={}, at=0.0, busy=False, error=None, samples=[])
-        farm.STATE.update(reading=None, detail={}, at=0.0, busy=False, error=None, samples=[])
         for cache in (log_index.CACHE, queue_logs.FOUND): self.addCleanup(cache.clear)
         self.one = repository.Repository("project", self.repo)
 
@@ -67,6 +63,6 @@ class Fixture(test_merge_queue.Fixture):
         return identifier
 
     def read_farm(self):
-        farm.current()
+        sources.LIVE.fleet()
         deadline = time.monotonic() + host_isolation.stretched(10)
-        while farm.STATE["busy"] and time.monotonic() < deadline: time.sleep(0.01)
+        while sources.LIVE._state["busy"] and time.monotonic() < deadline: time.sleep(0.01)

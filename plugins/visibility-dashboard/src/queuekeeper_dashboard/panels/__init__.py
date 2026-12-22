@@ -9,11 +9,12 @@ A panel module has:
     everywhere(repositories, query)   what its script draws for every repository at once, the page's first view:
                               repositories is {name: repository.Repository} in the order listed. A panel without
                               it has no tab there.
-    summary(repository)       optional: its line on Home, {"title", "text", "level"}, or None for none
+    summary(repository, source)   optional: its line on Home, {"title", "text", "level"}, or None for none
 
 and NAME.js, which calls QK.panel(NAME, {render(element, data, context)}): context.repository is None where it
-draws every repository. A panel reads a repository through `repository` (repository.Repository) and imports no
-other panel but through `load`, as Home does for their summaries. A panel that raises is answered as an error for
+draws every repository. A panel reads a repository through `repository` (repository.Repository), the Macs, devices
+and doctor through a source (sources), and imports no other panel but through `load`, as Home does for their
+summaries, and Queue does for Home's overview. Queue and Farm never load each other; what both draw is flow's. A panel that raises is answered as an error for
 that panel alone, and one repository that cannot be read in `everywhere` is said so beside the others (each)."""
 import importlib
 from pathlib import Path

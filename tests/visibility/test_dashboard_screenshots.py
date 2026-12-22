@@ -16,7 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import views
-from queuekeeper_dashboard import panels
+from queuekeeper_dashboard import flow as flows, panels
 from test_support import dashboard as test_dashboard
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/dashboard-screenshots.py"
@@ -87,7 +87,7 @@ class MadeUpData(test_dashboard.Fixture):
         for found in self.script.WAITING:
             if "landing" in found: self.assertEqual(set(found["landing"]), set(landing))
         for found in self.script.PANELS["queue"]["round"]["gates"]:
-            self.assertLessEqual(set(found), {*queue.GATE, "role", "name", "log", "phase"})
+            self.assertLessEqual(set(found), {*flows.GATE, "role", "name", "log", "phase"})
 
     def test_home_is_saved_as_its_picture_with_the_flow_map_moving_over_it_unless_motion_is_reduced(self):
         from xml.dom import minidom

@@ -1,31 +1,15 @@
 """The Farm tab: each Mac's admission slots, who holds them and who waits, for every project, and what admission
 judges the Mac by: its CPU's busy share, its load, its memory pressure and whether its screen is locked.
 
-Reading another Mac takes a second or more over SSH for each question, so the readings are made in a thread of
-their own and kept: a request is answered at once with the last ones, and ones older than FRESH seconds start
-others. Readings are made only while the tab is asked."""
+The readings are the source's (sources), which keeps them, so that a request is answered at once; the flow map
+is the shared projection's (flow)."""
 import math
-import threading
 import time
 
 from queuekeeper import views
-from .. import admission_ids, now as words
+from .. import admission_ids, flow as flows, now as words, sources
 
 TITLE, ORDER = "Farm", 20
-FRESH = 10.0
-STATE = {"reading": None, "detail": {}, "at": 0.0, "busy": False, "error": None}
-LOCK = threading.Lock()
-
-
-def read_macs():
-    """The macs view (queuekeeper.views.macs), which `qk view macs --json` prints: each Mac's admission reading and
-    condition, with how the core judges it."""
-    return views.macs()
-
-
-def read_devices():
-    """The devices view (queuekeeper.views.devices), which `qk view devices --json` prints."""
-    return views.devices()
 
 
 def project_of(found):
@@ -34,38 +18,9 @@ def project_of(found):
     return origin.get("repository") if isinstance(origin.get("repository"), str) and origin.get("repository") else None
 
 
-def refresh():
-    with LOCK: last = STATE["detail"]
-    # The fleet view reads the Macs and the devices, lets the last conditions stand when they cannot be read again,
-    # and keeps them for every process, so that `qk dashboard now` has them while this server reads them.
-    found = views.fleet(last, read_macs, read_devices)
-    macs, devices = found["macs"], found["devices"]
-    reading, error, detail = (macs if macs["read"] else None), macs["error"], macs["conditions"]
-    with LOCK:
-        STATE["devices"] = devices
-        if reading is not None: STATE["reading"] = reading
-        if detail is not None: STATE["detail"] = detail
-        now = time.time()
-        STATE.update(at=now, busy=False, error=error)
-
-
-def current():
-    """(the last reading or None, when it was made, why the last try failed or None), starting a new reading in
-    the background when the last is old."""
-    with LOCK:
-        if not STATE["busy"] and time.time() - STATE["at"] > FRESH:
-            STATE["busy"] = True
-            threading.Thread(target=refresh, daemon=True).start()
-        found = STATE["reading"]
-        if found:
-            found = {**found, "hosts": views.age_environment_hosts(found.get("hosts", []), lost=bool(STATE["error"]))}
-        return found, STATE["at"], STATE["error"]
-
-
 def host(found, names=None):
     names = names or {}
     slots = found.get("slots") or []
-    limits = found.get("limits") or {}
     projects = {holder.get("identity"): project_of(holder) for holder in found.get("holders") or []}
     return {"name": found.get("name"), "role": found.get("role"), "state": found.get("state"),
             **({"paused": True} if found.get("paused") else {}),
@@ -76,8 +31,7 @@ def host(found, names=None):
             **({"environmentView": found["environmentView"]} if "environmentView" in found else {}),
             "cells": [{"held": bool(slot.get("holder") or slot.get("environmentReserved")), "project": projects.get(slot.get("holder")),
                        "guaranteed": bool(slot.get("guaranteed")), **({"environmentReserved": True} if slot.get("environmentReserved") and not slot.get("holder") else {})} for slot in slots],
-            "slots": {"used": sum(1 for slot in slots if slot.get("holder") or slot.get("environmentReserved")), "guaranteed": limits.get("slots"),
-                      "most": limits.get("slotsMax") or len(slots)},
+            "slots": flows.slots(found),
             "holders": [{"id": names.get(holder.get("identity"), holder.get("identity")), "label": holder.get("label"), "heldSeconds": holder.get("heldSeconds"), "project": project_of(holder),
                          "slots": len(holder.get("slots") or []), "wholeHost": bool(holder.get("wholeHost")),
                          "exclusive": bool(holder.get("exclusive"))} for holder in found.get("holders") or []],
@@ -121,16 +75,18 @@ def admission(reading, role, identifier, names=None):
     return {"id": identifier, "state": "missing"}
 
 
-def data(repository, query, flow=None):
+def data(repository, query, flow=None, source=None):
     """The Farm tab's answer (facts) with what the page draws in its words (present)."""
-    answer = facts(repository, query, flow)
-    if repository and (detail := answer.get("admission")): guest_gate(detail, {repository.name: repository})
+    source = source or sources.LIVE
+    answer = facts(repository, query, flow, source)
+    if repository and (detail := answer.get("admission")): guest_gate(detail, {repository.name: repository}, source)
     return present(answer, getattr(repository, "name", None))
 
 
-def guest_gate(detail, repositories):
+def guest_gate(detail, repositories, source=None):
     """An active gate can supply its exact link and log; the durable attempt supplies the job identity."""
-    from . import each, load
+    from . import each
+    source = source or sources.LIVE
     guest = detail.get("guest")
     if not guest or guest["state"] == "released": return
     job = guest.get("job") or {}
@@ -138,47 +94,50 @@ def guest_gate(detail, repositories):
     # A remote receiver may know only the dispatch. The queue view has already matched
     # dispatch, parent and attempt, even when no job label traveled with the workload.
     matches = []
-    queue = load("queue")
     candidates = repositories if guest.get("dispatch") else {
         name: repo for name, repo in repositories.items() if name == job["repository"]}
-    for name, state, _ in each(candidates, queue.view):
+    for name, state, _ in each(candidates, lambda repository: sources.view(repository, source)):
         current = (state or {}).get("round") or {}
         for role, gate in (current.get("gates") or {}).items():
             match = gate.get("isolation") or {}
             if match.get("attempt") == guest["id"] and match.get("parentId") == guest.get("parentId"):
-                matches.append((queue.gate(role, gate), {"repository": name, "round": current["round"], "lane": gate.get("lane")}))
+                matches.append((flows.gate(role, gate), {"repository": name, "round": current["round"], "lane": gate.get("lane")}))
     if len(matches) == 1:
         detail["gate"], detail["job"] = matches[0]
 
 
-def facts(repository, query, flow=None):
+def facts(repository, query, flow=None, source=None):
     """The Farm tab's readings: each Mac's slots and who holds and waits for them, the devices, and the flow map
-    (queue.flow_map) of repository, or flow when given, unless the request asks for one admission's details."""
-    from . import load
-    reading, at, error = current()
+    (flow.model) of repository, or flow when given, unless the request asks for one admission's details."""
+    source = source or sources.LIVE
+    fleet = source.fleet()
+    reading = fleet.reading
     if query.get("admission"): flow = None
     elif flow is None and repository is not None:
-        queue = load("queue")
-        flow = queue.flow_map(queue.data(repository, {}), repository.name)
+        flow = flows.model(flows.part(repository, source), repository.name)
     names = admission_ids.names_for(reading)
-    with LOCK: devices = STATE.get("devices")
-    return {"deviceRecord": devices, "flow": flow, "readAt": at if reading else None, "error": error,
+    return {"deviceRecord": fleet.devices, "flow": flow, "readAt": fleet.at if reading else None, "error": fleet.error,
             **({"admission": admission(reading, query.get("host"), query["admission"], names)} if query.get("admission") else {}),
             "hosts": [host(found, names) for found in (reading or {}).get("hosts", [])] if reading else None}
 
 
-def everywhere(repositories, query):
+def everywhere(repositories, query, source=None):
     """The farm is every project's already: admission is a Mac's, not a repository's. Its flow map is every
     repository's."""
-    from . import load
-    queue = load("queue")
-    answer = facts(None, query, None if query.get("admission") else queue.flow_map(queue.everywhere(repositories, {})))
-    if detail := answer.get("admission"): guest_gate(detail, repositories)
+    from . import each
+    source = source or sources.LIVE
+    drawn = None
+    if not query.get("admission"):
+        read = [(name, found) for name, found, _ in each(repositories, lambda repository: flows.part(repository, source)) if found]
+        drawn = flows.model(flows.everywhere(read, time.time()))
+    answer = facts(None, query, drawn, source)
+    if detail := answer.get("admission"): guest_gate(detail, repositories, source)
     return present(answer, None)
 
 
-def summary(repository):
-    reading, _, error = current()
+def summary(repository, source=None):
+    fleet = (source or sources.LIVE).fleet()
+    reading, error = fleet.reading, fleet.error
     if not reading: return {"title": "Farm", "text": error or "Reading the Macs…", "level": "warning" if error else "plain"}
     hosts = [host(found) for found in reading.get("hosts", [])]
     read_ = [found for found in hosts if found["state"] == "observed"]
@@ -446,7 +405,7 @@ def admission_words(found):
 
 
 def flow_words(model, repository, hosts=()):
-    """The flow map (queue.flow_map) in the order and words the page draws it: who has entries in the queues, the
+    """The flow map (flow.model) in the order and words the page draws it: who has entries in the queues, the
     queues, the rounds' gates, the Macs they run on and main. Each column follows the one to its right, so that the
     lines between them run level rather than crossing: the gates in the order of the Macs they run on (one waiting
     for a Mac last), and the queues in the order of their gates. With more than one queue, those with nothing in

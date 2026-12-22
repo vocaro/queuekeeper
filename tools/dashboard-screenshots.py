@@ -74,7 +74,7 @@ from queuekeeper.checkout import activate
 activate(CHECKOUT)
 from queuekeeper import health, host_health, landing_estimate, lane_timing, queue_logs, round_feed, trends, views  # noqa: E402
 from queuekeeper.remote import DISPATCHER  # noqa: E402
-from queuekeeper_dashboard import panels, server  # noqa: E402
+from queuekeeper_dashboard import flow as flows, panels, server  # noqa: E402
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 REPOSITORY, WIDTH, SCALE = "lumen-ios", 1000, 2
@@ -305,7 +305,7 @@ NOTES = time.strftime("%Y%m%d-%H%M%S", time.localtime(ago(95))) + "-51f0c3e8"
 PANELS["farm"]["hosts"][1]["environmentInventory"] = vm_fixture()
 PANELS["farm"]["hosts"][1]["waiters"][1].update(environment={"provider": "tart", "profile": "reader-ui"}, lane="gate",
     origin={"repository": "fieldnotes", "queue": "round " + NOTES}, reason="The physical Mac's VM limit is full.")
-# Each Mac as the macs view judges it (views.macs), as farm.refresh keeps it: its standing, what holds work back
+# Each Mac as the macs view judges it (views.macs), as sources.Live keeps it: its standing, what holds work back
 # there, whether its CPU is over its limit, and each holder's and waiter's admission kind and brief.
 JUDGED = views.macs(lambda: {"hosts": [{key: value for key, value in found.items() if key != "load"} for found in PANELS["farm"]["hosts"]]},
                     lambda: {found["role"]: found["load"] for found in PANELS["farm"]["hosts"]},
@@ -548,7 +548,7 @@ def everywhere(tab, query, data=MADE_UP):
             detail = panels.load("farm").admission({"hosts": PANELS["farm"]["hosts"]}, query.get("host"), query["admission"])
             return presented("farm", {**PANELS["farm"], "admission": detail, "flow": None})
         queue = panels.load("queue")
-        return presented("farm", {**PANELS["farm"], "flow": queue.flow_map(queue.combine([(name, found["queue"], None) for name, found in data.items()]))})
+        return presented("farm", {**PANELS["farm"], "flow": flows.model(queue.combine([(name, found["queue"], None) for name, found in data.items()]))})
     if tab == "about": return panels.load("about").answer()
     if tab == "logs":
         listed = sorted(({**log, "repository": name} for name, found in ((REPOSITORY, LOGS), *OTHER_LOGS.items()) for log in found),
@@ -636,7 +636,7 @@ class App(server.App):
                                           "process": "running", "origin": {"repository": "fieldnotes", "branch": "codex/sync-tests"}}
                 return presented("farm", {**PANELS["farm"], "admission": detail, "flow": None}, name)
             if parts[3] == "farm":
-                return presented("farm", {**own["farm"], "flow": panels.load("queue").flow_map(own["queue"], name)}, name)
+                return presented("farm", {**own["farm"], "flow": flows.model(own["queue"], name)}, name)
             if parts[3] == "history": return presented("history", own["history"], query)
             if parts[3] == "activity": return presented("activity", own["activity"], name)
             return logs(query, sample_logs(name)) if parts[3] == "logs" else own[parts[3]]

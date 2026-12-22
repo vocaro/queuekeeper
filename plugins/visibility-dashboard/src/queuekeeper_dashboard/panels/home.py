@@ -3,6 +3,8 @@ line from each other panel that has one to give."""
 import time
 
 from . import available, load
+from .. import sources
+from ..flow import today
 
 TITLE, ORDER = "Home", 0
 HIDDEN = True
@@ -28,14 +30,6 @@ def headline(state, now):
     if state.get("worker"): return "active", "Worker running", f"{waiting} waiting."
     if waiting: return "warning", f"{waiting} waiting with no worker", "`qk queue resume` starts one."
     return "idle", "Idle", "Nothing is waiting."
-
-
-def today(journal, now):
-    """How many entries landed and came back since local midnight, by the journal."""
-    start = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-    kinds = [event["kind"] for event in journal if event.get("time", 0) >= start]
-    return {"landed": kinds.count("entry.landed"),
-            "cameBack": kinds.count("entry.failed") + kinds.count("entry.conflict")}
 
 
 HOURS = 24
@@ -68,9 +62,10 @@ def trend(journal, waiting, now, usual=None):
             "medianGateSeconds": (usual or {}).get("low"), "p90GateSeconds": (usual or {}).get("high")}
 
 
-def data(repository, query, usual=None):
+def data(repository, query, usual=None, source=None):
     """What the queue is doing, the day's numbers and their trends, and a line from each other panel; usual is the
-    range a gate usually takes (views.queue's usualGate)."""
+    range a gate usually takes (views.queue's usualGate). The panels' lines are read from source (sources)."""
+    source = source or sources.LIVE
     now, state = time.time(), repository.snapshot()
     level, said, detail = headline(state, now)
     began = min((found["began"] for found in ((state.get("round") or {}).get("gates") or {}).values()
@@ -82,7 +77,7 @@ def data(repository, query, usual=None):
         try:
             module = load(name)
             order = module.ORDER
-            line = module.summary(repository) if hasattr(module, "summary") else None
+            line = module.summary(repository, source) if hasattr(module, "summary") else None
         except Exception as error:  # noqa: BLE001
             line = {"title": name.capitalize(), "text": f"This panel has a fault: {error}", "level": "warning"}
         if line: lines.append({"panel": name, "order": order, **line})
