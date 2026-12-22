@@ -493,7 +493,7 @@ class ConfigurationTests(unittest.TestCase):
         cases = [(["bash", "scripts/step.sh"], shell, False), (["python3", "scripts/step.sh"], python, False),
                  (["sh", "-c", "python3 scripts/qk admit -- swift test"], None, False),
                  (["bash", "scripts/step.sh"], bare, True), (["xcodebuild", "test"], None, True),
-                 # An interpreter named by its absolute path is no file of the checkout to read (test_remote's probe).
+                 # An interpreter named by its absolute path is no file of the checkout to read (test_remote_admit's probe).
                  ([sys.executable, "scripts/step.sh"], shell, False), ([sys.executable, "-c", "pass"], None, True)]
         for command, text, warned in cases:
             with self.subTest(command=command, text=text), tempfile.TemporaryDirectory() as directory:

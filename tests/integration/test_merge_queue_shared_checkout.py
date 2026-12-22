@@ -1351,7 +1351,7 @@ class LostLocalNetwork(Fixture):
     def losing_access_at_the_gate(self, status):
         """Access is there at the round's check and gone once the gate's lane ran: the lane's qk run, whose
         environment is kept, exits status without running anything, as a real one that found NoLocalNetwork does
-        (cli's run; test_remote's RemoteTests). Yields the environments of those runs."""
+        (cli's run; test_remote_unreachable's RemoteUnreachableTests). Yields the environments of those runs."""
         real, ran = mq.processes.run, []
         def lane(command, *arguments, **options):
             if command[:3] != ["python3", "scripts/qk", "run"]: return real(command, *arguments, **options)
