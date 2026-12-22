@@ -21,6 +21,10 @@
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "core.test_plugin_lists"],
       "timeout": 60
     },
+    "package-guides": {
+      "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "core.test_package_guides"],
+      "timeout": 60
+    },
     "dashboard-screenshots": {
       "command": ["python3", "scripts/qk", "unittest", "-s", "tests", "visibility.test_dashboard_screenshots"],
       "timeout": 60
@@ -41,11 +45,11 @@
     "preflight": [],
     "unread": {"paths": {
       "doc/user_guide.md": {
-        "why": "only test_setup_examples (the JSON setup examples and agent rules agents copy, vocaro/queuekeeper#147 and vocaro/queuekeeper#605) and test_plugin_lists (its Further reading) read it",
-        "lanes": ["setup-examples", "plugin-lists"]},
+        "why": "only test_setup_examples (the JSON setup examples and agent rules agents copy, vocaro/queuekeeper#147 and vocaro/queuekeeper#605), test_plugin_lists (its Further reading) and test_package_guides (anchors the packaged guides link to) read it",
+        "lanes": ["setup-examples", "plugin-lists", "package-guides"]},
       "doc/developer_guide.md": {
-        "why": "only test_plugin_lists reads it, for its plugin list (vocaro/queuekeeper#253)",
-        "lanes": ["plugin-lists"]},
+        "why": "only test_plugin_lists (its plugin list, vocaro/queuekeeper#253) and test_package_guides (anchors the packaged guides link to) read it",
+        "lanes": ["plugin-lists", "package-guides"]},
       "README.md": {
         "why": "only test_setup_examples (its iOS configuration and pane install, vocaro/queuekeeper#321 and vocaro/queuekeeper#608) and test_plugin_lists (its Plugins section) read it",
         "lanes": ["setup-examples", "plugin-lists"]},

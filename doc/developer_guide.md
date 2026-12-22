@@ -4364,6 +4364,13 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   [Further reading](user_guide.md#further-reading), or has no box of its README name in
   `assets/overview.svg`. A documentation-only change to one of those files runs it
   through the `plugin-lists` lane.
+- **The packaged guides.** `tests/core/test_package_guides.py` runs the docs check on the Markdown in
+  each plugin folder that `queuekeeper-workspace.json` lists, which `qk docs check` with no paths does
+  not read. It fails on a broken link, anchor or `qk` command, and on a package with no `README.md`
+  beside its modules; a visibility feature needs none. A change to a guide runs the gate, and so this
+  module. A documentation-only change to a document the guides link to runs it through the
+  `package-guides` lane; the module fails when such a document's `queue.unread.paths` entry does not
+  name that lane.
 - **The version references.** `tests/core/test_release.py` fails when the core's version and a
   plugin's version disagree, when a package here pins another exactly or by a range that does not
   admit the version, when Python source stores a version constant, or when a plugin appears that the

@@ -2,7 +2,7 @@
 
 The Mac desktop plugin handles a Mac's logged-in session when nobody is at it: the screen, keyboard and
 focus a UI test needs, and the dialogs and permissions that stop one. It knows nothing of what is
-being built. The plugins that do, such as the [Apple plugin](../apple/README.md), require it, so a
+being built. The plugins that do, such as the [Apple plugin](../../../apple/src/queuekeeper_apple/README.md), require it, so a
 project that lists one of them gets this one too.
 
 A plugin names the plugins it builds on in its module's `REQUIRES`:
@@ -45,10 +45,16 @@ command. A project that uses the key without the plugin is told which plugin to 
 
 ## Reservations
 
-The foreground is reserved in one locked record per Mac, which says who holds what and until when.
-A plugin that builds on this one keeps its own reservations in the same record, as the Apple plugin
-does for physical devices and simulators.
+This plugin owns the reservation record: one locked file per Mac, which says who holds what and until
+when. Its own entry is the foreground. The plugins built on it keep their entries in the same record:
+
+- The [mobile plugin](../../../mobile/src/queuekeeper_mobile/README.md) adds the device layer: physical
+  phones and tablets, and the reservation steps the simulator and emulator pools share.
+- The [Apple plugin](../../../apple/src/queuekeeper_apple/README.md) adds what is specific to iPhones,
+  iPads and simulators, including the simulator pool.
+- The [Android plugin](../../../android/src/queuekeeper_android/README.md) does the same for Android
+  devices and emulators.
 
 `qk devices` is the record's command line, and this plugin provides it: `status`, `show`, `reserve`,
 `update`, `release`, `check` and `recover` work on the foreground in any project that lists a plugin
-built on this one. A plugin that adds devices to the record adds their actions to the same command.
+built on this one. The mobile plugin adds its device actions to the same command.
