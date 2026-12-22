@@ -6678,6 +6678,26 @@ unable to verify restoration, the lease remains held for recovery. A helper must
 and qualified on actual tracking-on and tracking-off controls before using this command on
 a shared Mac. The journal's offline tests do not qualify a particular helper.
 
+To run an experiment from a freshly enabled VoiceOver session, a different, qualified helper can
+observe and change the synchronization checkbox in VoiceOver Utility. `qk cursor-tracking
+configured-read --helper PATH` records the actual configured value; `qk cursor-tracking
+configured-set --helper PATH on|off` requires original and current VoiceOver off, so a prior
+active transient setting is never destroyed. Its helper accepts `read` and `set on|off` and
+returns exactly `CURSOR TRACKING CONFIGURED on` or `CURSOR TRACKING CONFIGURED off` on success.
+Both configured and effective journals retain separate helper digests, tokens, original values,
+and transition intents. A configured helper calls `qk cursor-tracking configured-check` before
+launching Utility, and `configured-check --utility-pid PID` before each action on that process.
+The foreground run must be on an unattended farm Mac, with a known app baseline that did not
+include Utility. The PID must identify the one running Apple Utility at its system bundle path.
+This also lets recovery reuse and close the run's Utility after an interruption, without taking
+one that was open beforehand. An unverifiable owner or process stops the helper.
+
+Recovery restores the configured checkbox through its separate helper with VoiceOver off before
+attempting any journaled effective-state restoration. Contradictory effective observations do
+not prevent recovering that configured value; an unresolved effective state still keeps the
+foreground lease held. A restored checkbox does not establish effective cursor tracking. Run
+behavioral on/off controls in the freshly enabled VoiceOver session before claiming that result.
+
 #### Recovering the foreground
 
 A lease left orphaned or uncertain is held back from the next run for two reasons. No run may drive

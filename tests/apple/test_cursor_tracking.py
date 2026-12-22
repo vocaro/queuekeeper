@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import host_isolation
 
+from queuekeeper_apple import lane
 from queuekeeper_apple.voiceover import tracking, state
 from queuekeeper_mac_desktop import reservations
 
@@ -57,6 +58,127 @@ class TrackingJournalTests(unittest.TestCase):
 
     def set(self, desired):
         return tracking.set_tracking(self.helper, desired, record=self.record, runner=self.fake)
+
+    def prepare_configured(self):
+        entry = self.entry()
+        self.record.update(reservations.FOREGROUND, owner=self.owner, revision=entry["revision"],
+                           voiceOverOriginal={**entry["voiceOverOriginal"], "enabled": False},
+                           runApps={"before": []})
+        self.configured = "on"
+        self.configured_calls = []
+        self.configured_helper = host_isolation.executable(self.helper.parent / "configured", "#!/bin/sh\nexit 0\n")
+        self.enterContext(patch.object(state, "read", return_value=False))
+        self.enterContext(patch.object(reservations, "takes_foreground", return_value=True))
+
+    def fake_configured(self, command, **options):
+        item = self.entry()[tracking.CONFIGURED]
+        self.assertEqual(options["env"][tracking.TOKEN], item["token"])
+        self.assertEqual(Path(command[0]), tracking._path(self.record, item["token"]))
+        self.configured_calls.append(command[1:])
+        if command[1] == "set":
+            self.assertEqual(item["phase"], "pending")
+            self.assertEqual(item["original"], "on")
+            self.configured = command[2]
+        return subprocess.CompletedProcess(command, 0, f"CURSOR TRACKING CONFIGURED {self.configured}\n", "")
+
+    def set_configured(self, desired, runner=None):
+        return tracking.set_tracking(self.configured_helper, desired, record=self.record,
+                                     runner=runner or self.fake_configured, field=tracking.CONFIGURED)
+
+    def test_configured_requires_original_and_current_voiceover_off(self):
+        with patch.object(state, "read") as read, self.assertRaises(reservations.Refused):
+            tracking.set_tracking(self.helper, "off", record=self.record, runner=self.fake, field=tracking.CONFIGURED)
+        read.assert_not_called()
+        self.prepare_configured()
+        with patch.object(state, "read", return_value=True), self.assertRaises(reservations.Refused):
+            self.set_configured("off")
+        self.assertNotIn(tracking.CONFIGURED, self.entry())
+        self.assertEqual(self.configured_calls, [])
+
+    def test_separate_field_output_and_exact_token(self):
+        self.prepare_configured()
+        self.set_configured("off")
+        self.set("off")
+        configured = self.entry()[tracking.CONFIGURED]
+        effective = self.entry()[tracking.FIELD]
+        self.assertNotEqual(configured["token"], effective["token"])
+        with patch.dict(os.environ, {tracking.TOKEN: configured["token"]}):
+            tracking.check(self.record, field=tracking.CONFIGURED)
+            with self.assertRaises(reservations.Refused):
+                tracking.check(self.record)
+        with patch.dict(os.environ, {tracking.TOKEN: effective["token"]}):
+            tracking.check(self.record)
+            with self.assertRaises(reservations.Refused):
+                tracking.check(self.record, field=tracking.CONFIGURED)
+        def only_effective(command, **options):
+            return subprocess.CompletedProcess(command, 0, "CURSOR TRACKING on\n", "")
+        with self.assertRaises(state.UnknownState):
+            tracking.read_tracking(self.configured_helper, record=self.record, runner=only_effective,
+                                   field=tracking.CONFIGURED)
+
+    def test_configured_restoration_after_failed_set_reads_original(self):
+        self.prepare_configured()
+        def interrupted(command, **options):
+            result = self.fake_configured(command, **options)
+            return subprocess.CompletedProcess(command, 1, "", "interrupted after AXPress") if command[1] == "set" else result
+        with self.assertRaises(state.UnknownState):
+            self.set_configured("off", interrupted)
+        self.assertEqual(self.configured, "off")
+        self.assertEqual(self.entry()[tracking.CONFIGURED]["phase"], "pending")
+        with patch.object(state, "_set") as enabled:
+            evidence = tracking.restore(self.entry(), record=self.record, check=self.entry, said=lambda _: None,
+                                        runner=self.fake_configured, field=tracking.CONFIGURED)
+        self.assertIs(enabled.call_args.args[1], False)
+        self.assertEqual(self.configured, "on")
+        self.assertIn("configured cursor tracking", evidence[0])
+
+    def test_outer_guard_restores_configured_even_when_effective_tainted(self):
+        self.prepare_configured()
+        original_restore = tracking.restore
+        def restore(*args, **kwargs):
+            return original_restore(*args, **kwargs, runner=self.fake_configured)
+        with patch.object(state, "_set"), patch.object(tracking, "restore", side_effect=restore):
+            with self.assertRaises(tracking.RestorationFailed):
+                with tracking.preserved(self.owner, record=self.record, said=lambda _: None):
+                    self.set_configured("off")
+                    self.set("off")
+                    tracking._taint(self.entry(), self.record)
+        self.assertEqual(self.configured, "on")
+        self.assertEqual(self.entry()[tracking.CONFIGURED]["phase"], "restored")
+        self.assertEqual(self.entry()[tracking.FIELD]["phase"], "tainted")
+
+    def test_abandoned_configured_restoration_even_when_effective_tainted(self):
+        self.prepare_configured()
+        self.set_configured("off")
+        self.set("off")
+        tracking._taint(self.entry(), self.record)
+        self.assertIsNone(lane.abandoned_voiceover_problem(self.entry()))
+        original_restore = tracking.restore
+        def restore(*args, **kwargs):
+            return original_restore(*args, **kwargs, runner=self.fake_configured)
+        with patch.object(state, "_set"), patch.object(tracking, "restore", side_effect=restore):
+            with self.assertRaisesRegex(tracking.RestorationFailed, "configured cursor tracking read back as original on"):
+                lane.recover_voiceover(self.entry(), record=self.record, check=self.entry, said=lambda _: None)
+        self.assertEqual(self.configured, "on")
+        self.assertEqual(self.entry()[tracking.FIELD]["phase"], "tainted")
+
+    def test_utility_process_requires_absent_baseline_and_exact_current_pid(self):
+        self.prepare_configured()
+        self.set_configured("off")
+        item = self.entry()[tracking.CONFIGURED]
+        utility = {"pid": 1234, "bundle": tracking.UTILITY_BUNDLE, "path": tracking.UTILITY_PATH}
+        with patch.dict(os.environ, {tracking.TOKEN: item["token"]}), \
+                patch.object(tracking.opened_apps, "read", return_value=[utility]):
+            self.assertEqual(tracking.check(self.record, field=tracking.CONFIGURED, utility_pid=1234)["ownerChatID"], self.owner)
+            with self.assertRaises(reservations.Refused):
+                tracking.check(self.record, field=tracking.CONFIGURED, utility_pid=5678)
+            with patch.object(reservations, "takes_foreground", return_value=False), self.assertRaises(reservations.Refused):
+                tracking.check(self.record, field=tracking.CONFIGURED, utility_pid=1234)
+            entry = self.entry()
+            self.record.update(reservations.FOREGROUND, owner=self.owner, revision=entry["revision"],
+                               runApps={"before": [utility]})
+            with self.assertRaises(reservations.Refused):
+                tracking.check(self.record, field=tracking.CONFIGURED, utility_pid=1234)
 
     def test_pending_intent_precedes_mutation_and_recovery_is_idempotent(self):
         self.set("off")
