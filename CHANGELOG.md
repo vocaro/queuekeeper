@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk view hold [--json]` prints the queue's hold now. `qk view snapshot` adds `testing` and `pending`, the ids of the entries being tested and of those waiting for a round, and the dashboard and watch now count an entry that only a gate is testing as tested in every list and total. notify keeps a pending owner-hold retry when the hold cannot be read (vocaro/queuekeeper#617).
 - The user guide gives one table of pull-request queue validation modes, saying for `local`, `hosted` and `combined` who adds the queue label, what must pass and what the rules on `main` must allow. A ruleset bypass applies to `local` only; `hosted` and `combined` refuse one (vocaro/queuekeeper#605).
 - Disconnected guest setup compiles the administrator rotation helper against the reviewed Xcode macOS SDK before protected service installation and rotation; desktop setup also hardens the pinned, hash-verified Python executable when the approved framework installed it group-writable (vocaro/queuekeeper#586).
 - Stall-monitor CPU observations return unavailable at their query deadline even when a killed process listing is still blocked in the kernel. Quiet limits count consecutive observable seconds, and the user guide documents the delayed-stop behavior under load (vocaro/queuekeeper#75).

@@ -13,11 +13,16 @@ class Repository:
     def __init__(self, name, root):
         self.name, self.root = name, Path(root)
         self.lock = threading.Lock()
+        self.found = None  # the queue's folder, once the place view has found it
         self.read_at, self.state, self.journal_mark, self.journal = 0.0, None, None, []
 
     @property
     def directory(self):
-        return self.root / ".git" / "queuekeeper-queue"
+        if self.found is None:
+            found = views.place(self.root)
+            if found["error"]: return Path(found["queue"])
+            self.found = Path(found["queue"])
+        return self.found
 
     @property
     def logs(self):

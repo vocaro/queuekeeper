@@ -2,6 +2,7 @@
 
 No test here posts a real banner: every one that turns the feature on turns the banner channel off, or replaces
 what the channel runs."""
+import fcntl
 import http.server
 import io
 import json
@@ -393,6 +394,74 @@ class Delivery(Settings, unittest.TestCase):
         with patch.object(deliver, "deliver", side_effect=RuntimeError("no journal")):
             self.assertEqual(deliver.main([str(self.directory)]), 1)
         self.assertIn(f"the delivery for {self.directory} stopped: no journal", deliver.log_path().read_text())
+
+
+class SuppliedHold(Settings, unittest.TestCase):
+    """Delivery and its retry over a journal and a hold that the views supply, with no queue file to read."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name)
+        self.configure()
+        self.held = {"id": "h1", "time": time.time(), "kind": "queue.held", "for": "owner", "why": "for the owner: inspect"}
+        self.journal, self.hold, self.sent, self.refusing = [self.held], {"held": self.held["why"], "error": None}, [], True
+
+        def read_hold(root, directory=None):
+            # The hold is read under the delivery lock: nobody else can take it meanwhile.
+            with (self.directory / deliver.LOCK).open("a") as other, self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return self.hold
+
+        def channel(name):
+            def send(notice_, config):
+                if name == "broken" and self.refusing: raise channels.NotDelivered("refused")
+                self.sent.append((name, notice_["body"]))
+            return name, types.SimpleNamespace(send=send), {}
+        for target, name, value in (
+                (deliver.views, "journal", lambda *a, **k: {"events": self.journal}), (deliver.views, "hold", read_hold),
+                (deliver.channels, "on", lambda found: [channel("fine"), channel("broken")])):
+            replaced = patch.object(target, name, value)
+            replaced.start()
+            self.addCleanup(replaced.stop)
+
+    def refused(self):
+        """A delivery of the hold that one channel refused, ready to be retried."""
+        (self.directory / deliver.CURSOR).unlink(missing_ok=True)
+        self.journal, self.refusing = [self.held], True
+        self.hold = {"held": self.held["why"], "error": None}
+        deliver.deliver(self.directory)
+        self.assertEqual(deliver.read_cursor(self.directory)[deliver.HOLD_RETRY], {"event": self.held, "channels": ["broken"]})
+        self.sent.clear()
+        self.refusing = False
+
+    def retried(self):
+        deliver.retry_owner_hold(self.directory, time.time())
+        deliver.retry_owner_hold(self.directory, time.time())
+        self.assertNotIn(deliver.HOLD_RETRY, deliver.read_cursor(self.directory))
+        return [name for name, _ in self.sent]
+
+    def test_only_the_refused_channel_is_retried_once_for_the_same_active_hold(self):
+        self.refused()
+        self.assertEqual(self.retried(), ["broken"])
+        self.assertEqual(sorted(path.name for path in self.directory.iterdir()), sorted([deliver.CURSOR, deliver.LOCK]))
+
+    def test_a_replaced_or_cleared_hold_is_not_retried(self):
+        cleared = {"id": "r1", "time": self.held["time"] + 1, "kind": "queue.resumed"}
+        for name, hold, events_ in (("replaced", "for the owner: another cause", []), ("cleared", None, []),
+                                    ("held again in the same words", self.held["why"], [cleared, {**self.held, "id": "h2"}])):
+            with self.subTest(name):
+                self.refused()
+                self.hold, self.journal = {"held": hold, "error": None}, [self.held, *events_]
+                self.assertEqual(self.retried(), [])
+
+    def test_a_hold_that_cannot_be_read_keeps_the_retry_for_the_next_look(self):
+        self.refused()
+        self.hold = {"held": None, "error": "permission denied"}
+        with self.assertRaisesRegex(OSError, "permission denied"): deliver.retry_owner_hold(self.directory, time.time())
+        self.assertIn(deliver.HOLD_RETRY, deliver.read_cursor(self.directory))
+        self.hold = {"held": self.held["why"], "error": None}
+        self.assertEqual(self.retried(), ["broken"])
 
 
 class Spawning(Settings, unittest.TestCase):

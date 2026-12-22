@@ -1,9 +1,8 @@
 """The Queue tab: the round's gates and every entry waiting, then the last ones settled; and, as the page's first
 view, every repository's at once (everywhere), each repository's own answer combined (combine)."""
-import json
+import heapq
 from pathlib import Path
 import re
-import stat
 import threading
 import time
 
@@ -48,16 +47,8 @@ def gate(role, found):
 
 
 def lookup(repository, identifier, state):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,159}", identifier): return None
-    for found in [*(state.get("waiting") or []), *(state.get("recent") or [])]:
-        if found.get("id") == identifier: return found
-    path = repository.directory / "entries" / f"{identifier}.json"
-    try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024: return None
-        found = json.loads(path.read_text())
-        return found if isinstance(found, dict) and found.get("id") == identifier else None
-    except (OSError, ValueError): return None
+    """The record of the entry identifier (views.entry), or None when there is none to show."""
+    return views.entry(repository.root, identifier, state=state, directory=repository.directory)["entry"]
 
 
 def detail(repository, query, state):
@@ -121,11 +112,10 @@ def macs():
 def flow(state, gates, now):
     """What the Queue tab's flow map draws: who has entries in the queue (agent), busiest first; the Macs,
     each with the roles of the round's gates that run on it; and the last entry to come back within NEWS, if one did."""
-    counts, current = {}, set((state.get("round") or {}).get("entries") or [])
+    counts, testing = {}, set(state.get("testing") or [])
     for found in state.get("waiting") or []:
-        testing = found.get("id") in current or found.get("state") in ("testing", "passed")
         one = counts.setdefault(agent(found), {"waiting": 0, "testing": 0})
-        one["testing" if testing else "waiting"] += 1
+        one["testing" if found.get("id") in testing else "waiting"] += 1
     ranked = sorted(counts.items(), key=lambda item: (-sum(item[1].values()), item[0].casefold()))
     agents = [{"name": name, **one} for name, one in ranked[:AGENTS]]
     if ranked[AGENTS:]:
@@ -207,6 +197,7 @@ def data(repository, query):
                       "bisect": current.get("bisect"), "gates": [gate(role, found) for role, found in gates]}
             if current.get("round") else None,
             "waiting": [entry(found) for found in state.get("waiting") or []],
+            "testing": state["testing"], "pending": state["pending"],
             "recent": [entry(found) for found in reversed(state.get("recent") or [])],
             "ungated": state.get("ungated") or [], "flow": flow(state, gates, time.time()),
             "attention": state["attention"],
@@ -222,9 +213,7 @@ def finish(name, found, session=None):
     session names it."""
     active, pending = split(found)
     for place, one in enumerate(pending, 1): one["place"] = place
-    current = found.get("round") or {}
-    return {**found, "flow": {**found["flow"], "waiting": len(pending),
-                              "testing": len(current.get("entries") or []) if current.get("gates") else 0},
+    return {**found, "flow": {**found["flow"], "waiting": len(pending), "testing": len(active)},
             "sections": sections.one(name, found, active, pending, session)}
 
 
@@ -247,11 +236,10 @@ def summary(repository):
 
 
 def split(found):
-    """(the entries of a repository's Queue answer found that are being tested, those waiting for a round)."""
-    current = found.get("round") or {}
-    inside = set(current.get("entries") or []) | {one for gate_ in current.get("gates") or [] for one in gate_.get("entries") or []}
-    active = [one for one in found.get("waiting") or [] if one.get("id") in inside or one.get("state") in ("testing", "passed")]
-    return active, [one for one in found.get("waiting") or [] if one not in active]
+    """(the entries of a repository's Queue answer found that are being tested, those waiting for a round), each in
+    the order the queue view gives their ids (found's testing and pending)."""
+    by_id = {one.get("id"): one for one in found.get("waiting") or []}
+    return tuple([by_id[one] for one in found[key] if one in by_id] for key in ("testing", "pending"))
 
 
 plural = sections.plural
@@ -298,8 +286,8 @@ def combine(parts, now=None, session=None):
         overview, current = found["overview"], found.get("round")
         mine, waiting = split(found)
         tag = lambda entries: [{**one, "repository": name} for one in entries]
-        active += tag(mine)
-        pending += tag(waiting)
+        active.append(tag(mine))
+        pending.append(tag(waiting))
         median = (overview.get("trend") or {}).get("medianGateSeconds")
         if current:
             rounds.append({**current, "repository": name, "usualGateSeconds": sections.usual_gate(overview.get("trend")),
@@ -348,14 +336,15 @@ def combine(parts, now=None, session=None):
     submitted = lambda one: one.get("submitted") or 0
     answer = {"health": verdict(parts),
               "counts": {"waiting": total("waiting"), "landed": total("landed"), "cameBack": total("cameBack"),
-                         "testing": len(active)},
+                         "testing": sum(map(len, active))},
               "trend": {key: summed(key) for key in ("waiting", "landed", "cameBack")},
               "worker": any(found.get("worker") for _, found in read),
               "repositories": rows, "lines": lines, "rounds": rounds,
               "attention": sorted([*({**one, "repository": name} for name, found in read for one in found.get("attention") or []),
                                    *(unreadable(name, why) for name, found, why in parts if found is None)],
                                   key=lambda one: ({"danger": 0, "warning": 1}.get(one["level"], 2), -(one.get("at") or now))),
-              "active": sorted(active, key=submitted), "pending": sorted(pending, key=submitted),
+              # Oldest first across repositories, each repository's own order kept, as merge takes only the heads.
+              "active": list(heapq.merge(*active, key=submitted)), "pending": list(heapq.merge(*pending, key=submitted)),
               "flow": {"queues": queues, "agents": agents, "macs": macs_, "back": back}}
     return {**answer, "sections": sections.everywhere(answer, session), "tower": tower(answer, now),
             "ownerInbox": sections.owner_inbox(read, [name for name, found, _ in parts if found is None]) if not session else None}

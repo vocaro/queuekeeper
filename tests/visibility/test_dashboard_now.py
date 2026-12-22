@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import health, merge_queue as mq
+from queuekeeper import health, merge_queue as mq, views
 from queuekeeper_dashboard import now
 from queuekeeper_dashboard.panels import queue
 from test_support import dashboard as test_dashboard
@@ -33,7 +33,9 @@ def answer(waiting=(), gates=(), bisect=None, attention=(), lines=(), **changes)
     """A repository's Queue answer before queue.finish, with a forecast and a sign."""
     round_ = {"name": "r1", "entries": [one["id"] for one in waiting if one["state"] == "testing"], "bisect": bisect,
               "gates": list(gates)} if gates else None
-    return {"overview": {"level": "active", "headline": "Testing 2 entries", "detail": "2 more waiting.", "lines": list(lines),
+    order = views.testing_order({"waiting": list(waiting), "round": {**(round_ or {}), "gates": {
+        one["role"]: one for one in gates}}})
+    return {**order, "overview": {"level": "active", "headline": "Testing 2 entries", "detail": "2 more waiting.", "lines": list(lines),
                          "counts": {"waiting": len(waiting), "landed": 0, "cameBack": 0}, "trend": {"medianGateSeconds": 250, "p90GateSeconds": 400}},
             "health": {"verdict": "good", "level": health.OK, "label": "All good", "sentence": "All is well.",
                        "signs": [health.sign("progress", health.OK, "testing 2 entries", "Testing 2")],

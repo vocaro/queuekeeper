@@ -36,9 +36,11 @@ class View(unittest.TestCase):
         for state, said in (
                 ({"held": "for the owner, since nobody else can fix it: a refused key", "worker": True,
                   "waiting": waiting}, "Held for the owner, since nobody else can fix it: a refused key"),
-                ({"worker": True, "round": {"round": "r", "entries": ["a"]}, "waiting": waiting},
+                ({"worker": True, "round": {"round": "r", "entries": ["a"]}, "waiting": waiting,
+                  "testing": ["a"]},
                  "Testing 1 entry, 2 more waiting"),
-                ({"worker": True, "round": {"round": "r", "entries": ["a", "b", "c"]}, "waiting": waiting},
+                ({"worker": True, "round": {"round": "r", "entries": ["a", "b", "c"]}, "waiting": waiting,
+                  "testing": ["a", "b", "c"]},
                  "Testing 3 entries"),
                 ({"worker": True, "waiting": waiting}, "Worker running, 3 waiting"),
                 ({"waiting": waiting}, "3 waiting with no worker: `qk queue resume` starts one")):

@@ -507,3 +507,76 @@ class Places(unittest.TestCase):
             found = views.doctor_errors(self.root)
         self.assertEqual((found["errors"], found["unrun"], found["loadError"]),
                          (["iPad is reached by no Mac"], [{"check": "broken", "error": "record unreadable"}], None))
+
+
+class QueueRecords(unittest.TestCase):
+    """entry and hold read the queue's records, bounded and never out of the queue's folder."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name)
+        (self.directory / "entries").mkdir()
+
+    def write(self, identifier, content):
+        path = self.directory / "entries" / f"{identifier}.json"
+        path.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+        return path
+
+    def problem(self, identifier):
+        found = views.entry(None, identifier, directory=self.directory)
+        self.assertEqual((found["schemaVersion"], found["id"], found["entry"]), (views.SCHEMA, identifier, None))
+        return found["problem"]
+
+    def test_an_entry_however_old_is_read_and_one_the_caller_holds_is_answered_as_it_holds_it(self):
+        record = {"id": "old-1", "state": "landed"}
+        self.write("old-1", record)
+        self.assertEqual(views.entry(None, "old-1", directory=self.directory),
+                         {"schemaVersion": views.SCHEMA, "id": "old-1", "entry": record, "problem": None})
+        held = {**record, "landing": {"rounds": 1}}
+        for state in ({"waiting": [held]}, {"recent": [held]}):
+            self.assertEqual(views.entry(None, "old-1", state=state, directory=self.directory)["entry"], held)
+
+    def test_what_is_no_record_of_the_entry_says_why(self):
+        self.write("real", {"id": "real"})
+        (self.directory / "entries" / "link.json").symlink_to(self.directory / "entries" / "real.json")
+        (self.directory / "entries" / "folder.json").mkdir()
+        os.mkfifo(self.directory / "entries" / "pipe.json")
+        self.write("torn", b"{")
+        self.write("binary", b"\xff")
+        self.write("other", {"id": "real"})
+        self.write("list", [1])
+        self.write("big", b" " * (views.RECORD_LIMIT + 1))
+        closed = self.write("closed", {"id": "closed"})
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o600)
+        for identifier, problem in (("missing", "missing"), ("link", "notAFile"), ("folder", "notAFile"), ("pipe", "notAFile"),
+                                    ("torn", "unreadable"), ("binary", "unreadable"), ("other", "unreadable"),
+                                    ("list", "unreadable"), ("big", "oversized"), ("closed", "unreadable"),
+                                    ("../hold", "unsafeId"), ("/etc/passwd", "unsafeId"), ("-x", "unsafeId"), ("a" * 161, "unsafeId")):
+            with self.subTest(identifier=identifier): self.assertEqual(self.problem(identifier), problem)
+        limit = json.dumps({"id": "exact"}).encode()
+        self.write("exact", limit + b" " * (views.RECORD_LIMIT - len(limit)))
+        self.assertEqual(views.entry(None, "exact", directory=self.directory)["entry"], {"id": "exact"})
+
+    def test_the_hold_is_its_words_none_or_why_it_cannot_be_read(self):
+        read = lambda: views.hold(None, directory=self.directory)
+        self.assertEqual(read(), {"schemaVersion": views.SCHEMA, "held": None, "error": None})
+        self.assertEqual(views.lines("hold", read()), ["not held"])
+        (self.directory / "hold").write_text("for the owner: a key\n")
+        self.assertEqual(read(), {"schemaVersion": views.SCHEMA, "held": "for the owner: a key", "error": None})
+        self.assertEqual(views.lines("hold", read()), ["held: for the owner: a key"])
+        (self.directory / "hold").unlink()
+        (self.directory / "hold").mkdir()
+        self.assertEqual((read()["held"], read()["error"]), (None, "notAFile"))
+        self.assertEqual(views.lines("hold", read()), ["the hold could not be read: notAFile"])
+
+    def test_the_snapshot_and_queue_views_classify_a_gate_only_entry_as_testing_and_keep_the_core_order(self):
+        waiting = [{"id": "p1", "state": "queued", "submitted": 30}, {"id": "g1", "state": "queued", "submitted": 40},
+                   {"id": "p2", "state": "queued", "submitted": 10}, {"id": "t1", "state": "passed", "submitted": 50}]
+        state = {"waiting": waiting, "round": {"entries": [], "gates": {"stacked": {"entries": ["g1"]}}}}
+        order = {"testing": ["g1", "t1"], "pending": ["p2", "p1"]}
+        self.assertEqual(views.testing_order(state), order)
+        with patch("queuekeeper.merge_queue.snapshot", return_value=state):
+            found = views.snapshot(self.directory)
+        self.assertEqual({key: found[key] for key in order}, order)

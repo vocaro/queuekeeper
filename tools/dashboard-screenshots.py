@@ -516,6 +516,10 @@ for name, found in MADE_UP.items():
     found["history"] = {"schemaVersion": views.SCHEMA, **trends.judged(found["history"])}
     for one in found["activity"]["feed"]:
         if one["kind"] == "round": round_feed.judged(one)
+    if order := getattr(views, "testing_order", None):  # --compare may run an older checkout, which has none
+        round_ = found["queue"].get("round") or {}
+        found["queue"].update(order({**found["queue"], "round": {**round_, "gates": {
+            gate["role"]: gate for gate in round_.get("gates") or []}}}))
     testing, pending = panels.load("queue").split(found["queue"])
     found["queue"]["blocks"] = landing_estimate.stack((found["queue"].get("round") or {}).get("gates"), testing,
                                                       sorted(pending, key=lambda one: one.get("submitted") or 0),
@@ -619,7 +623,7 @@ class App(server.App):
                     gate["role"]: {**gate, "progress": [{"phase": gate.get("phase")}]} for gate in current.get("gates", [])}}}
                 # A missing entry may make the panel look for its record. Only an empty private directory is available.
                 with tempfile.TemporaryDirectory() as folder:
-                    repository = type("Repository", (), {"name": name, "directory": Path(folder)})()
+                    repository = type("Repository", (), {"name": name, "root": Path(folder), "directory": Path(folder)})()
                     return {**own["queue"], "detail": panels.load("queue").detail(repository, query, state)}
             if parts[3] == "farm" and query.get("admission"):
                 detail = panels.load("farm").admission({"hosts": PANELS["farm"]["hosts"]}, query.get("host"), query["admission"])
