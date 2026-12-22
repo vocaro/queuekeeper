@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import textwrap
 import unittest
@@ -65,7 +66,8 @@ class Recorder(unittest.TestCase):
         with patch.object(plugins, "TEST_RECORDERS", []):
             map_recorder.register()
             map_recorder.register()
-            self.assertEqual([type(each) for each in plugins.TEST_RECORDERS], [map_recorder.AppleRecorder])
+            self.assertEqual([type(each) for each in plugins.TEST_RECORDERS], [map_recorder.AppleRecorder,
+                                                                            map_recorder.SimulatorRecorder])
             lane = {"command": ["qk", "xctest"], "testMap": True}
             self.assertIsInstance(function_map.recorder_of(lane), map_recorder.AppleRecorder)
 
@@ -166,6 +168,81 @@ class Read(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         return recorder
+
+
+class SimulatorRecorder(unittest.TestCase):
+    def test_recording_and_selection_follow_the_xcode_argument_separator(self):
+        recorder = map_recorder.SimulatorRecorder()
+        for command in (["qk", "simulator-tests"], ["qk", "simulator-tests", "--"]):
+            lane = {"command": command, "testMap": True}
+            self.assertTrue(recorder.records(lane))
+            self.assertEqual(recorder.arguments(lane, "/r"), ["--record-map", "/r/function-map"])
+            self.assertEqual(recorder.selection("gate", ["Tests/A"], ["Tests/B"]), ["--skip-class", "Tests/B"])
+        for option in ("--shards=4", "--voiceover", "--repeat", "--build-only", "-only-testing:Tests/A"):
+            self.assertFalse(recorder.records({"command": ["qk", "simulator-tests", option]}))
+
+    def test_recorded_swift_change_selects_the_unit_that_entered_it(self):
+        recorder = map_recorder.SimulatorRecorder()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*words):
+                return subprocess.run(["git", "-C", directory, *words], capture_output=True, text=True,
+                                      check=True).stdout.strip()
+            git("init", "-q")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            source = root / "Source.swift"
+            source.write_text("func alpha() {\n    first()\n}\nfunc beta() {\n    second()\n}\n")
+            git("add", "Source.swift")
+            git("commit", "-qm", "first")
+            found = function_map.assemble(function_map.normalize({
+                "Tests/A": {"functions": [["Source.swift", "alpha", 1, 3]]},
+                "Tests/B": {"functions": [["Source.swift", "beta", 4, 6]]}}))
+            found["commit"] = git("rev-parse", "HEAD")
+            source.write_text(source.read_text().replace("second()", "changed()"))
+            git("commit", "-qam", "change")
+            choice = function_map.choose_recorded(root, "gate", git("rev-parse", "HEAD"), recorder,
+                                                  lambda _: False, found=found)
+            self.assertEqual(choice["names"], ["Tests/B"])
+            self.assertEqual(choice["arguments"], ["--skip-class", "Tests/A"])
+            (root / "Package.swift").write_text("// changed package\n")
+            git("add", "Package.swift")
+            git("commit", "-qm", "package")
+            with self.assertRaises(function_map.Whole):
+                function_map.choose_recorded(root, "gate", git("rev-parse", "HEAD"), recorder,
+                                             lambda _: False, found=found)
+
+    def test_simulator_recording_reads_the_map_and_falls_back_without_one(self):
+        from queuekeeper_apple.simulators import recording
+        recorder = map_recorder.SimulatorRecorder()
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertIsNone(recorder.read({}, directory))
+            folder = Path(directory) / map_recorder.FOLDER
+            folder.mkdir()
+            classes = {"Tests/A": {"functions": [["Sources/X.swift", "f", 1, 3]], "opaque": False}}
+            (folder / recording.MANIFEST).write_text(json.dumps(classes))
+            self.assertEqual(recorder.read({}, directory), classes)
+
+    def test_simulator_coverage_reads_xcodes_profile_before_derived_data_is_removed(self):
+        from queuekeeper_apple.simulators import recording
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            scratch = root / "scratch"
+            scratch.mkdir()
+            (scratch / "Coverage.profdata").touch()
+            report = {"targets": [{"coveredLines": 2, "buildProductPath": str(root / "Toy"),
+                                   "files": [{"coveredLines": 2, "path": str(root / "Sources/Toy/Toy.swift")}]}]}
+            with patch.object(map_recorder, "tool", side_effect=[json.dumps(report), "", json.dumps(exported(str(root)))]) as tool:
+                found = recording.functions(root / "result.xcresult", scratch, root)
+            self.assertEqual(found, {"functions": [("Sources/Toy/Toy.swift", "$s4Toy5CacheV5evictyS2iF", 4, 6)],
+                                     "opaque": False})
+            self.assertEqual(tool.call_args_list[1].args[:2], ("llvm-profdata", "merge"))
+            self.assertEqual(tool.call_args_list[2].args[:2], ("llvm-cov", "export"))
+            report["targets"][0]["files"].append({"coveredLines": 1, "path": str(root / "Sources/Missing.swift")})
+            with patch.object(map_recorder, "tool", side_effect=[json.dumps(report), "", json.dumps(exported(str(root)))]):
+                self.assertTrue(recording.read(root / "result.xcresult", scratch, root, lambda _: None)["opaque"])
+            with patch.object(map_recorder, "tool", return_value=json.dumps({"targets": []})):
+                self.assertTrue(recording.read(root / "result.xcresult", scratch, root, lambda _: None)["opaque"])
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Ordinary `qk simulator-tests` lanes can opt into `testMap`: the first simulator records each test class or suite with Xcode coverage, and narrowed gates pass `-skip-testing` on every device (vocaro/queuekeeper#491).
 - Remote admission withdrawal now requires the receiver’s waiting request to name the exact dispatch journal, so an ownerless local queue gate cannot be withdrawn by the internal session command. Older receiving toolkits refuse the new binding, and a lost withdrawal reply is reported as an unknown outcome (vocaro/queuekeeper#411).
 
 - Refreshed project `scripts/qk` launchers use the installed command's landed copy when available, protecting hand-run commands from edits in the shared checkout (vocaro/queuekeeper#179).

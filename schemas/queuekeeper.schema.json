@@ -410,7 +410,7 @@
             ]
           },
           "testMap": {
-            "description": "For a lane whose command is qk unittest: record which repository functions and files each test class uses in every whole passing run of the lane, and let the merge queue's gate of a batch run only the classes that its changes reach by the newest such map, falling back to the whole lane when the map is missing, more than maxCommits commits behind, or cannot say. A narrowed gate lands as a partial gate, which the queue's full run on main covers. true takes the default of 40 commits. Read from main",
+            "description": "For a lane with a supported function-map recorder (qk unittest or a plugin lane): record which repository functions and files each test class uses in every whole passing run of the lane, and let the merge queue's gate of a batch run only the classes that its changes reach by the newest such map, falling back to the whole lane when the map is missing, more than maxCommits commits behind, or cannot say. A narrowed gate lands as a partial gate, which the queue's full run on main covers. true takes the default of 40 commits. Read from main",
             "oneOf": [
               {
                 "type": "boolean"

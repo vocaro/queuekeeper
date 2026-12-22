@@ -1402,7 +1402,7 @@ reach, and `qk emulator-tests` hands them to the runner as `-e notClass`, joined
 class that could not be traced always runs. A package or build file the map cannot place (see above) runs the whole
 lane. `--skip-class` takes no `--record-coverage`, and the same fallbacks and partial gate apply as for `qk unittest`.
 
-**A Swift package lane narrows the same way** (vocaro/queuekeeper#491). A lane whose command is `qk xctest` and
+**Swift lanes narrow the same way** (vocaro/queuekeeper#491). A lane whose command is `qk xctest` and
 that sets `testMap` records by the Apple plugin, with the same keep, limit, fallbacks and partial gate:
 
 - **Recording** builds the package's tests with profiling in a build folder of their own
@@ -1423,7 +1423,11 @@ that sets `testMap` records by the Apple plugin, with the same keep, limit, fall
 - **These run the whole lane:** `Package.swift`, `Package.resolved`, `*.xcodeproj`, `*.xcworkspace`,
   `*.xcconfig`, `project.yml`, any `Resources` folder, asset catalogs, storyboards, nibs, property lists,
   entitlements, string catalogs and `.lproj` folders.
-- **Not yet:** a `qk simulator-tests` lane (an Xcode project on a simulator) records no map and runs whole.
+- **Simulator lanes:** `qk simulator-tests` records an ordinary whole run on its first device, with Xcode code
+  coverage enabled and one invocation per enumerated test class or suite. Other devices still run their tests
+  whole. A narrowed run adds `--skip-class Target/Class`, which applies `-skip-testing` on all devices.
+  A missing profile or unreadable coverage makes its unit opaque. Lanes using shards, repeat, VoiceOver, or
+  explicit test filters run whole.
   How much a lane saves once its build is counted is for the project to measure, since narrowing skips tests, not
   the build, and a recording build is a profiled one.
 
@@ -1824,7 +1828,7 @@ The most useful settings:
 | `unmovedMinutes` | How long the files the lane's admitted work writes may go unchanged before `qk queue doctor` notes its holder as unmoved, in place of the measured or default bound; report only ([Who holds and who waits](#who-holds-and-who-waits)) |
 | `testAllowance` | Seconds the lane's own script allows one test, shown in a direct run's clock on another Mac ([Following a direct run](#following-a-direct-run-on-another-mac)) |
 | `notice` | What an agent is shown when the lane's timeout, stall bound or timing threshold stops it |
-| `testMap` | `true` or `{"maxCommits": N}` on a `qk unittest` or `qk xctest` lane: the merge queue's gate runs only the test classes a batch's changes reach by a recorded map of what each class used ([Test classes chosen by a function map](#test-classes-chosen-by-a-function-map)) |
+| `testMap` | `true` or `{"maxCommits": N}` on a `qk unittest`, `qk xctest` or supported `qk simulator-tests` lane: the merge queue's gate runs only the test classes a batch's changes reach by a recorded map of what each class used ([Test classes chosen by a function map](#test-classes-chosen-by-a-function-map)) |
 | `disk` | `{"startFreeGB": N}`, the lane's own free-space floor before admission ([Free disk space](#free-disk-space)) |
 
 [`schemas/queuekeeper.schema.json`](../schemas/queuekeeper.schema.json) lists every setting.
@@ -2387,6 +2391,9 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   `Unmeasured:`. A device that ran no test or reported only ordinary skips fails. Read or copy
   the bundles before the next run with the same `--logs` folder.
 - One run at a time uses a `--derived-data` and `--logs` folder; another waits and prints `WAIT:`.
+- `--record-map DIR` builds with Xcode coverage enabled and records the first device's classes or suites
+  separately in `DIR`; `--skip-class Target/Unit` (repeatable) leaves units out on every device. The merge queue
+  supplies these options for supported simulator lanes with `testMap`.
 - `--jobs N` tests N devices at a time. `--workers N` turns on xcodebuild's parallel testing on
   each device; leave it off until a suite has been shown to pass with it. `--shards N` instead
   splits each device's tests across N pool members, packed by the last run's times.

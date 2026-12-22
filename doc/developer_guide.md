@@ -864,9 +864,6 @@ SMAP (`Smap`). Files are found by package folder and name among `git ls-files`; 
 cannot be read makes the class opaque. Resources, the manifest and Gradle files need no code: no class reads them, so
 `Reach.data` raises `Whole`.
 
-Choosing the test names a narrowed run passes to the lane (Python's `qk run LANE -- NAME...`) is the lane's own
-and is not part of this hook yet; `Worker.narrow` still narrows only `qk unittest` lanes.
-
 A lane's gate narrows by `function_map.choose_recorded`, which `Worker.narrow` calls for a `testMap` lane whose
 command is not `qk unittest` and that a plugin's recorder records. It places the batch's changes by `Reach` with
 `python=False` (a `.py` file is a file like any other) and `runs_whole=recorder.runs_whole`, and it names no tests to
@@ -877,6 +874,14 @@ classes it is given: that is how a new class, or one the recorder cannot see, st
 
 - `runs_whole(path)`: a path the lane's build reads whole, which no range places (a manifest, a project file).
 - `selection(lane, run, skip)`: described above.
+
+**Simulator recording** (`queuekeeper_apple.simulators.recording`) builds with Xcode coverage enabled. On the
+first device the runner enumerates tests and invokes each unit separately, keeping the usual test outcomes.
+Before removing that invocation's derived data it reads Xcode's coverage report for its product paths and
+exports the profile with `llvm-cov`. A missing or unreadable profile makes its unit opaque; an unavailable
+listing runs the device whole without recording. The map uses Xcode's `Target/Class` names, which selection
+passes as `--skip-class`. The runner forwards these as `-skip-testing` to every device. Shards, repeat series,
+VoiceOver and explicitly filtered lanes run whole.
 
 **The Apple plugin's recorder** (`queuekeeper_apple/map_recorder.py`) records a `qk xctest` lane. `qk xctest
 --record-map DIR` (`xctest_shards.profiled`) builds with `-profile-generate -profile-coverage-mapping` in
@@ -892,9 +897,7 @@ checkout and outside `.build`, with the first and last line of their code region
 profile is opaque. Its selection is `--skip-class Module.Name` for each unit the batch does not reach; `planned`
 leaves a skipped class out of the shards, and a skipped suite or function out of the Swift Testing run by `--skip`
 (or the shards, with `--split-swift-testing`), named by the same prefixes `swift_testing_filters` makes. One unit
-per process makes an observer inside the tests, which the project would have to carry, unnecessary. Not done: a
-`qk simulator-tests` lane (there the classes share one `xcodebuild` process per device, which needs the observer or
-a run per class), and a measurement of what a recorded lane saves with its build counted.
+per process makes an observer inside the tests, which the project would have to carry, unnecessary.
 
 ### Gates beside each other
 
