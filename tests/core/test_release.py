@@ -64,6 +64,13 @@ def pyproject(name, version, *pins):
             f'requires-python = ">=3.14"\ndependencies = [{dependencies}]\n')
 
 
+NAMES = "tests/architecture/module_names.json"
+
+
+def names(*modules):
+    return json.dumps({"modules": sorted(modules), "forwarded": {}}, indent=2) + "\n"
+
+
 def tree(root, version="1.0.0"):
     """A checkout with each kind of reference the real one has, all reading version, and the ranges between its
     packages, which admit it."""
@@ -76,6 +83,9 @@ def tree(root, version="1.0.0"):
     write(root, "plugins/apple/pyproject.toml", pyproject("queuekeeper-apple", version, "queuekeeper>=1.0,<2",
                                                           "queuekeeper-mobile>=1.0,<2"))
     write(root, "plugins/apple/src/queuekeeper_apple/shards.py", 'EVENT_STREAM_VERSION = "0"\n')
+    write(root, "queuekeeper-workspace.json", json.dumps({"queuekeeper_apple": {"source": "plugins/apple/src"},
+                                                          "queuekeeper_mcp": {"source": "plugins/mcp/src"}}))
+    write(root, NAMES, names("queuekeeper", "queuekeeper_apple.shards", "queuekeeper_mcp.server"))
 
 
 class VersionsAgree(unittest.TestCase):
@@ -240,6 +250,50 @@ if sys.argv[1:3] == ["release", "view"]: print({NOTES!r})
         write(self.repo, "CHANGELOG.md", contents)
         self.git(self.repo, "commit", "-qam", "Edit changelog")
         self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+
+
+class Inventory(Repository):
+    """The release step that lists the modules added since the last one (vocaro/queuekeeper#606)."""
+
+    def land_modules(self, added=(), removed=()):
+        for path in added: write(self.repo, path, '"""A module."""\n')
+        for path in removed: (self.repo / path).unlink()
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "Change modules")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+
+    def listed(self):
+        return json.loads((self.repo / NAMES).read_text())["modules"]
+
+    def test_modules_added_apart_need_no_inventory_edit_and_bump_lists_them(self):
+        self.land_modules(added=["src/python/queuekeeper/first.py"])
+        self.land_modules(added=["plugins/apple/src/queuekeeper_apple/second.py"])
+        before = self.listed()
+        status, out, err = self.step("check")
+        self.assertEqual(status, 0, err)
+        self.assertIn(f"not yet in {NAMES}: queuekeeper.first (bump lists it)", out)
+        self.assertIn(f"not yet in {NAMES}: queuekeeper_apple.second (bump lists it)", out)
+        status, out, err = self.step("bump", "1.1.0")
+        self.assertEqual(status, 0, err)
+        self.assertIn("Listed 2 new module names", out)
+        self.assertEqual(self.listed(), sorted([*before, "queuekeeper.first", "queuekeeper_apple.second"]))
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+
+    def test_bump_refuses_to_drop_a_listed_name(self):
+        self.land_modules(removed=["plugins/apple/src/queuekeeper_apple/shards.py"])
+        self.refused("queuekeeper_apple.shards is gone with no forwarder", "bump", "1.1.0")
+        self.assertIn("queuekeeper_apple.shards", self.listed())
+        status, out, err = self.step("check")
+        self.assertEqual(status, 1, err)
+        self.assertIn("problem: queuekeeper_apple.shards is gone with no forwarder", out)
+
+    def test_bump_names_a_released_module_dropped_from_the_tree_and_the_inventory(self):
+        write(self.repo, NAMES, names("queuekeeper", "queuekeeper_mcp.server"))
+        self.land_modules(removed=["plugins/apple/src/queuekeeper_apple/shards.py"])
+        status, out, err = self.step("bump", "1.1.0")
+        self.assertEqual(status, 0, err)
+        self.assertIn("Released in v1.0.0, and now gone", out)
+        self.assertIn("\n  queuekeeper_apple.shards\n", out)
 
 
 class Bump(Repository):
