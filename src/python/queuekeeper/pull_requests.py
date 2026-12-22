@@ -174,16 +174,22 @@ def check_open(root, lanes, say=say, *, start_project=None):
 
 def recheck(root, pull_request, head):
     """Whether the queue may still push pull_request, queued at head, once its batch passed: (True, None); (False,
-    why) when it was closed, its head moved or its label was taken off while it waited; or (None, why) when gh could
-    not say, and nothing may be pushed until it can (vocaro/queuekeeper#376)."""
+    why) when it was closed, became a draft, was retargeted, its head moved or its label was taken off while it
+    waited; or (None, why) when gh could not say, and nothing may be pushed until it can (vocaro/queuekeeper#376)."""
     number, label = pull_request["number"], pull_request.get("label") or "queue"
-    status, out, err = run(["gh", "pr", "view", str(number), "--json", "state,headRefOid,labels"], root)
+    status, out, err = run(["gh", "pr", "view", str(number), "--json", "state,headRefOid,labels,isDraft,baseRefName"], root)
     try: found = json.loads(out) if not status else None
     except ValueError: found = None
-    if not isinstance(found, dict):
+    if (not isinstance(found, dict) or not isinstance(found.get("isDraft"), bool)
+            or not isinstance(found.get("baseRefName"), str) or not isinstance(found.get("labels"), list)
+            or not found.get("state") or not found.get("headRefOid")):
         return None, f"gh could not say whether pull request {number} is still labeled {label}: {err or out or status}"
     if found.get("state") != "OPEN":
         return False, f"pull request {number} was {str(found.get('state')).lower()} while it waited in the queue"
+    if found["isDraft"]:
+        return False, f"pull request {number} became a draft while it waited in the queue"
+    if found["baseRefName"] != "main":
+        return False, f"pull request {number} now targets {found['baseRefName']}, not main"
     if found.get("headRefOid") != head:
         return False, (f"pull request {number} was pushed again while it waited, to {str(found.get('headRefOid'))[:12]}, "
                        f"so what passed is not its head: queue it again with qk land --pr {number}")

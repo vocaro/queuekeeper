@@ -81,7 +81,7 @@ class PullRequestCheck(unittest.TestCase):
 
     def pull_request(self, **fields):
         self.request.write_text(json.dumps({"number": 7, "headRefOid": self.head, "baseRefName": "main",
-                                            "url": "https://github.com/o/r/pull/7", "state": "OPEN", **fields}))
+                                            "url": "https://github.com/o/r/pull/7", "state": "OPEN", "isDraft": False, **fields}))
 
     def lane(self, *statuses):
         """Patch the lane runner to exit with statuses in turn, recording each lane and what its tree held."""
@@ -295,12 +295,16 @@ class PullRequestCheck(unittest.TestCase):
         self.pull_request(labels=[{"name": "queue"}])
         self.assertEqual(pull_requests.recheck(self.project, request, self.head), (True, None))
         for fields, said in (({"labels": []}, "taken off"), ({"labels": [{"name": "queue"}], "state": "CLOSED"}, "closed"),
-                             ({"labels": [{"name": "queue"}], "headRefOid": "1" * 40}, "pushed again")):
+                             ({"labels": [{"name": "queue"}], "headRefOid": "1" * 40}, "pushed again"),
+                             ({"labels": [{"name": "queue"}], "isDraft": True}, "became a draft"),
+                             ({"labels": [{"name": "queue"}], "baseRefName": "release"}, "now targets")):
             with self.subTest(said=said):
                 self.pull_request(**fields)
                 approved, why = pull_requests.recheck(self.project, request, self.head)
                 self.assertIs(approved, False)
                 self.assertIn(said, why)
+        self.pull_request(labels=[{"name": "queue"}], isDraft=None)
+        self.assertIsNone(pull_requests.recheck(self.project, request, self.head)[0])
         self.request.write_text("not json")
         self.assertIsNone(pull_requests.recheck(self.project, request, self.head)[0])
 

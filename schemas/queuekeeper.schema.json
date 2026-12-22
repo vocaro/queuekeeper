@@ -7,6 +7,8 @@
     "schemaVersion",
     "name"
   ],
+  "if": {"required": ["pullRequests"], "properties": {"pullRequests": {"required": ["originalChecks"]}}},
+  "then": {"required": ["integration"], "properties": {"integration": {"const": "pull-request-queue"}}},
   "properties": {
     "schemaVersion": {
       "const": 1
@@ -149,6 +151,21 @@
           "type": "array",
           "minItems": 1,
           "items": {"type": "string", "minLength": 1}
+        },
+        "originalChecks": {
+          "description": "GitHub App check runs required on each original pull request's exact head before the local queue gate and publication",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "appId"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "appId": {"type": "integer", "minimum": 1}
+            }
+          }
         }
       }
     },

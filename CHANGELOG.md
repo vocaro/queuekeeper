@@ -15,6 +15,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- A local pull-request queue can require GitHub App checks on each original pull request with `pullRequests.originalChecks` (`name` and `appId`). Missing or inconclusive checks hold the queue, failed checks send the pull request back, and the local batch gate is still required (vocaro/queuekeeper#416).
+- The pull-request queue rechecks that a queued pull request is still ready for review and targeting `main` before publication. A draft or retargeted request is taken out of the batch, and an incomplete GitHub reply holds publication (vocaro/queuekeeper#416).
 - Ordinary `qk simulator-tests` lanes can opt into `testMap`: the first simulator records each test class or suite with Xcode coverage, and narrowed gates pass `-skip-testing` on every device (vocaro/queuekeeper#491).
 - Remote admission withdrawal now requires the receiver’s waiting request to name the exact dispatch journal, so an ownerless local queue gate cannot be withdrawn by the internal session command. Older receiving toolkits refuse the new binding, and a lost withdrawal reply is reported as an unknown outcome (vocaro/queuekeeper#411).
 

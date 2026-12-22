@@ -439,9 +439,26 @@ ahead of it, batches and bisects as it does for `qk land`, and merges what passe
   is queued. `gh pr list --label` can lag a label added seconds ago, so a `qk pr queue` run at once
   may not see it yet; the next look does.
 - **Approval is asked again before the push.** Once a batch passes, the queue asks GitHub
-  about each pull request in it. One that was closed, pushed again, or had its label taken off
-  while it waited is taken out, with the reason in `removedWhy`, and the rest are gated again
+  about each pull request in it. One that was closed, pushed again, made a draft, retargeted
+  away from `main`, or had its label taken off while it waited is taken out, with the reason in `removedWhy`, and the rest are gated again
   without it. While `gh` cannot answer, the queue holds and pushes nothing.
+
+- **Require original pull request checks.** A local pull-request queue can also require checks
+  run by GitHub Apps on each original pull request, before gating the batch and again before
+  publication. Set `pullRequests.originalChecks` in `queuekeeper.json`, for example:
+
+  ```json
+  "pullRequests": {
+    "originalChecks": [{"name": "CI", "appId": 123}, {"name": "Review", "appId": 456}]
+  }
+  ```
+
+  Use the actual check-run names and numeric GitHub App IDs from GitHub's check-runs API. The
+  queue reads every configured check on the exact queued head. Its GitHub credentials need
+  access to read the repository's check runs. Failed checks send the pull request back, with the
+  check evidence in `qk queue result ID --json`. Missing or inconclusive checks are retried and
+  then hold the queue. After the service recovers, resume the queue. The existing label approval,
+  local batch gate and publication procedure continue to apply.
 
 - **Labeled pull requests are queued by themselves.** Each look of the
   [queue launcher](#keep-the-queue-running), every two minutes, and the worker after each round,

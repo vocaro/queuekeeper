@@ -7203,6 +7203,12 @@ class Worker:
                     return self.send_back_publication(batch, log, f"the pre-push hook refused {head[:12]}, exit {result}"
                                                       + hooks_elsewhere(self.checkout))
                 checked = head
+            # A saved pass can resume here after a worker restart, and a pre-push hook or carry can take time.
+            # Ask again at the publication boundary, including every retry after main moves.
+            if self.original_checks_failed(batch, isolation_data(self.checkout, MAIN)):
+                return QUEUED
+            if self.pull_requests_lapsed(self.queue, batch):
+                return QUEUED
             attempts.append({"head": head, "base": base, "at": time.time()})
             marker = {
                 "batch": [entry["id"] for entry in batch], "attempts": attempts, "gatedOn": gated_on,
@@ -8618,6 +8624,9 @@ class Worker:
         passed = [entry for entry in batch if entry["state"] == PASSED] if not self.stacked else []
         present = fetch_main(queue.main_checkout, self.say)
         self.protected = isolation_data(queue.main_checkout, MAIN) if present else {}
+        if not self.stacked and self.original_checks_failed(batch, self.protected):
+            queue.mark(batch, QUEUED)
+            return True
         self.required_isolation = {}
         for entry in batch:
             for name, word in entry.get('isolationRequirements', {}).items():
@@ -9413,6 +9422,36 @@ class Worker:
         elif not self.alone:
             self.limit, self.suspects = None, 0
         return outcome
+
+    def original_checks_failed(self, batch, config):
+        """Require original PR check runs before gating and again at publication; record the exact evidence."""
+        from . import hosted_validation
+        required = configuration.original_checks(config)
+        if not required: return False
+        failed = False
+        waiting = []
+        for entry in batch:
+            if not entry.get("pullRequest"):
+                raise Hold(OWNER, "pullRequests.originalChecks requires every queued entry to be a pull request")
+            # In particular, an ineligible PR must not hold the queue waiting for checks it can no longer pass.
+            if self.pull_requests_lapsed(self.queue, [entry]):
+                failed = True
+                continue
+            result = hosted_validation.validate(self.queue.root, entry["tip"], required)
+            evidence = result.record()
+            self.queue.record(entry, originalChecks=evidence)
+            details = ", ".join(f"{check.required.name} (app {check.required.app_id}): {check.reason}"
+                                for check in result.checks if check.verdict != "passed")
+            if result.verdict == "failed":
+                self.queue.settle(entry, FAILED, why=f"original pull request checks failed: {details}",
+                                  originalChecks=evidence)
+                failed = True
+            elif result.verdict == "waiting":
+                waiting.append(f"{entry['id']} at {entry['tip'][:12]}: {details}")
+        if failed: return True
+        if waiting:
+            raise Hold(CLEARS, "waiting for required original pull request checks: " + "; ".join(waiting))
+        return False
 
     def pull_requests_lapsed(self, queue, batch):
         """The IDs of batch's pull request entries that may not be pushed, each taken out (REMOVED) with why: closed,

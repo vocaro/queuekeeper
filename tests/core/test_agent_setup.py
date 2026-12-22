@@ -209,6 +209,15 @@ class Agents(unittest.TestCase):
                                ("queue", "must be an object")):
             with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, said):
                 config.parse(json.dumps({**base, "pullRequests": settings}))
+        checks = [{"name": "CI", "appId": 123}, {"name": "Review", "appId": 456}]
+        parsed = config.parse(json.dumps({**base, "pullRequests": {"originalChecks": checks}}))
+        self.assertEqual([(check.name, check.app_id) for check in config.original_checks(parsed)],
+                         [("CI", 123), ("Review", 456)])
+        for invalid in ([], None, [{"name": "CI"}], [{"name": "CI", "appId": True}], checks + checks):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                config.parse(json.dumps({**base, "pullRequests": {"originalChecks": invalid}}))
+        with self.assertRaisesRegex(ValueError, "requires pull-request-queue"):
+            config.parse(json.dumps({**base, "integration": "direct-main", "pullRequests": {"originalChecks": checks}}))
         with self.assertRaisesRegex(ValueError, "Unknown integration"):
             config.parse(json.dumps({**base, "integration": "merge-queue"}))
 
