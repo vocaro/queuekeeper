@@ -20,6 +20,11 @@ class Attempt:
         self.registry, self.record = registry, record
 
     def advance(self, state, detail, **fields):
+        performance = getattr(self.registry.adapter, "performance", None)
+        if self.record["provider"] == "tart" and callable(performance):
+            measured = performance(self.record)
+            if isinstance(measured, dict) and measured:
+                fields["vmPerformance"] = measured
         self.record = self.registry._transition(self.record, state, detail, **fields)
         return self.record
 

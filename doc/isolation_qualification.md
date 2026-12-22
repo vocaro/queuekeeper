@@ -43,8 +43,14 @@ failures or unmeasured tests in either queue gate.
 ## Real measurement record
 
 The following approved CLI comparison measures one supported combination.
-Additional combinations, attributable peak disk growth, and independent
-restore, fingerprint, clone and boot timing measurements remain pending.
+Additional combinations and independent restore and live per-attempt measurements
+remain pending. Newly instrumented Tart attempts record host-monotonic phase durations,
+including each baseline verification, clone, boot/control readiness, guest verification,
+workload transport, collection and disposal, plus boundary disk observations. The
+[operator guide](user_guide.md#running-a-command-line-lane-in-a-disposable-vm) describes
+how to compare the receipts. Boundary samples can miss transient peaks and APFS file
+allocation includes shared blocks. Exact exclusive clone growth, network-only time,
+peak memory and live instrumentation qualification remain outstanding.
 
 | Combination | Status | Required operator input |
 | --- | --- | --- |

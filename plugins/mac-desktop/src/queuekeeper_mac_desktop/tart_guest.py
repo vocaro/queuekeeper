@@ -10,10 +10,12 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def main():
     limit = 256 * 1024 * 1024 * 4 // 3 + 1024 * 1024
+    started = time.monotonic()
     raw = sys.stdin.buffer.read(limit + 1)
     if len(raw) > limit: raise ValueError('isolated guest input exceeds limit')
     request = json.loads(raw)
@@ -63,13 +65,17 @@ raise SystemExit(isolated_execution.guest_main(workload, Path(sys.argv[1]), desk
         def stream_output(stream, data):
             print(json.dumps({'challenge': request['challenge'], 'attempt': request['attempt'],
                               'stream': stream, 'data': wire.bytes_out(data)}), flush=True)
+        staged = time.monotonic()
         ran = wire.call([sys.executable, '-I', '-c', code, str(directory),
                          'console' if request.get('desktop') else 'cli'],
                         data=wire.pack(wire_workload), timeout=request['timeout'], limit=execution.MAX_EXPORT,
                         env=environment, cwd=directory / 'project', quiescent=True, on_output=stream_output)
+        worked = time.monotonic()
         files = execution.collect_files(directory / 'project/.build/queuekeeper' / workload.lane, root=directory)
         print(json.dumps({'challenge': request['challenge'], 'attempt': request['attempt'],
                           'workload': workload.identity(), 'exitCode': ran.returncode,
+                          'guestSeconds': {'staging': staged - started, 'workload': worked - staged,
+                                           'collection': time.monotonic() - worked},
                           'files': {name: wire.bytes_out(value) for name, value in files.items()}}), flush=True)
 
 

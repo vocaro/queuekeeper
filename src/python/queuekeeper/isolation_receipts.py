@@ -111,7 +111,7 @@ def begin(root, mac, registration, workload, dispatch, entries=(), *, vm_policy=
                     active_caps.append(previous_cap)
                 continue
             write(previous, {**old, 'state': 'released', 'attempt': ended['id'], 'outcome': 'no-verdict',
-                             'history': ended.get('history', []), 'cleanup':
+                             'history': ended.get('history', []), **({'vmPerformance': ended['vmPerformance']} if ended.get('vmPerformance') else {}), 'cleanup':
                              'confirmed' if ended.get('absenceConfirmed') else 'unused'})
         caps = active_caps + ([cap] if cap is not None else [])
         if caps and occupied >= min(caps):
@@ -138,6 +138,10 @@ def finish(root, path, record, public, evidence, definition, *, whole):
                   history=public.get('history', []), job=public.get('job', {}),
                   providerImplementation=record['workload']['toolkit'],
                   providerVersion=version if offload_host.environment_label(version) else None)
+    if type(public.get('receiverAdmissionSeconds')) in (int, float):
+        record['receiverAdmissionSeconds'] = public['receiverAdmissionSeconds']
+    if public.get('vmPerformance'):
+        record['vmPerformance'] = public['vmPerformance']
     if offload_host.environment_label(public.get('physicalHost')):
         record['physicalHost'] = public['physicalHost']
     files = evidence.get('files') if isinstance(evidence, dict) else None

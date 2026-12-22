@@ -221,6 +221,18 @@ class Clones(AdmissionMac):
         self.assertEqual(local['result'], {'exitCode': 0})
         self.assertEqual(distant['result'], {'exitCode': 0})
         self.assertNotEqual(local['id'], distant['id'])
+        for result in (local, distant):
+            metrics = result['vmPerformance']
+            self.assertGreaterEqual(result['receiverAdmissionSeconds'], 0)
+            self.assertEqual(metrics['guestSeconds']['workload'], 0.2)
+            for phase in ('baselineBeforeClone', 'clone', 'baselineAfterClone', 'bootControlReady',
+                          'guestReadiness', 'workloadTransport', 'collection', 'disposal'):
+                self.assertTrue(metrics['phases'][phase]['completed'], phase)
+                self.assertGreaterEqual(metrics['phases'][phase]['seconds'], 0)
+            self.assertIn('availableBytes', metrics['disk']['beforePrepare'])
+            self.assertGreater(metrics['disk']['clone']['clone']['logicalBytes'], 0)
+            self.assertGreater(metrics['disk']['clone']['clone']['allocatedBytes'], 0)
+            self.assertNotIn('clone', metrics['disk']['disposal'])
         self.check_originals()
 
     def test_desktop_receiver_keeps_its_guest_lease_through_work_and_restoration(self):
@@ -545,6 +557,11 @@ class Clones(AdmissionMac):
                 result = self.attempt(mode, expect_error=True)
                 self.assertEqual(result['state'], 'released')
                 self.assertIsNone(result['result'])
+                phases = result['vmPerformance']['phases']
+                self.assertIn('prepare', phases)
+                if mode == 'clone-fail':
+                    self.assertFalse(phases['clone']['completed'])
+                    self.assertNotIn('bootControlReady', phases)
 
     def test_startup_refusal_retains_bounded_output_without_a_verdict(self):
         ended = self.attempt("startup-refused")
