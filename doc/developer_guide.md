@@ -5,6 +5,7 @@ this guide assumes you know what a lane, a gate, admission and the farm are.
 
 - [Working on Queuekeeper](#working-on-queuekeeper): the rules for changing this repository
 - [Code map](#code-map): where each part lives
+- [Hosted pull-request batches](#hosted-pull-request-batches): validation and durable GitHub publication
 - [How it fits together](#how-it-fits-together): a landing end to end, admission and placement,
   plugins
 - [The merge queue](#the-merge-queue): rounds, blame and bisecting, pushing, state and recovery
@@ -78,6 +79,24 @@ A focused test run can see the core default in a plugin slot such as `plugins.DE
 discovered the plugin that fills the slot. Read the slot when forming the assertion. If a test
 needs a stub, finish any plugin discovery first and replace the slot itself with
 `patch.object(plugins, "DEVICES", stub)`. Give the stub every attribute the code under test reads.
+
+## Hosted pull-request batches
+
+`hosted_batches.py` extends the PR queue's ordered integration with a journal under the
+common Git directory in `queuekeeper-queue/hosted-batch.json`. Write the batch identity,
+base, candidate head and entries before publishing its unique temporary branch. The branch
+is created and retired by an exact ref lease. A batch PR is discovered by the recorded
+branch, repository, exact head and marker before a create or merge is retried. A combined
+local gate's receipts are retained on the exact candidate while remote validation waits.
+
+The merge request records authorization before calling GitHub, binds to the checked head,
+and depends on strict, non-bypassed server-side branch protection. Settlement proves the
+returned merge's parents and tree against the journal, checks reachability from fetched
+`origin/main`, and confirms each original PR is merged at its queued head. An unanswered
+merge is reconciled from GitHub and Git before trying it again. Keep the journal until all
+entries settle and the temporary branch is retired. Base drift or withdrawal requires a new
+candidate, and candidate failures reuse the queue's ordered split. The configured App ID
+and exact commit bind each check receipt (`hosted_validation.py`).
 
 ## How it fits together
 

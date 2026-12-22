@@ -386,6 +386,17 @@ class Guard(Repository):
         self.assertIsNone(decided("gh pr edit 5 --add-label queue", {"integration": "pull-request"}))
         self.assertIsNone(decided("gh pr edit 5 --add-label queue", {}))
 
+    def test_hosted_queue_agents_can_label_but_cannot_merge(self):
+        config = {"schemaVersion": 1, "name": "x", "integration": "pull-request-queue",
+                  "pullRequests": {"validation": "hosted"}}
+        (self.linked / "queuekeeper.json").write_text(json.dumps(config))
+        subprocess.run(["git", "-C", str(self.linked), "add", "queuekeeper.json"], check=True)
+        subprocess.run(["git", "-C", str(self.linked), "commit", "-qm", "Configure hosted validation"], check=True)
+        subprocess.run(["git", "-C", str(self.linked), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        self.assertIsNone(self.decision("gh pr edit 5 --add-label queue", self.linked))
+        self.assertIn("merges passing batches through GitHub",
+                      self.decision("gh pr merge 5", self.linked, queue_advice=False))
+
     def test_a_sleeping_loop_that_polls_for_a_run_is_refused(self):
         output = "/private/tmp/claude-501/project/session/tasks/b1x2y3.output"
         for command in ('until ! pgrep -f "qk land --wait" >/dev/null; do sleep 15; done; echo ended',

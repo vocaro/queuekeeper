@@ -233,30 +233,46 @@ QUEUE_LABEL = "queue"
 
 def pull_request_settings(settings):
     if not isinstance(settings, dict): raise ValueError("pullRequests must be an object")
-    unknown = set(settings) - {"label", "lanes", "originalChecks"}
+    unknown = set(settings) - {"label", "lanes", "originalChecks", "candidateChecks", "validation"}
     if unknown: raise ValueError(f"Unknown pullRequests keys: {sorted(unknown)}")
     if "label" in settings and (not isinstance(settings["label"], str) or not settings["label"].strip()):
         raise ValueError("pullRequests.label must be a nonempty string")
     lanes = settings.get("lanes", ["gate"])
     if not isinstance(lanes, list) or not lanes or not all(isinstance(lane, str) and lane for lane in lanes):
         raise ValueError("pullRequests.lanes must be a nonempty list of lane names")
-    if "originalChecks" in settings:
-        original_checks({"pullRequests": settings})
+    mode = settings.get("validation", "local")
+    if mode not in ("local", "hosted", "combined"):
+        raise ValueError("pullRequests.validation must be local, hosted or combined")
+    for field in ("originalChecks", "candidateChecks"):
+        if field in settings:
+            required_checks({"pullRequests": settings}, field)
+    if mode != "local" and not all(field in settings for field in ("originalChecks", "candidateChecks")):
+        raise ValueError("hosted and combined validation require pullRequests.originalChecks and candidateChecks")
+    if mode == "local" and "candidateChecks" in settings:
+        raise ValueError("pullRequests.candidateChecks requires hosted or combined validation")
+
+
+def validation_mode(config):
+    return config.get("pullRequests", {}).get("validation", "local")
 
 
 def original_checks(config):
     """GitHub App check runs that must pass on the original pull request's exact head."""
+    return required_checks(config, "originalChecks")
+
+
+def required_checks(config, field):
     from .hosted_validation import RequiredCheck
-    checks = config.get("pullRequests", {}).get("originalChecks")
-    if checks is None and "originalChecks" not in config.get("pullRequests", {}):
-        return ()
+    settings = config.get("pullRequests", {})
+    if field not in settings: return ()
+    checks = settings[field]
     if not isinstance(checks, list) or not checks:
-        raise ValueError("pullRequests.originalChecks must be a nonempty list of required checks")
+        raise ValueError(f"pullRequests.{field} must be a nonempty list of required checks")
     if any(not isinstance(check, dict) or set(check) != {"name", "appId"} for check in checks):
-        raise ValueError("pullRequests.originalChecks names each check with name and appId")
+        raise ValueError(f"pullRequests.{field} names each check with name and appId")
     required = tuple(RequiredCheck(check["name"], check["appId"]) for check in checks)
     if len(set(required)) != len(required):
-        raise ValueError("pullRequests.originalChecks must not contain duplicate checks")
+        raise ValueError(f"pullRequests.{field} must not contain duplicate checks")
     return required
 
 
@@ -304,8 +320,8 @@ def parse(source):
     if value.get("integration", DIRECT_MAIN) not in INTEGRATIONS:
         raise ValueError("Unknown integration policy")
     pull_request_settings(value.get("pullRequests", {}))
-    if value.get("pullRequests", {}).get("originalChecks") and value.get("integration") != PULL_REQUEST_QUEUE:
-        raise ValueError("pullRequests.originalChecks requires pull-request-queue integration")
+    if (original_checks(value) or validation_mode(value) != "local") and value.get("integration") != PULL_REQUEST_QUEUE:
+        raise ValueError("pullRequests.originalChecks or hosted validation requires pull-request-queue integration")
     if "labels" in value: label_list("labels", value["labels"])
     if not isinstance(value.get("lanes", {}), dict):
         raise ValueError("lanes must be an object")

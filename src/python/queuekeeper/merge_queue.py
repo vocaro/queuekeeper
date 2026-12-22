@@ -2890,7 +2890,8 @@ class Queue:
     def start(self):
         """Start a worker apart from this session, so that it outlives the session's turn and its
         task stop. One that finds another working exits at once. It starts from the toolkit fresh_toolkit selects."""
-        if self.held() or not self.waiting() or self.working(): return
+        from . import hosted_batches
+        if self.held() or (not self.waiting() and not hosted_batches.active(self)) or self.working(): return
         with (self.directory / "worker.log").open("a") as log:
             if self.start_with_launcher(log): return
             started = subprocess.Popen(self.command(self.fresh_toolkit(log)), cwd=self.main_checkout,
@@ -3240,9 +3241,15 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
                          "`qk pr check` on it. To keep review and have the merge queue test and merge labeled pull "
                          f"requests, set \"integration\": \"{PULL_REQUEST_QUEUE}\"; to land without pull requests, "
                          "remove the setting (user guide, Pull requests or the merge queue)")
+    mode = configuration.validation_mode(config)
+    if mode != "local" and no_gate:
+        raise Refused("hosted and combined validation cannot be bypassed with --no-gate")
+    if mode == "hosted" and required:
+        raise isolation.Invalid("hosted-only validation cannot satisfy required local isolation lanes; use combined")
     gating = config
-    try: lanes_of(config)
-    except ValueError: lanes_of(gating := config_at(root, tip))
+    if mode != "hosted":
+        try: lanes_of(config)
+        except ValueError: lanes_of(gating := config_at(root, tip))
     if present and git(root, "merge-base", "--is-ancestor", tip, MAIN).returncode == 0:
         print(f"origin/main already holds {tip[:12]}: nothing to queue")
         return None
@@ -3336,7 +3343,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     # What a round would find, before anything is queued or replaced: a refused entry leaves the queue as it was. First
     # qk unittest's own checks before a run, which a gate holding it would fail in seconds and bisect blind (#290).
     check_landing(root, gating, candidate if tip == submitted_tip else isolation_data(root, tip), lambda: changed)
-    checked_before_running(root, tip, gating)
+    if mode != "hosted": checked_before_running(root, tip, gating)
     # A landing that creates main has nothing to integrate onto, nor preflight lanes, which only main may name.
     if present:
         check(root, queue, {"id": "new", "tip": tip, "commits": commits,
@@ -3344,10 +3351,11 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
               [] if front or alone else round_order([entry for entry in waiting if entry not in replaced]), front)
         # Then the preflight lanes, on its commits replayed onto origin/main, which take seconds where a slip costs a
         # round.
-        preflight_before_queued(root, queue, tip, gating)
+        if mode != "hosted": preflight_before_queued(root, queue, tip, gating)
     # Which gate it will ride, found before anything is queued, so that no slip here leaves it queued unsaid (#118).
     # The round reads main's settings, or the batch's less what only main may say (settings), as gating stands for.
-    riding = None if no_gate else rides(config if gating is config else as_batch(config_at(root, tip)), changed)
+    riding = ("rides GitHub-hosted batch checks" if mode == "hosted" else
+              None if no_gate else rides(config if gating is config else as_batch(config_at(root, tip)), changed))
     subject = text(root, "log", "-1", "--format=%s", tip)
     # A closing keyword cannot refer to an issue number in the next commit's message.
     message = text(root, "log", "-z", "--format=%B", f"{base}..{tip}" if present else tip)
@@ -3361,7 +3369,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     with contextlib.suppress(OSError, subprocess.SubprocessError, UnicodeError):
         if identity := patch_of(root, entry): entry["patchId"] = identity
     if required: entry["isolationRequirements"] = {name: str(request) for name, request in required.items()}
-    if not no_gate and (candidates := gate_reuse.candidates(root, config, submitted_tip, **({"excluded": required} if required else {}))):
+    if mode == "local" and not no_gate and (candidates := gate_reuse.candidates(root, config, submitted_tip, **({"excluded": required} if required else {}))):
         entry["gateCandidates"] = candidates
     removed = []
     with queue.locked():
@@ -6170,7 +6178,7 @@ class Worker:
             kept.append(f"kept JSON key additions from both sides of {', '.join(objects)}")
         return kept, None
 
-    def integrate(self, batch, base, below=()):
+    def integrate(self, batch, base, below=(), exact_pull_requests=False):
         """The entries of batch that are now on top of base, in order; the rest are settled (left_out). below holds
         the entries that base already holds on top of origin/main, as for a stacked gate (Stack), which a conflict
         names as it does those of batch ahead of it. qk land's trial of a new entry runs this same code in a scratch
@@ -6180,7 +6188,10 @@ class Worker:
         applied = []
         add_only = self.add_only_objects()
         for entry in batch:
-            how = contained(self.queue, self.checkout, base, entry["tip"])
+            if exact_pull_requests and entry.get("pullRequest"):
+                how = None  # The hosted queue must preserve original ancestry, even when patches already match.
+            else:
+                how = contained(self.queue, self.checkout, base, entry["tip"])
             if how:
                 self.left_out(entry, LANDED, landedAs=base, why=f"origin/main already holds it ({how})")
                 continue
@@ -7205,7 +7216,10 @@ class Worker:
                 checked = head
             # A saved pass can resume here after a worker restart, and a pre-push hook or carry can take time.
             # Ask again at the publication boundary, including every retry after main moves.
-            if self.original_checks_failed(batch, isolation_data(self.checkout, MAIN)):
+            current_policy = isolation_data(self.checkout, MAIN)
+            if configuration.validation_mode(current_policy) != "local":
+                return QUEUED
+            if self.original_checks_failed(batch, current_policy):
                 return QUEUED
             if self.pull_requests_lapsed(self.queue, batch):
                 return QUEUED
@@ -8606,7 +8620,23 @@ class Worker:
             self.start_project = None
             self.environment = environment()
 
+    def entry_isolation(self, batch, check_base=True):
+        """Resolve declared and current isolation for the actual entries a round is testing."""
+        required = {}
+        for entry in batch:
+            for name, word in entry.get('isolationRequirements', {}).items():
+                required[name] = isolation.resolve(name, required.get(name), isolation.addition(word))
+        if check_base:
+            for entry in batch:
+                selected = check_landing(self.queue.main_checkout, self.protected,
+                                         isolation_data(self.queue.main_checkout, entry["tip"]),
+                                         lambda: self.own_paths(entry))
+                for name, request in selected.items():
+                    required[name] = isolation.resolve(name, required.get(name), request)
+        return required
+
     def round(self):
+        from . import hosted_batches
         queue = self.queue
         # What a push whose answer never came left, before anything is pushed or gated again.
         if not self.stacked and self.reconcile(): return True
@@ -8615,7 +8645,7 @@ class Worker:
             why = self.stacked.stale(waiting)
             if why: self.drop_stacked(why)
         batch = self.stacked.entries if self.stacked else self.choose(waiting)
-        if not batch: return False
+        if not batch and not hosted_batches.active(queue): return False
         if not self.limit: self.bisect_landed = None
         self.early = None
         self.gate_executions = {}
@@ -8624,14 +8654,19 @@ class Worker:
         passed = [entry for entry in batch if entry["state"] == PASSED] if not self.stacked else []
         present = fetch_main(queue.main_checkout, self.say)
         self.protected = isolation_data(queue.main_checkout, MAIN) if present else {}
+        hosted = configuration.validation_mode(self.protected) != "local" or hosted_batches.active(queue)
+        if hosted:
+            if not present: raise Hold(OWNER, "hosted validation requires an existing integration branch on GitHub")
+            if self.stacked:
+                self.drop_stacked("main now uses hosted batch validation")
+                batch = self.choose(queue.waiting())
+            base = text(queue.main_checkout, "rev-parse", MAIN)
+            config = config_at(queue.main_checkout, base)
+            return hosted_batches.run_round(self, batch, base, config)
         if not self.stacked and self.original_checks_failed(batch, self.protected):
             queue.mark(batch, QUEUED)
             return True
-        self.required_isolation = {}
-        for entry in batch:
-            for name, word in entry.get('isolationRequirements', {}).items():
-                self.required_isolation[name] = isolation.resolve(name, self.required_isolation.get(name),
-                                                                  isolation.addition(word))
+        self.required_isolation = self.entry_isolation(batch, check_base=not self.stacked)
         if self.stacked and present:
             # A stack started during a bisect must still be on its exact base. Discard a stale one
             # before judging its already integrated tree by a main it will never run against.
@@ -8642,12 +8677,6 @@ class Worker:
             self.required_isolation.update(check_landing(queue.main_checkout, self.protected,
                                                          isolation_data(queue.main_checkout, self.stacked.tip),
                                                          lambda: self.stacked.paths))
-        else:
-            for entry in batch:
-                selected = check_landing(queue.main_checkout, self.protected, isolation_data(queue.main_checkout, entry["tip"]),
-                                         lambda: self.own_paths(entry))
-                for name, request in selected.items():
-                    self.required_isolation[name] = isolation.resolve(name, self.required_isolation.get(name), request)
         if self.required_isolation:
             if any(entry.get('noGate') for entry in batch):
                 raise isolation.Invalid('--no-gate cannot skip a required isolated lane; resubmit with the gate')
@@ -10304,6 +10333,7 @@ class Worker:
         if not owed or not fetch_main(queue.main_checkout, self.say): return
         base = text(queue.main_checkout, "rev-parse", MAIN)
         raw = isolation_data(queue.main_checkout, base)
+        if configuration.validation_mode(raw) == "hosted": return
         wanted = full_run(raw)
         owed = [entry for entry in owed if entry.get("fullRunFailed") != base
                 and git(queue.root, "merge-base", "--is-ancestor", entry["landedAs"], base).returncode == 0]
@@ -11457,6 +11487,7 @@ def run(root, *, if_waiting=False, start_project=None):
     and holds for a session only when the last try fails too."""
     # Its gate lanes inherit its signal dispositions, which must not depend on whether `qk land` ran as `&`.
     processes.default_background_signals()
+    from . import hosted_batches
     queue = Queue(root)
     progress, tries, lock = carried(), 0, kept_lock()
     while True:
@@ -11466,8 +11497,8 @@ def run(root, *, if_waiting=False, start_project=None):
             postflight.recover(queue.directory, queue.main_checkout, environment())
             # The launcher's look, every two minutes, is when a label a person added is noticed (queue_labeled).
             if if_waiting and not queue.held(): look_at_pull_requests(root, start_project)
-            if if_waiting and (queue.held() or not queue.waiting()): return 0
-            if queue.waiting():
+            if if_waiting and (queue.held() or (not queue.waiting() and not hosted_batches.active(queue))): return 0
+            if queue.waiting() or hosted_batches.active(queue):
                 identity = landing_identity(root)
                 observation.enter_context(advertise_landing(identity))
                 # A submission can end before the worker starts. Check again once the worker is visible.
@@ -11526,7 +11557,7 @@ def run(root, *, if_waiting=False, start_project=None):
                 return 1
         # An entry added after the last look, while its adder found this worker running, is this
         # worker's to take: its adder's own worker has already exited.
-        if queue.held() or not queue.waiting(): return 0
+        if queue.held() or (not queue.waiting() and not hosted_batches.active(queue)): return 0
 
 
 def journal(root, as_json=False, since=None, kinds=(), following=False, out=print):

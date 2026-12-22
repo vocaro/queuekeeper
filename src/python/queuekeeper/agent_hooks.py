@@ -64,6 +64,18 @@ def integration(root):
     return integration_from_json(source) or DIRECT_MAIN
 
 
+def hosted_queue(root, main=False):
+    """Whether the pull-request queue's configured validation allows agent labels."""
+    try:
+        source = git(root, "show", "refs/remotes/origin/main:queuekeeper.json") if main else (
+            Path(root) / "queuekeeper.json").read_text()
+        config = json.loads(source)
+        return (config.get("integration") == PULL_REQUEST_QUEUE and
+                config.get("pullRequests", {}).get("validation") in ("hosted", "combined"))
+    except (OSError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def queue_label(root):
     """The label that approves a pull request for the queue of the project at root, read raw as integration reads its
     integration: pullRequests.label, else queue."""
@@ -161,7 +173,8 @@ def outdated_rule(checkout):
     writes, or None. An edited block is left alone, as `qk agents setup` leaves it. It reads two small files and
     compares text, so a session start pays no subprocess for it (vocaro/queuekeeper#485)."""
     from . import agent_setup
-    rule = agent_setup.RULES[integration(checkout)]
+    mode = agent_setup.HOSTED_QUEUE_MODE if hosted_queue(checkout) else integration(checkout)
+    rule = agent_setup.RULES[mode]
     stale = []
     for name in agent_setup.INSTRUCTIONS:
         try: found, intact = agent_setup.find_block((checkout / name).read_text())
@@ -686,8 +699,14 @@ def pre_tool_use(payload):
     # with "label" in it, or -l, gh pr create's short --label.
     if not denied and "gh" in command and ("label" in command.lower() or re.search(r"(?:^|\s)-l", command)):
         top = git(directory, "rev-parse", "--show-toplevel")
-        if top and integration(top) == PULL_REQUEST_QUEUE:
+        main = git(top, "show", "refs/remotes/origin/main:queuekeeper.json") if top else None
+        if (top and (integration(top) == PULL_REQUEST_QUEUE or integration_from_json(main or "") == PULL_REQUEST_QUEUE)
+                and not hosted_queue(top, main=True)):
             label = queue_label(top)
+            try:
+                landed_label = json.loads(main or "{}").get("pullRequests", {}).get("label")
+                if isinstance(landed_label, str) and landed_label.strip(): label = landed_label
+            except (ValueError, AttributeError): pass
             if labeled := labeling(command, label):
                 return (f"Queuekeeper refused this: {labeled}. In this project the {label} label approves a pull "
                         "request for the merge queue, which then merges it, so only a person adds it: open the pull "
@@ -716,6 +735,10 @@ def pre_tool_use(payload):
                 "that a person merges. Commit on your own branch, push it and open a pull request, and leave the "
                 f"merge to a person. {switch}")
     if mode == PULL_REQUEST_QUEUE:
+        top = git(denied.directory, "rev-parse", "--show-toplevel") if denied.directory is not None else None
+        if top and hosted_queue(Path(top), main=True):
+            return (f"Queuekeeper refused this: {why}. Open a pull request on your own branch and add the project's "
+                    f"queue label; Queuekeeper validates and merges passing batches through GitHub. {switch}")
         return (f"Queuekeeper refused this: {why}, and in this project changes reach main only through a pull request "
                 "that a person labels for the merge queue, which merges it. Commit on your own branch, push it and "
                 f"open a pull request, and leave the rest to a person and the queue. {switch}")

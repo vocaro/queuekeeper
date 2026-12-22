@@ -34,10 +34,10 @@ class Validation:
 
     @property
     def verdict(self):
-        if not self.checks or any(check.verdict == "waiting" for check in self.checks):
-            return "waiting"
         if any(check.verdict == "failed" for check in self.checks):
             return "failed"
+        if not self.checks or any(check.verdict == "waiting" for check in self.checks):
+            return "waiting"
         return "passed"
 
     def record(self):
