@@ -30,6 +30,45 @@ class Toolchains(unittest.TestCase):
             with self.subTest(check=check), self.assertRaises(ValueError):
                 config.parse(json.dumps(source))
 
+    def test_python_import_configuration(self):
+        source = {"schemaVersion": 1, "name": "Demo", "toolchains": declarations("/opt/demo")}
+        settings = source["toolchains"]["compiler"]["tools"]["demo"]
+        settings["verify"] = {"python": "python3", "imports": ["json", "xml.etree"]}
+        self.assertEqual(config.parse(json.dumps(source))["toolchains"], source["toolchains"])
+        for modules in ([], "json", ["a..b"], ["a."], [".a"], ["a; import b"], [1], ["a.1b"]):
+            settings["verify"]["imports"] = modules
+            with self.subTest(modules=modules), self.assertRaises(ValueError):
+                config.parse(json.dumps(source))
+        settings["verify"] = {"python": "./python3", "imports": ["json"]}
+        with self.assertRaises(ValueError):
+            config.parse(json.dumps(source))
+
+    def test_python_imports_use_selected_interpreter(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bin_dir = Path(folder)
+            interpreter = bin_dir / "python3"
+            interpreter.symlink_to(sys.executable)
+            wanted = declarations(bin_dir)
+            settings = wanted["compiler"]["tools"]["demo"]
+            settings["verify"] = {"python": "python3", "imports": ["json", "xml.etree"]}
+            base = {"PATH": "/usr/bin"}
+            env = toolchains.environment(wanted, base)
+            setup = toolchains.verify_each(wanted, base)
+            self.assertEqual(setup, toolchains.verify(wanted, env))
+            self.assertTrue(toolchains.passed(setup))
+            self.assertEqual(setup["compiler"]["demo"]["path"], str(interpreter))
+            settings["verify"]["imports"].append("queuekeeper_test_missing_module")
+            failed = toolchains.verify(wanted, env)
+            self.assertFalse(toolchains.passed(failed))
+            self.assertEqual(failed, toolchains.verify_each(wanted, base))
+            reading = failed["compiler"]["demo"]
+            self.assertEqual(reading["path"], str(interpreter))
+            self.assertEqual(reading["failedModule"], "queuekeeper_test_missing_module")
+            line = next(toolchains.lines(failed))
+            self.assertIn(str(interpreter), line)
+            self.assertIn("failed import queuekeeper_test_missing_module", line)
+            self.assertIn("repeat the check", line)
+
     def test_verification_and_path_and_latest_record(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)

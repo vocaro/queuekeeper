@@ -5084,12 +5084,12 @@ folder without first inspecting what it holds. The farm's own working and pinned
 #### Tools
 
 ```sh
-qk remote setup [FORMULA ...] [--import MODULE ...] [--host NAME] [--check]
+qk remote setup [FORMULA ...] [--host NAME] [--check]
 ```
 
 It puts Homebrew on the login shell's `PATH` in `~/.zprofile`, since work there runs in that
 Mac's login shell, and installs Homebrew's Python, `uv`, `shellcheck`, `xcodegen`, `zstd` and
-each formula you name. A new login shell then checks every tool and each `--import` module.
+each formula you name. A new login shell then checks every tool.
 For Apple projects it also compares the Xcode versions at this Mac's developer directory.
 Each check prints a line and the command fails while anything is missing. Without Homebrew it stops
 with nothing changed. With `--check`, setup only reads. It reports the installed versions of each
@@ -5131,7 +5131,7 @@ qk remote setup --check --toolchain book-tools --host NAME
 
 The check fetches the latest landed `origin/main` declaration and prints the exact commit. `--rev COMMIT` explicitly selects another
 committed revision, which the output identifies. Add `--json` for the structured report. With a declaration, `qk remote setup --check`
-without formulae or `--import` verifies each named toolchain independently with its own search directories.
+without formulae verifies each named toolchain independently with its own search directories.
 It reports each tool and its resolved
 path, version when requested and verdict. It exits 1 if any check fails, and keeps the latest
 advisory result per project and toolchain on the receiving Mac. The owner still assigns labels;
@@ -5246,6 +5246,48 @@ known receiver repositories and retained records. It does not discover tools use
 unregistered projects or hidden dependencies of arbitrary scripts, or provide a transactional
 rollback for host mutations. Arrange those dependencies and any administrator steps with the Mac's
 owner.
+
+#### Python imports
+
+A declared toolchain can check imports using the Python interpreter found on its effective
+executable path, or an absolute or `~/` interpreter path. Each module name must be a dotted
+Python module name, such as `xml.etree`. Every import must succeed. A failure names the selected
+interpreter and the failing module so the owner can make that module available to that
+interpreter. These checks install no packages. As with verification commands, declare only
+imports suitable for read-only host checks.
+
+The standalone `--import MODULE` option of `qk remote setup` is deprecated. It still checks
+imports with the receiving Mac's login-shell `python3` and prints a migration warning.
+For example, replace:
+
+```sh
+qk remote setup --check --import json --import xml.etree --host NAME
+```
+
+with the following toolchain in `queuekeeper.json`:
+
+```json
+{
+  "toolchains": {
+    "python-tools": {
+      "tools": {
+        "python-modules": {"verify": {"python": "python3", "imports": ["json", "xml.etree"]}}
+      }
+    }
+  },
+  "labels": ["python-tools"]
+}
+```
+
+Then check the committed declaration on the receiving Mac:
+
+```sh
+qk remote setup --check --toolchain python-tools --host NAME
+```
+
+Admitted work requiring the `python-tools` label uses the same checks. If you need to
+explicitly install a Homebrew formula, run a separate command such as
+`qk remote setup python --host NAME`, then repeat the declared check.
 
 #### Simulator runtimes
 

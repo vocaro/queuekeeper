@@ -227,7 +227,6 @@ BREW = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
 # The exit status of the setup script when another Mac has no Homebrew.
 NO_HOMEBREW = 4
 FORMULA = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+/-]*$")
-MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 
 # How messages name this Mac beside another Mac.
 HERE = "this Mac"
@@ -3631,7 +3630,11 @@ def setup(host, formulae, modules, check, runtimes=False, root=None):
     for name in formulae:
         if not FORMULA.match(name): raise ValueError(f"Not a Homebrew formula name: {name}")
     for name in modules:
-        if not MODULE.match(name): raise ValueError(f"Not a Python module name: {name}")
+        if not toolchains.MODULE.fullmatch(name): raise ValueError(f"Not a Python module name: {name}")
+    if modules:
+        print("queuekeeper: --import is deprecated; declare a toolchain verify with python and imports "
+              "and use qk remote setup --check --toolchain LABEL. See Declared toolchains in the user guide.",
+              file=sys.stderr)
     wanted = list(dict.fromkeys([*SETUP_FORMULAE, *formulae]))
     if not check:
         # Line by line through this process, so a long brew install shows as it goes.
