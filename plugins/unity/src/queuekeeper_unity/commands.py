@@ -15,6 +15,7 @@ import datetime
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -61,9 +62,9 @@ def found_editor(project):
     return binary, None
 
 
-def ready(project):
+def ready(project, binary):
     """None once a batch run may start on project: no editor has it open, no stale lock is left, and no orphaned
-    licensing helper waits for the next editor. Otherwise the status to exit with, after saying why."""
+    licensing helper waits for the next editor. Check the batch entitlement in the session about to use it."""
     try: running = projects.on(project, projects.editors())
     except projects.Unreadable as error: return unmeasured(str(error))
     if running:
@@ -71,6 +72,7 @@ def ready(project):
                           "that editor, or run the command under `qk unity closed --`")
     try: projects.clear_stale_lock(project, say=warn)
     except projects.Held as held: return unmeasured(str(held))
+    if problem := licensing.batch_problem(binary): return unmeasured(problem)
     try: licensing.repair(say=say)
     except licensing.Unrepaired as error: return unmeasured(str(error))
     return None
@@ -106,7 +108,7 @@ def test(project, args):
     compute shaders, and compiling and opening a project that has them fails."""
     binary, status = found_editor(project)
     if binary is None: return status
-    status = ready(project)
+    status = ready(project, binary)
     if status is not None: return status
     folder = results_folder(args.results)
     results, log = folder / "results.xml", folder / "tests.log"
@@ -148,6 +150,8 @@ def closed(project, command):
     with nothing run."""
     binary, status = found_editor(project)
     if binary is None: return status
+    # Leave the user's editor alone if the batch command cannot start.
+    if problem := licensing.batch_problem(binary): return unmeasured(problem)
     try: open_editors = projects.interactive(projects.on(project, projects.editors()))
     except projects.Unreadable as error: return unmeasured(str(error))
     closing = open_editors[0][0] if open_editors else None
@@ -201,7 +205,16 @@ def bounded(project, command, log):
     """Run command, a Unity batch run on project that writes log (-logFile), and end it when the log goes silent
     (batch.run). The status is the command's own, or batch.HUNG, 124, for a run that was ended: a script that
     runs many units in one editor knows, and this does not, whether such a run had given its verdict."""
-    try: return batch.run(command, log, project, quiet=batch.quiet(), say=warn)
+    try:
+        binary = shutil.which(command[0])
+        if binary is None:
+            warn(f"could not run {command[0]}: no such executable")
+            return USAGE
+        if problem := licensing.batch_problem(binary):
+            # As with batch.run, a previous invocation's verdict must not survive in this run's log.
+            log.write_text(f"queuekeeper unity: unmeasured: {problem}; nothing ran\n")
+            return unmeasured(problem)
+        return batch.run(command, log, project, quiet=batch.quiet(), say=warn)
     except OSError as error:
         warn(f"could not run {command[0]}: {error}")
         return USAGE
@@ -231,7 +244,7 @@ def ready_then(project, command, exclusive=False):
     when an editor on this Mac is in Play mode (idle)."""
     binary, status = found_editor(project)
     if binary is None: return status
-    status = ready(project)
+    status = ready(project, binary)
     if status is None and exclusive: status = idle()
     if status is not None: return status
     try: replace(command)

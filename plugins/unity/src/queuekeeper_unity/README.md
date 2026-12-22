@@ -33,7 +33,7 @@ editor is never closed or counted as this project's.
 
 ## Lanes
 
-A lane whose command needs a licensed editor declares both Unity readiness and a placement label:
+A lane that runs a batch editor sets `"unity": true`. It can also require a placement label:
 
 ```json
 "gate": {
@@ -46,17 +46,32 @@ A lane whose command needs a licensed editor declares both Unity readiness and a
 
 Queuekeeper then runs the command under `qk unity ready --` on whichever Mac runs the lane.
 The lane ends unmeasured, with nothing run, when that Mac has no editor, an editor has the project
-open, the lock is held, or an orphaned licensing helper will not stop. A lane without the key, such
-as a docs check, is not stopped by an open editor.
+open, the lock is held, the batch license cannot be confirmed, or an orphaned licensing helper will
+not stop. A lane without the key, such as a docs check, can still run with an editor open.
 
 An exclusive lane measures, and admission holds off only admitted work. An editor left in Play mode
 keeps simulating on the GPU while it is unfocused. So a `"unity": true` lane whose `resource` is
 `exclusive` also ends unmeasured while any editor on that Mac, on any project, is in Play mode.
 A paused editor, or one whose Play state cannot be read, does not stop it.
 
-The readiness checks complete before Unity tries to obtain a license. Verify licensing with an
-admitted batch run in the same session context the lane uses, such as a dispatch over SSH. Give
-the `unity-license` label to Macs where that check passes.
+### Batch licensing
+
+Before starting work, `qk unity ready`, `test`, `closed` and `run` ask the editor's bundled
+`Unity.Licensing.Client --showEntitlements` for the current user's grants in the session that will
+run the editor. This includes the SSH session on a receiving Mac. If the client reports no license,
+does not list `com.unity.editor.headless`, fails or takes more than 20 seconds, the command exits 3
+and says why. `closed` checks before asking an open editor to quit. These commands check the local
+and remote sessions without launching the editor.
+
+```sh
+qk admit --here -- qk unity ready -- true
+qk remote admit -- qk unity ready -- true
+```
+
+The check reads current grants. It cannot reserve a seat or acquire a floating license that would
+only become available at editor startup. You can still use `qk unity open` to refresh a license
+interactively. To avoid sending work to an unlicensed Mac, verify licensing with an admitted batch run
+in the same session the lane uses. Give the `unity-license` label to Macs where that check passes.
 Set it in each Mac's `mac-settings.json` as described under
 [What a Mac takes](../../../../doc/user_guide.md#what-a-mac-takes). Placement leaves Macs without the
 label out. A lane whose results differ by GPU can require both `unity-license` and a chip label,
@@ -66,8 +81,8 @@ For a one-off Unity command or a script that starts Unity, use
 `qk admit --label unity-license -- COMMAND`. The command runs only on a Mac with the label.
 Add `--here` to keep it on the invoking Mac, or use `qk remote admit --label unity-license -- COMMAND`
 for a specific dispatch. In either case the Mac checks its own label before starting the command.
-Queuekeeper relies on the label you set after verifying batch licensing; it cannot infer from a
-plain command whether it will start Unity.
+Plain admission cannot infer whether a script starts Unity. Wrap the script in
+`qk unity ready --` or call `qk unity ready -- true` in it and propagate a nonzero exit.
 
 ## Flaky tests
 
@@ -173,8 +188,9 @@ qk unity run --log gate.log -- "$UNITY_BIN" -batchmode -quit -projectPath "$PWD/
 ```
 
 For a script that starts Unity itself, as one that runs a project's own gates. `editor` prints the
-binary of the editor the project pins, alone on standard output. `run` runs a batch run and ends it,
-with its import workers, when its log has been silent for ten minutes. It exits with the run's own
+binary of the editor the project pins, alone on standard output. Give `run` the editor binary as the
+first word after `--` so it checks that editor's license. It ends the run and its import workers
+when the log has been silent for ten minutes. Once started, it exits with the run's own
 status, or 124 for a run it ended. Such a script checks first that a run may start, with
 `qk unity ready -- true`.
 
@@ -186,7 +202,7 @@ status, or 124 for a run it ended. Such a script checks first that a run may sta
 | 1 | A test failed, the project did not compile, or the run wrote no results |
 | 2 | The command was misused, or the project has no Unity project where it says |
 | 124 | `run` ended a batch run whose log went silent |
-| 3 | Unmeasured: nothing ran. No editor on this Mac, an editor holding the project, a held lock, a licensing helper that would not stop, an editor in Play mode during exclusive work, a run that hung, or a `--filter` that ran no such test |
+| 3 | Unmeasured: nothing ran. No editor on this Mac, an editor holding the project, a held lock, an unconfirmed batch license, a licensing helper that would not stop, an editor in Play mode during exclusive work, a run that hung, or a `--filter` that ran no such test |
 
 The merge queue tries an unmeasured run again and then holds it. It does not send the commit back as
 failed. `closed` and `run` otherwise exit with their command's own status.

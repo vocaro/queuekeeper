@@ -1,4 +1,4 @@
-"""Unity's per-user licensing helper, which an editor can leave alive and unanswering.
+"""Unity's batch entitlement and per-user licensing helper, which an editor can leave alive and unanswering.
 
 Unity 6000.5 and later can leave the editor's licensing helper running after the last editor receives SIGTERM. The
 helper keeps the well-known named pipe but no longer answers it: the next editor waits 60 seconds, starts a second
@@ -6,13 +6,17 @@ helper, and reports that licensing did not initialize. `repair` stops only that 
 helper with a random pipe, which is never matched, and while any editor or batch run is alive the helper may still
 be in use, so nothing is done."""
 import os
+from pathlib import Path
 import signal
+import subprocess
 import time
 
 from . import project
 
-HELPER = ("Unity.app/Contents/Helpers/UnityLicensingClient.app/Contents/MacOS/Unity.Licensing.Client"
-          ".*--namedPipe Unity-LicenseClient-")
+CLIENT = "Helpers/UnityLicensingClient.app/Contents/MacOS/Unity.Licensing.Client"
+HELPER = f"Unity.app/Contents/{CLIENT}.*--namedPipe Unity-LicenseClient-"
+BATCH_ENTITLEMENT = "com.unity.editor.headless"
+QUERY_TIMEOUT = 20
 # What a log says when licensing did not start. The first is also logged by runs that go on to finish, so neither
 # alone says a run never started: the caller asks only once the run left no results.
 NEVER_STARTED = ("Found 0 entitlement groups", "attempt to write a readonly database")
@@ -20,6 +24,31 @@ NEVER_STARTED = ("Found 0 entitlement groups", "attempt to write a readonly data
 
 class Unrepaired(RuntimeError):
     """An orphaned helper is still there, or could not be looked for. No editor should be started."""
+
+
+def batch_problem(binary):
+    """Why this session cannot confirm a batch license, or None. Ask the selected editor's client for the
+    current user's grants. --showAllEntitlements includes other users' rights and a successful query can
+    report no licenses at all. Keep the client's account and license details out of lane logs."""
+    try:
+        executable = Path(binary).resolve()
+        if executable.parts[-3:-1] != ("Contents", "MacOS"):
+            return f"cannot find the Unity licensing client for {binary}. Use the editor binary inside Unity.app"
+        client = executable.parent.parent / CLIENT
+        ran = subprocess.run([str(client), "--showEntitlements"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=QUERY_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return f"the Unity licensing client did not answer within {QUERY_TIMEOUT}s in this session"
+    except OSError as error:
+        return f"could not check the Unity batch license for {binary} ({error})"
+    if ran.returncode:
+        return f"could not check the Unity batch license in this session (licensing client exit {ran.returncode})"
+    if ran.stdout.strip() == b"No licenses were found.":
+        return "Unity found no licenses for this user in this session. Activate a license or use a licensed Mac"
+    # The client lists one grant per indented line. A diagnostic mentioning the name is not a grant.
+    if BATCH_ENTITLEMENT.encode() not in (line.strip() for line in ran.stdout.splitlines()):
+        return f"Unity did not confirm the batch entitlement {BATCH_ENTITLEMENT} in this session. Check this Mac's license"
+    return None
 
 
 def alive(pid):
