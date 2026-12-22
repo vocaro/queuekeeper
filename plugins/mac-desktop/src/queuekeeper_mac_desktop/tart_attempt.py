@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from queuekeeper import isolated_execution as execution, isolated_wire as wire, isolation, offload_host as host, processes
-from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker, tart_desktop_service
+from . import guest_desktop, tart_baseline as baseline, tart_host as tart, tart_runner, tart_picker, tart_desktop_service, tart_probe
 
 FLAGS = ('--no-graphics', '--no-audio', '--no-usb-accessories', '--no-clipboard')
 BOOT_LIMIT = 180
@@ -406,16 +406,14 @@ class TartAttempts:
         if 'pickerArtifact' in recipe:
             python = self.base.check_bootstrap(read, record, recipe)
             tart_picker.verify_guest(read, recipe['pickerArtifact'], python)
-        expected = {key: recipe[key] for key in ('runnerVersion', 'accountState', 'guiGrants')}
-        expected.update({key: recipe['contract'][key] for key in ('runnerProtocol', 'gui', 'network')},
-                        hostShares=False, personalAccounts=False, reusableSigningKeys=False, testIdentity=True)
+        expected = tart_probe.expected_fields(recipe, network=recipe['contract']['network'])
         observed = json.loads(read(recipe['runnerPath'], 'baseline-probe'))
         if 'desktop' in recipe and isinstance(observed, dict) and (
                 observed.get('prompt') is not None or observed.get('guiGrants') != recipe['guiGrants']):
             error = guest_desktop.PermissionPrompt(observed.get('prompt'), recipe['desktop']['mode'] == 'picker')
             print(f'queuekeeper: {error}', file=sys.stderr, flush=True)
             raise error
-        if tart.plan_id(observed) != tart.plan_id(expected):
+        if not tart_probe.meets(observed, expected):
             raise ValueError('Tart guest integrations, network or test identity probe failed')
         if read(*tart_runner.GUEST_PYTHON, '-c',
                 'import sys; print(sys.version_info >= (3, 14))') != 'True':

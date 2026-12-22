@@ -2269,6 +2269,12 @@ after stop and exact removal.
 Use `mac_desktop.test_tart_attempt` for synthetic guests and `core.test_isolated_execution`
 for local and remote workloads. No test boots a real guest.
 
+`tart_probe` owns what a strict guest's `baseline-probe` must answer. Qualification and each attempt run their own
+probe, supply their own network expectation (the reviewed plan's, or the recorded recipe's contract) and word their
+own refusal, then compare the whole answer. Add an expected field there; `architecture.test_tart_probe_contract`
+fails when a phase states one itself, and `mac_desktop.test_tart_probe` holds both phases to the same cases.
+Fresh-provisioning observations have their own schema in `tart_runner`.
+
 ### Guest desktop runner
 
 The optional `desktop` recipe is private to the receiving Mac and covered by its recipe
