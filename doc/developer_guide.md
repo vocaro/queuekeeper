@@ -3798,6 +3798,9 @@ list of them, as `settings.app` and the schema's `oneOf` for `app.prepare` do; a
   `ProjectVersion.txt`; `qk doctor` warns when a Mac lacks the pinned version.
 - **End a silent run.** A batch run whose log has not grown for ten minutes is ended with its import
   workers, since a stuck run keeps the lock.
+- **Check the batch entitlement in the executing session.** The selected editor's licensing client
+  can exit successfully with no licenses. Look for the current user's batch grant before launch.
+  Keep the client's output private. Hub sign-in alone cannot establish this grant.
 - **Stop an orphaned licensing helper** before starting an editor, since a helper left unanswering makes
   the next editor wait 60 seconds and fail.
 - **Never pass `-nographics`.** Without a graphics device Unity loads no compute shaders.

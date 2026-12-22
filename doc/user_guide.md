@@ -6791,6 +6791,11 @@ editor that will not close, say for unsaved changes, ends the run unmeasured. A 
 says `"unity": true`, and Queuekeeper checks on the Mac that runs it that a batch run can start; when it
 cannot, the lane ends unmeasured rather than failed.
 
+`qk unity ready`, `test`, `closed` and `run` check the batch license in the session that runs the
+command. If the editor's licensing client cannot confirm the batch entitlement, they exit 3 with
+the reason before starting work. To check a receiving Mac without starting Unity, run
+`qk remote admit -- qk unity ready -- true` ([Batch licensing](../plugins/unity/src/queuekeeper_unity/README.md#batch-licensing)).
+
 To restrict placement to Macs with verified batch licensing, add `"labels": ["unity-license"]` to
 the named lane. Verify licensing with an admitted batch run in the session context the lane uses
 before [labeling the Mac](../plugins/unity/src/queuekeeper_unity/README.md#lanes). For a one-off

@@ -305,6 +305,10 @@ class CommandTests(Folder):
             "unity": {"project": "lab", "layout": "layout.dwlt"}}))
         (self.root / "layout.dwlt").write_text("layout")
         self.binary = fake_editor(self.folder / "hub", "6000.6.0f1")
+        self.client = self.binary.parent.parent / licensing.CLIENT
+        self.client.parent.mkdir(parents=True)
+        host_isolation.executable(self.client, '#!/bin/sh\n[ "$*" = --showEntitlements ] || exit 1\n'
+                                  'echo "\tcom.unity.editor.headless"\n')
         self.editors = []
         self.launched = []
         self.signaled = []
@@ -457,6 +461,68 @@ class CommandTests(Folder):
         self.assertIsNone(self.unity("ready", "--", "check.sh", "--gates")[0])
         self.assertEqual(became, [["check.sh", "--gates"]])
 
+    def test_no_license_stops_batch_work_before_the_command_or_editor_starts(self):
+        # The licensing client on an unlicensed receiver exits successfully (vocaro/queuekeeper#123).
+        host_isolation.executable(self.client, '#!/bin/sh\necho "No licenses were found."\n')
+        self.enterContext(patch.object(commands, "replace", lambda command: self.fail("the command ran")))
+        self.enterContext(patch.object(batch, "run", lambda *a, **k: self.fail("a batch run started")))
+        log = self.folder / "gate.log"
+        log.write_text("an earlier verdict")
+        for arguments in (("ready", "--", "check.sh"), ("test",),
+                          ("run", "--log", str(log), "--", str(self.binary), "-batchmode")):
+            with self.subTest(arguments=arguments):
+                status, _, error = self.unity(*arguments)
+                self.assertEqual(status, UNMEASURED)
+                self.assertIn("no licenses", error)
+                self.assertIn("nothing ran", error)
+        self.assertIn("no licenses", log.read_text())
+        self.assertNotIn("earlier verdict", log.read_text())
+        self.editors = [self.window()]
+        ran = self.folder / "ran"
+        status, _, error = self.unity("closed", "--", "touch", str(ran))
+        self.assertEqual((status, self.signaled, ran.exists()), (UNMEASURED, [], False))
+        self.assertIn("no licenses", error)
+
+    def test_readiness_requires_the_selected_editors_batch_entitlement_and_keeps_license_details_private(self):
+        other = fake_editor(self.folder / "elsewhere", "6000.5.0f1")
+        os.environ["UNITY"] = str(other)
+        client = other.parent.parent / licensing.CLIENT
+        client.parent.mkdir(parents=True)
+        self.enterContext(patch.object(commands, "replace", lambda command: self.fail("the command ran")))
+        for response in ("", "com.unity.editor.ui", "com.unity.editor.headless.extra",
+                         "Missing entitlement com.unity.editor.headless"):
+            with self.subTest(response=response):
+                host_isolation.executable(client, f'#!/bin/sh\necho private-info >&2\necho private-id\necho "{response}"\n')
+                status, output, error = self.unity("ready", "--", "check.sh")
+                self.assertEqual(status, UNMEASURED)
+                self.assertIn("batch entitlement", error)
+                self.assertNotIn("private-", output + error)
+
+    def test_a_missing_failed_or_silent_licensing_client_gives_no_verdict(self):
+        self.enterContext(patch.object(commands, "replace", lambda command: self.fail("the command ran")))
+        self.client.unlink()
+        status, _, error = self.unity("ready", "--", "check.sh")
+        self.assertEqual(status, UNMEASURED)
+        self.assertIn("could not check", error)
+        host_isolation.executable(self.client, '#!/bin/sh\necho com.unity.editor.headless\nexit 14\n')
+        status, _, error = self.unity("ready", "--", "check.sh")
+        self.assertEqual(status, UNMEASURED)
+        self.assertIn("licensing client exit 14", error)
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("client", 20)) as ask:
+            status, _, error = self.unity("ready", "--", "check.sh")
+        self.assertEqual(status, UNMEASURED)
+        self.assertIn("did not answer", error)
+        self.assertEqual(ask.call_args.kwargs["timeout"], 20)
+
+    def test_run_checks_the_command_s_editor_even_when_the_project_pins_a_licensed_one(self):
+        other = fake_editor(self.folder / "other", "6000.5.0f1")
+        link = self.folder / "Unity"
+        link.symlink_to(other)
+        self.enterContext(patch.object(batch, "run", lambda *a, **k: self.fail("a batch run started")))
+        status, _, error = self.unity("run", "--log", str(self.folder / "run.log"), "--", str(link), "-batchmode")
+        self.assertEqual(status, UNMEASURED)
+        self.assertIn(str(other.parent.parent / licensing.CLIENT), error)
+
     def test_ready_runs_nothing_while_an_editor_has_the_project_or_its_lock_is_held(self):
         self.enterContext(patch.object(commands, "replace", lambda command: self.fail("the command ran")))
         self.editors = [self.window()]
@@ -502,6 +568,7 @@ class CommandTests(Folder):
             ran.append((command, Path(log), found, options["quiet"]))
             return self.ended
         self.enterContext(patch.object(batch, "run", run))
+        os.environ["PATH"] = str(self.binary.parent) + os.pathsep + os.environ["PATH"]
         os.environ[batch.VARIABLE] = "45"
         for self.ended in (0, 7, batch.HUNG):
             self.assertEqual(self.unity("run", "--log", str(self.folder / "gate.log"), "--", "Unity", "-batchmode")[0],
@@ -516,6 +583,8 @@ class CommandTests(Folder):
         return own / commands.MARKER
 
     def test_open_opens_a_linked_worktree_s_editor_once_with_the_project_s_layout(self):
+        # Interactive opening remains available to refresh licensing.
+        self.client.unlink()
         marker = self.worktree()
         status, output, _ = self.unity("open")
         self.assertEqual((status, self.launched), (0, [(self.binary, self.project)]))
