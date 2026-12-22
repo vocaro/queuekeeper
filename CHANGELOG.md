@@ -15,6 +15,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Repeat `qk admissions withdraw DISPATCH-ID` after a lost reply to recover a confirmed withdrawal of a direct remote dispatch, even after its dispatcher and journal have ended. The receiving admission publishes the binding receipt under its lock, and the sender retains the original session identity for recovery (vocaro/queuekeeper#411).
+
 - `pullRequests.validation` can select `hosted` or `combined` to gate labeled pull-request batches on GitHub-hosted check runs and land passing temporary batch PRs through GitHub. Set `originalChecks` and `candidateChecks`, configure strict branch protection with merge commits and no credential bypass, and run `qk agents setup` for the agent-labeling rule (vocaro/queuekeeper#416).
 
 - A local pull-request queue can require GitHub App checks on each original pull request with `pullRequests.originalChecks` (`name` and `appId`). Missing or inconclusive checks hold the queue, failed checks send the pull request back, and the local batch gate is still required (vocaro/queuekeeper#416).

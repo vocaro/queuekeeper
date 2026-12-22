@@ -949,7 +949,11 @@ def withdrawal_requested(directory, request, identity):
     try:
         receipt = json.loads((directory / "admission-withdrawals" / f"{request}.json").read_text())
     except FileNotFoundError:
-        return False
+        from . import offload_host
+        dispatch = os.environ.get("QUEUEKEEPER_WITHDRAW_DISPATCH")
+        receipt = offload_host.dispatch_withdrawal(dispatch) if dispatch else None
+        if receipt is None:
+            return False
     if not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1:
         raise ValueError("the accepted admission withdrawal receipt is unreadable; nothing may run")
     if (receipt.get("request") != request or receipt.get("identity") != identity
@@ -974,12 +978,13 @@ def record_queue(queue, waiters):
 WAITS, WAIT_SCHEMA, OBSERVE_SECONDS, SWEEP_SECONDS, SWEEP_LIMIT = "admission-waits", 1, 5, 60, 512
 
 
-def sweep_waits(folder):
+def sweep_waits(folder, keep=0):
     """Remove the observation records of waiters whose process is proven to have ended: by a ps that answered, its PID
     runs no more or runs another process. A record that cannot be read or whose process ps could not check is left.
     One request does it at a time, under a lock it does not wait for, at most every SWEEP_SECONDS and over at most
     SWEEP_LIMIT records; it touches nothing but those records. Each pass starts after the last name the one before
-    reached (kept in the marker) and wraps, so that every record is reached though the first SWEEP_LIMIT stay live."""
+    reached (kept in the marker) and wraps, so that every record is reached though the first SWEEP_LIMIT stay live.
+    With keep, retain even ended records for that many seconds for recovery."""
     from . import offload_host
     marker = folder / ".sweep"
     with open(folder / ".sweep.lock", "a+") as lock:
@@ -995,7 +1000,10 @@ def sweep_waits(folder):
         chosen = (names[after:] + names[:after])[:SWEEP_LIMIT]
         records = {}
         for name in chosen:
-            try: record = offload_host.read_json(folder / name, 64 << 10)
+            try:
+                path = folder / name
+                if keep and time.time() - path.stat().st_mtime < keep: continue
+                record = offload_host.read_json(path, 64 << 10)
             except (OSError, ValueError): continue
             if isinstance(record, dict) and type(record.get("pid")) is int and isinstance(record.get("start"), str):
                 records[name] = record
@@ -4138,13 +4146,21 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
                 "changed: it was not stopped, and it may still be admitted there. Interrupt its `qk run` or "
                 "`qk admit` process to stop it, as its session started it.")
             return 1
-        receipts = directory / "admission-withdrawals"
-        receipts.mkdir(mode=0o700, exist_ok=True)
+        receipt = {"schemaVersion": 1, "request": request, "identity": waiter.get("identity"),
+                   "pid": pid, "start": start, "withdrawOwner": stored}
+        if session is not None:
+            # Publish the binding receipt itself in durable state. The pending admission checks it directly,
+            # so there is no interval in which recovery could report success without a binding cancellation.
+            path = offload_host.dispatch_withdrawal_path(dispatch)
+            receipt.update(dispatch=dispatch, withdraw="withdrawn")
+            keep = offload_host.JOURNAL_KEPT
+        else:
+            path = directory / "admission-withdrawals" / f"{request}.json"
+            keep = 0
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Only records whose process is proved ended may go; acceptance stays binding while it lives.
-        with contextlib.suppress(Exception): sweep_waits(receipts)
-        publish_guard(receipts / f"{request}.json",
-                      {"schemaVersion": 1, "request": request, "identity": waiter.get("identity"),
-                       "pid": pid, "start": start, "withdrawOwner": stored})
+        with contextlib.suppress(Exception): sweep_waits(path.parent, keep=keep)
+        publish_guard(path, receipt)
         verdict["state"] = "withdrawn"
         if waiter.get("withdrawRequested") is not True:
             waiter["withdrawRequested"] = True

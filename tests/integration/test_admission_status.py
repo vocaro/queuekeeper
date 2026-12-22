@@ -943,6 +943,49 @@ class WaiterTests(Namespace):
             second = resources.Admission("Queued gate", whole_host=True, place=place)
             with self.assertRaises(resources.Withdrawn): second._attempt()
 
+    def test_a_dispatch_receipt_binds_even_if_the_queue_flag_cannot_be_written(self):
+        held = self.hold_slots()
+        for fd in held: self.addCleanup(os.close, fd)
+        dispatch = "20260101T000000Z-1-abcdef01"
+        with patch.dict(os.environ, {"QUEUEKEEPER_DISPATCHED_FROM": "sender",
+                                     "QUEUEKEEPER_WITHDRAW_DISPATCH": dispatch}):
+            admission = resources.Admission("Dispatched request", whole_host=True, place=resources.Place())
+            self.assertFalse(admission._attempt())
+            admission._observe()
+            verdict = {}
+            with patch.object(resources, "record_queue", side_effect=OSError("queue write failed")):
+                self.assertEqual(resources.withdraw(None, out=lambda _: None, session=os.getsid(0),
+                                                    verdict=verdict, dispatch=dispatch), 0)
+            self.assertEqual(verdict["state"], "withdrawn")
+            receipt = offload_host.dispatch_withdrawal(dispatch)
+            self.assertEqual(receipt["request"], admission.request)
+            self.assertTrue(resources.withdrawal_requested(self.directory, admission.request, admission.queued_as))
+            self.assertFalse(resources.withdrawal_requested(self.directory, "another request", admission.queued_as))
+            (self.directory / resources.QUEUE).unlink()
+            with self.assertRaises(resources.Withdrawn):
+                admission._attempt()
+            admission._unobserve()
+            self.assertEqual(offload_host.dispatch_withdrawal(dispatch), receipt)
+
+    def test_dispatch_receipts_survive_the_recovery_window_and_live_receipts_are_kept(self):
+        folder = self.directory / offload_host.DISPATCH_WITHDRAWALS
+        folder.mkdir(parents=True)
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        pid, start = gone.pid, resources.process_start(gone.pid) or "Thu Jan  1 00:00:00 1970"
+        gone.wait()
+        recent = folder / "recent.json"
+        old = folder / "old.json"
+        live = folder / "live.json"
+        for path in (recent, old):
+            path.write_text(json.dumps({"pid": pid, "start": start}))
+        live.write_text(json.dumps({"pid": os.getpid(), "start": resources.process_start(os.getpid())}))
+        for path in (old, live):
+            os.utime(path, (0, 0))
+        resources.sweep_waits(folder, keep=offload_host.JOURNAL_KEPT)
+        self.assertTrue(recent.exists())
+        self.assertTrue(live.exists())
+        self.assertFalse(old.exists())
+
     def test_sweeping_cancellation_receipts_reaches_every_receipt_past_a_live_prefix(self):
         receipts = self.directory / "admission-withdrawals"
         receipts.mkdir(parents=True, exist_ok=True)

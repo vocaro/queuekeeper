@@ -280,6 +280,8 @@ JOURNALS, FRAMES, STOP_FILE = "dispatches", "frames", "stop"
 # The marker a withdrawal leaves in a journal's directory for the run's warden, which answers in the second file; the
 # seconds the withdrawal waits for that answer, and the seconds its `qk admissions withdraw` here may take.
 WITHDRAW_FILE, WITHDRAWN_FILE, WITHDRAW_SECONDS, WITHDRAW_COMMAND_SECONDS = "withdraw", "withdrawn", 50, 40
+DISPATCH_WITHDRAWALS = "dispatch-withdrawals"
+DISPATCH_ID = r"[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{8}"
 # Seconds an uncollected journal stays: past any run's bound, for a dispatcher that never came back.
 JOURNAL_KEPT = 7 * 24 * 60 * 60
 # Seconds the end of a run waits on a connection that takes no bytes, and then for the dispatcher's `received`.
@@ -470,8 +472,14 @@ class Journal:
                               "dispatched run's request: " + (done.stderr.strip().splitlines() or ["no reply"])[-1][:200]}
             except (OSError, subprocess.SubprocessError) as error:
                 outcome = {"withdraw": "unanswered", "message": str(error)}
-        # Beside the journal's directory, not in it: a withdrawn run ends at once, and its dispatcher then removes the
-        # directory, perhaps before the withdrawal has read what the run found.
+        # The durable receipt is the successful answer, even if this helper lost the subprocess's reply.
+        # Only a nonterminal (or legacy) answer needs the transient file beside the journal.
+        try:
+            if dispatch_withdrawal(self.directory.name) is not None:
+                return
+        except (OSError, ValueError):
+            pass
+        # Beside the journal's directory, not in it: the dispatcher may remove the directory before the answer is read.
         found = self.directory.with_name(self.directory.name + "." + WITHDRAWN_FILE)
         partial = found.with_name(found.name + ".partial")
         try:
@@ -517,19 +525,47 @@ def stop_journal(directory):
     return "ended"
 
 
-def withdraw_journal(directory):
-    """Withdraw the admission request of the run that journals in directory, only while it waits, and say what the
-    run's own process there found: what `reattach` says of a withdrawal. `withdrawn` is a request ended before it
+def dispatch_withdrawal_path(dispatch):
+    """The durable cancellation record for one dispatch, outside its temporary admission and journal directories."""
+    if not isinstance(dispatch, str) or not re.fullmatch(DISPATCH_ID, dispatch):
+        raise ValueError("invalid withdrawal dispatch id")
+    return admission_directory() / DISPATCH_WITHDRAWALS / f"{dispatch}.json"
+
+
+def dispatch_withdrawal(dispatch):
+    """The receipt admission published under its lock, independently of both the journal and the SSH reply."""
+    try:
+        receipt = read_json(dispatch_withdrawal_path(dispatch), 64 << 10)
+    except FileNotFoundError:
+        return None
+    if (not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1
+            or receipt.get("dispatch") != dispatch or receipt.get("withdraw") != "withdrawn"
+            or not isinstance(receipt.get("request"), str) or not isinstance(receipt.get("identity"), str)
+            or type(receipt.get("pid")) is not int or not isinstance(receipt.get("start"), str)):
+        raise ValueError("invalid dispatch withdrawal receipt")
+    return receipt
+
+
+def withdraw_journal(directory, receipt_only=False):
+    """Return a prior binding withdrawal or ask the journaled run while it waits. A receipt-only lookup never
+    writes to a live journal; it recovers what the run's own admission found: what `reattach` says of a withdrawal. `withdrawn` is a request ended before it
     was admitted, `admitted` one admitted already and left alone, `none` a run with no request waiting, `gone` and
     `ended` a journal not here or a run over, and `unanswered` or `unsupported` that this Mac could not say."""
     try:
+        receipt = dispatch_withdrawal(directory.name)
+        if receipt is not None:
+            return receipt
+        if receipt_only:
+            return {"withdraw": "unanswered", "message": "no durable withdrawal receipt was found"}
         stream = (directory / FRAMES).open("rb", buffering=0)
     except FileNotFoundError:
-        return {"withdraw": "gone"}
+        return dispatch_withdrawal(directory.name) or {"withdraw": "gone"}
+    except (OSError, ValueError) as error:
+        return {"withdraw": "unanswered", "message": str(error)}
     with stream:
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return {"withdraw": "ended"}
+            return dispatch_withdrawal(directory.name) or {"withdraw": "ended"}
         except BlockingIOError:
             pass
     found = directory.with_name(directory.name + "." + WITHDRAWN_FILE)
@@ -539,13 +575,16 @@ def withdraw_journal(directory):
     limit = time.monotonic() + WITHDRAW_SECONDS
     while time.monotonic() < limit:
         try:
+            receipt = dispatch_withdrawal(directory.name)
+            if receipt is not None:
+                return receipt
             outcome = json.loads(found.read_text())
             found.unlink(missing_ok=True)
             if isinstance(outcome, dict): return outcome
         except (OSError, ValueError): pass
         time.sleep(0.2)
     (directory / WITHDRAW_FILE).unlink(missing_ok=True)
-    return {"withdraw": "unanswered", "message": "the run did not answer in time"}
+    return dispatch_withdrawal(directory.name) or {"withdraw": "unanswered", "message": "the run did not answer in time"}
 
 
 def reattach(request):
@@ -561,7 +600,7 @@ def reattach(request):
         print(json.dumps({"stop": stop_journal(directory)}))
         return
     if request.get("withdraw"):
-        print(json.dumps(withdraw_journal(directory)))
+        print(json.dumps(withdraw_journal(directory, receipt_only=request.get("receiptOnly", False))))
         return
     received = threading.Event()
 
