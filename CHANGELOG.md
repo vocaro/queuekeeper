@@ -12,6 +12,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Refreshed project `scripts/qk` launchers use the installed command's landed copy when available, protecting hand-run commands from edits in the shared checkout (vocaro/queuekeeper#179).
 - Foreground lanes and `qk remote admit --foreground` coordinate the unattended Mac's screen with heavy admission, so waiting for a gate does not reserve the screen and waiting for a screen does not hold capacity (vocaro/queuekeeper#574).
 - Foreground lanes and ad hoc foreground commands on an unattended Mac now wait in one FIFO reservation queue; `qk remote foreground` shows its waiting order (vocaro/queuekeeper#592).
 

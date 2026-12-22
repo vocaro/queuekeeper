@@ -2,7 +2,7 @@
 """A project's launcher for Queuekeeper: it runs Queuekeeper on the project this file is in.
 
 It finds Queuekeeper where QUEUEKEEPER_ROOT names it, else in this checkout when this is Queuekeeper's own,
-else in ~/Development/queuekeeper."""
+else from the installed command's landed copy or ~/Development/queuekeeper."""
 import os
 from pathlib import Path
 import sys
@@ -33,6 +33,19 @@ if (root / "src/python/queuekeeper/cli.py").is_file() and os.environ.get("QUEUEK
     # runs itself, and a copy that a person or a worker names still stands.
     del os.environ["QUEUEKEEPER_ROOT"], os.environ["QUEUEKEEPER_COPY"]
 named = os.environ.get("QUEUEKEEPER_ROOT")
+if not named and not (root / "src/python/queuekeeper/cli.py").is_file():
+    shared = Path.home() / "Development/queuekeeper"
+    try:
+        follows = (shared / ".git/HEAD").read_text().strip() == "ref: refs/heads/main"
+    except OSError:
+        follows = False
+    if follows:
+        pins = Path(os.environ.get("QUEUEKEEPER_PINS_DIR") or Path.home() / "Development/queuekeeper-pins")
+        copy = (pins / shared.name / "current").resolve()
+        # Enter the same bootstrap as the installed command, before importing any shared-checkout code.
+        if (copy / "bin/qk").is_file() and copy.parent.with_name(f"{copy.parent.name}.ready").is_file():
+            os.environ["QUEUEKEEPER_INSTALLED"] = "1"
+            os.execv(sys.executable, [sys.executable, str(copy / "bin/qk"), "--project", str(root), *sys.argv[1:]])
 home = (root / named).resolve() if named else root if (root / "src/python/queuekeeper/cli.py").is_file() \
     else Path.home() / "Development/queuekeeper"
 if not (home / "src/python/queuekeeper/cli.py").is_file():
