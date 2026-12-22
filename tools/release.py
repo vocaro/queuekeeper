@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cut a Queuekeeper release in two steps (vocaro/queuekeeper#348; the developer guide's "Cutting a release").
 
-    python3 tools/release.py check                 list the 10 version fields and unlisted modules; exit 1 on any problem
+    python3 tools/release.py check                 list the version fields and unlisted modules; exit 1 on any problem
     python3 tools/release.py bump X.Y.Z            rewrite the version fields and cut the changelog on release-X.Y.Z
     python3 tools/release.py publish X.Y.Z         draft the notes and print the tag and release commands
     python3 tools/release.py publish X.Y.Z --yes   ... and run them

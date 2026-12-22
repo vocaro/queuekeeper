@@ -68,7 +68,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |
 | `src/python/queuekeeper/plugins.py` | Plugin hooks. The core never imports a plugin directly |
 | `src/python/queuekeeper/events.py` | The event journal |
-| `src/python/queuekeeper/visibility/` | The visibility switch and features |
+| `src/python/queuekeeper/visibility/` | The switch that finds and loads the visibility features |
 | `src/python/queuekeeper/docs.py` | The docs check |
 | `plugins/` | Separately packaged platform and visibility plugins |
 | `queuekeeper-workspace.json` | Which plugins a checkout is composed of |
@@ -4268,39 +4268,145 @@ The [user guide](user_guide.md#watch-the-queue) covers using them.
 
 ### How features stay separate
 
-- **A feature is a module or package of its own** in `queuekeeper.visibility`, found by name.
-  Adding one changes no other file, and deleting its folder removes it.
-- **A feature reads only the journal and the snapshot** (`merge_queue.snapshot(root)`, the same
-  data as `qk queue status --json`). To act on an event as it is written, it adds a hook to
-  `plugins.AFTER_EVENT`. The hook must return at once, and its exceptions are dropped, so a
-  slow or broken feature cannot slow or stop a round.
-- **A feature imports the core and never another feature**, and the core imports none of them.
-  An architecture test enforces this.
-- **A feature that is off is never imported** and adds no command. One that fails to load is
-  reported and left out.
+- **A feature is a distribution of its own** under `plugins/visibility-NAME/`. It is not a module
+  of the core: `queuekeeper.visibility` holds only the switch that finds and loads features.
+- **A feature reads the core through [views](#views-the-one-way-a-ui-reads-the-core)**. To act on an
+  event as it is written, it adds a hook to `plugins.AFTER_EVENT`.
+- **A feature never imports another feature**, and the core imports none of them. Architecture tests
+  enforce both.
+- **A feature that is off is not imported by `qk`** and adds no command or hook. One that fails to
+  load is reported and left out.
 
 ### Writing a feature
 
-A feature is a module `queuekeeper/visibility/NAME.py` or a package `queuekeeper/visibility/NAME/`
-with a docstring whose first line says what it does, and a `register()` function that adds its
-commands as a plugin does. It reads the queue through `events.read`, `events.follow` and
-`merge_queue.snapshot`.
+Watch, `qk watch`, is the smallest of the three, one module in a package:
 
-The three features are the examples:
+```text
+plugins/visibility-watch/
+  pyproject.toml
+  src/queuekeeper_watch/__init__.py
+```
 
-- **watch** is one file.
+**1. The package.** The first line of its docstring says what the feature does: `qk visibility status`
+prints it, reading the source without importing it. `register()` adds the feature's commands and hooks
+to the core's registries, as a plugin's does:
+
+```python
+from queuekeeper import plugins, views
+
+HELP = "show the queue's state in the terminal, drawn again as it changes"
+
+
+def register():
+    plugins.COMMANDS["watch"] = (HELP, main)
+```
+
+A command is called as `main(argv, project)`: the words after `qk watch`, and the folder that
+`--project` named, or None. A feature may register in three places, and the views rule allows it no
+other core registry:
+
+| Registry | What the feature adds |
+|---|---|
+| `plugins.COMMANDS` | `NAME: (help, main)`, a `qk` command that exists only while the feature is on |
+| `plugins.AFTER_EVENT` | `hook(directory, event)`, called after the queue writes a journal event, by the process that wrote it. It must return at once. What it raises is dropped |
+| `plugins.HOST_COMMAND` | `hook()`, called before a command that reaches the hosts (`run`, `admit`, `remote`, `land`, `queue`, `disk`). It must return at once and raise nothing, since nothing catches what it raises |
+
+Watch registers only a command. The dashboard also adds an `AFTER_EVENT` hook, which lists each
+repository whose queue runs, and notify adds both hooks.
+
+**2. The distribution.** `pyproject.toml` declares the feature's name and its module in the
+`queuekeeper.visibility` entry point group. An installed Queuekeeper finds features by this alone:
+
+```toml
+[project]
+name = "queuekeeper-visibility-watch"
+version = "2.0.0"
+requires-python = ">=3.14"
+dependencies = ["queuekeeper>=1.1,<3"]
+
+[project.entry-points."queuekeeper.visibility"]
+watch = "queuekeeper_watch"
+```
+
+The version is the core's, and the dependency a range: see [Cutting a release](#cutting-a-release).
+
+**3. The checkout's entry.** A checkout installs no distribution metadata, so its component in
+`queuekeeper-workspace.json` says the same:
+
+```json
+"queuekeeper_watch": {
+  "source": "plugins/visibility-watch/src",
+  "tests": "tests/visibility",
+  "requires": [],
+  "visibility": "watch",
+  "distribution": "queuekeeper-visibility-watch"
+}
+```
+
+`visibility` is the entry point's name. `distribution` is there because the package's name does not
+give the distribution's. `visibility.available()` reads the installed entry points, then adds each
+checkout component that has a `visibility` name and can be imported; an installed entry point wins
+over a checkout's of the same name. The launchers put each component's `source` on the import path.
+
+**4. The switch.** Every feature is off until its owner turns it on:
+
+```sh
+qk visibility enable watch
+qk visibility status
+qk visibility disable watch
+```
+
+The choice belongs to the account on this Mac, not to a project: it is in `visibility.json` beside the
+admission log, and `QUEUEKEEPER_VISIBILITY=off` turns every feature off for the commands that see it.
+A feature can keep its own settings in the same file, under its name (`visibility.settings`,
+`visibility.update`). While a feature is off, `qk` does not import it, its commands do not exist and
+its hooks do not run. (`qk docs check` imports every feature, in a process of its own, to learn the
+commands a document may name.) A name that is on in the file but not installed is ignored, and a file
+that cannot be read turns nothing on.
+
+`qk` loads the features that are on after the project's plugins. A command that loads those plugins
+late, such as `run` or `land`, loads the features then too. `qk hook`, `qk agents`, `qk farm`,
+`qk launcher-patch`, `qk run --status` and `qk doctor --isolation` load neither.
+
+**Registration failures.** `visibility.load` imports and registers one feature at a time. If one
+raises, `qk` says on standard error that it did not load and how to disable it, loads the rest and
+runs the command; the command's exit status does not change. Nothing is undone: what a `register()`
+added before it raised stays.
+
+**5. Reading the queue.** Import `queuekeeper.views`, and no other module of the core's but those
+[Views](#views-the-one-way-a-ui-reads-the-core) names. Watch takes the queue's folder and name from
+`views.place(root)`, its state from `views.snapshot` and `views.queue`, and its last events from
+`views.journal`. A judgment that no view gives is added to the core as a view or a field of one.
+
+**6. Tests.** Put them in `tests/visibility/test_NAME.py`, which
+[the name gives to the feature](#who-owns-a-test-or-a-helper). Nothing else lists the features for the
+checks: `tests/architecture/test_visibility_features.py` compares each component's `visibility` name and
+module with its entry point, and the [views rule](#views-the-one-way-a-ui-reads-the-core) and
+`tests/core/test_release.py` take the components from the workspace. Tell users about the feature in
+the user guide's [Watch the queue](user_guide.md#watch-the-queue).
+
+The other two features show more of the same:
+
 - **notify** has rules and channels. A rule is an entry in `rules.py`; a channel is a module in
-  `notify/channels/` with `ready(config)` and `send(notice, config)`. `qk notify test --scheduled`
-  leaves `visibility-notify-test.json` in the queue directory; the next check sends it once, so an
-  alert's whole unattended path can be proved without making the queue stuck.
+  `queuekeeper_notify/channels/` with `ready(config)` and `send(notice, config)`.
+  `qk notify test --scheduled` leaves `visibility-notify-test.json` in the queue directory; the next
+  check sends it once, so an alert's whole unattended path can be proved without making the queue stuck.
 - **dashboard** has panels. A panel is `panels/NAME.py`, with `TITLE`, `ORDER`,
   `data(repository, query)` and optionally `everywhere(repositories, query)` and `summary`, and
   `panels/NAME.js`, which draws what they return. A panel whose figures come from the core adds its words in a
   `present` step of its own, as Farm's and Trends' do, which the screenshot tool calls on its made-up figures too.
   The Now tab's is drawn from
   [sections another UI can draw too](#the-now-tabs-sections). A panel that fails shows its fault in its own
-  tab while the others go on. The server answers only GET, binds `127.0.0.1`, and answers only a
-  request that names this Mac, so another site cannot read the queue through a browser.
+  tab while the others go on.
+
+The dashboard's server (`queuekeeper_dashboard/server.py`) answers `GET` and `HEAD` alone, and any
+other method with 405. It binds `127.0.0.1`, port 8750, unless `--bind` or `--port` says otherwise,
+and answers only a request whose `Host` is `localhost`, `127.0.0.1`, `[::1]`, the address it bound or
+the `--host` name, so that a page elsewhere cannot read the queue through its visitor's browser.
+That check is no sign-in: `--bind` with another address lets whoever reaches it read the queue and
+its logs. The opt-in HTTPS mode takes `--https CERT KEY`, `--password-file` and `--host` together and
+requires the password for every request; it does not by itself change the address served (see
+[Read the dashboard from a phone](user_guide.md#read-the-dashboard-from-a-phone)).
 
 #### The dashboard's readings
 
@@ -4321,6 +4427,21 @@ own, `flow.combined` across repositories and `flow.model` for the picture.
 
 Admission names in the dashboard use the same `qk7318-description` format as queue entries, kept
 in `dashboard-admission-ids.json` beside the dashboard's repository registry.
+
+### Project plugins, features and the MCP server
+
+Three kinds of optional component are under `plugins/`, and they are switched on differently:
+
+| | Project plugin | Visibility feature | MCP server |
+|---|---|---|---|
+| Examples | Apple, Android, Unity | watch, notify, dashboard | `queuekeeper-mcp` |
+| Switched on by | `plugins` in the project's `queuekeeper.json` | `qk visibility enable`, for one account on one Mac | Registering it with an MCP client |
+| Loaded into | `qk`, for that project's commands | `qk`, for every project's commands of that account | A process of its own, which the client starts |
+| Imports the core | Yes | Views, and the few exceptions above | No: it runs `qk` with `--json` |
+| If it fails to load | The command does not start | It is left out and the command runs | The client reports it; `qk` is unaffected |
+
+The `qk` commands that the MCP server runs load the features that are on, as any other does. The
+Codex pane's MCP server, `qk dashboard codex-mcp`, is part of the dashboard feature, not this one.
 
 ### Python decides, the page draws
 
@@ -4358,7 +4479,8 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
   `queuekeeper.visibility` settings, the plugin hooks it registers in (`plugins.COMMANDS`,
   `plugins.AFTER_EVENT`, `plugins.HOST_COMMAND`), and `queuekeeper.restartable`, by which the dashboard's server
   restarts itself when its checkout moves, which reads nothing of the queue. `test_a_ui_reads_the_core_through_its_views_alone` in
-  `tests/architecture/test_queuekeeper_imports.py` refuses anything else, with no exceptions left.
+  `tests/architecture/test_queuekeeper_imports.py` refuses anything else, with no exceptions left. It takes the
+  list from `queuekeeper-workspace.json`: each component with a `visibility` or `interface` role.
 - **A UI in another process** reads `qk view NAME --json`, or another `qk ... --json` command, as the Claude pane
   and the MCP server do.
 - **The dashboard** reads the Macs and devices ([`sources`](#the-dashboards-readings)) through `views.fleet`, which keeps what it read for every process
@@ -5119,8 +5241,8 @@ Add a line under `Unreleased` in [CHANGELOG.md](../CHANGELOG.md) for changes use
 such as a setting, command, exit code or plugin change. Put changes readers need to act on first.
 
 A release is a tag on a commit of `main` and a GitHub release whose notes give install steps pinned
-to that tag. A release rewrites 10 version references, the `version` fields of the core's
-`pyproject.toml` and of the nine plugins' `pyproject.toml`, and they must agree. Nothing else stores
+to that tag. A release rewrites the `version` fields of the core's `pyproject.toml` and of each
+plugin's, and they must agree. Nothing else stores
 the number: `queuekeeper.__version__`, which `qk --version` and the dashboard's About panel show,
 reads the core's `pyproject.toml` beside its package, as a checkout installed by
 `tools/install-checkout.py` has it without package metadata, and falls back to the installed
