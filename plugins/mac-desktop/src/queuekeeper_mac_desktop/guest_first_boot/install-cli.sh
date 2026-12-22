@@ -339,6 +339,16 @@ else
     private_file "$journal/account" && [[ $(/bin/cat "$journal/account") == "$facts" ]] || refuse 'previously verified guest account identity changed'
     [[ -d /Users/qk-test && ! -L /Users/qk-test && $(/usr/bin/stat -f %u /Users/qk-test) == $(/usr/bin/id -u qk-test) ]] || refuse 'standard account home changed'
 fi
+# Compile before installing the protected service or marking rotation as
+# started. The approved Xcode may target a different macOS release than the
+# guest; use its own SDK and a private module cache.
+stage=$(/usr/bin/mktemp -d /private/tmp/qk-cli-rotation.XXXXXXXX)
+swiftc=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc
+sdk=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+[[ -d $sdk ]] || refuse 'the reviewed Xcode macOS SDK is unavailable'
+/bin/mkdir -m 0700 "$stage/module-cache"
+"$swiftc" -sdk "$sdk" -module-cache-path "$stage/module-cache" "$media/rotate-admin.swift" -o "$stage/rotate-admin" ||
+    refuse 'administrator rotation helper could not compile; reopen this launcher to retry before rotation'
 /usr/bin/codesign --verify --strict "$media/tart-guest-agent"
 install_checked() {
     local source=$1 dest=$2 permission=$3
@@ -385,9 +395,10 @@ def repair_python_framework(python, digest, root=Path('/'), root_uid=0):
             not re.fullmatch(r'[0-9]+\.[0-9]+', parts[1]) or parts[2] != 'bin' or
             parts[3] != 'python' + parts[1]):
         return
-    # Only the three directories installed by the approved framework package
-    # may have group/other write bits removed. Open the complete path without
-    # following links and validate the pinned executable before any change.
+    # Only the three directories and pinned executable installed by the
+    # approved framework package may have group/other write bits removed.
+    # Open the complete path without following links and verify the digest
+    # before any change.
     versions = framework / 'Versions'
     version = versions / parts[1]
     repairable = (versions, version, version / 'bin')
@@ -413,9 +424,12 @@ def repair_python_framework(python, digest, root=Path('/'), root_uid=0):
                 directory /= component
         executable = opened(python.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, descriptor)
         info = os.fstat(executable)
-        assert stat.S_ISREG(info.st_mode) and info.st_uid == root_uid and info.st_nlink == 1 and not info.st_mode & 0o022
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == root_uid and info.st_nlink == 1
         with os.fdopen(executable, 'rb', closefd=False) as stream:
             assert hashlib.file_digest(stream, 'sha256').hexdigest() == digest
+        mode = stat.S_IMODE(info.st_mode)
+        if mode & 0o022:
+            changes.append((executable, mode & ~0o022))
         for descriptor, mode in changes:
             os.fchmod(descriptor, mode)
             assert stat.S_IMODE(os.fstat(descriptor).st_mode) == mode
@@ -454,9 +468,6 @@ if [[ $autologin_setup == 1 ]]; then
 fi
 checkpoint rotating-admin
 echo 'Rotating and verifying the disposable guest administrator password.'
-stage=$(/usr/bin/mktemp -d /private/tmp/qk-cli-rotation.XXXXXXXX)
-swiftc=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc
-"$swiftc" "$media/rotate-admin.swift" -o "$stage/rotate-admin" || refuse 'administrator rotation helper could not compile; restore a new candidate'
 rotation=$("$stage/rotate-admin" "$admin") || refuse 'administrator password rotation or verification refused; restore a new candidate'
 [[ $rotation == qk-admin-rotation-verified-v1 ]] || refuse 'administrator password rotation did not produce verified success; restore a new candidate'
 temporary=$(/usr/bin/mktemp "$agent_directory/rotation.XXXXXXXX")

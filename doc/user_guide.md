@@ -4601,7 +4601,8 @@ reserved for CLI recipes, and the desktop option cannot use the CLI System
 keychain exception. Use a fresh managed candidate, never a previously booted one.
 The reviewed guest installer removes group/other write access from the three
 versioned Python framework directories (`Versions`, the interpreter's version,
-and its `bin`) if the approved package installed them writable. It checks the
+and its `bin`) and the pinned interpreter file if the approved package installed
+them writable. It checks the
 canonical path, root ownership, and exact interpreter digest first, then verifies
 the strict interpreter and protected service requirements. Unexpected writable
 paths, links, owners, or materials still refuse setup. The repair takes place
