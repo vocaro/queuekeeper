@@ -30,6 +30,8 @@ PREFLIGHT_BEFORE_QUEUED = mq.preflight_before_queued
 import host_isolation
 from host_isolation import stretched
 
+USES = ()
+
 # Each class in a process of its own under `qk unittest`'s default module split: whole, with a real Git
 # fixture built for every test, this module alone bounded the toolkit's suite.
 shard_by = "class"

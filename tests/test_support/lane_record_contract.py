@@ -17,6 +17,8 @@ from unittest.mock import patch
 
 from queuekeeper import cli, lane_record, lane_results
 
+USES = ()
+
 
 class Scenario(NamedTuple):
     name: str

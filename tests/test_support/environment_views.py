@@ -1,6 +1,8 @@
 """Synthetic public environment survey fixtures used by core and dashboard tests."""
 import time
 
+USES = ()
+
 
 def vm_host(role="worker", parent="Worker-UUID", *, at=None, states=("running", "quarantined")):
     """A receiver's public VM survey with two reservations and a third request waiting for the same profile."""

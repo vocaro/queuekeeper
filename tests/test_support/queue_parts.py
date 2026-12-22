@@ -11,6 +11,8 @@ sys.path.insert(0, str(ROOT / "src/python"))
 from queuekeeper import merge_queue as mq
 import host_isolation
 
+USES = ()
+
 
 
 def BOTH_HERE(mac, hosts, waits):

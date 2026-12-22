@@ -4,6 +4,8 @@ import shutil
 from pathlib import Path
 import tempfile
 
+USES = ()
+
 
 def held(store):
     for image in sorted(store.glob("*.asset/AssetData/Restore/*.dmg")):

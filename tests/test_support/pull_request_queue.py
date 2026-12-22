@@ -6,6 +6,8 @@ import host_isolation  # noqa: F401 -- first, before importing Queuekeeper
 from queuekeeper import merge_queue as mq, pull_requests
 from test_support.queue import Fixture, run
 
+USES = ()
+
 
 class PullRequestProject(Fixture):
     """A pull-request-queue project, and pull requests pushed as GitHub keeps them."""

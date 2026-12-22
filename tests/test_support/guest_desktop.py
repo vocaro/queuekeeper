@@ -10,6 +10,8 @@ import host_isolation
 from queuekeeper import isolated_wire as wire
 from queuekeeper_mac_desktop import guest_desktop as gui
 
+USES = ("queuekeeper_mac_desktop",)
+
 
 def profile(mode):
     return dict(contract=dict(gui=True, network='none'), runnerPath='/qk-guest', runnerSha256='a' * 64,

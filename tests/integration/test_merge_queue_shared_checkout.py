@@ -25,6 +25,8 @@ from test_support import farm as farm_fixture
 from test_support.queue import Fixture, run
 from test_support.queue_parts import LAUNCHER_APP, REFUSED, launcher_process, under_launcher
 
+USES = ("queuekeeper_apple",)   # copies its wrapper into a checkout, registering nothing
+
 shard_by = "class"
 
 

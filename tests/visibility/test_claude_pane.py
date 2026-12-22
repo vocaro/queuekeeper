@@ -8,6 +8,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 
+USES = ("queuekeeper_dashboard",)
+
 ROOT = Path(__file__).resolve().parents[2]
 PANE = ROOT / "plugins/visibility-dashboard/claude-pane"
 

@@ -339,19 +339,6 @@ assert cli.main(["--version"]) == 0
                                       timeout=host_isolation.stretched(60))
                 self.assertEqual(done.returncode, 0, done.stderr)
 
-    def test_component_tests_import_only_declared_components(self):
-        found = []
-        for owner, item in COMPONENTS.items():
-            # Visibility's integration suite exercises the composition; plugin suites are independent.
-            if item["tests"] == "tests/visibility": continue
-            allowed = {owner, "queuekeeper", *item["requires"]}
-            for path in (ROOT / item["tests"]).rglob("test*.py"):
-                module = ".".join(path.relative_to(ROOT / "tests").with_suffix("").parts)
-                for line, target in imports(path.read_text(), module):
-                    if target.split(".")[0] in PACKAGES and target.split(".")[0] not in allowed:
-                        found.append(f"{path}:{line} imports {target}")
-        self.assertEqual(found, [])
-
     def test_test_modules_do_not_import_each_other(self):
         found = []
         for path in (ROOT / "tests").rglob("test_*.py"):

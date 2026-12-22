@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import cli, plugins, visibility
 
+USES = ()
+
 FEATURE = '''"""Says hello, for a test."""
 from queuekeeper import plugins
 REGISTERED = []

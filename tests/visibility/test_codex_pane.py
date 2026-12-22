@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper_dashboard import codex_pane, command
 
+USES = ("queuekeeper_dashboard",)
+
 MINE = "01a26380-d426-7762-bb55-c6e1d512c39d"
 OTHER = "01a26380-d426-7762-bb55-c6e1d512c39e"
 

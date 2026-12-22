@@ -120,6 +120,38 @@ their own. `PluginFixtureTests` in `test_host_isolation` checks in fresh process
 integration bootstrap registers nothing, that each fixture registers what it declares, and that
 import order does not matter.
 
+#### Who owns a test or a helper
+
+A test, a package initializer and a helper under `tests/` may depend on what its owner may, and that holds
+through any chain of helpers: `tests/architecture/test_test_ownership.py` follows each file's imports, wherever
+they are in it, and fails with the file, the chain and what its owner allows. A component may depend on itself,
+the core and what `queuekeeper-workspace.json` says it `requires`. A file's owner comes from where it is and what
+it declares, never from a list of files:
+
+| File | Its owner |
+|---|---|
+| A test or helper in the suite of one component, such as `tests/apple` | That component |
+| A test or initializer in `tests/core` | The core |
+| A helper in `tests/test_support` or another shared folder | What its `USES` or `REGISTERS` names |
+| A test in `tests/visibility`, the suite the features share | The feature its name gives (`test_notify.py`, `test_dashboard_now.py`), else what its `USES` names |
+| A test in `tests/integration` or `tests/architecture` | What the fixtures it imports register, and what its `USES` names |
+| A shared initializer, such as `tests/visibility/__init__.py`, and `tests/host_isolation.py` | The core |
+
+`USES` is a tuple of component names at the module's top level, beyond the core, which every file may use.
+**A new helper declares it**, `USES = ()` for one that needs no plugin:
+
+```python
+USES = ("queuekeeper_mac_desktop",)   # or (), or for a fixture that registers plugins, REGISTERS
+```
+
+A test in `tests/visibility` needs `USES` only when its name gives no feature, or when it composes several:
+`USES = ("queuekeeper_dashboard", "queuekeeper_notify")`. A helper in that suite's own folder declares too.
+The features are those the workspace's `visibility` keys name. **To request an integration fixture**, import it
+from `tests/test_support` as [above](#test-fixtures-and-plugins); name a plugin in an integration module's `USES`
+only to import it without registering it.
+
+The check reads source, so a module loaded from a file or imported in a program a test starts is not seen.
+
 ## Hosted pull-request batches
 
 `hosted_batches.py` extends the PR queue's ordered integration with a journal under the

@@ -25,6 +25,9 @@ import host_isolation
 from host_isolation import stretched
 
 
+USES = ("queuekeeper_mac_desktop",)
+
+
 PHONE = "00008130-001A2C3E0C38001C"
 
 

@@ -8,6 +8,8 @@ import functools
 import importlib.util
 from typing import NamedTuple
 
+USES = ()
+
 PRIVATE, CLI, LOADER = "private", "cli", "loader"
 # A named tuple's methods start with an underscore and are public.
 NAMEDTUPLE = frozenset({"_replace", "_asdict", "_make", "_fields", "_field_defaults"})
