@@ -1,7 +1,8 @@
-"""Preserve effective VoiceOver cursor tracking using a separately qualified observer.
+"""Preserve effective cursor tracking and the independent Utility configuration.
 
 The helper is a standalone executable with read and idempotent set on/off commands.
-Its only successful output is CURSOR TRACKING on/off. Exit 65 reports contradictory
+Its only successful output names its own state: CURSOR TRACKING [CONFIGURED] on/off.
+Exit 65 reports contradictory
 state evidence. The caller owns the normal foreground lease; a recovery owns the exact
 abandoned lease it claimed.
 """
@@ -17,7 +18,7 @@ import subprocess
 import sys
 
 from queuekeeper import config
-from queuekeeper_mac_desktop import reservations
+from queuekeeper_mac_desktop import opened_apps, reservations
 from . import guard, state
 
 
@@ -27,6 +28,9 @@ class RestorationFailed(RuntimeError):
 
 
 FIELD = "cursorTracking"
+CONFIGURED = "cursorTrackingConfigured"
+UTILITY_BUNDLE = "com.apple.VoiceOverUtility"
+UTILITY_PATH = "/System/Applications/Utilities/VoiceOver Utility.app"
 TOKEN = "QUEUEKEEPER_CURSOR_TRACKING_HELPER"
 RECOVERY = "QUEUEKEEPER_CURSOR_TRACKING_RECOVERY"
 CONTRADICTION_EXIT = 65
@@ -52,8 +56,8 @@ def _digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _journal(entry, record):
-    item = entry.get(FIELD)
+def _journal(entry, record, field=FIELD):
+    item = entry.get(field)
     if not isinstance(item, dict) or item.get("identity") != _identity(entry):
         raise reservations.Refused("cursor-tracking journal has no matching foreground lease")
     path = _path(record, item.get("token"))
@@ -72,20 +76,28 @@ def _require_reliable(item):
 
 
 def abandoned_problem(entry):
-    item = entry.get(FIELD)
-    if isinstance(item, dict) and item.get("phase") == "tainted":
+    # Even when the effective detector was contradicted, first recover a pending
+    # configured preference through its separate, independently qualified helper.
+    configured = entry.get(CONFIGURED)
+    if isinstance(configured, dict):
+        if configured.get("phase") == "tainted":
+            return TAINTED
+        if configured.get("phase") == "pending":
+            return None
+    effective = entry.get(FIELD)
+    if isinstance(effective, dict) and effective.get("phase") == "tainted":
         return TAINTED
     return None
 
 
-def check(record=None):
+def check(record=None, *, field=FIELD, utility_pid=None):
     """A helper checks immediately before each foreground action, including recovery."""
     record = record or reservations.Record()
     owner = os.environ.get(reservations.OWNER)
     entry = record.entry(reservations.FOREGROUND) or {}
     if not owner or entry.get("ownerChatID") != owner:
         raise reservations.Refused("cursor-tracking helper has no matching foreground owner")
-    item, _ = _journal(entry, record)
+    item, _ = _journal(entry, record, field)
     _require_reliable(item)
     if os.environ.get(TOKEN) != item["token"]:
         raise reservations.Refused("cursor-tracking helper has no matching authorization")
@@ -96,12 +108,35 @@ def check(record=None):
         reservations.require_foreground(owner, record)
     elif os.environ.get(RECOVERY) != str(recoverer):
         raise reservations.Refused("cursor-tracking helper has no matching recovery claim")
+    if field == CONFIGURED:
+        _check_utility(entry, utility_pid)
+    elif utility_pid is not None:
+        raise reservations.Refused("only the configured helper can check the Utility process")
     return entry
 
 
-def _call(entry, record, arguments, validate, *, runner=subprocess.run):
+def _check_utility(entry, pid):
+    """The unattended foreground run can own a Utility absent at its start."""
+    started = entry.get("runApps")
+    baseline = started.get("before") if isinstance(started, dict) else None
+    if (not reservations.takes_foreground() or not isinstance(baseline, list)
+            or any(app.get("bundle") == UTILITY_BUNDLE for app in baseline)):
+        raise reservations.Refused("the run cannot prove VoiceOver Utility was absent at foreground acquisition")
+    if pid is None:
+        return
+    current = opened_apps.read()
+    utilities = [] if current is None else [app for app in current if app.get("bundle") == UTILITY_BUNDLE]
+    if len(utilities) != 1 or utilities[0].get("pid") != pid or utilities[0].get("path") != UTILITY_PATH:
+        raise reservations.Refused("the exact owned VoiceOver Utility process cannot be verified")
+
+
+def _prefix(field):
+    return "CURSOR TRACKING CONFIGURED" if field == CONFIGURED else "CURSOR TRACKING"
+
+
+def _call(entry, record, arguments, validate, *, runner=subprocess.run, field=FIELD):
     current = validate()
-    item, path = _journal(current, record)
+    item, path = _journal(current, record, field)
     _require_reliable(item)
     toolkit = config.TOOLKIT_ROOT.resolve()
     env = {**os.environ, reservations.OWNER: entry["ownerChatID"], TOKEN: item["token"],
@@ -114,8 +149,8 @@ def _call(entry, record, arguments, validate, *, runner=subprocess.run):
                     timeout=240 if arguments[0] == "set" else 120)
     current = validate()
     if result.returncode == CONTRADICTION_EXIT:
-        _taint(current, record)
-    match = re.fullmatch(r"CURSOR TRACKING (on|off)\n?", result.stdout)
+        _taint(current, record, field)
+    match = re.fullmatch(_prefix(field) + r" (on|off)\n?", result.stdout)
     if result.returncode or not match:
         raise state.UnknownState(f"cursor-tracking helper could not verify state (exit {result.returncode}): "
                                  f"{result.stderr.strip()}")
@@ -124,37 +159,37 @@ def _call(entry, record, arguments, validate, *, runner=subprocess.run):
     return match[1]
 
 
-def _set(entry, record, desired, validate, *, runner=subprocess.run):
-    found = _call(entry, record, ["read"], validate, runner=runner)
+def _set(entry, record, desired, validate, *, runner=subprocess.run, field=FIELD):
+    found = _call(entry, record, ["read"], validate, runner=runner, field=field)
     if found != desired:
-        result = _call(entry, record, ["set", desired], validate, runner=runner)
+        result = _call(entry, record, ["set", desired], validate, runner=runner, field=field)
         if result != desired:
-            _taint(validate(), record)
+            _taint(validate(), record, field)
             raise state.UnknownState("cursor-tracking helper reported the wrong state after set")
-    if _call(entry, record, ["read"], validate, runner=runner) != desired:
-        _taint(validate(), record)
+    if _call(entry, record, ["read"], validate, runner=runner, field=field) != desired:
+        _taint(validate(), record, field)
         raise state.UnknownState("cursor-tracking state did not hold after set")
 
 
-def _update(record, entry, item):
+def _update(record, entry, item, field=FIELD):
     return record.update(reservations.FOREGROUND, owner=entry["ownerChatID"],
-                         revision=entry["revision"], **{FIELD: item})
+                         revision=entry["revision"], **{field: item})
 
 
-def _taint(entry, record):
+def _taint(entry, record, field=FIELD):
     """A contradicted detector cannot establish restoration of its own pending change."""
-    item, _ = _journal(entry, record)
+    item, _ = _journal(entry, record, field)
     if item["phase"] == "pending":
-        updated = _update(record, entry, {**item, "phase": "tainted"})
+        updated = _update(record, entry, {**item, "phase": "tainted"}, field)
         if reservations.recovering(entry) == os.getpid():
             # The recovery claim's revision advances when taint is recorded. Record
             # its failure at that new revision so no later automatic recovery retries it.
             record.recovery_failed(reservations.FOREGROUND, revision=updated["revision"], reason=TAINTED)
 
 
-def _register(record, entry, helper):
-    if FIELD in entry:
-        item, path = _journal(entry, record)
+def _register(record, entry, helper, field=FIELD):
+    if field in entry:
+        item, path = _journal(entry, record, field)
         _require_reliable(item)
         if _digest(helper) != item["sha256"]:
             raise reservations.Refused("cannot replace a cursor-tracking helper during a foreground lease")
@@ -173,10 +208,10 @@ def _register(record, entry, helper):
         stream.write(contents)
     path.chmod(0o700)
     return _update(record, entry, {"identity": _identity(entry), "token": token,
-                                   "sha256": digest, "phase": "reading"})
+                                   "sha256": digest, "phase": "reading"}, field)
 
 
-def _registered(helper, record, runner):
+def _registered(helper, record, runner, field=FIELD):
     owner = os.environ.get(reservations.OWNER)
     entry = reservations.require_foreground(owner, record)
     if not entry.get("activeRun") or state.abandoned_problem(entry) is not None:
@@ -187,50 +222,59 @@ def _registered(helper, record, runner):
         if _identity(current) != identity:
             raise reservations.Refused("cursor-tracking foreground lease changed")
         return current
-    entry = _register(record, entry, Path(helper))
-    item, _ = _journal(entry, record)
+    entry = _register(record, entry, Path(helper), field)
+    item, _ = _journal(entry, record, field)
     observed = None
     if item["phase"] == "reading":
-        observed = _call(entry, record, ["read"], validate, runner=runner)
-        entry = _update(record, validate(), {**item, "original": observed, "phase": "ready"})
+        observed = _call(entry, record, ["read"], validate, runner=runner, field=field)
+        entry = _update(record, validate(), {**item, "original": observed, "phase": "ready"}, field)
     return entry, validate, observed
 
 
-def read_tracking(helper, *, record=None, runner=subprocess.run):
+def read_tracking(helper, *, record=None, runner=subprocess.run, field=FIELD):
     """Read the effective state without changing it, journaling the original on first use."""
     record = record or reservations.Record()
-    entry, validate, observed = _registered(helper, record, runner)
-    return observed if observed is not None else _call(entry, record, ["read"], validate, runner=runner)
+    entry, validate, observed = _registered(helper, record, runner, field)
+    return observed if observed is not None else _call(entry, record, ["read"], validate, runner=runner, field=field)
 
 
-def set_tracking(helper, desired, *, record=None, runner=subprocess.run):
+def set_tracking(helper, desired, *, record=None, runner=subprocess.run, field=FIELD):
     """Capture before the first mutation, and write pending intent before each change."""
     if desired not in ("on", "off"):
         raise ValueError("cursor tracking must be on or off")
     record = record or reservations.Record()
-    entry, validate, _ = _registered(helper, record, runner)
-    item, _ = _journal(entry, record)
-    entry = _update(record, validate(), {**item, "phase": "pending", "desired": desired})
-    _set(entry, record, desired, validate, runner=runner)
+    if field == CONFIGURED:
+        owner = os.environ.get(reservations.OWNER)
+        entry = reservations.require_foreground(owner, record)
+        if (state.abandoned_problem(entry) is not None or entry["voiceOverOriginal"]["enabled"] is not False
+                or state.read(owner, record=record) is not False):
+            raise reservations.Refused("configured tracking changes require original and current VoiceOver off")
+    entry, validate, _ = _registered(helper, record, runner, field)
+    item, _ = _journal(entry, record, field)
+    entry = _update(record, validate(), {**item, "phase": "pending", "desired": desired}, field)
+    _set(entry, record, desired, validate, runner=runner, field=field)
     return desired
 
 
-def restore(entry, *, record, check, said, runner=subprocess.run, recovery=False):
-    if FIELD not in entry:
+def restore(entry, *, record, check, said, runner=subprocess.run, recovery=False, field=FIELD):
+    if field not in entry:
         return []
-    item, _ = _journal(entry, record)
+    item, _ = _journal(entry, record, field)
     _require_reliable(item)
     if item["phase"] != "pending":
         return []
-    # The controlled observer needs VoiceOver enabled. If the child turned it off,
-    # the enclosing existing VoiceOver guard/recovery puts its initial enabled state
-    # back after tracking has been restored.
+    # The effective observer needs VoiceOver enabled; configured mutations began
+    # with VoiceOver off and must restore with it off as well. The enclosing
+    # existing VoiceOver guard restores enablement after tracking is restored.
+    if field == CONFIGURED and entry.get("voiceOverOriginal", {}).get("enabled") is not False:
+        raise RestorationFailed("configured tracking journal has no verified original VoiceOver off")
     lease = state._Claimed(entry, record, check) if recovery else state._lease(entry["ownerChatID"], record)
     with guard.restoring_signals():
-        state._set(lease, True, state._read, state._toggle, restoring=True)
-        _set(entry, record, item["original"], check, runner=runner)
-    said(f"VoiceOver cursor tracking restored to original {item['original']}")
-    return [f"VoiceOver cursor tracking read back as original {item['original']}"]
+        state._set(lease, field == FIELD, state._read, state._toggle, restoring=True)
+        _set(entry, record, item["original"], check, runner=runner, field=field)
+    name = "VoiceOver cursor tracking" if field == FIELD else "VoiceOver Utility configured cursor tracking"
+    said(f"{name} restored to original {item['original']}")
+    return [f"{name} read back as original {item['original']}"]
 
 
 @contextlib.contextmanager
@@ -247,35 +291,43 @@ def preserved(owner, *, record, said, **_options):
         yield
     finally:
         current = record.entry(reservations.FOREGROUND)
-        if current and _identity(current) == identity and FIELD in current:
-            try:
-                item, _ = _journal(current, record)
-                _require_reliable(item)
-                if item["phase"] == "pending":
-                    restore(current, record=record, check=held, said=said)
-                    _update(record, held(), {**item, "phase": "restored"})
-            except BaseException as error:
-                # Retain the lease; the original state and any contradiction remain for recovery.
-                raise RestorationFailed(f"cursor tracking restoration was not verified: {error}") from error
+        if current and _identity(current) == identity:
+            for field in (CONFIGURED, FIELD):
+                if field not in current:
+                    continue
+                try:
+                    item, _ = _journal(current, record, field)
+                    _require_reliable(item)
+                    if item["phase"] == "pending":
+                        restore(current, record=record, check=held, said=said, field=field)
+                        current = _update(record, held(), {**item, "phase": "restored"}, field)
+                except BaseException as error:
+                    # Retain the lease; the original state and any contradiction remain for recovery.
+                    raise RestorationFailed(f"cursor tracking restoration was not verified: {error}") from error
 
 
 def main(arguments, _project):
     parser = argparse.ArgumentParser(prog="qk cursor-tracking")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check", help="authorize one helper action under its exact foreground lease")
-    reader = commands.add_parser("read", help="observe and journal the original without changing tracking")
-    reader.add_argument("--helper", required=True)
-    setter = commands.add_parser("set", help="journal and verify a cursor-tracking change")
-    setter.add_argument("--helper", required=True)
-    setter.add_argument("desired", choices=("on", "off"))
+    for mode in ("", "configured-"):
+        checker = commands.add_parser(mode + "check", help="authorize one helper action under its exact foreground lease")
+        if mode:
+            checker.add_argument("--utility-pid", type=int, help="verify the run owns this Utility process")
+        reader = commands.add_parser(mode + "read", help="observe and journal the original without changing tracking")
+        reader.add_argument("--helper", required=True)
+        setter = commands.add_parser(mode + "set", help="journal and verify a cursor-tracking change")
+        setter.add_argument("--helper", required=True)
+        setter.add_argument("desired", choices=("on", "off"))
     args = parser.parse_args(arguments)
+    field = CONFIGURED if args.command.startswith("configured-") else FIELD
+    operation = args.command.removeprefix("configured-")
     try:
-        if args.command == "check":
-            check()
-        elif args.command == "read":
-            print(f"CURSOR TRACKING {read_tracking(args.helper)}")
+        if operation == "check":
+            check(field=field, utility_pid=getattr(args, "utility_pid", None))
+        elif operation == "read":
+            print(f"{_prefix(field)} {read_tracking(args.helper, field=field)}")
         else:
-            print(f"CURSOR TRACKING {set_tracking(args.helper, args.desired)}")
+            print(f"{_prefix(field)} {set_tracking(args.helper, args.desired, field=field)}")
     except (OSError, subprocess.SubprocessError, RuntimeError, reservations.Refused) as error:
         print(f"cursor tracking: {error}", file=sys.stderr)
         return 1

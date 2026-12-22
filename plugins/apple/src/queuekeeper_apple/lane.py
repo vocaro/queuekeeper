@@ -33,7 +33,14 @@ def preserved_voiceover(owner, *, record, said, voiceover=None):
 def recover_voiceover(entry, *, record, check, said):
     """Put back the VoiceOver state preserved_voiceover recorded for a run whose process is gone
     (foreground.RECOVERIES)."""
-    evidence = cursor_tracking.restore(entry, record=record, check=check, said=said, recovery=True)
+    evidence = cursor_tracking.restore(entry, record=record, check=check, said=said, recovery=True,
+                                       field=cursor_tracking.CONFIGURED)
+    try:
+        evidence += cursor_tracking.restore(entry, record=record, check=check, said=said, recovery=True)
+    except Exception as error:
+        if evidence:
+            raise cursor_tracking.RestorationFailed(f"{'; '.join(evidence)}; effective state unresolved: {error}") from error
+        raise
     return evidence + voiceover_state.recover_abandoned(entry, record=record, check=check, said=said)
 
 
@@ -64,7 +71,7 @@ def register():
     # Each runs tests itself, so one started outside an admission is admitted first (cli.bare_runner).
     plugins.RUNNERS.update({("simulator-tests",), ("xctest",)})
     plugins.COMMANDS.update({
-        "cursor-tracking": ("journal and restore effective macOS VoiceOver cursor tracking", cursor_tracking.main),
+        "cursor-tracking": ("journal and restore effective or configured macOS VoiceOver cursor tracking", cursor_tracking.main),
         "simulator-tests": ("build a scheme's tests once and run them on several members of the project's simulator "
                             "pool side by side: qk simulator-tests --scheme S --runtime R --device T --device T; "
                             "-h for the rest", matrix.main),
