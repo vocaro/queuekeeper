@@ -88,8 +88,8 @@ from queuekeeper import count_history, lane_report, lane_results, plugins, proce
 from queuekeeper.parallel import LANE_VARIABLE, RESULTS_VARIABLE, TAIL, combined, outcome
 from queuekeeper_mobile import shards
 from queuekeeper_mobile.runner import RunBase
-from .. import stale_modules
-from . import pool as simulator_pool, spotlight, voiceover_capture, voiceover_log
+from .. import map_recorder, stale_modules
+from . import pool as simulator_pool, recording, spotlight, voiceover_capture, voiceover_log
 from .pool import DEVICE_TYPE, RUNTIME, qualified
 
 # Seconds simctl boot itself may take; bootstatus has --boot-timeout.
@@ -191,6 +191,9 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
                         "level) from just after its boot until its tests end into KIND.voiceover.log in --logs, beside "
                         "KIND.log; whole by default, about 7 MB a member for three minutes, or with `speech` only the "
                         "entries of its speech requests (SEND req:, OutputRequest:, Action:)")
+    parser.add_argument("--record-map", type=Path, help="record each test unit's coverage in this folder")
+    parser.add_argument("--skip-class", action="append", default=[], metavar="TARGET/UNIT",
+                        help="leave out a test class or suite, repeatable; for a narrowed function-map gate")
     parser.add_argument("--build-only", action="store_true", help="build the tests for the first device and "
                         "test nothing, so that a later run with the same options finds the build up to date; the "
                         "member is taken without erasing or booting it, only to name the build's destination")
@@ -221,6 +224,19 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
                      "--, so a lane whose command runs simulator-tests ends with \"--\"")
     args.passed = argv[split + 1:]
     series_options(args, parser_factory)
+    # qk run appends recorder and selection arguments, including after a lane's own --.
+    if any(word.partition("=")[0] in ("--record-map", "--skip-class") for word in args.passed):
+        map_options = parser_factory(prog="qk simulator-tests", add_help=False, allow_abbrev=False)
+        map_options.add_argument("--record-map", type=Path)
+        map_options.add_argument("--skip-class", action="append", default=[])
+        asked, args.passed = map_options.parse_known_args(args.passed)
+        if args.record_map and asked.record_map: parser.error("give --record-map once")
+        args.record_map = args.record_map or asked.record_map
+        args.skip_class.extend(asked.skip_class)
+    args.passed.extend(f"-skip-testing:{name}" for name in args.skip_class)
+    if args.record_map and (args.shards or args.repeat or args.build_only or args.voiceover
+                            or any(selecting(word) for word in args.passed)):
+        parser.error("--record-map requires an ordinary whole simulator run, without shards, repeat or VoiceOver")
     for name in ("jobs", "build_jobs", "workers", "shards", "boot_timeout", "test_timeout", "test_allowance", "repeat"):
         if getattr(args, name) is not None and getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} needs at least 1")
@@ -870,6 +886,7 @@ class Run(RunBase):
         self.args = args
         self.shards = {}
         self.listing_history = self.listing_problem = None
+        self.listing_verified = False
         self.sharing = getattr(args, "shards", None)
         # A shard can boot and list during later takes, but a failed take must leave every shard untested.
         self.takes_done, self.take_failed = threading.Event(), threading.Event()
@@ -883,6 +900,7 @@ class Run(RunBase):
         self.runner = None
         self.isolated = {}
         self.isolated_selector = None
+        self.recorded = {}
 
     def shut_down_together(self, pool):
         """Ask every member this run holds to shut down at once, before any is released one by one. A stopped run is
@@ -998,6 +1016,8 @@ class Run(RunBase):
         command = ["xcodebuild", *args.xcodebuild_arg, "build-for-testing", "-scheme", args.scheme, *location,
                    "-destination", destination, "-derivedDataPath", str(args.derived_data), "-jobs", str(args.build_jobs),
                    "CODE_SIGNING_ALLOWED=NO", *args.setting]
+        if getattr(args, "record_map", None):
+            command.extend(["-enableCodeCoverage", "YES"])
         if args.xcodegen is not None:
             generated = self.logs / "xcodegen.log"
             self.say(f"GENERATE {args.xcode_project} from {args.xcodegen}; log: {generated}")
@@ -1042,7 +1062,7 @@ class Run(RunBase):
         self.say(f"BUILT {written[-1]} in {round(time.time() - started)}s")
         return written[-1]
 
-    def test(self, kind, device, xctestrun, selection=None):
+    def test(self, kind, device, xctestrun, selection=None, record_unit=None):
         args, log = self.args, self.logs / f"{kind}.log"
         bundle = self.logs / f"{kind}.xcresult"
         # xcodebuild refuses a result bundle path that exists; each run's bundle is new.
@@ -1054,7 +1074,18 @@ class Run(RunBase):
         scratch = self.logs / f"{kind}.derived"
         shutil.rmtree(scratch, ignore_errors=True)
         self.loads[kind] = {"start": resources.one_minute_load(), "end": None}
-        try: return self.run_test(kind, device, xctestrun, log, bundle, scratch, selection)
+        try:
+            result = self.run_test(kind, device, xctestrun, log, bundle, scratch, selection)
+            if record_unit is not None and result:
+                status, executed, skipped, unmeasured, detail = result
+                if status == 1 and not executed and skipped and not unmeasured and detail == f"{kind} ran no tests":
+                    # A class may skip every test in an otherwise passing device run.
+                    result = (0, 0, skipped, [], None)
+                    self.recorded[record_unit] = {"functions": [], "opaque": True}
+                elif status == 0:
+                    self.recorded[record_unit] = recording.read(bundle, scratch,
+                                                                map_recorder.toplevel(str(Path.cwd())), self.say)
+            return result
         finally:
             self.loads[kind]["end"] = resources.one_minute_load()
             shutil.rmtree(scratch, ignore_errors=True)
@@ -1071,7 +1102,7 @@ class Run(RunBase):
         (status, executed, skipped, unmeasured lines, detail) returned, not reported."""
         args = self.args
         workers = ["-parallel-testing-enabled", "YES", "-parallel-testing-worker-count", str(args.workers)] \
-            if args.workers else ["-parallel-testing-enabled", "NO"]
+            if args.workers and not (selection is not None and getattr(args, "record_map", None)) else ["-parallel-testing-enabled", "NO"]
         # The run's -skip-testing arguments stay beside a shard's -only-testing ones, so that a unit above the
         # class level, or a listing that is wrong, still leaves out what the run leaves out (vocaro/queuekeeper#504).
         passed = args.passed if selection is None else [*[a for a in args.passed if not selecting(a)],
@@ -1084,6 +1115,8 @@ class Run(RunBase):
                    "-destination", f"platform=iOS Simulator,id={device.udid}", "-destination-timeout", "600",
                    *workers, *allowance, "-collect-test-diagnostics", "never", "-resultBundlePath", str(bundle),
                    "-derivedDataPath", str(scratch), *passed]
+        if getattr(args, "record_map", None):
+            command.extend(["-enableCodeCoverage", "YES"])
         self.say(f"TEST {kind} ({device.udid}); log: {log}")
         started = time.monotonic()
         shard = kind if selection is not None else None
@@ -1255,6 +1288,7 @@ class Run(RunBase):
             if not self.args.shards:
                 # The diagnostic can be displayed while xcodebuild exits, but still owns this destination.
                 self.listing_done()
+                self.listing_verified = ended == [0] and not data.get("errors")
                 if ended and isinstance(ended[0], (processes.Interrupted, processes.Unconfirmed)):
                     raise ended[0]
             return self.listing
@@ -1351,9 +1385,46 @@ class Run(RunBase):
             xctestrun = built.result()
             if xctestrun is None:
                 return self.finish(kind, 1, "not tested: the build failed")
-            self.test(kind, device, xctestrun)
+            if getattr(self.args, "record_map", None) and kind == self.args.device[0]:
+                self.record_device(kind, device, xctestrun)
+            else:
+                self.test(kind, device, xctestrun)
         finally:
             if stream is not None: self.stream_ended(kind, stream)
+
+    def record_device(self, kind, device, xctestrun):
+        """Run each enumerated class or suite in its own Xcode invocation on the first device."""
+        tests, partial = self.listed(device, xctestrun)
+        if not self.listing_verified or not tests or any("/" not in test for test in tests):
+            self.say("RECORD: no reliable test listing; running the whole device without a map")
+            self.test(kind, device, xctestrun)
+            return
+        units = {}
+        for test in tests:
+            units.setdefault(unit(test), []).append(test)
+        results = []
+        for index, (name, members) in enumerate(sorted(units.items())):
+            label = f"{kind}-record-{index:04d}"
+            selection = [f"-only-testing:{test}" for test in members] if name in partial else [f"-only-testing:{name}"]
+            results.append(self.test(label, device, xctestrun, selection, record_unit=name))
+        status = combined([result[0] for result in results])
+        executed, skipped = sum(result[1] for result in results), sum(result[2] for result in results)
+        unmeasured = [line for result in results for line in result[3]]
+        problems = [result[4] for result in results if result[4]]
+        if executed + skipped < len(tests):
+            self.recorded.clear()
+            problems.append("recorded fewer tests than Xcode enumerated")
+            if status == 0: status = lane_results.UNMEASURED
+        if unmeasured and status == 0: status = lane_results.UNMEASURED
+        if not executed and status == 0:
+            status = 1
+            problems.append("no tests ran")
+        failed = sum((self.tallies.get(f"{kind}-record-{index:04d}") or {}).get("failed", 0)
+                     for index in range(len(units)))
+        detail = f"Executed {executed} tests, {skipped} skipped, {failed} failed in {len(units)} recorded units"
+        self.tallies[kind] = tally(status, executed, skipped, len(unmeasured), failed)
+        self.finish(kind, status, detail + (f"; {'; '.join(problems)}" if problems else ""))
+        if unmeasured: self.say(*unmeasured)
 
     def stream_ended(self, kind, stream):
         """End a member's VoiceOver log however its run ended, before the member goes back, and say what it kept.
@@ -1659,12 +1730,16 @@ def series(run, pool, args, kinds):
 def main(argv, project=None):
     args = parse(argv)
     name = args.pool or simulator_pool.running(project)
+    if args.record_map: args.record_map = args.record_map.resolve()
     if args.directory is not None: os.chdir(args.directory)
     if not name:
         print("queuekeeper simulator-tests: name the simulator pool with --pool, or in queuekeeper.json's simulatorPool",
               file=sys.stderr)
         return 2
     run = Run(args)
+    if args.record_map:
+        args.record_map.mkdir(parents=True, exist_ok=True)
+        (args.record_map / recording.MANIFEST).unlink(missing_ok=True)
     if args.voiceover:
         # Before any member is taken: a run that cannot capture would hold them, boot them and build for nothing.
         try: run.runner = voiceover_capture.chosen(args.passed)
@@ -1732,6 +1807,8 @@ def main(argv, project=None):
         print(f"queuekeeper simulator-tests: {error}", file=sys.stderr)
         return 1
     status = combined([run.results.get(kind, 1) for kind in kinds])
+    if status == 0 and args.record_map and run.recorded:
+        (args.record_map / recording.MANIFEST).write_text(json.dumps(run.recorded) + "\n")
     print(f"Simulator tests (wall-clock {round(time.monotonic() - started)}s, "
           f"{args.jobs or len(kinds)} at a time): " + ", ".join(f"{kind} {outcome(run.results.get(kind, 1))}"
                                                                  for kind in kinds), flush=True)

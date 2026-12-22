@@ -7,4 +7,4 @@ final class SmokeXCTests: XCTestCase {
     func testDoubling() { XCTAssertEqual(doubled(2), 4) }
 }
 
-@Test func doublingInSwiftTesting() { #expect(doubled(3) == 6) }
+@Test func triplingInSwiftTesting() { #expect(tripled(3) == 9) }

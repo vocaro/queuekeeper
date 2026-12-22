@@ -126,6 +126,33 @@ class AppleRecorder(plugins.Recorder):
         return [word for name in skip for word in ("--skip-class", name)]
 
 
+class SimulatorRecorder(plugins.Recorder):
+    """Record an ordinary simulator matrix on its first device, using Xcode coverage."""
+    def records(self, lane):
+        command = lane.get("command") if isinstance(lane, dict) else None
+        return config.queuekeeper_at(command, "simulator-tests") is not None and not any(
+            word.partition("=")[0] in {"--record-map", "--skip-class", "--shards", "--repeat", "--build-only", "--voiceover"}
+            or word.startswith(("-only-testing", "-skip-testing")) for word in command)
+
+    def arguments(self, lane, results):
+        return ["--record-map", str(Path(results) / FOLDER)]
+
+    def read(self, lane, results):
+        from .simulators.recording import MANIFEST
+        try:
+            return json.loads((Path(results) / FOLDER / MANIFEST).read_text())
+        except OSError:
+            return None
+
+    def runs_whole(self, path):
+        return runs_whole(path)
+
+    def selection(self, lane, run, skip):
+        return [word for name in skip for word in ("--skip-class", name)]
+
+
 def register():
     if not any(isinstance(each, AppleRecorder) for each in plugins.TEST_RECORDERS):
         plugins.TEST_RECORDERS.append(AppleRecorder())
+    if not any(isinstance(each, SimulatorRecorder) for each in plugins.TEST_RECORDERS):
+        plugins.TEST_RECORDERS.append(SimulatorRecorder())

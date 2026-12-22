@@ -809,6 +809,47 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertIn("TOOK Project iPhone 17 Pro 1", output)
         self.assert_every_device_returned()
 
+    def test_recording_runs_each_unit_on_the_first_device_and_keeps_other_devices_whole(self):
+        names = ["T/A/testA()", "T/A/testB()", "T/B/testC()"]
+        folder = self.root / "map"
+        status, output = self.run_matrix("--", "--record-map", str(folder), FAKE_TESTS=json.dumps(names))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(lane_results.executed_tests(output), 6, output)
+        calls = self.calls()
+        build = next(call for call in calls if call[0] == "build-for-testing")
+        self.assertEqual(build[-2:], ["-enableCodeCoverage", "YES"])
+        runs = [call for call in calls if call[0] == "test-without-building" and "-enumerate-tests" not in call]
+        selectors = sorted([word for word in call if word.startswith("-only-testing:")] for call in runs)
+        self.assertEqual(selectors, [[], ["-only-testing:T/A"], ["-only-testing:T/B"]])
+        # The fake Xcode has no coverage output. Each unit is opaque, so no test can be omitted using this map.
+        self.assertEqual(json.loads((folder / "simulator-classes.json").read_text()),
+                         {name: {"functions": [], "opaque": True} for name in ("T/A", "T/B")})
+        self.assert_every_device_returned()
+
+    def test_narrowing_skips_the_named_test_unit_on_every_device(self):
+        names = ["T/A/testA()", "T/B/testB()", "T/C/testC()"]
+        status, output = self.run_matrix("--skip-class", "T/A", "--", "--skip-class", "T/B",
+                                         FAKE_TESTS=json.dumps(names))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(lane_results.executed_tests(output), 2, output)
+        runs = [call for call in self.calls() if call[0] == "test-without-building"]
+        self.assertEqual(len(runs), 2)
+        for call in runs:
+            self.assertIn("-skip-testing:T/A", call)
+            self.assertIn("-skip-testing:T/B", call)
+            self.assertNotIn("--skip-class", call)
+
+    def test_recording_falls_back_to_whole_if_enumeration_fails_after_listing(self):
+        names = ["T/A/testA()", "T/B/testB()"]
+        folder = self.root / "map"
+        status, output = self.run_matrix("--record-map", str(folder), FAKE_TESTS=json.dumps(names),
+                                         FAKE_ENUMERATE_FAIL="after-listing")
+        self.assertEqual(status, 0, output)
+        self.assertIn("running the whole device without a map", output)
+        self.assertEqual(lane_results.executed_tests(output), 4, output)
+        self.assertFalse((folder / "simulator-classes.json").exists())
+        self.assert_every_device_returned()
+
     def test_xcodebuild_options_go_only_to_the_build_in_the_order_given(self):
         options = ["-clonedSourcePackagesDirPath", "Shared packages", "-disableAutomaticPackageResolution",
                    "-onlyUsePackageVersionsFromResolvedFile", "-packageCachePath", ""]
