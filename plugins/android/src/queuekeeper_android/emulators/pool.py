@@ -61,7 +61,7 @@ REAP_STOP_SECONDS = 10
 ADB_SERVER_OVERRIDES = ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT")
 # The retention policy (owner's decision on vocaro/queuekeeper#245, 2026-11-24): delete a member unused for
 # unusedDays, never the pool's last template, only on a Mac whose inventory reads as verified, recording every
-# deletion. It is off until the project's emulatorRetention.deleteUnused turns it on (settings.py).
+# deletion. After live farm qualification it is on unless emulatorRetention.deleteUnused turns it off.
 # A member's files may still settle a moment after its recorded release; a later change is a use outside the record.
 SETTLE = timedelta(minutes=5)
 # The deletion record, beside the AVD folder: one JSON line before each deletion and one after it.
@@ -72,7 +72,7 @@ RETENTION_OWNER = "emulator-pool retention"
 @dataclass(frozen=True)
 class Retention:
     """Whether the retention policy deletes, and after how many days unused."""
-    delete: bool = False
+    delete: bool = settings.DELETE_UNUSED
     unused_days: int = settings.UNUSED_DAYS
 
 
@@ -90,8 +90,13 @@ def configured(root):
 
 
 def configured_retention(root):
-    """The retention policy a project's queuekeeper.json sets: off and 14 days when it sets none."""
-    value = settings.retention(_project(root))
+    """The project's policy, on and 14 days by default; an unreadable policy must not permit deletion."""
+    try:
+        config = json.loads((Path(root) / "queuekeeper.json").read_text())
+    except FileNotFoundError:
+        config = {}
+    if not isinstance(config, dict): raise ValueError("queuekeeper.json must hold an object")
+    value = settings.retention(config)
     return Retention(value["deleteUnused"], value["unusedDays"])
 
 
@@ -770,8 +775,8 @@ def main(argv, project=None):
     if args.action == "reap" and args.farm and not args.dry_run:
         reap.error("--farm requires --dry-run")
     try:
-        root = Path.cwd() if configured(Path.cwd()) else project
-        pool = Pool(args.pool, args.owner, retention=configured_retention(root) if root else Retention())
+        root = Path.cwd() if configured(Path.cwd()) else project or Path.cwd()
+        pool = Pool(args.pool, args.owner, retention=configured_retention(root))
         if args.action == "list":
             for line in pool.status(): print(line)
         elif args.action == "template":
