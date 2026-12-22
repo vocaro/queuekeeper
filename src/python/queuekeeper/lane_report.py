@@ -10,6 +10,9 @@ lane is passed only when it ran and returned 0, and a lane whose log counts no t
 It also gives the load of the Mac the lane ran on over its run, which the receipt keeps (RunLoad, load_line;
 vocaro/queuekeeper#133).
 
+A runner that writes lane-result records (lane_record) has its counts and failing tests read from them, whatever its
+log says of them; the log is read for the rest, and for a lane with no record.
+
 The lines go to stderr with queuekeeper's other notes, after stdout is flushed, so that they are last however the two are
 joined. They begin `qk run LANE:` or are indented, and quote no line of a test's own, since a lane's log is read
 again by what runs it: the merge queue's log, lane_results.counted and failure_records read none of them as a result. A
@@ -29,7 +32,7 @@ import sys
 import threading
 import time
 
-from . import lane_results, remote, resources, sandbox
+from . import lane_record, lane_results, remote, resources, sandbox
 from .config import queuekeeper_at
 
 # The failing tests a summary names; the rest are in its failures.txt or log.
@@ -154,6 +157,38 @@ def counts(text):
             "ran": ran + errors - skipped}
 
 
+def record_counts(measured):
+    """counts() of a run with lane-result records (lane_record.Measured): the records' tests and what its log counts
+    besides them. Without a record it is the log's."""
+    if not measured.records: return counts(measured.residual)
+    total, rest = measured.totals, counts(measured.residual)
+    if rest is None:
+        rest = {"passed": 0, "failed": 0, "skipped": 0, "unmeasured": unmeasured_count(measured.residual), "ran": 0}
+    passed, failed = (None if rest[key] is None else rest[key] + total[key] for key in ("passed", "failed"))
+    found = {"passed": passed, "failed": failed, "skipped": rest["skipped"] + total["skipped"],
+             "unmeasured": rest["unmeasured"] + total["unmeasured"],
+             "ran": rest["ran"] + total["passed"] + total["failed"]}
+    return found if found["ran"] or found["skipped"] or found["unmeasured"] or failed is None else None
+
+
+def recorded_tests(measured):
+    """The failed tests a run's lane-result records name, as (name, FILE:LINE or None)."""
+    def one_line(said):
+        # A name is printed on a summary's line, where a newline could begin what reads as another summary.
+        return None if said is None else " ".join(said.split())
+    return [(one_line(test["name"]), one_line(test.get("location")))
+            for record in measured.records for test in record.get("failures", [])]
+
+
+def outcome_lines(text):
+    """The lines of a log that state a count or a test's outcome."""
+    patterns = (lane_results.EXECUTED, lane_results.SWIFT_TESTING_RUN, lane_results.SWIFT_TESTING_SKIP,
+                lane_results.RAN, lane_results.PYTEST_SUMMARY, lane_results.CARGO_TEST_RESULT,
+                lane_results.UNMEASURED_TEST, KEPT_XCODE_TOTAL, XCTEST_FAILED, SWIFT_TESTING_FAILED, UNITTEST_FAILED,
+                PYTEST_FAILED)
+    return [line for line in text.splitlines() if any(pattern.search(line) for pattern in patterns)]
+
+
 def pytest_failing(text):
     """Report pytest node IDs, or the displayed headings with unambiguous traceback locations."""
     first = 0
@@ -197,11 +232,13 @@ def failing(text):
     return list(found.items())
 
 
-def before_tests(text):
+def before_tests(text, results=None):
     """The last line of a failed run's log that says what failed, when the log shows that no test started: it counts
     no test, names no failing or unmeasured test, and has no line in which a test, suite or session started or a
     process crashed (STARTED). None when a test may have run, or when no line says what failed, as a run whose tests
-    crashed before printing counts can leave neither. queuekeeper's own lines are not quoted."""
+    crashed before printing counts can leave neither. queuekeeper's own lines are not quoted. None too when the
+    lane-result records under results, the run's, show a test."""
+    if results is not None and lane_record.measure(text, results).evidence: return None
     if lane_results.counted(text) is not None or lane_results.unmeasured_tests(text) or failing(text) or STARTED.search(text):
         return None
     errors = [line.strip() for line in ERROR_LINE.findall(text) if not line.startswith("queuekeeper:")]
@@ -254,20 +291,28 @@ def unfinished(results):
     return list(dict.fromkeys(names))
 
 
-def recorded_failing(kept):
-    """Each failing test the records name, once, as (name, FILE:LINE or None). A test's name differs among a record's
-    lists, as Class/test() and Module.Class/test, so its last two parts identify it."""
+def merged(named):
+    """Each test in named, (name, FILE:LINE or None) pairs, once. A test's name differs among a record's lists, as
+    Class/test() and Module.Class/test, so its last two parts identify it."""
     found = {}
-    def add(name, place):
+    for name, place in named:
         key = ".".join(re.split(r"[./]", name.replace("()", ""))[-2:])
         if key not in found or (found[key][1] is None and place): found[key] = (found[key][0] if key in found else name, place)
+    return list(found.values())
+
+
+def recorded_failing(kept):
+    """Each failing test the failure records name, once (merged), as (name, FILE:LINE or None)."""
+    found = []
+    def add(name, place):
+        found.append((name, place))
     for _path, record in kept:
         for test in record.get("failedTests") or []:
             add(test["test"], next((f"{item['file']}:{item['line']}" for item in test.get("failures") or []
                                     if item.get("file")), None))
         for item in record.get("logged") or []: add(item["test"], f"{item['file']}:{item['line']}")
         for name in record.get("failingTests") or []: add(name, None)
-    return list(found.values())
+    return merged(found)
 
 
 def recorded_assertions(kept):
@@ -667,27 +712,47 @@ class Report:
         texts = {name: path.read_text(errors="replace") if path.is_file() else "" for name, path in logs.items()}
         kept = records(directory / "results")
         joined = "\n".join(texts.values())
+        # Each log with its lane-result records, a group's lane's from its own folder of results/.
+        own = {name: directory / "results" if self.group is None else directory / "results" / name for name in texts}
+        measures = {name: lane_record.measure(text, own[name]) for name, text in texts.items()}
+        live = any(found.records or found.problems for found in measures.values())
+        recorded = live or any(found.superseded for found in measures.values())
+        # What names a failing test besides the failure records: with lane-result records, those, and the log only
+        # where it counts a failure of its own.
+        def named_in(name):
+            found = measures[name]
+            if not found.records: return failing(found.residual if found.superseded else texts[name])
+            rest = counts(found.residual)
+            return recorded_tests(found) + (failing(found.residual) if rest and rest["failed"] != 0 else [])
+        def said_failing():
+            return merged(test for name in texts for test in named_in(name)) if recorded else failing(joined)
         # qk run's status for a lane that stopped before its tests, which a command can also exit with itself.
-        quoted = before_tests(joined) if verdict == "failed" and status == lane_results.BEFORE_TESTS and self.group is None \
+        quoted = before_tests(joined, directory / "results") if verdict == "failed" and status == lane_results.BEFORE_TESTS and self.group is None \
             and not kept else None
         if quoted is not None:
             lines[0] = f"qk run {self.lane}: failed before any test ran{ending}, {where}"
             lines.append(f"  tests: none ran; the last error in its log: {quoted}")
         elif self.complete:
-            parts = {name: counts(text) for name, text in texts.items()}
+            parts = {name: record_counts(found) for name, found in measures.items()}
+            # Where records count, a lane without them is filled in from its own kept device results alone.
+            for name in (texts if live and self.group is not None else ()):
+                if measures[name].records: continue
+                kept_there = device_counts(own[name])
+                if kept_there and (parts[name] is None or kept_there["ran"] > parts[name]["ran"]): parts[name] = kept_there
             present = [part for part in parts.values() if part]
             found = combined(present, status if known else None)
             # A log that quotes the end of one device's log leaves the other devices out and may not tell failed from
             # passed; the devices' kept results hold every test (vocaro/queuekeeper#548).
-            devices = device_counts(directory / "results")
+            devices = None if live else device_counts(directory / "results")
             if devices and (found is None or devices["ran"] > found["ran"]
                             or (self.group is None and not found["failed"] and devices["failed"])): found = devices
-            found = found or recorded_counts(kept)
+            found = found or (None if live else recorded_counts(kept))
             # A summary never says 0 failed beside the failing tests it names.
-            if found and verdict == "failed" and found["failed"] == 0 and (recorded_failing(kept) or failing(joined)):
+            if found and verdict == "failed" and found["failed"] == 0 and (recorded_failing(kept) or said_failing()):
                 found = {**found, "failed": None, "passed": None}
             absent = [name for name, part in parts.items() if part is None] if present and self.group else ()
-            lines.append(f"  tests: {said_tests(found, sum(map(unmeasured_count, texts.values())), absent)}")
+            unmeasured = sum(found.totals["unmeasured"] + unmeasured_count(found.residual) for found in measures.values())
+            lines.append(f"  tests: {said_tests(found, unmeasured, absent)}")
         else:
             lines.append("  tests: no counts, as the run did not finish and its log is incomplete")
         outcomes = self.lane_outcomes(directory) if self.group is not None else None
@@ -702,16 +767,26 @@ class Report:
         if verdict == "passed" and isinstance(timeout_warning, str): lines.append(f"  warning: {timeout_warning}")
         if toolkit: lines.append(toolkit)
         if why: lines.append(f"  why: {why}")
+        gaps = [gap for found in measures.values() for gap in found.gaps]
+        lines += [f"  incomplete evidence: {gap}" for gap in gaps[:SHOWN]]
+        if len(gaps) > SHOWN: lines.append(f"  incomplete evidence: {len(gaps) - SHOWN} more")
         names = []
         if verdict != "passed":
             names = recorded_failing(kept)
-            if outcomes is not None and names:
+            if recorded:
+                # A lane's kept failure records say nothing about another lane's lane-result records.
+                with_kept = {name for name in texts
+                             if any(path.is_relative_to(own[name]) for path, _ in kept)}
+                names = merged([*(test for name in texts
+                                  if measures[name].records or name not in with_kept for test in named_in(name)),
+                                *names])
+            elif outcomes is not None and names:
                 # A simulator member's kept results say nothing about the group's other failed members.
                 recorded_members = {path.relative_to(directory / "results").parts[0] for path, _ in kept}
                 for name in outcomes["failed"]:
                     if name not in recorded_members: names.extend(failing(texts[name]))
                 names = list(dict.fromkeys(names))
-            if not names: names = failing(joined)
+            if not names: names = said_failing()
         lines += [failed_line(name, place) for name, place in names[:SHOWN]]
         if len(names) > SHOWN: lines.append(f"  ... and {len(names) - SHOWN} more")
         cut_off = unfinished(directory / "results") if verdict != "passed" else []
@@ -725,7 +800,8 @@ class Report:
         # The command's own last words, when they are all the run left: nothing here counts or names a test, and
         # queuekeeper gives no reason of its own (vocaro/queuekeeper#137).
         if known and verdict in ("failed", "unmeasured") and self.group is None and self.complete and quoted is None \
-                and not why and not names and not cut_off and not kept and counts(joined) is None and not unmeasured_count(joined):
+                and not why and not names and not cut_off and not kept and not recorded and counts(joined) is None \
+                and not unmeasured_count(joined):
             said = own_output(joined, verdict == "unmeasured")
             if said: lines += [OUTPUT_HEAD, *(f"    {line}" for line in said)]
         if verdict != "passed": lines += unreached_lines(directory, self.lane, self.group)

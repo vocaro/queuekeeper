@@ -1,6 +1,7 @@
 """What a lane's run reports: its exit statuses, and the tests its log counts as run, skipped and unmeasured.
 
-It reads unittest, pytest, cargo test, XCTest and Swift Testing logs."""
+It reads unittest, pytest, cargo test, XCTest and Swift Testing logs. A runner that writes lane-result records
+(lane_record) is read from them; its log is read for the rest."""
 import re
 
 
@@ -179,8 +180,12 @@ def skip_evidence(text, skipped):
 
 
 def require_tests(text, minimum=1, expected=None):
-    observed = executed_tests(text)
-    skipped = skipped_tests(text)
+    return require_counted(counted(text), minimum, expected)
+
+
+def require_counted(found, minimum=1, expected=None):
+    """require_tests of counts already read, as counted gives them."""
+    observed, skipped = (None, 0) if found is None else (found[0] - found[1], found[1])
     # Skipped tests ran nothing, so they count toward no minimum.
     beside = f" ({skipped} skipped, which do not count)" if skipped else ""
     if expected is not None and observed != expected:

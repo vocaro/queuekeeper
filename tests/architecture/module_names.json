@@ -50,6 +50,7 @@
     "queuekeeper.landing_proofs",
     "queuekeeper.lane_coverage",
     "queuekeeper.lane_progress",
+    "queuekeeper.lane_record",
     "queuekeeper.lane_report",
     "queuekeeper.lane_results",
     "queuekeeper.lane_timing",

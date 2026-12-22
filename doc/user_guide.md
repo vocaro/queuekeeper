@@ -2006,6 +2006,10 @@ Queuekeeper reads executed and skipped test counts from XCTest, Swift Testing, u
 count toward a floor. For `cargo test`, each test binary's `test result:` line counts,
 documentation tests among them: its passed and failed tests are executed, its ignored tests are
 skipped, and tests a name filter left out count for neither. `cargo nextest` output is not read.
+A test runner that writes [lane-result records](developer_guide.md#the-lane-result-record) is read
+from them instead for what it ran, whatever its log says of the same tests. A record of the lane's
+own that is incomplete, unreadable, or holds an unmeasured or a failed test leaves a run that exited
+0 unmeasured.
 With no number in `queuekeeper.json`:
 
 - **A run that reports a count must run at least one test.** One whose every test skipped fails.
