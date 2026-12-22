@@ -162,6 +162,26 @@ only to import it without registering it.
 
 The check reads source, so a module loaded from a file or imported in a program a test starts is not seen.
 
+#### Dispatch tests
+
+`tests/integration/test_remote.py` and the `test_remote_*.py` modules beside it run the real `qk` against a fake
+other Mac: a home directory behind a stand-in `ssh`. Each module holds one behavior's class, so that one behavior
+can be run by itself, and each sets `shard_by = "test"`. Their classes subclass `RemoteCase` in
+[tests/test_support/remote_farm.py](../tests/test_support/remote_farm.py), which makes the fake Macs and the project
+they work on. Put a new test in the class of the behavior it checks. A helper that only that class uses goes in the
+class; one that several use goes in `remote_farm.py`, which every dispatch class reaches.
+
+`RemoteCase` also commits a copy of this toolkit for each test, which is what a dispatch sends and most of what its
+setup costs. A test needs that copy when it dispatches: when the other Mac runs the sent launcher, a push or a
+snapshot carries the toolkit, or a checkout slot, a connection or a receipt there is what the test looks at. A test that
+reads only this Mac, or that patches the call that would send, is marked `@without_toolkit`. Its toolkit is then a
+folder that is not there, so a test marked wrongly fails when it sends rather than sends this checkout.
+
+A [function map](#narrowing-a-gate-by-a-function-map) still chooses all of these classes for a change to the toolkit's
+source: copying the toolkit reads every file of it, and a child the recorder cannot follow (`-I`, or an environment of
+its own) marks its class opaque. Both are conservative, since the fake Mac runs the copy, whose functions the map does
+not see.
+
 ## Hosted pull-request batches
 
 `hosted_batches.py` extends the PR queue's ordered integration with a journal under the

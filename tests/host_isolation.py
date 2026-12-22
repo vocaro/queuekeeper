@@ -516,7 +516,8 @@ INHERITED = {
                   "that a test's Python child imports the same code",
     "PYTHONPYCACHEPREFIX": "a dispatch names the farm Mac's bytecode cache (offload_host.bytecode_aside) for the work it "
                            "runs, a gate among it, so that no __pycache__ is left in the checkout it placed; it changes "
-                           "no result, and a test that checks where bytecode goes clears it itself, as test_remote does",
+                           "no result, and a test that checks where bytecode goes clears it itself, as "
+                           "test_support.remote_farm does",
     **dict.fromkeys(("HEAVY_SLOTS", "HEAVY_SLOTS_MAX", "HEAVY_SETTLE_SECONDS", "HEAVY_QUIET_LIMIT",
                      "HEAVY_POLL_SECONDS", "HEAVY_RECOVER_SECONDS", "HEAVY_PLACE_SECONDS"), OWNER_LIMIT),
     **dict.fromkeys(("QUEUEKEEPER_APP_STORE", "QUEUEKEEPER_SCREEN_IOREG", "QUEUEKEEPER_JACOCO_CLI"), OWNER_PATH),

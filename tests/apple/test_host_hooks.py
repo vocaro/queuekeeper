@@ -1,6 +1,6 @@
 """What the Apple plugin gives the core's host program (queuekeeper_apple.host_hooks): the Xcode a dispatch matches,
 and the reaper of simulators that another Mac's program runs as part of itself (vocaro/queuekeeper#156). The core runs
-no Xcode or simulator tool of its own; tests/integration/test_remote.py's dispatch tests run these end to end."""
+no Xcode or simulator tool of its own; the integration.test_remote modules' dispatch tests run these end to end."""
 import json
 import os
 from pathlib import Path
