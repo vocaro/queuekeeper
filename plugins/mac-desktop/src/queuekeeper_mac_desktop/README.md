@@ -21,7 +21,8 @@ Queuekeeper's own providers of isolated environments: the clean-user account ada
 virtual machine adapter and setup programs. No project registers those or can replace them.
 Queuekeeper finds them by where it is itself installed, before it loads any project's plugins
 ([trusted providers](../../../../doc/developer_guide.md#trusted-providers)). A Queuekeeper without
-this package still runs ordinary lanes.
+this package still runs ordinary lanes. Preparing and qualifying the Macs that host them is in the
+[isolation operator guide](../../../../doc/isolation_operator_guide.md).
 
 ## What it handles
 

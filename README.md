@@ -300,6 +300,8 @@ key loads the core alone.
   farm, the agent interface, notifications and the dashboard, and troubleshooting.
 - **[Developer guide](doc/developer_guide.md)**: how Queuekeeper works inside, the goals behind its
   scheduling, writing a visibility feature, and an index of the detailed reference guides.
+- **[Isolation operator guide](doc/isolation_operator_guide.md)**: preparing and qualifying the Macs
+  that run isolated lanes, with its [qualification evidence](doc/isolation_qualification.md) kept apart.
 - **[Related tools](doc/related_tools.md)**: how Queuekeeper compares with other merge queues.
 - **[Contributing](CONTRIBUTING.md)** and **[security](SECURITY.md)**: reporting problems and
   sending changes.
