@@ -1466,6 +1466,12 @@ reach, and `qk emulator-tests` hands them to the runner as `-e notClass`, joined
 class that could not be traced always runs. A package or build file the map cannot place (see above) runs the whole
 lane. `--skip-class` takes no `--record-coverage`, and the same fallbacks and partial gate apply as for `qk unittest`.
 
+For Gradle JVM unit tests, use `qk gradle-tests` in a lane with `testMap`. It defaults to the configured Android
+module and variant's unit-test task; `--task :lib:test` selects a different JVM `Test` task. A whole run first executes
+the ordinary suite, then records each discovered class in a separate Gradle invocation using JaCoCo. Narrowed runs
+exclude classes using Gradle's test filter, so new classes still run. Resource and build changes run the whole lane,
+including for Robolectric. If a class's coverage is missing or cannot be matched to compiled code, it always runs.
+
 **Swift lanes narrow the same way** (vocaro/queuekeeper#491). A lane whose command is `qk xctest` and
 that sets `testMap` records by the Apple plugin, with the same keep, limit, fallbacks and partial gate:
 

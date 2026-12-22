@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -81,6 +82,40 @@ class Judging(unittest.TestCase):
         emulator_tests.report(root, lines.append)
         self.assertIn("pixel_8: no test outcomes recorded", lines)
         self.assertIn("pixel_8: 0 passed, 0 failed, 0 skipped, 0 unmeasured (adb exit status unavailable)", lines)
+
+
+class Recording(unittest.TestCase):
+    def test_a_missing_coverage_file_does_not_become_execution_data(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            args = SimpleNamespace(logs=root, record_coverage=root / "coverage", android={})
+            run = emulator_tests.Run(args, root)
+            run.targets["emulator-5554"] = "com.example"
+            lease = SimpleNamespace(key="pixel", serial="emulator-5554")
+
+            def instrument(*args, log, extra, **kwargs):
+                self.assertEqual(extra["coverageFile"], "/data/data/com.example/qk-0000.ec")
+                log.write_text("test")
+                return run_of("passed"), 0
+
+            def adb(arguments, **kwargs):
+                if arguments[0] == "shell":
+                    self.assertEqual(arguments, ["shell", "run-as", "com.example", "rm", "-f", "qk-0000.ec"])
+                    return SimpleNamespace(returncode=0)
+                self.assertEqual(arguments, ["exec-out", "run-as", "com.example", "cat", "qk-0000.ec"])
+                return SimpleNamespace(stdout=b"cat: qk-0000.ec: No such file or directory")
+
+            def result(kind, *args):
+                run.statuses[kind] = 0
+
+            with patch.object(run, "listed", return_value=["com.example.Test"]), \
+                    patch.object(run, "instrument", side_effect=instrument), \
+                    patch.object(emulator_tests.adb, "run", side_effect=adb), \
+                    patch.object(run, "result", side_effect=result), \
+                    patch.object(emulator_tests.coverage, "classfile_folders", return_value=[]):
+                run.record("pixel", lease, "package", "runner")
+            self.assertEqual(run.recorded["classes"], {"com.example.Test": None})
+            self.assertFalse((args.record_coverage / "0000.ec").exists())
 
 
 class Plans(unittest.TestCase):

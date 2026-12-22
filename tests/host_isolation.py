@@ -143,6 +143,8 @@ os.environ.pop("QUEUEKEEPER_LANE_PROGRESS_RUN", None)
 os.environ.pop("QUEUEKEEPER_MERGE_QUEUE_ROUND", None)
 # Nor does a lane a test runs say it ran the tests a function map chose, as the queue's gate does (function_map.SELECTION_VARIABLE).
 os.environ.pop("QUEUEKEEPER_TEST_SELECTION", None)
+# A Gradle recording command names its own per-class options file.
+os.environ.pop("QUEUEKEEPER_GRADLE_TESTS_OPTIONS", None)
 os.environ.pop("QUEUEKEEPER_CHECKOUTS_DIR", None)
 # Nor does a lane a test runs write into what the enclosing lane set up for its own command: its results/, whose fixture
 # files then read as the gate's own failures and per-test results, the checkout whose module

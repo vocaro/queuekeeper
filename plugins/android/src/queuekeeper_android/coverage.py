@@ -5,6 +5,7 @@ A lane that sets testMap and runs `qk emulator-tests` records. The core adds `--
 the run builds the app with coverage on (emulator_tests.coverage_script), runs each test class in an instrumentation of
 its own with `-e coverage true`, which leaves one JaCoCo execution file for the class, and pulls each file into
 FOLDER with a `recording.json` that names the files, the class files they were recorded against and the checkout.
+A lane running `qk gradle-tests` uses the same manifest, produced by a Gradle JVM Test task.
 
 `read` turns that into the map. JaCoCo's command line (`jacococli.jar report --xml`) says which methods of which
 classes each execution file covered. It does not say where a method ends, so each covered method's lines come from its
@@ -25,8 +26,10 @@ import re
 import struct
 import subprocess
 import xml.etree.ElementTree as ET
+import zipfile
 
 from queuekeeper import plugins
+from . import sdk
 
 FOLDER = "android-coverage"
 MANIFEST = "recording.json"
@@ -169,10 +172,14 @@ def jacoco_cli():
 
 def report(cli, execution, classfiles, destination):
     """Write JaCoCo's XML report of one execution file against classfiles, a list of folders, to destination."""
-    command = ["java", "-jar", str(cli), "report", str(execution), "--xml", str(destination)]
+    java_home = sdk.java_home()
+    java = str(Path(java_home) / "bin/java") if java_home else "java"
+    command = [java, "-jar", str(cli), "report", str(execution), "--xml", str(destination)]
     for folder in classfiles: command += ["--classfiles", str(folder)]
     done = subprocess.run(command, capture_output=True, text=True, timeout=REPORT_SECONDS)
     if done.returncode != 0: raise ValueError(f"jacococli report exited {done.returncode}: {done.stderr.strip()[-300:]}")
+    if "does not match" in (done.stdout + done.stderr) or "do not match" in (done.stdout + done.stderr):
+        raise ValueError("JaCoCo execution data does not match the compiled classes")
 
 
 def covered(xml_path):
@@ -270,16 +277,27 @@ def build_map(manifest, folder, root, listing=None):
         except (ValueError, ET.ParseError, subprocess.SubprocessError):
             entry["opaque"] = True
             continue
+        if not found:
+            entry["opaque"] = True
+            continue
         seen = set()
         for each, value in found.items():
             if each not in parsed:
                 parsed[each] = None
                 for directory in folders:
-                    candidate = directory / (each + ".class")
-                    if candidate.is_file():
-                        try: parsed[each] = parse_class(candidate.read_bytes())
-                        except Unreadable: pass
+                    try:
+                        if directory.is_file():
+                            with zipfile.ZipFile(directory) as archive:
+                                data = archive.read(each + ".class")
+                        else:
+                            data = (directory / (each + ".class")).read_bytes()
+                    except (FileNotFoundError, KeyError):
+                        continue
+                    except (OSError, zipfile.BadZipFile):
                         break
+                    try: parsed[each] = parse_class(data)
+                    except Unreadable: pass
+                    break
             if parsed[each] is None:
                 entry["opaque"] = True
                 continue
@@ -310,13 +328,18 @@ def runs_whole(path):
 
 
 class Recorder(plugins.Recorder):
-    """The recorder of a lane that runs `qk emulator-tests` (see this file's header)."""
+    """The recorder of a lane running Android instrumentation or Gradle JVM tests."""
 
     def records(self, lane):
         from queuekeeper import config
         command = lane.get("command") if isinstance(lane, dict) else None
-        return config.queuekeeper_at(command, "emulator-tests") is not None \
-            and not any(word.partition("=")[0] == "--record-coverage" for word in command)
+        if config.queuekeeper_at(command, "gradle-tests") is not None:
+            unsupported = {"--record-coverage", "--skip-class"}
+        elif config.queuekeeper_at(command, "emulator-tests") is not None:
+            unsupported = {"--record-coverage", "--skip-class", "--class", "--repeat", "--shards"}
+        else:
+            return False
+        return not any(word.partition("=")[0] in unsupported for word in command)
 
     def arguments(self, lane, results):
         return ["--record-coverage", str(Path(results) / FOLDER)]

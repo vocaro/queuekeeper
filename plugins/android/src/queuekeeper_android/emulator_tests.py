@@ -230,7 +230,13 @@ class Run(RunBase):
         with log.open("w") as stream:
             for index, test in enumerate(classes):
                 name = f"{index:04d}.ec"
-                remote = f"files/qk-{name}"
+                # The app data directory exists even when an app has never called getFilesDir().
+                remote = f"qk-{name}"
+                try:
+                    cleared = adb.run(["shell", "run-as", target, "rm", "-f", remote], serial=serial,
+                                      check=False).returncode == 0
+                except adb.Failed:
+                    cleared = False
                 part = self.logs / f"{kind}-{index:04d}.log"
                 run, status = self.instrument(kind, serial, package, runner, tests=[test], log=part,
                                               extra={"coverage": "true", "coverageFile": f"/data/data/{target}/{remote}"})
@@ -239,15 +245,21 @@ class Run(RunBase):
                 merged.finished = merged.finished and run.finished
                 merged.crashed = merged.crashed or run.crashed
                 statuses.append(status)
+                if not cleared:
+                    self.say(f"RECORD {test}: could not clear its old coverage file")
+                    continue
                 try:
                     data = adb.run(["exec-out", "run-as", target, "cat", remote], serial=serial, text=False,
                                    timeout=120).stdout
                 except adb.Failed as error:
                     self.say(f"RECORD {test}: its coverage could not be read: {error}")
                     continue
-                if data:
+                # exec-out can return a diagnostic as stdout with a successful exit status.
+                if data.startswith(b"\x01\xc0\xc0"):
                     (folder / name).write_bytes(data)
                     files[test] = name
+                else:
+                    self.say(f"RECORD {test}: no JaCoCo execution data was written")
         status = None if any(each is None for each in statuses) else next((each for each in statuses if each), 0)
         self.result(kind, merged, status, log, round(time.monotonic() - started))
         if self.statuses.get(kind) == 0:
