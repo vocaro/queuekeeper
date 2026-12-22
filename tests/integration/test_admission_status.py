@@ -1628,6 +1628,36 @@ class OrderingControl(Namespace):
             gate.leave()
             os.close(fd)
 
+    def test_a_one_slot_gate_releases_the_display_when_an_older_request_returns(self):
+        os.environ.update(HEAVY_SLOTS="1", HEAVY_SLOTS_MAX="1")
+        self.directory.mkdir(parents=True, exist_ok=True)
+        fd = resources.take_slot(self.directory, 1)[1]
+        older, gate = resources.Place(), resources.Place()
+        events = []
+
+        @contextlib.contextmanager
+        def assertion():
+            events.append("held")
+            if len(events) == 1:
+                # A one-slot waiter rejoins at its original arrival. It can share admission
+                # with the gate but takes the first place for keeping the display awake.
+                with self.assertRaises(TimeoutError):
+                    with resources.Admission("older", timeout=0, place=older): pass
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            try: yield
+            finally:
+                events.append("released")
+                older.leave()
+
+        try:
+            with resources.Admission("gate", place=gate, timeout=stretched(5), waiting_assertion=assertion):
+                self.assertEqual(events, ["held", "released", "held", "released"])
+        finally:
+            older.leave()
+            gate.leave()
+            os.close(fd)
+
     def test_a_model_waiter_leaves_a_free_slot_to_later_plain_work(self):
         for mode in ["written", "unwritten"]:
             with self.subTest(mode=mode), contextlib.ExitStack() as stack:

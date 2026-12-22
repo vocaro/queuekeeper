@@ -2458,7 +2458,7 @@ def timing_marks(root, config):
 
 def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, decline=False, lease=None,
             serial=False, subdirectory=None, sent=None, changes=False, slot=None, slot_wait=None, explicit_run=False,
-            strict_offer=False, admission_deadline=None, provision=True):
+            strict_offer=False, admission_deadline=None, provision=True, queue_gate=False):
     """Run queuekeeper's work on another Mac and return its exit status, with the log and receipt kept here.
 
     work is another Mac's queuekeeper arguments: run [--serial] [--expect N] LANE [-- ARGUMENTS] or
@@ -2544,6 +2544,11 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         raise ValueError(f"{name} not sent to {host}: {' and '.join(unsent)} {'is' if len(unsent) == 1 else 'are'} "
                          "pinned for this run at a commit its origin does not hold, which another Mac cannot "
                          "fetch; push it, or run on this Mac with --here")
+    screen = lane is not None and unlocked_screen(config.get("lanes", {}), lane)
+    # A retry's --unlocked-screen is in this process's lane settings, not in the commit sent.
+    # The receiving qk run must check and watch the screen even after placement.
+    if screen and work[:1] == ["run"]:
+        work = ["run", "--unlocked-screen", *work[1:]]
     plan = {"root": ROOT, "checkouts": CHECKOUTS, "project": project, "toolkit": kit, "work": work,
             # The folders beside the project its plugins load from, each at the commit this run pinned, which another
             # Mac takes from its own checkout of the folder (pins.dispatched, offload_host.place_siblings).
@@ -2551,7 +2556,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             "decline": decline, "busy": BUSY,
             **({"checkLaneLabels": True} if not explicit_run and lane is not None
                and needed_labels(config.get("lanes", {}), lane) else {}),
-            "unlockedScreen": lane is not None and unlocked_screen(config.get("lanes", {}), lane),
+            "unlockedScreen": screen,
+            **({"queueGate": True} if screen and queue_gate else {}),
             "provision": provision and "provision" in config.get("lanes", {}) and lane != "provision",
             "location": developer, "matches": matches,
             "log": f".build/queuekeeper/{lane}/run.log" if lane is not None else None,
@@ -3116,7 +3122,7 @@ def main(root, config, args):
             "qk admit --foreground -- COMMAND", send) if args.foreground else send())
 
 
-def foreground_lane(root, config, lane, arguments, expect, *, exclude=None):
+def foreground_lane(root, config, lane, arguments, expect, *, exclude=None, queue_gate=False):
     """Run a foreground lane on a Mac of the farm that takes foreground work (foreground_hosts), as `qk remote run`
     does, where queuekeeper waits for its foreground and holds it for the run (foreground.slot): for a lane started
     on a Mac that takes none by its own settings, a workstation, whose foreground needs its owner's window first
@@ -3150,7 +3156,8 @@ def foreground_lane(root, config, lane, arguments, expect, *, exclude=None):
             *(["--", *arguments] if arguments else [])]
     with processes.forwarding_signals():
         return offering_here(f"qk run --here {lane}",
-                             lambda: execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect))
+                             lambda: execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect,
+                                             queue_gate=queue_gate))
 
 
 def foreground_hosts(away=None, *, exclude=None):
@@ -3279,7 +3286,7 @@ def waiting_host(hosts, lane=None, labels=()):
     return reached or hosts[0]
 
 
-def there_lane(root, config, lane, arguments, expect, why, hosts=None):
+def there_lane(root, config, lane, arguments, expect, why, hosts=None, *, queue_gate=False):
     """Run a lane that must run on another Mac of the farm there, as `qk remote run` does, where it waits for its
     admission: on one of hosts, the Macs that may run it, else the farm's first (waiting_host). It never falls back
     to this Mac: a Mac that cannot be reached stops the lane."""
@@ -3292,7 +3299,7 @@ def there_lane(root, config, lane, arguments, expect, why, hosts=None):
     work = ["run", "--here", *(["--expect", str(expect)] if expect else []), lane,
             *(["--", *arguments] if arguments else [])]
     with processes.forwarding_signals():
-        return execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect)
+        return execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect, queue_gate=queue_gate)
 
 
 def offering_here(here, send):
@@ -3755,7 +3762,7 @@ def lane_offer(root, config, lane, arguments, expect, fallback, queue_gate, excl
     def send(host, sent):
         options = {"strict_offer": True, "admission_deadline": offered.deadline} if strict else {}
         return execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect, decline=True, sent=sent,
-                       **options)
+                       queue_gate=queue_gate, **options)
     offered = Offer(lane, f"`qk run --here {lane}`", send, refused,
                     whole_host=bool(settings.get("wholeHost")), exclusive=settings.get("resource") == "exclusive",
                     screen=unlocked_screen(config.get("lanes", {}), lane), queue_gate=queue_gate, fallback=fallback,
@@ -4548,13 +4555,13 @@ def places_for(offered, once):
     return Places(offered.name, place.identity, label, place.started, hosts, screen=offered.screen) if hosts else None
 
 
-def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OVERFLOW_TIMEOUT):
+def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OVERFLOW_TIMEOUT, *, queue_gate=False):
     """Run a lane on the first of several eligible remote Macs to admit it, never this Mac.
 
     As in overflow, a whole-host lane keeps its place on each eligible Mac so their slots drain toward it,
     but only one offer sends the work at a time. Other lanes keep their arrival order across offers.
     """
-    offered = lane_offer(root, config, lane, arguments, expect, False, True, None, hosts)
+    offered = lane_offer(root, config, lane, arguments, expect, False, queue_gate, None, hosts)
     offered.place, offered.label = resources.Place(), label
     offered.place.started = offered.started
     deadline, window, said = time.monotonic() + timeout, OVERFLOW_WAIT, None

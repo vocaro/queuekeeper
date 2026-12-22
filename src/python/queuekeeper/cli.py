@@ -824,7 +824,7 @@ def footprint_recorded(root, config, name, lane, footprint, receipt):
 
 def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusive=False, model=False, whole_host=False,
                   screen=False, placement=None, space=None, floor=None, *, beside=None, foreground=None, wait_lane=None,
-                  limit=None, on_timeout=None, timing_lane=None, width=1):
+                  limit=None, on_timeout=None, timing_lane=None, width=1, queue_gate=False):
     """This Mac's heavy-work admission of the work label names, entered in stack, or the work's status
     instead: its status on another Mac when another Mac took it after all, MISCONFIGURED, or
     BUSY when no admission came, after saying so. Work another Mac did not take (offered), declined
@@ -881,7 +881,7 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
                                               supervised=True, wait_lane=wait_lane, limit=limit, timing_lane=timing_lane, width=width,
                                               eligibility=eligible if screen or foreground_ready is not None else None,
                                               waiting_assertion=(plugins.FOREGROUND.waiting_display_awake
-                                                                 if screen and whole_host and os.environ.get(remote.QUEUE_GATE)
+                                                                 if screen and queue_gate
                                                                  else None))
                 admission = context.__enter__()
             except resources.ForegroundDeferred:
@@ -958,7 +958,8 @@ def admitted_here(stack, name, label, timeout, offered=None, once=False, exclusi
         if place is not None: place.leave()
 
 
-def offload_wait(root, config, name, extra, expect, exclude, only, *, why="--offload-wait never runs it here"):
+def offload_wait(root, config, name, extra, expect, exclude, only, *, why="--offload-wait never runs it here",
+                 queue_gate=False):
     """`qk run --offload-wait`: run lane name on another Mac of the farm, waiting in its queue for admission as a
     lane placed only there does (remote.there_lane), never here. The merge queue's stacked gate runs so while the
     batch below it gates on this Mac: --offload-only gave it one try at another Mac and no wait, and the Mac read
@@ -973,8 +974,9 @@ def offload_wait(root, config, name, extra, expect, exclude, only, *, why="--off
         return BUSY
     try:
         if len(others) > 1:
-            return remote.wait_on_farm(root, config, name, extra, expect, others, lane_label(root, config, name))
-        return remote.there_lane(root, config, name, extra, expect, why, hosts=others)
+            return remote.wait_on_farm(root, config, name, extra, expect, others, lane_label(root, config, name),
+                                       queue_gate=queue_gate)
+        return remote.there_lane(root, config, name, extra, expect, why, hosts=others, queue_gate=queue_gate)
     except remote.Declined as error:
         return declined_everywhere(name, str(error))
     except remote.Misconfigured as error:
@@ -2659,9 +2661,8 @@ def perform(argv, report, *, start_project=None):
             if lane.get("foreground") and not second and beside is None:
                 if args.lane != PROVISION and (args.offload_only or args.offload_wait or not (args.here or lane.get("here"))):
                     if unsent: raise ValueError(f"{args.lane} not run: it runs on another Mac, and {unsent}")
-                    if exclude is not None:
-                        return remote.foreground_lane(root, config, args.lane, extra, args.expect, exclude=exclude)
-                    return remote.foreground_lane(root, config, args.lane, extra, args.expect)
+                    return remote.foreground_lane(root, config, args.lane, extra, args.expect,
+                                                  exclude=exclude, queue_gate=queue_gate)
                 plugins.FOREGROUND.require_foreground()
             group = report.group = lane.get("parallel")
             if group is not None and args.expect:
@@ -2712,9 +2713,11 @@ def perform(argv, report, *, start_project=None):
                     return BUSY
                 if not others: return declined_everywhere(args.lane, f"{declined}, and {remote.NO_MAC}")
                 if exclude is not None:
-                    return offload_wait(root, config, args.lane, extra, args.expect, exclude, others, why=declined)
+                    return offload_wait(root, config, args.lane, extra, args.expect, exclude, others, why=declined,
+                                        queue_gate=queue_gate)
                 try:
-                    return remote.there_lane(root, config, args.lane, extra, args.expect, declined, hosts=others)
+                    return remote.there_lane(root, config, args.lane, extra, args.expect, declined, hosts=others,
+                                             queue_gate=queue_gate)
                 except remote.Declined as error:
                     return declined_everywhere(args.lane, str(error))
             if (args.offload_only or args.offload_wait) and unsent:
@@ -2724,7 +2727,8 @@ def perform(argv, report, *, start_project=None):
                     raise ValueError(f"{args.lane} stays on this Mac ({reason}), so {away} cannot offer it "
                                      "to another Mac")
                 if args.serial: raise ValueError(f"--serial runs a lane group here, and {away} never does")
-                if args.offload_wait: return offload_wait(root, config, args.lane, extra, args.expect, exclude, None)
+                if args.offload_wait:
+                    return offload_wait(root, config, args.lane, extra, args.expect, exclude, None, queue_gate=queue_gate)
                 # The caller runs the lane under its own admission when another Mac declines it.
                 return remote.first(root, config, args.lane, extra, args.expect, fallback=False,
                                     queue_gate=queue_gate, exclude=exclude).status
@@ -3055,7 +3059,7 @@ def perform(argv, report, *, start_project=None):
                                                       # records for whoever waits behind it (#255). The 2-hour default
                                                       # is no stated limit.
                                                       limit=limit if "timeout" in lane else None, timing_lane=timing_lane,
-                                                      width=config_lane_width(lane) or 1)
+                                                      width=config_lane_width(lane) or 1, queue_gate=queue_gate)
                             if isinstance(admission, int): return plugins.DEVICES.not_admitted(args.lane, waiting, admission)
                             if second: plugins.FOREGROUND.foreground_admitted(lane.get("timeout"))
                             if offer_id:
