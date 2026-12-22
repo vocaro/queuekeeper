@@ -1088,6 +1088,37 @@ class WaiterTests(Namespace):
                 thread.join(stretched(30))
         self.assertIsInstance(outcome.get("error"), resources.Withdrawn)
 
+    def test_the_session_form_refuses_an_ownerless_queue_gate_without_a_dispatch(self):
+        held = self.hold_slots()
+        release = threading.Event()
+        queue = self.directory / resources.QUEUE
+        admission = resources.Admission("Queue gate request", place=resources.Place(), timeout=stretched(30))
+        observe = admission._observe
+
+        def wait_after_observing():
+            observe()
+            if not release.wait(stretched(30)): raise TimeoutError("test did not release its waiter")
+
+        with patch.object(admission, "_observe", side_effect=wait_after_observing), \
+                patch.dict(os.environ, {"QUEUEKEEPER_QUEUE_GATE": "1"}):
+            thread, outcome = self.waiting(admission)
+            try:
+                waiter, = self.read()["waiters"]
+                self.assertFalse(waiter.get("withdrawable", False))
+                before, verdict, said = queue.read_bytes(), {}, []
+                self.assertEqual(resources.withdraw(None, out=said.append, session=os.getsid(0), verdict=verdict,
+                                                  dispatch="another-dispatch"), 1)
+                self.assertEqual(verdict["state"], "refused")
+                self.assertIn("not bound to this dispatch", said[0])
+                self.assertEqual(queue.read_bytes(), before)
+                self.assertFalse((self.directory / "admission-withdrawals" / f"{admission.identity}.json").exists())
+                self.assertTrue(thread.is_alive())
+            finally:
+                for fd in held: os.close(fd)
+                release.set()
+                thread.join(stretched(30))
+        self.assertIn("admitted", outcome)
+
     def test_an_accepted_withdrawal_wins_over_a_local_timeout_before_a_farm_offer(self):
         held = self.hold_slots()
         for fd in held: self.addCleanup(os.close, fd)

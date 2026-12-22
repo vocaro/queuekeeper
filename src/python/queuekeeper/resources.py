@@ -1472,6 +1472,8 @@ class Admission:
             if self.environment is not None:
                 record["environment"] = {key: self.environment.registration[key] for key in ("provider", "profile")}
             if self.withdraw_owner: record["withdrawOwner"] = self.withdraw_owner
+            if dispatch := os.environ.get("QUEUEKEEPER_WITHDRAW_DISPATCH"):
+                record["withdrawDispatch"] = dispatch
             with tempfile.NamedTemporaryFile("w", dir=folder, prefix=f".{self.request}.", delete=False) as stream:
                 staged = Path(stream.name)
                 json.dump(record, stream)
@@ -4044,12 +4046,12 @@ def remove(owner, why, out=print):
         return 0
 
 
-def withdraw(request, out=print, session=None, verdict=None):
+def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
     """Ask a live request on this Mac to stop waiting, using the same lock as admission.
 
     session is a process ID whose session holds the request, for the Mac that received a dispatch to withdraw the
-    request its run waits with (offload_host.Journal.withdraw): then request is None, the owner check is the
-    session's, and verdict, a dict, gets "state": withdrawn, admitted, none or refused. Its caller is the dispatcher's
+    request its run waits with (offload_host.Journal.withdraw): then request is None, and the observation must name the
+    dispatch as well as belong to the session, and verdict, a dict, gets "state": withdrawn, admitted, none or refused. Its caller is the dispatcher's
     own, which remote.withdraw_dispatch has proved owns the dispatch."""
     verdict = {} if verdict is None else verdict
     verdict["state"] = "refused"
@@ -4121,6 +4123,10 @@ def withdraw(request, out=print, session=None, verdict=None):
             # session's to withdraw, by its request id.
             out(f"Admission request {request} names an owner, so it is not a dispatched run's. Nothing was changed.")
             return 1
+        if session is not None and (not dispatch or not isinstance(record, dict)
+                                    or record.get("withdrawDispatch") != dispatch):
+            out(f"Admission request {request} is not bound to this dispatch. Nothing was changed.")
+            return 1
         if session is None and (not owner or stored != owner):
             out(f"Admission request {request} is not owned by this session or cannot be withdrawn here. "
                 "Nothing was changed.")
@@ -4173,11 +4179,12 @@ def withdraw_main(argv=None):
                         "--here, or the dispatch id `qk remote` printed")
     # The receiving Mac's own form (offload_host.Journal.withdraw): the request its dispatched run waits with.
     parser.add_argument("--session-of", type=int, metavar="PID", help=argparse.SUPPRESS)
+    parser.add_argument("--dispatch-id", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         if args.session_of is not None:
             verdict, lines = {}, []
-            status = withdraw(None, out=lines.append, session=args.session_of, verdict=verdict)
+            status = withdraw(None, out=lines.append, session=args.session_of, verdict=verdict, dispatch=args.dispatch_id)
             print(json.dumps({"withdraw": verdict["state"], "message": " ".join(lines)}))
             return status
         if not args.request: parser.error("give a request or dispatch id")

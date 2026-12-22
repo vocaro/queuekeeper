@@ -2015,13 +2015,16 @@ def withdraw_dispatch(journal, out=print):
         out(f"{journal} has no request waiting on {host}: it may not have reached its queue yet. Nothing was changed.")
     elif state in ("ended", "gone"):
         out(f"{journal} is no longer running on {host}. Nothing was changed.")
-    elif state in ("unsupported", "refused", "unanswered"):
+    elif state in ("unsupported", "refused"):
         out(f"{host} did not withdraw {journal}: {answer.get('message') or state}. Nothing was changed; it may still "
             "be admitted there.")
+    elif state == "unanswered":
+        out(f"{host} did not confirm withdrawal of {journal}: {answer.get('message') or state}. The outcome is "
+            "unknown; follow the dispatcher to its result.")
     else:
         out(f"{host} could not be asked about {journal}"
             + (f" ({done})" if isinstance(done, Exception) else f" (ssh exited {done.returncode})")
-            + ". Nothing was changed here; its request may still wait there and be admitted.")
+            + ". Nothing was changed here; the withdrawal outcome there is unknown. Follow the dispatcher to its result.")
     return 1
 
 

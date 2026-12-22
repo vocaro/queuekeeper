@@ -4747,6 +4747,27 @@ class RemoteTests(unittest.TestCase):
             self.assertNotIn("work ran", log.read_text())
             self.wait_for(lambda: not self.waiting_there(), "the request still waits there")
 
+    def test_a_dispatch_s_older_toolkit_refuses_the_bound_withdrawal_without_stopping_the_run(self):
+        source = self.toolkit / "src/python/queuekeeper/resources.py"
+        text = source.read_text()
+        # The earlier receiving toolkit accepts --session-of but does not know --dispatch-id.
+        old = text.replace('    parser.add_argument("--dispatch-id", help=argparse.SUPPRESS)\n', '')
+        self.assertNotEqual(old, text)
+        source.write_text(old)
+        commit_all(self.toolkit)
+        with self.busy_mac(kind="--whole-host"), \
+                self.dispatched_admit(sys.executable, "-c", "print('work ran')") as (dispatcher, journal, log):
+            self.wait_for(self.waiting_there, "the request never waited there")
+            before = self.waiting_there()
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("does not withdraw a dispatched run's request", output)
+            self.assertIn("--dispatch-id", output)
+            self.assertIsNone(dispatcher.poll())
+            self.assertEqual([row["request"] for row in self.waiting_there()],
+                             [row["request"] for row in before])
+            self.assertNotIn("work ran", log.read_text())
+
     def test_a_dispatch_s_request_already_admitted_there_is_reported_and_left_alone(self):
         marker = Path(self.temp.name) / "admitted.pid"
         command = ["import os, pathlib, time; "
