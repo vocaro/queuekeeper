@@ -37,7 +37,11 @@ def recover_voiceover(entry, *, record, check, said):
     return evidence + voiceover_state.recover_abandoned(entry, record=record, check=check, said=said)
 
 
-ABANDONED_VOICEOVER = (voiceover_state.abandoned_problem, recover_voiceover)
+def abandoned_voiceover_problem(entry):
+    return cursor_tracking.abandoned_problem(entry) or voiceover_state.abandoned_problem(entry)
+
+
+ABANDONED_VOICEOVER = (abandoned_voiceover_problem, recover_voiceover)
 
 
 def register():

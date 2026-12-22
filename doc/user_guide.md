@@ -6596,6 +6596,12 @@ Before each global input the helper calls `qk cursor-tracking check` using the e
 Queuekeeper entry point and interpreter named in `QUEUEKEEPER_CURSOR_TRACKING_QK` and
 `QUEUEKEEPER_CURSOR_TRACKING_PYTHON`, with the owner and authorization inherited from Queuekeeper. It sends a toggle only when its effective-state
 observation proves a change is needed, and verifies the result. An unknown observation fails.
+Exit 1 means the helper could not measure the state; exit 65 specifically reports contradictory
+state evidence, such as a verified observation disagreeing with the requested transition. After a
+pending change, this exit or a contradictory successful set/readback taints the journal: the helper
+loses authorization to act, and automatic restoration cannot rely on it. The recorded original,
+helper digest and pending intent remain for attended recovery, even if the same detector would
+subsequently report the original.
 
 The executable is retained with a digest beside the foreground record for recovery if the
 checkout or run goes away. The foreground guard restores and independently verifies the

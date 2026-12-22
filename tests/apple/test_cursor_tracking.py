@@ -118,6 +118,83 @@ class TrackingJournalTests(unittest.TestCase):
                              said=lambda _: None, runner=self.fake)
         self.assertEqual(self.state, "on")
 
+    def test_initial_contradiction_refuses_without_a_pending_change(self):
+        def contradiction(command, **options):
+            self.calls.append(command[1:])
+            return subprocess.CompletedProcess(command, tracking.CONTRADICTION_EXIT, "", "contradiction")
+        with self.assertRaises(state.UnknownState):
+            tracking.set_tracking(self.helper, "off", record=self.record, runner=contradiction)
+        self.assertEqual(self.calls, [["read"]])
+        self.assertEqual(self.entry()[tracking.FIELD]["phase"], "reading")
+        self.assertIsNone(tracking.abandoned_problem(self.entry()))
+
+    def test_contradiction_after_mutation_refuses_even_false_original_readback(self):
+        def contradiction(command, **options):
+            result = self.fake(command, **options)
+            if command[1] == "set":
+                return subprocess.CompletedProcess(command, tracking.CONTRADICTION_EXIT, "", "detector disagreed")
+            return result
+        with self.assertRaises(state.UnknownState):
+            tracking.set_tracking(self.helper, "off", record=self.record, runner=contradiction)
+        item = self.entry()[tracking.FIELD]
+        self.assertEqual(item["phase"], "tainted")
+        self.assertEqual(item["original"], "on")
+        self.assertEqual(item["desired"], "off")
+        self.assertIn("attended recovery", tracking.abandoned_problem(self.entry()))
+        self.state = "on"  # Even a later claim of original state is unreliable.
+        calls = self.calls[:]
+        with patch.object(state, "_set") as enabled, self.assertRaises(tracking.RestorationFailed):
+            tracking.restore(self.entry(), record=self.record, check=self.entry,
+                             said=lambda _: None, runner=self.fake)
+        enabled.assert_not_called()
+        with self.assertRaises(tracking.RestorationFailed):
+            self.set("on")
+        with patch.dict(os.environ, {tracking.TOKEN: item["token"]}):
+            with self.assertRaises(tracking.RestorationFailed):
+                tracking.check(self.record)
+        with self.assertRaises(tracking.RestorationFailed) as raised:
+            with tracking.preserved(self.owner, record=self.record, said=lambda _: None):
+                pass
+        self.assertFalse(raised.exception.restored)
+        self.assertEqual(self.calls, calls)
+        self.assertEqual(self.entry()[tracking.FIELD], item)
+
+    def test_successful_set_returning_wrong_state_taints_pending_change(self):
+        def wrong(command, **options):
+            result = self.fake(command, **options)
+            if command[1] == "set":
+                return subprocess.CompletedProcess(command, 0, "CURSOR TRACKING on\n", "")
+            return result
+        with self.assertRaises(state.UnknownState):
+            tracking.set_tracking(self.helper, "off", record=self.record, runner=wrong)
+        self.assertEqual(self.entry()[tracking.FIELD]["phase"], "tainted")
+
+    def test_successful_read_disagreeing_after_set_taints_pending_change(self):
+        def wrong(command, **options):
+            result = self.fake(command, **options)
+            if command[1] == "read" and self.state == "off":
+                return subprocess.CompletedProcess(command, 0, "CURSOR TRACKING on\n", "")
+            return result
+        with self.assertRaises(state.UnknownState):
+            tracking.set_tracking(self.helper, "off", record=self.record, runner=wrong)
+        self.assertEqual(self.entry()[tracking.FIELD]["phase"], "tainted")
+
+    def test_contradiction_during_claimed_recovery_records_failed_claim(self):
+        self.set("off")
+        entry = self.record.update(reservations.FOREGROUND, owner=self.owner,
+                                   revision=self.entry()["revision"], uncertain=True)
+        entry = self.record.claim_recovery(reservations.FOREGROUND, revision=entry["revision"], by="offline")
+        def contradiction(command, **options):
+            result = self.fake(command, **options)
+            if command[1] == "set":
+                return subprocess.CompletedProcess(command, tracking.CONTRADICTION_EXIT, "", "contradiction")
+            return result
+        with patch.object(state, "_set"), self.assertRaises(state.UnknownState):
+            tracking.restore(entry, record=self.record, check=self.entry,
+                             said=lambda _: None, runner=contradiction, recovery=True)
+        self.assertEqual(self.entry()[tracking.FIELD]["phase"], "tainted")
+        self.assertIn("attended recovery", self.entry()["automaticRecovery"]["failed"])
+
     def test_tampered_helper_refuses_before_any_recovery_action(self):
         self.set("off")
         _, path = tracking._journal(self.entry(), self.record)

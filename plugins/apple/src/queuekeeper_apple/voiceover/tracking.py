@@ -1,8 +1,9 @@
 """Preserve effective VoiceOver cursor tracking using a separately qualified observer.
 
 The helper is a standalone executable with read and idempotent set on/off commands.
-Its only successful output is CURSOR TRACKING on/off. The caller owns the normal
-foreground lease; a recovery owns the exact abandoned lease it claimed.
+Its only successful output is CURSOR TRACKING on/off. Exit 65 reports contradictory
+state evidence. The caller owns the normal foreground lease; a recovery owns the exact
+abandoned lease it claimed.
 """
 import argparse
 import contextlib
@@ -28,6 +29,8 @@ class RestorationFailed(RuntimeError):
 FIELD = "cursorTracking"
 TOKEN = "QUEUEKEEPER_CURSOR_TRACKING_HELPER"
 RECOVERY = "QUEUEKEEPER_CURSOR_TRACKING_RECOVERY"
+CONTRADICTION_EXIT = 65
+TAINTED = "cursor-tracking detector contradicted its state evidence; attended recovery required"
 
 
 def _identity(entry):
@@ -56,11 +59,23 @@ def _journal(entry, record):
     path = _path(record, item.get("token"))
     if _digest(path) != item.get("sha256"):
         raise reservations.Refused("cursor-tracking recovery helper changed")
-    if item.get("phase") not in ("reading", "ready", "pending", "restored"):
+    if item.get("phase") not in ("reading", "ready", "pending", "tainted", "restored"):
         raise reservations.Refused("unknown cursor-tracking journal phase")
     if item["phase"] != "reading" and item.get("original") not in ("on", "off"):
         raise reservations.Refused("unknown original cursor-tracking state")
     return item, path
+
+
+def _require_reliable(item):
+    if item["phase"] == "tainted":
+        raise RestorationFailed(TAINTED)
+
+
+def abandoned_problem(entry):
+    item = entry.get(FIELD)
+    if isinstance(item, dict) and item.get("phase") == "tainted":
+        return TAINTED
+    return None
 
 
 def check(record=None):
@@ -71,6 +86,7 @@ def check(record=None):
     if not owner or entry.get("ownerChatID") != owner:
         raise reservations.Refused("cursor-tracking helper has no matching foreground owner")
     item, _ = _journal(entry, record)
+    _require_reliable(item)
     if os.environ.get(TOKEN) != item["token"]:
         raise reservations.Refused("cursor-tracking helper has no matching authorization")
     recoverer = reservations.recovering(entry)
@@ -84,8 +100,9 @@ def check(record=None):
 
 
 def _call(entry, record, arguments, validate, *, runner=subprocess.run):
-    validate()
-    item, path = _journal(entry, record)
+    current = validate()
+    item, path = _journal(current, record)
+    _require_reliable(item)
     toolkit = config.TOOLKIT_ROOT.resolve()
     env = {**os.environ, reservations.OWNER: entry["ownerChatID"], TOKEN: item["token"],
            "QUEUEKEEPER_CURSOR_TRACKING_PYTHON": os.path.realpath(sys.executable),
@@ -95,7 +112,9 @@ def _call(entry, record, arguments, validate, *, runner=subprocess.run):
         env[RECOVERY] = str(recoverer)
     result = runner([str(path), *arguments], env=env, text=True, capture_output=True,
                     timeout=240 if arguments[0] == "set" else 120)
-    validate()
+    current = validate()
+    if result.returncode == CONTRADICTION_EXIT:
+        _taint(current, record)
     match = re.fullmatch(r"CURSOR TRACKING (on|off)\n?", result.stdout)
     if result.returncode or not match:
         raise state.UnknownState(f"cursor-tracking helper could not verify state (exit {result.returncode}): "
@@ -110,8 +129,10 @@ def _set(entry, record, desired, validate, *, runner=subprocess.run):
     if found != desired:
         result = _call(entry, record, ["set", desired], validate, runner=runner)
         if result != desired:
+            _taint(validate(), record)
             raise state.UnknownState("cursor-tracking helper reported the wrong state after set")
     if _call(entry, record, ["read"], validate, runner=runner) != desired:
+        _taint(validate(), record)
         raise state.UnknownState("cursor-tracking state did not hold after set")
 
 
@@ -120,9 +141,21 @@ def _update(record, entry, item):
                          revision=entry["revision"], **{FIELD: item})
 
 
+def _taint(entry, record):
+    """A contradicted detector cannot establish restoration of its own pending change."""
+    item, _ = _journal(entry, record)
+    if item["phase"] == "pending":
+        updated = _update(record, entry, {**item, "phase": "tainted"})
+        if reservations.recovering(entry) == os.getpid():
+            # The recovery claim's revision advances when taint is recorded. Record
+            # its failure at that new revision so no later automatic recovery retries it.
+            record.recovery_failed(reservations.FOREGROUND, revision=updated["revision"], reason=TAINTED)
+
+
 def _register(record, entry, helper):
     if FIELD in entry:
         item, path = _journal(entry, record)
+        _require_reliable(item)
         if _digest(helper) != item["sha256"]:
             raise reservations.Refused("cannot replace a cursor-tracking helper during a foreground lease")
         return entry
@@ -186,6 +219,7 @@ def restore(entry, *, record, check, said, runner=subprocess.run, recovery=False
     if FIELD not in entry:
         return []
     item, _ = _journal(entry, record)
+    _require_reliable(item)
     if item["phase"] != "pending":
         return []
     # The controlled observer needs VoiceOver enabled. If the child turned it off,
@@ -216,11 +250,12 @@ def preserved(owner, *, record, said, **_options):
         if current and _identity(current) == identity and FIELD in current:
             try:
                 item, _ = _journal(current, record)
+                _require_reliable(item)
                 if item["phase"] == "pending":
                     restore(current, record=record, check=held, said=said)
                     _update(record, held(), {**item, "phase": "restored"})
             except BaseException as error:
-                # Retain the lease; the recorded pending transition remains for abandoned recovery.
+                # Retain the lease; the original state and any contradiction remain for recovery.
                 raise RestorationFailed(f"cursor tracking restoration was not verified: {error}") from error
 
 
