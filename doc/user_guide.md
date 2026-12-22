@@ -1469,7 +1469,8 @@ and only `main`'s setting counts, so a batch cannot narrow its own gate.
   - every class that imported a module whose top-level code changed (a constant, an import, a class
     body, a decorator, a default argument); a new method or decorated function counts as such a change,
     a new plain function and a comment or blank line do not;
-  - a class that opened a changed file or listed the folder of an added or removed one;
+  - a class that opened a changed file or listed the folder of an added or removed one, or, for a file in a
+    new folder, the nearest folder above it that was there;
   - a whole test module that is new, changed at its top level or gained a class, and every class whose
     record is incomplete (a child process that could not be traced).
 - **Any doubt runs the whole lane**, and the worker's log says why: no map yet, a map more than

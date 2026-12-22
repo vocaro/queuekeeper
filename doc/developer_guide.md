@@ -4397,6 +4397,9 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   placeholder. A documentation-only change to the README or either guide runs it through the
   `documented-modules` lane; a change to another document runs the gate. To reproduce, run
   `python3 scripts/qk unittest -s tests architecture.test_documented_modules`.
+- **The component boundaries.** `tests/architecture/test_queuekeeper_imports.py` fails on a
+  dependency between components that the design does not allow. See
+  [Dependency directions](#dependency-directions).
 - **The version references.** `tests/core/test_release.py` fails when the core's version and a
   plugin's version disagree, when a package here pins another exactly or by a range that does not
   admit the version, when Python source stores a version constant, or when a plugin appears that the
@@ -4405,6 +4408,48 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   route. A change to the script also runs `test_dashboard_screenshots` through the
   `dashboard-screenshots` lane. Retake the screenshots after changing how the dashboard looks. See
   [The README's screenshots](#the-readmes-screenshots).
+
+### Dependency directions
+
+A component is the core (`queuekeeper`) or a package that `queuekeeper-workspace.json` names. These may depend
+on one another:
+
+- The core depends on no plugin. It reaches platform behavior through the hooks in `plugins.py`.
+- A plugin depends on the core and the plugins its `requires` lists, and on their public names alone. A name
+  that starts with an underscore belongs to its component: another does not import it, read it from a module,
+  class or instance, or override or call it in a subclass.
+- A UI reads the core through `queuekeeper.views` alone ([Views](#views-the-one-way-a-ui-reads-the-core)).
+- Command dispatch, `queuekeeper.cli`, is the top. No module imports it, at its top or inside a function, except a
+  listed process entry point, which calls `cli.main`. What two callers need lives below it.
+- Code is loaded by a computed name or from a file only at an approved site, such as `plugins.load`. A project's
+  plugins register there; a provider that runs before any project's plugins is the toolkit's to choose.
+
+`tests/architecture/test_queuekeeper_imports.py` checks these by reading the source
+(`tests/test_support/boundaries.py`), and runs in the gate. Its failure names the file and line, the dependency
+and what to use instead. The edges it lets stand are in
+[boundary_exceptions.py](../tests/architecture/boundary_exceptions.py), one entry each:
+
+- `ALLOWED` holds the edges the design needs, such as registration, forwarding and process entry points.
+- `TEMPORARY` holds edges that predate the check, each with a reason and the change that removes it.
+
+An entry is a rule, a source module and a dependency. It holds no line number or count, so an unrelated edit
+leaves it standing, while a different edge fails even as another is removed. A loader's dependency names how it
+loads and in which function, so a second loader in an approved module is a new edge. The change that removes an
+edge deletes its entry, or the check fails and says to.
+
+To change what components may use of one another on purpose, in one change: give the owner a public name or
+operation and document it where the owner is documented; update the workspace's `requires` if a plugin now needs
+another; and, only for an edge the design needs, add an `ALLOWED` entry with its reason and update this section.
+Add no `TEMPORARY` entry for new code.
+
+Reading the source cannot see every dependency, so give these a test of the behavior instead:
+
+- a computed attribute or module name, such as `getattr(module, name)`;
+- a private name of an object whose type the source does not give, when the reading component defines the same
+  name itself;
+- a file another component owns, read or written by its path or layout;
+- a program another process runs from a string or a file, such as `python3 -c`, `-m` or a provider's script;
+- a protocol of words, such as another component parsing what a command prints.
 
 ### Investigating a slow process listing
 

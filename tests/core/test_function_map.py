@@ -1,5 +1,6 @@
 """The function map that narrows a `qk unittest` gate to the test classes a change reaches (vocaro/queuekeeper#378)."""
 import json
+import copy
 import os
 from pathlib import Path
 import subprocess
@@ -185,6 +186,16 @@ class Recording(Repository):
         self.assertFalse(self.map["classes"]["test_c.Plain"]["opaque"])
 
 
+class Folders(unittest.TestCase):
+    def test_a_folder_listed_with_a_trailing_separator_is_named_without_one(self):
+        """Path.rglob lists its starting folder so, and no changed file's folder ends in one (vocaro/queuekeeper#607)."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = os.path.realpath(directory)
+            state = function_recorder.State(root, root, None)
+            self.assertEqual(state.relative(f"{root}/src/pkg/"), "src/pkg")
+            self.assertEqual(state.relative(f"{root}/"), ".")
+
+
 class Choosing(Repository):
     def test_a_change_inside_one_function_chooses_the_classes_that_entered_it(self):
         commit = self.commit(**{"src/pkg/mod.py": body("src/pkg/mod.py").replace("return 1", "return 1  # now\n    x = 0")})
@@ -211,6 +222,17 @@ class Choosing(Repository):
         commit = self.commit(**{"src/pkg/other.py": "# a note\n" + body("src/pkg/other.py")})
         with self.assertRaisesRegex(function_map.Whole, "no class entered or read anything"):
             self.choose(commit)
+
+    def test_a_file_in_a_new_folder_chooses_the_classes_that_listed_the_folder_above(self):
+        """A check that searches the source tree for .py files listed only the folders there were
+        (vocaro/queuekeeper#607)."""
+        found = copy.deepcopy(self.map)
+        found["classes"]["test_c.Plain"]["dirs"].append(len(found["paths"]))
+        found["paths"].append("data")   # a folder no class's imports listed
+        picked = function_map.choose(self.root, "gate", self.commit(**{"data/new/deeper/mod.py": "x = 1\n"}),
+                                     ("tests", None), lambda path: False, found=found)
+        self.assertIn("test_c.Plain", picked["names"])
+        self.assertNotIn("test_a.A", picked["names"])
 
     def test_a_data_file_chooses_the_classes_that_read_it(self):
         picked = self.choose(self.commit(**{"data/b.json": '{"b": 1, "c": 2}'}))

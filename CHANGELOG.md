@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A gate narrowed by a function map now runs a class that searched a source tree when a batch adds a Python file to the folder the search started in, or to a new folder below one it listed, so a check that reads the whole tree sees it (vocaro/queuekeeper#607).
 - The measured peak of a lane's width now counts processes that start and end between two samples, which it missed, so a `queuekeeper width:` line suggested too narrow a width. The suggestion is also never below the average it reports. Runs recorded before this suggest nothing, so the line and the `qk queue doctor` note return after five new counted runs (vocaro/queuekeeper#638).
 - `qk view hold [--json]` prints the queue's hold now. `qk view snapshot` adds `testing` and `pending`, the ids of the entries being tested and of those waiting for a round, and the dashboard and watch now count an entry that only a gate is testing as tested in every list and total. notify keeps a pending owner-hold retry when the hold cannot be read (vocaro/queuekeeper#617).
 - The user guide gives one table of pull-request queue validation modes, saying for `local`, `hosted` and `combined` who adds the queue label, what must pass and what the rules on `main` must allow. A ruleset bypass applies to `local` only; `hosted` and `combined` refuse one (vocaro/queuekeeper#605).
