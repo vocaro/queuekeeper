@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import plistlib
 import shlex
+import stat
 import subprocess
 import tempfile
 import sys
@@ -184,6 +185,88 @@ class FirstBoot(unittest.TestCase):
 
     def test_desktop_bootstrap_installs_only_reviewed_service_before_rotation(self):
         self.offline_recovery(desktop=True)
+
+    def test_desktop_framework_permissions_repair_preserves_unrelated_modes_and_is_idempotent(self):
+        repair = self.framework_repair()
+        with tempfile.TemporaryDirectory() as temporary:
+            root, python = self.framework_fixture(temporary)
+            versions, version, bin_directory = reversed(python.parents[:3])
+            sibling = version / 'unrelated'
+            sibling.mkdir(mode=0o775)
+            for directory, mode in ((sibling, 0o775), (versions, 0o775),
+                                    (version, 0o753), (bin_directory, 0o777)):
+                directory.chmod(mode)
+            digest = hashlib.sha256(python.read_bytes()).hexdigest()
+            for _ in range(2):
+                repair(python, digest, root, os.getuid())
+                self.assertEqual([stat.S_IMODE(p.stat().st_mode) for p in
+                                  (versions, version, bin_directory, sibling, python)],
+                                 [0o755, 0o751, 0o755, 0o775, 0o755])
+
+    def test_desktop_framework_permissions_repair_refuses_untrusted_objects_before_chmod(self):
+        repair = self.framework_repair()
+        for problem in ('parent-mode', 'directory-link', 'executable-link', 'hard-link',
+                        'executable-mode', 'wrong-owner', 'digest'):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as temporary:
+                root, python = self.framework_fixture(temporary)
+                versions = python.parents[2]
+                versions.chmod(versions.stat().st_mode | stat.S_IWGRP)
+                digest = hashlib.sha256(python.read_bytes()).hexdigest()
+                uid = os.getuid()
+                if problem == 'parent-mode':
+                    versions.parent.chmod(versions.parent.stat().st_mode | stat.S_IWGRP)
+                elif problem == 'directory-link':
+                    target = python.parent.with_name('actual-bin')
+                    python.parent.rename(target)
+                    python.parent.symlink_to(target, target_is_directory=True)
+                elif problem == 'executable-link':
+                    target = python.with_name('actual-python')
+                    python.rename(target)
+                    python.symlink_to(target)
+                elif problem == 'hard-link':
+                    os.link(python, python.with_name('another-python'))
+                elif problem == 'executable-mode':
+                    python.chmod(python.stat().st_mode | stat.S_IWGRP)
+                elif problem == 'wrong-owner':
+                    uid += 1
+                else:
+                    digest = '0' * 64
+                with self.assertRaises((AssertionError, OSError)):
+                    repair(python, digest, root, uid)
+                self.assertEqual(stat.S_IMODE(versions.stat().st_mode), 0o775)
+
+    def test_desktop_framework_permissions_repair_ignores_alternate_interpreter_paths(self):
+        repair = self.framework_repair()
+        with tempfile.TemporaryDirectory() as temporary:
+            root, python = self.framework_fixture(temporary)
+            versions = python.parents[2]
+            versions.chmod(versions.stat().st_mode | stat.S_IWGRP)
+            alternate = python.with_name('python3')
+            python.rename(alternate)
+            digest = hashlib.sha256(alternate.read_bytes()).hexdigest()
+            repair(alternate, digest, root, os.getuid())
+            self.assertEqual(stat.S_IMODE(versions.stat().st_mode), 0o775)
+
+    @staticmethod
+    def framework_repair():
+        source = (first_boot.SOURCE.parent / 'install-cli.sh').read_text()
+        program = source.split("<<'DESKTOP_PY'\n", 1)[1].split('\npayload =', 1)[0]
+        namespace = {}
+        exec(compile(program, '<synthetic guest framework>', 'exec'), namespace)
+        return namespace['repair_python_framework']
+
+    @staticmethod
+    def framework_fixture(temporary):
+        root = Path(temporary).resolve()
+        python = root / 'Library/Frameworks/Python.framework/Versions/3.15/bin/python3.15'
+        python.parent.mkdir(parents=True)
+        mode = 0o755
+        for directory in python.parents:
+            if directory == root:
+                break
+            directory.chmod(mode)
+        host_isolation.executable(python, '#!/bin/sh\nexit 0\n')
+        return root, python
 
     def test_desktop_password_requires_matching_noecho_guest_input(self):
         import getpass

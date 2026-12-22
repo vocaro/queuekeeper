@@ -4489,6 +4489,13 @@ the approved protected `desktopService` and complete offline agent, Python and
 Xcode materials. The existing CLI option `firstBoot: provisioned` remains
 reserved for CLI recipes, and the desktop option cannot use the CLI System
 keychain exception. Use a fresh managed candidate, never a previously booted one.
+The reviewed guest installer removes group/other write access from the three
+versioned Python framework directories (`Versions`, the interpreter's version,
+and its `bin`) if the approved package installed them writable. It checks the
+canonical path, root ownership, and exact interpreter digest first, then verifies
+the strict interpreter and protected service requirements. Unexpected writable
+paths, links, owners, or materials still refuse setup. The repair takes place
+inside the already privileged disposable guest installer.
 
 ```sh
 settings="$HOME/Library/Application Support/queuekeeper"

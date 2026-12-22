@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The reviewed disconnected desktop guest installer removes group/other write access from the approved versioned Python framework directories before its strict interpreter and protected service checks (vocaro/queuekeeper#586).
+
 ### Breaking changes
 
 - `queuekeeper_apple.simulators.speech` no longer has its capture helpers: `report`, `events`, `staged`, `stop`, `simulator_app`, `keep_muted`, `now`, `TEST_ENDED`, `FAILURES`, `SIMULATOR_VIEWS` and `ACTIVATION` are removed. A script that imports one of them now fails. To act on it: take `keep_muted` and `now` from AXVerify's `axverify.simulators.mute`, and `events`, `staged`, `stop` and `simulator_app` from its `axverify.voiceover.simulator_runner`; `report` has no direct replacement there, so use the runner's `capture` or keep a copy. The mute, sound-cue and state helpers, such as `hold_mute`, are unchanged (vocaro/queuekeeper#526).

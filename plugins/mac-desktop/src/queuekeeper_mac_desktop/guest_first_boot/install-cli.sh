@@ -367,11 +367,59 @@ if [[ $desktop_setup == 1 ]]; then
     # the embedded broker authentication key must stay inside the payload.
     desktop_python=$("$python" -I -B - "$media/desktop-service.json" "${facts%%:*}" <<'DESKTOP_PY'
 import base64
+from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import stat
 import sys
+
+def repair_python_framework(python, digest, root=Path('/'), root_uid=0):
+    framework = root / 'Library/Frameworks/Python.framework'
+    if not python.is_relative_to(framework):
+        return
+    parts = python.relative_to(framework).parts
+    if (len(parts) != 4 or parts[0] != 'Versions' or
+            not re.fullmatch(r'[0-9]+\.[0-9]+', parts[1]) or parts[2] != 'bin' or
+            parts[3] != 'python' + parts[1]):
+        return
+    # Only the three directories installed by the approved framework package
+    # may have group/other write bits removed. Open the complete path without
+    # following links and validate the pinned executable before any change.
+    versions = framework / 'Versions'
+    version = versions / parts[1]
+    repairable = (versions, version, version / 'bin')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        def opened(path, flags, parent=None):
+            descriptor = os.open(path, flags, dir_fd=parent)
+            stack.callback(os.close, descriptor)
+            return descriptor
+
+        changes = []
+        descriptor = opened(root, flags)
+        directory = root
+        for component in (*python.relative_to(root).parts[:-1], None):
+            info = os.fstat(descriptor)
+            assert stat.S_ISDIR(info.st_mode) and info.st_uid == root_uid
+            mode = stat.S_IMODE(info.st_mode)
+            if mode & 0o022:
+                assert directory in repairable
+                changes.append((descriptor, mode & ~0o022))
+            if component is not None:
+                descriptor = opened(component, flags, descriptor)
+                directory /= component
+        executable = opened(python.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, descriptor)
+        info = os.fstat(executable)
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == root_uid and info.st_nlink == 1 and not info.st_mode & 0o022
+        with os.fdopen(executable, 'rb', closefd=False) as stream:
+            assert hashlib.file_digest(stream, 'sha256').hexdigest() == digest
+        for descriptor, mode in changes:
+            os.fchmod(descriptor, mode)
+            assert stat.S_IMODE(os.fstat(descriptor).st_mode) == mode
+
 
 payload = json.loads(Path(sys.argv[1]).read_bytes())
 config = json.loads(base64.b64decode(payload["config.json"], validate=True))
@@ -379,6 +427,7 @@ assert config["policy"]["uid"] == int(sys.argv[2])
 assert config["policy"]["mode"] in ("ui", "books", "picker")
 python = Path(config["python"]["path"])
 assert python.is_absolute() and python.resolve(strict=True) == python
+repair_python_framework(python, config["python"]["sha256"])
 for directory in python.parents:
     info = directory.lstat()
     assert stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
