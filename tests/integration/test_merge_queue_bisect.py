@@ -155,8 +155,7 @@ class BothHalves(Fixture):
             return gate(worker, lanes, round_name, where, cancel, quick)
         def flaky_rerun(worker, config, applied, base, head, log, round_name):
             if frozenset(entry["id"] for entry in applied) == flaky:
-                worker.repeated, worker.passed_alone = False, True
-                return None
+                return mq.Evidence(passed_alone=True)
             return rerun(worker, config, applied, base, head, log, round_name)
         with patch.object(mq.Probe, "gate", flaky_gate), patch.object(mq.Probe, "rerun", flaky_rerun):
             log = self.worked()
@@ -184,7 +183,8 @@ class BothHalves(Fixture):
             return gate(worker, lanes, round_name, where, cancel, quick)
         def flaky_rerun(worker, config, applied, base, head, log, round_name):
             if worker.label == "newer half":
-                return [{"test": test, "commit": head, "gateLog": str(log), "rerunLogs": [], "mac": "fixture"}]
+                return mq.Evidence(mq.failure_evidence.LAND, flakes=[
+                    {"test": test, "commit": head, "gateLog": str(log), "rerunLogs": [], "mac": "fixture"}])
             return rerun(worker, config, applied, base, head, log, round_name)
         with patch.object(mq.Beside, "gate", flaky_gate), patch.object(mq.Beside, "rerun", flaky_rerun):
             log = self.worked()
@@ -218,7 +218,7 @@ class BothHalves(Fixture):
             if worker.label == "newer half":
                 flakes = [{"test": test, "commit": head, "gateLog": str(log), "rerunLogs": [], "mac": "fixture"}]
                 worker.hold_flakes(flakes, applied, {}, landed)
-                return flakes
+                return mq.Evidence(mq.failure_evidence.LAND, flakes=flakes)
             return rerun(worker, config, applied, base, head, log, round_name)
         with patch.object(mq.Beside, "gate", flaky_gate), patch.object(mq.Beside, "rerun", flaky_rerun):
             log = self.worked()
@@ -252,7 +252,7 @@ class BothHalves(Fixture):
             if worker.label == "newer half" and flaked:
                 flakes = [{"test": test, "commit": head, "gateLog": str(log), "rerunLogs": [], "mac": "fixture"}]
                 worker.hold_flakes(flakes, applied, {}, landed)
-                return flakes
+                return mq.Evidence(mq.failure_evidence.LAND, flakes=flakes)
             return rerun(worker, config, applied, base, head, log, round_name)
         with patch.object(mq.Beside, "gate", flaky_gate), patch.object(mq.Beside, "rerun", flaky_rerun):
             log = self.worked()

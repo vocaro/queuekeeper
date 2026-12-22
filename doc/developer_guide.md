@@ -1114,6 +1114,19 @@ lane (`queuekeeper_apple.flakes`, vocaro/queuekeeper#2). A `Reruns` whose `no_ve
 as qk's runners do, so that an unmeasured or unstarted rerun gives no verdict, as a `qk unittest`
 rerun's does, and is not taken for a real failure.
 
+Each look at a failed gate returns a `failure_evidence.Evidence`: its `outcome` (land by the
+flakes, bisect, gate again, withdrawn, no verdict, or what there is to blame) and only what that
+outcome needs. `Worker.rerun` (with `rerun_declared`) collects the facts and returns it;
+`Worker.older`, `Beside.weigh` and `Probe.confirm` act on it; `Worker.blame` reads it and consumes
+nothing. The decisions that need only those facts are functions of `failure_evidence`, which runs
+nothing and keeps no state, so no finding of one attempt can reach the next: keep a new one in the
+`Evidence`, not in an attribute of the worker (`tests/architecture/test_failure_evidence.py`). Git,
+reruns, retries, queue records, progress, logging and settlement stay in the worker. What outlives
+an attempt is the worker's own: the commits already gated again (`regated`, shared with a bisect's
+newer half), the refusals of the gates just before (`refusals`), the bisect's `limit`, `suspects`
+and `bisect_failures`, and the flakes a bisect's halves withhold (`withheld`). What `Worker.gate`
+saw, such as `failed_lane`, `group_failed` and `altered_files`, is that gate's, set afresh by the next.
+
 - **Rerun alone.** The worker reads the failed test IDs from unittest's `FAIL:` and `ERROR:` lines,
   waits for the Mac to settle, and reruns each alone with the lane's `-s`, `-p`, `-t`, `--split`,
   `--batch-size` and `--timeout`, without `--fail-fast`, up to `RERUNS` (3) times. Which options a

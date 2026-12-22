@@ -17,6 +17,7 @@
     "queuekeeper.disk",
     "queuekeeper.docs",
     "queuekeeper.events",
+    "queuekeeper.failure_evidence",
     "queuekeeper.farm",
     "queuekeeper.farm_restart",
     "queuekeeper.farm_vm",

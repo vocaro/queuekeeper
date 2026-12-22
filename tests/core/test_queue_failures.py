@@ -84,8 +84,8 @@ class Attempts(unittest.TestCase):
         worker.failed_lane, worker.altered_files = lane, altered
         worker.group_failed, worker.group_cut, worker.failed_results = [], list(cut), self.home
         config = {"lanes": {"gate": {"command": COMMAND}, "other": {"command": ["make"]}}}
-        flakes = worker.rerun(config, self.entries(entries), "base", head, path, "round")
-        return outcome(worker, flakes)
+        self.found = worker.rerun(config, self.entries(entries), "base", head, path, "round")
+        return outcome(self.found)
 
     def test_a_lone_entry_stops_at_its_first_confirmed_failure(self):
         self.exits = {ONE: 1}
@@ -162,6 +162,20 @@ class Attempts(unittest.TestCase):
         self.assertEqual(self.attempt(failed_log(ONE)), ("withdrawn", None))
         self.assertEqual(self.worker.withdrawn, ["e0"])
 
+    def test_blame_reads_only_the_evidence_it_is_handed(self):
+        added = {ONE: ("tests/test_a.py", ["A", "test_one"])}
+        self.added = added
+        with mock.patch.object(mq.Worker, "adder", lambda worker, *arguments: ("entry", "why")):
+            self.attempt(failed_log(ONE))
+        named = self.found
+        self.added = {}
+        self.attempt(failed_log(ONE))
+        landing = self.found
+        self.assertEqual(self.worker.blame(self.entries(1), named), (("entry", "why", {}), None))
+        self.assertEqual(self.worker.blame(self.entries(1), landing), (None, None))
+        # Asking again gives the same answer: nothing was consumed.
+        self.assertEqual(self.worker.blame(self.entries(1), named), (("entry", "why", {}), None))
+
     def test_successive_attempts_carry_no_evidence_over(self):
         self.exits = {ONE: 1}
         self.assertEqual(self.attempt(failed_log(ONE, TWO), entries=2)[0], "confirmed")
@@ -172,21 +186,75 @@ class Attempts(unittest.TestCase):
         self.assertEqual(self.attempt(failed_log(TWO), entries=2)[0], "land")
         self.assertFalse(self.worker_repeated())
 
-    # The adapter below reads the worker's evidence; only it changes when the evidence moves.
-    def worker_repeated(self): return self.worker.repeated
+    def newer_half(self, found, unstarted=lambda *arguments: None):
+        """A bisect's newer half of two entries whose gate failed, its rerun finding found."""
+        beside = mq.Beside(self.worker)
+        beside.newer, beside.result, beside.tip = self.entries(2), (1, self.home / "gate.log"), "head"
+        for target, name, value in ((mq.Worker, "slept_split", lambda *arguments: False),
+                                    (mq.Beside, "unstarted", unstarted),
+                                    (mq.Beside, "rerun", lambda *arguments: found)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return beside
 
-    def worker_passed_alone(self): return self.worker.passed_alone
+    def test_a_newer_half_queues_again_without_blame_when_its_rerun_says_to(self):
+        for name in (mq.failure_evidence.WITHDRAWN, mq.failure_evidence.REGATE):
+            with self.subTest(outcome=name):
+                beside = self.newer_half(mq.Evidence(name))
+                with mock.patch.object(mq.Beside, "blame", side_effect=AssertionError("blamed")):
+                    beside.weigh({}, "base", older_landed=False)
+                self.assertEqual(beside.outcome, mq.QUEUED)
+                self.queue.mark.assert_called_with(beside.newer, mq.QUEUED)
+
+    def test_a_newer_half_asked_twice_whether_its_lane_started_keeps_its_first_look(self):
+        answers = iter(["it could not start", None])
+        beside = self.newer_half(mq.Evidence(mq.failure_evidence.LAND, flakes=[]), lambda *arguments: next(answers))
+        self.assertIsNone(beside.counted({}, "base"))
+        beside.weigh({}, "base", older_landed=False)
+        self.assertEqual(beside.outcome, mq.BISECT)
+
+    def test_a_probe_whose_rerun_sees_an_entry_leave_is_unsettled(self):
+        probe = mq.Probe.__new__(mq.Probe)
+        probe.failed_lane, probe.required_isolation = None, {}
+        with mock.patch.object(mq.Probe, "rerun", lambda *arguments: mq.Evidence(mq.failure_evidence.WITHDRAWN)):
+            with self.assertRaises(mq.Unsettled):
+                probe.confirm({}, self.entries(2), "base", "head", self.home / "gate.log", "round")
+
+    def test_a_declared_lane_cut_short_regates_once_and_then_bisects(self):
+        (self.home / "junit.xml").write_text(
+            "<testsuite><testcase classname='a.B' name='one'><failure/></testcase></testsuite>")
+        (self.home / "gate.log").write_text("x\n")
+        worker = self.worker
+        worker.failed_lane, worker.altered_files = "gate", None
+        worker.group_failed, worker.group_cut, worker.failed_results = [], ["other"], self.home
+        config = {"lanes": {"gate": {"command": ["make"], "failedTests": {
+            "results": "junit.xml", "rerun": ["t", "{test}"], "paths": ["src/"]}}}}
+        found = [worker.rerun(config, self.entries(1), "base", "head", self.home / "gate.log", "round").outcome
+                 for _ in range(2)]
+        self.assertEqual(found, ["regate", "bisect"])
+
+    def test_a_newer_halfs_refusal_repeats_only_one_the_older_half_has_now(self):
+        self.attempt(REFUSED + "\n")
+        older, unblamed = self.found, {"key": mq.refusal_key(REFUSED), "line": REFUSED}
+        beside = mq.Beside(self.worker)
+        with mock.patch.object(mq.Worker, "refused_again") as refused_again:
+            # An older half that passed has no evidence, whatever an earlier attempt of it was refused for.
+            self.assertFalse(beside.repeats(self.home / "gate.log", unblamed, None))
+            self.assertTrue(beside.repeats(self.home / "gate.log", unblamed, older))
+        refused_again.assert_called_once()
+
+    # The adapter below reads the attempt's evidence; only it changed when the evidence moved off the worker.
+    def worker_repeated(self): return self.found.repeated
+
+    def worker_passed_alone(self): return self.found.passed_alone
 
 
-def outcome(worker, flakes):
-    if worker.rerun_withdrawn: return "withdrawn", None
-    if worker.voided: return "voided", worker.voided
-    if flakes: return "land", flakes
-    if worker.regate: return "regate", None
-    if worker.dropped or worker.added: return "named", worker.dropped or worker.added
-    if worker.refused: return "refused", worker.refused
-    if worker.confirmed: return "confirmed", worker.confirmed
-    return "bisect", None
+def outcome(found):
+    value = {"withdrawn": None, "bisect": None, "regate": None, "land": found.flakes,
+             "voided": (found.cause, found.at_once), "named": found.named, "refused": found.refusal,
+             "confirmed": found.confirmed}[found.outcome]
+    return found.outcome, value
 
 
 if __name__ == "__main__":
