@@ -1652,9 +1652,9 @@ def census_event(event, directory=None):
         pass  # Diagnostics cannot fail a census or hold up a concurrent caller.
 
 
-def listing_output(command, timeout, *, observe=False):
-    """Read stdout by the deadline even when a killed listing cannot be reaped until the kernel releases it."""
-    key = tuple(command)
+def listing_output(command, timeout, *, observe=False, result=False, reap_key=None):
+    """Return stdout or a CompletedProcess by the deadline, even if reaping blocks."""
+    key = tuple(command) if reap_key is None else reap_key
     with _listing_reaps_lock:
         pending = _listing_reaps.get(key, set())
         pending = {process for process in pending if process.poll() is None}
@@ -1662,17 +1662,19 @@ def listing_output(command, timeout, *, observe=False):
             _listing_reaps[key] = pending
             raise subprocess.TimeoutExpired(command, timeout)
         _listing_reaps.pop(key, None)
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     began = time.monotonic()
     target = {"kind": "ps", "pid": process.pid, "callerPid": os.getpid()}
     watch = observe and Path(command[0]).name == "ps"
     try:
-        if watch and timeout > SLOW_LISTING_SECONDS:
-            try:
-                return process.communicate(timeout=SLOW_LISTING_SECONDS)[0]
-            except subprocess.TimeoutExpired:
-                census_event({**target, "state": "pending", "wallSeconds": time.monotonic() - began})
-        return process.communicate(timeout=max(0, timeout - (time.monotonic() - began)))[0]
+        first = min(timeout, SLOW_LISTING_SECONDS) if watch else timeout
+        try:
+            output = process.communicate(timeout=max(0, first - (time.monotonic() - began)))
+        except subprocess.TimeoutExpired:
+            if first == timeout: raise
+            census_event({**target, "state": "pending", "wallSeconds": time.monotonic() - began})
+            output = process.communicate(timeout=max(0, timeout - (time.monotonic() - began)))
+        return subprocess.CompletedProcess(command, process.returncode, *output) if result else output[0]
     except BaseException:
         kill_error = None
         try: process.kill()
@@ -1702,9 +1704,7 @@ def listing_output(command, timeout, *, observe=False):
 
 
 def listing(command, timeout=60, clock=time.monotonic):
-    """A command's standard output whatever its status, or None when it cannot run: lsof exits 1
-    when it finds nothing, or when a process it looked at has ended. One that takes SLOW_LISTING_SECONDS or
-    more, or outlasts its timeout after that long, is logged in SLOW_LISTING_LOG (log_slow_listing)."""
+    """Read stdout regardless of exit status (lsof may exit 1 for no match). Log slow or timed-out listings."""
     began, outcome, found = clock(), "ended", None
     try:
         found = listing_output(command, timeout, observe=True)
@@ -1729,11 +1729,7 @@ def elapsed(text):
 
 
 def log_slow_listing(command, took, outcome, timeout, directory=None):
-    """Append a line on one slow listing to SLOW_LISTING_LOG; True once written. Beside the command and how long
-    it took, it records what a slow `ps ... args=` could have waited on: the load, the
-    memory pressure and swap, and from a listing that reads no process's arguments, how many processes there are,
-    those in uninterruptible wait (U), and the youngest by command name. It never raises: the listing's caller
-    goes on whatever happens here."""
+    """Record slow listings with bounded load, memory and process diagnostics. Never raise on a logging failure."""
     try:
         line = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "command": list(command),
                 "seconds": round(took, 2), "outcome": outcome, "timeout": timeout, "pid": os.getpid(),

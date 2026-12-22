@@ -5,6 +5,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Stall-monitor CPU observations return unavailable at their query deadline even when a killed process listing is still blocked in the kernel. Quiet limits count consecutive observable seconds, and the user guide documents the delayed-stop behavior under load (vocaro/queuekeeper#75).
+
 - The reviewed disconnected desktop guest installer removes group/other write access from the approved versioned Python framework directories before its strict interpreter and protected service checks (vocaro/queuekeeper#586).
 - Tart VM attempts record optional `vmPerformance` timing and disk observations in isolated results and `qk queue result ID --json`, including baseline verification, cloning, boot, guest readiness, workload transport, collection, disposal and sampled volume space (vocaro/queuekeeper#569).
 

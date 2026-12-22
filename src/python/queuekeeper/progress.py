@@ -76,9 +76,10 @@ def cpu(identities, *, unavailable=None, gone=None):
         return None
 
     if not identities: return failed("no-identities")
+    from . import offload_host
     try:
-        listed = subprocess.run(["ps", "-o", "pid=,lstart=,time=", "-p", ",".join(map(str, sorted(identities)))],
-                                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=INTERVAL)
+        listed = offload_host.listing_output(["ps", "-o", "pid=,lstart=,time=", "-p", ",".join(map(str, sorted(identities)))],
+                                            INTERVAL, result=True, reap_key=("stall-cpu",))
     except subprocess.TimeoutExpired as error:
         return failed("process-list-timeout", stdout=diagnostic_text(error.stdout), stderr=diagnostic_text(error.stderr))
     except OSError as error:
