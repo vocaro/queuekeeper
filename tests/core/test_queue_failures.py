@@ -1,0 +1,193 @@
+"""What the queue's worker makes of a failed gate (merge_queue.Worker.rerun and blame), one attempt at a time, with
+Git, the queue, the reruns and the settle wait stood in (vocaro/queuekeeper#625)."""
+import contextlib
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
+import host_isolation  # noqa: F401 -- first, as every test module
+from queuekeeper import merge_queue as mq
+
+COMMAND = ["qk", "unittest", "-s", "tests"]
+ONE, TWO = "test_a.A.test_one", "test_a.A.test_two"
+SHORT = "gate executed 2 tests, 1 fewer than the 3 its last passing whole run on Fixture-Mac executed at 0123456789ab"
+
+
+def failed_log(*tests, stopped=False):
+    """A qk unittest log that names tests as failed."""
+    blocks = "".join(f"FAIL: {test.rsplit('.', 1)[1]} ({test})\n" for test in tests)
+    note = f"; {mq.parallel.STOPPED}a failure repeated" if stopped else ""
+    return (f"== one: tests ({len(tests)} tests, 0.1s)\n{blocks}"
+            f"queuekeeper unittest: 3 tests (0 skipped) in 1 processes, 1 at a time, 0.1s: FAILED: one (failures=1)"
+            f"{note}\n")
+
+
+PASSED_LOG = "queuekeeper unittest: 3 tests (0 skipped) in 1 processes, 1 at a time, 0.1s: OK\n"
+REFUSED = "queuekeeper unittest: tests/test_a.py must import host_isolation first; nothing ran"
+
+
+class Attempts(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        queue = mock.MagicMock()
+        queue.checkout = queue.main_checkout = queue.logs = self.home
+        queue.locked.side_effect = contextlib.nullcontext
+        queue.read.return_value = None
+        self.queue = queue
+        # What each test's rerun alone exits with, by test; every other one passes.
+        self.exits, self.changes, self.isolated, self.count_removers = {}, [], False, {}
+        self.added, self.imports, self.busy, self.gone = {}, set(), None, []
+        removal = mock.MagicMock()
+        type(removal).gone = mock.PropertyMock(side_effect=lambda: self.gone)
+        removal.look.side_effect = lambda: bool(self.gone)
+
+        def text(directory, *arguments):
+            return "\n".join(self.changes) if "--name-only" in arguments else ""
+
+        for target, name, value in (
+                (mq, "text", text), (mq, "Removal", lambda *arguments, **options: removal),
+                (mq, "added_test", lambda checkout, top, test, base: self.added.get(test)),
+                (mq, "imported_files", lambda checkout, top, test: list(self.imports)),
+                (mq.processes, "run", lambda command, **options: self.exits.get(command[-1], 0)),
+                (mq, "hardening", lambda *arguments, **options: (None, "no tracker here")),
+                (mq.offload_host, "mac_name", lambda: "Fixture-Mac"),
+                (mq.isolation, "working_tree", lambda checkout: {}),
+                (mq.Worker, "isolation_for", lambda worker, candidate, lanes: self.isolated),
+                (mq.Worker, "settle", lambda worker, *arguments, **options: self.busy),
+                (mq.Worker, "head", lambda worker: "head"), (mq.Worker, "reset", lambda worker, commit: None),
+                (mq.Worker, "toolkit_root", lambda worker: self.home),
+                (mq.Worker, "changer", lambda worker, *arguments: None),
+                (mq.Worker, "owners", lambda worker, applied, added, changed:
+                    {test: applied[0]["id"] for test in [*added, *changed]}),
+                (mq.Worker, "removers", lambda worker, *arguments: self.count_removers),
+                (mq.Worker, "receipt_error", lambda worker: None),
+                (mq.Worker, "say", lambda worker, words: self.said.append(words))):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.worker, self.said = mq.Worker(queue), []
+
+    def entries(self, count):
+        return [{"id": f"e{number}", "tip": f"tip{number}", "commits": [f"c{number}"]} for number in range(count)]
+
+    def attempt(self, log, entries=1, head="head", altered=None, cut=(), lane="gate"):
+        """One look at a failed gate whose log says log: (the outcome's name, what it carries)."""
+        path = self.home / "gate.log"
+        path.write_text(log)
+        worker = self.worker
+        worker.failed_lane, worker.altered_files = lane, altered
+        worker.group_failed, worker.group_cut, worker.failed_results = [], list(cut), self.home
+        config = {"lanes": {"gate": {"command": COMMAND}, "other": {"command": ["make"]}}}
+        flakes = worker.rerun(config, self.entries(entries), "base", head, path, "round")
+        return outcome(worker, flakes)
+
+    def test_a_lone_entry_stops_at_its_first_confirmed_failure(self):
+        self.exits = {ONE: 1}
+        self.assertEqual(self.attempt(failed_log(ONE, TWO)), ("bisect", None))
+        self.assertEqual((self.worker_repeated(), self.worker_passed_alone()), (True, False))
+        self.assertEqual(len([line for line in self.said if "failed again alone" in line]), 1)
+
+    def test_a_batch_carries_confirmed_failures_and_the_flakes_beside_them(self):
+        self.exits = {ONE: 1}
+        name, confirmed = self.attempt(failed_log(ONE, TWO), entries=2)
+        self.assertEqual(name, "confirmed")
+        self.assertEqual((list(confirmed["tests"]), [flake["test"] for flake in confirmed["flakes"]],
+                          confirmed["allConfirmed"], confirmed["owners"]), ([ONE], [TWO], False, {}))
+        self.assertIn(f"{TWO} passed alone beside the real failure", " ".join(self.said))
+
+    def test_reruns_with_no_verdict_confirm_nothing(self):
+        self.exits = {ONE: mq.lane_results.UNMEASURED}
+        for entries in (1, 2):
+            with self.subTest(entries=entries):
+                self.assertEqual(self.attempt(failed_log(ONE), entries), ("bisect", None))
+                self.assertFalse(self.worker_repeated() or self.worker_passed_alone())
+        self.assertIn("no rerun confirmed a failure, so no commit is blamed: bisecting", self.said)
+
+    def test_mixed_flakes_land_only_when_the_batch_cannot_reach_them(self):
+        name, flakes = self.attempt(failed_log(ONE, TWO), entries=2)
+        self.assertEqual((name, [flake["test"] for flake in flakes]), ("land", [ONE, TWO]))
+        self.assertTrue(self.worker_passed_alone())
+        self.changes, self.imports = ["lib.py"], {"lib.py"}
+        self.assertEqual(self.attempt(failed_log(ONE)), ("bisect", None))
+        self.assertIn("but the batch reaches", self.said[-1])
+
+    def test_an_added_test_names_its_entry_unless_an_old_one_flaked_beside_it(self):
+        self.added = {ONE: ("tests/test_a.py", ["A", "test_one"])}
+        with mock.patch.object(mq.Worker, "adder", lambda worker, *arguments: ("entry", "why")):
+            self.assertEqual(self.attempt(failed_log(ONE)), ("named", ("entry", "why")))
+            self.assertEqual(self.attempt(failed_log(ONE, TWO), entries=2), ("bisect", None))
+
+    def test_a_refusal_is_read_and_not_rerun(self):
+        name, refusal = self.attempt(REFUSED + "\n", entries=2)
+        self.assertEqual((name, refusal[:2]), ("refused", ("gate", REFUSED)))
+
+    def test_a_gate_whose_tests_passed_gives_no_verdict_names_an_entry_or_holds(self):
+        name, voided = self.attempt(PASSED_LOG)
+        self.assertEqual((name, voided[1]), ("voided", False))
+        name, voided = self.attempt(f"{SHORT}\n{PASSED_LOG}", entries=2)
+        self.assertEqual((name, voided[1]), ("voided", True))
+        self.assertIn("no entry of the batch's 2 removes tests", voided[0])
+        self.count_removers = {"e1": "2 test definitions"}
+        name, (entry, why) = self.attempt(f"{SHORT}\n{PASSED_LOG}", entries=2)
+        self.assertEqual((name, entry["id"]), ("named", "e1"))
+        self.assertIn("only e1 removes tests", why)
+
+    def test_logs_that_name_nothing_to_rerun_bisect(self):
+        many = [f"test_a.A.test_{number}" for number in range(mq.RERUN_MOST + 1)]
+        for log in ("nothing\n", failed_log(*many),
+                    "queuekeeper unittest: 3 tests (0 skipped) in 1 processes, 1 at a time, 0.1s: UNMEASURED: x\n"):
+            with self.subTest(log=log[:40]): self.assertEqual(self.attempt(log), ("bisect", None))
+
+    def test_a_changed_tree_bisects_and_an_isolated_lane_regates_once_for_its_commit(self):
+        self.assertEqual(self.attempt(failed_log(ONE), altered="changed"), ("bisect", None))
+        self.isolated = True
+        self.assertEqual([self.attempt("x\n", head=head)[0] for head in ("h1", "h1", "h2", "h2")],
+                         ["regate", "bisect", "regate", "bisect"])
+
+    def test_a_gate_cut_short_by_fail_fast_regates_once_and_then_bisects(self):
+        log = failed_log(ONE, stopped=True)
+        self.assertEqual([self.attempt(log, head="h1")[0] for _ in range(2)], ["regate", "bisect"])
+        self.assertEqual(self.attempt(failed_log(ONE), head="h2", cut=["other"])[0], "regate")
+
+    def test_reruns_stop_when_an_entry_leaves_or_the_mac_does_not_settle(self):
+        self.busy = "the Mac stayed busy"
+        self.assertEqual(self.attempt(failed_log(ONE)), ("bisect", None))
+        self.gone = ["e0"]
+        self.assertEqual(self.attempt(failed_log(ONE)), ("withdrawn", None))
+        self.assertEqual(self.worker.withdrawn, ["e0"])
+
+    def test_successive_attempts_carry_no_evidence_over(self):
+        self.exits = {ONE: 1}
+        self.assertEqual(self.attempt(failed_log(ONE, TWO), entries=2)[0], "confirmed")
+        self.exits = {}
+        self.assertEqual(self.attempt(REFUSED + "\n", entries=2)[0], "refused")
+        self.assertFalse(self.worker_repeated() or self.worker_passed_alone())
+        self.assertEqual(self.attempt(PASSED_LOG)[0], "voided")
+        self.assertEqual(self.attempt(failed_log(TWO), entries=2)[0], "land")
+        self.assertFalse(self.worker_repeated())
+
+    # The adapter below reads the worker's evidence; only it changes when the evidence moves.
+    def worker_repeated(self): return self.worker.repeated
+
+    def worker_passed_alone(self): return self.worker.passed_alone
+
+
+def outcome(worker, flakes):
+    if worker.rerun_withdrawn: return "withdrawn", None
+    if worker.voided: return "voided", worker.voided
+    if flakes: return "land", flakes
+    if worker.regate: return "regate", None
+    if worker.dropped or worker.added: return "named", worker.dropped or worker.added
+    if worker.refused: return "refused", worker.refused
+    if worker.confirmed: return "confirmed", worker.confirmed
+    return "bisect", None
+
+
+if __name__ == "__main__":
+    unittest.main()
