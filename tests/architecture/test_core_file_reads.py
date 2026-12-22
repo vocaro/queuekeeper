@@ -17,11 +17,13 @@ import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import events, visibility
 from queuekeeper_dashboard.panels import queue
 from queuekeeper_notify import deliver
+from test_support import boundaries
 
 USES = ("queuekeeper_dashboard", "queuekeeper_notify")
 
 ROOT = Path(__file__).resolve().parents[2]
-UIS = ("queuekeeper_dashboard", "queuekeeper_mcp", "queuekeeper_notify", "queuekeeper_watch")
+COMPONENTS = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
+UIS = boundaries.uis(COMPONENTS)
 # The core's records in a queue's folder, each with the view a UI reads it through. entries is a folder of them.
 OWNED = {"entries": "views.entry", "hold": "views.hold", "events.jsonl": "views.journal", "events.1.jsonl": "views.journal",
          "round.json": "views.snapshot", "closed.json": "views.snapshot", "shared-checkout.json": "views.snapshot",
@@ -96,10 +98,9 @@ class CoreFileReads(unittest.TestCase):
         (self.directory / "entries").mkdir()
 
     def test_no_ui_builds_a_path_to_one_of_the_cores_records(self):
-        components = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
         found, read = [], 0
         for owner in UIS:
-            base = ROOT / components[owner]["source"]
+            base = ROOT / COMPONENTS[owner]["source"]
             for path in sorted((base / owner).rglob("*.py")):
                 found += built(path.read_text(), path.relative_to(base).as_posix())
                 read += 1

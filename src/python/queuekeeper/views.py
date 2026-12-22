@@ -5,11 +5,11 @@ judgments as versioned JSON: no wording, order or tone, which each UI chooses fo
 prints exactly what the view returns, so the command and every UI give the same answer by construction.
 
 A UI in Queuekeeper's Python (the dashboard, notify, watch) reads the core through this module alone; the
-architecture tests (tests/architecture/test_queuekeeper_imports.py) refuse any other import of the core, except
-those listed as debt there while they move here. A UI in another process reads `qk view NAME --json`, or another
-`qk ... --json` command, as the Claude pane and the MCP server do. A judgment a UI needs that no view gives is
-added here, in the core, never made in the UI: a UI that judges for itself can disagree with `qk`, as the Farm tab
-once called a cable-attached iPad disconnected while `qk devices status` said it was reached.
+architecture tests (tests/architecture/test_queuekeeper_imports.py) refuse any other read of the core's. A UI in
+another process reads `qk view NAME --json`, or another `qk ... --json` command, as the Claude pane and the MCP
+server do. A judgment a UI needs that no view gives is added here, in the core, never made in the UI: a UI that
+judges for itself can disagree with `qk`, as the Farm tab once called a cable-attached iPad disconnected while
+`qk devices status` said it was reached.
 
 Each view takes no arguments it does not need and returns a dict with "schemaVersion". A field is added, never
 renamed or removed, without raising SCHEMA."""

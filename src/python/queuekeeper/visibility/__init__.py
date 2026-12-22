@@ -1,14 +1,17 @@
 """The visibility features and their switch: `qk visibility`.
 
 A feature shows the queue to its owner in some way other than the command line and log files: a notification, a
-web page. Each is a module or package of its own in this one, found by its name, so adding one changes no other
-file. A feature:
+web page. Each is a distribution of its own under plugins/, not a module of the core. available() finds it by its
+`queuekeeper.visibility` entry point, or, in a checkout, by the `visibility` name its component has in
+queuekeeper-workspace.json. A feature:
 
-  - has a `register()`, which the command calls only while the feature is on (plugins.load), and which adds
-    the feature's commands to the core as a plugin does;
-  - reads the queue only through its journal (events) and its snapshot (merge_queue.snapshot);
-  - imports the core, and never another feature. The core imports none of them
+  - has a `register()`, which `qk` calls only while the feature is on (load), and which adds the feature's commands
+    and hooks to the core's registries (plugins.COMMANDS, AFTER_EVENT, HOST_COMMAND);
+  - reads the core through queuekeeper.views;
+  - never imports another feature, and the core imports none of them
     (tests/architecture/test_queuekeeper_imports.py).
+
+The developer guide's "Writing a feature" walks through one, Watch.
 
 Every feature is off until its owner turns it on. What is on is the owner's and this Mac's, not a project's, so
 it is kept beside the admission log, in visibility.json, and not in queuekeeper.json. QUEUEKEEPER_VISIBILITY=off

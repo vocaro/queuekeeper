@@ -6,6 +6,7 @@ function map") reaches a test class through the files that class opens, so each 
 import ast
 import functools
 import importlib.util
+from pathlib import PurePosixPath
 from typing import NamedTuple
 
 USES = ()
@@ -327,6 +328,64 @@ class Tree:
             for edge in (*self.private_edges(module), *self.cli_edges(module), *self.loader_edges(module)):
                 if edge.identity not in found or edge.line < found[edge.identity].line: found[edge.identity] = edge
         return sorted(found.values(), key=lambda edge: edge.identity)
+
+
+def features(workspace):
+    """{visibility feature: its component} of queuekeeper-workspace.json: the one classification of the features."""
+    return {item["visibility"]: name for name, item in workspace.items() if item.get("visibility")}
+
+
+def uis(workspace):
+    """The components that show the queue, by their role in the workspace: each visibility feature, and each
+    interface to agents, such as the MCP server."""
+    return tuple(sorted(name for name, item in workspace.items() if item.get("visibility") or item.get("interface")))
+
+
+def pyprojects(workspace):
+    """The pyproject.toml of the core and of each component, by its path in the checkout: what a release rewrites."""
+    folders = [PurePosixPath(item["source"]).parent for item in workspace.values()]
+    return ["pyproject.toml", *(f"{folder}/pyproject.toml" for folder in folders)]
+
+
+# What a UI may use of the core that is no judgment: the views, the version, and its own feature's settings.
+OPEN = frozenset({"queuekeeper", "queuekeeper.views", "queuekeeper.__version__", "queuekeeper.visibility"})
+# How a UI's own long-running process, the dashboard's server, restarts itself when the checkout it runs from moves:
+# running the process, which reads nothing of the queue; what the UI shows of it comes from a view (views.about).
+RUNNING = frozenset({"queuekeeper.restartable"})
+# The plugin hooks a UI may register its commands and hooks in; any other is a read of the core's.
+REGISTERING = frozenset({"COMMANDS", "AFTER_EVENT", "HOST_COMMAND"})
+
+
+def core_reads(source, module, package=False):
+    """The core modules, and plugin hooks other than REGISTERING, that a UI module reads other than through a view."""
+    found = set()
+    for _line, name in imports(source, module, package):
+        if not isinstance(name, str) or name.split(".")[0] != "queuekeeper": continue
+        parts = name.split(".")
+        top = ".".join(parts[:2])
+        if top == "queuekeeper.plugins":
+            if len(parts) > 2 and parts[2] not in REGISTERING: found.add(".".join(parts[:3]))
+        elif top not in OPEN | RUNNING:
+            found.add(top)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "plugins" \
+                and node.attr.isupper() and node.attr not in REGISTERING:
+            found.add(f"queuekeeper.plugins.{node.attr}")
+    return found
+
+
+def ui_reads(root, workspace):
+    """{UI module: sorted core_reads} of every UI module in the checkout at root that reads the core other than
+    through a view. The UIs are those workspace's roles name (uis).
+
+    The UIs read the core through queuekeeper.views alone (src/python/queuekeeper/views.py; the developer guide's
+    "Python decides, the page draws"): a UI that judges the core's data itself can disagree with `qk`."""
+    found = {}
+    for owner in uis(workspace):
+        for name, module in modules({owner: root / workspace[owner]["source"]}).items():
+            reads = core_reads(module.source, name, module.package)
+            if reads: found[name] = sorted(reads)
+    return found
 
 
 def defined(node):

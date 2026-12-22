@@ -49,11 +49,6 @@ def closure(components, workspace):
     return found
 
 
-def features(workspace):
-    """{visibility feature: its component}: the one classification of the features."""
-    return {item["visibility"]: name for name, item in workspace.items() if item.get("visibility")}
-
-
 def listed(components):
     return ", ".join(sorted(components))
 
@@ -137,12 +132,12 @@ class Tests:
                 return core, (f"tests/{file.folder}/__init__.py runs before every feature's tests, so it depends on "
                               f"the core alone")
             if uses is None:
-                named = [component for feature, component in features(self.workspace).items()
+                named = [component for feature, component in boundaries.features(self.workspace).items()
                          if file.stem == f"test_{feature}" or file.stem.startswith(f"test_{feature}_")]
                 if not named:
                     return None, (f"a test in tests/{file.folder} takes its owner from its name, test_FEATURE.py or "
-                                  f"test_FEATURE_*.py ({listed(features(self.workspace))}), or declares USES: the "
-                                  f"feature's package, several for a composition test, or () for the core alone")
+                                  f"test_FEATURE_*.py ({listed(boundaries.features(self.workspace))}), or declares USES: "
+                                  f"the feature's package, several for a composition test, or () for the core alone")
                 uses = named
             allowed = closure(uses, self.workspace)
             return allowed, (f"its owner may depend on {listed(allowed)}: a feature depends on no sibling, and a "

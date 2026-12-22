@@ -18,6 +18,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
+from test_support import boundaries
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools/release.py"
@@ -93,10 +94,9 @@ class VersionsAgree(unittest.TestCase):
         found, problems = release.survey(release.WorkingTree(ROOT))
         self.assertEqual(problems, [])
         # The references are the version fields alone: the core's and one for each plugin.
-        plugins = sorted(p.name for p in (ROOT / "plugins").iterdir() if p.is_dir() and not p.name.startswith("."))
-        self.assertEqual([(r.path, r.label) for r in found],
-                         [("pyproject.toml", "version"), *((f"plugins/{p}/pyproject.toml", "version") for p in plugins)])
-        self.assertEqual(len(found), 10)
+        components = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
+        self.assertCountEqual([(r.path, r.label) for r in found],
+                              [(path, "version") for path in boundaries.pyprojects(components)])
         # The core's version is what its pyproject.toml says, read without package metadata.
         import queuekeeper
         self.assertEqual(found[0].value, queuekeeper.__version__)

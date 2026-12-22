@@ -28,50 +28,6 @@ COMPONENTS = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
 PACKAGES = {"queuekeeper": ROOT / "src/python", **{name: ROOT / item["source"] for name, item in COMPONENTS.items()}}
 
 
-# The UIs, which read the core through queuekeeper.views alone (src/python/queuekeeper/views.py; the developer guide's
-# "Python decides, the page draws"): a UI that judges the core's data itself can disagree with `qk`.
-UIS = ("queuekeeper_dashboard", "queuekeeper_mcp", "queuekeeper_notify", "queuekeeper_watch")
-# What a UI may use of the core that is no judgment: the views, the version, and its own feature's settings.
-OPEN = frozenset({"queuekeeper", "queuekeeper.views", "queuekeeper.__version__", "queuekeeper.visibility"})
-# How a UI's own long-running process, the dashboard's server, restarts itself when the checkout it runs from moves:
-# running the process, which reads nothing of the queue; what the UI shows of it comes from a view (views.about).
-RUNNING = frozenset({"queuekeeper.restartable"})
-# The plugin hooks a UI may register its commands and hooks in; any other is a read of the core's.
-REGISTERING = frozenset({"COMMANDS", "AFTER_EVENT", "HOST_COMMAND"})
-
-
-def core_reads(source, module, package=False):
-    """The core modules, and plugin hooks other than REGISTERING, that a UI module reads other than through a view."""
-    found = set()
-    for _line, name in imports(source, module, package):
-        if not isinstance(name, str) or name.split(".")[0] != "queuekeeper": continue
-        parts = name.split(".")
-        top = ".".join(parts[:2])
-        if top == "queuekeeper.plugins":
-            if len(parts) > 2 and parts[2] not in REGISTERING: found.add(".".join(parts[:3]))
-        elif top not in OPEN | RUNNING:
-            found.add(top)
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "plugins" \
-                and node.attr.isupper() and node.attr not in REGISTERING:
-            found.add(f"queuekeeper.plugins.{node.attr}")
-    return found
-
-
-def ui_reads():
-    """{UI module: sorted core_reads} of every UI module that reads the core other than through a view."""
-    found = {}
-    for owner in UIS:
-        base = PACKAGES[owner]
-        for path in sorted((base / owner).rglob("*.py")):
-            parts = path.relative_to(base).with_suffix("").parts
-            package = parts[-1] == "__init__"
-            module = ".".join(parts[:-1] if package else parts)
-            reads = core_reads(path.read_text(), module, package)
-            if reads: found[module] = sorted(reads)
-    return found
-
-
 def program_name(word):
     """The program a command word names, without the folder it is given in: `/usr/bin/xcrun` is xcrun."""
     return word.rsplit("/", 1)[-1]
@@ -185,15 +141,21 @@ class Boundaries(unittest.TestCase):
 
 class Packages(unittest.TestCase):
     def test_a_ui_reads_the_core_through_its_views_alone(self):
-        self.assertEqual(ui_reads(), {},
+        self.assertEqual(boundaries.ui_reads(ROOT, COMPONENTS), {},
                          "A UI reads the core other than through queuekeeper.views. Add the view it needs to views.py "
                          "(and `qk view` prints it), or, for a plugin hook, register through one of REGISTERING")
+
+    def test_the_view_rule_covers_each_feature_and_the_mcp_server_by_their_workspace_roles(self):
+        self.assertEqual(set(boundaries.uis(COMPONENTS)),
+                         {name for name, item in COMPONENTS.items() if "visibility" in item or "interface" in item})
+        self.assertIn("queuekeeper_mcp", boundaries.uis(COMPONENTS))
+        self.assertNotIn("queuekeeper_apple", boundaries.uis(COMPONENTS))
 
     def test_the_view_rule_finds_each_way_to_read_the_core(self):
         source = ("from queuekeeper import views, plugins, health\nfrom queuekeeper.merge_queue import slug\n"
                   "import queuekeeper.farm\nplugins.COMMANDS.append(1)\nplugins.DEVICES.observations()\n"
                   "from queuekeeper import __version__, visibility, restartable\n")
-        self.assertEqual(core_reads(source, "queuekeeper_dashboard.panels.example"),
+        self.assertEqual(boundaries.core_reads(source, "queuekeeper_dashboard.panels.example"),
                          {"queuekeeper.health", "queuekeeper.merge_queue", "queuekeeper.farm", "queuekeeper.plugins.DEVICES"})
 
     def test_test_modules_have_a_component_or_integration_owner(self):
