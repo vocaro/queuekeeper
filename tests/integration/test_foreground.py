@@ -1348,11 +1348,12 @@ class RoutingTests(unittest.TestCase):
             return cli.main(["--project", str(self.project), *arguments]), error.getvalue()
 
     def test_a_foreground_lane_goes_to_the_farm_mac_and_never_falls_back_to_this_mac(self):
-        sent = []
-        with patch.object(remote, "foreground_lane", side_effect=lambda *a: sent.append(a) or 0):
+        with patch.object(remote, "foreground_lane", return_value=0) as sent:
             self.assertEqual(self.qk("run", "voiceover-mac", "--", "steps=x")[0], 0)
-            self.assertEqual(self.qk("run", "--offload-only", "voiceover-mac")[0], 0)
-        self.assertEqual([a[2:4] for a in sent], [("voiceover-mac", ["steps=x"]), ("voiceover-mac", [])])
+            with patch.dict(os.environ, {remote.QUEUE_GATE: "1"}):
+                self.assertEqual(self.qk("run", "--offload-only", "voiceover-mac")[0], 0)
+        self.assertEqual([(call.args[2:4], call.kwargs["queue_gate"]) for call in sent.call_args_list],
+                         [(("voiceover-mac", ["steps=x"]), False), (("voiceover-mac", []), True)])
         # With no other Mac to send it to, it stops and says how this Mac's foreground is used instead.
         status, error = self.qk("run", "voiceover-mac")
         self.assertEqual(status, 2)

@@ -1604,16 +1604,17 @@ class Admission:
     def _record(self, waiters):
         record_queue(self.queue, waiters)
 
-    def _holds(self, waiter):
-        """Whether an earlier request holds this one back. Ordinary requests hold later exclusive and
-        whole-host requests back, while ordinary requests can share. A retained place stops holding
-        anything back once it has neither asked nor been said to wait still (Place.kept) within HEAVY_PLACE_SECONDS."""
-        if waiter.get("withdrawRequested") is True or (waiter.get("ordinary") and self.ordinary):
-            return False
+    def _active(self, waiter):
+        """A retained place counts only while it has asked or been renewed (Place.kept) within HEAVY_PLACE_SECONDS."""
+        if waiter.get("withdrawRequested") is True: return False
         seen = waiter.get("seen")
         if "seen" not in waiter and not (waiter.get("wholeHost") or waiter.get("ordinary")):
             return True  # Older exclusive records have no freshness field.
         return isinstance(seen, (int, float)) and not isinstance(seen, bool) and time.time() - seen < self.hold
+
+    def _holds(self, waiter):
+        """Ordinary requests can share slots with each other. Other active requests hold later work back."""
+        return not (waiter.get("ordinary") and self.ordinary) and self._active(waiter)
 
     def _log(self, event, **fields):
         """Append this request's line to the admission log. The caller holds the coordination lock."""
@@ -2070,9 +2071,10 @@ class Admission:
             mine["request"] = self.request
             mine["seen"] = time.time()
             self._record(waiters)
+            own = (self.queued_as, self.kin)
             if self.waiting_assertion is not None:
-                own = (self.queued_as, self.kin)
-                first = next(waiter for waiter in waiters if waiter["identity"] in own or self._holds(waiter))
+                # Ordinary requests can share slots, but only the first active request keeps the display awake.
+                first = next(waiter for waiter in waiters if waiter["identity"] in own or self._active(waiter))
                 self.near_front = first["identity"] in own
             state = self._guard()
             if self.holders is None:
@@ -2088,7 +2090,6 @@ class Admission:
             # The first request queued ahead of this one that holds it back now, if any. Its own record ends the
             # search, and so does the place its sender holds here for it: what is queued behind either holds nothing
             # back from it (vocaro/queuekeeper#211).
-            own = (self.queued_as, self.kin)
             ahead = next((waiter for waiter in waiters if waiter["identity"] in own or self._holds(waiter)), None)
             if ahead is not None and ahead["identity"] in own:
                 ahead = None

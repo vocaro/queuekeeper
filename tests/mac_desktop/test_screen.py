@@ -399,6 +399,40 @@ class AdmissionTests(unittest.TestCase):
 
 
 class WaitingDisplayTests(unittest.TestCase):
+    def test_only_a_waiting_queue_gate_that_needs_the_screen_keeps_it_awake(self):
+        cli.plugins.load(["queuekeeper_mac_desktop"])
+        for gate, declared, retry in ((True, True, False), (True, False, True),
+                                      (True, False, False), (False, True, False)):
+            with self.subTest(gate=gate, declared=declared, retry=retry), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                lane = {"command": ["/usr/bin/true"], "wholeHost": not retry, "unlockedScreen": declared}
+                (root / "queuekeeper.json").write_text(json.dumps(
+                    {"schemaVersion": 1, "name": "Waiting", "lanes": {"gate": lane}}))
+                slots = root / "slots"
+                slots.mkdir()
+                environment = {"HEAVY_SLOT_DIR": str(slots), "QUEUEKEEPER_GATE_LOCK_FILE": str(root / "guard"),
+                               "HEAVY_SLOTS": "1", "HEAVY_SLOTS_MAX": "1"}
+                if gate: environment[remote.QUEUE_GATE] = "1"
+                fd = resources.take_slot(slots, 1)[1]
+                try:
+                    with patch.dict(os.environ, environment), patch.object(cli, "FREE_WAIT", 0), \
+                            patch.object(cli, "refresh_policy", return_value=None), \
+                            patch.object(cli, "source_identity", return_value={}), \
+                            patch.object(offload_host, "screen", return_value=reading("unlocked")), \
+                            patch.object(cli.plugins.FOREGROUND, "waiting_display_awake") as awake, \
+                            contextlib.redirect_stdout(StringIO()), contextlib.redirect_stderr(StringIO()) as error:
+                        status = cli.main(["--project", str(root), "run", "--here", "--if-free",
+                                           *(["--unlocked-screen"] if retry else []), "gate"])
+                        self.assertNotIn(remote.QUEUE_GATE, os.environ)
+                    self.assertEqual(status, resources.BUSY, error.getvalue())
+                    if gate and (declared or retry):
+                        awake.return_value.__enter__.assert_called_once()
+                        awake.return_value.__exit__.assert_called_once()
+                    else:
+                        awake.assert_not_called()
+                finally:
+                    os.close(fd)
+
     def test_waiting_assertion_does_not_wake_the_display_and_releases_on_exit(self):
         from queuekeeper_mac_desktop import lane
         for raised in (None, RuntimeError("the wait ended")):

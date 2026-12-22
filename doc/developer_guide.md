@@ -2650,6 +2650,15 @@ model lock is still needed.
   `ordinary` or `wholeHost` to say their kind. An older toolkit reads an `ordinary` record as
   exclusive, so upgrade every running copy together.
 
+**Keeping a gate's display awake.** The outer `qk run` consumes `QUEUEKEEPER_QUEUE_GATE` before
+launching any commands. It passes the gate flag to `admitted_here` and, for a gate that needs
+the screen, to the receiving Mac's work step alone. Dispatch also passes `--unlocked-screen`
+because a retry can require it even when the checked-out lane says nothing about the screen.
+While that gate waits for slots with a confirmed unlocked screen, only the first active request
+can hold the Mac desktop plugin's display assertion. An earlier one-slot waiter counts here
+even though the two requests could share slots. Admission checks the order under the coordination
+lock and starts or releases the assertion outside it. A place held by an SSH helper has no assertion.
+
 **Keeping a place across offers.** `qk run` and `qk admit` keep one place across local waits
 between offers to other Macs, so a lane doesn't rejoin behind later arrivals. A dispatch carries
 the request's age, translated to the receiving Mac's clock. Capacity preflight ignores exclusive

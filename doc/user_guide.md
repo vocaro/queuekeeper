@@ -1091,10 +1091,12 @@ unmeasured. The worker waits for a Mac to settle (CPU under its busy limit and m
 normal, for up to an hour) and runs the lanes again. A confirmed lock during a command that
 requires an unlocked screen ends that command early and records the lock as the reason.
 
-A gate that gives back its admission because the screen locked before it started waits again
-within the same attempt. If that wait expires, exit 75 means the lane ran nothing and counts
+A gate that gives back its admission because the screen locked before it started keeps its
+arrival time for the rest of that attempt. Eligible work can pass it while it waits for an unlock.
+If that wait expires, exit 75 means the lane ran nothing and counts
 toward `queue.noVerdictRuns`. When a screen lock leaves a run unmeasured, the queue retries the
-lane only on a Mac whose screen reads unlocked. Five runs in a row that start unlocked and end
+lane with `--unlocked-screen`. The Mac that takes the retry checks its screen before admission
+and watches it during the run, even if the lane omitted `unlockedScreen`. Five runs in a row that start unlocked and end
 locked send back the batch under a separate limit. While a batch's lane waits for an unlocked
 screen, an entry behind it whose lanes need none, and whose commits share no path other than a changelog with the batch or
 an older entry, goes first instead of waiting: the gate stops, and the entry takes the next round
@@ -5557,10 +5559,7 @@ every group that runs it. Such a lane:
   back its admission unstarted and waits again. The same attempt keeps its original arrival time
   when it asks for slots again. A lock detected during the slot wait also removes the pending request
   and restores its original position when unlocked. While ineligible it keeps no reserved place,
-  so other eligible requests can proceed without preemption. A whole-host gate waiting on a single
-  chosen Mac keeps its already-unlocked display awake while near the front of admission, using a display
-  assertion released when admission or the wait ends; manual locking remains effective. If the attempt ends before
-  it can start, a new attempt has a new place.
+  so other eligible requests can proceed without preemption. A new attempt has a new place.
 - **has the screen read and logged** as it starts (`queuekeeper: screen: STATE ...`), kept in its
   receipt as `screen`.
 - **checks for a lock every 30 seconds while its commands run.** A confirmed lock stops the lane's
@@ -5570,6 +5569,13 @@ every group that runs it. Such a lane:
   remains uncertain, the admission stays reserved for recovery and the receipt records
   `screenAtStop`. An unknown reading lets the command continue. When a lane ends unmeasured on
   its own, Queuekeeper reads the screen again for `screenAfter`.
+
+When such a queue gate is first in line for slots on an unlocked Mac, the Mac desktop plugin
+uses `caffeinate -d` to prevent idle display sleep there. This applies to any gate width and to
+a retry with `--unlocked-screen`. It never wakes or unlocks the screen. You can still lock it by
+hand. The assertion ends when the gate starts, loses its turn, stops waiting on that Mac or
+can no longer confirm the screen is unlocked. A place held on another Mac and a hand-run lane
+keep no display awake while waiting.
 
 A group takes one admission on one Mac. Its screen requirement applies even when only headless
 members are selected, including selection by [changed paths](#gate-lanes-chosen-by-changed-paths).

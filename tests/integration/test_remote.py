@@ -6536,6 +6536,41 @@ exec {shlex.quote(real)} "$@"
         receipt = json.loads((self.project / ".build/queuekeeper/remote/gate/source.json").read_text())
         self.assertEqual(receipt["ranOn"], "fake")
 
+    def test_a_screen_retry_keeps_the_chosen_macs_display_awake_only_while_waiting(self):
+        # The worker learned the requirement on an earlier run. Neither checkout declares it.
+        log = Path(self.temp.name) / "screen-retry.log"
+        held = self.home / "assertion"
+        host_isolation.executable(self.tools / "caffeinate",
+            f'#!{sys.executable}\nimport pathlib, signal, sys\n'
+            f'path = pathlib.Path({str(held)!r})\n'
+            'def release(*args):\n'
+            '    with path.open("a") as record: print("released", file=record)\n'
+            '    sys.exit(0)\n'
+            'signal.signal(signal.SIGTERM, release)\nsignal.alarm(120)\n'
+            'with path.open("a") as record: print(*sys.argv[1:], file=record)\n'
+            'signal.pause()\n')
+        command = [sys.executable, str(self.toolkit / "bin/qk"), "--project", str(self.project),
+                   "run", "--offload-wait", "--unlocked-screen", "suites"]
+        dispatcher = None
+        try:
+            # Provision can start. The whole-host gate needs the remaining slot too.
+            with self.busy_mac(kind=None), log.open("w") as output:
+                dispatcher = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
+                                              env={**os.environ, remote.QUEUE_GATE: "1"},
+                                              preexec_fn=host_isolation.default_signals)
+                self.until(lambda: (held.exists() and held.read_text()) or dispatcher.poll() is not None,
+                           "no waiting assertion")
+                self.assertIsNone(dispatcher.poll(), log.read_text())
+                self.assertRegex(held.read_text(), r"^-d -w \d+\n$")
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), 0, log.read_text())
+        finally:
+            if dispatcher is not None and dispatcher.poll() is None:
+                dispatcher.terminate()
+                dispatcher.wait(timeout=stretched(60))
+        self.assertEqual(held.read_text().splitlines()[1:], ["released"])
+        receipt = self.slot_receipt("suites")["result"]["receipt"]
+        self.assertEqual(receipt["screen"]["state"], "unlocked")
+
     def paired_gate(self, companion, release):
         return patch.dict(os.environ, {remote.QUEUE_GATE: "1", remote.QUEUE_GATE_EXCLUDE: companion,
                                        remote.QUEUE_GATE_RELEASE: str(release)})
