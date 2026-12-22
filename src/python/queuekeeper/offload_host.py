@@ -401,7 +401,8 @@ class Journal:
     (historical issue 321). A thread sends the journal on to standard output. An exclusive flock on it, held
     while this process lives and released however it ends, tells a later connection that the run is over."""
 
-    def __init__(self, directory, limit):
+    def __init__(self, directory, limit, withdraw_offer=False):
+        self.withdraw_offer = withdraw_offer
         directory.mkdir(parents=True, exist_ok=True)
         self.directory, self.limit, self.path = directory, limit, directory / FRAMES
         self.stream = self.path.open("ab", buffering=0)
@@ -460,7 +461,8 @@ class Journal:
         if step is not None and qk is not None and step.poll() is None:
             try:
                 done = subprocess.run([*qk, "admissions", "withdraw", "--session-of", str(step.pid),
-                                       "--dispatch-id", self.directory.name],
+                                       "--dispatch-id", self.directory.name,
+                                       *(["--offer-withdrawal"] if self.withdraw_offer else [])],
                                       capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                       timeout=WITHDRAW_COMMAND_SECONDS)
                 lines = done.stdout.strip().splitlines()
@@ -3895,18 +3897,21 @@ def waiter_reading(waiter, record, kind, position, process, at, hold):
     lane = wait_lane_name(record.get("lane")) if (process == "running" and not waiter.get("heldFor")
                                                   and sampled is not None and 0 <= at - sampled <= NOW_STALE) else None
     # A request waiting here has its record; one whose place is kept between waits has none, and its entry names the
-    # request and its owner (resources.Admission._withdraw). One offered to another Mac cannot be withdrawn yet (#411).
+    # request and its owner (resources.Admission._withdraw). A bound offered request has an exact dispatch to ask.
     request = record.get("request") or (waiter.get("request") if isinstance(waiter.get("request"), str) else None)
     offered = waiter.get("offer") is True and bool(waiter.get("withdrawOwner"))
+    dispatch = waiter.get("offerDispatch") if offered else None
+    bound = isinstance(dispatch, str) and re.fullmatch(DISPATCH_ID, dispatch) is not None
     withdrawable = (process == "running" and bool(record.get("withdrawOwner") or waiter.get("withdrawOwner"))
                     and waiter.get("request") == request and waiter.get("withdrawRequested") is not True
-                    and not offered)
+                    and (not offered or bound))
     environment = record.get("environment")
     try: provider, profile = environment_key(environment["provider"], environment["profile"])
     except (KeyError, TypeError, ValueError): environment = None
     else: environment = {"provider": provider, "profile": profile}
     return {"identity": waiter.get("identity") or record.get("identity"), "request": request, "kind": kind,
             **({"withdrawable": True} if withdrawable else {}), **({"offered": True} if offered else {}),
+            **({"offerDispatch": dispatch} if bound else {}),
             "model": record.get("model") is True, "label": str(waiter.get("label") or record.get("label") or "an unnamed request")[:160],
             "pid": waiter.get("pid") if type(waiter.get("pid")) is int else record.get("pid"), "process": process,
             "position": position, "queued": bool(waiter), "waitedSeconds": None if total is None else round(total, 1),
@@ -6102,7 +6107,7 @@ def main(plan):
         journals = Path.home() / plan["root"] / JOURNALS
         try:
             prune_journals(journals)
-            _journal = Journal(journals / detach["id"], detach["seconds"])
+            _journal = Journal(journals / detach["id"], detach["seconds"], plan.get("withdrawOffer", False))
             emit(b"J", json.dumps({"id": detach["id"]}).encode())
         except OSError as error:
             say(f"keeps no journal, so a lost connection stops this run: {error}")
@@ -6243,9 +6248,14 @@ def main(plan):
         fresh = receipt.is_file() and receipt.stat().st_mtime >= result["started"]
         if fresh:
             result["receipt"] = json.loads(receipt.read_text())
+        # A withdrawal accepted by admission is terminal for the entire offer, even though both it and
+        # an ordinary busy decline exit with 75. Only the latter permits another offer.
+        if plan.get("withdrawOffer") and detach and result["exitStatus"] == plan["busy"]:
+            if dispatch_withdrawal(detach["id"]) is not None:
+                result["withdrawn"] = detach["id"]
         # `qk run --if-free` declined the lane, or its provision lane, before running it, and wrote no receipt.
         if plan.get("decline") and result.get("stage") in ("provision", "work") and result["exitStatus"] == plan["busy"] \
-                and not fresh:
+                and not fresh and "withdrawn" not in result:
             if offer := plan.get("admissionOffer"):
                 if reason := declined_offer(declined, offer):
                     result.update(refused=f"its heavy-work queue cannot take the lane now: {reason}",

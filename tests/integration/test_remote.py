@@ -4784,6 +4784,140 @@ class RemoteTests(unittest.TestCase):
                 self.assertIn("Withdrawn: fake ended the request", output)
             self.assertFalse(self.waiting_there())
 
+    @contextlib.contextmanager
+    def declining_lane(self, *flags, expect_journal=True, receiver_wait=3600):
+        """Keep the receive-side if-free admission waiting until this test settles its offer."""
+        free_wait(self.toolkit, receiver_wait, self.free_wait)
+        commit_all(self.toolkit)
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        project["lanes"].pop("provision", None)
+        project["lanes"]["check"]["command"] = [sys.executable, "-c",
+                                                 "print('withdrawal-test-work-ran'); print('Ran 2 tests')"]
+        settings.write_text(json.dumps(project))
+        log = Path(self.temp.name) / "withdraw-offer.log"
+        with log.open("w") as output:
+            dispatcher = subprocess.Popen(self.quick_dispatcher("run", *flags, "check"),
+                                          stdout=output, stderr=subprocess.STDOUT)
+        try:
+            if expect_journal: self.until_said(log, "withdraw ", dispatcher)
+            self.wait_for(self.waiting_there, "the offer never waited there")
+            record, = self.dispatch_records_here()
+            yield dispatcher, record.stem, log
+        finally:
+            if dispatcher.poll() is None: dispatcher.terminate()
+            try: dispatcher.wait(timeout=stretched(120))
+            except subprocess.TimeoutExpired:
+                dispatcher.kill()
+                dispatcher.wait()
+
+    def test_a_withdrawn_first_offer_does_not_run_here_or_offer_again(self):
+        with self.busy_here(), self.busy_mac(kind="--whole-host"), self.declining_lane() as (dispatcher, journal, log):
+            # A confirmed receiving-side withdrawal is terminal even if this command's reply is lost.
+            connect = remote.ssh
+            def lose_reply(*args, **kwargs):
+                result = connect(*args, **kwargs)
+                self.assertEqual(remote.final_object(result)["withdraw"], "withdrawn")
+                return subprocess.CompletedProcess(result.args, 255, "", "connection lost after withdrawal")
+            with patch.object(remote, "ssh", side_effect=lose_reply):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("outcome there is unknown", output)
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertIn("no further offer or local admission", log.read_text())
+            self.assertNotIn("withdrawal-test-work-ran", log.read_text())
+            self.assertFalse(self.waiting_there())
+            self.assertFalse((self.project / ".build/queuekeeper/check").exists())
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 0, output + error)
+            self.assertIn("without making another offer", output)
+
+    def test_a_withdrawn_offer_recovers_its_receipt_when_all_dispatch_frames_are_lost(self):
+        marker = Path(self.temp.name) / "drop-offer"
+        with self.dropping(marker):
+            drop = DROPPER.replace("        sys.stdout.buffer.write(line)\n        sys.stdout.buffer.flush()",
+                                   "        pass")
+            (self.tools / "drop.py").write_text(drop)
+            with self.busy_here(), self.busy_mac(kind="--whole-host"), \
+                    self.declining_lane(expect_journal=False) as (dispatcher, journal, log):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+                self.assertEqual(status, 0, output + error)
+                self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+                self.assertIn("no further offer or local admission", log.read_text())
+                self.assertNotIn("withdrawal-test-work-ran", log.read_text())
+                self.assertFalse(self.waiting_there())
+
+    def test_a_lost_offer_with_an_unresolved_withdrawal_cannot_fall_back(self):
+        marker = Path(self.temp.name) / "drop-offer"
+        with self.dropping(marker):
+            drop = DROPPER.replace("        sys.stdout.buffer.write(line)\n        sys.stdout.buffer.flush()",
+                                   "        pass")
+            (self.tools / "drop.py").write_text(drop)
+            with self.busy_here(), self.busy_mac(kind="--whole-host"), \
+                    self.declining_lane(expect_journal=False) as (dispatcher, journal, log):
+                # Publish an intent but lose the request itself, so the receiver has no binding receipt.
+                with patch.object(remote, "ssh", return_value=subprocess.CompletedProcess([], 255, "", "lost")):
+                    status, output, error = self.qk("admissions", "withdraw", journal)
+                self.assertEqual(status, 1, output + error)
+                marker.touch()
+                self.assertEqual(dispatcher.wait(timeout=stretched(120)), lane_results.UNMEASURED, log.read_text())
+                self.assertIn("No result from fake", log.read_text())
+                self.assertNotIn("trying the command on this Mac", log.read_text())
+                self.assertNotIn("withdrawal-test-work-ran", log.read_text())
+                self.wait_for(lambda: not self.waiting_there(), "the lost offer still waits")
+
+    def test_a_confirmed_busy_decline_still_permits_fallback_after_an_unanswered_withdrawal(self):
+        with self.busy_mac(kind="--whole-host"), contextlib.ExitStack() as local:
+            local.enter_context(self.busy_here())
+            with self.declining_lane(receiver_wait=10) as (dispatcher, journal, log):
+                # The receiver never gets the withdrawal, and ultimately confirms an ordinary busy decline.
+                with patch.object(remote, "ssh", return_value=subprocess.CompletedProcess([], 255, "", "lost")):
+                    status, output, error = self.qk("admissions", "withdraw", journal)
+                self.assertEqual(status, 1, output + error)
+                local.close()
+                self.assertEqual(dispatcher.wait(timeout=stretched(120)), 0, log.read_text())
+                self.assertIn("runs on this Mac", log.read_text())
+                self.assertIn("withdrawal-test-work-ran", (self.project / ".build/queuekeeper/check/run.log").read_text())
+                self.assertFalse(self.waiting_there())
+
+    def test_a_farm_only_wait_can_be_withdrawn_by_its_sender_request_during_an_offer(self):
+        with farm_fixture.only("fake", "second"), patch.dict(os.environ, {"FAKE_ALIASES": "second"}), \
+                self.busy_mac(kind="--whole-host"), self.declining_lane("--offload-wait") as (dispatcher, journal, log):
+            queue = Path(os.environ["HEAVY_SLOT_DIR"]) / resources.QUEUE
+            waiter, = json.loads(queue.read_text())["waiters"]
+            self.assertEqual(waiter["offerDispatch"], journal)
+            observed = [item for item in offload_host.admissions_now()["waiters"] if item["request"] == waiter["request"]]
+            self.assertTrue(observed[0]["withdrawable"])
+            self.assertEqual(observed[0]["offerDispatch"], journal)
+            self.assertFalse(waiter.get("withdrawRequested", False))
+            request = waiter["request"]
+            with patch.object(resources, "withdrawal_owner", return_value={"shellSession": 1, "sessionStart": "x"}):
+                status, output, error = self.qk("admissions", "withdraw", request)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("not owned by this session", output)
+            status, output, error = self.qk("admissions", "withdraw", request)
+            self.assertEqual(status, 0, output + error)
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertIn("no further offer or local admission", log.read_text())
+            self.assertNotIn("withdrawal-test-work-ran", log.read_text())
+            self.assertFalse(queue.exists())
+            self.assertFalse(self.waiting_there())
+
+    def test_a_declining_offer_on_an_older_toolkit_refuses_withdrawal_without_cancelling(self):
+        source = self.toolkit / "src/python/queuekeeper/resources.py"
+        text = source.read_text()
+        old = text.replace('    parser.add_argument("--offer-withdrawal", action="store_true", help=argparse.SUPPRESS)\n', '')
+        self.assertNotEqual(old, text)
+        source.write_text(old)
+        commit_all(self.toolkit)
+        with self.busy_here(), self.busy_mac(kind="--whole-host"), self.declining_lane() as (dispatcher, journal, log):
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("--offer-withdrawal", output)
+            self.assertIsNone(dispatcher.poll())
+            self.assertTrue(self.waiting_there())
+            self.assertNotIn("withdrawal-test-work-ran", log.read_text())
+
     def test_a_dispatch_s_older_toolkit_refuses_the_bound_withdrawal_without_stopping_the_run(self):
         source = self.toolkit / "src/python/queuekeeper/resources.py"
         text = source.read_text()

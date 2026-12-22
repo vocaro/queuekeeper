@@ -3154,21 +3154,26 @@ The command applies while the request is waiting for a slot here and while its p
 between waits and offers to other Macs; the request id is the same throughout. A farm-only
 `--offload-wait` lane also publishes a request on its sender, without holding back local work,
 and can be withdrawn between offers. A withdrawal
-accepted before the next offer ends the request, and nothing runs. Once the work is offered to
-another Mac, or waits or runs there, the command changes nothing, says that withdrawing it there is
-not supported yet (vocaro/queuekeeper#411) and exits 1; `qk admissions now` marks such a request
-as offered. A merge-queue gate uses its own lifecycle.
+accepted before the next offer ends the request, and nothing runs. While the
+request is offered to another Mac, `qk admissions now` marks the request as offered. Use the same
+request ID to withdraw the active dispatch once it exists. If the offer is still being prepared or
+settled, repeat the command once its state changes. A merge-queue gate uses its own lifecycle.
 
-A run this session sent to another Mac with `qk remote admit` or `qk remote run` that still waits
-in that Mac's queue is withdrawn by the dispatch id `qk remote` prints (`remote: while it waits in
+A run this session sent to another Mac, whether explicitly with `qk remote admit` or `qk remote run`
+or as a farm offer, is withdrawn while it still waits in that Mac's queue by the dispatch id the dispatcher prints (`remote: while it waits in
 HOST's queue, qk admissions withdraw ID withdraws it`), also run from the same agent or shell
 session. This Mac asks the other Mac over ssh, using the dispatch's own journal there, and the run
 there withdraws its request under its admission lock: if the request was waiting it ends, nothing
 runs, and the dispatch finishes with exit 75; if it was admitted first, the command says so, exits 1
 and leaves the run alone. It exits 1 and changes nothing when the id is unknown, belongs to another
-session, was an offer that declines and is offered elsewhere, or when the other Mac cannot be reached
+session, or when the other Mac cannot be reached
 or runs an older Queuekeeper that does not take the dispatch-bound request; the request may then still
-be admitted there. A lost reply leaves the withdrawal outcome unknown. Repeat the same withdrawal in
+be admitted there. For a declining farm offer, acceptance ends the whole request with exit 75, without another offer or
+a local admission. If the offer is lost while a withdrawal is unresolved, the sender returns an
+unmeasured result instead of trying another Mac, unless it recovers a matching withdrawal receipt.
+A confirmed busy decline without an accepted withdrawal still permits fallback. Older receiving
+toolkits may refuse this protocol.
+A lost reply leaves the withdrawal outcome unknown. Repeat the withdrawal by dispatch ID in
 its original session to recover the receiving admission’s durable receipt, even after the dispatcher
 and its journal have ended, when the receiving toolkit supports durable withdrawal receipts. Receipts
 are kept for at least seven days. If no receipt is found, the

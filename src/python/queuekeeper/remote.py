@@ -1893,7 +1893,7 @@ def dispatch_records():
     return resources.log_path().parent / "dispatchers"
 
 
-def remember_dispatch(journal, host, decline=False):
+def remember_dispatch(journal, host, decline=False, withdraw_offer=False):
     """Record this process as a journaled run's dispatcher, and return the record's path, or None when it cannot be
     recorded: a run this Mac cannot then find again ends at its bound on another Mac, as any unattended run does.
     The record names who may withdraw the run's waiting request (withdraw_dispatch), and whether the run is an offer
@@ -1904,7 +1904,8 @@ def remember_dispatch(journal, host, decline=False):
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(".partial")
         partial.write_text(json.dumps({"journal": journal, "host": host, "pid": os.getpid(), "start": start,
-                                       "withdrawOwner": resources.withdrawal_owner(), "decline": bool(decline)}))
+                                       "withdrawOwner": resources.withdrawal_owner(), "decline": bool(decline),
+                                       **({"withdrawOffer": True} if withdraw_offer else {})}))
         partial.rename(path)
         return path
     except OSError as error:
@@ -1973,6 +1974,32 @@ def stop_dead_dispatches():
 WITHDRAW_ASK_SECONDS = 90
 
 
+@contextlib.contextmanager
+def dispatch_coordination():
+    """Order publication of a withdrawal intent against finalizing the offer on the sending Mac."""
+    directory = resources.slot_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "coordination.lock").open("a+") as bridge:
+        fcntl.flock(bridge, fcntl.LOCK_EX)
+        yield
+
+
+def withdrawal_intent(journal):
+    return dispatch_records() / "withdrawals" / f"{journal}.json"
+
+
+def ask_withdrawal(host, journal, receipt_only, source=None):
+    """Ask for this dispatch's withdrawal or just reconcile its durable receipt."""
+    source = source or plan_program(Path(offload_host.__file__).read_text())
+    request = json.dumps({"reattach": {"root": ROOT, "id": journal, "withdraw": True, "receiptOnly": receipt_only}})
+    try:
+        done = ssh(host, host_command(source, request), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                   timeout=WITHDRAW_ASK_SECONDS)
+        return (final_object(done) if done.returncode == 0 else None), done
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, error
+
+
 def withdraw_dispatch(journal, out=print):
     """Withdraw the request a dispatch of this session waits with in another Mac's queue, by the id `qk remote`
     printed for it, and return what `qk admissions withdraw` exits with: 0 for a request withdrawn there before it was
@@ -1982,55 +2009,49 @@ def withdraw_dispatch(journal, out=print):
     recover an accepted withdrawal after the dispatcher ends. The receiving Mac decides under its admission lock, so
     a request admitted in the meantime is reported and left alone. If the reply is lost, the outcome is unknown
     until a receipt is recovered or the dispatcher reports its result."""
-    path = dispatch_records() / f"{journal}.json"
-    # Separate from the active-dispatch records that the dispatcher and crash recovery remove.
-    intent = dispatch_records() / "withdrawals" / f"{journal}.json"
-    receipt_only = False
-    try:
+    with dispatch_coordination():
+        path = dispatch_records() / f"{journal}.json"
+        # Separate from the active-dispatch records that the dispatcher and crash recovery remove.
+        intent = withdrawal_intent(journal)
+        receipt_only = False
         try:
-            record = offload_host.read_json(path, 64 << 10)
-        except FileNotFoundError:
-            record = offload_host.read_json(intent, 64 << 10)
+            try:
+                record = offload_host.read_json(path, 64 << 10)
+            except FileNotFoundError:
+                record = offload_host.read_json(intent, 64 << 10)
+                receipt_only = True
+            host = record["host"]
+            if record["journal"] != journal or not isinstance(host, str) or not host: raise ValueError
+        except (OSError, ValueError, KeyError, TypeError):
+            out(f"No dispatch {journal} of this Mac is known. Nothing was changed.")
+            return 1
+        owner = resources.withdrawal_owner()
+        if not owner or record.get("withdrawOwner") != owner:
+            out(f"Dispatch {journal} is not owned by this session. Nothing was changed.")
+            return 1
+        if record.get("decline") and not record.get("withdrawOffer"):
+            out(f"Dispatch {journal} is a declining offer without withdrawal support. Nothing was changed.")
+            return 1
+        if dispatcher_dead(record.get("pid"), record.get("start")):
+            if not intent.is_file():
+                out(f"The dispatcher of {journal} has ended, so its run on {host} stops by itself. Nothing was changed.")
+                return 1
             receipt_only = True
-        host = record["host"]
-        if record["journal"] != journal or not isinstance(host, str) or not host: raise ValueError
-    except (OSError, ValueError, KeyError, TypeError):
-        out(f"No dispatch {journal} of this Mac is known. Nothing was changed.")
-        return 1
-    owner = resources.withdrawal_owner()
-    if not owner or record.get("withdrawOwner") != owner:
-        out(f"Dispatch {journal} is not owned by this session. Nothing was changed.")
-        return 1
-    if record.get("decline"):
-        out(f"Dispatch {journal} is an offer that declines when {host} cannot start it at once, and the dispatcher "
-            "then offers it elsewhere, so it has no wait there to withdraw. Nothing was changed.")
-        return 1
-    if dispatcher_dead(record.get("pid"), record.get("start")):
-        if not intent.is_file():
-            out(f"The dispatcher of {journal} has ended, so its run on {host} stops by itself. Nothing was changed.")
-            return 1
-        receipt_only = True
-    if not receipt_only:
-        try:
-            intent.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-            with contextlib.suppress(Exception):
-                resources.sweep_waits(intent.parent, keep=offload_host.JOURNAL_KEPT)
-            resources.publish_guard(intent, record)
-        except OSError as error:
-            out(f"Cannot record the withdrawal of {journal}: {error}. Nothing was changed.")
-            return 1
-    source = plan_program(Path(offload_host.__file__).read_text())
-    request = json.dumps({"reattach": {"root": ROOT, "id": journal, "withdraw": True, "receiptOnly": receipt_only}})
-    try:
-        done = ssh(host, host_command(source, request), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                   timeout=WITHDRAW_ASK_SECONDS)
-        answer = final_object(done) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError) as error:
-        answer, done = None, error
+        if not receipt_only:
+            try:
+                intent.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+                with contextlib.suppress(Exception):
+                    resources.sweep_waits(intent.parent, keep=offload_host.JOURNAL_KEPT)
+                resources.publish_guard(intent, record)
+            except OSError as error:
+                out(f"Cannot record the withdrawal of {journal}: {error}. Nothing was changed.")
+                return 1
+    answer, done = ask_withdrawal(host, journal, receipt_only)
     state = answer.get("withdraw") if isinstance(answer, dict) else None
     if state == "withdrawn":
-        out(f"Withdrawn: {host} ended the request of {journal} before it was admitted, and nothing ran there. "
-            "Its dispatcher reports the run as ended without running.")
+        ending = ("Its dispatcher ends the request without making another offer." if record.get("decline")
+                  else "Its dispatcher reports the run as ended without running.")
+        out(f"Withdrawn: {host} ended the request of {journal} before it was admitted, and nothing ran there. {ending}")
         return 0
     if state == "admitted":
         out(f"{journal} has already been admitted on {host}. It was left alone.")
@@ -2485,7 +2506,7 @@ def timing_marks(root, config):
 
 def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, decline=False, lease=None,
             serial=False, subdirectory=None, sent=None, changes=False, slot=None, slot_wait=None, explicit_run=False,
-            strict_offer=False, admission_deadline=None, provision=True, queue_gate=False):
+            strict_offer=False, admission_deadline=None, provision=True, queue_gate=False, sender_place=None):
     """Run queuekeeper's work on another Mac and return its exit status, with the log and receipt kept here.
 
     work is another Mac's queuekeeper arguments: run [--serial] [--expect N] LANE [-- ARGUMENTS] or
@@ -2609,6 +2630,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     journal = f"{dispatch}-{uuid.uuid4().hex[:8]}"
     if detached is not None: plan["detach"] = {"id": journal, "seconds": detached}
     if strict_offer: plan["admissionOffer"] = journal
+    withdraw_offer = (decline and detached is not None and not strict_offer and not queue_gate
+                      and not os.environ.get(QUEUE_GATE) and not os.environ.get(DISPATCHER)
+                      and bool(resources.withdrawal_owner()))
+    if withdraw_offer: plan["withdrawOffer"] = True
 
     at = commit[:12] if commit == head else f"{commit[:12]}, a snapshot of the working tree on {head[:12]},"
     if kit_snapshot(kit):
@@ -2711,7 +2736,9 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         plan["admissionOfferSeconds"] = left
     command = [*SSH, *moved(host), host, login(host_command(source, json.dumps(plan)))]
     stopping = None
-    record = remember_dispatch(journal, host, decline) if detached is not None else None
+    record = remember_dispatch(journal, host, decline, withdraw_offer) if detached is not None else None
+    if withdraw_offer and record is not None and sender_place is not None:
+        with contextlib.suppress(OSError, ValueError): sender_place.bind_offer(journal)
     # A lane's log comes as it grows. An `qk admit` command's output comes on stdout, live, already.
     group = config.get("lanes", {}).get(lane, {}).get("parallel") or ()
     # Only a whole single lane's passing run measures its slowest step, so only one is judged against it.
@@ -2762,7 +2789,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                 kind = frames.take(line)
                 if kind == b"J ":
                     tell(channel, b"attached")
-                    if not frames.said_withdraw and not decline:
+                    if not frames.said_withdraw and (not decline or (withdraw_offer and record is not None)):
                         frames.said_withdraw = True
                         print(f"remote: while it waits in {host}'s queue, `qk admissions withdraw {journal}` withdraws "
                               "it", file=sys.stderr, flush=True)
@@ -2807,10 +2834,25 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     # Only a receiver's explicit pre-start refusal of this offer lets the bisect try another Mac.
     if strict_offer and result is not None and result.get("refused") and result.get("notStarted") != journal:
         result = None
-    # Keep even a frameless strict dispatch for recovery: the child may have started before its first frame was lost.
-    if record is not None and (result is not None or (not strict_offer and (frames.gone or not frames.journaled))):
-        with contextlib.suppress(OSError): record.unlink()
-    if result is None and not strict_offer and not framed and stopping is None:
+    # An intent published before settlement can still be accepted remotely. A lost offer with an unresolved
+    # withdrawal must end unmeasured rather than fall back. A confirmed busy decline is safe to retry.
+    pending_withdrawal = False
+    if record is not None:
+        with dispatch_coordination():
+            pending_withdrawal = withdraw_offer and result is None and withdrawal_intent(journal).is_file()
+            if result is not None or (not (strict_offer or pending_withdrawal)
+                                      and (frames.gone or not frames.journaled)):
+                with contextlib.suppress(OSError): record.unlink()
+    if pending_withdrawal:
+        # The result frames may be lost even though the receiver published the binding cancellation. Query
+        # only that receipt; this never asks the receiver to withdraw a newly admitted command.
+        answer, _done = ask_withdrawal(host, journal, True, source)
+        if (isinstance(answer, dict) and answer.get("withdraw") == "withdrawn"
+                and answer.get("dispatch") == journal):
+            result = {"exitStatus": BUSY, "withdrawn": journal, "withdrawalReceipt": answer, "stopped": False}
+            with dispatch_coordination():
+                with contextlib.suppress(OSError): record.unlink()
+    if result is None and not (strict_offer or pending_withdrawal) and not framed and stopping is None:
         # offload_host.py never said it started, so nothing ran there unless its first words were lost.
         shutil.rmtree(staging, ignore_errors=True)
         if ended == 255: raise ssh_failure(host, said, slept, sent=True)
@@ -2829,7 +2871,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         with contextlib.suppress(OSError):
             (staging / DISPATCH_HOST).write_text(host + "\n")
         own = file_results(base, name, dispatch, staging, preserve=preserve)
-        kept = f"~/{ROOT}/{offload_host.JOURNALS}/{journal}" if (frames.journaled or strict_offer) else None
+        kept = f"~/{ROOT}/{offload_host.JOURNALS}/{journal}" if (frames.journaled or strict_offer or pending_withdrawal) else None
         raise Lost(lost(host, ended, said, started, slept, own / "output.log", journal=kept, gone=frames.gone))
     # commit is what ran there: HEAD, or a snapshot of the working tree on it. ranOn and mac say where, as
     # a run on this Mac's receipt does, so that the share of each Mac's work can be counted.
@@ -2847,6 +2889,11 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     if slot is not None:
         receipt["checkoutSlot"] = {"requested": slot, "assigned": result.get("slot"), "path": result.get("checkout"),
                                    "waitSeconds": wait}
+    if withdraw_offer and result.get("withdrawn") == journal and result.get("exitStatus") == BUSY:
+        own = file_results(base, name, dispatch, staging, receipt, latest=False, preserve=preserve)
+        print(f"remote: {name} withdrawn on {host}; no further offer or local admission; record in {own}",
+              file=sys.stderr, flush=True)
+        return BUSY
     # A whole lane's pass is held to its count's history here, where the repository's kept runs are: the Mac that ran
     # it holds none of this repository's (count_history).
     nested_passes = []
@@ -3788,6 +3835,7 @@ def lane_offer(root, config, lane, arguments, expect, fallback, queue_gate, excl
     settings = config.get("lanes", {}).get(lane, {})
     def send(host, sent):
         options = {"strict_offer": True, "admission_deadline": offered.deadline} if strict else {}
+        if offered.place is not None: options["sender_place"] = offered.place
         return execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect, decline=True, sent=sent,
                        queue_gate=queue_gate, **options)
     offered = Offer(lane, f"`qk run --here {lane}`", send, refused,
@@ -3999,8 +4047,9 @@ def first_command(root, config, command, kind, *, labels=(), shown=None):
 
     def send(host, sent):
         # What the command changed in the checkout there comes back and is applied here (brought_back).
+        options = {"sender_place": offered.place} if offered.place is not None else {}
         status = execute(root, config, host, work, decline=True, provision=False,
-                         subdirectory=None if relative in (None, ".") else relative, sent=sent, changes=True)
+                         subdirectory=None if relative in (None, ".") else relative, sent=sent, changes=True, **options)
         applied = brought_back(root, sent, status)
         if status != 0 and sent.get("ran"):
             print(f"queuekeeper: this ran on {sent['ran'].get('mac') or 'another Mac'}; `qk admit --here -- "
