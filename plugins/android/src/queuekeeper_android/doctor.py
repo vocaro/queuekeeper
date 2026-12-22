@@ -1,6 +1,7 @@
 """What the Android plugin adds to `qk doctor`: tools and a JDK, and matching SDK packages across the farm."""
 import json
 from pathlib import Path
+import shlex
 import subprocess
 
 from queuekeeper import plugins, remote
@@ -16,7 +17,7 @@ def warnings(root, config):
         except sdk.Missing as error: found.append(f"android: {error}")
     if sdk.java_home() is None:
         found.append(f"android: no JDK {sdk.JAVA_RELEASE} or later, which Gradle and avdmanager need: "
-                     "`brew install --cask temurin@21`, or set JAVA_HOME")
+                     f"`brew install {sdk.JAVA_FORMULA}`, or set JAVA_HOME")
     return found
 
 
@@ -54,7 +55,9 @@ def compare_sdk(root, config, reports):
         if isinstance(there, str): there = {"error": there}
         report["remote"]["androidSdk"] = there
         if "error" in there:
-            report["unchecked"].append(f"Android SDK packages on {host}: {there['error']}")
+            advice = (f"; run `qk remote setup {sdk.JAVA_FORMULA} --host {shlex.quote(host)}` or set JAVA_HOME on {host}"
+                      if there.get("missingJdk") is True else "")
+            report["unchecked"].append(f"Android SDK packages on {host}: {there['error']}{advice}")
         if "packages" not in here or "packages" not in there:
             continue
         ours, theirs = here["packages"], there["packages"]
