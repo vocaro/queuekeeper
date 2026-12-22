@@ -1,0 +1,279 @@
+"""Explicit installation of a committed toolchain plan on the receiving Mac."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+
+
+LIMIT = 5400
+TRANSFER_LIMIT = 16 * 1024 * 1024
+
+
+def script_bytes(root, plan):
+    from . import git_state
+
+    scripts = {}
+    for step in plan['steps']:
+        if step.get('provider') != 'script':
+            continue
+        path = step['script']
+        result = subprocess.run(['git', '-C', str(root), 'cat-file', 'blob', step['scriptBlob']],
+                                capture_output=True, stdin=subprocess.DEVNULL, env=git_state.environment(),
+                                timeout=git_state.GIT_TIMEOUT)
+        if result.returncode or hashlib.sha256(result.stdout).hexdigest() != step['scriptSHA256']:
+            raise ValueError(f"Committed script does not match the reviewed plan: {path}")
+        scripts[path] = base64.b64encode(result.stdout).decode('ascii')
+    return scripts
+
+
+def extract(archive, target):
+    """Only regular files and directories may be installed. Refuse links and path escape."""
+    def destination(name):
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or '..' in relative.parts or not relative.parts or '\\' in name:
+            raise ValueError(f"Unsafe archive member: {name}")
+        return target.joinpath(*relative.parts)
+
+    def copy(name, source, mode):
+        path = destination(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('xb') as output:
+            shutil.copyfileobj(source, output)
+        path.chmod(0o755 if mode & 0o111 else 0o644)
+
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as package:
+            for member in package.infolist():
+                mode = member.external_attr >> 16
+                if mode & 0o170000 not in (0, 0o100000, 0o040000):
+                    raise ValueError(f"Unsafe archive member: {member.filename}")
+                if member.is_dir():
+                    destination(member.filename).mkdir(parents=True, exist_ok=True)
+                else:
+                    with package.open(member) as source:
+                        copy(member.filename, source, mode)
+    else:
+        with tarfile.open(archive) as package:
+            for member in package:
+                if member.isdir():
+                    destination(member.name).mkdir(parents=True, exist_ok=True)
+                elif member.isfile():
+                    with package.extractfile(member) as source:
+                        copy(member.name, source, member.mode)
+                else:
+                    raise ValueError(f"Unsafe archive member: {member.name}")
+
+
+def download(step):
+    """Stage on the destination volume; publish only a fully checked archive."""
+    target = Path(step['directory']).expanduser()
+    if target.exists() or target.is_symlink():
+        raise ValueError(f"Destination already exists: {target}. The owner must inspect it before retrying")
+    if target.parent.resolve() != target.parent:
+        raise ValueError(f"Destination parent is not a canonical directory: {target.parent}")
+    with tempfile.TemporaryDirectory(prefix='.qk-download-', dir=target.parent) as temporary:
+        directory = Path(temporary)
+        archive = directory / 'archive'
+        digest = hashlib.sha256()
+        with urllib.request.urlopen(step['url'], timeout=30) as response, archive.open('xb') as saved:
+            if not response.geturl().startswith('https://'):
+                raise ValueError('Download redirected away from HTTPS')
+            while chunk := response.read(1024 * 1024):
+                digest.update(chunk)
+                saved.write(chunk)
+        if digest.hexdigest() != step['sha256'].lower():
+            raise ValueError('Download SHA-256 does not match the reviewed plan')
+        payload = directory / 'payload'
+        payload.mkdir()
+        extract(archive, payload)
+        # macOS atomic no-replace rename, including an empty directory at the destination.
+        import ctypes
+        rename = ctypes.CDLL(None, use_errno=True).renamex_np
+        if rename(os.fsencode(payload), os.fsencode(target), 4) != 0:
+            raise OSError(ctypes.get_errno(), f"Could not publish {target}")
+
+
+def execute_provider(step, env, scripts):
+    if step['provider'] == 'download':
+        download(step)
+        return
+    argv = list(step['argv'])
+    with tempfile.TemporaryDirectory(prefix='qk-toolchain-script-') as temporary:
+        cwd = Path.home()
+        if step['provider'] == 'script':
+            data = base64.b64decode(scripts[step['script']], validate=True)
+            if hashlib.sha256(data).hexdigest() != step['scriptSHA256']:
+                raise ValueError(f"Script does not match the reviewed plan: {step['script']}")
+            cwd = Path(temporary)
+            path = cwd / step['script']
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o700)
+        argv[0] = os.path.expanduser(argv[0])
+        subprocess.run(argv, cwd=cwd, env={**env, 'NONINTERACTIVE': '1', 'HOMEBREW_NO_AUTO_UPDATE': '1'},
+                       stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, check=True, timeout=LIMIT)
+
+
+def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider):
+    """Run under the receiver's exclusive admission. Fresh verification is the retry record."""
+    result = {}
+    for step in plan['steps']:
+        label, name = step['label'], step['tool']
+        entry = plan['toolchains'][label]
+        configured = toolchains.environment({label: entry}, env)
+        tools = result.setdefault(label, {})
+        verify = step['verify']
+        reading = toolchains.check_tool(verify, configured)
+        if reading['verdict'] == 'ok':
+            tools[name] = {**reading, 'action': 'already verified'}
+            continue
+        blocked = [dependency for dependency in step.get('after', []) if tools[dependency]['verdict'] != 'ok']
+        if blocked:
+            tools[name] = {**reading, 'action': 'blocked', 'detail': ', '.join(blocked)}
+            continue
+        if not step.get('provider'):
+            tools[name] = {**reading, 'action': 'owner', 'detail': 'No installer declared'}
+            continue
+        if step.get('needs'):
+            tools[name] = {**reading, 'action': 'owner', 'detail': ', '.join(step['needs']), 'step': step}
+            continue
+        snapshot = safety.discover(plan, env)
+        conflicts = safety.conflicts(plan, snapshot, step, env=env)
+        if conflicts:
+            tools[name] = {**reading, 'action': 'refused', 'detail': '; '.join(conflicts)}
+            continue
+        before = safety.recheck(snapshot, env, toolchains.verify_each)
+        failure = None
+        try:
+            provider(step, configured, scripts)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:
+            failure = str(error)
+        reading = toolchains.check_tool(verify, configured)
+        tools[name] = {**reading, 'action': 'installed' if failure is None and reading['verdict'] == 'ok' else 'failed'}
+        if failure:
+            tools[name]['detail'] = failure
+            tools[name]['verdict'] = 'unverified'
+        affected = safety.recheck(snapshot, env, toolchains.verify_each)
+        previously_ok = {(item['project'], item['revision'], item['label'], name)
+                         for item in before for name, check in item['tools'].items() if check['verdict'] == 'ok'}
+        broken = [item for item in affected if any(
+            (item['project'], item['revision'], item['label'], tool) in previously_ok and check['verdict'] != 'ok'
+            for tool, check in item['tools'].items())]
+        if broken:
+            return {'passed': False, 'toolchains': result, 'affected': broken,
+                    'error': 'Shared-host verification failed; owner inspection required before further installation'}
+    final = toolchains.verify_each(plan['toolchains'], env)
+    for label, tools in result.items():
+        for name, action in tools.items():
+            if action['action'] in ('installed', 'already verified'):
+                tools[name] = {**final[label][name], 'action': action['action']}
+    return {'passed': toolchains.passed(result), 'toolchains': result}
+
+
+def install(root, host, names, revision, *, json_output=False):
+    from . import remote, toolchain_plan, toolchain_safety, toolchains
+
+    if not names:
+        raise ValueError('Name the toolchain to install with --toolchain LABEL; use --plan to review')
+    plan = toolchain_plan.build(root, host, names, revision)
+    destination = sys.stderr if json_output else sys.stdout
+    for line in toolchain_plan.lines(plan):
+        print(line, file=destination, flush=True)
+    scripts = script_bytes(root, plan)
+    source = Path(__file__).read_text()
+    request = {'modules': {'toolchains': Path(toolchains.__file__).read_text(),
+                           'toolchain_safety': Path(toolchain_safety.__file__).read_text(),
+                           'toolchain_install': source},
+               'request': {'plan': plan, 'scripts': scripts}}
+    data = json.dumps(request)
+    if len(data.encode()) > TRANSFER_LIMIT:
+        raise ValueError('Toolchain installation request is too large')
+    receiver_source = source[:source.rindex("\nif __name__ == '__main__':")] + '\nreceiver()\n'
+    command = remote.host_command(receiver_source, '')
+    retry = shlex.join(['qk', 'remote', 'setup', *[word for name in names for word in ('--toolchain', name)],
+                        '--host', host, '--rev', plan['revision']])
+    try:
+        completed = remote.ssh(host, command, input=data, capture_output=True, text=True, timeout=2 * LIMIT + 120)
+        if completed.stderr:
+            print(completed.stderr, file=sys.stderr, end='')
+        if completed.returncode:
+            raise ValueError(f'Receiver exited {completed.returncode}')
+        result = json.loads(remote.last_line(completed.stdout))
+        if not isinstance(result, dict) or not isinstance(result.get('passed'), bool):
+            raise ValueError('Receiver returned an incomplete installation result')
+        if result['passed'] and (set(result.get('toolchains', {})) != set(plan['toolchains']) or any(
+            set(result['toolchains'][label]) != set(entry['tools']) or not toolchains.passed({label: result['toolchains'][label]})
+            for label, entry in plan['toolchains'].items())):
+            raise ValueError('Receiver did not verify every tool in the reviewed plan')
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        result = {'passed': False, 'error': f'Installation outcome unknown: {error}'}
+    report = {'schemaVersion': 1, 'project': plan['project'], 'host': host, 'revision': plan['revision'],
+              'source': plan['source'], **result}
+    if not report['passed']:
+        report['retry'] = retry
+    if json_output:
+        print(json.dumps(report))
+    else:
+        for label, tools in report.get('toolchains', {}).items():
+            for name, reading in tools.items():
+                print(f"{label}: {name}: {reading['verdict']} ({reading['action']}) {reading.get('detail', '')}".rstrip())
+                if 'step' in reading:
+                    step = reading['step']
+                    if 'argv' in step:
+                        print(f"  Owner, on {host}: {shlex.join(step['argv'])}")
+                    else:
+                        print(f"  Owner, on {host}: download {step['url']} (SHA-256 {step['sha256']}) into {step['directory']}")
+        if report.get('error'):
+            print(report['error'], file=sys.stderr)
+        for affected in report.get('affected', []):
+            print(f"Affected requirement: {affected['project']} / {affected['label']}", file=sys.stderr)
+            for line in toolchains.lines({affected['label']: affected['tools']}):
+                print(line, file=sys.stderr)
+        if not report['passed']:
+            print(f'Recheck and resume: {retry}', file=sys.stderr)
+    return 0 if report['passed'] else 1
+
+
+def receiver():
+    """Receive a bounded private payload, then use the receiving toolkit's normal admission."""
+    data = sys.stdin.buffer.read(TRANSFER_LIMIT + 1)
+    if len(data) > TRANSFER_LIMIT:
+        raise ValueError('Toolchain installation request is too large')
+    request = json.loads(data)
+    with tempfile.TemporaryDirectory(prefix='qk-toolchain-install-') as temporary:
+        stage = Path(temporary)
+        for name in ('toolchains', 'toolchain_install', 'toolchain_safety'):
+            (stage / f'{name}.py').write_text(request['modules'][name])
+        payload = stage / 'request.json'
+        payload.write_text(json.dumps(request['request']))
+        result = stage / 'result.json'
+        checkout = Path(os.environ.get('QUEUEKEEPER_CHECKOUTS_DIR', str(Path.home() / 'Development'))) / 'queuekeeper'
+        if not checkout.is_absolute():
+            raise ValueError('Queuekeeper checkouts directory must be absolute')
+        command = [sys.executable, str(checkout / 'bin/qk'), '--project', str(checkout), 'admit', '--here', '--exclusive',
+                   '--time-limit', str(LIMIT), '--', sys.executable, str(stage / 'toolchain_install.py'), str(payload), str(result)]
+        completed = subprocess.run(command, cwd=checkout, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
+        if not result.is_file() or completed.returncode:
+            print(json.dumps({'passed': False, 'error': f'Receiver installation admission exited {completed.returncode}; recheck before retrying'}))
+            return
+        print(result.read_text())
+
+
+if __name__ == '__main__':
+    import toolchains
+    import toolchain_safety
+
+    request = json.loads(Path(sys.argv[1]).read_text())
+    report = execute(request['plan'], request['scripts'], os.environ, toolchains=toolchains, safety=toolchain_safety)
+    actual = toolchains.verify_each(request['plan']['toolchains'], os.environ)
+    toolchains.keep(request['plan']['project'], request['plan']['revision'], actual, declarations=request['plan']['toolchains'])
+    Path(sys.argv[2]).write_text(json.dumps(report))
