@@ -475,6 +475,23 @@ Each plugin has a README of its own: [Apple](../plugins/apple/src/queuekeeper_ap
 share, [Unity](../plugins/unity/src/queuekeeper_unity/README.md)
 and [Mac desktop](../plugins/mac-desktop/src/queuekeeper_mac_desktop/README.md).
 
+#### Mobile platform adapters
+
+A platform built on the Mobile plugin registers a `queuekeeper_mobile.platforms.Platform` two ways, which stay
+separate:
+
+- **In a project**, the plugin's `register()` switches the platform on. Only the plugins the project lists, and
+  those they require, are registered, so a platform that is merely installed or on disk stays off.
+- **Without a project**, `python3 -m queuekeeper_mobile.devices` (which another Mac runs before a dispatch) and
+  the record's upkeep call `platforms.discover()`, which imports every declared adapter module, in the order of
+  the adapters' names. Importing the module registers its platform. Both call it only when nothing is registered.
+
+A plugin declares its adapter in two places that must agree: `"mobile_platform": {"NAME": "PACKAGE.MODULE"}` in
+its entry in `queuekeeper-workspace.json`, for a checkout, and the same `NAME = "PACKAGE.MODULE"` under
+`[project.entry-points."queuekeeper.mobile_platforms"]` in its `pyproject.toml`, for an installed distribution. It
+requires `queuekeeper_mobile`, and Mobile neither depends on it nor names it: `tests/architecture/test_mobile_adapters.py`
+checks both.
+
 The [MCP server](../plugins/mcp/src/queuekeeper_mcp/README.md) is packaged the same way but is no
 plugin: a project does not list it, and it imports nothing from Queuekeeper. It runs the
 project's launcher, or for a project without one its own Queuekeeper's command with `--project`,

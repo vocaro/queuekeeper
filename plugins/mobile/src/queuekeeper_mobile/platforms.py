@@ -9,6 +9,11 @@ An identifier is owned by the first platform, in the order registered, whose `ph
 hardware UDIDs and Android's adb serials do not overlap: a UDID has a dash or is forty hex digits, which no adb serial
 of a cable or network device has.
 """
+import importlib
+import importlib.util
+from importlib.metadata import entry_points
+
+from queuekeeper.checkout import components
 
 
 class Platform:
@@ -134,18 +139,28 @@ class Together:
 
 PLATFORMS = []
 NONE = Platform()
-# The platforms shipped beside this plugin, by the module that registers each when imported. A process that loads
-# no plugin, such as `python3 -m queuekeeper_mobile.devices defer` that another Mac runs before a dispatch, switches
-# on each that is installed (discover), so that the record still knows an iPhone or an Android phone it holds.
-SHIPPED = ("queuekeeper_apple.apple_platform", "queuekeeper_android.android_platform")
+# The entry point group by which an installed distribution declares a platform adapter: NAME = the module that
+# registers it when imported. A checkout, which installs no distribution metadata, declares the same under
+# `mobile_platform` in queuekeeper-workspace.json. This plugin names no platform.
+GROUP = "queuekeeper.mobile_platforms"
+
+
+def available():
+    """Each platform adapter declared here as name -> the module that registers it, in name order, without importing
+    any. One whose package is not on the import path is left out."""
+    found = {entry.name: entry.value for entry in entry_points(group=GROUP)}
+    for item in components().values():
+        for name, module in item.get("mobile_platform", {}).items(): found.setdefault(name, module)
+    return {name: module for name, module in sorted(found.items())
+            if importlib.util.find_spec(module.partition(".")[0]) is not None}
 
 
 def discover():
-    """Switch on each shipped platform whose plugin is installed, by importing the module that registers it."""
-    import importlib
-    import importlib.util
-    for name in SHIPPED:
-        if importlib.util.find_spec(name.split(".")[0]) is not None: importlib.import_module(name)
+    """Switch on every declared platform, for a process that loads no project's plugins, such as `python3 -m
+    queuekeeper_mobile.devices defer` that another Mac runs before a dispatch, so that the record still knows each
+    platform's devices it holds. A process that loads a project must not call this: its plugins register the
+    platforms it lists, and one it does not list stays off however it is installed."""
+    for module in available().values(): importlib.import_module(module)
 
 
 def register(platform):
