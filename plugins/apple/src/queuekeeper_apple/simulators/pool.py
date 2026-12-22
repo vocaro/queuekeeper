@@ -51,7 +51,7 @@ from xml.parsers.expat import ExpatError
 from queuekeeper_mobile import devices as device_record
 from queuekeeper_mobile.holds import TAKE_HOLD, Holds
 from .. import apple_platform  # noqa: F401 -- switches the Apple platform on
-from queuekeeper import lane_results, offload_host
+from queuekeeper import disk, lane_results, offload_host
 from queuekeeper.resources import process_start
 from . import lifecycle, reap_host, speech, spotlight, template as warmed
 
@@ -914,15 +914,18 @@ class Pool(Holds):
             return False, f"simctl no longer lists {lease.key if member is None else source.key}"
         if member.get("state") != "Shutdown" or template.get("state") != "Shutdown":
             return False, f"{lease.key if member.get('state') != 'Shutdown' else source.key} is no longer shut down"
+        target = data_path(member, lease.udid)
+        # APFS clones share blocks. As in qk disk, observe the volume across the operation
+        # rather than counting files. Other work on that volume can move the reading either way.
+        before = disk.free_space(target)
         started = time.monotonic()
         erased = self.run("erase", lease.udid)
         if erased.returncode != 0:
             return False, f"simctl erase {lease.key} exited {erased.returncode}: {erased.stderr.strip()}"
         try:
-            copy_data(data_path(template, source.udid), data_path(member, lease.udid))
+            copy_data(data_path(template, source.udid), target)
         except OSError as error:
             return False, f"the copy of {source.key}'s data into {lease.key} failed: {error}"
-        target = data_path(member, lease.udid)
         try:
             relocate(target, lease.udid)
         except OSError as error:
@@ -931,16 +934,20 @@ class Pool(Holds):
         if left is not None:
             return False, f"the copy of {source.key}'s data into {lease.key} still points into another device: {left}"
         seconds = round(time.monotonic() - started, 1)
+        after = disk.free_space(target)
+        freed = None if before is None or after is None else after - before
+        change = "unknown" if freed is None else f"{'-' if freed < 0 else '+'}{disk.human(abs(freed))}"
         voices = details.get("voices") or {}
         lease.revision = self.record.update(lease.key, owner=self.owner, revision=lease.revision, resetFrom={
             "template": source.key, "udid": source.udid, "runtimeBuild": details.get("runtimeBuild"),
             "warmedAt": details.get("warmedAt"), "at": self.clock().isoformat(), "seconds": seconds,
+            "freeBefore": before, "freeAfter": after, "freed": freed,
             "voices": {use: (voices.get(use) or {}).get("seconds") for use in ("firstUse", "secondUse")}},
             preservation=RESET.format(template=source.key, at=details.get("warmedAt"),
                                       build=details.get("runtimeBuild")))["revision"]
         lease.reset = source.key
         self.log(f"RESET {lease.key} ({lease.udid}) from {source.key}, made {details.get('warmedAt')} on runtime build "
-                 f"{details.get('runtimeBuild')}, in {seconds} s")
+                 f"{details.get('runtimeBuild')}, in {seconds} s, change in volume free space {change}")
         return True, None
 
     def extend(self, udid, hold=TAKE_HOLD):

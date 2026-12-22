@@ -6185,6 +6185,11 @@ and with it the simulator tool's approval.
   generous limits. Run it before lanes on a new runtime, or when a take reports that a template needs
   remaking. A take makes a missing template itself, within shorter limits.
 
+**Space recovered by a reset.** On a default take or a release with `--reclaim`, the `RESET` line
+shows how much the member's volume gained or lost in free space during the reset. APFS clones share
+blocks, so a large member can give back little space. Other work on the volume can even make the
+change negative. If either reading fails, the line shows `unknown` and the reset still counts.
+
 **A template whose warm-up fails is out of use.** A warm-up fails when the boot does not finish,
 VoiceOver stays silent, or the voice lists do not answer both before and after a reboot. A template
 that failed is never cloned into a new member or copied into a taken one, since it gives failures the

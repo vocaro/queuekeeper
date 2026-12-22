@@ -1937,9 +1937,17 @@ class PoolTests(unittest.TestCase):
         growth.write_bytes(b"grown member" * 1024)
         before = len(self.simctl.calls)
 
-        status, output, error = self.command(warm, "release", lease.udid, "--reclaim")
+        def free(path):
+            self.assertEqual(path, self.simctl.data(lease.udid))
+            if growth.exists(): return 0
+            self.assertEqual(self.simctl.origin(lease.udid), f"warmed {source}")
+            return 3 * 1024 ** 2
+
+        with mock.patch.object(simulator_pool.disk, "free_space", side_effect=free):
+            status, output, error = self.command(warm, "release", lease.udid, "--reclaim")
 
         self.assertEqual(status, 0, output + error)
+        self.assertIn("change in volume free space +3.0 MiB", error)
         self.assertFalse(growth.exists())
         self.assertEqual(self.simctl.origin(lease.udid), f"warmed {source}")
         self.assertEqual(self.simctl.origin(source), f"warmed {source}")
@@ -1950,6 +1958,23 @@ class PoolTests(unittest.TestCase):
         self.assertEqual(len(warm.calls), 1)
         entry = pool.record.entry(lease.key)
         self.assertEqual((entry["state"], entry["resetFrom"]["udid"]), ("released", source))
+        self.assertEqual([entry["resetFrom"][key] for key in ("freeBefore", "freeAfter", "freed")],
+                         [0, 3 * 1024 ** 2, 3 * 1024 ** 2])
+
+    def test_reset_reports_a_drop_or_missing_volume_reading_without_changing_the_take(self):
+        pool = self.make("me", warm=Warm())
+        member = self.simctl.add("Project Duo 1")
+        for before, after, delta, shown in ((4096, 3072, -1024, "-1.0 KiB"), (4096, 4096, 0, "+0 B"),
+                                            (None, 4096, None, "unknown"), (4096, None, None, "unknown")):
+            with self.subTest(before=before, after=after):
+                self.log.clear()
+                with mock.patch.object(simulator_pool.disk, "free_space", side_effect=[before, after]):
+                    lease = pool.take(DUO, RUNTIME, purpose="Tests")
+                self.assertEqual(lease.udid, member)
+                reset = pool.record.entry(lease.key)["resetFrom"]
+                self.assertEqual((reset["freeBefore"], reset["freeAfter"], reset["freed"]), (before, after, delta))
+                self.assertIn(f"change in volume free space {shown}", "\n".join(self.log))
+                self.assertTrue(pool.release(lease, outcome="done"))
 
     def test_reclaim_without_a_current_template_releases_without_erasing_or_warming(self):
         warm = Warm()

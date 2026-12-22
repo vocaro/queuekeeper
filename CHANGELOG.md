@@ -13,6 +13,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 ### Changes
 
 - Foreground lanes and `qk remote admit --foreground` coordinate the unattended Mac's screen with heavy admission, so waiting for a gate does not reserve the screen and waiting for a screen does not hold capacity (vocaro/queuekeeper#574).
+- `qk simulator-pool take` and `release UDID --reclaim` now report the change in volume free space when they reset a member from its warmed template (vocaro/queuekeeper#387).
 - Foreground lanes and ad hoc foreground commands on an unattended Mac now wait in one FIFO reservation queue; `qk remote foreground` shows its waiting order (vocaro/queuekeeper#592).
 
 - Explicit fresh-provisioning GUI recipes can opt into `firstBoot: provisioned-desktop` for the reviewed native first-boot helper, protected service installation and attended guest-only runner staging. The new GUI and CLI first-boot generations automatically log into the temporary guest administrator, then require verified automatic-login disablement and password rotation before staging, qualification and workload execution. Apple license and grant prompts remain attended. Existing reviewed manual-login generations retain their original requirements. Scoped desktop diagnostics remain distinct from baseline qualification (vocaro/queuekeeper#586).
