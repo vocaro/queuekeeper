@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401
@@ -137,6 +138,22 @@ class Reading(unittest.TestCase):
         self.assertFalse(found["com.x.FooTest"]["opaque"])
         self.assertTrue(found["com.x.OtherTest"]["opaque"])
         self.assertEqual(function_map.normalize(found).keys(), found.keys())
+
+    def test_a_gradle_classpath_jar_supplies_the_compiled_line_tables(self):
+        manifest = json.loads((self.folder / coverage.MANIFEST).read_text())
+        jar = self.root / "app/build/classes.jar"
+        with zipfile.ZipFile(jar, "w") as archive:
+            archive.writestr("com/x/Foo.class", FOO)
+        manifest["classfiles"] = [str(jar)]
+        (self.folder / coverage.MANIFEST).write_text(json.dumps(manifest))
+        self.assertFalse(self.read()["com.x.FooTest"]["opaque"])
+
+    def test_jacoco_class_id_mismatch_is_refused(self):
+        completed = subprocess.CompletedProcess([], 0, "[WARN] Execution data for class Foo does not match.", "")
+        with patch.object(coverage.sdk, "java_home", return_value="/jdk"), \
+                patch.object(coverage.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                coverage.report("cli.jar", "class.exec", [], "report.xml")
 
     def test_what_is_not_a_recording_is_no_map(self):
         (self.folder / coverage.MANIFEST).write_text("[")

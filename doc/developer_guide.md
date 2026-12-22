@@ -883,6 +883,12 @@ SMAP (`Smap`). Files are found by package folder and name among `git ls-files`; 
 cannot be read makes the class opaque. Resources, the manifest and Gradle files need no code: no class reads them, so
 `Reach.data` raises `Whole`.
 
+The same recorder accepts `qk gradle-tests` for a JVM `Test` task. `gradle_tests` uses an init script to obtain
+the whole run's class census and compiled class files, then invokes the task separately for each class with JaCoCo.
+A per-class receipt must match the census before its execution data is used. Class directories and local classpath
+jars supply line tables. Coverage whose class IDs do not match the compiled files makes the unit opaque. The
+narrowed invocation uses exclusions in Gradle's test filter.
+
 A lane's gate narrows by `function_map.choose_recorded`, which `Worker.narrow` calls for a `testMap` lane whose
 command is not `qk unittest` and that a plugin's recorder records. It places the batch's changes by `Reach` with
 `python=False` (a `.py` file is a file like any other) and `runs_whole=recorder.runs_whole`, and it names no tests to

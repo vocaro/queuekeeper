@@ -161,6 +161,17 @@ entered anything in the file. Resources, the manifest, Gradle and ProGuard files
 read by no class, so a change to one runs the whole lane. A class that left no coverage, or whose source file the
 checkout holds twice, always runs.
 
+### JVM unit tests
+
+Use `qk gradle-tests` instead of running the Gradle `Test` task directly to opt into the same map. For example,
+`qk gradle-tests --task :app:testDebugUnitTest` runs that task; by default the task comes from `android.module`
+and `android.variant`. Set the lane's `testMap` to true. Gradle's init script collects the ordinary run’s test classes
+and records each class in its own invocation with JaCoCo. Recording is slower than an ordinary run and requires
+the JaCoCo CLI described above. The narrowed run uses `--skip-class` to exclude known classes only.
+
+Robolectric resource and manifest changes run the whole lane. A class whose runtime coverage cannot be matched
+to the compiled class files always runs.
+
 ## Physical devices
 
 An Android phone is reserved in the same record as an iPhone, under its adb serial, and goes through the same
