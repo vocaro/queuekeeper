@@ -2,7 +2,6 @@
 import argparse
 from copy import deepcopy
 import json
-import os
 import re
 import shlex
 import subprocess
@@ -226,21 +225,9 @@ def repair_baseline(registry, item, *, timeout):
     cost = budget["profiles"].get(":".join(key)) if budget else None
     if cost is None: return False, "no physical resource budget for a replacement", []
     owner = host.environment_supervisor()
+    journal = host.BaselineJournal(registry)
     with resources.Admission("isolation doctor baseline repair", width=cost["slots"], timeout=ADMISSION_TIMEOUT):
-        with registry._changing() as data:
-            current = registry.find(data, key)
-            if not current or current["revision"] != item["revision"] or current["leases"]:
-                raise ValueError("registration generation or leases changed during repair")
-            pending = current.get("doctorReplacement")
-            if pending and (pending["recipe"] != recipe or pending["cost"] != cost):
-                raise ValueError("the interrupted replacement has a different recipe or resource budget; operator intervention required")
-            if pending and pending["owner"] and host.supervisor_alive(pending["owner"]) is not False:
-                raise ValueError("the replacement supervisor is still live or cannot be confirmed gone")
-            # Recheck the budget after admission. A staged copy must fit on this physical Mac.
-            if refusal := host.environment_cost_refusal(host.environment_placement(data, repairing=key), *key):
-                raise ValueError(refusal[1])
-            fence = {"nonce": pending["nonce"] if pending else os.urandom(16).hex(), "recipe": recipe, "owner": owner, "cost": cost}
-            current["doctorReplacement"] = fence
+        fence = journal.reserve_replacement(key, item["revision"], recipe=recipe, cost=cost, owner=owner)
         try:
             started = time.monotonic()
             replacement = adapter.stage_replacement(deepcopy(item), recipe=recipe, nonce=fence["nonce"], timeout=timeout)
@@ -249,24 +236,12 @@ def repair_baseline(registry, item, *, timeout):
                     not host.environment_label(replacement.get("source")) or replacement["source"] == item["source"] or \
                     not isinstance(replacement.get("id"), str) or not replacement["id"] or replacement["id"] == item["baselineId"]:
                 raise ValueError("replacement verification is incomplete")
-            staged = dict(item, source=replacement["source"], baselineId=replacement["id"])
-            with registry._changing() as data:
-                current = registry.find(data, key)
-                if not current or current["revision"] != item["revision"] or current["leases"] or \
-                        current.get("doctorReplacement") != fence:
-                    raise ValueError("registration owner or generation changed during replacement")
-                registry.inspect(staged)
-                current.update(source=staged["source"], baselineId=staged["baselineId"], revision=data["revision"],
-                               verifiedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-                current.pop("doctorReplacement")
-                current.pop("doctorProbe", None)
+            journal.activate_replacement(key, item["revision"], fence, source=replacement["source"],
+                                         identity=replacement["id"])
         except Exception:
             # Preserve the intent and nonce on failure. A later repair may reattach only after the
             # provider fences the original staging operation. Do not delete any baseline here.
-            with registry._changing() as data:
-                current = registry.find(data, key)
-                if current and current.get("doctorReplacement") == fence:
-                    current["doctorReplacement"] = {**fence, "owner": None}
+            journal.release_replacement(key, fence)
             return False, "replacement remains quarantined; retry the same authorized repair or seek operator intervention", []
     return True, "verified replacement activated; previous baseline retained", []
 

@@ -1642,6 +1642,36 @@ installer nor discovery owns or modifies guest storage. An execution provider mu
 still verify its actual environment, network and other capabilities before a run.
 Use `mac_desktop.test_tart_host` for synthetic discovery, installation and dispatch.
 
+### Baseline journal operations
+
+`offload_host.BaselineJournal(registry)` is the only writer of `baselineSetups`,
+`baselineQuarantines`, `baselineRecoveries`, `baselineRecoveryBindings` and `doctorReplacement`.
+A provider observes and operates the resources, then reports what it saw through one of these.
+Each operation takes the registry's writer lock once, checks the journal it is about to change
+under that lock, and replaces the file atomically. A refusal raises `ValueError` and leaves the
+file as it was, except as noted for `publish_verified`. The operations grant no authority: the
+caller checks the operator markers and takes admission first.
+
+| Operation | Inputs | Durable effect | Refuses, keeping what was there |
+|---|---|---|---|
+| `reserve` | resource name, profile, reviewed registration revision, cost, admitted slots and model, storage, network, image, recipe ID, `existing`, `staging` | one setup record charging the Mac, owned by this process, and the `baseline-setups` marker | an unsettled setup, a changed or leased registration, a pending replacement, an existing resource that is a ready baseline, or a budget that no longer fits or has changed |
+| `bind_resource`, `bind_staging` | name, observed `[device, inode]` | the identity in that setup | no setup of that name |
+| `release` | name | removes the setup and its charge | no setup of that name |
+| `publish_pending` | name, profile, revision, capacity, contract | registers the managed candidate as pending and releases the charge; a registration that changed, or is verified or leased, is left alone | no setup of that name |
+| `publish_verified` | name, profile, revision, source, identity, ownership, capacity, contract, measured facts | activates the baseline and releases the charge | no setup of that name. After a changed, leased or repairing registration it releases the charge, activates nothing and then raises |
+| `recover` | name, and the reviewed recovery: `journalId`, `boot`, `disposition`, `profile`, `preserved` for a quarantine, `binding` for a proven device-number change | a recovery receipt, a quarantine record for `quarantine-candidate`, any binding, and releases the charge | a changed setup record; before a quarantine, any lease, ready registration of the resource or live attempt |
+| `reserve_replacement` | registration key, revision, recipe digest, cost, supervisor | a `doctorReplacement` fence with its charge, reusing an interrupted fence's nonce | a changed or leased registration, another recipe or cost, a supervisor not proved gone, or no room |
+| `activate_replacement` | key, revision, fence, source, identity | activates the replacement and removes the fence and probe verdict; the old baseline stays | a changed or leased registration, another fence, or an identity the adapter does not confirm |
+| `release_replacement` | key, fence | clears the fence's owner, keeping its nonce and charge | does nothing if the fence differs |
+
+`journal_id(setup)` is the digest a reviewed recovery plan binds. A failed or interrupted write
+leaves the last good file. `reserve` writes its marker before that file, so a reservation
+interrupted on a Mac whose journal has never held a setup makes later reads fail closed.
+A provider that dies or cannot confirm a stop calls nothing, so the charge and the evidence stay.
+`architecture.test_registry_ownership` fails when a plugin uses a journal writer of
+`EnvironmentRegistry`, or core code outside the host program uses its private context manager.
+The plan and reattach programs sent over SSH leave this class out.
+
 ### Tart baseline setup
 
 An explicitly approved `firstBoot: provisioned` fresh CLI recipe uses a fixed
@@ -1761,7 +1791,7 @@ companion refusal and offscreen layout without accessing a real clipboard.
 and requires a stopped VM. The disposable qualification obtains exclusive physical
 host admission and checks the environment budget again. A pending baseline cannot
 take an ordinary environment lease, so setup records its own generated resource
-and physical charge in `baselineSetups` under the registry writer lock before
+and physical charge with `BaselineJournal.reserve` before
 creating a resource. `environment_reservations` and `environment_placement` account
 for this charge. A missing journal after its indicator was written is fail-closed.
 The setup record is removed only after a stopped managed candidate is confirmed,

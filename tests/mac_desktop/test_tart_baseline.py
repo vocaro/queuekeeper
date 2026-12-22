@@ -1339,6 +1339,12 @@ class Baseline(PrivateMac):
         self.assertNotIn("baselineQuarantines", self.registry.read())
         self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
 
+    def test_binding_without_a_setup_is_refused_without_writing(self):
+        before = self.registry.path.read_bytes()
+        for bind in (self.baselines.journal.bind_resource, self.baselines.journal.bind_staging):
+            with self.assertRaisesRegex(ValueError, "journal changed"): bind("qk-probe-fixture", [1, 2])
+        self.assertEqual(self.registry.path.read_bytes(), before)
+
     def test_old_host_and_capable_first_boot_both_use_attended_credentials(self):
         plan = self.plan(template=None, ipsw="latest")
         self.assertFalse(plan["firstBootAvailable"])

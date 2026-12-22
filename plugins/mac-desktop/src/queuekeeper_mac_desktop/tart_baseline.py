@@ -1,6 +1,5 @@
 """Operator-approved Tart baseline preparation and disposable qualification."""
 from contextlib import contextmanager
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -263,6 +262,7 @@ class GuestStopUncertain(ValueError):
 class Baselines:
     def __init__(self, registry, home):
         self.registry = registry
+        self.journal = host.BaselineJournal(registry)
         self.home = home
         self.tool = tart.Tart(registry.path.parent, home)
         self.storage = Path(os.environ.get("TART_HOME") or home / ".tart")
@@ -590,30 +590,10 @@ class Baselines:
         return None
 
     def record(self, plan, admission, name):
-        with self.registry._changing() as data:
-            if data.get("baselineSetups"): raise ValueError("an earlier baseline setup needs recovery")
-            item = self.registry.find(data, ("tart", plan["profile"]))
-            if (item["revision"] if item else None) != plan["registrationRevision"] or (item and item["leases"]):
-                raise ValueError("registration changed before baseline setup")
-            if item and item.get("doctorReplacement"):
-                raise ValueError("registration has a pending doctor replacement")
-            if plan["action"] in ("stage", "bootstrap") and any(
-                    registration["source"] == name and registration["verifiedAt"]
-                    for registration in data["registrations"] if registration["provider"] == "tart"):
-                raise ValueError("candidate became a ready baseline")
-            placement = host.environment_placement(data)
-            if refusal := host.environment_cost_refusal(placement, "tart", plan["profile"]):
-                raise ValueError(refusal[1])
-            if placement["profiles"]["tart:" + plan["profile"]] != plan["cost"]:
-                raise ValueError("profile budget changed before baseline setup")
-            data["baselineSetups"] = {name: {"profile": plan["profile"], "slots": list(range(admission.maximum)),
-                                             "cost": plan["cost"], "model": admission.model,
-                                             "owner": host.environment_supervisor(), "storage": str(self.storage),
-                                             "network": plan["network"], "image": plan.get("image"),
-                                             "recipeId": plan["recipeId"], "identity": None,
-                                             **({"bootstrapDirectory": None} if plan["action"] == "bootstrap" else {})}}
-            marker = self.registry.path.parent / host.BASELINE_SETUP_MARKER
-            with marker.open("ab") as stream: os.fsync(stream.fileno())
+        self.journal.reserve(name, plan["profile"], plan["registrationRevision"], cost=plan["cost"],
+                             slots=admission.maximum, model=admission.model, storage=self.storage,
+                             network=plan["network"], image=plan.get("image"), recipe=plan["recipeId"],
+                             existing=plan["action"] in ("stage", "bootstrap"), staging=plan["action"] == "bootstrap")
 
     def created(self, name):
         """Bind the incipient resource to its actual directory before verifying or booting it."""
@@ -626,52 +606,23 @@ class Baselines:
             os.fchmod(fd, 0o700)
         finally:
             os.close(fd)
-        with self.registry._changing() as data:
-            item = data["baselineSetups"][name]
-            item["identity"] = [identity.st_dev, identity.st_ino]
+        self.journal.bind_resource(name, [identity.st_dev, identity.st_ino])
 
     def clear(self, name, plan=None, measured=None, *, pending=False, recovery=None):
-        stale = False
-        with self.registry._changing() as data:
-            if name not in data.get("baselineSetups", {}): raise ValueError("baseline setup journal changed")
-            if pending:
-                item = self.registry.find(data, ("tart", plan["profile"]))
-                if item is None and plan["registrationRevision"] is None:
-                    item = dict(provider="tart", profile=plan["profile"], paused=False, leases={})
-                    data["registrations"].append(item)
-                if (item is not None and not item.get("verifiedAt") and not item.get("baselineId")
-                        and not item["leases"] and item.get("revision") == plan["registrationRevision"]):
-                    item.update(source=name, baselineId=None, ownership="managed", capacity=plan["capacity"],
-                                contract=plan["expectedContract"], revision=data["revision"], verifiedAt=None)
-            if measured is not None:
-                item = self.registry.find(data, ("tart", plan["profile"]))
-                if (item and (item["revision"] != plan["registrationRevision"] or item["leases"] or item.get("doctorReplacement")) or
-                        item is None and plan["registrationRevision"] is not None):
-                    stale = True
-                else:
-                    if item is None:
-                        item = dict(provider="tart", profile=plan["profile"], paused=False, leases={})
-                        data["registrations"].append(item)
-                    item.update(source=plan["template"], baselineId=plan["baselineId"],
-                                ownership="managed" if plan.get("managed") else "imported", capacity=plan["capacity"],
-                                contract=plan["expectedContract"], baseline=measured, revision=data["revision"],
-                                verifiedAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-            if recovery:
-                if tart.plan_id(data["baselineSetups"][name]) != recovery["journalId"]:
-                    raise ValueError("baseline recovery journal changed before settlement")
-                receipt = {key: recovery[key] for key in ("journalId", "boot", "disposition")}
-                if recovery["disposition"] == "quarantine-candidate":
-                    if any(reg["leases"] or (reg["provider"] == "tart" and reg["source"] == name and reg.get("verifiedAt"))
-                           for reg in data["registrations"]) or any(a["state"] != "released" for a in data.get("attempts", {}).values()):
-                        raise ValueError("environment work changed before quarantine settlement")
-                    data.setdefault("baselineQuarantines", {})[name] = {
-                        **receipt, "profile": recovery["profile"], "preserved": recovery["preserved"]}
-                    receipt["resource"] = name
-                if recovery.get("binding"):
-                    data.setdefault("baselineRecoveryBindings", {})[name] = recovery["binding"]
-                data.setdefault("baselineRecoveries", {})[recovery["profile"]] = receipt
-            del data["baselineSetups"][name]
-        if stale: raise ValueError("registration changed during baseline setup")
+        """Settle the setup's charge, once: publish its candidate or measured baseline, record its recovery, or
+        only release it."""
+        if recovery:
+            self.journal.recover(name, recovery)
+        elif pending:
+            self.journal.publish_pending(name, plan["profile"], plan["registrationRevision"],
+                                         capacity=plan["capacity"], contract=plan["expectedContract"])
+        elif measured is not None:
+            self.journal.publish_verified(name, plan["profile"], plan["registrationRevision"], source=plan["template"],
+                                          identity=plan["baselineId"],
+                                          ownership="managed" if plan.get("managed") else "imported",
+                                          capacity=plan["capacity"], contract=plan["expectedContract"], measured=measured)
+        else:
+            self.journal.release(name)
 
     def apply(self, request, plan_id):
         plan = self.plan(request)
@@ -769,7 +720,7 @@ class Baselines:
         matching = [(name, item) for name, item in data.get("baselineSetups", {}).items() if item["profile"] == profile]
         if not matching: return dict(plan, action="ready", reason="no unresolved baseline setup")
         name, item = matching[0]
-        plan.update(resource=name, journalId=tart.plan_id(item))
+        plan.update(resource=name, journalId=self.journal.journal_id(item))
         if item["storage"] != str(self.storage) or item["identity"] is None:
             return dict(plan, action="pending", reason="the setup's concrete resource identity is uncertain")
         boot = host.output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], timeout=5)
@@ -966,8 +917,7 @@ class Baselines:
         path.mkdir(mode=0o700)
         info = path.lstat()
         identity = [info.st_dev, info.st_ino]
-        with self.registry._changing() as data:
-            data["baselineSetups"][name]["bootstrapDirectory"] = identity
+        self.journal.bind_staging(name, identity)
         uncertain = False
         try:
             if native:
