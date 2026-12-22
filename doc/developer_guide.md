@@ -3412,12 +3412,16 @@ The rules above cite these by their labels.
 - **D9, a declared width is checked against use, and only reported** (the owner's decision of
   2026-12-09, vocaro/queuekeeper#494). `lane_width.Meter` wraps a run's command in `qk run` and samples its
   process tree once a second through `proc_pid_rusage` (CPU time and physical footprint of each process
-  below the run's own), with the CPU time of its reaped children (`RUSAGE_CHILDREN`) giving the average
-  exactly, since a process that ends between samples is missed by them. A run that ends within the
+  below the run's own). A sample's CPU time includes what each of those processes, and the run itself
+  (`RUSAGE_CHILDREN`), has waited for, so that a process that starts and ends between two samples counts
+  in the later one; samples of running processes alone read a gate's p95 at about half its average
+  (vocaro/queuekeeper#638). The average is the run's `RUSAGE_CHILDREN` over its wall time. A record without
+  `peakMethod` 2 was sampled the old way: it stays in the history and suggests nothing. A run that ends within the
   history's stale mark, runs shorter than 30 s, and a run with other work using 15 points or more of the
   Mac (the Mac's mean busy share, read every 5 s, less the lane's own share) are kept with the reason
   and not counted. The newest 10 counted runs, 5 at the fewest, give the suggestion: the highest of
-  their 95th-percentile peaks, rounded up, or the memory share where memory is larger. Nothing here may
+  their 95th-percentile peaks, and at least the average reported with it (bursts can put a mean above a
+  p95), rounded up, or the memory share where memory is larger. Nothing here may
   change a lane, admission or width: an owner reads the line and edits `queuekeeper.json`.
 - **D7, no Mac is special.** Setup is the one exception: it writes 70% for its own Mac, and an
   added Mac defaults to 90%. This Mac is a placement candidate like any other, with one test of

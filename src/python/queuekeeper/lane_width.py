@@ -3,17 +3,21 @@
 A lane declares how many of a Mac's slots (up to HEAVY_SLOTS_MAX) it counts as (`width`, or `wholeHost` for all of them), and what it says is
 a guess. Each passing whole run of an admitted lane is measured over its process tree: the average cores it used (the
 CPU time its tree used, user and system, over the wall time of its command), the cores it used in each sample (the
-tree's CPU time between samples, over their wall time), whose 95th percentile by nearest rank is the run's peak, and the
-most memory the tree held at once (the sum of its processes' physical footprint). The Mac's own busy share is read beside
+CPU time used between samples, over their wall time: that of the processes running below this one and of those that
+have ended and been waited for, so that one that lives and ends between two samples counts in the later one), whose
+95th percentile by nearest rank is the run's peak, and the most memory the tree held at once (the sum of its
+processes' physical footprint). The Mac's own busy share is read beside
 them every HOST_SECONDS, so that a run that shared the Mac with other work, which starves it and so measures it low, is
 kept but not counted: its others' share, the Mac's mean busy share less the lane's own, is at or over OTHERS_POINTS
 points. A run under MIN_WALL seconds measures nothing. Each run is one `footprint` line in this Mac's timing history
 (lane_timing), by project and lane, so that a stale mark (`qk timing stale`) sets the counted runs apart from a lane that
-has changed.
+has changed. A record without this PEAK_METHOD was sampled from running processes alone, which read the peak
+low (vocaro/queuekeeper#638): it stays in the history and suggests nothing.
 
 From the newest RECENT counted runs since that mark, once there are FEWEST of them, the suggested width covers the highest
-peak of them in cores, rounded up, and in memory the share of this Mac's memory they held against the share of its
-slots the width takes. `qk run` says it in one line at its end (PREFIX, which `qk queue result` shows among
+peak of them in cores, and never less than the average they are reported with, rounded up, and in memory the share of
+this Mac's memory they held against the share of its slots the width takes. `qk run` says it in one line at its end
+(PREFIX, which `qk queue result` shows among
 a gate's timing lines), and `qk queue doctor` notes a lane whose declared width is well off it (notes). Nothing here
 changes a lane, its admission or its width, and nothing may stop or slow a lane: a measurement that cannot be read or
 written is left out."""
@@ -34,6 +38,8 @@ SAMPLE_SECONDS, HOST_SECONDS = 1.0, 5.0
 RECENT, FEWEST = 10, 5
 # The percentile of a run's samples that is its peak.
 PEAK = 95
+# How a record's samples were taken. 2 counts the processes that ended between samples; records before it have none.
+PEAK_METHOD = 2
 # The shortest command, in seconds, whose use is measured.
 MIN_WALL = 30
 # The share of the Mac, in percentage points, that other work may use during a run before the run is left out.
@@ -69,7 +75,8 @@ def timebase():
 
 
 def usage_of(pid, ticks):
-    """(CPU seconds the process has used, its physical footprint in bytes), or None where they cannot be read."""
+    """(CPU seconds the process has used, with those of the descendants it has waited for, its physical footprint in
+    bytes), or None where they cannot be read."""
     from .offload_host import Usage
     proc, _libc = _system()
     if proc is None: return None
@@ -77,7 +84,9 @@ def usage_of(pid, ticks):
     try:
         if proc.proc_pid_rusage(pid, 4, ctypes.byref(found)) != 0: return None
     except (AttributeError, OSError): return None
-    return (found.counters[0] + found.counters[1]) * ticks / 1e9, found.counters[7]
+    # rusage_info_v4's user and system times, its physical footprint, and its waited-for children's user and system times.
+    used = sum(found.counters[index] for index in (0, 1, 10, 11))
+    return used * ticks / 1e9, found.counters[7]
 
 
 def percentile(values, share):
@@ -122,16 +131,27 @@ class Meter:
     def run(self):
         try:
             ticks, used, last, host_at = timebase(), {}, self.clock(), 0.0
+            waited = self.children
             while not self.stopped.wait(self.interval):
                 now = self.clock()
-                tree = processes.descendants(processes.snapshot(), {os.getpid()})
-                total, memory, seen = 0.0, 0, {}
-                for pid in tree:
+                # This process's waited-for children first, then each parent before its children (descendants' order), so
+                # that a process ending during the reading is counted in the next sample and never twice.
+                ended = children_seconds()
+                total, waited = ended - waited, ended
+                table = processes.snapshot()
+                memory, seen = 0, {}
+                for pid in processes.descendants(table, {os.getpid()}):
                     read = usage_of(pid, ticks)
                     if read is None: continue
                     seen[pid] = read[0]
                     total += read[0] - used.get(pid, 0.0)
                     memory += read[1]
+                # A process gone since the last reading left all its time to whoever waited for it, so what was counted
+                # of it is taken off again. One still listed but not read, such as one not yet waited for, is kept until
+                # it goes; one launchd has adopted is dropped, since launchd's waits are counted nowhere here.
+                for pid, seconds in used.items():
+                    if pid not in table: total -= seconds
+                    elif pid not in seen and table[pid][0] != 1: seen[pid] = seconds
                 used = seen
                 if now > last: self.cores.append(max(total, 0.0) / (now - last))
                 self.memory, last = max(self.memory, memory), now
@@ -150,7 +170,7 @@ class Meter:
         average = self.seconds / wall if self.seconds > 0 else sum(self.cores) / len(self.cores)
         found = {"wallSeconds": round(wall, 1), "avgCores": round(average, 2),
                  "peakCores": round(percentile(self.cores, PEAK), 2), "maxCores": round(max(self.cores), 2),
-                 "peakMemoryBytes": self.memory, "samples": len(self.cores), "cpus": cpus}
+                 "peakMemoryBytes": self.memory, "samples": len(self.cores), "cpus": cpus, "peakMethod": PEAK_METHOD}
         if self.host:
             found["hostBusyMean"] = round(sum(self.host) / len(self.host), 1)
             found["hostBusyMax"] = round(max(self.host), 1)
@@ -196,22 +216,25 @@ def memory_bytes():
 
 def advice(project, lane, entries=None, *, slots, memory=None):
     """What the lane's recent counted runs say of its width, or None before there are FEWEST of them: {"samples", "avg",
-    "peak", "width", "limit", "peakMemoryBytes"}. The peak is the highest of the runs' own 95th percentiles, which the
-    suggested width covers by rounding up; `limit` says whether the CPU or the memory sets it, where memory is the share
+    "peak", "width", "limit", "peakMemoryBytes"}. The peak is the highest of the runs' own 95th percentiles; the
+    suggested width covers it and the reported average, which bursts can put above it, by rounding up; `limit` says
+    whether the CPU or the memory sets it, where memory is the share
     of this Mac's memory the runs held against the share of its guaranteed slots the width takes."""
     entries = lane_timing.read() if entries is None else entries
     since = lane_timing.stale_since(lane_timing.stale_marks(project, entries), lane) or 0
     runs = [entry for entry in entries if entry.get("event") == EVENT and entry.get("project") == project
-            and entry.get("lane") == lane and entry.get("counted") is True and lane_timing.number(entry.get("avgCores"))
+            and entry.get("lane") == lane and entry.get("counted") is True and entry.get("peakMethod") == PEAK_METHOD
+            and lane_timing.number(entry.get("avgCores"))
             and lane_timing.number(entry.get("peakCores")) and entry.get("time", 0) >= since][-RECENT:]
     if len(runs) < FEWEST: return None
     peak = max(entry["peakCores"] for entry in runs)
     held = max((entry.get("peakMemoryBytes") or 0) for entry in runs)
-    cpu_width = max(1, math.ceil(peak - 1e-9))
+    average = sum(entry["avgCores"] for entry in runs) / len(runs)
+    cpu_width = max(1, math.ceil(max(peak, average) - 1e-9))
     memory = memory_bytes() if memory is None else memory
     memory_width = max(1, math.ceil(held / memory * slots)) if memory and held else 1
     width, limit = (memory_width, "memory") if memory_width > cpu_width else (cpu_width, "CPU")
-    return {"samples": len(runs), "avg": sum(entry["avgCores"] for entry in runs) / len(runs), "peak": peak,
+    return {"samples": len(runs), "avg": average, "peak": peak,
             "width": width, "limit": limit, "peakMemoryBytes": held, "memoryWidth": memory_width, "cpuWidth": cpu_width}
 
 
