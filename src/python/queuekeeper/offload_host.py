@@ -2674,6 +2674,169 @@ class EnvironmentRegistry:
             raise ValueError("no such environment reservation on this Mac")
 
 
+class BaselineJournal:
+    """The host's writer of baseline setups, their recovery and quarantine records, and doctor replacement fences,
+    for the baseline provider and the doctor. Each method is one locked, atomic transition of the registry; a
+    refusal writes nothing unless its method says otherwise. The caller observes and operates the resources. These
+    grant no authority of their own: the caller has already checked the operator and taken any admission.
+
+    No plan or reattach reaches this class, so plan_program sends none of it."""
+
+    def __init__(self, registry):
+        self.registry = registry
+
+    @staticmethod
+    def journal_id(setup):
+        """What a reviewed recovery binds: the canonical digest of one setup's journal record."""
+        return hashlib.sha256(json.dumps(setup, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def reserve(self, name, profile, revision, *, cost, slots, model, storage, network, image, recipe,
+                existing=False, staging=False):
+        """Charge the Mac for setting up the resource `name` before the provider creates or changes it. `revision` is
+        the registration's reviewed revision (None for none), `cost` the reviewed budget, `slots` and `model` what
+        admission holds. `existing` says the resource already exists, so it must not be a ready baseline; `staging`
+        adds an unbound offline staging directory. Also writes the marker that makes a lost journal fail closed."""
+        with self.registry._changing() as data:
+            if data.get("baselineSetups"): raise ValueError("an earlier baseline setup needs recovery")
+            item = self.registry.find(data, ("tart", profile))
+            if (item["revision"] if item else None) != revision or (item and item["leases"]):
+                raise ValueError("registration changed before baseline setup")
+            if item and item.get("doctorReplacement"):
+                raise ValueError("registration has a pending doctor replacement")
+            if existing and any(registration["source"] == name and registration["verifiedAt"]
+                                for registration in data["registrations"] if registration["provider"] == "tart"):
+                raise ValueError("candidate became a ready baseline")
+            placement = environment_placement(data)
+            if refusal := environment_cost_refusal(placement, "tart", profile):
+                raise ValueError(refusal[1])
+            if placement["profiles"]["tart:" + profile] != cost:
+                raise ValueError("profile budget changed before baseline setup")
+            data["baselineSetups"] = {name: {"profile": profile, "slots": list(range(slots)), "cost": cost,
+                                             "model": model, "owner": environment_supervisor(),
+                                             "storage": str(storage), "network": network, "image": image,
+                                             "recipeId": recipe, "identity": None,
+                                             **({"bootstrapDirectory": None} if staging else {})}}
+            marker = self.registry.path.parent / BASELINE_SETUP_MARKER
+            with marker.open("ab") as stream: os.fsync(stream.fileno())
+
+    @contextlib.contextmanager
+    def _setup(self, name):
+        with self.registry._changing() as data:
+            if name not in data.get("baselineSetups", {}): raise ValueError("baseline setup journal changed")
+            yield data
+
+    def bind_resource(self, name, identity):
+        """Record the observed [device, inode] of the setup's resource. The charge is unchanged."""
+        with self._setup(name) as data: data["baselineSetups"][name]["identity"] = identity
+
+    def bind_staging(self, name, identity):
+        """Record the observed [device, inode] of the setup's offline staging directory."""
+        with self._setup(name) as data: data["baselineSetups"][name]["bootstrapDirectory"] = identity
+
+    def release(self, name):
+        """Release the charge and publish nothing, after the provider confirmed the resource stopped or absent."""
+        with self._setup(name) as data: del data["baselineSetups"][name]
+
+    def publish_pending(self, name, profile, revision, *, capacity, contract):
+        """Release the charge and register the managed candidate `name` as pending, unless the profile's
+        registration has changed since `revision` or is verified or leased, which is left as it is."""
+        with self._setup(name) as data:
+            item = self.registry.find(data, ("tart", profile))
+            if item is None and revision is None:
+                item = dict(provider="tart", profile=profile, paused=False, leases={})
+                data["registrations"].append(item)
+            if (item is not None and not item.get("verifiedAt") and not item.get("baselineId")
+                    and not item["leases"] and item.get("revision") == revision):
+                item.update(source=name, baselineId=None, ownership="managed", capacity=capacity,
+                            contract=contract, revision=data["revision"], verifiedAt=None)
+            del data["baselineSetups"][name]
+
+    def publish_verified(self, name, profile, revision, *, source, identity, ownership, capacity, contract, measured):
+        """Release the setup `name`'s charge and activate the verified baseline `source`. If the registration
+        changed since `revision`, gained a lease or a pending replacement, the charge is still released, nothing
+        is activated and this raises."""
+        stale = False
+        with self._setup(name) as data:
+            item = self.registry.find(data, ("tart", profile))
+            if (item and (item["revision"] != revision or item["leases"] or item.get("doctorReplacement")) or
+                    item is None and revision is not None):
+                stale = True
+            else:
+                if item is None:
+                    item = dict(provider="tart", profile=profile, paused=False, leases={})
+                    data["registrations"].append(item)
+                item.update(source=source, baselineId=identity, ownership=ownership, capacity=capacity,
+                            contract=contract, baseline=measured, revision=data["revision"],
+                            verifiedAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            del data["baselineSetups"][name]
+        if stale: raise ValueError("registration changed during baseline setup")
+
+    def recover(self, name, recovery):
+        """Release an interrupted setup by its reviewed recovery: journalId, boot, disposition and profile, with
+        preserved for a quarantine and binding for a proven device-number change. It records the receipt, and for
+        quarantine-candidate bars the preserved resource from registration. A changed journal, or leases, a ready
+        registration of the resource or a live attempt before a quarantine, keep the charge."""
+        with self._setup(name) as data:
+            if self.journal_id(data["baselineSetups"][name]) != recovery["journalId"]:
+                raise ValueError("baseline recovery journal changed before settlement")
+            receipt = {key: recovery[key] for key in ("journalId", "boot", "disposition")}
+            if recovery["disposition"] == "quarantine-candidate":
+                if any(reg["leases"] or (reg["provider"] == "tart" and reg["source"] == name and reg.get("verifiedAt"))
+                       for reg in data["registrations"]) or any(
+                           a["state"] != "released" for a in data.get("attempts", {}).values()):
+                    raise ValueError("environment work changed before quarantine settlement")
+                data.setdefault("baselineQuarantines", {})[name] = {
+                    **receipt, "profile": recovery["profile"], "preserved": recovery["preserved"]}
+                receipt["resource"] = name
+            if recovery.get("binding"):
+                data.setdefault("baselineRecoveryBindings", {})[name] = recovery["binding"]
+            data.setdefault("baselineRecoveries", {})[recovery["profile"]] = receipt
+            del data["baselineSetups"][name]
+
+    def reserve_replacement(self, key, revision, *, recipe, cost, owner):
+        """Fence the registration at `key` and charge for a replacement baseline, or take over the interrupted one
+        with the same recipe and cost once its supervisor is gone. Returns the fence, which the two methods below
+        compare."""
+        with self.registry._changing() as data:
+            current = self.registry.find(data, key)
+            if not current or current["revision"] != revision or current["leases"]:
+                raise ValueError("registration generation or leases changed during repair")
+            pending = current.get("doctorReplacement")
+            if pending and (pending["recipe"] != recipe or pending["cost"] != cost):
+                raise ValueError("the interrupted replacement has a different recipe or resource budget; "
+                                 "operator intervention required")
+            if pending and pending["owner"] and supervisor_alive(pending["owner"]) is not False:
+                raise ValueError("the replacement supervisor is still live or cannot be confirmed gone")
+            # Recheck the budget after admission. A staged copy must fit on this physical Mac.
+            if refusal := environment_cost_refusal(environment_placement(data, repairing=key), *key):
+                raise ValueError(refusal[1])
+            fence = {"nonce": pending["nonce"] if pending else os.urandom(16).hex(), "recipe": recipe,
+                     "owner": owner, "cost": cost}
+            current["doctorReplacement"] = fence
+        return fence
+
+    def activate_replacement(self, key, revision, fence, *, source, identity):
+        """Activate the verified replacement and end the fence, if the generation and fence still match, no lease
+        was taken and the registry's adapter finds `source` with `identity`. The previous baseline is kept."""
+        with self.registry._changing() as data:
+            current = self.registry.find(data, key)
+            if not current or current["revision"] != revision or current["leases"] or \
+                    current.get("doctorReplacement") != fence:
+                raise ValueError("registration owner or generation changed during replacement")
+            self.registry.inspect(dict(current, source=source, baselineId=identity))
+            current.update(source=source, baselineId=identity, revision=data["revision"],
+                           verifiedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            current.pop("doctorReplacement")
+            current.pop("doctorProbe", None)
+
+    def release_replacement(self, key, fence):
+        """Disown a failed replacement. Its fence, nonce and charge stay for an authorized retry."""
+        with self.registry._changing() as data:
+            current = self.registry.find(data, key)
+            if current and current.get("doctorReplacement") == fence:
+                current["doctorReplacement"] = {**fence, "owner": None}
+
+
 def environment_reservations(maximum):
     """The durable physical CPU and model charges, even after the admission process lost its locks."""
     directory = admission_directory()
