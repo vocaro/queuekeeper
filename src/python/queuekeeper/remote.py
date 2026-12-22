@@ -51,6 +51,7 @@ import ctypes
 import fcntl
 import functools
 import hashlib
+import io
 import json
 import math
 import os
@@ -66,6 +67,7 @@ import sys
 import tempfile
 import threading
 import time
+import tokenize
 import uuid
 import zlib
 from dataclasses import dataclass, field
@@ -80,9 +82,9 @@ from .resources import BUSY, FREE_WAIT
 NO_MAC = "the farm has no Mac that takes work now (add one with `qk farm add DESTINATION`, or resume one)"
 # A farm Mac's directory for repositories and checkouts, relative to its home. `qk farm add` moves there what a
 # Mac kept under its earlier name (offload_host.adopt_root).
-ROOT = "Development/queuekeeper-farm"
+ROOT = offload_host.FARM_ROOT
 # Persistent checkouts per project on another Mac; more wait for one to come free.
-CHECKOUTS = 4
+CHECKOUTS = offload_host.CHECKOUTS
 # Where each dispatch's own results stay, unique to it, under .build/queuekeeper/remote/DISPATCHES/NAME/,
 # beside NAME/, the latest. Which stay is decided by state, never by age or count (superseded).
 DISPATCHES = ".dispatches"
@@ -875,6 +877,7 @@ def plan_program(source, entries=PLAN_ENTRIES):
     (vocaro/queuekeeper#216); a dispatch runs about a third of the file. The questions (`capacity`, `screen`,
     `admissionsNow`, `leftovers` and the rest) are short requests and are sent the whole file (ask).
 
+    Whole comment lines are also blanked in the part sent, preserving the original source line numbers.
     What is kept is everything at the file's top level except its introductory docstring, functions and classes,
     and each function or class whose name is read, directly or through another kept one, by entries or by those statements. The file's
     last statement, which chooses what to run by the request, is kept and is no reader: of its branches a plan and
@@ -907,6 +910,12 @@ def plan_program(source, entries=PLAN_ENTRIES):
         # The comment directly above a function is about it, and goes with it.
         while first > 1 and lines[first - 2].startswith("#"): first -= 1
         for index in range(first - 1, node.end_lineno):
+            lines[index] = "\n" if lines[index].endswith("\n") else ""
+    # Remove only actual, whole-line comments, not a '#' inside an embedded script or other string.
+    # The receiver still reports the original file's line numbers.
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT and not token.line[:token.start[1]].strip():
+            index = token.start[0] - 1
             lines[index] = "\n" if lines[index].endswith("\n") else ""
     return "".join(lines)
 
@@ -3919,6 +3928,7 @@ def lane_offer(root, config, lane, arguments, expect, fallback, queue_gate, excl
                     whole_host=bool(settings.get("wholeHost")), exclusive=settings.get("resource") == "exclusive",
                     screen=unlocked_screen(config.get("lanes", {}), lane), queue_gate=queue_gate, fallback=fallback,
                     exclude=exclude if queue_gate else None, hosts=hosts, **lane_needs(config.get("lanes", {}), lane))
+    if offered.whole_host: offered.checkout_root = root
     if toolchains.required(config, offered.labels):
         offered.toolchain_check = lambda host: toolchain_refusal(host, config, offered.labels)
     return offered
@@ -4558,9 +4568,10 @@ class Places:
     that Mac's screen reads unlocked and says each change (vocaro/queuekeeper#214): a locked Mac cannot run the
     lane, and a place there would keep its guaranteed slots from work it can run."""
 
-    def __init__(self, name, identity, label, started, hosts, every=None, screen=False):
+    def __init__(self, name, identity, label, started, hosts, every=None, screen=False, checkout_pool=None):
         self.name, self.identity, self.started, self.hosts = name, identity, started, tuple(hosts)
         self.screen = bool(screen)
+        self.checkout_pool = checkout_pool
         self.label = f"{label} (waiting, sent by {offload_host.mac_name()})"
         if every is None:
             try: every = float(os.environ.get("HEAVY_PLACE_SECONDS", str(resources.PLACE_SECONDS))) / 3
@@ -4612,6 +4623,7 @@ class Places:
         if holder is not None: self._close(holder)
         request = {"identity": self.identity, "label": self.label, "from": offload_host.mac_name(),
                    "age": max(0.0, time.time() - self.started), **({"unlockedScreen": True} if self.screen else {})}
+        if self.checkout_pool is not None: request["checkoutPool"] = self.checkout_pool
         # The holder's own file, sent by itself: it needs nothing of offload_host.py, which every dispatch carries.
         command = [*SSH, *moved(host), host, login(host_command(Path(place_holder.__file__).read_text(), json.dumps(request)))]
         try:
@@ -4729,7 +4741,15 @@ def places_for(offered, once):
             or getattr(offered, "foreground", False)): return None
     # No place on a Mac whose settings decline the lane (Offer.unfit): it would keep slots for work it never runs.
     hosts = tuple(host for host in offered.hosts or () if host not in getattr(offered, "unfit", {}))
-    return Places(offered.name, place.identity, label, place.started, hosts, screen=offered.screen) if hosts else None
+    if not hosts: return None
+    pool = None
+    if root := getattr(offered, "checkout_root", None):
+        # A local-only project may have no Git checkout; a place must only be taken for
+        # work whose project identity can actually be sent to the receiving Mac.
+        try: pool = {"project": checkout_name(root), "count": CHECKOUTS}
+        except (OSError, RuntimeError): return None
+    return Places(offered.name, place.identity, label, place.started, hosts, screen=offered.screen,
+                  checkout_pool=pool)
 
 
 def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OVERFLOW_TIMEOUT, *, queue_gate=False):

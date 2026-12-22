@@ -112,6 +112,8 @@ def hold_place(request, control=0, say=print):
     this process as its owner and the lane's arrival, carried as its age, as its own: admission here, of any
     toolkit, keeps the guaranteed slots from later arrivals for it while it has asked within HEAVY_PLACE_SECONDS,
     and drops it once this process has ended. It holds no checkout and runs nothing.
+    The checkout pool, when the sender names it, lets admission suspend this priority while no
+    usable checkout is available (offload_host.checkout_place_ready).
 
     The sending Mac writes a line on control, this process's standard input, while the lane still waits, and each
     renews the place. Its end, the line `leave`, a hangup or a stop takes the place out at once. A sender that
@@ -141,6 +143,7 @@ def hold_place(request, control=0, say=print):
     arrived = time.time() - (max(0.0, float(age)) if isinstance(age, (int, float)) and not isinstance(age, bool) else 0.0)
     record = {"identity": identity, "pid": os.getpid(), "start": born, "label": str(request.get("label") or "a lane")[:160],
               "queuedAt": arrived, "wholeHost": True, "heldFor": str(request.get("from") or "another Mac")[:160]}
+    if isinstance(request.get("checkoutPool"), dict): record["checkoutPool"] = request["checkoutPool"]
     stopped = threading.Event()
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda *_: stopped.set())

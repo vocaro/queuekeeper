@@ -530,6 +530,13 @@ class HostCommandTests(unittest.TestCase):
         for first, use in (('"intro"; value = 1', "value"), ('"intro"', "__doc__")):
             source = f"{first}\ndef main(plan): return {use}\ndef reattach(request): pass\n"
             self.assertEqual(remote.plan_program(source), source)
+        # Full-line comments in reachable code need not be sent, but embedded script
+        # text is data and the blank lines preserve source traceback line numbers.
+        source = 'def main(plan):\n    # explain\n    return """line\n# script text\n"""\ndef reattach(request): pass\n'
+        program = remote.plan_program(source)
+        self.assertEqual(program.splitlines()[1], "")
+        self.assertEqual(program.splitlines()[3], "# script text")
+        self.assertEqual(len(source.splitlines()), len(program.splitlines()))
 
     def test_a_question_is_sent_the_whole_program_within_the_ssh_packet(self):
         # A question's request is short and has a fixed shape, so the whole file goes with it. Three quarters of
@@ -2713,7 +2720,7 @@ class RemoteTests(unittest.TestCase):
         self.addCleanup(release)
         return release
 
-    def slot_dispatcher(self, *arguments):
+    def slot_dispatcher(self, *arguments, cleanup=None):
         """A dispatcher of its own, whose output goes to a file, and that file."""
         log = Path(tempfile.mkstemp(dir=self.temp.name, suffix=".log")[1])
         with log.open("wb") as output:
@@ -2724,7 +2731,8 @@ class RemoteTests(unittest.TestCase):
             if process.poll() is None:
                 process.terminate()
                 process.wait(stretched(60))
-        self.addCleanup(stop)
+        if cleanup is None: self.addCleanup(stop)
+        else: cleanup.callback(stop)
         return process, log
 
     def await_condition(self, process, log, reached):
@@ -5429,6 +5437,92 @@ class RemoteTests(unittest.TestCase):
         self.assertIn(fixed, source)
         path.write_text(source.replace(fixed, "PLACED_WAIT = 1\n"))
         commit_all(self.toolkit)
+
+    def test_a_full_checkout_pool_does_not_keep_its_owners_behind_a_remote_gate(self):
+        """#635: an older gate needs the checkout of a later, not-yet-admitted dispatch."""
+        with contextlib.ExitStack() as cleanup:
+            for slot in range(1, remote.CHECKOUTS): cleanup.callback(self.hold_slot(slot))
+            identity = uuid.uuid4().hex
+            arrived = time.time() - 120
+            places = remote.Places("suites", identity, "Example suites", arrived, ("fake",), every=0.2,
+                                   checkout_pool={"project": "example", "count": remote.CHECKOUTS})
+            cleanup.callback(places.leave)
+            settings = json.loads((self.project / "queuekeeper.json").read_text())
+            sent = {}
+
+            def offer_gate():
+                with resources.request_order(arrived, identity):
+                    return remote.execute(self.project, settings, "fake", ["run", "--here", "--if-free", "suites"],
+                                          lane="suites", decline=True, sent=sent)
+
+            busy = cleanup.enter_context(contextlib.ExitStack())
+            busy.enter_context(self.busy_mac())
+            # The ordinary request takes the last checkout but has not started its command.
+            process, log = self.slot_dispatcher("remote", "admit", "--checkout-slot", "0", "--timeout", "120",
+                                                "--", sys.executable, "-c", "print('competing command ran')", cleanup=cleanup)
+            self.await_condition(process, log, self.waiting_there)
+            places.hold()
+            self.until(lambda: any(row["identity"] == identity for row in self.places_there()), "gate place missing")
+            # A capacity read must agree with actual admission. The old implementation fails here,
+            # without waiting out the competing command's deadline.
+            self.assertIsNone(remote.capacity_there("fake")["kept"])
+            gate = next(waiter for waiter in remote.admissions_there("fake")["waiters"] if waiter["identity"] == identity)
+            self.assertFalse(gate["holdsBack"])
+            self.assertEqual(gate["reason"], "waiting for a usable remote checkout")
+            with self.assertRaisesRegex(remote.Busy, "every checkout of example is in use"):
+                offer_gate()
+            original_arrival = sent["requestStarted"]
+            self.assertFalse((self.project / ".build/queuekeeper/remote/suites/source.json").exists())
+            busy.close()
+            self.assertEqual(process.wait(timeout=stretched(30)), 0, log.read_text())
+            self.assertIn("competing command ran", log.read_text())
+            self.assertEqual(self.slot_receipt("admit")["result"]["slot"], 0)
+            # The checkout is now free; host priority returns and another offer cannot steal it.
+            self.assertIn("Example suites", remote.capacity_there("fake")["kept"])
+            with self.assertRaisesRegex(remote.Busy, "kept for an earlier whole-host lane"):
+                remote.execute(self.project, settings, "fake", ["run", "--here", "--if-free", "check"],
+                               lane="check", decline=True, slot=0, slot_wait=0)
+            self.assertEqual(offer_gate(), 0)
+            result = self.slot_receipt("suites")["result"]
+            self.assertEqual(result["slot"], 0)
+            self.assertEqual(result["exitStatus"], 0)
+            self.assertEqual(result["requestStarted"], original_arrival)
+            self.assertEqual(result["receipt"]["project"]["revision"], self.commit)
+            self.assertEqual(result["receipt"]["tests"], {"executed": 2, "skipped": 0})
+            self.assertIn("provision", result["phases"])
+            places.leave()
+            self.assertEqual(self.places_there(), [])
+            self.assertEqual(remote.capacity_there("fake")["busy"], [])
+            with (self.checkout(0).parents[1] / "0.lock").open("r") as lock:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+    def test_a_stopped_dispatch_waiting_for_a_gates_checkout_runs_nothing(self):
+        with contextlib.ExitStack() as cleanup:
+            for slot in range(1, remote.CHECKOUTS): cleanup.callback(self.hold_slot(slot))
+            identity = uuid.uuid4().hex
+            places = remote.Places("suites", identity, "Example suites", time.time() - 60, ("fake",), every=0.2,
+                                   checkout_pool={"project": "example", "count": remote.CHECKOUTS})
+            cleanup.callback(places.leave)
+            places.hold()
+            self.until(lambda: any(row["identity"] == identity for row in self.places_there()), "gate place missing")
+            process, log = self.slot_dispatcher("remote", "run", "check", "--checkout-slot", "0", cleanup=cleanup)
+            self.await_condition(process, log, lambda: "checkout slot 0 of example is kept for an earlier whole-host lane"
+                                 in log.read_text())
+            self.assertEqual(self.waiting_there(), [])
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(stretched(60)), -signal.SIGTERM, log.read_text())
+            receipt = self.slot_receipt()
+            self.assertTrue(receipt["result"]["stopped"])
+            self.assertIsNone(receipt["result"]["exitStatus"])
+            self.assertIsNone(receipt["checkoutSlot"]["assigned"])
+            self.assertFalse(self.checkout(0).exists())
+            places.leave()
+            self.assertEqual(self.places_there(), [])
+            # No checkout or heavy owner remains from either wait; another command may run.
+            status, output, error = self.qk("remote", "run", "check", "--checkout-slot", "0")
+            self.assertEqual(status, 0, output + error)
+            self.assertEqual(self.slot_receipt()["result"]["slot"], 0)
+            self.assertEqual(remote.capacity_there("fake")["busy"], [])
 
     def test_the_places_of_a_waiting_lane_are_taken_renewed_and_given_up_on_the_farm_mac(self):
         """remote.Places against another Mac's own queue (vocaro/queuekeeper#211): a holder there, started over ssh,

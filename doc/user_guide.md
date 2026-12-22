@@ -5604,6 +5604,14 @@ Ordinary `qk admit -- COMMAND` runs the requested command alone, including when 
 Mac or falls back to a temporary local checkout. A checkout a run left with changes is passed over
 and kept for inspection; the message names the files and the command that removes it.
 
+A waiting whole-host lane keeps its arrival in another Mac's heavy queue even when its project
+has no usable free checkout. While it cannot claim a checkout, requests already holding checkouts
+can proceed through heavy admission. As a checkout frees, the lane resumes its heavy priority, and
+later remote claims leave a usable checkout for it. Its provision and work use the same checkout.
+`qk admissions now` reports when a remote whole-host place is waiting for a usable checkout.
+An explicit `--checkout-slot` may wait for an earlier whole-host lane's checkout reservation.
+All participating Queuekeeper revisions need the coordinated checkout protocol for this behavior.
+
 **Environment variables do not travel.** Another Mac runs work in its own login shell's
 environment. Pass lane settings as arguments after `--`, such as
 `qk run purchases -- --runtime ID`, and confirm them in the receipt. What a project's plugins

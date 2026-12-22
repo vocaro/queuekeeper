@@ -2354,7 +2354,8 @@ checks the commit out detached with the toolkit beside it, and runs `qk run` or 
 - **Changed checkouts** are passed over and kept; a wait or decline names their changed files.
 - **A named slot** (`--checkout-slot N`) waits under that slot's lock with no place in line.
   A checkout slot is neither a heavy-work slot nor the foreground reservation, so waiting for one
-  holds neither.
+  holds neither. A later claim may be refused when that checkout is kept for an earlier whole-host
+  place in the same project's pool.
 - **Provision first.** For a named lane or an explicit `qk remote admit`, the project's `provision`
   lane runs as `qk run --here provision`, admitted, with `--if-free` when the work was offered to
   start now. An automatic offer from `qk admit` sends the requested command alone.
@@ -2723,6 +2724,20 @@ each other Mac of the farm that may run the lane, and says it holds a place in t
 
 - **A place** is a queued whole-host request in that Mac's `exclusive-queue.json`, labeled
   `LABEL (waiting, sent by NAME)`, owned by the holder. It claims no checkout and holds no slot.
+  The holder records the project checkout pool and its count. Under `coordination.lock`, admission
+  treats the place as eligible to keep heavy slots when its pool has a usable free checkout or a
+  held checkout lock names the place. When every usable checkout is occupied by other runs, the
+  place keeps its arrival but temporarily stops holding heavy slots back. This allows admission
+  of the runs that can free those checkouts, including a provision or ad hoc command with no timing
+  history. The capacity reading applies the same eligibility rule.
+- **Checkout priority.** A receiver uses the same coordination lock to probe unclaimed earlier
+  gate places and keep the last usable free checkout for them before claiming one for a later
+  arrival. The checkout lock record names the receiver and the sender's place before releasing the
+  coordination lock. The receiver retains that flock across placement, provision, work, and result
+  collection. A held lock with an unreadable owner still occupies a checkout, and an unlocked record
+  proves no owner. This permits priority to return as soon as a usable checkout can be claimed,
+  without taking heavy capacity in order to wait for a checkout. Legacy places without checkout
+  metadata use their previous priority rule.
 - **Renewal.** The sender writes to each holder every third of `HEAVY_PLACE_SECONDS`. When the
   sender ends, the connections close and holders remove their places at once; a silent sender's
   place lapses after `HEAVY_PLACE_SECONDS`, and its holder ends after twice that. An unreachable
@@ -3156,7 +3171,9 @@ each uses.
    below `slotsMax` is unchanged: it takes its width and shares the rest.
 6. A waiting whole-host lane keeps every slot, guaranteed and beyond, from later arrivals, and a
    waiting wide lane the guaranteed slots, on every Mac where a whole-host lane holds a place
-   (rule 19; a wide lane holds none off its own Mac). One exception, **backfill**: a later one-slot
+   (rule 19; a wide lane holds none off its own Mac). A remote place without a usable checkout
+   keeps its arrival and temporarily releases that priority. A later checkout claim preserves a
+   checkout for an earlier eligible place. One exception, **backfill**: a later one-slot
    `qk run` lane may take a slot a whole-host lane keeps when its p90 on that Mac, plus a margin of
    the larger of 60 s and a quarter of that p90, ends before every held slot is expected free, the
    latest of the holders' admissions plus their own lanes' p90 there. Work with no such history, and

@@ -71,6 +71,7 @@ from urllib.parse import unquote, urlparse
 
 # Seconds between reports while every checkout is in use, and before waiting for one gives up.
 REPORT_SECONDS, CLAIM_TIMEOUT = 300, 5400
+FARM_ROOT, CHECKOUTS = "Development/queuekeeper-farm", 4
 # Seconds the output of a finished command may take to drain: a descendant can hold the pipe.
 DRAIN_SECONDS = 5
 # Seconds between readings of a lane's wait record (relay_wait); admission rewords it at most once a poll.
@@ -3039,6 +3040,7 @@ def queued_ahead(directory, slots, maximum, owners, own=None, before=None):
         if "seen" in waiter:
             seen = waiter["seen"]
             if not isinstance(seen, (int, float)) or isinstance(seen, bool) or time.time() - seen >= hold: continue
+        if not checkout_place_ready(waiter): continue
         if not waiter.get("wholeHost"):
             # Exclusive work queued ahead holds every request back, unless a stranded entry is counted as any slot.
             return None if stranded_slots(directory, maximum, owners) else ("exclusive", waiter)
@@ -3846,7 +3848,10 @@ def admissions_now(at=None):
                 if record and process_state(record, listed) != "running": record = None
             row = waiter_reading(waiter, record, kind, position if kind != "ordinary" else None, process, at, hold)
             if kind == "wholeHost" and width_of(waiter): row["width"] = width_of(waiter)
-            if farm_place: row.update(heldFor=sender[:160], away=True, holdsBack=True)
+            if farm_place:
+                ready = checkout_place_ready(waiter)
+                row.update(heldFor=sender[:160], away=True, holdsBack=ready)
+                if not ready: row.update(reason="waiting for a usable remote checkout")
             waiting.append(row)
             seen.add(identity)
         for identity, record in observed.items():
@@ -5050,8 +5055,103 @@ def unusable(count, directory, busy, passed):
             f"passed over, changed by a run ({shown})")
 
 
-def claim_checkout_lock(path):
-    """Acquire a checkout under the same coordination lock as host maintenance."""
+def checkout_pool(record):
+    """The farm checkout pool a remote whole-host place names. Ignore legacy or malformed places."""
+    pool = record.get("checkoutPool")
+    if (not isinstance(pool, dict) or not isinstance(record.get("heldFor"), str) or not record["heldFor"]
+            or record.get("wholeHost") is not True):
+        return None
+    project, count = pool.get("project"), pool.get("count")
+    identity = record.get("identity")
+    if (not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}", identity)
+            or not isinstance(project, str) or project in ("", ".", "..") or "\x00" in project
+            or Path(project).name != project
+            or type(count) is not int or not 1 <= count <= CHECKOUTS):
+        return None
+    return Path.home() / FARM_ROOT / "checkouts" / project, count
+
+
+def checkout_locks(base, count, candidate=None):
+    """Unlocked slots and identities of places whose checkout flocks are held.
+
+    Unlocked files name no owner. A held but unreadable lock still occupies a checkout.
+    This is a nonblocking probe, never an attempt to reclaim an unknown owner's checkout.
+    """
+    free, places = [], set()
+    for slot in range(count):
+        descriptor = None
+        if slot != candidate:
+            try: descriptor = os.open(base / f"{slot}.lock", os.O_RDONLY)
+            except FileNotFoundError: pass
+            except OSError: continue
+        if descriptor is not None:
+            try:
+                try: fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    try: record = json.loads(os.pread(descriptor, 4096, 0))
+                    except (OSError, ValueError): continue
+                    if isinstance(record, dict) and isinstance(record.get("place"), str):
+                        places.add(record["place"])
+                    continue
+                except OSError: continue
+            finally: os.close(descriptor)
+        free.append(slot)
+    return free, places
+
+
+def usable_checkout(base, slot):
+    """A changed checkout cannot be used by a gate; its actual claim judges an unknown tree."""
+    checkout = base / str(slot) / base.name
+    if not checkout.exists(): return True
+    return not output(["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=normal"],
+                      {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}, timeout=1)
+
+
+def checkout_place_ready(waiter):
+    """A remote place keeps heavy priority only when it owns or can obtain a checkout."""
+    pool = checkout_pool(waiter)
+    if pool is None: return True
+    free, places = checkout_locks(*pool)
+    return waiter.get("identity") in places or any(usable_checkout(pool[0], slot) for slot in free)
+
+
+def checkout_kept(directory, base, count, slot, arrived, place):
+    """Keep the last usable checkout for an earlier unserved gate place in this project's pool.
+
+    Called under coordination.lock, so a later claimant cannot take the last checkout
+    between a gate's eligibility check and its own claim. Extra free slots remain available.
+    """
+    try: waiters = json.loads((directory / QUEUE).read_text())["waiters"]
+    except (OSError, ValueError, KeyError, TypeError): return False
+    if not isinstance(waiters, list): return False
+    try: hold = float(os.environ.get("HEAVY_PLACE_SECONDS", str(PLACE_SECONDS)))
+    except ValueError: hold = PLACE_SECONDS
+    # If the dispatch has a place of its own, that queue position settles its order
+    # even when SSH transit time differs from the clock conversion of its later offer.
+    own = next((index for index, waiter in enumerate(waiters) if isinstance(waiter, dict) and place is not None
+                and waiter.get("identity") == place and checkout_pool(waiter) == (base, count)), None)
+    earlier = set()
+    if own is not None: waiters = waiters[:own]
+    for waiter in waiters:
+        if not isinstance(waiter, dict): continue
+        identity = waiter.get("identity")
+        if checkout_pool(waiter) != (base, count): continue
+        seen, queued = waiter.get("seen"), waiter.get("queuedAt")
+        if (type(seen) not in (float, int) or time.time() - seen >= hold
+                or type(queued) not in (float, int) or (own is None and queued > arrived)
+                or waiter.get("withdrawRequested") is True
+                or type(waiter.get("pid")) is not int or waiter["pid"] <= 0 or not isinstance(waiter.get("start"), str)
+                or not alive(waiter)):
+            continue
+        earlier.add(identity)
+    if not earlier: return False
+    free, places = checkout_locks(base, count, candidate=slot)
+    return (bool(earlier - places) and slot in free and usable_checkout(base, slot)
+            and not any(usable_checkout(base, other) for other in free if other != slot))
+
+
+def claim_checkout_lock(path, record, count, arrived):
+    """Acquire a checkout under coordination.lock, or return None if busy, False if kept for a gate."""
     directory = slot_directory()
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "coordination.lock").open("a+") as bridge:
@@ -5063,10 +5163,21 @@ def claim_checkout_lock(path):
         except BlockingIOError:
             os.close(descriptor)
             return None
+        # Publish the lock's owner and its place before the coordination lock is released.
+        try:
+            if checkout_kept(directory, path.parent, count, int(path.stem), arrived, record.get("place")):
+                os.close(descriptor)
+                return False
+            os.ftruncate(descriptor, 0)
+            os.pwrite(descriptor, (json.dumps(record) + "\n").encode(), 0)
+        except BaseException:
+            os.close(descriptor)
+            raise
         return descriptor
 
 
-def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLAIM_TIMEOUT):
+def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLAIM_TIMEOUT, *,
+          arrived=None, held_place=None):
     """Lock a free checkout slot without changes, waiting while every one is in use, if wait, for timeout seconds.
 
     Of the free slots it takes the one whose checkout last held the tree nearest commit's, so the
@@ -5082,18 +5193,20 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
     base.mkdir(parents=True, exist_ok=True)
     started, reported = time.monotonic(), None
     reported_changes = set()
-    record = json.dumps({"pid": os.getpid(), "start": output(["ps", "-p", str(os.getpid()), "-o", "lstart="])})
+    record = {"pid": os.getpid(), "start": output(["ps", "-p", str(os.getpid()), "-o", "lstart="])}
+    if isinstance(held_place, str) and re.fullmatch(r"[0-9a-f]{32}", held_place): record["place"] = held_place
+    if arrived is None: arrived = time.time()
     order, distances = nearest(base, count, directory, commit)
     if slot is not None: order = [slot]
     while not _stop.is_set():
         if maintenance_pending(): raise Refusal("this Mac has a pending farm restart", busy=True)
-        changed, passed = 0, []
+        changed, kept, passed = 0, 0, []
         for index in order:
-            descriptor = claim_checkout_lock(base / f"{index}.lock")
+            descriptor = claim_checkout_lock(base / f"{index}.lock", record, count, arrived)
             if descriptor is None: continue
-            # Before git status, whose process is this run's too.
-            os.ftruncate(descriptor, 0)
-            os.pwrite(descriptor, (record + "\n").encode(), 0)
+            if descriptor is False:
+                kept += 1
+                continue
             checkout = base / str(index) / directory
             left = changes(checkout)
             if not left:
@@ -5118,13 +5231,17 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
         # A slot a run left changed is no busy one, so the line says so and names its files (vocaro/queuekeeper#44).
         busy = f"{slot_name} is in use{holding(base, slot)}" if slot is not None else \
             unusable(count, directory, count - changed, passed) if passed else f"every checkout of {directory} is in use"
+        if kept:
+            busy = (f"{slot_name} is kept for an earlier whole-host lane" if slot is not None else
+                    f"{kept} checkout{'s' if kept != 1 else ''} of {directory} kept for earlier whole-host lanes; "
+                    "no other usable checkout is free")
         if not wait:
             raise Refusal(busy, busy=True)
         waited = int(time.monotonic() - started)
         if time.monotonic() - started >= timeout:
-            raise Refusal(f"no checkout of {directory} came free in {timeout}s{': ' + busy if passed else ''}"
+            raise Refusal(f"no checkout of {directory} came free in {timeout}s{': ' + busy if passed or kept else ''}"
                           if slot is None else
-                          f"{slot_name} did not come free in {timeout:g}s{holding(base, slot)}", busy=True)
+                          f"{slot_name} did not come free in {timeout:g}s{': ' + busy if kept else holding(base, slot)}", busy=True)
         if reported is None or waited - reported >= REPORT_SECONDS:
             say(f"waiting ({waited}s): {busy}")
             reported = waited
@@ -5468,7 +5585,7 @@ def update_toolkit(request, home=None, seconds=UPDATE_SECONDS, listed=listing):
     environment = {key: value for key, value in os.environ.items() if key not in GIT_LOCATION}
     environment.update(GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND=environment.get("GIT_SSH_COMMAND") or
                        "ssh -o BatchMode=yes -o ConnectTimeout=10")
-    root = home / request.get("root", "Development/queuekeeper-farm")
+    root = home / request.get("root", FARM_ROOT)
     if (root / "git-credentials").is_file(): credentials(environment, root / "git-credentials")
 
     def run(*arguments, limit=None):
@@ -6131,7 +6248,8 @@ def main(plan):
         began = time.monotonic()
         claimed = claim(base, plan["checkouts"], project["directory"], wait=not plan.get("decline"),
                         commit=project["commit"], slot=plan.get("checkoutSlot"),
-                        timeout=plan.get("checkoutWait", CLAIM_TIMEOUT))
+                        timeout=plan.get("checkoutWait", CLAIM_TIMEOUT),
+                        arrived=result.get("requestStarted"), held_place=plan.get("heldPlace"))
         timed("claim", began)
         if claimed is None:
             result["stopped"] = True
