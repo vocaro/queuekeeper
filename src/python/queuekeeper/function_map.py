@@ -405,7 +405,8 @@ class Reach:
         parent = os.path.dirname(path) or "."
         # A source file a class read as data, and, when it is added or removed, a folder a class listed.
         self.take(self.readers.get(path, ()), f"read {path}")
-        if status in ("A", "D") and not self.is_test(path): self.take(self.listers.get(parent, ()), f"listed {parent}")
+        if status in ("A", "D") and not self.is_test(path):
+            for folder in self.listed_for(status, path): self.take(self.listers.get(folder, ()), f"listed {folder}")
         if status == "A":
             if path in self.test_files: self.whole.setdefault(self.test_files[path], f"{path} is new")
             return
@@ -421,6 +422,15 @@ class Reach:
             for found, text, functions, others in ((gone, before, old_scopes, new_names),
                                                    (added, after, new_scopes, old_names)):
                 for line in sorted(found): self.line(path, text, line, functions, others)
+
+    def listed_for(self, status, path):
+        """The folders whose listing adding or removing path changes: its own, and for a new file in a new folder each
+        one above up to the first that was there, which is the one a search of the tree listed (vocaro/queuekeeper#607)."""
+        folder = os.path.dirname(path) or "."
+        yield folder
+        while status == "A" and folder != "." and git(self.root, "cat-file", "-e", f"{self.old}:{folder}").returncode:
+            folder = os.path.dirname(folder) or "."
+            yield folder
 
     def line(self, path, text, line, functions, others):
         rows = (text or "").splitlines()

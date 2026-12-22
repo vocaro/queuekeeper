@@ -60,6 +60,8 @@ class State:
         """The path under the checkout as the checkout names it, or None for one outside it."""
         if not isinstance(path, str) or not path: return None
         if not path.startswith(os.sep): path = os.path.join(os.getcwd(), path)
+        # Path.rglob lists its starting folder with a trailing separator, and a changed path's folder has none.
+        path = path.rstrip(os.sep) or os.sep
         if path.startswith(self.prefix): return path[len(self.prefix):]
         if path == self.root: return "."
         return None

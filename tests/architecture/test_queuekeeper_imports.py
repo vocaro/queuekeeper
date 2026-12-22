@@ -1,6 +1,5 @@
 """Executable component boundaries for source, fixtures, and distribution ownership."""
 import ast
-import importlib.util
 import json
 import os
 import re
@@ -11,7 +10,10 @@ import tempfile
 import tomllib
 import unittest
 
+from architecture import boundary_exceptions
 import host_isolation
+from test_support import boundaries
+from test_support.boundaries import CLI, LOADER, PRIVATE, imports
 
 ROOT = Path(__file__).resolve().parents[2]
 # The platform tools the core never runs (vocaro/queuekeeper#156): a plugin does, and the core's host program runs
@@ -24,24 +26,6 @@ STARTING_CALLS = frozenset({"run", "Popen", "call", "check_call", "check_output"
                             "spawnle", "spawnlp", "spawnlpe", "create_subprocess_exec", "create_subprocess_shell"})
 COMPONENTS = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
 PACKAGES = {"queuekeeper": ROOT / "src/python", **{name: ROOT / item["source"] for name, item in COMPONENTS.items()}}
-
-
-def imports(source, module, package=False):
-    """Resolve static and literal dynamic imports, including relative imports."""
-    context = module if package else module.rpartition(".")[0]
-    found = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            found.extend((node.lineno, alias.name) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            base = importlib.util.resolve_name("." * node.level + (node.module or ""), context) if node.level else node.module
-            found.append((node.lineno, base))
-            found.extend((node.lineno, base + "." + alias.name) for alias in node.names)
-        elif isinstance(node, ast.Call) and node.args:
-            called = getattr(node.func, "attr", getattr(node.func, "id", None))
-            if called in {"import_module", "__import__"} and isinstance(node.args[0], ast.Constant):
-                found.append((node.lineno, node.args[0].value))
-    return found
 
 
 # The UIs, which read the core through queuekeeper.views alone (src/python/queuekeeper/views.py; the developer guide's
@@ -136,6 +120,67 @@ def violations(source, module, package=False):
             if not (module == feature or module.startswith(feature + ".")):
                 found.append(f"{module}:{line} imports {name}")
     return found
+
+
+# What to do instead, by rule, as a failure says it.
+ALTERNATIVES = {
+    PRIVATE: "use the owner's public API, or give the owner a public operation for what you need",
+    CLI: "call the module that owns the work, moving the helper below cli.py if it is there; only a process entry "
+         "point calls cli.main",
+    LOADER: "register through a plugins.py hook, or use an approved loader; a new trusted loader needs an ALLOWED "
+            "entry with its reason",
+}
+LISTED = (*boundary_exceptions.ALLOWED, *boundary_exceptions.TEMPORARY)
+EXCEPTIONS = "tests/architecture/boundary_exceptions.py"
+
+
+def forbidden(edges, listed):
+    """A line for each edge no entry names: where it is, what it depends on and what to do instead."""
+    found, _stale = boundaries.compare(edges, listed)
+    lines = []
+    for edge in found:
+        path = edge.path.relative_to(ROOT) if isinstance(edge.path, Path) else edge.path
+        lines.append(f"{path}:{edge.line}: {edge.source} depends on {edge.dependency} ({edge.rule}): "
+                     f"{ALTERNATIVES[edge.rule]} (doc/developer_guide.md, \"Dependency directions\")")
+    return lines
+
+
+def stale(edges, listed):
+    """A line for each entry whose edge is gone."""
+    return [f"stale entry ({entry.rule}, {entry.source}, {entry.dependency}): no such dependency is left, so delete "
+            f"it from {EXCEPTIONS}" for entry in boundaries.compare(edges, listed)[1]]
+
+
+class Boundaries(unittest.TestCase):
+    """Which edges between components stand: private names, the CLI from below it, and loaders."""
+    @classmethod
+    def setUpClass(cls):
+        # Read here, not as the module loads: a function map selects a class by the files it opens (function_map).
+        cls.edges = boundaries.Tree(PACKAGES).edges()
+
+    def check(self, rule):
+        found = forbidden([edge for edge in self.edges if edge.rule == rule], LISTED)
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_no_component_uses_anothers_private_names(self):
+        self.check(PRIVATE)
+
+    def test_the_cli_is_reached_only_by_listed_entry_points(self):
+        self.check(CLI)
+
+    def test_code_is_loaded_by_name_or_file_only_at_approved_sites(self):
+        self.check(LOADER)
+
+    def test_no_listed_edge_is_stale(self):
+        found = stale(self.edges, LISTED)
+        self.assertEqual(found, [], "\n" + "\n".join(found))
+
+    def test_each_edge_is_listed_once_and_each_temporary_one_names_what_removes_it(self):
+        identities = [entry.identity for entry in LISTED]
+        self.assertEqual(sorted({each for each in identities if identities.count(each) > 1}), [])
+        self.assertEqual([entry for entry in LISTED if not entry.reason], [])
+        self.assertEqual([entry for entry in boundary_exceptions.ALLOWED if entry.until], [])
+        self.assertEqual([entry for entry in boundary_exceptions.TEMPORARY if not entry.until], [])
 
 
 class Packages(unittest.TestCase):
@@ -349,3 +394,104 @@ class Controls(unittest.TestCase):
                                ("from . import devices", "queuekeeper_apple.lane"),
                                ("from .. import pool", "queuekeeper_apple.simulators.child")]:
             with self.subTest(source=source): self.assertEqual(violations(source, module), [])
+
+
+# A small tree for the boundary rules' controls: a core module, the CLI, and two plugins.
+OWNERS = {
+    "queuekeeper.__init__": "",
+    "queuekeeper.cli": "def main(): pass\n",
+    "queuekeeper.records": "class Record:\n    def _lock(self): pass\n    def read(self): pass\n\n\n"
+                         "def _write(): pass\n\n\ndef read(): pass\n",
+    "queuekeeper.remote": "from queuekeeper import records\n",
+    "queuekeeper_other.__init__": "",
+}
+
+
+def edges(source, module="queuekeeper_one.client"):
+    """The edges of source, as module's, in the small tree."""
+    tree = boundaries.Tree.of({**OWNERS, "queuekeeper_one.__init__": "", module: source})
+    return [edge for edge in tree.edges() if edge.source == module]
+
+
+class BoundaryControls(unittest.TestCase):
+    def assert_finds(self, rule, dependency, *sources, module="queuekeeper_one.client"):
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertIn((rule, dependency), [(edge.rule, edge.dependency) for edge in edges(source, module)])
+
+    def test_each_way_to_reach_a_private_name_is_found(self):
+        self.assert_finds(PRIVATE, "queuekeeper.records._write",
+                          "from queuekeeper.records import _write",
+                          "from queuekeeper.records import _write as write",
+                          "import queuekeeper.records\nqueuekeeper.records._write()",
+                          "import queuekeeper.records as store\nstore._write()",
+                          "def f():\n    from queuekeeper import records\n    records._write()",
+                          "from queuekeeper import records\nalias = records\nalias._write()",
+                          "from queuekeeper import remote\nremote.records._write()",
+                          "from queuekeeper import records\ngetattr(records, '_write')()",
+                          "import importlib\nimportlib.import_module('queuekeeper.records')._write()",
+                          "import importlib\nstore = importlib.import_module('queuekeeper.records')\nstore._write()")
+        self.assert_finds(PRIVATE, "queuekeeper.records.Record._lock",
+                          "from queuekeeper.records import Record\nRecord._lock(None)",
+                          "from queuekeeper.records import Record\nRecord()._lock()",
+                          "from queuekeeper import records\nheld = records.Record()\nheld._lock()",
+                          "from queuekeeper import records\nclass Mine(records.Record):\n    def _lock(self): pass",
+                          "from queuekeeper.records import Record\nclass Mine(Record):\n"
+                          "    def take(self):\n        self._lock()",
+                          "from queuekeeper.records import Record\nclass Mine(Record):\n"
+                          "    def take(self):\n        super()._lock()",
+                          "from queuekeeper.records import Record\nclass Middle(Record): pass\n"
+                          "class Mine(Middle):\n    def take(self):\n        self._lock()")
+        self.assert_finds(PRIVATE, "?._lock", "def take(record):\n    record._lock()")
+        self.assert_finds(PRIVATE, "queuekeeper._native", "from queuekeeper import _native")
+
+    def test_public_names_and_a_components_own_private_ones_pass(self):
+        for source, module in [
+                ("from queuekeeper import records\nrecords.read()\nrecords.Record().read()", "queuekeeper_one.client"),
+                ("from queuekeeper import records\nrecords._write()", "queuekeeper.farm"),
+                ("from queuekeeper.records import Record\nclass Mine(Record):\n    def read(self):\n"
+                 "        self._own = 1\n        return self.__class__", "queuekeeper_one.client"),
+                ("def _lock(): pass\ndef take(record):\n    record._lock()", "queuekeeper_one.client"),
+                ("def take(row):\n    return row._replace(x=1)._asdict()", "queuekeeper_one.client"),
+                ("import os\nos._exit(0)", "queuekeeper_one.client"),
+                ("from . import _local\n_local._write()", "queuekeeper_one.client")]:
+            with self.subTest(source=source): self.assertEqual(edges(source, module), [])
+
+    def test_the_cli_is_found_at_any_depth(self):
+        self.assert_finds(CLI, "queuekeeper.cli", "from . import cli", "from .cli import main",
+                          "def f():\n    from queuekeeper import cli\n    cli.main()",
+                          "import queuekeeper.cli", "import queuekeeper\nqueuekeeper.cli.main()",
+                          "import importlib\nimportlib.import_module('queuekeeper.cli')", module="queuekeeper.farm")
+        self.assert_finds(CLI, "queuekeeper.cli", "from queuekeeper import cli")
+
+    def test_each_kind_of_loader_is_found_and_named_by_its_function(self):
+        for kind, source in [
+                ("import_module", "import importlib\ndef f(name):\n    importlib.import_module(name)"),
+                ("import_module", "from importlib import import_module as load\ndef f(name):\n    load(name)"),
+                ("__import__", "def f(name):\n    __import__(name)"),
+                ("module spec", "import importlib.util\ndef f(path):\n"
+                                "    importlib.util.spec_from_file_location('x', path)"),
+                ("module spec", "from importlib.machinery import SourceFileLoader\ndef f(path):\n"
+                                "    SourceFileLoader('x', path).load_module()"),
+                ("runpy", "import runpy\ndef f(path):\n    runpy.run_path(path)"),
+                ("runpy", "from runpy import run_module as go\ndef f(name):\n    go(name)"),
+                ("exec", "def f(path):\n    exec(open(path).read())"),
+                ("entry_points", "from importlib.metadata import entry_points\ndef f():\n    entry_points(group='x')")]:
+            with self.subTest(source=source):
+                self.assertEqual([edge.dependency for edge in edges(source)], [f"{kind} in f"])
+        self.assertEqual(edges("import importlib\nimportlib.import_module('json')"), [])
+
+    def test_a_new_edge_fails_a_listed_one_passes_and_replacing_one_with_another_fails_both_ways(self):
+        entry = boundaries.Listed(PRIVATE, "queuekeeper_one.client", "queuekeeper.records._write", "why", "#1")
+        listed = edges("\n\nfrom queuekeeper.records import _write")   # moved lines do not matter
+        self.assertEqual((forbidden(listed, [entry]), stale(listed, [entry])), ([], []))
+        replaced = edges("from queuekeeper.records import Record\nRecord._lock")
+        self.assertEqual(len(forbidden(replaced, [entry])), 1)
+        self.assertIn("delete it", stale(replaced, [entry])[0])
+        [line] = forbidden(listed, [])
+        for said in ("queuekeeper_one/client.py:3", "queuekeeper.records._write", "public API"):
+            self.assertIn(said, line)
+        # A second loader in an approved module is a new edge.
+        source = "import runpy\ndef f(p):\n    runpy.run_path(p)\ndef g(p):\n    runpy.run_path(p)"
+        approved = boundaries.Listed(LOADER, "queuekeeper_one.client", "runpy in f", "why")
+        self.assertEqual(len(forbidden(edges(source), [approved])), 1)
