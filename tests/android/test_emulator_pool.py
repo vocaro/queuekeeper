@@ -775,6 +775,39 @@ class Retention(unittest.TestCase):
         self.assertEqual(self.present(), [self.FIRST, self.SECOND, self.TEMPLATE])
         self.assertFalse(self.deletions.exists())
 
+    def test_recent_avdmanager_layout_verifies_the_emulators_own_identity(self):
+        path = self.folder / f"{self.FIRST}.avd"
+        config = avd.ini(path / "config.ini")
+        for key in avd.CONFIG_KEYS: del config[key]
+        avd.write_ini(path / "config.ini", config)
+        hardware = path / "hardware-qemu.ini"
+        avd.write_ini(hardware, {"avd.name": self.FIRST, "avd.id": self.FIRST})
+        self.age(self.FIRST, 1)
+        candidate = self.pool(delete=False)
+        rows = candidate.reap(dry_run=True)
+        self.assertTrue(any(line.startswith(f"{self.FIRST}: retention keeps it: used within the 14-day window")
+                            for line, _ in rows), rows)
+        for names in ({"avd.name": self.FIRST}, {"avd.name": self.FIRST, "avd.id": self.TEMPLATE},
+                      {"avd.name": self.TEMPLATE, "avd.id": self.FIRST}):
+            with self.subTest(names=names):
+                avd.write_ini(hardware, names)
+                self.assertFalse(candidate._verified_directory(self.FIRST, avd.listed(self.folder)[self.FIRST]))
+        avd.write_ini(hardware, {"avd.name": self.FIRST, "avd.id": self.FIRST})
+        backup = path / "hardware-backup.ini"
+        hardware.rename(backup)
+        hardware.symlink_to(backup)
+        self.assertFalse(candidate._verified_directory(self.FIRST, avd.listed(self.folder)[self.FIRST]))
+        hardware.unlink()
+        backup.rename(hardware)
+        pointer = self.folder / f"{self.FIRST}.ini"
+        pointer_keys = avd.ini(pointer)
+        avd.write_ini(pointer, {key: value for key, value in pointer_keys.items() if key != "path"})
+        self.assertFalse(candidate._verified_directory(self.FIRST, avd.listed(self.folder)[self.FIRST]))
+        avd.write_ini(pointer, pointer_keys)
+        config["AvdId"] = self.TEMPLATE
+        avd.write_ini(path / "config.ini", config)
+        self.assertFalse(candidate._verified_directory(self.FIRST, avd.listed(self.folder)[self.FIRST]))
+
     def test_the_setting_is_off_and_fourteen_days_unless_the_project_says_otherwise(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.assertEqual(emulator_pool.configured_retention(root), emulator_pool.Retention(False, 14))

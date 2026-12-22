@@ -24,6 +24,10 @@ TOOLS = {
 }
 # The JDK release Gradle's Android plugin and the command-line tools need at least (AGP 9, November 2026).
 JAVA_RELEASE = 17
+JAVA_FORMULA = "openjdk@21"
+# Homebrew installs this formula keg-only. Its JDK works without a system-wide symlink or sudo.
+HOMEBREW_JAVA_HOMES = tuple(f"{prefix}/opt/{JAVA_FORMULA}/libexec/openjdk.jdk/Contents/Home"
+                           for prefix in ("/opt/homebrew", "/usr/local"))
 INVENTORY_TIMEOUT = 30
 
 
@@ -60,16 +64,17 @@ def tool(name, environ=None):
 
 
 def java_home(environ=None):
-    """A JDK of JAVA_RELEASE or later: JAVA_HOME when set, else what /usr/libexec/java_home finds; None when there
-    is none, since macOS's /usr/bin/java is a stub that only says to install Java."""
+    """A JDK of JAVA_RELEASE or later: JAVA_HOME, a registered JDK, or Homebrew's unregistered JDK 21.
+    None when there is none, since macOS's /usr/bin/java is a stub that only says to install Java."""
     environ = os.environ if environ is None else environ
     if environ.get("JAVA_HOME") and Path(environ["JAVA_HOME"], "bin/java").exists(): return environ["JAVA_HOME"]
     try:
         found = subprocess.run(["/usr/libexec/java_home", "-v", f"{JAVA_RELEASE}+"], capture_output=True, text=True,
                                timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return None
-    return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else None
+        found = None
+    if found and found.returncode == 0 and found.stdout.strip(): return found.stdout.strip()
+    return next((home for home in HOMEBREW_JAVA_HOMES if os.access(Path(home, "bin/java"), os.X_OK)), None)
 
 
 def environment(environ=None):
@@ -116,9 +121,13 @@ def inventory():
     try:
         command = [tool("sdkmanager"), "--list_installed"]
         if installed := root(): command.append(f"--sdk_root={installed}")
-        done = subprocess.run(command, env=environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        env = environment()
+        done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               errors="replace", timeout=INVENTORY_TIMEOUT)
         if done.returncode:
+            if (not env.get("JAVA_HOME") and
+                    shutil.which("java", path=env.get("PATH", os.defpath)) in (None, "/usr/bin/java")):
+                return {"error": f"no JDK {JAVA_RELEASE} or later", "missingJdk": True}
             said = (done.stderr.strip() or done.stdout.strip()).splitlines()
             return {"error": f"sdkmanager exited {done.returncode}" + (f": {said[-1][-300:]}" if said else "")}
         return {"packages": package_revisions(done.stdout)}

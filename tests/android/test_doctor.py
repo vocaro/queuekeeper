@@ -33,7 +33,34 @@ Available Packages:
 PACKAGES = {"emulator": "36.1.2", "platform-tools": "36.0.0", IMAGE: "7"}
 
 
+class JavaHome(unittest.TestCase):
+    def test_homebrew_jdk_needs_no_macos_registration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / "openjdk.jdk/Contents/Home"
+            java = home / "bin/java"
+            java.parent.mkdir(parents=True)
+            host_isolation.executable(java, "#!/bin/sh\nexit 0\n")
+            with patch.object(sdk, "HOMEBREW_JAVA_HOMES", (str(home),)), \
+                    patch.object(sdk.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
+                self.assertEqual(sdk.java_home({}), str(home))
+                self.assertEqual(sdk.environment({})["JAVA_HOME"], str(home))
+                java.unlink()
+                self.assertIsNone(sdk.java_home({}))
+
+    def test_registered_jdk_takes_precedence_over_homebrew(self):
+        with patch.object(sdk, "HOMEBREW_JAVA_HOMES", ("/fake/brew",)), \
+                patch.object(sdk.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "/registered/jdk\n", "")):
+            self.assertEqual(sdk.java_home({}), "/registered/jdk")
+
+
 class Inventory(unittest.TestCase):
+    def test_inventory_distinguishes_a_missing_jdk_from_an_sdkmanager_failure(self):
+        with patch.object(sdk, "tool", return_value="/fake/sdkmanager"), \
+                patch.object(sdk, "environment", return_value={}), \
+                patch.object(sdk.shutil, "which", return_value="/usr/bin/java"), \
+                patch.object(sdk.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "no Java")):
+            self.assertEqual(sdk.inventory(), {"error": "no JDK 17 or later", "missingJdk": True})
+
     def test_only_installed_host_care_packages_and_their_revisions_are_read(self):
         self.assertEqual(sdk.package_revisions(INSTALLED), PACKAGES)
         self.assertEqual(sdk.package_revisions("Installed packages:\nPath | Version | Description\n"), {})
@@ -120,6 +147,13 @@ class Comparison(unittest.TestCase):
         self.assertEqual(build["unchecked"], ["Android SDK packages on build: sdkmanager is missing"])
         self.assertEqual(build["errors"], [])
         self.assertEqual(away["unchecked"], ["away cannot be reached"])
+
+    def test_missing_remote_jdk_suggests_queuekeeper_setup(self):
+        report = comparison("build")
+        with patch.object(sdk, "inventory", return_value={"packages": PACKAGES}), \
+                patch.object(doctor, "inventory_there", return_value={"error": "no JDK 17 or later", "missingJdk": True}):
+            doctor.compare_sdk(None, {"emulatorPool": "Android"}, [report])
+        self.assertIn("qk remote setup openjdk@21 --host build", report["unchecked"][0])
 
     def test_unconfigured_projects_do_not_probe_and_unreadable_local_sdk_is_unchecked(self):
         report = comparison(None, remote=False)

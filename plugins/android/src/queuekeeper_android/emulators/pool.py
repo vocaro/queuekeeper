@@ -514,9 +514,19 @@ class Pool(Holds):
     def _verified_directory(self, name, item):
         """Whether the AVD's pointer and folder are its own, inside the AVD folder and naming it."""
         path, folder = Path(item["path"]), self.folder.resolve()
-        return not ((self.folder / f"{name}.ini").is_symlink() or path.is_symlink() or not path.is_dir() or
-                    path.resolve() != folder / f"{name}.avd" or (path / "config.ini").is_symlink() or
-                    item["config"].get("AvdId") != name)
+        pointer = self.folder / f"{name}.ini"
+        if (pointer.is_symlink() or path.is_symlink() or not path.is_dir() or
+                path.resolve() != folder / f"{name}.avd" or (path / "config.ini").is_symlink()):
+            return False
+        config = item["config"]
+        if "AvdId" in config: return config["AvdId"] == name
+        # Recent avdmanager writes neither AvdId nor the display name. After a boot, the emulator's
+        # hardware-qemu.ini names its AVD. A copied or unwarmed AVD may have stale or missing names.
+        hardware = path / "hardware-qemu.ini"
+        if hardware.is_symlink() or not hardware.is_file() or avd.ini(pointer).get("path") != str(path): return False
+        identity = avd.ini(hardware)
+        return (config.get("avd.ini.displayname", name) == name and
+                identity.get("avd.id") == name and identity.get("avd.name") == name)
 
     def _unused_now(self, name, entry):
         """None when the released entry's recorded emulator is shown stopped and no process names the AVD; otherwise

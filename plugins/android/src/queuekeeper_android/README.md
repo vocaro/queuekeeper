@@ -93,6 +93,8 @@ Turn it on only after the farm dry run has shown reliable last-use times on ever
 on the Mac it runs on. A member is deleted only if all of these hold:
 
 - Its reservation is released. No other reservation names its AVD, and its AVD folder and pointer are its own.
+  The AVD identifies itself by `AvdId` in `config.ini`, or, for newer SDKs that omit it, matching `avd.id` and
+  `avd.name` in the emulator's `hardware-qemu.ini` after a boot.
 - Its last use is more than `unusedDays` ago. Last use is the later of the recorded release and the newest
   change to its files. If the files changed more than five minutes after the release, the member was used outside
   the record, so it is kept. A missing or unreadable release time also keeps it, as does a release earlier than
@@ -299,13 +301,18 @@ unattended run is stopped by each:
 - The Android SDK command-line tools, platform-tools, the emulator, and a system image:
 
   ```sh
-  brew install --cask temurin@21 android-commandlinetools
-  sdkmanager --install "platform-tools" "emulator" "platforms;android-36" "build-tools;36.0.0" \
+  brew install openjdk@21
+  brew install --cask android-commandlinetools
+  JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home" \
+      sdkmanager --install "platform-tools" "emulator" "platforms;android-36" "build-tools;36.0.0" \
       "system-images;android-36;google_apis;arm64-v8a"
   ```
 
 - A JDK 17 or later for Gradle and `avdmanager`. Queuekeeper finds the SDK through `ANDROID_HOME`, then
   `ANDROID_SDK_ROOT`, then `~/Library/Android/sdk` and Homebrew's location. `qk doctor` says what is missing.
+  Install JDK 21 with `brew install openjdk@21` on this Mac or `qk remote setup openjdk@21 --host NAME`
+  on another farm Mac. The plugin uses `JAVA_HOME`, a JDK registered with macOS, or Homebrew's keg-only
+  JDK 21 in that order. Homebrew's JDK needs no system-wide Java registration.
 - On a farm, `qk doctor` compares the installed revisions of platform-tools, the emulator and system images.
   Differences are errors. A Mac whose SDK inventory could not be read is listed under `unchecked`. Use
   `sdkmanager --list_installed` on the Macs to check which revisions need to be aligned.
