@@ -51,6 +51,9 @@
       "doc/user_guide.md": {
         "why": "only test_setup_examples (the JSON setup examples and agent rules agents copy, vocaro/queuekeeper#147 and vocaro/queuekeeper#605), test_plugin_lists (its Further reading), test_package_guides (anchors the packaged guides link to) and test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) read it",
         "lanes": ["setup-examples", "plugin-lists", "package-guides", "documented-modules"]},
+      "doc/isolation_operator_guide.md": {
+        "why": "only test_setup_examples (its JSON project configuration), test_package_guides (anchors the packaged guides link to) and test_documented_modules (its `python3 -m` commands) read it, all vocaro/queuekeeper#614",
+        "lanes": ["setup-examples", "package-guides", "documented-modules"]},
       "doc/developer_guide.md": {
         "why": "only test_plugin_lists (its plugin list, vocaro/queuekeeper#253), test_package_guides (anchors the packaged guides link to) and test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) read it",
         "lanes": ["plugin-lists", "package-guides", "documented-modules"]},

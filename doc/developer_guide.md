@@ -53,24 +53,33 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | Path | What it holds |
 |---|---|
 | `src/python/queuekeeper/cli.py` | Command dispatch and lane execution |
-| `src/python/queuekeeper/merge_queue.py` | Submission, batching, workers and landing |
+| `src/python/queuekeeper/merge_queue.py` | Submission, batching, workers and landing. With local validation the worker gates a batch and pushes the tested commits to `main` itself |
+| `src/python/queuekeeper/hosted_batches.py`, `hosted_validation.py` | Publication through GitHub for `hosted` and `combined` validation: temporary batch pull requests, their merge and settlement, and the check evidence they need ([hosted batches](#hosted-pull-request-batches)) |
+| `src/python/queuekeeper/failure_evidence.py` | What one look at a failed gate found, and the decisions the queue makes from those facts alone |
 | `src/python/queuekeeper/agent_cli.py`, `agent_results.py`, `agent_logs.py`, `recovery.py` | Structured results, resumable log reads and recovery advice |
 | `src/python/queuekeeper/agent_setup.py`, `agent_hooks.py` | `qk agents`, which tells a project's agents how their work reaches main, through the queue or a pull request, and the Claude Code hooks it installs (`qk hook`) |
 | `src/python/queuekeeper/pull_requests.py` | `qk pr check`, which runs lanes on a GitHub pull request merged with its base and posts each result as a `queuekeeper/LANE` commit status through `gh` |
 | `src/python/queuekeeper/worktree_ownership.py` | Records of who made each scratch worktree, and recovery of one its maker left |
 | `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac, and the commands that read its logs and print them |
 | `src/python/queuekeeper/admission_reporting.py` | What the admission log and capacity readings say: the text of `qk admissions` and `qk admissions usage` ([reporting](#reporting-on-the-admission-log)) |
-| `src/python/queuekeeper/remote.py`, `offload_host.py` | Placement and running work on another Mac |
+| `src/python/queuekeeper/remote.py` | The sending side of work on another Mac: placement and dispatch |
+| `src/python/queuekeeper/offload_host.py` | The standalone receiver of that work, run by the other Mac's system Python before any checkout: it imports nothing from the toolkit ([the build farm inside](#the-build-farm-inside)) |
+| `src/python/queuekeeper/isolated_execution.py`, `isolated_transport.py`, `isolated_wire.py` | Isolated work: dispatch to the trusted receiver on the physical Mac, and the guest bootstrap ([execution](#isolated-workload-execution)) |
+| `src/python/queuekeeper/environment_attempts.py` | The host-owned lifecycle of each isolated attempt ([recovery](#environment-attempt-recovery)) |
 | `src/python/queuekeeper/toolchain_plan.py`, `toolchains.py` | Committed installation plans and standalone host-tool verification |
 | `src/python/queuekeeper/config.py`, `schemas/queuekeeper.schema.json` | Project settings |
 | `src/python/queuekeeper/isolation.py` | Lane isolation requirements and checks before loading project code |
 | `src/python/queuekeeper/providers.py` | The toolkit's own environment providers: each lane kind's provider, and how its code is found and started ([trusted providers](#trusted-providers)) |
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |
 | `src/python/queuekeeper/plugins.py` | Plugin hooks. The core never imports a plugin directly |
+| `src/python/queuekeeper/lane_record.py`, `lane_results.py` | What a lane's run reports: the record a test runner writes, and the counts read from it or from the log ([the lane-result record](#the-lane-result-record)) |
 | `src/python/queuekeeper/events.py` | The event journal |
+| `src/python/queuekeeper/views.py` | The public read API that every UI goes through ([views](#views-the-one-way-a-ui-reads-the-core)); `environment_views.py` holds the farm's public environment facts, and `queue_views.py` prints `qk queue activity`, `log` and `trends` |
 | `src/python/queuekeeper/visibility/` | The switch that finds and loads the visibility features |
 | `src/python/queuekeeper/docs.py` | The docs check |
 | `plugins/` | Separately packaged platform and visibility plugins |
+| `plugins/mac-desktop/src/queuekeeper_mac_desktop/readiness.py` | Whether a Mac is ready for foreground work started over SSH, judged on that Mac ([foreground internals](#foreground-internals)) |
+| `plugins/visibility-dashboard/src/queuekeeper_dashboard/` | The dashboard: `sources.py` reads for the panels, `now.py` and `flow.py` decide what the Now tab and the flow maps show, and the page only draws ([Python decides](#python-decides-the-page-draws)) |
 | `queuekeeper-workspace.json` | Which plugins a checkout is composed of |
 | `tests/` | Component suites, `integration/`, architecture checks and `test_support/` fixtures |
 | `tools/` | Install script, screenshot script and other one-off tools |
@@ -221,7 +230,7 @@ so the sender can reattach after a dropped connection.
 ### Lane isolation
 
 The [operator qualification matrix](isolation_qualification.md) records synthetic coverage
-and outstanding live measurements. The [dedicated Mac pilot](user_guide.md#qualifying-isolated-gates-on-dedicated-macs)
+and outstanding live measurements. The [dedicated Mac pilot](isolation_operator_guide.md#qualifying-isolated-gates-on-dedicated-macs)
 uses the same registration, admission, execution and recovery interfaces as the routine gate.
 
 [Requiring a clean user or VM](user_guide.md#requiring-a-clean-user-or-vm) describes the contract.
@@ -2278,7 +2287,7 @@ Fresh-provisioning observations have their own schema in `tart_runner`.
 ### Guest desktop runner
 
 The optional `desktop` recipe is private to the receiving Mac and covered by its recipe
-digest. See [operator qualification](user_guide.md#qualifying-a-guest-desktop).
+digest. See [operator qualification](isolation_operator_guide.md#qualifying-a-guest-desktop).
 `tart_baseline` runs the same guarded scenario as an attempt before publishing a
 `desktopProtocol` label. A GUI declaration alone does not qualify. The sender filters
 offers before packaging. The receiver checks the committed lane, registration revision,
@@ -2321,8 +2330,8 @@ It refuses to claim quiescence after losing ownership of a live process tree.
 The parent still owns clone disposal. `tart_desktop_service` builds and pins the
 offline payload and installer, using the same native artifact as the scoped
 CLI probe. The attended installation/removal tool is intentionally separate
-from routine gated execution. See the user guide for approved installation and
-recovery. This service uses no host foreground hook.
+from routine gated execution. See the [operator guide](isolation_operator_guide.md#prepare-the-protected-desktop-service) for approved
+installation and recovery. This service uses no host foreground hook.
 
 The native helper's authorized UI path independently queries the frontmost
 process, its visible Quartz window and matching Accessibility focused window,
@@ -2524,7 +2533,7 @@ reservation still refuses before launching the fixture. A narrower claim about
 an isolated synthetic book or a first broker-controlled panel interaction would
 need a separately approved profile and lane assurance, a new valid qualification
 and independent runtime observations. Neither profile is enabled by the
-checkpoint. The operator guide's experiment is needed to find out which of those
+checkpoint. The [operator guide's experiment](isolation_operator_guide.md#investigate-the-blocked-application-starting-conditions) is needed to find out which of those
 observations the target OS exposes safely.
 
 Use `mac_desktop.test_tart_picker`, `mac_desktop.test_desktop_native`,
@@ -4703,13 +4712,15 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 - **Docs check.** `python3 scripts/qk docs check` checks links, anchors and the `qk` commands a
   document tells a reader to type. See [Docs check](#docs-check), below.
 - **The setup examples and agent rules.** `tests/core/test_setup_examples.py` parses each complete
-  `queuekeeper.json` example in the [user guide](user_guide.md) and [README](../README.md), indented
+  `queuekeeper.json` example in the [user guide](user_guide.md), the
+  [isolation operator guide](isolation_operator_guide.md) and the [README](../README.md), indented
   ones too, and compares the four agent rules under [Tell your agents](user_guide.md#tell-your-agents)
-  with `agent_setup.RULES`. The user guide's examples use the core alone, and the README's iOS example
+  with `agent_setup.RULES`. The two guides' examples use the core alone, and the README's iOS example
   uses the Apple plugin. Tag a whole configuration `json queuekeeper.json` so the test reads it and
   GitHub highlights it as JSON; `lanes` and `plugins` may be omitted. Tag fragments and `--json`
   results plain `json`. Tag each rule `markdown MODE`, with `MODE` its key in `agent_setup.RULES`.
-  A documentation-only change to either document runs the test through the `setup-examples` lane.
+  A documentation-only change to any of them runs the test through the `setup-examples` lane. The test also
+  fails when another document at the root or under `doc/` gives a whole configuration that it does not read.
 - **Checks that read a document.** The gate is skipped for a documentation-only change, so give such
   a check a small suite with one purpose and a lane of its own name, and list the lane on each path
   the suite reads under `queue.unread.paths` in [queuekeeper.json](../queuekeeper.json). In the suite,

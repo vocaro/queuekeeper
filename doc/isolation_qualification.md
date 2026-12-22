@@ -2,7 +2,7 @@
 
 This matrix tracks [#569](https://github.com/vocaro/queuekeeper/issues/569) and the
 acceptance criteria in [#556](https://github.com/vocaro/queuekeeper/issues/556).
-Use the [operator runbook](user_guide.md#qualifying-isolated-gates-on-dedicated-macs)
+Use the [operator runbook](isolation_operator_guide.md#qualifying-isolated-gates-on-dedicated-macs)
 for independent real measurements. The table tracks synthetic fixtures on landed Queuekeeper revisions and the
 measured remote CLI comparison recorded below.
 
@@ -47,7 +47,7 @@ Additional combinations and independent restore and live per-attempt measurement
 remain pending. Newly instrumented Tart attempts record host-monotonic phase durations,
 including each baseline verification, clone, boot/control readiness, guest verification,
 workload transport, collection and disposal, plus boundary disk observations. The
-[operator guide](user_guide.md#running-a-command-line-lane-in-a-disposable-vm) describes
+[user guide](user_guide.md#running-a-command-line-lane-in-a-disposable-vm) describes
 how to compare the receipts. Boundary samples can miss transient peaks and APFS file
 allocation includes shared blocks. Exact exclusive clone growth, network-only time,
 peak memory and live instrumentation qualification remain outstanding.

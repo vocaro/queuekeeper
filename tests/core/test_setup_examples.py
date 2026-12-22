@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 import textwrap
 import unittest
 
@@ -11,7 +12,7 @@ import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import agent_setup, config
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLE_PLUGINS = {"doc/user_guide.md": [], "README.md": ["queuekeeper_apple"]}
+EXAMPLE_PLUGINS = {"doc/user_guide.md": [], "doc/isolation_operator_guide.md": [], "README.md": ["queuekeeper_apple"]}
 # A whole configuration, at any indentation, as in a list item; fragments and --json results are tagged plain json.
 EXAMPLE = re.compile(r"^([ \t]*)```json queuekeeper\.json[ \t]*\n(.*?)^\1```", re.M | re.S)
 RULE_BLOCK = re.compile(r"^```markdown[ \t]*([^\n]*)\n(.*?)^```", re.M | re.S)
@@ -86,9 +87,27 @@ def example_problems(name, text):
     return problems
 
 
+def unchecked(root):
+    """Each document that gives a whole configuration, which this module would not read (vocaro/queuekeeper#614)."""
+    return [f"{name} gives a `json queuekeeper.json` example that nothing checks: add it to EXAMPLE_PLUGINS in "
+            "tests/core/test_setup_examples.py, and give it a queue.unread.paths entry that names setup-examples"
+            for name in sorted(path.relative_to(root).as_posix() for pattern in ("*.md", "doc/*.md")
+                               for path in root.glob(pattern))
+            if name not in EXAMPLE_PLUGINS and examples((root / name).read_text())]
+
+
 class SetupExamples(unittest.TestCase):
+    def test_every_document_with_a_setup_example_is_checked(self):
+        self.assertEqual(unchecked(ROOT), [])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "doc").mkdir()
+            (root / "doc/new.md").write_text('```json queuekeeper.json\n{"schemaVersion": 1}\n```\n')
+            (root / "doc/fragment.md").write_text('```json\n{"schemaVersion": 1}\n```\n')
+            self.assertEqual([problem.split()[0] for problem in unchecked(root)], ["doc/new.md"])
+
     def test_setup_configurations_are_accepted_with_the_documented_plugins(self):
-        # The user guide demonstrates the core; the README demonstrates iOS with the Apple plugin.
+        # The user guide and the operator guide demonstrate the core; the README demonstrates iOS with the Apple plugin.
         # The json queuekeeper.json tag identifies whole configurations among fragments and --json results
         # that may also give schemaVersion (vocaro/queuekeeper#272).
         schema = json.loads((ROOT / "schemas/queuekeeper.schema.json").read_text())
