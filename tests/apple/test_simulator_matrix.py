@@ -109,7 +109,11 @@ XCRUN = textwrap.dedent("""\
         sys.exit(0)
     with (state / "simctl.log").open("a") as log: log.write(" ".join([action, *rest]) + "\\n")
     def device(udid): return json.loads((devices / udid).read_text())
-    def change(udid, **values): (devices / udid).write_text(json.dumps({**device(udid), **values}))
+    def change(udid, **values):
+        # Another take can list the devices while this one boots.
+        temporary = state / f"{udid}-{os.getpid()}"
+        temporary.write_text(json.dumps({**device(udid), **values}))
+        temporary.replace(devices / udid)
     def kind(udid): return device(udid)["type"].rsplit(".", 1)[-1]
     if action == "create":
         udid = str(uuid.uuid4()).upper()
@@ -131,13 +135,14 @@ XCRUN = textwrap.dedent("""\
         change(rest[0], state="Shutdown")
     elif action == "erase":
         if device(rest[0])["state"] != "Shutdown": sys.exit("Unable to erase contents and settings in current state")
-        if os.environ.get("FAKE_ERASE_REQUIRES_BUILD") == kind(rest[0]):
+        if os.environ.get("FAKE_ERASE_KIND") == kind(rest[0]):
             import time
+            marker = os.environ["FAKE_ERASE_WAIT"]
             deadline = time.monotonic() + float(os.environ["FAKE_MEET_LIMIT"])
-            while not (state / "build-started").exists():
-                if time.monotonic() >= deadline: sys.exit("the reset waited for the build to start")
+            while not (state / marker).exists():
+                if time.monotonic() >= deadline: sys.exit(f"the reset waited for {marker}")
                 time.sleep(0.05)
-            (state / "reset-overlapped-build").touch()
+            (state / f"reset-saw-{marker}").touch()
         if "defaults" in device(rest[0]): change(rest[0], defaults={})
     elif action == "spawn" and rest[1] == "log":
         # VoiceOver's log stream: a speech request among other entries, then nothing until it is stopped, when it
@@ -210,7 +215,7 @@ XCODEBUILD = textwrap.dedent("""\
         log.write(json.dumps({"action": action, **{name: value for name, value in os.environ.items()
                                                    if "PROJECT_" in name or "SYSTEM_VIEWS" in name}}) + "\\n")
     if action == "build-for-testing":
-        if os.environ.get("FAKE_ERASE_REQUIRES_BUILD"): (state / "build-started").touch()
+        if os.environ.get("FAKE_ERASE_KIND"): (state / "build-started").touch()
         if os.environ.get("FAKE_BUILD_FAIL"): sys.exit("** TEST BUILD FAILED **")
         # FAKE_BUILD_WAIT holds the build until a file of that name appears in FAKE_STATE.
         while os.environ.get("FAKE_BUILD_WAIT") and not (state / os.environ["FAKE_BUILD_WAIT"]).exists():
@@ -1788,13 +1793,16 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertFalse(Path(listings[0][listings[0].index("-resultBundlePath") + 1]).exists())
         self.assert_every_device_returned()
         timings = [line for line in output.splitlines() if line.startswith("TIMING ")]
-        self.assertEqual(len(timings), 9, output)
-        self.assertCountEqual([line.split()[1] for line in timings[:4]],
-                              [f"{kind}-{number}" for kind in by_kind for number in (1, 2)])
-        for line in timings[:4]:
-            self.assertRegex(line, r"^TIMING \S+ result bundle read \d+\.\d+s$")
-        self.assertRegex(timings[4], r"^TIMING enumeration final wait \d+\.\d+s$")
-        for line in timings[5:]:
+        self.assertEqual(len(timings), 13, output)
+        for kind in by_kind:
+            for number in (1, 2):
+                label = f"{kind}-{number}"
+                self.assertRegex(output, rf"TIMING {label} boot at \d+\.\d+s, ready at \d+\.\d+s, "
+                                         r"waited \d+\.\d+s for build, \d+\.\d+s for listing, "
+                                         r"\d+\.\d+s for remaining reservations")
+                self.assertRegex(output, rf"TIMING {label} result bundle read \d+\.\d+s")
+        self.assertRegex(timings[8], r"^TIMING enumeration final wait \d+\.\d+s$")
+        for line in timings[9:]:
             self.assertRegex(line, r"^TIMING .+ release \d+\.\d+s \(shutdown command \d+\.\d+s, "
                                    r"other release work \d+\.\d+s\)$")
 
@@ -1805,14 +1813,68 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.add("Project iPad Air 13-inch (M4) 2", IPAD)
         status, output = self.run_matrix(
             "--shards", "2", "--erase", FAKE_TESTS=json.dumps(self.SHARDED),
-            FAKE_ERASE_REQUIRES_BUILD="iPad-Air-13-inch-M4", FAKE_BUILD_WAIT="reset-overlapped-build",
+            FAKE_ERASE_KIND="iPad-Air-13-inch-M4", FAKE_ERASE_WAIT="build-started", FAKE_BUILD_WAIT="reset-saw-build-started",
         )
         self.assertEqual(status, 0, output)
-        self.assertTrue((self.state / "reset-overlapped-build").is_file(), output)
+        self.assertTrue((self.state / "reset-saw-build-started").is_file(), output)
         build, = self.build_calls()
         self.assertEqual(build[build.index("-destination") + 1], f"platform=iOS Simulator,id={first}")
         self.assertEqual(lane_results.executed_tests(output), 10, output)
         self.assert_every_device_returned()
+
+    def test_the_first_shards_can_list_while_later_members_reset_but_wait_to_test(self):
+        phones = {self.add(f"Project iPhone 17 Pro {n}") for n in (1, 2)}
+        for n in (1, 2): self.add(f"Project iPad Air 13-inch (M4) {n}", IPAD)
+        status, output = self.run_matrix(
+            "--shards", "2", "--jobs", "1", "--erase", FAKE_TESTS=json.dumps(self.SHARDED),
+            FAKE_ERASE_KIND="iPad-Air-13-inch-M4", FAKE_ERASE_WAIT="listed",
+        )
+        self.assertEqual(status, 0, output)
+        self.assertTrue((self.state / "reset-saw-listed").is_file(), output)
+        listing, = [call for call in self.calls() if "-enumerate-tests" in call]
+        udid = listing[listing.index("-destination") + 1].split("id=")[1]
+        self.assertIn(udid, phones)
+        self.assertLess(output.index(f"({udid}) in "), output.index("LISTED "), output)
+        self.assertLess(output.rindex("TOOK "), output.index("TEST iPhone"), output)
+        self.assertLess(output.index("result bundle read"), output.index("BOOT iPad"), output)
+        self.assertEqual(lane_results.executed_tests(output), 10, output)
+        self.assert_every_device_returned()
+
+    def test_a_failed_later_take_stops_the_listing_before_release_and_runs_no_tests(self):
+        lease = matrix.simulator_pool.Lease("Project iPhone 17 Pro 1", "U1", 1)
+        pool = mock.Mock()
+        listed, ended = threading.Event(), threading.Event()
+
+        def take(*args, **kwargs):
+            if pool.take.call_count == 1: return lease
+            self.assertTrue(listed.wait(stretched(10)), "the first member never listed the tests")
+            raise RuntimeError("the second reset failed")
+
+        def enumerate_tests(command, *, cancel, **kwargs):
+            path = Path(command[command.index("-test-enumeration-output-path") + 1])
+            path.write_text(json.dumps({"values": [{"enabledTests": [{"identifier": "T/A/testA()"}]}]}))
+            if cancel.wait(stretched(10)): ended.set()
+            return 1
+
+        def say(*lines):
+            if lines[0].startswith("LISTED "): listed.set()
+
+        pool.take.side_effect = take
+        pool.release.side_effect = lambda *_, **__: self.assertTrue(ended.is_set())
+        with mock.patch.object(matrix.simulator_pool, "Pool", return_value=pool), \
+             mock.patch.object(matrix.Run, "build", return_value=Path("built.xctestrun")), \
+             mock.patch.object(matrix.Run, "boot", return_value=True), \
+             mock.patch.object(matrix.Run, "say", side_effect=say), \
+             mock.patch.object(matrix.processes, "run", side_effect=enumerate_tests), \
+             mock.patch.object(matrix.Run, "test") as test:
+            status = matrix.main(["--scheme", "S", "--runtime", "iOS-27-0", "--pool", "Project",
+                                  "--device", "iPhone-17-Pro", "--device", "iPad-Air-13-inch-M4",
+                                  "--shards", "1", "--logs", str(self.root), "--derived-data", str(self.root)])
+        self.assertEqual(status, 1)
+        test.assert_not_called()
+        pool.release.assert_called_once()
+        self.assertEqual(pool.release.call_args.args, (lease,))
+        self.assertFalse((self.root / "shard-listings").exists())
 
     def test_the_shards_start_once_the_listing_is_written_without_waiting_for_its_xcodebuild_to_end(self):
         # The fake listing's xcodebuild lingers 20 s after it writes the list; the shards must not wait for it.
