@@ -871,6 +871,8 @@ class Run(RunBase):
         self.shards = {}
         self.listing_history = self.listing_problem = None
         self.sharing = getattr(args, "shards", None)
+        # A shard can boot and list during later takes, but a failed take must leave every shard untested.
+        self.takes_done, self.take_failed = threading.Event(), threading.Event()
         self.release_unconfirmed = False
         # The members this run holds that no release has begun, and the lock that guards them.
         self.holding, self.holding_lock = [], threading.Lock()
@@ -1209,7 +1211,9 @@ class Run(RunBase):
             ended = []
             def enumerate_tests():
                 timeout = self.args.test_timeout if self.args.shards else min(self.args.test_timeout, 60)
-                try: ended.append(processes.run(command, cwd=Path.cwd(), log_path=log, timeout=timeout))
+                try:
+                    ended.append(processes.run(command, cwd=Path.cwd(), log_path=log, timeout=timeout,
+                                               cancel=self.take_failed))
                 except Exception as error: ended.append(error)
                 finally:
                     for folder in (scratch, bundle): shutil.rmtree(folder, ignore_errors=True)
@@ -1264,15 +1268,47 @@ class Run(RunBase):
             if self.args.shards:
                 self.say(f"TIMING enumeration final wait {time.monotonic() - started:.1f}s")
 
-    def shard(self, kind, number, device, built):
+    def run_shards(self, kinds, take, builder):
+        """Start each reserved member under the usual job limit. Join even a listing started before a later
+        take failed, while the caller still holds every member and both folders."""
+        built, futures = None, []
+        started = time.monotonic()
+        try:
+            with ThreadPoolExecutor(max_workers=(self.args.jobs or len(kinds)) * self.args.shards) as testers:
+                try:
+                    for kind, label, number in shards.parts(kinds, shard_count=self.args.shards):
+                        device = take(kind)
+                        if built is None:
+                            built = builder.submit(self.build, f"platform=iOS Simulator,id={device.udid}")
+                        futures.append(testers.submit(self.shard, label, number, device, built, started))
+                except BaseException:
+                    self.take_failed.set()
+                    raise
+                finally:
+                    self.takes_done.set()
+        finally:
+            self.listing_done()
+        return built, futures
+
+    def shard(self, label, number, device, built, started):
         """Run one member's share of a sharded device's tests; its outcome goes to self.shards under the shard label."""
-        label = shards.part_label(kind, shard=number)
+        if self.take_failed.is_set(): return
         record = lambda result: self.shards.__setitem__(label, result)
+        booting = time.monotonic()
         if not self.boot(label, device):
             return record((self.results.pop(label), 0, 0, [], f"{label} did not boot"))
+        ready = time.monotonic()
         xctestrun = built.result()
         if xctestrun is None: return record((1, 0, 0, [], "not tested: the build failed"))
+        if self.take_failed.is_set(): return
+        listing = time.monotonic()
         tests, partial = self.listed(device, xctestrun)
+        listed = time.monotonic()
+        self.takes_done.wait()
+        if self.take_failed.is_set(): return
+        self.say(f"TIMING {label} boot at {booting - started:.1f}s, ready at {ready - started:.1f}s, "
+                 f"waited {listing - ready:.1f}s for build, {listed - listing:.1f}s for listing, "
+                 f"{time.monotonic() - listed:.1f}s for remaining reservations")
         if why := self.listing_problem:
             self.say(f"LISTING {label}: {why}; the run is unmeasured, not packed")
             return record((lane_results.UNMEASURED, 0, 0, [], f"{label}: {why}"))
@@ -1663,33 +1699,27 @@ def main(argv, project=None):
                 print(f"Simulator tests (wall-clock {round(time.monotonic() - started)}s), series of "
                       f"{args.repeat}: {outcome(status)}", flush=True)
                 return status
-            devices, built = [], None
-            for kind in kinds:
+            def take(kind):
                 purpose = f"qk simulator-tests {args.scheme}" + (", build only" if args.build_only else "")
-                for number in range(1 if args.build_only else args.shards or 1):
-                    device = stack.enter_context(taken(pool, run, kind, args.runtime, purpose,
-                                                       args.keep_state or args.build_only, args.erase))
-                    devices.append((kind, number, device))
-                    if args.shards and not args.build_only and built is None:
-                        # The build names this reserved member. Later takes change only their own members.
-                        built = builder.submit(run.build, f"platform=iOS Simulator,id={device.udid}")
+                return stack.enter_context(taken(pool, run, kind, args.runtime, purpose,
+                                                 args.keep_state or args.build_only, args.erase))
+
             if args.build_only:
                 # The member names the destination alone: nothing boots, installs or runs on it.
-                xctestrun = run.build(f"platform=iOS Simulator,id={devices[0][2].udid}")
+                xctestrun = run.build(f"platform=iOS Simulator,id={take(kinds[0]).udid}")
                 run.results[kinds[0]] = 0 if xctestrun is not None else 1
                 print(f"Simulator build (wall-clock {round(time.monotonic() - started)}s): "
                       f"{'BUILT' if xctestrun is not None else 'FAIL'}, no test run", flush=True)
                 return run.results[kinds[0]]
-            # Each boot starts after the takes. A test waits for its own boot and the shared build.
-            if built is None:
-                built = builder.submit(run.build, f"platform=iOS Simulator,id={devices[0][2].udid}")
-            with ThreadPoolExecutor(max_workers=(args.jobs or len(kinds)) * (args.shards or 1)) as testers:
-                futures = [testers.submit(run.shard, kind, number, device, built) if args.shards else
-                           testers.submit(run.device, kind, device, built) for kind, number, device in devices]
             if args.shards:
-                run.listing_done()
+                built, futures = run.run_shards(kinds, take, builder)
                 for kind in kinds: run.shards_finished(kind)
                 run.keep_timings(SHARD_TIMINGS)
+            else:
+                devices = [(kind, take(kind)) for kind in kinds]
+                built = builder.submit(run.build, f"platform=iOS Simulator,id={devices[0][1].udid}")
+                with ThreadPoolExecutor(max_workers=args.jobs or len(kinds)) as testers:
+                    futures = [testers.submit(run.device, kind, device, built) for kind, device in devices]
             errors = [future.exception() for future in [built, *futures] if future.exception() is not None]
             if errors:
                 uncertain = [error for error in errors if not isinstance(error, processes.Interrupted)]

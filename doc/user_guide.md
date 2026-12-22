@@ -2382,7 +2382,10 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
 - `--jobs N` tests N devices at a time. `--workers N` turns on xcodebuild's parallel testing on
   each device; leave it off until a suite has been shown to pass with it. `--shards N` instead
   splits each device's tests across N pool members, packed by the last run's times.
-  The build uses the first reserved member as its destination while the remaining members are taken.
+  The build uses the first reserved member as its destination. As each member is taken it
+  can boot while the others reset, up to the same limit of N members per job. Once the build
+  and any one member are ready, that member lists the tests for all shards. Tests start only
+  after all reservations succeed, each shard waiting for its own boot and the shared listing.
   A listing with less than half the tests listed by the last passing run of the same selection
   in this logs folder is unmeasured (exit 3) and is left unpacked. A new `Tests-Removed` trailer
   naming the configured lane or `*` permits an intentional drop. A changed selection, such as
@@ -2400,8 +2403,12 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   parameter labels and not its cases: Xcode 27.2 (27B52) lists `@Test(arguments: [1, 2, 3]) func parameterized(_ n: Int)`
   as `TARGET/Suite/parameterized(_:)`, and `-only-testing:TARGET/Suite/parameterized(_:)` runs all three cases.
   This was checked with a macOS destination and the flat JSON enumeration `qk` uses, not on an iOS simulator.
-  A sharded run logs `TIMING` lines for each shard's result bundle read, the wait for the
-  enumeration process after the shards finish, and each member's release. Release timings
+  A sharded run logs each shard's boot start and readiness in seconds from the start of the
+  first take. The same `TIMING` line gives the time it then spent waiting for the build, the
+  listing and any remaining reservations, in that order. A shard ready after the listing
+  can have zero listing wait even when another shard waited a long time.
+  Later `TIMING` lines give each shard's result bundle read, the wait for the enumeration
+  process after the shards finish, and each member's release. Release timings
   distinguish the shutdown command from other work, including state confirmation and updating
   the reservation record. Shards read their bundles in parallel, so those times can overlap.
 - `simctl boot` has a 120 s limit. `--boot-timeout` sets the separate limit for `simctl bootstatus -b`
