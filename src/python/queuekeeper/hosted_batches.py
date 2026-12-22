@@ -1,14 +1,127 @@
-"""GitHub batch pull requests, with publication and settlement bound to a durable candidate."""
+"""GitHub batch pull requests, with publication and settlement bound to a durable candidate.
+
+This module keeps the journal and speaks to GitHub and the batch branch. It never sees the queue's worker: a round
+is given a Round, of inputs, and the Operations it may ask of the merge queue, and returns an outcome (Idle,
+Continued, Requeue, Rejected or Merged) on which the merge queue counts and settles the entries
+(vocaro/queuekeeper#626; the developer guide's "Hosted pull-request batches")."""
+from dataclasses import dataclass
 import json
 import os
 import re
 import time
+from pathlib import Path
+from typing import Protocol
 import uuid
 
-from . import config as configuration, hosted_validation, isolation, pull_requests
+from . import config as configuration, hosted_validation, pull_requests
 
 JOURNAL = "hosted-batch.json"
 PREFIX = "queuekeeper/batch/"
+
+
+@dataclass(frozen=True)
+class Round:
+    """What one hosted round starts from. directory holds the journal (journal_path)."""
+    selected: list        # the entries the queue chose, which a new batch takes; a journaled batch keeps its own
+    base: str             # origin/main's commit
+    config: dict          # main's settings at base
+    root: Path            # the checkout whose origin is the GitHub repository
+    main_checkout: Path   # where origin/main is fetched and read
+    checkout: Path        # the worker's own, which holds the candidate and pushes the batch branch
+    directory: Path       # the queue's, in the common Git directory
+    logs: Path
+
+
+@dataclass(frozen=True)
+class LocalGate:
+    """What the combined local gate of the exact candidate came to (Operations.gate). hook says the pre-push hook,
+    not a lane, gave the outcome. measured and executions are a pass's record."""
+    outcome: str          # "passed", "withdrawn", "no verdict", "failed" or "unverified"
+    log: object = None
+    hook: bool = False
+    measured: object = None
+    executions: dict | None = None
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """What Operations.integrate put on top of the base: entries, those that applied; head, the commit; alone,
+    whether the queue's round is one entry on its own."""
+    entries: list
+    head: str | None = None
+    alone: bool = False
+
+
+class Operations(Protocol):
+    """All that a hosted round may ask of the merge queue. None of these settles an entry as this module says:
+    the two checks take out entries by the queue's own rules, and integrate by what conflicts."""
+
+    def say(self, words): """A line in the worker's log."""
+    def prepare(self): """Make the worker's own checkout, when it has none."""
+    def entry(self, identifier): """The entry's record as it stands, or None."""
+    def withdraw_lapsed(self, github, entries):
+        """Take out each entry whose original pull request original_lapse refuses: True when any was."""
+    def original_checks_failed(self, entries):
+        """Read the original pull requests' required checks, record them, and send back a failed one: True when
+        any entry was taken out or sent back. Holds while a check is waiting."""
+    def integrate(self, selected, base):
+        """A Candidate: selected on top of base, each pull request merged by its own head; the rest are settled."""
+    def stage(self, entries, head, alone):
+        """Put the checkout at exactly head and resolve the lanes its entries require isolated: True when any."""
+    def reuse_local_pass(self, head, executions):
+        """Whether a recorded local pass's receipts still give head every required isolation."""
+    def begin(self, entries, head, base):
+        """Mark entries testing and start the round's account of head on base."""
+    def gate(self, head):
+        """A LocalGate: the project's lanes, and its pre-push hook when they do not cover it, on exactly head."""
+    def record_evidence(self, entries, checks, number, log, status):
+        """Record the candidate's checks, its batch pull request and the log of them on each waiting entry."""
+    def forget_evidence(self, entries):
+        """Drop the candidate's checks and batch pull request from the waiting entries."""
+    def waiting(self, words):
+        """Say in the round's account what the queue waits for."""
+
+
+@dataclass(frozen=True)
+class Idle:
+    """There is nothing for a hosted round to do."""
+
+
+@dataclass(frozen=True)
+class Continued:
+    """The round went on, and leaves no entry for the queue to move."""
+
+
+@dataclass(frozen=True)
+class Requeue:
+    """The candidate is retired, or was never made: its waiting entries go back to the queue."""
+    entries: list
+
+
+@dataclass(frozen=True)
+class Rejected:
+    """The candidate failed and is retired: the queue bisects entries, or sends a lone one back, saying why when
+    given."""
+    entries: list
+    log: object
+    why: str | None = None
+
+
+@dataclass(frozen=True)
+class Merged:
+    """GitHub's merge of the authorized candidate, proved from Git and GitHub. The queue settles remaining, the
+    entries not yet landed, then calls retire, which must be the next write."""
+    remaining: list
+    base: str
+    head: str
+    merge: str
+    checks: dict
+    number: int
+    gate: object
+    executions: dict | None
+    github: object
+    batch: dict
+    request: dict
 
 
 class GitHub:
@@ -120,16 +233,17 @@ class GitHub:
                               "configure branch protection or a ruleset")
 
 
-def journal_path(queue):
-    return queue.directory / JOURNAL
+# The journal is in place.directory, whether place is the queue or a Round.
+def journal_path(place):
+    return place.directory / JOURNAL
 
 
-def active(queue):
-    return journal_path(queue).exists()
+def active(place):
+    return journal_path(place).exists()
 
 
-def read(queue):
-    path = journal_path(queue)
+def read(place):
+    path = journal_path(place)
     if not path.exists(): return None
     batch = json.loads(path.read_text())
     if (not isinstance(batch, dict) or not re.fullmatch(r"[0-9a-f]{32}", str(batch.get("id")))
@@ -143,8 +257,8 @@ def read(queue):
     return batch
 
 
-def save(queue, batch):
-    path = journal_path(queue)
+def save(place, batch):
+    path = journal_path(place)
     staged = path.with_suffix(f".{os.getpid()}.tmp")
     staged.write_text(json.dumps(batch, indent=2) + "\n")
     os.replace(staged, path)
@@ -164,10 +278,10 @@ def same_request(batch, github, request):
             and str(base["repo"].get("full_name") or "").lower() == github.repository)
 
 
-def remote_head(worker, batch):
+def remote_head(round, batch):
     from .merge_queue import Hold, CLEARS
     ref = "refs/heads/" + batch["branch"]
-    status, out, error = pull_requests.git(worker.checkout, "ls-remote", "origin", ref)
+    status, out, error = pull_requests.git(round.checkout, "ls-remote", "origin", ref)
     if status: raise Hold(CLEARS, f"could not read the hosted batch ref: {error}")
     rows = out.splitlines()
     if not rows: return None
@@ -176,7 +290,7 @@ def remote_head(worker, batch):
     return rows[0].split("\t", 1)[0]
 
 
-def find(worker, github, batch):
+def find(round, github, batch):
     """Reconcile a lost create reply using the immutable batch identity before creating another PR."""
     from .merge_queue import Hold, OWNER
     if batch.get("number"):
@@ -194,33 +308,33 @@ def find(worker, github, batch):
         raise Hold(OWNER, f"GitHub pull request for hosted batch {batch['id']} has an unexpected identity or head")
     if not batch.get("number"):
         batch["number"] = request["number"]
-        save(worker.queue, batch)
+        save(round, batch)
     return request
 
 
-def publish(worker, github, batch):
+def publish(round, github, batch):
     from .merge_queue import Hold, OWNER, CLEARS
     ref = "refs/heads/" + batch["branch"]
-    request = find(worker, github, batch)
+    request = find(round, github, batch)
     if request: return request
-    actual = remote_head(worker, batch)
+    actual = remote_head(round, batch)
     if actual is not None and actual != batch["head"]:
         raise Hold(OWNER, f"hosted batch branch {batch['branch']} was externally changed")
     if actual is None:
-        status, _, err = pull_requests.git(worker.checkout, "push", "--no-verify", f"--force-with-lease={ref}:",
+        status, _, err = pull_requests.git(round.checkout, "push", "--no-verify", f"--force-with-lease={ref}:",
                                            "origin", f"{batch['head']}:{ref}")
         if status: raise Hold(CLEARS, f"hosted batch branch publication is unverified: {err}")
     batch["creating"] = True
-    save(worker.queue, batch)
+    save(round, batch)
     request = github.create_batch(batch)
     if not same_request(batch, github, request) or type(request.get("number")) is not int:
         raise Hold(OWNER, f"GitHub created an unexpected pull request for hosted batch {batch['id']}")
     batch["number"] = request["number"]
-    save(worker.queue, batch)
+    save(round, batch)
     return request
 
 
-def cleanup(worker, github, batch, request):
+def cleanup(round, operations, github, batch, request):
     """Retire the exact batch PR and branch. An external edit or an unexpected merge holds the queue."""
     from .merge_queue import Hold, OWNER, CLEARS
     if not request and batch.get("creating"):
@@ -231,41 +345,42 @@ def cleanup(worker, github, batch, request):
             raise Hold(OWNER, f"could not prove hosted batch {batch['id']} closed unmerged")
     if request and request.get("merged") is True and not batch.get("settled"):
         raise Hold(OWNER, f"hosted batch {batch['id']} merged before cleanup; reconcile it")
-    actual = remote_head(worker, batch)
+    actual = remote_head(round, batch)
     if actual is not None:
         if actual != batch["head"]:
             raise Hold(OWNER, f"hosted batch branch {batch['branch']} was externally changed; inspect it")
         ref = "refs/heads/" + batch["branch"]
-        status, _, err = pull_requests.git(worker.checkout, "push", "--no-verify",
+        status, _, err = pull_requests.git(round.checkout, "push", "--no-verify",
                                            f"--force-with-lease={ref}:{actual}", "origin", f":{ref}")
         if status: raise Hold(CLEARS, f"hosted batch branch cleanup is unverified: {err}")
     if not batch.get("settled") and (batch.get("candidateChecks") or {}).get("verdict") != "failed":
-        worker.queue.drop_field(batch["entries"], "candidateChecks")
-        worker.queue.drop_field(batch["entries"], "batchPullRequest")
-    journal_path(worker.queue).unlink()
+        operations.forget_evidence(batch["entries"])
+    journal_path(round).unlink()
 
 
-def verified_merge(worker, github, batch, request):
+def verified_merge(round, operations, github, batch, request):
+    """The Merged outcome of a merged batch, or a Hold when the merge cannot be proved the authorized one. It writes
+    nothing."""
     from .merge_queue import Hold, OWNER, CLEARS, MAIN, git, text, fetch_main, LANDED, WAITING
     evidence = batch.get("candidateChecks") or {}
     if (not batch.get("merging") or evidence.get("verdict") != "passed" or evidence.get("revision") != batch["head"]
             or (batch["mode"] == "combined" and not batch.get("localPassed"))):
         raise Hold(OWNER, f"hosted batch {batch['id']} merged without a recorded Queuekeeper authorization")
     merge = request.get("merge_commit_sha")
-    if not merge or not fetch_main(worker.queue.main_checkout, worker.say):
+    if not merge or not fetch_main(round.main_checkout, operations.say):
         raise Hold(CLEARS, f"hosted batch {batch['id']} merge is not yet verifiable on origin/main")
-    if git(worker.checkout, "merge-base", "--is-ancestor", merge, MAIN).returncode:
+    if git(round.checkout, "merge-base", "--is-ancestor", merge, MAIN).returncode:
         raise Hold(CLEARS, f"GitHub's merge {merge} is not yet reachable from origin/main")
-    parents = text(worker.checkout, "rev-list", "--parents", "-n", "1", merge).split()
-    if parents != [merge, batch["base"], batch["head"]] or text(worker.checkout, "rev-parse", f"{merge}^{{tree}}") != text(
-            worker.checkout, "rev-parse", f"{batch['head']}^{{tree}}"):
+    parents = text(round.checkout, "rev-list", "--parents", "-n", "1", merge).split()
+    if parents != [merge, batch["base"], batch["head"]] or text(round.checkout, "rev-parse", f"{merge}^{{tree}}") != text(
+            round.checkout, "rev-parse", f"{batch['head']}^{{tree}}"):
         raise Hold(OWNER, f"GitHub's merge {merge} differs from the authorized hosted candidate {batch['head']}")
     remaining = []
     for entry in batch["entries"]:
         original = github.request(entry["pullRequest"]["number"])
         if original.get("merged") is not True or (original.get("head") or {}).get("sha") != entry["tip"]:
             raise Hold(CLEARS, f"original pull request {entry['pullRequest']['number']} has no verified merged head")
-        current = worker.queue.read(entry["id"])
+        current = operations.entry(entry["id"])
         original_evidence = (current or {}).get("originalChecks") or {}
         if original_evidence.get("verdict") != "passed" or original_evidence.get("revision") != entry["tip"]:
             raise Hold(OWNER, f"hosted batch {batch['id']} lacks the original check evidence for {entry['id']}")
@@ -273,213 +388,164 @@ def verified_merge(worker, github, batch, request):
             remaining.append(current)
         elif not current or current["state"] != LANDED:
             raise Hold(OWNER, f"hosted batch {batch['id']} merged but entry {entry['id']} changed before settlement")
-    if remaining:
-        worker.reset(batch["head"])
-        for entry in remaining:
-            worker.queue.record(entry, candidateChecks=batch["candidateChecks"], batchPullRequest=batch["number"])
-        worker.settle_pushed(remaining, batch["base"], merge, batch["base"], None, {}, None,
-                             batch.get("gate"), executions=batch.get("gateExecution"))
-        worker.passed(len(remaining))
-    batch["settled"] = True
-    save(worker.queue, batch)
-    cleanup(worker, github, batch, request)
+    return Merged(remaining, batch["base"], batch["head"], merge, batch.get("candidateChecks"), batch.get("number"),
+                  batch.get("gate"), batch.get("gateExecution"), github, batch, request)
 
 
-def originals_lapsed(worker, github, entries, config):
-    """Recheck original PR identity against the explicit origin repository, including current label policy."""
-    from .merge_queue import Hold, CLEARS, REMOVED
-    label = configuration.queue_label(config)
-    lapsed = False
-    for entry in entries:
-        original = github.request(entry["pullRequest"]["number"])
-        base, head = original.get("base") or {}, original.get("head") or {}
-        labels = original.get("labels")
-        if (original.get("state") not in ("open", "closed") or type(original.get("draft")) is not bool
-                or not head.get("sha") or not base.get("ref") or not isinstance(labels, list)):
-            raise Hold(CLEARS, f"GitHub returned incomplete eligibility for original pull request {entry['pullRequest']['number']}")
-        number = entry["pullRequest"]["number"]
-        reason = None
-        if original["state"] != "open": reason = f"is {original['state']}"
-        elif original["draft"]: reason = "became a draft"
-        elif base["ref"] != "main" or (base.get("repo") or {}).get("full_name", "").lower() != github.repository:
-            reason = "changed integration branch or repository"
-        elif head["sha"] != entry["tip"]: reason = f"changed head to {head['sha']}"
-        elif label not in {item.get("name") for item in labels if isinstance(item, dict)}:
-            reason = f"no longer carries the {label} label"
-        elif entry["pullRequest"].get("label") != label: reason = f"was queued under a different label than {label}"
-        if reason:
-            worker.queue.settle(entry, REMOVED, removedWhy=f"original pull request {number} {reason}")
-            lapsed = True
-    return lapsed
+def retire(round, operations, merged):
+    """After the queue has settled merged.remaining: journal the batch settled, then retire its branch and journal.
+    A worker that dies before this finds the merge again, with the entries already landed."""
+    merged.batch["settled"] = True
+    save(round, merged.batch)
+    cleanup(round, operations, merged.github, merged.batch, merged.request)
 
 
-def record_evidence(worker, batch, result):
+def original_lapse(github, entry, label):
+    """Why entry's original pull request may no longer land, by its identity in the explicit origin repository and
+    the current label policy, or None."""
+    from .merge_queue import Hold, CLEARS
+    number = entry["pullRequest"]["number"]
+    original = github.request(number)
+    base, head = original.get("base") or {}, original.get("head") or {}
+    labels = original.get("labels")
+    if (original.get("state") not in ("open", "closed") or type(original.get("draft")) is not bool
+            or not head.get("sha") or not base.get("ref") or not isinstance(labels, list)):
+        raise Hold(CLEARS, f"GitHub returned incomplete eligibility for original pull request {number}")
+    reason = None
+    if original["state"] != "open": reason = f"is {original['state']}"
+    elif original["draft"]: reason = "became a draft"
+    elif base["ref"] != "main" or (base.get("repo") or {}).get("full_name", "").lower() != github.repository:
+        reason = "changed integration branch or repository"
+    elif head["sha"] != entry["tip"]: reason = f"changed head to {head['sha']}"
+    elif label not in {item.get("name") for item in labels if isinstance(item, dict)}:
+        reason = f"no longer carries the {label} label"
+    elif entry["pullRequest"].get("label") != label: reason = f"was queued under a different label than {label}"
+    return f"original pull request {number} {reason}" if reason else None
+
+
+def record_evidence(round, operations, batch, result):
     batch["candidateChecks"] = result.record()
-    save(worker.queue, batch)
-    log = worker.queue.logs / f"hosted-{batch['id']}.log"
+    save(round, batch)
+    log = round.logs / f"hosted-{batch['id']}.log"
     with log.open("a") as stream:
         stream.write(json.dumps({"at": time.time(), **result.record()}) + "\n")
-    for entry in batch["entries"]:
-        current = worker.queue.read(entry["id"]) or {}
-        logs = [item for item in current.get("logs", []) if item.get("path") != str(log)]
-        logs.append({"lane": "hosted", "path": str(log),
-                     "status": {"passed": 0, "failed": 1, "waiting": 75}[result.verdict]})
-        worker.queue.record(entry, candidateChecks=batch["candidateChecks"], batchPullRequest=batch.get("number"), logs=logs)
+    operations.record_evidence(batch["entries"], batch["candidateChecks"], batch.get("number"), log,
+                               {"passed": 0, "failed": 1, "waiting": 75}[result.verdict])
 
 
-def run_round(worker, selected, base, config):
-    from .merge_queue import (Hold, OWNER, CLEARS, MAIN, QUEUED, TESTING, WAITING,
-                              NO_VERDICT, WITHDRAWN, git, text, lanes_of, quick_lanes, fetch_main,
-                              check_landing, isolation_data)
-    queue = worker.queue
+def run_round(round, operations):
+    """One hosted round, as far as the journaled batch, or a new one from round.selected, can go: the outcome the
+    merge queue acts on."""
+    from .merge_queue import Hold, OWNER, CLEARS, MAIN, WAITING, git, text, fetch_main
+    selected, base, config = round.selected, round.base, round.config
     required = configuration.required_checks(config, "candidateChecks")
     mode = configuration.validation_mode(config)
-    worker.prepare()
-    github = GitHub(queue.root)
-    batch = read(queue)
-    request = find(worker, github, batch) if batch else None
+    operations.prepare()
+    github = GitHub(round.root)
+    batch = read(round)
+    request = find(round, github, batch) if batch else None
     if batch and request and request.get("merged") is True:
-        verified_merge(worker, github, batch, request)
-        return True
+        return verified_merge(round, operations, github, batch, request)
     if batch:
-        entries = [queue.read(entry["id"]) for entry in batch["entries"]]
+        entries = [operations.entry(entry["id"]) for entry in batch["entries"]]
         changed = (base != batch["base"] or mode != batch["mode"] or not required
                    or any(not entry or entry["state"] not in WAITING for entry in entries))
-        lapsed = not changed and (originals_lapsed(worker, github, entries, config)
-                                  or worker.original_checks_failed(entries, config))
+        lapsed = not changed and (operations.withdraw_lapsed(github, entries)
+                                  or operations.original_checks_failed(entries))
         if changed or lapsed or (request and request.get("state") != "open"):
-            cleanup(worker, github, batch, request)
-            queue.mark([entry for entry in entries if entry], QUEUED)
-            return True
+            cleanup(round, operations, github, batch, request)
+            return Requeue([entry for entry in entries if entry])
     else:
-        if not selected: return False
-        if mode == "local": return False
+        if not selected: return Idle()
+        if mode == "local": return Idle()
         if any(not entry.get("pullRequest") or entry.get("noGate") for entry in selected):
             raise Hold(OWNER, "hosted validation requires pull request entries and cannot be bypassed with --no-gate")
-        if originals_lapsed(worker, github, selected, config) or worker.original_checks_failed(selected, config):
-            queue.mark(selected, QUEUED)
-            return True
+        if operations.withdraw_lapsed(github, selected) or operations.original_checks_failed(selected):
+            return Requeue(selected)
         github.protection(required)
         for entry in selected:
-            if git(worker.checkout, "merge-base", "--is-ancestor", entry["tip"], base).returncode == 0:
+            if git(round.checkout, "merge-base", "--is-ancestor", entry["tip"], base).returncode == 0:
                 raise Hold(CLEARS, f"original pull request {entry['pullRequest']['number']} is already reachable from "
                                    "main but GitHub does not yet report it merged")
-        entries = worker.integrate(selected, base, exact_pull_requests=True)
-        if not entries: return True
+        candidate = operations.integrate(selected, base)
+        entries = candidate.entries
+        if not entries: return Continued()
         identity = uuid.uuid4().hex
-        batch = {"id": identity, "base": base, "head": worker.head(), "branch": PREFIX + identity,
-                 "entries": entries, "mode": mode, "alone": worker.alone}
-        save(queue, batch)
-        queue.drop_field(entries, "candidateChecks")
-        queue.drop_field(entries, "batchPullRequest")
+        batch = {"id": identity, "base": base, "head": candidate.head, "branch": PREFIX + identity,
+                 "entries": entries, "mode": mode, "alone": candidate.alone}
+        save(round, batch)
+        operations.forget_evidence(entries)
     head = batch["head"]
-    worker.reset(head)
-    worker.alone = bool(batch.get("alone"))
-    worker.required_isolation = worker.entry_isolation(entries)
-    selected = check_landing(queue.main_checkout, config, isolation_data(worker.checkout, head),
-                             lambda: worker.changed(base, head))
-    for lane, requirement in selected.items():
-        worker.required_isolation[lane] = isolation.resolve(lane, worker.required_isolation.get(lane), requirement)
-    if worker.required_isolation: worker.start_project = None
-    if mode == "hosted" and worker.required_isolation:
+    isolated = operations.stage(entries, head, bool(batch.get("alone")))
+    if mode == "hosted" and isolated:
         raise Hold(OWNER, "hosted-only validation cannot satisfy the candidate's required local isolation lanes; use combined")
     if mode == "combined" and batch.get("localPassed"):
-        worker.gate_executions = batch.get("gateExecution") or {}
-        if any(not worker.isolated_pass(lane, requirement, head)
-               for lane, requirement in worker.required_isolation.items()):
+        if not operations.reuse_local_pass(head, batch.get("gateExecution") or {}):
             batch.pop("localPassed")
-            save(queue, batch)
-    worker.gating = tuple(entry["id"] for entry in entries)
-    queue.mark(entries, TESTING)
-    name = f"{time.strftime('%Y%m%d-%H%M%S')}-{head[:8]}"
-    worker.begun(name, head, base, entries)
+            save(round, batch)
+    operations.begin(entries, head, base)
     if mode == "combined" and not batch.get("localPassed"):
-        worker.load_project()
-        worker.toolkit()
-        worker.pin()
-        worker.reset(head)
-        result, log = worker.gate(lanes_of(config), name, quick=quick_lanes(config, code=True))
-        if result == WITHDRAWN:
-            cleanup(worker, github, batch, request)
-            queue.mark(entries, QUEUED)
-            return True
-        if result in NO_VERDICT:
-            raise Hold(CLEARS, f"combined local validation gave no verdict; see {log}")
-        if result:
-            cleanup(worker, github, batch, request)
-            worker.failed(entries, log)
-            return True
-        if not config.get("queue", {}).get("hookCoveredBy"):
-            status, log = worker.pre_push(head)
-            if status in NO_VERDICT:
-                raise Hold(CLEARS, f"combined local pre-push hook gave no verdict. See {log}")
-            if status:
-                cleanup(worker, github, batch, request)
-                worker.failed(entries, log)
-                return True
-        if worker.head() != head or any(not worker.isolated_pass(lane, requirement, head)
-                                       for lane, requirement in worker.required_isolation.items()):
+        local = operations.gate(head)
+        if local.outcome == "withdrawn":
+            cleanup(round, operations, github, batch, request)
+            return Requeue(entries)
+        if local.outcome == "no verdict":
+            raise Hold(CLEARS, f"combined local pre-push hook gave no verdict. See {local.log}" if local.hook
+                       else f"combined local validation gave no verdict; see {local.log}")
+        if local.outcome == "failed":
+            cleanup(round, operations, github, batch, request)
+            return Rejected(entries, local.log)
+        if local.outcome != "passed":
             raise Hold(CLEARS, "combined local gate did not verify the exact hosted candidate and required isolation")
-        batch.update(localPassed=True, gate=worker.measured, gateExecution=worker.gate_executions)
-        save(queue, batch)
-    request = publish(worker, github, batch)
-    queue.note(lambda state: state.update(waiting=f"hosted checks on batch pull request #{batch['number']} at {head[:12]}",
-                                          waitingSince=time.time()))
+        batch.update(localPassed=True, gate=local.measured, gateExecution=local.executions)
+        save(round, batch)
+    request = publish(round, github, batch)
+    operations.waiting(f"hosted checks on batch pull request #{batch['number']} at {head[:12]}")
     if request.get("merged") is True:
-        verified_merge(worker, github, batch, request)
-        return True
-    if request.get("state") != "open" or remote_head(worker, batch) != head:
+        return verified_merge(round, operations, github, batch, request)
+    if request.get("state") != "open" or remote_head(round, batch) != head:
         raise Hold(OWNER, f"hosted batch {batch['id']} is no longer an open, unchanged candidate")
-    result = hosted_validation.validate(queue.root, head, required)
-    record_evidence(worker, batch, result)
+    result = hosted_validation.validate(round.root, head, required)
+    record_evidence(round, operations, batch, result)
     if result.verdict == "waiting":
         details = ", ".join(f"{check.required.name}: {check.reason}" for check in result.checks if check.verdict != "passed")
         raise Hold(CLEARS, f"waiting for hosted batch PR #{batch['number']} at {head[:12]}: {details}")
     if result.verdict == "failed":
-        log = queue.logs / f"hosted-{batch['id']}.log"
-        cleanup(worker, github, batch, request)
-        if len(entries) == 1:
-            from .merge_queue import FAILED
-            details = ", ".join(f"{check.required.name}: {check.reason}" for check in result.checks
-                                if check.verdict == "failed")
-            queue.settle(entries[0], FAILED, why=f"hosted batch checks failed: {details}", log=str(log))
-            if not worker.alone: worker.limit, worker.suspects = None, 0
-        else:
-            worker.failed(entries, log)
-        return True
-    if not fetch_main(queue.main_checkout, worker.say) or text(queue.main_checkout, "rev-parse", MAIN) != base:
-        cleanup(worker, github, batch, request)
-        queue.mark(entries, QUEUED)
-        return True
-    if originals_lapsed(worker, github, entries, config):
-        cleanup(worker, github, batch, request)
-        queue.mark(entries, QUEUED)
-        return True
-    if any(not (current := queue.read(entry["id"])) or current["state"] not in WAITING for entry in entries):
-        cleanup(worker, github, batch, request)
-        queue.mark(entries, QUEUED)
-        return True
+        log = round.logs / f"hosted-{batch['id']}.log"
+        cleanup(round, operations, github, batch, request)
+        details = ", ".join(f"{check.required.name}: {check.reason}" for check in result.checks
+                            if check.verdict == "failed")
+        return Rejected(entries, log, f"hosted batch checks failed: {details}")
+
+    def left():
+        return any(not (current := operations.entry(entry["id"])) or current["state"] not in WAITING
+                   for entry in entries)
+
+    def retired():
+        cleanup(round, operations, github, batch, request)
+        return Requeue(entries)
+    if not fetch_main(round.main_checkout, operations.say) or text(round.main_checkout, "rev-parse", MAIN) != base:
+        return retired()
+    if operations.withdraw_lapsed(github, entries): return retired()
+    if left(): return retired()
     github.protection(required)
-    request = find(worker, github, batch)
-    if not request or request.get("state") != "open" or remote_head(worker, batch) != head:
+    request = find(round, github, batch)
+    if not request or request.get("state") != "open" or remote_head(round, batch) != head:
         raise Hold(OWNER, f"hosted batch {batch['id']} changed before merge")
     # Re-read the exact check evidence after all preconditions, so a rerun that began during the checks is seen.
-    result = hosted_validation.validate(queue.root, head, required)
-    record_evidence(worker, batch, result)
+    result = hosted_validation.validate(round.root, head, required)
+    record_evidence(round, operations, batch, result)
     if result.verdict != "passed":
         raise Hold(CLEARS, f"hosted batch {batch['id']} no longer has a passing check verdict")
-    if (not fetch_main(queue.main_checkout, worker.say) or text(queue.main_checkout, "rev-parse", MAIN) != base
-            or originals_lapsed(worker, github, entries, config)
-            or worker.original_checks_failed(entries, config)
-            or any(not (current := queue.read(entry["id"])) or current["state"] not in WAITING for entry in entries)):
-        cleanup(worker, github, batch, request)
-        queue.mark(entries, QUEUED)
-        return True
+    if (not fetch_main(round.main_checkout, operations.say) or text(round.main_checkout, "rev-parse", MAIN) != base
+            or operations.withdraw_lapsed(github, entries)
+            or operations.original_checks_failed(entries)
+            or left()):
+        return retired()
     batch["merging"] = True
-    save(queue, batch)
+    save(round, batch)
     github.merge(batch["number"], head)
-    request = find(worker, github, batch)
+    request = find(round, github, batch)
     if not request or request.get("merged") is not True:
         raise Hold(CLEARS, f"GitHub has not verified merge of hosted batch {batch['id']}")
-    verified_merge(worker, github, batch, request)
-    return True
+    return verified_merge(round, operations, github, batch, request)
