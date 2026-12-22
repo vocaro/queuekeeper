@@ -2,6 +2,7 @@
 (vocaro/queuekeeper#48)."""
 import contextlib
 from datetime import datetime, timedelta, timezone
+import fcntl
 from io import StringIO
 import json
 import os
@@ -9,12 +10,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401  Keeps every test out of the host's heavy-work admission.
 from host_isolation import stretched
+from queuekeeper import offload_host
 from queuekeeper_mac_desktop import reservations
 
 
@@ -28,6 +31,211 @@ def scratch():
 
 def later(minutes=30):
     return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+
+
+class Local:
+    """The record as reservations.Record keeps it."""
+    unreadable = (reservations.Refused, OSError)
+    busy = TimeoutError
+
+    def __init__(self, path, timeout=30):
+        self.record = reservations.Record(path, timeout=timeout)
+
+    def load(self):
+        return self.record.load()
+
+    @contextlib.contextmanager
+    def writing(self):
+        """The record read under its lock, and what replaces it."""
+        with self.record._exclusive():
+            value = self.record.load()
+            yield value, lambda: self.record._replace(value)
+
+
+class Standalone:
+    """The record as the host program keeps it, at the path QUEUEKEEPER_DEVICE_RECORD names."""
+    unreadable = busy = offload_host.ReapProblem
+
+    def __init__(self, path, timeout=30):
+        self.timeout = timeout
+
+    def load(self):
+        return offload_host.device_record_whole()
+
+    @contextlib.contextmanager
+    def writing(self):
+        with patch.object(offload_host, "REAP_LOCK_SECONDS", self.timeout), offload_host.record_lock():
+            value = offload_host.device_record_whole()
+            yield value, lambda: offload_host.replace_record(value)
+
+
+class RecordContractTests(unittest.TestCase):
+    """What both implementations of the device record's persistence keep: the plugin's and the host program's
+    (vocaro/queuekeeper#621). Only temporary records."""
+    IMPLEMENTATIONS = (Local, Standalone)
+
+    def setUp(self):
+        temp = scratch()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name) / "state"
+        self.path = self.folder / "device-handoff.json"
+        patcher = patch.dict(os.environ, {reservations.OVERRIDE: str(self.path)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def each(self):
+        """Run the body once for each implementation, from an empty folder."""
+        for implementation in self.IMPLEMENTATIONS:
+            for item in self.folder.glob("*"):
+                item.unlink()
+            with self.subTest(implementation.__name__):
+                yield implementation
+
+    def seed(self, **fields):
+        self.folder.mkdir(exist_ok=True)
+        value = {"vocaroDeviceHandoff": 1, "revision": 4, "devices": {"phone": {"revision": 3, "state": "reserved",
+                 "ownerChatID": "a", "note": "caf\u00e9"}}, "queues": {}, "unknownSection": [1], **fields}
+        self.path.write_text(json.dumps(value, indent=2) + "\n")
+        return value
+
+    def files(self):
+        return sorted(item.name for item in self.folder.iterdir())
+
+    def test_a_missing_record_reads_empty_and_the_first_write_makes_it_and_its_lock_private(self):
+        for implementation in self.each():
+            if self.folder.exists(): self.folder.rmdir()
+            record = implementation(self.path)
+            value = record.load()
+            self.assertEqual((value["vocaroDeviceHandoff"], value["revision"], value["devices"]), (1, 0, {}))
+            self.assertFalse(self.folder.exists(), "reading writes nothing")
+            with record.writing() as (value, write):
+                write()
+            self.assertEqual(record.load()["revision"], 1)
+            self.assertEqual(self.files(), ["device-handoff.json", "device-handoff.json.lock"])
+            self.assertEqual(self.folder.stat().st_mode & 0o777, 0o700)
+            for item in self.folder.iterdir():
+                self.assertEqual(item.stat().st_mode & 0o777, 0o600, item.name)
+
+    def test_a_write_replaces_the_whole_record_and_keeps_what_it_did_not_change(self):
+        for implementation in self.each():
+            seeded = self.seed()
+            with implementation(self.path).writing() as (value, write):
+                value["devices"]["phone"]["state"] = "testing"
+                write()
+            text = self.path.read_text()
+            written = json.loads(text)
+            updated = written.pop("updatedAt")
+            self.assertIsNotNone(reservations.moment(updated))
+            seeded["devices"]["phone"]["state"] = "testing"
+            self.assertEqual(written, {**seeded, "revision": 5})
+            self.assertEqual(text, json.dumps({**written, "updatedAt": updated}, indent=2) + "\n")
+
+    def test_a_write_syncs_the_staged_file_before_moving_it_and_its_folder_after(self):
+        for implementation in self.each():
+            self.seed()
+            calls = []
+            sync, move = os.fsync, os.replace
+
+            def fsync(descriptor):
+                calls.append("folder" if os.path.samestat(os.fstat(descriptor), self.folder.stat()) else "file")
+                sync(descriptor)
+
+            def replace(source, target):
+                self.assertEqual(Path(source).parent, self.folder)
+                self.assertTrue(Path(source).name.startswith(".device-handoff-"))
+                calls.append("replace")
+                move(source, target)
+            with patch.object(os, "fsync", fsync), patch.object(os, "replace", replace):
+                with implementation(self.path).writing() as (_value, write):
+                    write()
+            self.assertEqual(calls, ["file", "replace", "folder"])
+
+    def test_an_interrupted_write_leaves_the_former_record_whole_and_nothing_staged(self):
+        interruptions = {"sync": patch.object(os, "fsync", side_effect=OSError("interrupted")),
+                         "move": patch.object(os, "replace", side_effect=OSError("interrupted")),
+                         "stop": patch.object(os, "replace", side_effect=KeyboardInterrupt("interrupted"))}
+        for implementation in self.each():
+            for step, interruption in interruptions.items():
+                with self.subTest(step=step):
+                    self.seed()
+                    before = self.path.read_bytes()
+                    record = implementation(self.path)
+                    with record.writing() as (value, write):
+                        value["devices"].clear()
+                        with interruption, self.assertRaisesRegex((OSError, KeyboardInterrupt), "interrupted"):
+                            write()
+                    self.assertEqual(self.path.read_bytes(), before)
+                    self.assertEqual(self.files(), ["device-handoff.json", "device-handoff.json.lock"])
+                    with record.writing() as (_value, write):  # The lock was let go.
+                        write()
+
+    def test_an_unreadable_or_foreign_record_is_refused_and_never_replaced(self):
+        damaged = [b"{not json", b"\xff\xfe", b"[]", b'{"devices": {}}', b'{"vocaroDeviceHandoff": 2, "devices": {}}',
+                   b'{"vocaroDeviceHandoff": 1, "devices": []}']
+        for implementation in self.each():
+            self.folder.mkdir(exist_ok=True)
+            for data in damaged:
+                with self.subTest(data=data):
+                    self.path.write_bytes(data)
+                    with self.assertRaises(implementation.unreadable):
+                        implementation(self.path).load()
+                    with self.assertRaises(implementation.unreadable), implementation(self.path).writing():
+                        self.fail("a damaged record was opened for a change")
+                    self.assertEqual(self.path.read_bytes(), data)
+            self.path.unlink()
+            self.path.mkdir()
+            with self.assertRaises(implementation.unreadable):
+                implementation(self.path).load()
+            self.path.rmdir()
+
+    def test_a_lock_held_past_the_timeout_refuses_without_writing(self):
+        for implementation in self.each():
+            self.seed()
+            before = self.path.read_bytes()
+            descriptor = os.open(self.folder / "device-handoff.json.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                record = implementation(self.path, timeout=0.05)  # fixed: the refusal is the behavior under test
+                with self.assertRaisesRegex(implementation.busy, "stayed locked for 0.05s"), record.writing():
+                    self.fail("the lock was held")
+                self.assertEqual(record.load()["revision"], 4, "reading takes no lock")
+            finally:
+                os.close(descriptor)
+            self.assertEqual(self.path.read_bytes(), before)
+
+    def test_each_implementations_lock_keeps_the_other_out(self):
+        self.seed()
+        for holder, other in ((Local, Standalone), (Standalone, Local)):
+            with self.subTest(holder.__name__), holder(self.path).writing():
+                with self.assertRaises(other.busy), other(self.path, timeout=0.05).writing():
+                    self.fail("both held the lock")
+
+    def test_of_two_changes_at_one_revision_only_the_first_is_written(self):
+        # An update and a release that both read revision 3, from either implementation, wait on the same lock.
+        def change(implementation, state, results):
+            with implementation(self.path).writing() as (value, write):
+                entry = value["devices"]["phone"]
+                if entry["revision"] != 3:
+                    results[state] = False
+                    return
+                value["devices"]["phone"] = {**entry, "revision": 4, "state": state}
+                write()
+                results[state] = True
+
+        for first in self.IMPLEMENTATIONS:
+            for second in self.IMPLEMENTATIONS:
+                with self.subTest(update=first.__name__, release=second.__name__):
+                    self.seed()
+                    results = {}
+                    with first(self.path).writing():
+                        threads = [threading.Thread(target=change, args=(first, "testing", results)),
+                                   threading.Thread(target=change, args=(second, "released", results))]
+                        for thread in threads: thread.start()
+                    for thread in threads: thread.join(stretched(30))
+                    self.assertEqual(sorted(results.values()), [False, True], results)
+                    written = json.loads(self.path.read_text())
+                    self.assertEqual((written["revision"], written["devices"]["phone"]["revision"]), (5, 4))
+                    self.assertTrue(results[written["devices"]["phone"]["state"]])
 
 
 class ForegroundCommandTests(unittest.TestCase):
