@@ -4278,6 +4278,23 @@ The three features are the examples:
   tab while the others go on. The server answers only GET, binds `127.0.0.1`, and answers only a
   request that names this Mac, so another site cannot read the queue through a browser.
 
+#### The dashboard's readings
+
+`queuekeeper_dashboard/sources.py` alone owns the readings of the Macs, devices and doctor: their cache, its
+locks and the threads that refresh it. A panel is given a source and may ask it three things: `fleet()` (the
+last Macs' and devices' reading, all of one moment), `findings(repository)` and `unasked`. `sources.LIVE` is
+the server's, so one reading serves every panel and every request: a Macs' reading serves for `FRESH` (10 s),
+doctor's findings for `DOCTORED` (60 s), and a request never waits for a new one. A failed reading keeps the
+last one, with why. `sources.Saved` holds what `views.kept` gave, for one answer of `qk dashboard now` or a
+conversation pane; it starts no reading and shares nothing with `LIVE`. A panel's `data`, `everywhere` and
+`summary` take the source, `LIVE` when none is given.
+
+Queue and Farm never load each other. What both draw, the flow map, comes from `flow.py`, which takes the
+queue view's `testing` and `pending` as given: `flow.part` for Farm's one repository, the Queue answer for its
+own, `flow.combined` across repositories and `flow.model` for the picture.
+`tests/architecture/test_dashboard_panels.py` refuses either panel reaching the other, and anything but
+`sources` reaching into a source.
+
 Admission names in the dashboard use the same `qk7318-description` format as queue entries, kept
 in `dashboard-admission-ids.json` beside the dashboard's repository registry.
 
@@ -4320,7 +4337,7 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
   `tests/architecture/test_queuekeeper_imports.py` refuses anything else, with no exceptions left.
 - **A UI in another process** reads `qk view NAME --json`, or another `qk ... --json` command, as the Claude pane
   and the MCP server do.
-- **The Farm tab** reads the Macs and devices through `views.fleet`, which keeps what it read for every process
+- **The dashboard** reads the Macs and devices ([`sources`](#the-dashboards-readings)) through `views.fleet`, which keeps what it read for every process
   (`readings.store_fleet`) and lets the last conditions stand when the Macs cannot be read again.
   A receiver with a VM registry adds `environmentInventory` to its admission survey. The statement of physical
   slot charges comes from the same journal snapshot as the profile and attempt facts; a durable reservation overlays
@@ -4394,7 +4411,7 @@ the same ones. `queuekeeper_dashboard/now.py` decides what they show, in which w
 how pressing each piece is. A renderer draws them and decides nothing: the dashboard's is
 `QK.section` in `static/app.js`, and the [Claude pane](../plugins/visibility-dashboard/claude-pane/README.md)
 draws them too, with a picture of the line of waiting entries. The Queues picture and the Farm tab's Flow map are not
-sections; the page draws them, the Queues picture from the answer's `tower` (`queue.tower`) and the Flow map from the Farm answer's `flow` (`queue.flow_map`).
+sections; the page draws them, the Queues picture from the answer's `tower` (`queue.tower`) and the Flow map from the Farm answer's `flow` (`flow.model`).
 
 The panel's answer holds them as `sections`, a list in the order the tab shows them, at
 `/api/r/REPOSITORY/panel/queue` for one repository and `/api/all/panel/queue` for all. With
@@ -4409,7 +4426,7 @@ queue's snapshot and journal, and the Macs', devices' and doctor's readings as `
 keeps them on disk, in admission's folder (`readings.json`), for every process. It reads none of those
 itself: `readings.ask` starts `readings.refresh` in a process of its own when the Macs' are over
 `FRESH` (60 s, under `health.STALE`) or a repository's doctor over `DOCTORED` (120 s) old, one at a time
-under `readings.lock`, and the next call has them. The server's Farm panel and doctor reading keep
+under `readings.lock`, and the next call has them. The server's readings (`sources.Live`) keep
 theirs there too (`store_fleet`, `store_doctor`). Before any is kept the Macs' and devices' signs are
 `unknown`. It exits 2 when the queue cannot be read, or `--repository` names none the dashboard
 shows.

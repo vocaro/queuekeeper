@@ -13,24 +13,16 @@ import sys
 import time
 
 from queuekeeper import views
-from . import panels, registry, repository
+from . import panels, registry, repository, sources
 
 HELP = "print what the dashboard's Now tab shows, as JSON, without serving it"
 WAITING_SHOWN = 6
 
 
 def from_kept(roots):
-    """Give this process's panels the readings Queuekeeper keeps (see above), starting a new reading when they are
-    old, and keep the panels from starting readings of their own."""
-    farm, queue = panels.load("farm"), panels.load("queue")
-    found = views.kept(*roots)
-    fleet = found["fleet"] or {}
-    queue.UNASKED = True
-    with farm.LOCK:
-        farm.STATE.update(busy=True, reading={"hosts": fleet.get("environmentHosts") or []}, error=None,
-                          detail=fleet.get("detail") or {}, devices=fleet.get("devices"), at=fleet.get("at") or 0.0)
-    with queue.DOCTOR_LOCK:
-        for root in roots: queue.DOCTOR[root] = {"findings": found["doctor"][str(root)], "at": 0.0, "busy": True}
+    """The panels' source of the readings Queuekeeper keeps (see above), which starts a new reading when they are old
+    and no reading of this process's own."""
+    return sources.Saved(views.kept(*roots))
 
 
 def repositories_at(project):
@@ -46,14 +38,14 @@ def repositories_at(project):
 def pane(project, scope, session, *, own_only=False):
     """A single reading of the shared sections for both conversation panes."""
     _, name, repositories = repositories_at(project)
-    from_kept([one.root for one in repositories.values()])
+    source = from_kept([one.root for one in repositories.values()])
     queue = panels.load("queue")
     selected = scope or name
     if scope == "all" or (not scope and not name):
-        found = queue.everywhere(repositories, {})
+        found = queue.everywhere(repositories, {}, source)
         mine = queue.sections.everywhere(found, session) if session else []
     elif selected in repositories:
-        found = queue.data(repositories[selected], {})
+        found = queue.data(repositories[selected], {}, source)
         active, pending = queue.split(found)
         for place, entry in enumerate(pending, 1):
             entry["place"] = place
@@ -161,14 +153,14 @@ def main(argv, project=None):
         print(f"queuekeeper: {folder} is no checkout of a repository", file=sys.stderr)
         return 2
     query = {"session": args.session} if args.session else {}
-    from_kept([one.root for one in repositories.values()])
+    source = from_kept([one.root for one in repositories.values()])
     queue = panels.load("queue")
     if args.repository and args.repository not in repositories:
         print(f"queuekeeper: the dashboard shows no repository named {args.repository}", file=sys.stderr)
         return 2
     try:
-        found = (queue.everywhere(repositories, query) if args.all
-                 else queue.data(repositories[args.repository or here], query))
+        found = (queue.everywhere(repositories, query, source) if args.all
+                 else queue.data(repositories[args.repository or here], query, source))
     except Exception as error:  # noqa: BLE001
         print(f"queuekeeper: the queue cannot be read: {error}", file=sys.stderr)
         return 2

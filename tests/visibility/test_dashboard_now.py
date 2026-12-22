@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
 from queuekeeper import health, merge_queue as mq, views
-from queuekeeper_dashboard import now
+from queuekeeper_dashboard import flow as flows, now
 from queuekeeper_dashboard.panels import queue
 from test_support import dashboard as test_dashboard
 
@@ -209,17 +209,14 @@ class Sections(unittest.TestCase):
 
     def test_the_command_asks_no_mac_but_takes_what_is_kept(self):
         from queuekeeper import readings
-        from queuekeeper_dashboard import command, panels
-        farm = panels.load("farm")
-        was, kept = queue.UNASKED, dict(farm.STATE)
-        self.addCleanup(lambda: (setattr(queue, "UNASKED", was), farm.STATE.clear(), farm.STATE.update(kept)))
+        from queuekeeper_dashboard import command
         readings.store_fleet({"here": {"memory": "normal"}}, {"devices": []}, at=500.0)
         with patch.object(readings, "start") as started:
-            command.from_kept([])
+            source = command.from_kept([])
         self.assertFalse(started.called)  # asked for no repository, it starts no reading
-        self.assertTrue(queue.UNASKED)
-        self.assertEqual((farm.STATE["detail"], farm.STATE["devices"], farm.STATE["at"], farm.STATE["busy"]),
-                         ({"here": {"memory": "normal"}}, {"devices": []}, 500.0, True))
+        self.assertTrue(source.unasked)
+        fleet = source.fleet()
+        self.assertEqual((fleet.detail, fleet.devices, fleet.at), ({"here": {"memory": "normal"}}, {"devices": []}, 500.0))
 
     def test_no_worker_and_stuck_are_worded_as_the_queue_panel_says_them(self):
         items = health.attention({"waiting": [{"id": "a"}], "round": {"gates": {"batch": {"lane": "gate", "stuck": "silent"}}}}, [], 1000.0)
@@ -292,13 +289,13 @@ class Sections(unittest.TestCase):
         found = full()
         found["flow"] = {"agents": [{"name": "Claude", "waiting": 2, "testing": 2}], "back": {"id": "a0", "agent": "Claude"},
                          "macs": [{"name": "this Mac", "gates": ["batch"]}]}
-        one = queue.flow_map(queue.finish("alpha", found), "alpha")
+        one = flows.model(queue.finish("alpha", found), "alpha")
         self.assertEqual(one["queues"], [{"name": "alpha", "waiting": 2, "testing": 2, "held": False, "worker": True}])
         self.assertEqual((one["agents"][0]["queues"], one["back"]["repository"], one["landed"], one["moving"]), (["alpha"], "alpha", 0, True))
         self.assertEqual(one["macs"], [{"name": "this Mac", "gates": [{"repository": "alpha", "role": "batch"}]}])
         self.assertEqual([(gate["role"], gate["repository"], gate["round"]) for gate in one["gates"]],
                          [("batch", "alpha", "r1"), ("stacked", "alpha", "r1")])
-        every = queue.flow_map(queue.combine([(name, queue.finish(name, found), None) for name in ("alpha", "beta")], 1000.0))
+        every = flows.model(queue.combine([(name, queue.finish(name, found), None) for name in ("alpha", "beta")], 1000.0))
         self.assertEqual([one["name"] for one in every["queues"]], ["alpha", "beta"])
         self.assertEqual([(gate["repository"], gate["round"]) for gate in every["gates"]],
                          [("alpha", "r1"), ("alpha", "r1"), ("beta", "r1"), ("beta", "r1")])
