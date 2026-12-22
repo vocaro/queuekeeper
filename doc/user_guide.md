@@ -3087,13 +3087,14 @@ for a slot and chooses the Mac.
 - **Queuekeeper measures how wide a lane really is, and tells you; it never changes the width.** Each
   passing whole run of an admitted lane is measured over its process tree: the cores it used on average
   (CPU time over the wall time of its command), the cores it used at its peak (the 95th percentile of
-  once-a-second samples of the tree), and the most memory the tree held. The run is kept with this Mac's
-  timing history. Runs shorter than 30 seconds measure nothing, and a run that shared the Mac with other
+  once-a-second samples of the tree, processes that ended between samples included), and the most memory
+  the tree held. The run is kept with this Mac's timing history. Runs recorded before samples included
+  ended processes read their peaks low, so they suggest nothing; the line returns after five new ones. Runs shorter than 30 seconds measure nothing, and a run that shared the Mac with other
   work, which was using 15 points or more of it beside the lane, is kept but not counted, since a starved
   run measures low. From the newest 10 counted runs since the lane's last `qk timing stale` mark, once
   there are 5, `qk run` ends with one line, such as `queuekeeper width: gate: declared 8, used 2.9 avg /
   5.4 p95 over the last 10 runs; width 6 would do`: the p95 is the highest of those runs' own, and the
-  width rounds it up. It says when memory, not the CPU, sets the width: the memory the runs held against
+  width rounds up it or the average, whichever is higher. It says when memory, not the CPU, sets the width: the memory the runs held against
   the share of the Mac's memory their slots are. `qk queue result` shows the line among a gate's timing
   lines, the run's receipt has a `footprint` object, and `qk queue doctor` adds a note when a declared
   width, or `wholeHost`, is well off what the lane used (at least half as wide again and two slots wider

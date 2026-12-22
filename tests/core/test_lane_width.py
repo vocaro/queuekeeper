@@ -18,7 +18,7 @@ def history(tmp):
 
 def run(avg=2.0, peak=3.0, memory=1 << 30, wall=120.0, host=30.0, cpus=10):
     return {"wallSeconds": wall, "avgCores": avg, "peakCores": peak, "maxCores": peak + 1, "peakMemoryBytes": memory,
-            "samples": 100, "cpus": cpus, "hostBusyMean": host, "hostBusyMax": host + 10}
+            "samples": 100, "cpus": cpus, "peakMethod": lane_width.PEAK_METHOD, "hostBusyMean": host, "hostBusyMax": host + 10}
 
 
 class MeterTests(unittest.TestCase):
@@ -35,6 +35,24 @@ class MeterTests(unittest.TestCase):
         self.assertLess(found["avgCores"], 2.5)
         self.assertGreater(found["peakCores"], 1.0)
         self.assertGreater(found["peakMemoryBytes"], 1 << 20)
+
+    def test_processes_that_start_and_end_between_samples_count_in_the_samples(self):
+        # Each child uses 0.2 s of CPU and lives well under the sample interval, started by a parent that waits for it,
+        # as a test worker starts its subprocesses. Read from running processes alone, the samples held a fraction of
+        # this (vocaro/queuekeeper#638).
+        child = "import time\nwhile time.process_time() < 0.2: pass"
+        parent = ("import subprocess, sys, time\nend = time.monotonic() + 6\n"
+                  "while time.monotonic() < end: subprocess.run([sys.executable, '-c', sys.argv[1]])")
+        with patch.object(lane_width, "MIN_WALL", 1):
+            with lane_width.Meter(sample=1.0) as meter:
+                workers = [subprocess.Popen([sys.executable, "-c", parent, child]) for _ in range(2)]
+                for worker in workers: worker.wait()
+            found = meter.summary()
+        sampled = sum(meter.cores) / len(meter.cores)
+        # The samples cover all but the run's last part of a second, so their mean is near the average, on any load.
+        self.assertGreater(sampled, 0.7 * found["avgCores"])
+        self.assertLess(sampled, 1.3 * found["avgCores"])
+        self.assertGreater(found["peakCores"], 0.7 * found["avgCores"])
 
     def test_a_run_shorter_than_the_least_that_measures_says_nothing(self):
         with lane_width.Meter(sample=0.1) as meter: time.sleep(0.3)
@@ -89,6 +107,20 @@ class AdviceTests(unittest.TestCase):
             for index in range(lane_width.RECENT):
                 lane_width.record("P", "gate", run(peak=2.0), {"kind": "wide", "slots": 8, "asked": 8}, at=500 + index)
             self.assertEqual(lane_width.advice("P", "gate", slots=8)["width"], 2)
+
+    def test_the_suggested_width_is_never_below_the_reported_average(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp):
+            self.record(count=lane_width.FEWEST, avg=6.1, peak=3.5, cpus=18)
+            found = lane_width.advice("P", "gate", slots=8)
+            self.assertEqual((found["width"], found["cpuWidth"]), (7, 7))
+
+    def test_a_record_sampled_before_ended_processes_counted_suggests_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, history(tmp):
+            old = {key: value for key, value in run().items() if key != "peakMethod"}
+            for index in range(lane_width.RECENT):
+                lane_width.record("P", "gate", old, {"kind": "wide", "slots": 8, "asked": 8}, at=200 + index)
+            self.assertIsNone(lane_width.advice("P", "gate", slots=8))
+            self.assertEqual(len(lane_timing.read()), lane_width.RECENT, "they stay in the history")
 
     def test_memory_sets_the_width_when_the_lane_holds_more_than_its_slots_share(self):
         with tempfile.TemporaryDirectory() as tmp, history(tmp):
