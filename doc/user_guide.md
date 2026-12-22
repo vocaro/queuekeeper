@@ -5218,8 +5218,29 @@ path, which must be an executable regular file tracked at the selected commit. T
 provider requires an HTTPS URL, explicit version, SHA-256 digest and absolute or `~/`
 installation directory. The `command` provider takes an argv. Dependencies in `after` name
 tools in the same toolchain and must be acyclic. Owner actions in `needs` can be
-`administrator`, `license` or `interactive`. Declared installation execution is a separate
-step from planning.
+`administrator`, `license` or `interactive`.
+
+Run the plan's printed command to install, and then check the host:
+
+```sh
+qk remote setup --toolchain book-tools --host NAME --rev COMMIT
+qk remote setup --check --toolchain book-tools --host NAME --rev COMMIT
+```
+
+Setup holds an exclusive admission on the receiving Mac while it checks and installs the tools
+under the toolchain's paths. Verified tools are skipped. A failed prerequisite blocks its
+unverified dependents. A declared owner action prints the step and pinned resume command. After
+the owner action or an interruption, run the same pinned command again; fresh verification on the
+Mac determines which work remains. Setup exits 1 when a requirement fails, is blocked or needs
+the owner, and leaves placement labels to the owner.
+
+A script runs from private temporary staging with only its reviewed executable file available;
+declare its host prerequisites separately. Scripts and command steps must be reviewed for
+noninteractive, unprivileged execution. A download must be a ZIP or tar archive containing files
+and directories with an existing, canonical parent directory and an absent destination. Extraction
+is staged privately and published atomically after checking the SHA-256 digest; existing destinations
+need owner inspection if they fail verification. Shared-host conflict checks can refuse an
+installation that risks other declared dependencies. Setup leaves the account's login profile alone.
 
 An admitted `qk run` lane verifies its declared toolchains on the Mac running it before the lane's
 own command starts. Failure ends it with exit 78 without a test verdict. The latest advisory

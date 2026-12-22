@@ -3105,9 +3105,12 @@ def main(root, config, args):
                 raise ValueError("--plan only reviews declared toolchains; omit --check, formulae, --import and --runtimes")
             return plan_declared_toolchains(root, host, named, revision, json_output=json_output)
         if named or revision or declared or json_output:
-            if not args.check or args.formulae or args.imports or args.runtimes:
-                raise ValueError("Declared toolchains support read-only --check at present; use explicit formulae for the existing installer")
-            return check_declared_toolchains(root, host, named, revision, json_output=json_output)
+            if args.formulae or args.imports or args.runtimes:
+                raise ValueError("Declared toolchain setup cannot be combined with formulae, --import or --runtimes")
+            if args.check:
+                return check_declared_toolchains(root, host, named, revision, json_output=json_output)
+            from . import toolchain_install
+            return toolchain_install.install(root, host, named, revision, json_output=json_output)
         return setup(host, args.formulae, args.imports or [], args.check, args.runtimes, root=root)
     if args.operation == "foreground": return foreground_report(host, args.capture_runner)
     if args.operation in ("run", "admit") and args.device:
