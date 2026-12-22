@@ -4388,6 +4388,15 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   module. A documentation-only change to a document the guides link to runs it through the
   `package-guides` lane; the module fails when such a document's `queue.unread.paths` entry does not
   name that lane.
+- **Documented module commands.** `tests/architecture/test_documented_modules.py` reads each
+  `python3 -m` command (or `"-m", "NAME"` argument pair) that names a `queuekeeper` package in the README,
+  `CONTRIBUTING.md`, `AGENTS.md`, `doc/` and the plugins' READMEs, and fails when the module is not
+  there or cannot run, or when [the module inventory](#moving-a-module) does not list it. It does not
+  read `CHANGELOG.md`, source comments, or other commands such as `qk python-path`. Other packages'
+  names and placeholders such as `python3 -m NAME` are ignored; write a made-up plugin's name as a
+  placeholder. A documentation-only change to the README or either guide runs it through the
+  `documented-modules` lane; a change to another document runs the gate. To reproduce, run
+  `python3 scripts/qk unittest -s tests architecture.test_documented_modules`.
 - **The version references.** `tests/core/test_release.py` fails when the core's version and a
   plugin's version disagree, when a package here pins another exactly or by a range that does not
   admit the version, when Python source stores a version constant, or when a plugin appears that the
@@ -4580,9 +4589,11 @@ project on that Mac the moment its checkout updates, whatever its queue holds (#
 - **List it** under `forwarded` in
   [tests/architecture/module_names.json](../tests/architecture/module_names.json), which lists the module names
   of the core and the plugins. `tests/architecture/test_module_names.py` fails when a listed name is gone with
-  no forwarder, and when a forwarder does not stand for its module or does not warn. Add a new module to
-  `modules` there so that it is held too; a module not yet listed is no failure, since entries gated together
-  often each add one.
+  no forwarder, and when a forwarder lasts less than three months, does not stand for its module or does not
+  warn. A new module that no document tells a reader to run need not be listed when it lands, since entries
+  gated together often each add one; [the release's bump](#cutting-a-release) lists every one. Until then
+  nothing holds its name, so add it under `modules` in its own change when another project is to import or run
+  it before the next release. A [documented command's](#checks-this-repository-runs) module must be listed at once.
 - **Keep a function's old name during a migration.** When renaming a function another project calls
   or patches, leave a wrapper with the old signature that calls the replacement. Give it a
   `DeprecationWarning` that names the replacement and gives the retirement date, as
@@ -4861,7 +4872,8 @@ release within the major number leaves as it is. `tests/core/test_release.py` fa
 disagree, when a plugin appears that `tools/release.py` would not rewrite, when a package here pins
 another exactly (`==`) or by a range that does not admit the version, or when Python source stores a
 version constant such as `__version__ = "1.1.0"`. `python3 tools/release.py check` lists the fields
-and any problem. A release takes three steps, in order:
+and any problem. It also names each module [the module inventory](#moving-a-module) does not list
+yet, and reports a listed name that is gone as a problem. A release takes three steps, in order:
 
 1. **Bump.** In a linked worktree at current `origin/main`, never the main checkout (the bump
    switches its checkout to a new branch), run `python3 tools/release.py bump X.Y.Z`. It refuses a dirty tree, a HEAD other than `origin/main`,
@@ -4869,6 +4881,11 @@ and any problem. A release takes three steps, in order:
    admit, such as 2.0.0 against `<2`: widen the ranges in a change of their own first. It rewrites
    the 10 fields and moves the changelog's `Unreleased` entries to a dated X.Y.Z section,
    leaving a fresh `Unreleased` heading. An empty `Unreleased` section stops the bump.
+   It also reconciles [the module inventory](#moving-a-module): it refuses when a listed name is gone,
+   and otherwise lists every module not yet listed in the same commit and prints their names. It never
+   removes a name. It also prints any name the previous release tag held, as a module or in its
+   inventory, that is now gone and unlisted. For each, restore it with a forwarder before landing,
+   or check that the changelog says what to use instead.
    The script commits on `release-X.Y.Z` and prints the `qk land` command to run next.
 2. **Land.** Run `python3 scripts/qk land --wait --json` from that branch and follow it to its result,
    as for any change.

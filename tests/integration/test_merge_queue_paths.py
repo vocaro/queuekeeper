@@ -2259,9 +2259,9 @@ class DefaultDocsOnly(Fixture):
         self.assertFalse({"docsOnly", "carryOver"} & set(own.get("queue", {})))
         self.assertEqual(set(own["queue"]["unread"]), {"paths"})
         checked = {
-            "doc/user_guide.md": ["setup-examples", "plugin-lists", "package-guides"],
-            "doc/developer_guide.md": ["plugin-lists", "package-guides"],
-            "README.md": ["setup-examples", "plugin-lists"],
+            "doc/user_guide.md": ["setup-examples", "plugin-lists", "package-guides", "documented-modules"],
+            "doc/developer_guide.md": ["plugin-lists", "package-guides", "documented-modules"],
+            "README.md": ["setup-examples", "plugin-lists", "documented-modules"],
             "assets/overview.svg": ["plugin-lists"],
             "tools/dashboard-screenshots.py": ["dashboard-screenshots"],
         }

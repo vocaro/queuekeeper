@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Cut a Queuekeeper release in two steps (vocaro/queuekeeper#348; the developer guide's "Cutting a release").
 
-    python3 tools/release.py check                 list the 10 version fields; exit 1 on any problem
+    python3 tools/release.py check                 list the 10 version fields and unlisted modules; exit 1 on any problem
     python3 tools/release.py bump X.Y.Z            rewrite the version fields and cut the changelog on release-X.Y.Z
     python3 tools/release.py publish X.Y.Z         draft the notes and print the tag and release commands
     python3 tools/release.py publish X.Y.Z --yes   ... and run them
 
 `bump` refuses a tree with any change or untracked file, a HEAD other than origin/main once origin is fetched, and a
 version no greater than the current one or one that a range between this repository's packages does not admit.
-It also requires changes under Unreleased in CHANGELOG.md. It moves them to a dated release section,
-commits on a new branch and prints the `qk land` command that lands it;
+It also requires changes under Unreleased in CHANGELOG.md, and refuses a module inventory
+(tests/architecture/module_names.json) that holds a name the tree does not. In one commit on a new branch it moves the
+changelog's entries to a dated release section and lists each module the inventory lacks. It prints the names it listed,
+any name the previous release had that is gone, and the `qk land` command that lands the branch;
 it does not land by itself. `publish` runs only after that landing: it refuses unless every field at origin/main
 reads X.Y.Z, the changelog on origin/main has a nonempty section for that version, and tag vX.Y.Z does not exist.
 It drafts the release notes from that section, the install section of
@@ -28,6 +30,7 @@ exactly or by a range that does not admit the version, or when Python source sto
 """
 import argparse
 from datetime import UTC, datetime
+import json
 from pathlib import Path
 import re
 import shlex
@@ -35,6 +38,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import module_inventory  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = "pyproject.toml"
@@ -220,6 +226,33 @@ def current(tree):
     return found[0].value, found
 
 
+def inventory(tree):
+    """The modules tree holds and its parsed inventory of module names."""
+    workspace, names = tree.read(module_inventory.WORKSPACE), tree.read(module_inventory.NAMES)
+    for path, text in ((module_inventory.WORKSPACE, workspace), (module_inventory.NAMES, names)):
+        if text is None: raise Refused(f"{path} is missing")
+    return module_inventory.modules(tree.python(), json.loads(workspace)), json.loads(names)
+
+
+def previous_tag(root, revision):
+    """The latest release tag revision descends from, or None."""
+    done = subprocess.run(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", revision], cwd=root,
+                          capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def dropped_since(root, tag, present, names):
+    """The names the release tagged tag held, as modules or in its inventory, that are neither here now nor kept by
+    today's inventory, so that no other check speaks of them."""
+    tree = Revision(root, tag)
+    workspace, listed = tree.read(module_inventory.WORKSPACE), tree.read(module_inventory.NAMES)
+    released = set() if workspace is None else module_inventory.modules(tree.python(), json.loads(workspace))
+    if listed is not None:
+        held = json.loads(listed)
+        released |= set(held["modules"]) | set(held["forwarded"])
+    return sorted(released - present - set(names["modules"]) - set(names["forwarded"]))
+
+
 def rewrite(root, references, version):
     """Write version over each reference's span, from the end of each file backward."""
     files = {}
@@ -272,6 +305,14 @@ def bump(root, version, out=sys.stdout):
     if narrow:
         raise Refused(f"a dependency between the packages here does not admit {version}; widen it first:\n"
                       + "\n".join(f"  {p}" for p in narrow))
+    present, names = inventory(WorkingTree(root))
+    gone = module_inventory.differences(present, names["modules"], names["forwarded"])
+    if gone:
+        raise Refused(f"{module_inventory.NAMES} holds names the tree does not; no release drops one:\n"
+                      + "\n".join(f"  {line}" for line in gone))
+    added = module_inventory.unlisted(present, names)
+    previous = previous_tag(root, "HEAD")
+    dropped = dropped_since(root, previous, present, names) if previous else []
     branch = f"release-{version}"
     if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/heads/{branch}"], cwd=root,
                       capture_output=True).returncode == 0:
@@ -285,10 +326,19 @@ def bump(root, version, out=sys.stdout):
     git(root, "switch", "-q", "-c", branch)
     (Path(root) / CHANGELOG).write_text(changelog)
     rewrite(root, references, version)
+    if added: (Path(root) / module_inventory.NAMES).write_text(module_inventory.listing(names, added))
     now, _ = current(WorkingTree(root))
     assert now == version, now
     git(root, "commit", "-q", "-a", "-m", f"{BUMP.format(version=version)}\n\nRefs #{ISSUE}")
     print(f"Rewrote {len(references)} version fields from {old} to {version} and updated the changelog on {branch}.", file=out)
+    if added:
+        print(f"Listed {len(added)} new module names in {module_inventory.NAMES}, which releases them:", file=out)
+        for name in added: print(f"  {name}", file=out)
+    if dropped:
+        print(f"Released in {previous}, and now gone with no forwarder or entry in the inventory. Before landing, restore "
+              f"each with a forwarder, or see that {CHANGELOG} says what to use instead ({module_inventory.GUIDE}):",
+              file=out)
+        for name in dropped: print(f"  {name}", file=out)
     print(f"Land it through the queue, then run `python3 tools/release.py publish {version}`:\n\n  {LAND}", file=out)
 
 
@@ -350,9 +400,7 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
         raise Refused(f"origin/main ({main[:12]}) does not hold the bump to {version}; land "
                       f"`python3 tools/release.py bump {version}` first:\n" + "\n".join(f"  {w}" for w in wrong))
     _, summary = require_changelog_section(tree.read(CHANGELOG) or "", version)
-    described = subprocess.run(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", main], cwd=root,
-                               capture_output=True, text=True)
-    previous = described.stdout.strip() if described.returncode == 0 else None
+    previous = previous_tag(root, main)
     path = Path(notes_path) if notes_path else Path(tempfile.gettempdir()) / f"queuekeeper-{tag}-notes.md"
     if path.exists():
         print(f"Keeping the release notes already at {path}; delete it to draft them again.", file=out)
@@ -384,6 +432,11 @@ def publish(root, version, yes=False, notes_path=None, out=sys.stdout):
 def check(root, out=sys.stdout):
     found, problems = survey(WorkingTree(root))
     for reference in found: print(reference, file=out)
+    tree = WorkingTree(root)
+    present, names = inventory(tree)
+    problems += module_inventory.differences(present, names["modules"], names["forwarded"])
+    for name in module_inventory.unlisted(present, names):
+        print(f"not yet in {module_inventory.NAMES}: {name} (bump lists it)", file=out)
     for problem in problems: print(f"problem: {problem}", file=out)
     if problems: raise Refused(f"{len(problems)} problems")
 
