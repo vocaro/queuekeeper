@@ -270,6 +270,10 @@ class Misconfigured(Unavailable):
         self.problem, self.fix = problem, fix
 
 
+class ToolchainMisconfigured(Misconfigured):
+    """A fresh required-tool check failed before any work started."""
+
+
 class Unreachable(Unavailable):
     """Another Mac could not be reached, so nothing was sent: its name did not resolve, nothing
     answered on its ssh port, or ssh could not connect. An offline Mac is no configuration
@@ -853,7 +857,7 @@ def host_program(extended=False):
 def host_command(source, request):
     """Compress the self-contained host program before the login shell's second quoting layer.
     The request remains the next argument, and standard input remains the dispatch control channel."""
-    packed = base64.b64encode(zlib.compress(source.encode("utf-8"))).decode("ascii")
+    packed = base64.b64encode(zlib.compress(source.encode("utf-8"), level=9)).decode("ascii")
     program = f"exec(__import__('zlib').decompress(__import__('base64').b64decode({packed!r})).decode('utf-8'))"
     return shlex.join(["python3", "-c", program, request])
 
@@ -2503,6 +2507,59 @@ def timing_marks(root, config):
         return {}
 
 
+def toolchain_refusal(host, config, labels, *, revision=None, recorded=False, independent=False):
+    declarations = toolchains.required(config, labels)
+    if not declarations:
+        return None
+    mac = farm.named(host) if host else HERE
+    try:
+        if host:
+            checks = ask(host, {"project": config["name"], "revision": revision, "toolchains": declarations,
+                               "combined": not independent, "recorded": recorded}, program=toolchains.__file__,
+                         unsent=True, timeout=30 + 15 * sum(len(entry["tools"]) for entry in declarations.values()))
+        elif recorded:
+            checks = toolchains.recorded(config["name"], declarations)
+        else:
+            checks = (toolchains.verify_each(declarations, os.environ) if independent else
+                      toolchains.verify(declarations, toolchains.environment(declarations, os.environ)))
+            toolchains.keep(config["name"], revision, checks, declarations=declarations)
+    except (Unavailable, OSError, ValueError) as error:
+        return f"{mac}: toolchain check unavailable: {error}"
+    if not toolchains.complete(declarations, checks):
+        return f"{mac}: toolchains {', '.join(declarations)} unverified; run `qk remote setup --check` on the Mac"
+    if toolchains.passed(checks):
+        return None
+    return f"{mac}: {'; '.join(toolchains.lines(checks))}; verify with `qk remote setup --check`"
+
+
+def toolchain_doctor(root, config, *, check_only=False):
+    """Check only landed declarations; inspection-only mode reads advisory evidence."""
+    if not config.get("toolchains"):
+        return []
+    revision = git_state.git(root, "rev-parse", "--verify", "origin/main^{commit}")
+    source = git_state.git(root, "show", f"{revision}:queuekeeper.json") if revision else None
+    try:
+        landed = json.loads(source) if source else {}
+    except ValueError:
+        landed = {}
+    # Never execute newly introduced verification argv merely because doctor inspected a branch.
+    recorded = check_only or not isinstance(landed, dict) or landed.get("toolchains") != config.get("toolchains")
+    warnings = []
+    for host in (None, *farm.destinations()):
+        try:
+            reading = capacity_there(host) if host else settings_here()
+        except Unavailable as error:
+            warnings.append(f"{host}: declared toolchains unverified: {error}")
+            continue
+        if settings_reading(reading) is not None:
+            warnings.append(f"{host or HERE}: declared toolchains unverified: {settings_reading(reading)}")
+            continue
+        labels = [label for label in reading["labels"] if isinstance(label, str) and label in config["toolchains"]]
+        if reason := toolchain_refusal(host, config, labels, revision=revision, recorded=recorded, independent=True):
+            warnings.append(reason)
+    return warnings
+
+
 def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, decline=False, lease=None,
             serial=False, subdirectory=None, sent=None, changes=False, slot=None, slot_wait=None, explicit_run=False,
             strict_offer=False, admission_deadline=None, provision=True, queue_gate=False, sender_place=None):
@@ -2541,6 +2598,12 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     if "isolation" in config.get("lanes", {}).get(lane, {}):
         raise Misconfigured(f"{lane} requires isolation", "no isolation executor is available")
     from . import lane_timing
+    options = work[:work.index("--")] if "--" in work else work
+    labels = (needed_labels(config.get("lanes", {}), lane) if lane is not None else
+              [word for flag, word in zip(options, options[1:]) if flag == "--label"])
+    declared = toolchains.required(config, labels)
+    if declared and (reason := toolchain_refusal(host, config, labels)):
+        raise ToolchainMisconfigured(reason, "repair the named toolchain on the Mac")
     preserve = preserve_results()
     toolkit = Path(TOOLKIT_ROOT).resolve()
     dispatch = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
@@ -2606,6 +2669,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             "unlockedScreen": screen,
             **({"queueGate": True} if screen and queue_gate else {}),
             "provision": provision and "provision" in config.get("lanes", {}) and lane != "provision",
+            **({"toolchainCheck": {"project": config["name"], "revision": commit,
+                                  "toolchains": declared, "combined": True, "requirePassed": True}} if declared else {}),
             "location": developer, "matches": matches,
             "log": f".build/queuekeeper/{lane}/run.log" if lane is not None else None,
             "wait": lane_wait.relative(lane) if lane is not None else None,
@@ -2863,7 +2928,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     if result is not None and result.get("refused"):
         shutil.rmtree(staging, ignore_errors=True)
         if result.get("busy"): raise Busy(f"{host} did not take it: {result['refused']}")
-        raise Misconfigured(f"{host} refused it: {result['refused']}",
+        error = ToolchainMisconfigured if result.get("toolchainRefusal") else Misconfigured
+        raise error(f"{host} refused it: {result['refused']}",
                             result.get("fix") or f"repair on {host} what that names")
     if result is None:
         # A lost dispatch has no receipt. Keep its destination beside the log for queue diagnostics.
@@ -3637,10 +3703,7 @@ def check_declared_toolchains(root, host, names, revision=None, *, json_output=F
           file=sys.stderr if json_output else sys.stdout, flush=True)
     result = ask(host, {"project": project, "revision": commit, "toolchains": tools},
                  program=toolchains.__file__, timeout=30 + 15 * sum(len(entry["tools"]) for entry in tools.values()))
-    if not isinstance(result, dict) or set(result) != set(tools) or any(
-            not isinstance(result[label], dict) or set(result[label]) != set(entry["tools"]) or any(
-                not isinstance(reading, dict) or "verdict" not in reading for reading in result[label].values())
-            for label, entry in tools.items()):
+    if not toolchains.complete(tools, result):
         message = f"{host} returned an incomplete toolchain check"
         if json_output:
             print(json.dumps({"schemaVersion": 1, "project": project, "host": host, "revision": commit, "source": source,
@@ -3856,6 +3919,8 @@ def lane_offer(root, config, lane, arguments, expect, fallback, queue_gate, excl
                     whole_host=bool(settings.get("wholeHost")), exclusive=settings.get("resource") == "exclusive",
                     screen=unlocked_screen(config.get("lanes", {}), lane), queue_gate=queue_gate, fallback=fallback,
                     exclude=exclude if queue_gate else None, hosts=hosts, **lane_needs(config.get("lanes", {}), lane))
+    if toolchains.required(config, offered.labels):
+        offered.toolchain_check = lambda host: toolchain_refusal(host, config, offered.labels)
     return offered
 
 
@@ -4073,6 +4138,8 @@ def first_command(root, config, command, kind, *, labels=(), shown=None):
         return applied
     offered = Offer("the command", "`qk admit --here`", send, refused, exclusive="--exclusive" in kind,
                     model="--model" in kind, labels=labels)
+    if toolchains.required(config, labels):
+        offered.toolchain_check = lambda host: toolchain_refusal(host, config, labels)
     offered.make()
     return offered
 
@@ -4130,6 +4197,7 @@ class Offer:
         self.place = None
         # The work's label in this Mac's admission, set with its place: what its places on other Macs are called.
         self.label = None
+        self.toolchain_check = None
 
     @property
     def sent(self):
@@ -4211,10 +4279,13 @@ class Offer:
                     if not reached and self.away is not None and self.busy is not None:
                         lane_wait.waiting(lane_wait.OVERFLOW, self.busy)
                     reached = True
-                    if not (self.choosing or self.several() or skip_busy): return self.offer(host)
+                    if not (self.choosing or self.several() or skip_busy or self.toolchain_check): return self.offer(host)
                     kept = self.sents.get(host, {})
                     reading = capacity_there(host, **({"started": kept["requestStarted"]} if "requestStarted" in kept else {}))
                     reason = self.room(reading, self.called(host))
+                    if self.toolchain_check and not isinstance(reason, Unfit):
+                        failure = self.toolchain_check(host)
+                        if failure: reason = Unfit(failure)
                     if reason is None:
                         roomy.append((headroom(reading), order, host, self.called(host)))
                     elif isinstance(reason, Unfit):
@@ -4238,6 +4309,9 @@ class Offer:
                                                 before=self.started)
                 here = (f"this Mac's capacity cannot be read: {reading['error']}" if reading.get("error")
                         else self.room(reading, HERE))
+                if self.toolchain_check and not isinstance(here, Unfit):
+                    failure = self.toolchain_check(None)
+                    if failure: here = Unfit(failure)
                 if here is None: roomy.append((headroom(reading), len(self.hosts), None, HERE))
             if not (roomy or full or failures):
                 # Every Mac asked declines the work by its settings. This Mac's queue takes it when this Mac may
@@ -4256,21 +4330,34 @@ class Offer:
                     raise Loaded("; ".join(said + ([headroom_words(roomy[at:])] if roomy[at + 1:] else [])))
                 try:
                     return self.offer(host)
+                except ToolchainMisconfigured as error:
+                    self.unfit[host] = error.problem
+                    said.append(error.problem)
+                    failures.append(error)
                 except (NoLocalNetwork, Misconfigured):
                     raise
                 except Unavailable as error:
                     failures.append(error)
                     said.append(self.words(error))
             if full:
-                if self.choosing: said.append(here)
+                if self.choosing and here: said.append(here)
                 if skip_busy: raise Loaded("; ".join(said))
-                host = full[0]
+            for host in full:
                 if self.neither != tuple(said):
                     print(f"queuekeeper: no Mac has spare capacity for {self.name} "
                           f"now ({'; '.join(said)}), so it goes to whichever admits it first, {self.called(host)} asked "
                           "first", file=sys.stderr, flush=True)
                     self.neither = tuple(said)
-                return self.offer(host)
+                try:
+                    return self.offer(host)
+                except ToolchainMisconfigured as error:
+                    self.unfit[host] = error.problem
+                    failures.append(error)
+                    said.append(error.problem)
+            if failures and all(isinstance(error, ToolchainMisconfigured) for error in failures):
+                if self.choosing and not isinstance(here, Unfit):
+                    raise Loaded("; ".join(said))
+                raise ToolchainMisconfigured("; ".join(said), "repair the named toolchains")
             if len(failures) == 1: raise failures[0]
             # No Mac was reached: the first says why, and the rest with it.
             if all(isinstance(error, Unreachable) for error in failures):

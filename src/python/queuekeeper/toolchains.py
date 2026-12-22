@@ -183,6 +183,11 @@ def check_tool(verify, env):
     path = shutil.which(os.path.expanduser(executable), path=env.get("PATH", os.defpath))
     if path is None:
         result = {"verdict": "missing", "executable": executable}
+        if "/" not in executable:
+            known = ["/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin")]
+            found = shutil.which(executable, path=os.pathsep.join(known))
+            if found:
+                result.update(verdict="off PATH", path=found)
         if "imports" in verify:
             result.update(imports=verify["imports"], remediation=f"Put {executable} on the toolchain's effective PATH")
         return result
@@ -224,6 +229,35 @@ def verify_each(declarations, base):
     return results
 
 
+def valid_reading(result, verify):
+    if not (isinstance(result, dict) and result.get("verdict") in ("ok", "missing", "off PATH", "unverified", "wrong version")
+            and all(isinstance(result[key], str) for key in ("path", "executable", "atLeast", "version",
+                                                             "failedModule", "remediation") if key in result)
+            and ("imports" not in result or result["imports"] == verify.get("imports", []))
+            and ("version" not in result or "atLeast" in result)
+            and ("exitStatus" not in result or type(result["exitStatus"]) is int)):
+        return False
+    if result["verdict"] in ("ok", "wrong version"):
+        if not os.path.isabs(result.get("path", "")):
+            return False
+        if "imports" in verify and (result.get("imports") != verify["imports"] or "failedModule" in result):
+            return False
+        if "atLeast" in verify:
+            found, wanted = result.get("version"), result.get("atLeast")
+            if not found or not VERSION.fullmatch(found) or wanted != verify["atLeast"]:
+                return False
+            if at_least(found, wanted) != (result["verdict"] == "ok"):
+                return False
+    return True
+
+
+def complete(declarations, results):
+    return isinstance(results, dict) and set(results) == set(declarations) and all(
+        isinstance(results[label], dict) and set(results[label]) == set(entry["tools"]) and all(
+            valid_reading(results[label][name], settings["verify"]) for name, settings in entry["tools"].items())
+        for label, entry in declarations.items())
+
+
 def passed(results):
     return all(result["verdict"] == "ok" for tools in results.values() for result in tools.values())
 
@@ -242,14 +276,34 @@ def lines(results):
                 detail += f". {result['remediation']}"
             if "exitStatus" in result:
                 detail += f" (check exited {result['exitStatus']})"
+            if result["verdict"] == "off PATH":
+                detail += " (add its directory to the toolchain paths)"
             yield f"{label}: {name}: {result['verdict']} {detail}".rstrip()
+
+
+def record_directory():
+    return (Path(os.environ["HEAVY_SLOT_DIR"]) if os.environ.get("HEAVY_SLOT_DIR") else
+            Path.home() / "Library/Application Support/queuekeeper") / "toolchains"
+
+
+def recorded(project, declarations):
+    results = {}
+    for label, entry in declarations.items():
+        key = hashlib.sha256(json.dumps([project, label]).encode()).hexdigest()
+        try:
+            record = json.loads((record_directory() / f"{key}.json").read_text())
+        except (OSError, ValueError):
+            continue
+        digest = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+        if isinstance(record, dict) and record.get("declarationSHA256") == digest and complete({label: entry}, {label: record.get("tools")}):
+            results[label] = record["tools"]
+    return results
 
 
 def keep(project, revision, results, directory=None, *, declarations=None):
     """Keep only the latest advisory reading per project and label, never trust it in place of a fresh check."""
     if directory is None:
-        directory = (Path(os.environ["HEAVY_SLOT_DIR"]) if os.environ.get("HEAVY_SLOT_DIR") else
-                     Path.home() / "Library/Application Support/queuekeeper") / "toolchains"
+        directory = record_directory()
     directory.mkdir(parents=True, exist_ok=True)
     for label, tools in results.items():
         key = hashlib.sha256(json.dumps([project, label]).encode()).hexdigest()
@@ -270,6 +324,18 @@ def keep(project, revision, results, directory=None, *, declarations=None):
 if __name__ == "__main__":
     request = json.loads(sys.argv[1])
     validate(request["toolchains"])
-    results = verify_each(request["toolchains"], os.environ)
-    keep(request["project"], request["revision"], results, declarations=request["toolchains"])
-    print(json.dumps(results))
+    if request.get("recorded"):
+        results = recorded(request["project"], request["toolchains"])
+    else:
+        declarations = request["toolchains"]
+        results = (verify(declarations, environment(declarations, os.environ)) if request.get("combined")
+                   else verify_each(declarations, os.environ))
+        keep(request["project"], request["revision"], results, declarations=declarations)
+    if request.get("requirePassed"):
+        if complete(request["toolchains"], results) and passed(results):
+            print("toolchains ready")
+        else:
+            print("; ".join(lines(results)))
+            raise SystemExit(78)
+    else:
+        print(json.dumps(results))

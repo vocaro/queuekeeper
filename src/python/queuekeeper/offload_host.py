@@ -6179,6 +6179,13 @@ def main(plan):
         if (root / "git-credentials").is_file(): credentials(environment, root / "git-credentials")
         qk = [supported_python()[0] or sys.executable, str(kit / "bin/qk"), "--project", str(checkout)]
         _qk = qk
+        if request := plan.get("toolchainCheck"):
+            checked = subprocess.run([qk[0], str(kit / "src/python/queuekeeper/toolchains.py"), json.dumps(request)],
+                                     env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            if checked.returncode or checked.stdout.strip() != "toolchains ready":
+                result["toolchainRefusal"] = True
+                raise Refusal("declared toolchain check failed: " + (checked.stdout or checked.stderr).strip(),
+                              "repair the tools and run `qk remote setup --check`")
         # The provision lane is admitted here as every lane is, and runs here, never offered on. Offered work that
         # declines when it cannot start now has it decline too, rather than wait for a slot with the checkout held.
         provision = [*qk, "run", "--here", *(["--if-free"] if plan.get("decline") else []), "provision"]

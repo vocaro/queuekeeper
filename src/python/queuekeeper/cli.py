@@ -2535,6 +2535,7 @@ def perform(argv, report, *, start_project=None):
             # Each lane no Mac of the farm takes by its own settings: its labels or its kind (vocaro/queuekeeper#224).
             policy = isolation.operator(root)
             warnings += remote.unplaceable_lanes(config, policy=policy, include_isolation=False)
+            warnings += remote.toolchain_doctor(root, config, check_only=check_only)
             from . import environment_attempts, environment_doctor
             isolated = environment_doctor.inspect_lanes(config, policy, root=root)
             warnings += [f"{row['lane']}: {row['reason']}" for row in isolated if row["severity"] == "warning"]
@@ -3247,7 +3248,7 @@ def perform(argv, report, *, start_project=None):
                 admission.device_lane_passed(keys)
             return status
         return 0
-    except isolation.Unavailable as error:
+    except (isolation.Unavailable, remote.ToolchainMisconfigured) as error:
         print(f"queuekeeper: {error}", file=sys.stderr)
         return remote.MISCONFIGURED
     except (remote.Lost, plugins.Unavailable) as error:

@@ -143,13 +143,13 @@ def execute(plan, scripts, env, *, toolchains, safety, provider=execute_provider
         if not step.get('provider'):
             tools[name] = {**reading, 'action': 'owner', 'detail': 'No installer declared'}
             continue
-        if step.get('needs'):
-            tools[name] = {**reading, 'action': 'owner', 'detail': ', '.join(step['needs']), 'step': step}
-            continue
         snapshot = safety.discover(plan, env)
         conflicts = safety.conflicts(plan, snapshot, step, env=env)
         if conflicts:
             tools[name] = {**reading, 'action': 'refused', 'detail': '; '.join(conflicts)}
+            continue
+        if step.get('needs'):
+            tools[name] = {**reading, 'action': 'owner', 'detail': ', '.join(step['needs']), 'step': step}
             continue
         before = safety.recheck(snapshot, env, toolchains.verify_each)
         failure = None
@@ -210,9 +210,8 @@ def install(root, host, names, revision, *, json_output=False):
         result = json.loads(remote.last_line(completed.stdout))
         if not isinstance(result, dict) or not isinstance(result.get('passed'), bool):
             raise ValueError('Receiver returned an incomplete installation result')
-        if result['passed'] and (set(result.get('toolchains', {})) != set(plan['toolchains']) or any(
-            set(result['toolchains'][label]) != set(entry['tools']) or not toolchains.passed({label: result['toolchains'][label]})
-            for label, entry in plan['toolchains'].items())):
+        if result['passed'] and (not toolchains.complete(plan['toolchains'], result.get('toolchains'))
+                                 or not toolchains.passed(result['toolchains'])):
             raise ValueError('Receiver did not verify every tool in the reviewed plan')
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         result = {'passed': False, 'error': f'Installation outcome unknown: {error}'}
@@ -228,7 +227,9 @@ def install(root, host, names, revision, *, json_output=False):
                 print(f"{label}: {name}: {reading['verdict']} ({reading['action']}) {reading.get('detail', '')}".rstrip())
                 if 'step' in reading:
                     step = reading['step']
-                    if 'argv' in step:
+                    if step['provider'] == 'script':
+                        print(f"  Owner, on {host}, from the project at {plan['revision']}: {shlex.join(step['argv'])}")
+                    elif 'argv' in step:
                         print(f"  Owner, on {host}: {shlex.join(step['argv'])}")
                     else:
                         print(f"  Owner, on {host}: download {step['url']} (SHA-256 {step['sha256']}) into {step['directory']}")

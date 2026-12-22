@@ -1463,6 +1463,24 @@ class RemoteTests(unittest.TestCase):
                          f"{offload_host.CACHE}{self.commit}")
         self.assertEqual(self.qk("remote", "passed", "check")[0], 0)
 
+    def test_receiver_rechecks_lane_toolchain_before_separate_provision(self):
+        settings = json.loads((self.project / "queuekeeper.json").read_text())
+        wanted = self.home / "required-tool"
+        settings["toolchains"] = {"compiler": {"tools": {"demo": {"verify": {"path": str(wanted)}}}}}
+        settings["lanes"]["check"]["labels"] = ["compiler"]
+        (self.project / "queuekeeper.json").write_text(json.dumps(settings))
+        commit_all(self.project)
+        # The receiver must fail even when the sending Mac had a successful qualification just before dispatch.
+        with patch.object(remote, "toolchain_refusal", return_value=None):
+            status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, remote.MISCONFIGURED, output + error)
+        self.assertIn("declared toolchain check failed", error)
+        self.assertFalse((self.checkout(0) / ".build/provisioned").exists())
+        wanted.touch()
+        status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, 0, output + error)
+        self.assertTrue((self.checkout(0) / ".build/provisioned").exists())
+
     def narrated(self, ready, *arguments, lane="narrated"):
         """Dispatch a fixture with frequent heartbeats, releasing it once ready(stderr so far) holds:
         (status, stderr while the lane still ran, the whole stderr). A lane that is never released exits 9."""

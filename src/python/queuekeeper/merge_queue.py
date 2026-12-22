@@ -4730,6 +4730,11 @@ def placement(root, name=None, as_json=False, worktree=False, ref=None):
         reason = remote.spare(reading, mac, whole_host, exclusive, screen, model, tuple(settings["labels"]))
         row.update(guaranteedSlots=slots, maximumSlots=reading["slotsMax"], busySlots=reading["busy"],
                    blockers=reading.get("blockers", []), status="waiting" if reason else "eligible", reason=reason)
+        if not isinstance(reason, remote.Unfit):
+            failure = remote.toolchain_refusal(host, config, settings["labels"], revision=base, recorded=True)
+            if failure:
+                row.update(status="unverified" if "unverified" in failure else "ineligible", reason=failure)
+                continue
         if (foreground or model) and reason is None:
             kind = "foreground" if foreground else "model"
             row.update(status="unmeasured", reason=f"{kind} admission is separate from heavy-work capacity")

@@ -57,8 +57,11 @@ class Installation(unittest.TestCase):
         self.assertEqual(result['toolchains']['book']['quarto']['step']['argv'], ['install', 'quarto'])
         self.assertEqual(result['toolchains']['book']['tinytex']['action'], 'blocked')
         self.assertEqual(self.called, [])
-        del self.steps[0]['needs']
         self.safety.conflicts.return_value = ['other project']
+        result = self.execute(self.install)
+        self.assertEqual(result['toolchains']['book']['quarto']['action'], 'refused')
+        self.assertNotIn('step', result['toolchains']['book']['quarto'])
+        del self.steps[0]['needs']
         result = self.execute(self.install)
         self.assertEqual(result['toolchains']['book']['quarto']['action'], 'refused')
         self.assertEqual(self.called, [])
