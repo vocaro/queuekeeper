@@ -1646,7 +1646,9 @@ class Admission:
         seen = waiter.get("seen")
         if "seen" not in waiter and not (waiter.get("wholeHost") or waiter.get("ordinary")):
             return True  # Older exclusive records have no freshness field.
-        return isinstance(seen, (int, float)) and not isinstance(seen, bool) and time.time() - seen < self.hold
+        from . import offload_host
+        return (isinstance(seen, (int, float)) and not isinstance(seen, bool) and time.time() - seen < self.hold
+                and offload_host.checkout_place_ready(waiter))
 
     def _holds(self, waiter):
         """Ordinary requests can share slots with each other. Other active requests hold later work back."""

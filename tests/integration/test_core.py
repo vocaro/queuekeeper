@@ -1707,6 +1707,106 @@ class ResourceTests(unittest.TestCase):
     def queued(self):
         return [waiter["identity"] for waiter in json.loads((resources.slot_directory() / resources.QUEUE).read_text())["waiters"]]
 
+    def test_a_checkout_place_keeps_only_its_pool_and_recovers_when_the_owner_leaves(self):
+        with patch.object(Path, "home", return_value=Path(self.temp.name)), patch.object(offload_host, "say"), \
+                contextlib.redirect_stderr(StringIO()):
+            base = Path.home() / remote.ROOT / "checkouts/example"
+            other = base.with_name("other")
+            identity = uuid.uuid4().hex
+            arrived = time.time() - 60
+            place = {"identity": identity, "pid": os.getpid(), "start": resources.process_start(os.getpid()),
+                     "label": "gate", "queuedAt": arrived, "wholeHost": True, "heldFor": "studio",
+                     "checkoutPool": {"project": "example", "count": 2}}
+            place_holder.place_held(identity, place)
+            # With two slots free a later request can take one, keeping one for the gate.
+            first, one = offload_host.claim(base, 2, "example", wait=False, slot=0)
+            self.addCleanup(os.close, one)
+            # Arrival order still holds across kinds when an older request needs the last slot.
+            _, older = offload_host.claim(base, 2, "example", wait=False, slot=1, arrived=arrived - 1)
+            os.close(older)
+            # Explicit selection cannot take the last slot, even when the host is idle.
+            with self.assertRaisesRegex(offload_host.Refusal, "kept for an earlier whole-host lane"):
+                offload_host.claim(base, 2, "example", wait=False, slot=1)
+            # No priority over a different project's checkout pool.
+            _, unrelated = offload_host.claim(other, 2, "other", wait=False, slot=1)
+            os.close(unrelated)
+            # The gate claims the reserved checkout under the same coordination lock.
+            second, gate = offload_host.claim(base, 2, "example", wait=False, arrived=arrived, held_place=identity)
+            try:
+                self.assertEqual((first, second), (0, 1))
+                # A held gate checkout still keeps capacity even when the pool is full,
+                # including between provision and work when the gate holds no heavy slot.
+                for stage in ("provision", "work"):
+                    with self.assertRaisesRegex(TimeoutError, "every slot is kept for"):
+                        with resources.Admission("later", timeout=0): pass
+                    with patch.dict(os.environ, {resources.PLACE: identity}):
+                        with resources.Admission(stage, timeout=0, whole_host=stage == "work") as admission:
+                            self.assertTrue(admission.descriptors)
+                self.assertEqual(self.queued(), [identity])
+            finally: os.close(gate)
+            # An interrupted gate holder has no claim after it leaves; a stale lock record
+            # cannot reserve a slot. The next explicit claimant gets exactly the same slot.
+            place_holder.place_held(identity)
+            _, reused = offload_host.claim(base, 2, "example", wait=False, slot=1)
+            os.close(reused)
+            self.assertFalse((resources.slot_directory() / resources.QUEUE).exists())
+
+    def test_a_checkout_place_with_a_dirty_slot_and_unknown_holder_does_not_keep_heavy_slots(self):
+        with patch.object(Path, "home", return_value=Path(self.temp.name)), contextlib.redirect_stderr(StringIO()):
+            base = Path.home() / remote.ROOT / "checkouts/example"
+            base.mkdir(parents=True)
+            dirty = base / "1/example"
+            dirty.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(dirty)], check=True, capture_output=True)
+            (dirty / "left-behind").touch()
+            lock = os.open(base / "0.lock", os.O_CREAT | os.O_RDWR, 0o644)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # Provision can already have finished while the dispatch still owns its checkout.
+                with resources.Admission("provision", timeout=0) as provision:
+                    self.assertTrue(provision.descriptors)
+                identity = uuid.uuid4().hex
+                place_holder.place_held(identity, {"identity": identity, "pid": os.getpid(),
+                    "start": resources.process_start(os.getpid()), "label": "gate", "queuedAt": time.time() - 60,
+                    "wholeHost": True, "heldFor": "studio", "checkoutPool": {"project": "example", "count": 2}})
+                with resources.Admission("checkout owner", timeout=0) as admission:
+                    self.assertTrue(admission.descriptors)
+                with self.assertRaises(offload_host.Refusal):
+                    offload_host.claim(base, 2, "example", wait=False, slot=0)
+                with self.assertRaisesRegex(offload_host.Refusal, "has changes a run left"):
+                    offload_host.claim(base, 2, "example", wait=False, slot=1)
+                self.assertTrue((dirty / "left-behind").exists())
+                (dirty / "left-behind").unlink()
+                with self.assertRaisesRegex(TimeoutError, "every slot is kept for"):
+                    with resources.Admission("later", timeout=0): pass
+                place_holder.place_held(identity)
+            finally: os.close(lock)
+
+    def test_a_checkout_claim_publishes_its_place_under_the_coordination_lock(self):
+        with patch.object(Path, "home", return_value=Path(self.temp.name)):
+            base = Path.home() / remote.ROOT / "checkouts/example"
+            identity = uuid.uuid4().hex
+            write = os.pwrite
+            def guarded(descriptor, data, offset):
+                with (resources.slot_directory() / "coordination.lock").open("a+") as bridge:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(bridge, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return write(descriptor, data, offset)
+            with patch.object(offload_host.os, "pwrite", side_effect=guarded):
+                slot, lock = offload_host.claim(base, 1, "example", wait=False, held_place=identity)
+            try:
+                self.assertEqual(json.loads((base / f"{slot}.lock").read_text())["place"], identity)
+            finally: os.close(lock)
+
+    def test_a_malformed_checkout_place_is_not_a_checkout_pool(self):
+        valid = {"identity": uuid.uuid4().hex, "heldFor": "studio", "wholeHost": True,
+                 "checkoutPool": {"project": "example", "count": 2}}
+        self.assertIsNotNone(offload_host.checkout_pool(valid))
+        for pool in ({"project": "../outside", "count": 2}, {"project": "example", "count": 5},
+                     {"project": "example", "count": True}, {"project": "", "count": 2}):
+            with self.subTest(pool=pool):
+                self.assertIsNone(offload_host.checkout_pool({**valid, "checkoutPool": pool}))
+
     def test_a_place_held_for_a_gate_that_waits_on_another_mac_keeps_the_guaranteed_slots_and_its_own_run_passes_it(self):
         """vocaro/queuekeeper#211: a waiting gate takes a place in each Mac's queue. Here it is a queued whole-host
         request, so the guaranteed slots drain toward it; the run its sender then offers names it, and is not held

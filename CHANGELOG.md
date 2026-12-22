@@ -18,6 +18,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- A waiting whole-host lane on another Mac keeps capacity only while its project has a usable checkout available or the lane holds a checkout. Later remote claims leave a checkout for the earlier lane, ending a circular wait between checkout owners and heavy admission. `qk admissions now` explains when the lane is waiting for a checkout (vocaro/queuekeeper#635).
 - A session can withdraw its waiting device-leased dispatch with `qk admissions withdraw DISPATCH-ID`. Accepted withdrawal returns exit 75 and keeps the device reservation held for the session. The dispatch still stops on connection loss and retains no output journal (vocaro/queuekeeper#411).
 
 - A session can withdraw its in-flight declining farm offer using `qk admissions withdraw` with the offered request ID or dispatch ID. An accepted withdrawal ends the whole request with exit 75. An unresolved withdrawal whose dispatch result is lost prevents local or remote fallback (vocaro/queuekeeper#411).
