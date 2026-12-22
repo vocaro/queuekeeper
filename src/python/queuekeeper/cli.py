@@ -18,7 +18,7 @@ import threading
 import time
 import traceback
 
-from . import lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
+from . import lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_record, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
     direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
 from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
@@ -369,14 +369,14 @@ def conclude(directory, receipt, status, **fields):
     (directory / "source.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
-def expect_mismatch(error, log, asked, repeats=None):
+def expect_mismatch(error, found, asked, repeats=None):
     """error, a count that differs from --expect's, with how it differs and the rule that --expect counts executed
     tests, skipped and canceled ones excluded, so that a count can be corrected from one run's output. On 2026-11-15
     three of ten ExampleLibrary subagents counted a filter's skipping tests in their --expect, and each run ended unmeasured
     or failed with no word of which count --expect meant, so each was run again (vocaro/queuekeeper#181). asked is the
     N given, and repeats the runs of a series, whose log adds up all of its runs."""
-    executed = lane_results.executed_tests(log) or 0
-    skipped = lane_results.skipped_tests(log)
+    ran, skipped = found or (0, 0)
+    executed = ran - skipped
     expected = asked * repeats if repeats else asked
     over = f" over {repeats} runs" if repeats else ""
     each = " each run's" if repeats else ""
@@ -394,19 +394,23 @@ def expect_mismatch(error, log, asked, repeats=None):
     return words
 
 
-def judge(lane, result, log, extra=(), expect=None):
+def judge(lane, result, log, extra=(), expect=None, results=None):
     """A lane's status and unmeasured tests from its command's status and its log. A completed run
     that executed too few tests raises ValueError: none, where its log reports a count, or fewer than the lane's
     minimumTests, or any count but its minimumTests when the lane says "exactTests": true, so that a count typed by
     hand cannot drift from the tests the lane selects (vocaro/queuekeeper#77). A whole run is held to its lane's
-    history apart from this, by held_to_history."""
+    history apart from this, by held_to_history. results is the run's results folder, whose lane-result records
+    (lane_record) count for the tests their producers ran, with what the log counts besides."""
     measured = result in (0, lane_results.UNMEASURED)
     not_run = []
     repeats = lane_results.repeats_asked(extra)
     # --expect counts one run's tests, and a series' log adds up all of its runs.
     asked = expect
     expect = expect * repeats if repeats and expect else expect
-    if repeats is not None and measured and lane_results.series_reported(log) != repeats:
+    evidence = lane_record.measure(log, results)
+    stated, printed = evidence.repeats, lane_results.series_reported(log)
+    series = printed if stated is None else stated if printed is None else min(stated, printed)
+    if repeats is not None and measured and series != repeats:
         # The command ignored --repeat, or stopped before its series ended: however it ended, the series did not happen.
         cause = f"--repeat {repeats} was asked for, and the lane's log reports no series of {repeats} runs"
         print(f"queuekeeper: unmeasured: {cause}", file=sys.stderr)
@@ -414,37 +418,43 @@ def judge(lane, result, log, extra=(), expect=None):
     # A log that reports a count must report a test that ran, with or without a minimumTests: a run that executed none,
     # or whose every selected test skipped, tested nothing. A lane whose log reports no count, such as a spelling check,
     # is held to none here, and to its history once a whole run has counted (count_history).
-    if measured and (lane.get("minimumTests") or expect or lane_results.counted(log) is not None):
+    if measured and (lane.get("minimumTests") or expect or evidence.counted is not None):
         # Arguments such as a filter select part of the lane, which must still run a test.
         minimum = 1 if extra or expect or not lane.get("minimumTests") else lane["minimumTests"]
         # The whole lane's count is exact where the lane says so, as --expect makes a filtered run's.
         exact = lane.get("exactTests") and not extra and not expect
         try:
-            lane_results.require_tests(log, minimum, expected=minimum if exact else expect)
+            lane_results.require_counted(evidence.counted, minimum, expected=minimum if exact else expect)
         except lane_results.NotRun as error:
             # Such as a corpus test canceled for a variable this lane's command does not set on its Mac
             # (historical issue 285). The lines give each test's reason: the cause an unmeasured run records.
-            if expect: error = expect_mismatch(error, log, asked, repeats)
+            if expect: error = expect_mismatch(error, evidence.counted, asked, repeats)
             not_run = [str(error), *lane_results.canceled_tests(log)]
             print("queuekeeper: unmeasured:", *not_run, sep="\n", file=sys.stderr)
         except ValueError as error:
             # An unmeasured part may not have run at all, so the run stays unmeasured. A test the
             # host left unmeasured ran nothing, so it can also be what leaves a run short.
-            if expect: error = ValueError(expect_mismatch(error, log, asked, repeats))
+            if expect: error = ValueError(expect_mismatch(error, evidence.counted, asked, repeats))
             if exact:
                 # The figure to set, for a count that changed because the lane's tests did.
-                observed = lane_results.executed_tests(log) or 0
+                observed = evidence.counted[0] - evidence.counted[1] if evidence.counted else 0
                 error = ValueError(f'{error}. The lane says "exactTests": true, so its minimumTests, {minimum}, is the '
                                    f"count of the tests it selects: if these {observed} are the tests it should run, set "
                                    f"its minimumTests to {observed}, and otherwise correct what it selects")
-            if result == 0 and not lane_results.unmeasured_tests(log): raise error
+            if result == 0 and not evidence.unmeasured: raise error
             print(f"queuekeeper: {error}", file=sys.stderr)
-    unmeasured = lane_results.unmeasured_tests(log) if measured else []
+    unmeasured = evidence.unmeasured if measured else []
+    failed = evidence.own_failed
+    if result == 0 and failed:
+        # A record's failure beside a command that says it passed is no verdict on the commits either way.
+        unmeasured = [*unmeasured, f"Unmeasured: the lane's result records count {failed} failed test(s), "
+                                   "and its command exited 0"]
     if unmeasured or not_run or result == lane_results.UNMEASURED:
         # A skip or cancellation leaves the command's own status at 0, and unmeasured is never green.
         if unmeasured:
-            print(f"queuekeeper: unmeasured: {len(unmeasured)} test(s) reported unmeasured:", *unmeasured,
-                  sep="\n", file=sys.stderr)
+            said = "the run's evidence is incomplete or reports tests unmeasured" if evidence.own_gaps else \
+                f"{len(unmeasured)} test(s) reported unmeasured"
+            print(f"queuekeeper: unmeasured: {said}:", *unmeasured, sep="\n", file=sys.stderr)
         return lane_results.UNMEASURED, list(dict.fromkeys([*not_run, *unmeasured]))
     return result, []
 
@@ -2801,7 +2811,11 @@ def perform(argv, report, *, start_project=None):
                 # historical issue 197: nothing said so until a release workflow stopped for it.
                 why = remote.uncounted(root, args.lane)
                 if why: print(f"queuekeeper: {why}", file=sys.stderr, flush=True)
+            # Where this run's results came up into a lane around it (parallel.hand_up).
+            handed = []
             def concluded(status, **fields):
+                if status == 0:
+                    for target in handed: lane_record.mark_passed(directory / "results", target)
                 for watch in lane_watches: watch.finish(receipt)
                 # The verdict in this checkout, and kept by commit for every worktree.
                 conclude(directory, receipt, status, **fields)
@@ -2856,7 +2870,11 @@ def perform(argv, report, *, start_project=None):
                             if watch is not None: sandbox.observed_group(receipt, watch, directory / "lanes")
                 finally:
                     # Nested in another lane, its results go into that lane's too, however it ended (#218).
-                    parallel.hand_up(directory / "results", args.lane)
+                    target = parallel.hand_up(
+                        directory / "results", args.lane, outcome_lines=lane_report.outcome_lines,
+                        logs={"": directory / "run.log"} if group is None else
+                        {name: directory / "lanes" / f"{name}.log" for name in group})
+                    if target is not None: handed.append(target)
             if group is None:
                 command = lane_command(lane, extra)
                 receipt.update(command=command, arguments=extra, timeout=limit)
@@ -2919,6 +2937,7 @@ def perform(argv, report, *, start_project=None):
                                 command_seconds = time.monotonic() - started
                             return status
                         finally:
+                            lane_record.settle(env)
                             # What the sandbox refused, said by the summary of a run that did not pass (lane_report).
                             sandbox.observed(sandboxed, refusals, args.lane, directory / "run.log", status)
                     return record(directory, receipt, lambda: prepared(work))
@@ -2964,10 +2983,12 @@ def perform(argv, report, *, start_project=None):
                                 said_moved.append(moving[0])
                                 print(f"queuekeeper: {moving[0]}; the group runs on, and its result will be unmeasured",
                                       file=sys.stderr, flush=True)
-                            status, _ = judge(member, status, log)
+                            results = directory / "results" / name
+                            status, _ = judge(member, status, log, results=results)
                             if status == 0 and not extra:
+                                found = lane_record.measure(log, results).counted
                                 held_to_history(root, name, member,
-                                                {**receipt, "tests": count_history.counts(lane_results.counted(log))},
+                                                {**receipt, "tests": count_history.counts(found)},
                                                 group=args.lane)
                             return status
                         return parallel.lanes(tree, wrapped, directory / "lanes", jobs, judged, receipt, on_stop,
@@ -3174,10 +3195,11 @@ def perform(argv, report, *, start_project=None):
             # that completed process into an orphan reservation.
             log = (directory / "run.log").read_text(errors="replace")
             # A build that failed ran no test, whatever its output counts.
-            tests = None if compile_failed(receipt) else count_history.counts(lane_results.counted(log))
+            tests = None if compile_failed(receipt) else \
+                count_history.counts(lane_record.measure(log, directory / "results").counted)
             if tests is not None: receipt["tests"] = tests
             try:
-                status, unmeasured = judge(lane, result, log, extra, args.expect)
+                status, unmeasured = judge(lane, result, log, extra, args.expect, directory / "results")
                 if status == 0 and whole: held_to_history(root, args.lane, lane, receipt)
             except ValueError as error:
                 concluded(2, error=str(error))
@@ -3208,7 +3230,7 @@ def perform(argv, report, *, start_project=None):
             # from a test's failure, and stays a failure. A compileFirst build that failed
             # is already told apart, a status that gives no verdict keeps its meaning, and a failure record in its
             # results is a test's. A command that refused its usage, status 2, already says so apart from a test.
-            before = lane_report.before_tests(log) if status > 0 and status != USAGE and status not in merge_queue.NO_VERDICT \
+            before = lane_report.before_tests(log, directory / "results") if status > 0 and status != USAGE and status not in merge_queue.NO_VERDICT \
                 and not compile_failed(receipt) and not lane_report.records(directory / "results") else None
             if before is not None: status = lane_results.BEFORE_TESTS
             pace = timed["pace"]

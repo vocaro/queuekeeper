@@ -520,6 +520,110 @@ commit. A project can name the release with
 [Renaming or retiring a setting](#renaming-or-retiring-a-setting). A plugin in a project's own folder can add a lane
 key with no declaration in the core; `parse` accepts it once the command has loaded the plugin.
 
+### The lane-result record
+
+A test runner says what it ran in a record (`lane_record.py`), so that its wording is no input to
+the core. Where a lane has records, their counts and failed tests stand whatever its log says of the
+same tests, in the verdict (`cli.judge`), the receipt's `tests`, the count history, a group member's
+counts and the summary that ends `qk run`. What the merge queue and `qk queue result` report they
+read from that summary. `plugins.REPORT_RESULTS` is unchanged: it only prints a runner's per-test
+lines after a lane, and nothing is measured from it.
+
+A record is one JSON file, `lane-results/NAME.json`, in the results folder of one run of one lane
+(`QUEUEKEEPER_RESULTS_DIR`), one for each part its producer counts apart, such as a device or a
+shard. `qk run` empties that folder before the run and brings it back from another Mac, so the
+folder says which run, and which lane of a group, a record belongs to; a nested lane's records come
+up into `results/LANE/` of the lane around it with the rest of its results and count there. Each run also gets a
+token in `QUEUEKEEPER_RUN_TOKEN`, which the record keeps. When the command ends, a record in the
+lane's own `lane-results/` with another run's token, or another group member's, is renamed to
+`NAME.json.stale` and not counted.
+
+| Field | Meaning |
+|---|---|
+| `schema`, `schemaVersion` | `queuekeeper.lane-result` and `1` |
+| `producer`, `part` | Who wrote it, and what it covers. Writing the same pair again replaces the record |
+| `run` | The run's token, or null when the writer was given none |
+| `complete` | Whether every test of the part has its outcome |
+| `incompleteBecause` | Why not, in a few words |
+| `counts` | `passed`, `failed`, `skipped`, `unmeasured`: each test in exactly one, an expected failure as passed. Required when complete |
+| `failures` | `{name, location?}` of failed tests, `location` as `FILE:LINE` |
+| `unmeasuredTests` | `{name, reason?}` of tests left unmeasured |
+| `artifacts` | `{kind, path}` of the raw files the record was read from, each path relative to the results folder |
+| `echoed` | The lines the producer printed that state a count or an outcome the record holds |
+| `wholeLane` | True when every count in the lane's log repeats the records |
+| `repeats` | The runs of a `--repeat` series the record covers |
+| `superseded`, `passed` | Set by the core on a nested lane's records, as below |
+
+Counts are per test execution: a test run three times counts three times, so a record of a series
+sums every run. Where any record of a lane states `repeats`, every one must. A `--repeat N` run is
+a series of N only if the fewest runs any record states, and the log's own series line where there
+is one, is N.
+
+**Nested lanes.** A nested lane's records come up into `results/LANE/` of the lane around it and
+count there. They decide nothing for that lane, whether a failed test, an unmeasured one, an
+incomplete record or one that cannot be read: the nested `qk run` has judged them, and a script may
+tolerate its failure. Only the lane's own records, and the lines of its own log, decide its verdict,
+so a nested test line reporting `Unmeasured:` that reaches the outer log still counts. The summary
+still names nested failures and says a nested record's gap.
+
+A retry replaces what it retried, and a second selection adds to the first. When the same nested lane
+runs again, the records of an earlier run that did not pass are marked `superseded` (kept, under
+`NAME.superseded-ID.json`), and count, fail and leave unmeasured nothing more; only their `echoed`
+lines are still taken out of the outer log. Those of a run that passed stay and count, under
+`NAME.passed-ID.json`, so `qk run --here suites -- A` and then `-- B` sum. A run is marked passed
+when it concludes with status 0, so one that was killed did not pass, and one still running when
+another of the same lane hands up its results is taken as not passed. Other files in `results/LANE/`
+stay. A nested lane's `wholeLane` speaks for its own log only: handed up, it becomes the lines of that
+log that state a count or an outcome, which are taken out of the outer log once each. `wholeLane` is
+read only from the lane's own `results/lane-results/`.
+
+A later field that a reader of version 1 can ignore keeps the version. A change to what a field
+means raises it.
+
+**Reading and writing.** `lane_record.write(producer, part, complete=..., counts=..., ...)` checks
+and writes a record whole, and returns None outside a lane. `lane_record.read(results)` returns the
+valid records and why any other could not be read. `lane_record.measure(log, results)` reads both
+together: `counted`, `unmeasured`, `gaps` and `totals`.
+
+**A producer's obligations.**
+
+1. Write the part's record with `complete=False` before the work it reports on starts, and again
+   with `complete=True` only once every selected test has an outcome. A producer that is killed or
+   stopped between the two leaves the run unmeasured. A run whose collection failed stays
+   incomplete, and says why.
+2. State every test execution in `counts`, and exit nonzero when one failed: the command's status
+   decides a failure. A lane's own record that counts a failure beside its command's exit 0 leaves the
+   run unmeasured, so count a test that a retry within the run passed as passed.
+3. List in `echoed` each line it printed that states a count or an outcome the record holds,
+   exactly as printed. Where it streams a whole tool's output, so that the log's totals are the
+   record's, set `wholeLane` instead. A lane holding such a record reads no count from its log, so
+   every runner in it must write records. Lines are matched whole, leading and trailing spaces
+   aside: a wrapper that prefixes a producer's lines, such as with a time or a device name, defeats
+   the match and counts them twice.
+4. Translate its own platform's files into the record. Keep them as they are, and name them under
+   `artifacts`.
+5. Write into the environment's results folder, with the environment's token.
+
+**Precedence.** For each lane, and each member of a group:
+
+| What the results folder holds | What is counted |
+|---|---|
+| Records | Their counts, plus what the log counts once each `echoed` line is taken out, so that another runner in the same lane still counts. With `wholeLane`, their counts alone |
+| No record | The log alone (`lane_results`), with the per-device results and failure records as before: older runs, a tool run directly, and projects with no platform plugin |
+
+A test the log itself reports unmeasured leaves the run unmeasured, record or none.
+
+**Partial evidence.** A run whose command ended 0 is unmeasured (exit 3), never passed, when a
+record of the lane's own is incomplete, counts or names an unmeasured or a failed test, or cannot be
+read (malformed, over 4 MiB, or another schema version). A failed command stays failed. Each reason
+is printed as an `Unmeasured:` line, and the summary says `incomplete evidence:`. An unreadable
+record counts nothing, and the log is counted beside it. A missing record says nothing: the lane is read from its
+log, which is why the incomplete record is written first. A record of another run is as if absent.
+
+**Testing a producer.** `tests/test_support/lane_record_contract.py` holds the contract: mix
+`ProducerContract` into a `TestCase` and give `produce(scenario, results, say)`, which drives the
+producer on stand-ins. `tests/core/test_lane_record.py` runs it against a synthetic one.
+
 ## The merge queue
 
 How the worker in `merge_queue.py` runs a round, settles a failure, pushes and recovers. The user

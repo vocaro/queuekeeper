@@ -30,8 +30,8 @@ import threading
 import time
 import unittest
 
-from . import function_map, function_recorder, git_state, lane_results, lane_timing, plugins, processes, resources, \
-    progress, run_progress, shims
+from . import function_map, function_recorder, git_state, lane_record, lane_results, lane_timing, plugins, processes, \
+    resources, progress, run_progress, shims
 
 # Lines of a failed lane's log printed under its result.
 TAIL = 40
@@ -48,7 +48,7 @@ NO_TESTS = 5
 PROCESS_LIMIT = 1800
 # The variable that gives a lane's command the absolute path of its results/ directory, which `qk run` empties
 # before each run and brings back from another Mac.
-RESULTS_VARIABLE = "QUEUEKEEPER_RESULTS_DIR"
+RESULTS_VARIABLE = lane_record.RESULTS_VARIABLE
 LANE_VARIABLE = "QUEUEKEEPER_LANE"
 # Set in each test process qk unittest starts, so that a suite's shared setup can tell that run from a bare `python3 -m
 # unittest`, which takes no slot (tests/host_isolation.py, vocaro/queuekeeper#36).
@@ -112,27 +112,42 @@ def results_environment(directory, base=None, *, lane=None):
     """Give a lane's command its results directory, made if missing, and its configured name when known."""
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    environment = {**(os.environ if base is None else base), RESULTS_VARIABLE: str(directory)}
+    environment = {**(os.environ if base is None else base), RESULTS_VARIABLE: str(directory),
+                   lane_record.RUN_VARIABLE: lane_record.run_token()}
     if lane is not None:
         environment[LANE_VARIABLE] = lane
     return environment
 
 
-def hand_up(results, lane, environment=None):
+def hand_up(results, lane, environment=None, logs=None, outcome_lines=None):
     """Copy a nested lane's results/ into results/LANE/ of the lane it runs inside, which RESULTS_VARIABLE
     names in environment (os.environ), and return that folder, or None when there is nothing to copy or
     no lane outside it. A gate whose script runs `qk run --here suites` then brings the suites' lanes'
     results, such as each iOS shard's per-test lines, back with its own dispatch from another Mac and
-    keeps them by commit with its receipt."""
+    keeps them by commit with its receipt.
+
+    A retry of a nested lane replaces it: the lane-result records in results/LANE/ of an earlier run that did not pass
+    are superseded, and those of one that passed stay (lane_record.supersede), as its other files do. logs names each folder of results ("" for results itself, a
+    group's lane's name for its own) with the log it was printed in, of which outcome_lines gives what a record for
+    the whole lane accounts for in the outer log (lane_record.nested_whole_lane)."""
     outer = (os.environ if environment is None else environment).get(RESULTS_VARIABLE)
     if not outer: return None
     results, outer = Path(results).resolve(), Path(outer).resolve()
     # A lane's own results/, or one inside them, is not another lane's to copy into.
     if outer == results or results in outer.parents or outer in results.parents: return None
+    target = outer / lane
     try:
+        if target.is_dir(): lane_record.supersede(target)
         if not results.is_dir() or not any(results.iterdir()): return None
-        target = outer / lane
         shutil.copytree(results, target, symlinks=True, dirs_exist_ok=True)
+        new = [target / path.relative_to(results)
+               for path in sorted(results.rglob(f"{lane_record.FOLDER}/*.json"))]
+        lane_record.handed_up(new)
+        for folder, log in (logs or {}).items():
+            own = [path for path in new if path.parent == target / folder / lane_record.FOLDER]
+            if not own: continue
+            said = outcome_lines(log.read_text(errors="replace")) if log.is_file() else []
+            lane_record.nested_whole_lane(own, said)
     except OSError as error:
         print(f"queuekeeper: {lane}'s results were not copied into {outer}: {error}", file=sys.stderr, flush=True)
         return None
@@ -210,7 +225,7 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
         its log counts, so that its counts read from its files wherever they are copied."""
         seconds = round(time.monotonic() - began)
         output = log.read_text(errors="replace") if log.exists() else ""
-        found = lane_results.counted(output)
+        found = lane_record.measure(output, None if results_directory is None else results_directory / name).counted
         result = {"status": status, "outcome": verdict, "seconds": seconds, "log": str(log),
                   "executedTests": None if found is None else found[0] - found[1],
                   "skippedTests": None if found is None else found[1], **({"error": detail} if detail else {}),
@@ -244,16 +259,21 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
         timed, notice = pace(name, lane) if pace is not None else None, None
         screen_after = None
         try:
-            status = processes.run(lane["command"], cwd=root, log_path=log,
-                                   timeout=lane.get("timeout", processes.DEFAULT_LIMIT),
-                                   on_stop=on_stop, cancel=cut, pace=timed if timed is not None and timed.active() else None,
-                                   **({"stop_when": stop_when} if stop_when is not None else {}),
-                                   stall=stall_policy(name, lane) if stall_policy else lane.get("stall"),
-                                   progress_path=(results_directory / name / "progress.json"
-                                      if results_directory is not None else log.with_suffix(".progress.json"))
-                                      if "stall" in lane else None,
-                                   env=shims.environment(results_environment(results_directory / name, lane=name)
-                                       if results_directory is not None else os.environ, root))
+            env = shims.environment(results_environment(results_directory / name, lane=name)
+                                    if results_directory is not None else os.environ, root)
+            try:
+                status = processes.run(lane["command"], cwd=root, log_path=log,
+                                       timeout=lane.get("timeout", processes.DEFAULT_LIMIT),
+                                       on_stop=on_stop, cancel=cut,
+                                       pace=timed if timed is not None and timed.active() else None,
+                                       **({"stop_when": stop_when} if stop_when is not None else {}),
+                                       stall=stall_policy(name, lane) if stall_policy else lane.get("stall"),
+                                       progress_path=(results_directory / name / "progress.json"
+                                          if results_directory is not None else log.with_suffix(".progress.json"))
+                                          if "stall" in lane else None,
+                                       env=env)
+            finally:
+                if results_directory is not None: lane_record.settle(env)
             # A member that ended by itself past its own target warns, as it would alone (vocaro/queuekeeper#367).
             if timed is not None: timed.said_ended(log)
             status = judge(name, lane, status, log.read_text(errors="replace"))
