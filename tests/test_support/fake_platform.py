@@ -2,6 +2,8 @@
 Android."""
 from queuekeeper_mobile import platforms
 
+USES = ("queuekeeper_mobile",)
+
 
 class Fake(platforms.Platform):
     """A platform whose physical devices are named FAKE-N and whose simulators sim:N, case and all."""

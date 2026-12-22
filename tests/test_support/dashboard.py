@@ -25,6 +25,8 @@ from queuekeeper_dashboard.panels import farm, history, home, logs, queue
 READ_DEVICES = farm.read_devices
 from test_support import queue as test_merge_queue
 
+USES = ("queuekeeper_dashboard",)
+
 HOSTS = {"schemaVersion": 1, "hosts": [
     {"name": "this Mac (desk)", "role": "here", "state": "observed", "reasons": [], "limits": {"slots": 3, "slotsMax": 7},
      "slots": [{"slot": 0, "holder": "a"}, {"slot": 1, "holder": "b"}, {"slot": 2, "holder": None}],

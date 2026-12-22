@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from queuekeeper_apple.simulators import speech
 
 API_VERSION = int(os.environ.get("FAKE_RUNNER_API", "1"))
+USES = ("queuekeeper_apple",)
 OUTCOMES = ("captured", "failed", "unmeasured", "canceled")
 # Between the mute hold's readings, in place of hold_mute's second: a stand-in's volume settles at once, so the
 # pause shows nothing, and test_speech checks hold_mute's own pacing against a clock of its own (vocaro/queuekeeper#639).

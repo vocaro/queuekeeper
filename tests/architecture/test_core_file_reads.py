@@ -18,6 +18,8 @@ from queuekeeper import events, visibility
 from queuekeeper_dashboard.panels import queue
 from queuekeeper_notify import deliver
 
+USES = ("queuekeeper_dashboard", "queuekeeper_notify")
+
 ROOT = Path(__file__).resolve().parents[2]
 UIS = ("queuekeeper_dashboard", "queuekeeper_mcp", "queuekeeper_notify", "queuekeeper_watch")
 # The core's records in a queue's folder, each with the view a UI reads it through. entries is a folder of them.

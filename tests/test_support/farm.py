@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 from queuekeeper import farm, offload_host, remote
 
+USES = ()
+
 
 def mac(host, name=None, state=farm.ACTIVE):
     """A farm Mac reached at the SSH destination host, named name, else host."""

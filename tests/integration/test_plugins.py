@@ -16,6 +16,8 @@ from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and
 
 from queuekeeper import offload_host, plugins, remote
 
+USES = ("queuekeeper_android",)   # reads its REQUIRES beside Apple's, registering nothing
+
 # What each stand-in plugin's register appends its own name to.
 REGISTERED = []
 

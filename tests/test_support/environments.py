@@ -10,6 +10,8 @@ from unittest.mock import Mock, patch
 
 from queuekeeper import farm, offload_host as host, resources
 
+USES = ()
+
 
 CONTRACT = {"version": 1, "os": "macos-15.4", "toolchain": "xcode-16.3", "runnerProtocol": 1,
             "network": "none", "gui": False}

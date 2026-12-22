@@ -7,6 +7,8 @@ code; use the supported alternative the failure names.
 """
 from test_support.boundaries import CLI, LOADER, PRIVATE, Listed
 
+USES = ()
+
 ALLOWED = (
     Listed(CLI, "queuekeeper.isolated_execution", "queuekeeper.cli",
            "guest_main is the process entry inside a provider-owned identity: it runs the lane through cli.main"),
@@ -36,5 +38,4 @@ TEMPORARY = (
            "loads the clean-user provider by file", "#611"),
     Listed(LOADER, "queuekeeper.isolated_execution", "import_module in provider_for",
            "imports the Tart provider by a computed name", "#611"),
-
 )

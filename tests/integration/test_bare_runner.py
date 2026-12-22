@@ -15,6 +15,8 @@ import host_isolation  # first, as every test module
 
 from queuekeeper import cli, plugins, resources
 
+USES = ("queuekeeper_apple", "queuekeeper_unity")   # their runners' names, registered by the one test that reads them
+
 # A suite of one test, which passes only inside an admission.
 INSIDE = ("import os, unittest\n"
           "class T(unittest.TestCase):\n"
