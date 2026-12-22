@@ -2469,12 +2469,15 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   in this logs folder is unmeasured (exit 3) and is left unpacked. A new `Tests-Removed` trailer
   naming the configured lane or `*` permits an intentional drop. A changed selection, such as
   a different scheme or test filter, learns its own reference.
-  A filter whose every `-only-testing:` names one test (`TARGET/CLASS/method()`) and names fewer tests
-  than `--shards` shares the listed tests among that many members, at least one; the others run
-  nothing and pass with no tests. If the listing holds fewer tests than the filter names, or a filter
-  names a class, suite or bundle and the listing is shorter than the shards, a short listing
-  cannot be told from a short filter: the run is unmeasured (exit 3) and the lane's summary quotes
-  the reason on an `Unmeasured:` line in place of `no test counts in its log`. A `-only-testing:` selector
+  When every `-only-testing:` names a method, each distinct method must appear exactly once in
+  the nonempty listing, with no other tests. A mismatch leaves the run unmeasured (exit 3) before
+  any shard runs, even if the listing has enough tests to fill all shards. The lane's summary
+  quotes the reason on an `Unmeasured:` line and names a missing method when there is one.
+  Queuekeeper keeps suites together when that fills the shards. Otherwise it spreads the named
+  methods across members, using at most one member per method. For example, two methods from
+  the same suite with `--shards 3` run on two members of each device and the third runs nothing.
+  For a whole run or a filter naming a class, suite or bundle, a listing shorter than the shard
+  count or an empty shard still makes the run unmeasured. A `-only-testing:` selector
   that no listing could match, one that is empty, has an empty part between slashes or has unbalanced
   parentheses, is refused as a usage error (exit 2) before any build, when `--shards` is given. A selector must
   match the identifier `xcodebuild test-without-building -enumerate-tests` lists, such as

@@ -35,8 +35,9 @@ share Swift Testing suites between clones (Xcode 27.2, 2026-11-05), so a suite o
 take turns with every other at each await. The tests are listed once, with
 `xcodebuild test-without-building -enumerate-tests` and the run's own -only-testing and -skip-testing,
 and packed by class or suite into the shards, longest first by the seconds the last run's result
-bundles gave each, kept in the logs folder; each member then runs its share, with parallel testing
-off, by -only-testing. The device's line adds up its shards.
+bundles gave each, kept in the logs folder. When explicitly selected methods would leave a shard
+empty, they are packed individually. Each member runs its share with parallel testing off, by
+-only-testing. The device's line adds up its shards.
 
 With --build-only it builds and tests nothing: it takes the first device's member without erasing or
 booting it, only to name the build's destination, and returns it once the build ends. A gate can then
@@ -376,21 +377,30 @@ def unit(identifier):
     return "/".join(identifier.split("/")[:2])
 
 
-def packed(tests, partial, seconds, count):
-    """count lists of -only-testing arguments, longest first into the one with least: each unit whole, unless
-    the run left some of its tests out, when its tests one by one. A unit with no recorded seconds counts
-    the median of those that have one (queuekeeper_mobile.shards)."""
+def packed(tests, partial, seconds, count, *, explicit):
+    """Pack suites by time, passing individual selectors for partial suites and explicit methods.
+    Only a verified method filter may split a suite across members or use fewer members."""
     units = {}
     for test in tests: units.setdefault(unit(test), []).append(test)
-    return [[argument for name in names for argument in (
-        [f"-only-testing:{test}" for test in units[name]] if name in partial else [f"-only-testing:{name}"])]
-        for names in shards.packed(units, seconds, count)]
+    shares = shards.packed(units, seconds, count)
+    if explicit and not all(shares):
+        # A suite's time says nothing about the relative cost of its individual methods.
+        return [[f"-only-testing:{test}" for test in share]
+                for share in shards.packed(tests, {}, min(count, len(tests)))]
+    return [[f"-only-testing:{test}" for name in share
+             for test in (units[name] if explicit or name in partial else [name])] for share in shares]
 
 
-def implausible_listing(tests, count):
-    """Why a listing cannot be shared among count shards, or None. Too few entries to give each shard one, or an
-    identifier that names a bundle, not a test, would run more than the run's selection (vocaro/queuekeeper#504)."""
-    if len(tests) < count:
+def implausible_listing(tests, count, named):
+    """Why a nonempty listing cannot be shared, or None. Only an exact method selection can justify
+    using fewer shards. Check every method even when the listing fills the shards (vocaro/queuekeeper#549)."""
+    if named:
+        if missing := named.difference(tests):
+            return (f"the filter names {len(named)} tests, but the listing holds {len(tests)}"
+                    f" and omits {min(missing)}")
+        if len(tests) != len(named):
+            return f"the filter names {len(named)} tests, but the listing holds {len(tests)}"
+    elif len(tests) < count:
         return f"the listing holds {len(tests)} tests, fewer than the {count} shards"
     bundles = [test for test in tests if "/" not in test]
     if bundles:
@@ -398,25 +408,14 @@ def implausible_listing(tests, count):
     return None
 
 
-def named_tests(arguments):
-    """How many tests the run's -only-testing arguments name, when each names one test (Bundle/Suite/test), or None:
-    a bundle, a class or a suite can hold any number, and no argument names none."""
-    only = list(dict.fromkeys(argument.split(":", 1)[1] for argument in arguments
-                              if argument.startswith("-only-testing:")))
-    return len(only) if only and all(len(name.split("/")) >= 3 for name in only) else None
-
-
-def sharing(tests, shards, named):
-    """(the shards the listing is shared among, why it cannot be shared). A listing shorter than the shards is a
-    short filter, which gives each test its own shard, when the filter names that many tests and each names one.
-    A listing shorter than the filter names cannot be told from one that left a test out, as a parameterized
-    test's may be, so it is no ground to run (vocaro/queuekeeper#549)."""
-    if tests and named is not None and len(tests) < shards:
-        if len(tests) < named:
-            return shards, (f"the filter names {named} tests, but the listing holds {len(tests)}: a short listing "
-                            "cannot be told from a short filter, and a test the listing leaves out would not run")
-        shards = len(tests)
-    return shards, implausible_listing(tests, shards)
+def named_tests(arguments, tests):
+    """Distinct -only-testing methods, or None for a selection that can match any number of tests."""
+    only = {argument.split(":", 1)[1] for argument in arguments if argument.startswith("-only-testing:")}
+    if not only or any(name.count("/") < 2 for name in only): return None
+    # A nested suite also has at least three parts. Its listed tests identify it as a suite.
+    prefixes = tuple(name + "/" for name in only)
+    if any(test.startswith(prefixes) for test in tests if test.count("/") > 2): return None
+    return only
 
 
 class ListingHistory:
@@ -887,7 +886,8 @@ class Run(RunBase):
         self.shards = {}
         self.listing_history = self.listing_problem = None
         self.listing_verified = False
-        self.sharing = getattr(args, "shards", None)
+        self.shares = []
+        self.named_methods = None
         # A shard can boot and list during later takes, but a failed take must leave every shard untested.
         self.takes_done, self.take_failed = threading.Event(), threading.Event()
         self.release_unconfirmed = False
@@ -1192,7 +1192,9 @@ class Run(RunBase):
                 self.finish(kind, status, f"{counted}; {detail}", log, seconds)
             raise cleanup
         if selection is not None:
-            with self.lock: self.seconds.update(suite_seconds(bundle, record))
+            # A shard running only named methods cannot supply a whole suite's time.
+            if not self.named_methods:
+                with self.lock: self.seconds.update(suite_seconds(bundle, record))
             # Not "Executed N tests", which a lane would count beside the device's own total.
             self.say(f"SHARD {kind}: status {status}, ran {executed} tests" + (f", {skipped} skipped" if skipped else "")
                      + f" in {seconds}s; log: {log}")
@@ -1263,16 +1265,21 @@ class Run(RunBase):
                         data, enabled, disabled = {}, [], set()
                         break
                     time.sleep(0.5)
-            self.listing = enabled, {unit(test) for test in disabled}
+            partial = {unit(test) for test in disabled}
+            self.listing = enabled, partial
             if self.args.shards:
                 self.say(f"LISTED {len(enabled)} tests to share among {self.args.shards} members of each device; "
                          f"log: {log}")
                 if enabled:
-                    self.sharing, problem = sharing(enabled, self.args.shards, named_tests(self.args.passed))
+                    self.named_methods = named_tests(self.args.passed, enabled)
+                    problem = implausible_listing(enabled, self.args.shards, self.named_methods)
                     self.listing_problem = problem or self.listing_history.shortfall(len(enabled))
-                    if self.sharing < self.args.shards and not self.listing_problem:
-                        self.say(f"LISTED {len(enabled)} tests, as many as the filter names: "
-                                 f"sharing them among {self.sharing} of the {self.args.shards} members")
+                    if not self.listing_problem:
+                        self.shares = packed(enabled, partial, self.read_timings(SHARD_TIMINGS),
+                                             self.args.shards, explicit=bool(self.named_methods))
+                        if len(self.shares) < self.args.shards:
+                            self.say(f"LISTED {len(enabled)} tests, as many as the filter names: "
+                                     f"sharing them among {len(self.shares)} of the {self.args.shards} members")
                 elif isinstance(data.get("values"), list) and not data.get("errors"):
                     if why := self.listing_history.shortfall(0):
                         # Nothing can start on this listing. Wait for Xcode to distinguish a successful
@@ -1336,7 +1343,7 @@ class Run(RunBase):
         if xctestrun is None: return record((1, 0, 0, [], "not tested: the build failed"))
         if self.take_failed.is_set(): return
         listing = time.monotonic()
-        tests, partial = self.listed(device, xctestrun)
+        tests, _ = self.listed(device, xctestrun)
         listed = time.monotonic()
         self.takes_done.wait()
         if self.take_failed.is_set(): return
@@ -1347,15 +1354,13 @@ class Run(RunBase):
             self.say(f"LISTING {label}: {why}; the run is unmeasured, not packed")
             return record((lane_results.UNMEASURED, 0, 0, [], f"{label}: {why}"))
         if not tests: return record((1, 0, 0, [], "no tests were listed"))
-        seconds = self.read_timings(SHARD_TIMINGS)
-        if number >= self.sharing:
+        if number >= len(self.shares):
             self.say(f"SHARD {label}: the filter names no test for it; it runs none")
             return record((0, 0, 0, [], None))
-        shares = packed(tests, partial, seconds, self.sharing)
-        if not shares[number]:
+        if not self.shares[number]:
             self.say(f"SHARD {label}: no tests to run; the shard is unmeasured")
             return record((lane_results.UNMEASURED, 0, 0, [], f"{label} had no tests to run"))
-        record(self.test(label, device, xctestrun, shares[number]))
+        record(self.test(label, device, xctestrun, self.shares[number]))
 
     def shards_finished(self, kind):
         labels = [label for _, label, _ in shards.parts([kind], shard_count=self.args.shards)]

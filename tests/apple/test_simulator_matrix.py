@@ -2099,6 +2099,55 @@ class SimulatorMatrixTests(unittest.TestCase):
         self.assertNotIn("Unmeasured:", output)
         self.assert_every_device_returned()
 
+    def test_explicit_methods_of_one_suite_fill_separate_shards_on_each_device(self):
+        methods = ["T/A/testA()", "T/A/testValue(_:)"]
+        selectors = [f"-only-testing:{test}" for test in methods]
+        for count in (2, 3):
+            with self.subTest(shards=count):
+                status, output = self.run_matrix("--shards", str(count), "--", *selectors, selectors[0],
+                                                 "-skip-testing:T/B", FAKE_TESTS=json.dumps(methods + ["T/B/other()"]))
+                self.assertEqual(status, 0, output)
+                self.assertEqual(lane_results.executed_tests(output), 4, output)
+                by_kind = {}
+                for call in self.shard_runs():
+                    udid = call[call.index("-destination") + 1].split("id=")[1]
+                    kind = self.devices_by_udid()[udid]
+                    self.assertIn("-skip-testing:T/B", call)
+                    by_kind.setdefault(kind, []).append([a for a in call if a.startswith("-only-testing:")])
+                self.assertEqual(len(by_kind), 2)
+                for runs in by_kind.values():
+                    self.assertEqual(sorted(runs), [[selector] for selector in selectors])
+                self.assert_every_device_returned()
+                (self.state / "xcodebuild.log").unlink()
+
+    def test_a_missing_method_is_unmeasured_even_when_the_listing_fills_the_shards(self):
+        selectors = ["-only-testing:T/A/testA()", "-only-testing:T/B/testC()", "-only-testing:T/A/missing(_:)"]
+        for listed in (self.SHARDED, [*self.SHARDED, "T/B/testC()"]):
+            # A duplicate in the listing can even bring its length up to the number of selectors.
+            with self.subTest(listed=listed):
+                status, output = self.run_matrix("--shards", "2", "--", *selectors, FAKE_TESTS=json.dumps(listed))
+                self.assertEqual(status, lane_results.UNMEASURED, output)
+                self.assertEqual(self.shard_runs(), [])
+                reasons = lane_results.unmeasured_reasons(output)
+                self.assertEqual(len(reasons), 1, output)
+                self.assertIn("the filter names 3 tests", reasons[0])
+                self.assertIn("T/A/missing(_:)", reasons[0])
+                self.assertFalse(list((self.root / ".build/simulator-tests/logs/shard-listings").glob("*.json")))
+                self.assert_every_device_returned()
+
+    def test_only_an_exact_method_filter_can_split_a_suite(self):
+        methods = ["T/A/Nested/testA()", "T/A/Nested/testB()", "T/A/testC"]
+        self.assertIsNone(matrix.named_tests(["-only-testing:T/A/Nested"], methods[:2]))
+        selectors = [f"-only-testing:{test}" for test in methods]
+        named = matrix.named_tests(selectors, methods)
+        self.assertEqual(named, set(methods))
+        self.assertIsNone(matrix.implausible_listing(methods, 2, named))
+        self.assertIn("omits T/A/testC", matrix.implausible_listing([*methods[:2], "T/A/other()"], 2, named))
+        self.assertIn("listing holds 4", matrix.implausible_listing([*methods, "T/A/other()"], 2, named))
+        shares = matrix.packed(methods, set(), {"T/A": 10}, 2, explicit=True)
+        self.assertEqual(sorted(map(len, shares)), [1, 2])
+        self.assertCountEqual([selector for share in shares for selector in share], selectors)
+
     def test_a_listing_shorter_than_its_filter_names_is_unmeasured_and_says_why(self):
         # Two selectors, one listed test: a listing that left one out cannot be told from a filter naming one twice.
         status, output = self.run_matrix("--shards", "2", "--", "-only-testing:T/A/testA()",
