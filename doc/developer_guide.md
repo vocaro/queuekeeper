@@ -3550,7 +3550,7 @@ and the emulator's AVD creation and first boot.
   refuses unless the entry is at the caller's revision (and, for an update or release, still the
   caller's), and replaces the file whole without touching other entries. The lock covers one change,
   never a reservation. Scripts use `devices.Record()` and its `reserve`, `update`, `release` and
-  `recover`.
+  `recover`; a plugin or client uses the [reservation operations](#reservation-operations) as well.
 - **An entry records** the device and owner, its revision, its state (reserved, testing or released),
   whether a run is active and the process whose end ends it (`hostProcessIdentifier` and start time),
   the purpose and expected release, original settings and what to preserve, launched apps, and at
@@ -3577,6 +3577,43 @@ and the emulator's AVD creation and first boot.
   `importedVersions`, and two holds of one device leave it uncertain.
 - `python3 -m queuekeeper_mobile.devices` finds its module only in a process `qk` started, which is why
   recovery messages print the full `bin/qk --project` form.
+
+#### Reservation operations
+
+`queuekeeper_mac_desktop.reservations.Record` is the record every client changes. Code outside that
+module uses only these public names; the underscore names beside them remain until
+vocaro/queuekeeper#622 has moved the clients.
+
+A revision is an entry's own, 0 for no entry. An operation that names one raises `Stale`, a
+`Refused`, when the entry has moved on, and writes nothing. `Refused` also covers a record that
+cannot be read and every ownership or state refusal; a lock that stays held for the record's
+`timeout` (30 s) raises `TimeoutError`; a file the system will not let it read or write raises
+`OSError`.
+
+| Operation | Revision | What it does |
+| --- | --- | --- |
+| `load()`, `entry(key)` | none | Read without the lock: every write replaces the file whole. |
+| `reserve`, `update`, `record_window`, `release`, `recover`, `claim_recovery`, `recovery_failed` | required | The named changes, each with its own checks: `update` and `release` require the caller to own the entry, `record_window` to hold the foreground, and `recovery_failed` to hold the entry's recovery claim. |
+| `modify(key, revision, change)` | required | Any other change of one entry. `change(entry, record)` returns the entry to write or raises; it checks ownership with `require_owner(key, entry, owner)`. |
+| `locked()` | none | Holds the lock while the caller reads with `load()` and acts, writing nothing. It is not reentrant. |
+| `transaction()` | each changed entry advances its own | Yields `(record, write)`, read under the lock, for bookkeeping that spans entries or is kept beside them. Only `write()` writes, and it refuses a changed or removed entry whose revision did not advance. |
+| `join`, `leave`, `waiting(record, key)` | none | The line for an entry, which changes no entry's revision. |
+
+`condition(entry)`, `identity(entry)` and `running(entry)` read an entry, and `held_by(entry, owner)`
+says whether a session holds it. A subclass for entries of its own kinds overrides `check_device`,
+`check_placement`, `check_elsewhere` (called before the lock) and `classify` (the entry each change
+writes).
+
+The lock and the replacement are the host program's `offload_host.record_lock(path=None,
+timeout=None, busy=None)` and `replace_record(record, path=None)`, which `Record` calls with its own
+path and timeout. The standalone simulator reaper (`queuekeeper_apple/simulators/reap_host.py`) uses
+them with `device_record_whole()`: it takes `record_lock()`, reads the record, compares each entry's
+`revision` with the one it judged, advances it in each entry it changes, logs, and only then calls
+`replace_record(record)`. These raise `ReapProblem` for an unreadable record or a lock held for
+`REAP_LOCK_SECONDS` (5 s), and check no ownership: the reaper's own checks do.
+`tests/mac_desktop/test_reservations.py` runs one set of contract cases against both. They differ
+where their callers do: the host program reads a missing record without `about` and `imports`, and
+does not refuse a path that a restart empties.
 
 ### Bounded runs and device identities
 

@@ -4875,10 +4875,9 @@ def device_record_whole():
     return record
 
 
-def replace_record(record):
-    """Write the record whole, as devices.Record._replace does, which this file cannot import: its revision
-    one higher, staged beside it, synced, and moved into place."""
-    path = record_path()
+def replace_record(record, path=None):
+    """Replace the record whole, under record_lock, its revision one higher."""
+    path = path or record_path()
     record["revision"] = record.get("revision", 0) + 1
     record["updatedAt"] = datetime.now(timezone.utc).isoformat()
     staged = None
@@ -4900,12 +4899,13 @@ def replace_record(record):
 
 
 @contextlib.contextmanager
-def record_lock():
-    """The lock each change of the device record takes (devices.Record), held only for the last check
-    and the start of a stop, so that no reservation lands between them."""
-    path = record_path()
+def record_lock(path=None, timeout=None, busy=None):
+    """One change's lock; busy(lock, timeout) makes a timeout's refusal."""
+    path = path or record_path()
+    timeout = REAP_LOCK_SECONDS if timeout is None else timeout
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    lock = path.with_name(path.name + ".lock")
+    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         began = time.monotonic()
         while True:
@@ -4913,8 +4913,9 @@ def record_lock():
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if time.monotonic() - began >= REAP_LOCK_SECONDS:
-                    raise ReapProblem(f"the device record stayed locked for {REAP_LOCK_SECONDS}s") from None
+                if time.monotonic() - began >= timeout:
+                    raise (busy(lock, timeout) if busy else
+                           ReapProblem(f"the device record stayed locked for {timeout}s")) from None
                 time.sleep(0.02)
         yield
     finally:
