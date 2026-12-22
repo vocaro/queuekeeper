@@ -1,31 +1,10 @@
-import contextlib
-
-
 from datetime import datetime, timedelta, timezone
-
-
-import fcntl
-
-
-from io import StringIO
-
-
-import json
 
 
 import os
 
 
 from pathlib import Path
-
-
-import pwd
-
-
-import re
-
-
-import signal
 
 
 import subprocess
@@ -37,28 +16,6 @@ import sys
 import tempfile
 
 
-import threading
-
-
-import time
-
-
-import unittest
-
-
-from unittest.mock import patch
-
-
-SOURCE = Path(__file__).resolve().parents[2] / "src/python"
-
-
-from queuekeeper import cli, resources
-
-
-from queuekeeper_apple import device_notifications
-from queuekeeper_mobile import devices
-
-
 from queuekeeper_mac_desktop import reservations
 
 
@@ -68,9 +25,6 @@ import host_isolation
 from host_isolation import stretched
 
 
-from queuekeeper.resources import process_start
-
-
 PHONE = "00008130-001A2C3E0C38001C"
 
 
@@ -78,38 +32,6 @@ TABLET = "00008103-000E4C1A3E90801E"
 
 
 DUO = "5B0E6C51-2D3A-4F7B-9C1E-0A4B8D2F6E13"
-
-
-SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-
-
-DENY_PS = '(version 1)(allow default)(deny process-exec (literal "/bin/ps"))'
-
-
-PROBE = ("import json, sys; entry = json.load(open(sys.argv[1]))['devices'][sys.argv[2]]; "
-         "open(sys.argv[3], 'w').write(json.dumps(entry))")
-
-
-WRITER = r"""
-import contextlib, sys, time
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from queuekeeper_mobile import devices
-path, key, ready, count, mode, release_by, window, wait = sys.argv[2:10]
-record = devices.Record(path, timeout=float(wait))
-if mode == "unlocked":
-    record._exclusive = contextlib.nullcontext
-load = record.load
-def composing():
-    value = load()
-    time.sleep(float(window))
-    return value
-record.load = composing
-Path(ready, key).touch()
-while len(list(Path(ready).iterdir())) < int(count):
-    time.sleep(0.005)
-record.reserve(key, owner=key, revision=0, purpose="concurrent claim", release_by=release_by)
-"""
 
 
 def later(minutes=30):
@@ -137,7 +59,7 @@ class Later(datetime):
 def scratch():
     """A test directory outside /private/tmp, which the record refuses, even when TMPDIR is there."""
     base = Path(tempfile.gettempdir())
-    if devices.restart_emptied(base):
+    if reservations.restart_emptied(base):
         if sys.platform == "darwin":
             base = Path(subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip())
         else:
@@ -217,7 +139,7 @@ def run_printed(command):
         host_isolation.executable(root / "old/python3", "#!/bin/sh\necho 'python3: older than qk needs' >&2\nexit 2\n")
         host_isolation.executable(root / "tools/ssh", "#!/bin/sh\nfor last; do :; done\n"
                                   f'PATH={root / "old"}:/usr/bin:/bin SHELL=/bin/zsh exec /bin/sh -c "$last"\n')
-        environment = host_isolation.reduced({devices.OVERRIDE: str(root / "device-handoff.json")}, HOME=str(root / "home"),
+        environment = host_isolation.reduced({reservations.OVERRIDE: str(root / "device-handoff.json")}, HOME=str(root / "home"),
                                              PATH=f"{root / 'new'}:{root / 'tools'}:/usr/bin:/bin")
         return subprocess.run(["/bin/sh", "-c", command], cwd=root / "elsewhere", env=environment,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=stretched(120))

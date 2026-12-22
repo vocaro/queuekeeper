@@ -4,8 +4,8 @@ entry. `qk devices` is the record's command line (queuekeeper_mac_desktop.reserv
 to); `python3 -m queuekeeper_apple.devices` still runs it, for a Mac that sends work with an earlier toolkit's
 command (offload_host.defer_devices)."""
 from queuekeeper_mobile.devices import *  # noqa: F401,F403
-from queuekeeper_mobile.devices import _owned, main  # noqa: F401
-from queuekeeper_mobile.devices import FOREGROUND, Refused, now, process_start
+from queuekeeper_mobile.devices import main  # noqa: F401
+from queuekeeper_mobile.devices import FOREGROUND, Refused, now, process_start, require_owner
 from .apple_platform import NAMED_PHYSICAL, PAIRED, PHYSICAL, SIGNING, UDID  # noqa: F401 -- switches it on
 
 
@@ -52,7 +52,7 @@ def restoration_recovered(record, key, *, owner, revision, by):
         raise ValueError("the recovery records who restored VoiceOver")
 
     def change(current, _record):
-        _owned(key, current, owner)
+        require_owner(key, current, owner)
         problem = unrecoverable_restoration(current)
         if problem:
             raise Refused(f"{key} cannot be recovered by its run: {problem}. Nothing was changed")
@@ -60,7 +60,7 @@ def restoration_recovered(record, key, *, owner, revision, by):
         entry["voiceOverRestoration"] = {**current["voiceOverRestoration"], "verified": True, "recoveredBy": by,
                                          "at": now(), "original": current["voiceOverOriginal"]["enabled"]}
         return entry
-    return record._change(key, revision, change)
+    return record.modify(key, revision, change)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import processes
+from queuekeeper import offload_host, processes
 from queuekeeper_apple import devices
 from queuekeeper_mac_desktop import reservations
 from queuekeeper_mac_desktop import foreground
@@ -765,10 +765,10 @@ class RecoverRestorationTests(unittest.TestCase):
     def edit(self, **fields):
         """Change the entry's fields in place, at its revision, as no record operation would: the state a guard
         must refuse."""
-        with self.record._exclusive():
+        with self.record.locked():
             value = self.record.load()
             value["devices"][devices.FOREGROUND].update(fields)
-            self.record._replace(value)
+            offload_host.replace_record(value, self.record.path)
 
     def assert_refused_untouched(self, pattern):
         before = self.record.entry(devices.FOREGROUND)

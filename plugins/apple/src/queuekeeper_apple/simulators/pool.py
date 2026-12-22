@@ -980,7 +980,7 @@ class Pool(Holds):
             details[offload_host.TAKEN] = self.name
             if start is not None and (callers := take_callers()): details[device_record.HOLDER_CALLERS] = callers
         entry = self.record.reserve(key, owner=self.owner, revision=revision, device=device, purpose=purpose,
-                                    release_by=self._release_by(), details=details)
+                                    release_by=self.release_by(), details=details)
         return entry["revision"]
 
     def take(self, device_type, runtime, **options):

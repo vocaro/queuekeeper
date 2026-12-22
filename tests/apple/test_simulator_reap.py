@@ -795,7 +795,7 @@ class ReapTests(unittest.TestCase):
                 pool = simulator_pool.Pool("ExampleProject", owner=self.OWNER, record=devices.Record(self.record),
                                            alone=alone)
                 key = f"ExampleProject Duo {2 if alone else 3}"
-                with patch.object(simulator_pool.Pool, "_release_by", staticmethod(lambda: future)):
+                with patch.object(simulator_pool.Pool, "release_by", staticmethod(lambda: future)):
                     pool._reserve(key, "tests", taken=True)
                 entry = devices.Record(self.record).entry(key)
                 self.assertIn(devices.HOLDER, entry)

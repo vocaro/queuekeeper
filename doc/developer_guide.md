@@ -3760,8 +3760,7 @@ and the emulator's AVD creation and first boot.
 #### Reservation operations
 
 `queuekeeper_mac_desktop.reservations.Record` is the record every client changes. Code outside that
-module uses only these public names; the underscore names beside them remain until
-vocaro/queuekeeper#622 has moved the clients.
+module uses only its public names, and `test_queuekeeper_imports` fails on a private one.
 
 A revision is an entry's own, 0 for no entry. An operation that names one raises `Stale`, a
 `Refused`, when the entry has moved on, and writes nothing. `Refused` also covers a record that
@@ -3793,6 +3792,11 @@ them with `device_record_whole()`: it takes `record_lock()`, reads the record, c
 `tests/mac_desktop/test_reservations.py` runs one set of contract cases against both. They differ
 where their callers do: the host program reads a missing record without `about` and `imports`, and
 does not refuse a path that a restart empties.
+
+`tests/mac_desktop/test_reservations.py` also holds the record's own behavior and command line, and
+`tests/mobile/test_device_record.py` what it and its bounded runs do for any mobile platform's devices, over
+the platform in `test_support/fake_platform.py`. `test_portable_device_tests` keeps both free of the Apple and
+Android plugins, whose tests keep what is their own.
 
 ### Bounded runs and device identities
 

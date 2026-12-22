@@ -15,7 +15,7 @@ TAKE_HOLD = timedelta(hours=1)
 class Holds:
     hold_log = None
 
-    def _release_by(self, hold=None):
+    def release_by(self, hold=None):
         """The expected release of a reservation made now, hold from now (by default this pool's own)."""
         return (datetime.now(timezone.utc) + (self.hold if hold is None else hold)).isoformat()
 
@@ -29,7 +29,7 @@ class Holds:
     def extend_hold(self, key, revision, hold=TAKE_HOLD, **more):
         """Move the expected release of this owner's reservation of key, at revision, to hold from now, and log
         it; the new expected release. The caller has checked that the reservation is this owner's and live."""
-        until = self._release_by(hold)
+        until = self.release_by(hold)
         before = self.record.entry(key) or {}
         self.record.update(key, owner=self.owner, revision=revision, expectedReleaseBy=until)
         self.log_hold("extend", key, before, after=until, **more)

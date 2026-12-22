@@ -142,7 +142,7 @@ def _settle(record, key, before, change):
     revision = before.get("revision", 0)
     for _attempt in range(5):
         try:
-            return record._change(key, revision, change)
+            return record.modify(key, revision, change)
         except Stale:
             current = record.entry(key) or {}
             if identity(current) != identity(before): return None

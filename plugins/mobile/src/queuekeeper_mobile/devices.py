@@ -105,7 +105,6 @@ from queuekeeper_mac_desktop.reservations import (
     Refused,
     Stale,
     WindowWait,
-    _owned,
     approval_ended,
     approval_refusal,
     condition,
@@ -115,6 +114,7 @@ from queuekeeper_mac_desktop.reservations import (
     now,
     record_path,
     require_foreground,
+    require_owner,
     require_window,
     restart_emptied,
     running,
@@ -393,12 +393,12 @@ class Record(reservations.Record):
     """The record with what the mobile plugins keep in it: physical devices, which one Mac's record holds for
     both, the line a session waits in for a paired one, and the owner's notifications on it."""
 
-    def _named(self, device):
+    def check_device(self, device):
         if not platforms.known(device) or canonical(device) != device:
             raise ValueError(f"name the device by its canonical {platforms.identifier_names()}, as the platform's own "
                              "tools print it, never a name, 'booted' or a default")
 
-    def _placed(self, key, identifier, record):
+    def check_placement(self, key, identifier, record):
         deferred = record.get(DEFERRED)
         if deferred:
             current = record["devices"].get(key) or {}
@@ -406,19 +406,16 @@ class Record(reservations.Record):
                                         offload_host.physical_device_entry(current)):
                 raise deferred_refusal(deferred, key)
 
-    def _change(self, key, revision, change):
+    def classify(self, current, entry):
         """Classify the device as part of the same write that changes its entry."""
-        def classify(current, record):
-            entry = change(current, record)
-            identifier = entry.get("device")
-            previous = current or {}
-            marker = offload_host.PHYSICAL_DEVICE
-            if physical(identifier) or (identifier == previous.get("device") and previous.get(marker) is True):
-                entry[marker] = True
-            else:
-                entry.pop(marker, None)
-            return entry
-        return super()._change(key, revision, classify)
+        identifier = entry.get("device")
+        previous = current or {}
+        marker = offload_host.PHYSICAL_DEVICE
+        if physical(identifier) or (identifier == previous.get("device") and previous.get(marker) is True):
+            entry[marker] = True
+        else:
+            entry.pop(marker, None)
+        return entry
 
     @staticmethod
     def _take_entry(value, key):
@@ -482,14 +479,14 @@ class Record(reservations.Record):
         json.dumps(value)
 
         def change(current, _record):
-            _owned(key, current, owner)
+            require_owner(key, current, owner)
             entry = {**current, "notifications": {**current.get("notifications", {}), **value}}
             if launched:
                 entry["launchedApps"] = list(dict.fromkeys([*current.get("launchedApps", []), *launched]))
                 opened = list(dict.fromkeys([*entry["notifications"].get("opened", []), *launched]))
                 entry["notifications"] = {**entry["notifications"], "opened": opened}
             return entry
-        return self._change(key, revision, change)
+        return self.modify(key, revision, change)
 
     def notification_setup(self, key, *, by, at, words=None, silence_shortcut=None, restore_shortcut=None):
         """Record the owner's word that he made the notification setup its platform needs on key's device, such as
@@ -497,8 +494,7 @@ class Record(reservations.Record):
         again. A platform that needs none refuses (Platform.setup)."""
         if not by or moment(at) is None or moment(at) > datetime.now(timezone.utc):
             raise ValueError("the setup records who made it and when: a past ISO 8601 time with a time zone")
-        with self._exclusive():
-            record = self.load()
+        with self.transaction() as (record, write):
             entry = record["devices"].get(key) or {}
             if record.get(DEFERRED):
                 raise deferred_refusal(record[DEFERRED], key)
@@ -517,7 +513,7 @@ class Record(reservations.Record):
             setup = {"device": canonical(entry["device"]), "by": by, "at": at,
                      **names, **({"words": words} if words else {})}
             record.setdefault(SETUP, {})[key] = setup
-            self._replace(record)
+            write()
             return setup
 
     def declare(self, key, *, by, reach_ways=None, cable_on=None, absent=None, clear=False, macs=None, use=None):
@@ -537,8 +533,7 @@ class Record(reservations.Record):
         wrong = [] if declaration is None else reach.problems(declaration, macs)
         if wrong:
             raise ValueError("; ".join(wrong) + ". Nothing was changed")
-        with self._exclusive():
-            record = self.load()
+        with self.transaction() as (record, write):
             if record.get(DEFERRED):
                 raise Refused(f"physical devices are declared in {record[DEFERRED]}'s device record, which holds them, "
                               "not this one. Nothing was changed")
@@ -558,10 +553,10 @@ class Record(reservations.Record):
             record[reach.DECLARATIONS] = declarations
             if uses: record[reach.USE_KEY] = uses
             else: record.pop(reach.USE_KEY, None)
-            self._replace(record)
+            write()
             return declaration
 
-    def _checked_elsewhere(self, key, revision, unchecked, users):
+    def check_elsewhere(self, key, revision, unchecked, users):
         """For a recovery of a physical device whose run went to another Mac: that host's check,
         or a refusal while something there may still use the device. None for any other entry, and
         for one that recovery refuses anyway, which it then does under the lock."""
@@ -592,8 +587,7 @@ class Record(reservations.Record):
         Another Mac's record defers them to the Mac that sends it runs; None ends a deferral.
         Changing which Mac holds them is the owner's decision, so another Mac needs replace. It
         returns whether the record changed."""
-        with self._exclusive():
-            record = self.load()
+        with self.transaction() as (record, write):
             current = record.get(DEFERRED)
             if current == mac:
                 return False
@@ -610,7 +604,7 @@ class Record(reservations.Record):
                 record.pop(DEFERRED)
             else:
                 record[DEFERRED] = mac
-            self._replace(record)
+            write()
             return True
 
     def import_legacy(self, paths, *, by):
@@ -629,8 +623,7 @@ class Record(reservations.Record):
                 raise Refused(f"{path} has no devices object of entries; nothing was imported")
             sources.append((path, data, value, path.stat().st_mtime))
         report = []
-        with self._exclusive():
-            record = self.load()
+        with self.transaction() as (record, write):
             imports = record.setdefault("imports", [])
             for path, data, value, modified in sources:
                 digest = hashlib.sha256(data).hexdigest()
@@ -669,7 +662,7 @@ class Record(reservations.Record):
                         entry.update(revision=entry.get("revision", 0) + 1, uncertain=True,
                                      uncertainReason=f"the same device is also held as {', '.join(k for k in keys if k != key)}")
             if len(report) > sum(line.endswith("already imported") for line in report):
-                self._replace(record)
+                write()
         return report
 
 
@@ -1058,7 +1051,7 @@ def silence_notifications(record, key, *, owner, revision, said):
     physical device, is left."""
     value = record.load()
     entry = value["devices"].get(key)
-    _owned(key, entry, owner)
+    require_owner(key, entry, owner)
     notifications = entry.get("notifications") or {}
     if not physical(entry.get("device")) or notification_silence(notifications) in SILENCED or value.get(DEFERRED):
         return entry
@@ -1069,7 +1062,7 @@ def restore_notifications(record, key, *, owner, revision, said):
     """Put back the owner's notifications on key's device when the caller's run silenced them; the entry. A restore
     that fails is recorded and said, for the owner, and the release goes on."""
     entry = record.entry(key)
-    _owned(key, entry, owner)
+    require_owner(key, entry, owner)
     if (entry.get("notifications") or {}).get("restore") != "pending":
         return entry
     outcome = restore_for_recovery(key, entry, said)
@@ -1341,7 +1334,7 @@ def main(argv=None):
                 raise ValueError(f"name the session: --owner, or {OWNER}")
             if args.notifications in ("silence", "restore"):
                 entry = record.entry(args.key)
-                _owned(args.key, entry, args.owner)
+                require_owner(args.key, entry, args.owner)
                 if entry.get("revision") != args.revision:
                     raise Stale(f"{args.key} is at revision {entry.get('revision')}, not {args.revision}; read it "
                                 "again. Nothing was changed")

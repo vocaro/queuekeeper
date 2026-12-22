@@ -8,6 +8,8 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import pwd
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -18,7 +20,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401  Keeps every test out of the host's heavy-work admission.
 from host_isolation import stretched
-from queuekeeper import offload_host
+from test_support import desktop_host  # noqa: F401  The foreground lane test runs the registered plugin.
+from test_support.devices import DUO, PHONE, TABLET, Later, approval, live
+from queuekeeper import cli, config, offload_host
+from queuekeeper.resources import process_start
 from queuekeeper_mac_desktop import reservations
 
 
@@ -33,6 +38,32 @@ def scratch():
 def later(minutes=30):
     return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
 
+
+SOURCE = Path(__file__).resolve().parents[2] / "src/python"
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+DENY_PS = '(version 1)(allow default)(deny process-exec (literal "/bin/ps"))'
+
+# A writer of one entry, in a process of its own; "unlocked" is the negative control.
+WRITER = r"""
+import contextlib, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from queuekeeper_mac_desktop import reservations
+path, key, ready, count, mode, release_by, window, wait = sys.argv[2:10]
+record = reservations.Record(path, timeout=float(wait))
+if mode == "unlocked":
+    record.locked = contextlib.nullcontext
+load = record.load
+def composing():
+    value = load()
+    time.sleep(float(window))
+    return value
+record.load = composing
+Path(ready, key).touch()
+while len(list(Path(ready).iterdir())) < int(count):
+    time.sleep(0.005)
+record.reserve(key, owner=key, revision=0, purpose="concurrent claim", release_by=release_by)
+"""
 
 class Local:
     """The record as reservations.Record keeps it."""
@@ -338,24 +369,19 @@ class SupportedOperationTests(unittest.TestCase):
                     write()
             self.assertEqual(self.path.read_bytes(), before)
 
-    def test_a_subclass_says_what_it_needs_to_by_the_public_or_the_former_name(self):
-        class Public(reservations.Record):
+    def test_a_subclass_says_what_it_needs_to_by_its_hooks(self):
+        class Kinds(reservations.Record):
             def check_device(self, device): raise ValueError(f"no {device}")
 
             def check_placement(self, key, identifier, record): raise reservations.Refused(f"elsewhere: {key}")
 
             def classify(self, current, entry): return {**entry, "marked": current is None}
 
-        class Former(reservations.Record):
-            def _named(self, device): raise ValueError(f"no {device}")
-
-        for subclass in (Public, Former):
-            with self.subTest(subclass.__name__), self.assertRaisesRegex(ValueError, "no X"):
-                subclass(self.path).reserve("phone", owner="a", revision=0, purpose="p", release_by=later(),
-                                            device="X")
+        with self.assertRaisesRegex(ValueError, "no X"):
+            Kinds(self.path).reserve("phone", owner="a", revision=0, purpose="p", release_by=later(), device="X")
         with self.assertRaisesRegex(reservations.Refused, "elsewhere: phone"):
-            Public(self.path).reserve("phone", owner="a", revision=0, purpose="p", release_by=later())
-        entry = Public(self.path).modify("phone", 0, lambda *_: {"state": "released"})
+            Kinds(self.path).reserve("phone", owner="a", revision=0, purpose="p", release_by=later())
+        entry = Kinds(self.path).modify("phone", 0, lambda *_: {"state": "released"})
         self.assertTrue(entry["marked"])
 
     def test_the_record_has_one_lock_and_replacement_the_host_programs(self):
@@ -377,6 +403,652 @@ class SupportedOperationTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=stretched(60))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(self.path.read_text())["revision"], 1)
+
+
+class RecordTests(unittest.TestCase):
+    """The record and its command line with no device plugin's help: it takes any name for a device. Moved here from
+    the Apple tests (vocaro/queuekeeper#622)."""
+
+    def setUp(self):
+        temp = scratch()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.path = self.root / "device-handoff.json"
+        self.record = reservations.Record(self.path)
+        patcher = patch.dict(os.environ, {reservations.OVERRIDE: str(self.path)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # Run as on the owner's Mac, whatever runs the tests.
+        for name in ("RUNNER_ENVIRONMENT", reservations.OWNER):
+            os.environ.pop(name, None)
+
+    def reserve(self, key="iPhone", owner="session-a", revision=0, **options):
+        return self.record.reserve(key, owner=owner, revision=revision, purpose="bounded UI test",
+                                   release_by=options.pop("release_by", later()), **options)
+
+    def cli(self, *arguments):
+        with contextlib.redirect_stdout(StringIO()) as output, contextlib.redirect_stderr(StringIO()) as error:
+            code = reservations.main(list(arguments))
+        return code, output.getvalue(), error.getvalue()
+
+    def foreground(self, owner="session-a", revision=0, **options):
+        return self.record.reserve(reservations.FOREGROUND, owner=owner, revision=revision, purpose="attended Mac XCUITest",
+                                   release_by=options.pop("release_by", later()), **options)
+
+    def test_the_default_record_survives_a_restart_and_ignores_a_session_home_or_tmpdir(self):
+        account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        with patch.dict(os.environ, {"HOME": str(self.root), "TMPDIR": str(self.root)}):
+            del os.environ[reservations.OVERRIDE]
+            chosen = reservations.record_path()
+        base = "Library/Application Support" if sys.platform == "darwin" else ".local/state"
+        self.assertEqual(chosen, account / base / "queuekeeper/device-handoff.json")
+        self.assertFalse(reservations.restart_emptied(chosen))
+        temporary = [Path(tempfile.gettempdir()).resolve()]
+        if sys.platform == "darwin":
+            temporary.append(Path(subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()).resolve())
+        for directory in temporary:
+            self.assertNotIn(directory, chosen.resolve().parents)
+
+    def test_locations_a_restart_empties_are_refused(self):
+        for path in ["/private/tmp/shared-device-handoff.json", "/tmp/exampleproject-example-project-device-handoff.json"]:
+            with self.subTest(path):
+                with self.assertRaisesRegex(ValueError, "emptied by a restart"):
+                    reservations.Record(path)
+                with patch.dict(os.environ, {reservations.OVERRIDE: path}):
+                    code, _output, error = self.cli("status")
+                self.assertEqual(code, 2)
+                self.assertIn("emptied by a restart", error)
+        self.assertEqual(reservations.Record().path, self.path)
+
+    def concurrent_claims(self, mode, count=4):
+        ready = self.root / f"ready-{mode}"
+        ready.mkdir()
+        path = self.root / f"{mode}.json"
+        # The window in which a writer composes its change stretches by load, so that unlocked writers still overlap.
+        window = stretched(0.3)
+        # Locked writers take turns, so the last waits out every other's window: its lock timeout, which only catches
+        # a hang, is all of them plus a stretched margin, not Record's fixed 30 s, which a loaded host outlasts (#230).
+        wait = count * window + stretched(30)
+        writers = [subprocess.Popen([sys.executable, "-c", WRITER, str(SOURCE), str(path), f"device-{index}",
+                                     str(ready), str(count), mode, later(), str(window), str(wait)],
+                                    stderr=subprocess.PIPE, text=True)
+                   for index in range(count)]
+        errors = [writer.communicate(timeout=stretched(60))[1] for writer in writers]
+        self.assertEqual([writer.returncode for writer in writers], [0] * count, errors)
+        return reservations.Record(path).load()
+
+    def test_concurrent_writers_keep_every_entry_and_without_the_lock_lose_some(self):
+        record = self.concurrent_claims("locked")
+        self.assertEqual(sorted(record["devices"]), [f"device-{index}" for index in range(4)])
+        self.assertEqual(record["revision"], 4)
+        # Negative control: the same claims without the lock overwrite each other, so a loss is visible.
+        self.assertLess(len(self.concurrent_claims("unlocked")["devices"]), 4)
+
+    def test_a_stale_revision_or_another_owner_changes_nothing(self):
+        peer = self.reserve("iPad", owner="session-b")
+        first = self.reserve(device=PHONE)
+        second = self.record.update("iPhone", owner="session-a", revision=first["revision"], run="smallest case")
+        before = self.path.read_bytes()
+        with self.assertRaises(reservations.Stale):
+            self.record.update("iPhone", owner="session-a", revision=first["revision"], run="stale read")
+        with self.assertRaises(reservations.Stale):
+            self.reserve(owner="session-c", revision=0)
+        with self.assertRaisesRegex(reservations.Refused, "not held by session-b"):
+            self.record.update("iPhone", owner="session-b", revision=second["revision"], run="taken")
+        with self.assertRaisesRegex(reservations.Refused, "held by session-a"):
+            self.reserve(owner="session-b", revision=second["revision"])
+        with self.assertRaisesRegex(ValueError, "ownerChatID"):
+            self.record.update("iPhone", owner="session-a", revision=second["revision"], ownerChatID="session-b")
+        self.assertEqual(self.path.read_bytes(), before)
+        third = self.record.update("iPhone", owner="session-a", revision=second["revision"], run="current read")
+        self.assertEqual(third["revision"], second["revision"] + 1)
+        self.assertEqual(self.record.entry("iPad"), peer)
+
+    def test_a_passed_deadline_releases_nothing(self):
+        entry = self.reserve()
+        past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        entry = self.record.update("iPhone", owner="session-a", revision=entry["revision"], expectedReleaseBy=past)
+        self.assertEqual(reservations.condition(entry), "held")
+        with self.assertRaisesRegex(reservations.Refused, "held by session-a"):
+            self.reserve(owner="session-b", revision=entry["revision"])
+        code, output, _error = self.cli("status")
+        self.assertEqual(code, 0)
+        self.assertIn("overdue, which releases nothing", output)
+        with self.assertRaisesRegex(ValueError, "future"):
+            self.reserve("iPad", release_by=past)
+
+    def test_a_vanished_run_is_an_orphan_that_an_attended_recovery_releases(self):
+        # Status and take would end such a run by themselves, keeping the reservation (test_device_upkeep); the
+        # record's own recover releases it.
+        child = live()
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        entry = self.reserve(device=PHONE)
+        with self.assertRaisesRegex(ValueError, "hostProcessIdentifier"):
+            self.record.update("iPhone", owner="session-a", revision=entry["revision"], activeRun=True)
+        entry = self.record.update("iPhone", owner="session-a", revision=entry["revision"], state="testing",
+                                   activeRun=True, hostProcessIdentifier=child.pid)
+        self.assertEqual(reservations.condition(entry), "active")
+        with self.assertRaisesRegex(reservations.Refused, "active run"):
+            self.record.release("iPhone", owner="session-a", revision=entry["revision"], outcome="o", restoration="r")
+        with self.assertRaisesRegex(reservations.Refused, "still running"):
+            self.record.recover("iPhone", by="session-b", revision=entry["revision"], verified="nothing yet")
+        child.kill()
+        child.wait()
+        self.assertEqual(reservations.condition(entry), "orphan")
+        with self.assertRaisesRegex(reservations.Refused, "orphan"):
+            self.reserve(owner="session-b", revision=entry["revision"])
+        released = self.record.recover("iPhone", by="session-b", revision=entry["revision"],
+                                       verified="no owned processes on the device; VoiceOver as recorded")
+        self.assertEqual((released["state"], released["lastOwnerChatID"]), ("released", "session-a"))
+        self.assertEqual(released["recovery"]["condition"], "orphan")
+        self.reserve(owner="session-b", revision=released["revision"])
+
+    def test_explicit_uncertainty_without_a_known_pid_cannot_be_auto_released(self):
+        entry = self.reserve()
+        entry = self.record.update("iPhone", owner="session-a", revision=entry["revision"],
+                                   uncertain=True, run={"uncertainty": "launch may have completed without its PID"})
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(reservations.Refused, "unresolved uncertainty"):
+            self.record.release("iPhone", owner="session-a", revision=entry["revision"],
+                                outcome="caller ended", restoration="no PID was observed")
+        self.assertEqual(self.path.read_bytes(), before)
+        recovered = self.record.recover("iPhone", by="owner", revision=entry["revision"],
+                                        verified="exact executable census is empty and request ended")
+        self.assertEqual(recovered["state"], "released")
+        self.assertNotIn("uncertain", recovered)
+        self.assertIn("without its PID", recovered["run"]["uncertainty"])
+
+    def test_unverified_restoration_keeps_the_device_until_its_owner_releases_it(self):
+        entry = self.reserve()
+        entry = self.record.update("iPhone", owner="session-a", revision=entry["revision"], state="restoration-unverified")
+        self.assertEqual(reservations.condition(entry), "uncertain")
+        with self.assertRaisesRegex(reservations.Refused, "uncertain"):
+            self.reserve(owner="session-b", revision=entry["revision"])
+        for change in [{"uncertain": False}, {"state": "released"}]:
+            with self.assertRaises(ValueError):
+                self.record.update("iPhone", owner="session-a", revision=entry["revision"], **change)
+        with self.assertRaisesRegex(ValueError, "outcome"):
+            self.record.release("iPhone", owner="session-a", revision=entry["revision"], outcome="", restoration="")
+        released = self.record.release("iPhone", owner="session-a", revision=entry["revision"], outcome="Xcode exit 0",
+                                       restoration="VoiceOver as recorded; no owned processes")
+        self.assertEqual(reservations.condition(released), "released")
+        self.assertIsNone(released["ownerChatID"])
+        self.assertEqual(released["lastOwnerChatID"], "session-a")
+
+    def test_a_held_lock_refuses_after_its_timeout_without_writing(self):
+        self.reserve()
+        before = self.path.read_bytes()
+        descriptor = os.open(self.record.lock, os.O_RDWR)
+        self.addCleanup(os.close, descriptor)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        waiting = reservations.Record(self.path, timeout=0.1)  # fixed: the refusal at 0.1 s is the behavior under test
+        with self.assertRaisesRegex(TimeoutError, "nothing was changed"):
+            waiting.update("iPhone", owner="session-a", revision=1, run="blocked")
+        self.assertEqual(self.path.read_bytes(), before)
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        self.assertEqual(waiting.update("iPhone", owner="session-a", revision=1, run="after")["revision"], 2)
+
+    def test_an_unreadable_or_foreign_record_is_never_replaced(self):
+        for text in ["{not json", json.dumps({"devices": {}})]:
+            with self.subTest(text):
+                self.path.write_text(text)
+                with self.assertRaises(reservations.Refused):
+                    self.reserve()
+                self.assertEqual(self.path.read_text(), text)
+
+    def test_status_lists_the_mac_foreground_entry_free_then_with_its_holder_and_window(self):
+        self.assertIn(f"{reservations.FOREGROUND}: free; agree a window with the owner, then reserve it until the window "
+                      "ends", self.cli("status")[1])
+        entry = self.foreground()
+        self.assertNotIn("device", entry)
+        self.assertNotIn("approval", entry)
+        code, output, _error = self.cli("status")
+        self.assertEqual(code, 0)
+        self.assertIn(f"{reservations.FOREGROUND}: held; owner session-a, state reserved, expected release "
+                      f"{entry['expectedReleaseBy']}", output)
+        self.assertNotIn("approved by", output)
+
+    def held_by(self, pid, start, due):
+        """A reserved simulator whose holder and expected release are these."""
+        entry = reservations.Record(self.path).reserve("Pool iPhone 1", owner="session-a", revision=0, purpose="tests",
+                                                  release_by=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), device=DUO)
+        record = json.loads(self.path.read_text())
+        record["devices"]["Pool iPhone 1"].update(holderProcess={"pid": pid, "start": start}, expectedReleaseBy=due)
+        self.path.write_text(json.dumps(record))
+        return entry
+
+    def test_status_names_a_held_entry_whose_process_is_gone_and_whose_release_has_passed(self):
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        entry = self.held_by(gone.pid, "Thu Jan  1 00:00:00 2026", "2026-01-01T00:00:00+00:00")
+        before = self.path.read_bytes()
+        output = self.cli("status")[1]
+        self.assertIn(f"Recoverable: Pool iPhone 1 stays held for owner session-a, though its process {gone.pid} is gone",
+                      output)
+        self.assertIn(f"python3 {shlex.quote(str(config.TOOLKIT_ROOT / 'bin/qk'))} "
+                      f"--project {shlex.quote(str(config.TOOLKIT_ROOT))} devices recover "
+                      f"'Pool iPhone 1' --by SESSION --revision {entry['revision']} --verified 'WHAT YOU CHECKED'", output)
+        self.assertEqual(self.path.read_bytes(), before, "status changes nothing")
+
+    def test_a_recovery_with_a_host_runs_in_that_macs_login_shell_and_never_here(self):
+        # As `qk admissions recover --host` does (vocaro/queuekeeper#145): a command given to ssh itself finds the
+        # system's python3, which is too old to start qk (vocaro/queuekeeper#167).
+        from queuekeeper import remote
+        entry = self.reserve("Pool iPhone 1")
+        before = self.path.read_bytes()
+        arguments = ("recover", "--host", "worker", "Pool iPhone 1", "--by", "session-b", "--revision",
+                     str(entry["revision"]), "--verified", "its simulator; is shut down")
+        for status in (0, 2):
+            with self.subTest(status=status), patch.object(remote.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], status, stdout="the entry there\n", stderr="devices: said there\n")) as run:
+                self.assertEqual(self.cli(*arguments), (status, "the entry there\n", "devices: said there\n"))
+                command = run.call_args.args[0]
+                self.assertEqual(command[-2], "worker")
+                self.assertEqual(command[-1], remote.login(
+                    'case "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}" in /*) ;; '
+                    '*) echo "QUEUEKEEPER_CHECKOUTS_DIR must be absolute" >&2; exit 1 ;; esac; '
+                    'python3 "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}/queuekeeper"/bin/qk '
+                    '--project "${QUEUEKEEPER_CHECKOUTS_DIR:-$HOME/Development}/queuekeeper" devices '
+                    f"recover 'Pool iPhone 1' --by session-b --revision {entry['revision']} "
+                    "--verified 'its simulator; is shut down'"))
+                self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        for failure in (OSError("no ssh"), subprocess.TimeoutExpired("ssh", 180)):
+            with self.subTest(failure=failure), patch.object(remote, "ssh", side_effect=failure):
+                code, _output, error = self.cli(*arguments)
+                self.assertEqual(code, 2)
+                self.assertIn("devices:", error)
+        self.assertEqual(self.path.read_bytes(), before, "nothing is recovered in this Mac's record")
+
+    def test_recovery_hints_pass_an_option_like_reservation_key_to_either_macs_parser(self):
+        from queuekeeper import remote
+
+        key = "-phone"
+        code, output, error = self.cli("reserve", "--owner", "session-a", "--revision", "0", "--purpose", "test",
+                                       "--release-by", later(), "--", key)
+        self.assertEqual(code, 0, error)
+        revision = json.loads(output)["entry"]["revision"]
+        before = self.path.read_bytes()
+
+        def arguments(host=None):
+            command = offload_host.recover_command(key, revision, host=host, toolkit=config.TOOLKIT_ROOT)
+            words = shlex.split(command)
+            return words[words.index("devices") + 1:]
+
+        def assert_recovery_arguments(args):
+            self.assertEqual((args.action, args.key, args.by, args.revision, args.verified, args.host),
+                             ("recover", key, "SESSION", revision, "WHAT YOU CHECKED", None))
+
+        with patch.object(reservations, "act", return_value=0) as act:
+            code, _output, error = self.cli(*arguments())
+            self.assertEqual(code, 0, error)
+            assert_recovery_arguments(act.call_args.args[0])
+
+        def receive(host, words, **_options):
+            self.assertEqual((host, words[0]), ("worker", "devices"))
+            with patch.object(reservations, "act", return_value=0) as act:
+                status, _output, error = self.cli(*(str(word) for word in words[1:]))
+                self.assertEqual(status, 0, error)
+                assert_recovery_arguments(act.call_args.args[0])
+            return status
+
+        with patch.object(remote, "toolkit_qk", side_effect=receive) as send:
+            code, _output, error = self.cli(*arguments("worker"))
+            self.assertEqual(code, 0, error)
+            send.assert_called_once()
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_remote_recovery_preserves_dash_leading_values_and_a_quoted_key(self):
+        from queuekeeper import remote
+
+        key = "-Owner's iPad (Wi-Fi)"
+        by = "-owner"
+        verified = "- owner verified shutdown; device is offline"
+        unchecked = "- Mac's connection is gone"
+        command = offload_host.recover_command(key, 7, shlex.quote(verified), host="worker",
+                                                       toolkit=config.TOOLKIT_ROOT)
+        words = shlex.split(command)
+        arguments = words[words.index("devices") + 1:]
+        arguments[arguments.index("--by"):arguments.index("--by") + 2] = [f"--by={by}"]
+        arguments[arguments.index("--verified"):arguments.index("--verified") + 2] = [f"--verified={verified}"]
+        arguments.insert(arguments.index("--"), f"--offload-unchecked={unchecked}")
+
+        def receive(host, script, **_options):
+            self.assertEqual(host, "worker")
+            words = shlex.split(script)
+            with patch.object(reservations, "act", return_value=0) as act:
+                status, output, error = self.cli(*words[words.index("devices") + 1:])
+                self.assertEqual(status, 0, error)
+                args = act.call_args.args[0]
+                self.assertEqual((args.action, args.key, args.by, args.revision, args.verified, args.offload_unchecked,
+                                  args.host), ("recover", key, by, 7, verified, unchecked, None))
+            return subprocess.CompletedProcess([], status, stdout=output, stderr=error)
+
+        with patch.object(remote, "ssh", side_effect=receive) as send:
+            self.assertEqual(self.cli(*arguments), (0, "", ""))
+            send.assert_called_once()
+
+    def test_status_does_not_name_a_live_holder_or_a_release_not_yet_due(self):
+        start = process_start(os.getpid())
+        self.held_by(os.getpid(), start, "2026-01-01T00:00:00+00:00")
+        self.assertNotIn("Recoverable", self.cli("status")[1])
+        self.path.unlink()
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        due = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        self.held_by(gone.pid, "Thu Jan  1 00:00:00 2026", due)
+        self.assertNotIn("Recoverable", self.cli("status")[1])
+
+    def test_status_says_when_it_cannot_tell(self):
+        with patch.object(reservations.offload_host, "listing", return_value=None):
+            self.assertIn("could not be listed", self.cli("status")[1])
+
+    def test_a_second_foreground_reservation_is_refused(self):
+        entry = self.foreground()
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(reservations.Refused, "held by session-a"):
+            self.foreground(owner="session-b", revision=entry["revision"])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_a_foreground_reservation_records_no_approval_and_none_can_be_added(self):
+        # The owner's decision of 2026-11-06 (#207): mac-foreground is scheduled as the devices are.
+        invalid = [({"approval": approval()}, f"a reservation of {reservations.FOREGROUND} records no approval"),
+                   ({"approval": approval(until="released")}, "records no approval"),
+                   ({"device": PHONE}, "names no device")]
+        for options, message in invalid:
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                self.foreground(**options)
+        self.assertFalse(self.path.exists())
+        code, _output, error = self.cli("reserve", reservations.FOREGROUND, "--owner", "s", "--revision", "0", "--purpose",
+                                        "p", "--release-by", later(), "--approved-by", "owner", "--approved-at",
+                                        later(-1), "--approved-until", later(60), "--approval-words", "until 6")
+        self.assertEqual(code, 2)
+        self.assertIn("records no approval", error)
+        self.assertFalse(self.path.exists())
+        code, output, error = self.cli("reserve", reservations.FOREGROUND, "--owner", "s", "--revision", "0", "--purpose",
+                                       "p", "--release-by", later())
+        self.assertEqual(code, 0, error)
+        self.assertNotIn("approval", json.loads(output)["entry"])
+        self.path.unlink()
+        entry = self.foreground(release_by=later(600))
+        for change in [{"approval": approval(until=later(600))}, {"ownedProcesses": []}]:
+            with self.subTest(change=sorted(change)), self.assertRaisesRegex(ValueError, "itself"):
+                self.record.update(reservations.FOREGROUND, owner="session-a", revision=entry["revision"], **change)
+        code, _output, error = self.cli("update", reservations.FOREGROUND, "--owner", "session-a", "--revision",
+                                        str(entry["revision"]), "--set", f"approval={json.dumps(approval())}")
+        self.assertEqual(code, 2)
+        self.assertIn("itself", error)
+
+    def test_a_passed_window_releases_nothing_and_refuses_foreground_work_on_this_mac(self):
+        entry = self.foreground()
+        self.assertEqual(reservations.require_foreground("session-a")["ownerChatID"], "session-a")
+        self.assertEqual(self.cli("check", "--owner", "session-a")[1].strip(),
+                         f"{reservations.FOREGROUND}: held by session-a for attended Mac XCUITest, expected release "
+                         f"{entry['expectedReleaseBy']}")
+        with patch.object(reservations, "datetime", Later):
+            self.assertEqual(reservations.condition(self.record.entry(reservations.FOREGROUND)), "held")
+            with self.assertRaisesRegex(reservations.Refused, f"window agreed for {reservations.FOREGROUND} ended at"):
+                reservations.require_foreground("session-a")
+            self.assertEqual(self.cli("check", "--owner", "session-a")[0], 2)
+            with self.assertRaisesRegex(reservations.Refused, "held by session-a"):
+                self.foreground(owner="session-b", revision=entry["revision"], release_by=later(300))
+            output = self.cli("status")[1]
+        self.assertIn("overdue, which releases nothing", output)
+        self.assertIn("its window has ended; foreground actions are refused", output)
+
+    def test_an_older_foreground_reservation_stops_once_its_recorded_approval_ends(self):
+        self.foreground(release_by=later(120))
+        value = json.loads(self.path.read_text())
+        value["devices"][reservations.FOREGROUND]["approval"] = approval(at=later(-90), until=later(-30))
+        self.path.write_text(json.dumps(value))
+        with self.assertRaisesRegex(reservations.Refused, f"approval of {reservations.FOREGROUND} ended at"):
+            reservations.require_foreground("session-a")
+        self.assertIn("approval ended; foreground actions are refused", self.cli("status")[1])
+
+    def test_the_foreground_check_refuses_other_sessions_and_orphans_on_any_runner(self):
+        with self.assertRaisesRegex(reservations.Refused, "nobody holds"):
+            reservations.require_foreground("session-a")
+        entry = self.foreground()
+        for owner, message in [("session-b", "held by session-a"), (None, "name the session")]:
+            with self.subTest(owner=owner), self.assertRaisesRegex(reservations.Refused, message):
+                reservations.require_foreground(owner)
+        self.assertEqual(self.cli("check", "--owner", "session-a")[0], 0)
+        self.assertEqual(self.cli("check", "--owner", "session-b")[0], 2)
+        with patch.dict(os.environ, {reservations.OWNER: "session-a"}):
+            self.assertEqual(self.cli("check")[0], 0)
+        child = live()
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.record.update(reservations.FOREGROUND, owner="session-a", revision=entry["revision"], state="testing",
+                           activeRun=True, hostProcessIdentifier=child.pid)
+        self.assertEqual(reservations.require_foreground("session-a")["state"], "testing")
+        child.kill()
+        child.wait()
+        with self.assertRaisesRegex(reservations.Refused, "orphan"):
+            reservations.require_foreground("session-a")
+        # A GitHub-hosted runner once passed without a reservation; no runner does now.
+        with patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "github-hosted"}), \
+             self.assertRaisesRegex(reservations.Refused, "held by session-a"):
+            reservations.require_foreground("session-b")
+
+    @unittest.skipUnless(Path(SANDBOX_EXEC).exists(), "no sandbox-exec to deny ps with")
+    def test_a_sandboxed_runner_that_may_not_start_ps_still_checks_an_active_runs_foreground(self):
+        # As queuekeeper holds another Mac's foreground: the entry's active run is a live process. A
+        # sandboxed XCTest runner then checks it, and its sandbox refuses to start ps.
+        entry = self.foreground()
+        child = live()
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.record.update(reservations.FOREGROUND, owner="session-a", revision=entry["revision"], state="testing",
+                           activeRun=True, hostProcessIdentifier=child.pid)
+        check = ("import subprocess\nfrom queuekeeper_mac_desktop import reservations\n"
+                 "try:\n    subprocess.run(['ps', '-p', '1'], capture_output=True)\n    print('ps ran')\n"
+                 "except PermissionError:\n    print('ps refused')\n"
+                 "try:\n    print(reservations.require_foreground('session-a')['state'])\n"
+                 "except reservations.Refused as refused:\n    print('refused:', refused)\n")
+
+        def sandboxed():
+            environment = {**os.environ, "PYTHONPATH": host_isolation.pythonpath(), reservations.OVERRIDE: str(self.path)}
+            return subprocess.run([SANDBOX_EXEC, "-p", DENY_PS, sys.executable, "-c", check], env=environment,
+                                  capture_output=True, text=True, timeout=stretched(60))
+
+        found = sandboxed()
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertEqual(found.stdout.splitlines(), ["ps refused", "testing"])
+        child.kill()
+        child.wait()
+        found = sandboxed()
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertEqual(found.stdout.splitlines()[0], "ps refused")
+        self.assertRegex(found.stdout.splitlines()[1], "^refused: .*orphan")
+
+    def test_release_waits_for_owned_processes_and_records_the_frontmost_restoration(self):
+        entry = self.foreground()
+        child = live()
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        with self.assertRaisesRegex(reservations.Refused, "not running"):
+            self.record.update(reservations.FOREGROUND, owner="session-a", revision=entry["revision"], own=[99999999])
+        code, output, _error = self.cli("update", reservations.FOREGROUND, "--owner", "session-a",
+                                        "--revision", str(entry["revision"]), "--own", str(child.pid))
+        self.assertEqual(code, 0)
+        entry = json.loads(output)["entry"]
+        self.assertEqual([item["pid"] for item in entry["ownedProcesses"]], [child.pid])
+        with self.assertRaisesRegex(reservations.Refused, "still running"):
+            self.record.release(reservations.FOREGROUND, owner="session-a", revision=entry["revision"], outcome="o",
+                                restoration="r", frontmost="restored")
+        with self.assertRaisesRegex(reservations.Refused, "still running"):
+            self.record.recover(reservations.FOREGROUND, by="session-b", revision=entry["revision"], verified="v")
+        child.kill()
+        child.wait()
+        with self.assertRaisesRegex(ValueError, "frontmost"):
+            self.record.release(reservations.FOREGROUND, owner="session-a", revision=entry["revision"], outcome="o",
+                                restoration="r")
+        code, output, _error = self.cli("release", reservations.FOREGROUND, "--owner", "session-a", "--revision",
+                                        str(entry["revision"]), "--outcome", "UI tests passed", "--restoration",
+                                        "Keyboard Navigation and VoiceOver as recorded", "--frontmost", "not-ours")
+        self.assertEqual(code, 0)
+        released = json.loads(output)["entry"]
+        self.assertEqual((released["state"], released["frontmost"]), ("released", "not-ours"))
+
+    def test_a_foreground_lane_runs_only_for_the_session_holding_mac_foreground(self):
+        project = self.root / "project"
+        project.mkdir()
+        (project / "queuekeeper.json").write_text(json.dumps({"schemaVersion": 1, "name": "Project", "lanes": {
+            "ui": {"command": [sys.executable, "-c", "open('ran', 'a').write('ran')"], "resource": "heavy",
+                   "foreground": True}}}))
+        def run(owner):
+            # On this Mac, only with --here: otherwise a foreground lane goes to another Mac (test_foreground).
+            with patch.dict(os.environ, {reservations.OWNER: owner} if owner else {}), \
+                 patch.dict(os.environ, {"HEAVY_SLOT_DIR": str(self.root / "slots"),
+                                         "QUEUEKEEPER_GATE_LOCK_FILE": str(self.root / "gate")}), \
+                 patch.object(cli, "source_identity", return_value={}), \
+                 patch.object(cli, "refresh_policy", return_value=None), contextlib.redirect_stderr(StringIO()) as error:
+                return cli.main(["--project", str(project), "run", "--here", "ui"]), error.getvalue()
+        self.assertEqual(run("session-a"), (2, f"queuekeeper: nobody holds {reservations.FOREGROUND}; before foreground work, "
+                                               "agree a window with the owner and reserve it until the window ends\n"
+                                               "qk run ui: not run (exit 2); no tests ran\n"))
+        self.foreground()
+        for owner in ["session-b", None]:
+            with self.subTest(owner=owner):
+                self.assertEqual(run(owner)[0], 2)
+        self.assertFalse((project / "ran").exists())
+        self.assertEqual(run("session-a")[0], 0)
+        self.assertEqual((project / "ran").read_text(), "ran")
+
+    def test_command_line_reports_revisions_and_refusals(self):
+        code, output, _error = self.cli("reserve", "iPhone", "--owner", "session-a", "--revision", "0",
+            "--purpose", "smoke", "--release-by", later(), "--device", PHONE,
+            "--set", 'originalSettings={"voiceoverEnabled": false}', "--set", "preservation=owner apps and data")
+        self.assertEqual(code, 0)
+        shown = json.loads(output)
+        self.assertEqual((shown["revision"], shown["condition"]), (1, "held"))
+        self.assertEqual(shown["entry"]["originalSettings"], {"voiceoverEnabled": False})
+        self.assertEqual(shown["entry"]["preservation"], "owner apps and data")
+        code, _output, error = self.cli("release", "iPhone", "--owner", "session-b", "--revision", "1",
+                                        "--outcome", "o", "--restoration", "r")
+        self.assertEqual(code, 2)
+        self.assertIn("nothing was changed", error)
+        code, output, _error = self.cli("release", "iPhone", "--owner", "session-a", "--revision", "1",
+                                        "--outcome", "Xcode exit 0", "--restoration", "verified")
+        self.assertEqual(json.loads(output)["condition"], "released")
+        self.assertIn("iPhone: released; last owner session-a", self.cli("status")[1])
+        self.assertEqual(json.loads(self.cli("show", "iPad")[1])["revision"], 0)
+        self.assertEqual(self.cli("path")[1].strip(), str(self.path))
+
+    def waiter(self):
+        """A running process to wait in line as, stopped at the test's end."""
+        process = live()
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def released_tablet(self):
+        entry = self.reserve("iPad", device=TABLET)
+        return self.record.release("iPad", owner="session-a", revision=entry["revision"], outcome="o", restoration="r")
+
+    def test_while_sessions_wait_only_the_first_in_line_may_reserve(self):
+        entry = self.released_tablet()
+        first, second = self.waiter(), self.waiter()
+        self.assertEqual(self.record.join("iPad", owner="session-b", purpose="first", pid=first.pid), 1)
+        self.assertEqual(self.record.join("iPad", owner="session-c", purpose="second", pid=second.pid), 2)
+        with self.assertRaisesRegex(reservations.Refused, "already waits"):
+            self.record.join("iPad", owner="session-c", purpose="again", pid=second.pid)
+        # A reservation waits its turn too.
+        for owner in ("session-a", "session-c"):
+            with self.assertRaisesRegex(reservations.Refused, "2 waiting for iPad, first session-b"):
+                self.reserve("iPad", owner=owner, revision=entry["revision"], device=TABLET)
+        # A waiter whose process is gone drops out of line.
+        first.kill()
+        first.wait()
+        self.assertEqual([item["owner"] for item in reservations.waiting(self.record.load(), "iPad")], ["session-c"])
+        taken = self.reserve("iPad", owner="session-c", revision=entry["revision"], device=TABLET)
+        self.assertEqual(taken["ownerChatID"], "session-c")
+        self.assertEqual(reservations.waiting(self.record.load(), "iPad"), [])
+        self.assertEqual(self.record.load()[reservations.QUEUES]["iPad"], [])
+
+    def test_a_release_says_how_the_apps_the_session_launched_were_quit(self):
+        entry = self.reserve("iPad", device=TABLET)
+        code, output, _error = self.cli("update", "iPad", "--owner", "session-a", "--revision", str(entry["revision"]),
+                                        "--launched", "com.example.Host", "--launched", "com.example.Host")
+        self.assertEqual(code, 0)
+        entry = json.loads(output)["entry"]
+        self.assertEqual(entry["launchedApps"], ["com.example.Host"])
+        self.assertIn("launched apps: com.example.Host", self.cli("status")[1])
+        with self.assertRaisesRegex(ValueError, "writes launchedApps itself"):
+            self.record.update("iPad", owner="session-a", revision=entry["revision"], launchedApps=[])
+        with self.assertRaisesRegex(reservations.Refused, "launched apps com.example.Host.*--apps-quit"):
+            self.record.release("iPad", owner="session-a", revision=entry["revision"], outcome="o", restoration="r")
+        released = self.record.release("iPad", owner="session-a", revision=entry["revision"], outcome="o",
+                                       restoration="r", apps_quit="devicectl terminated com.example.Host")
+        self.assertEqual(released["appsQuit"], "devicectl terminated com.example.Host")
+        # The next holder's entry starts without them, and keeps them in its previous lease.
+        taken = self.reserve("iPad", owner="session-b", revision=released["revision"])
+        self.assertNotIn("launchedApps", taken)
+        self.assertEqual(taken["previousLease"]["launchedApps"], ["com.example.Host"])
+
+    def owned(self):
+        """session-a holds the iPhone and the foreground, session-b the iPad; session-c released the Duo."""
+        self.reserve("iPhone", device=PHONE)
+        self.foreground()
+        self.reserve("iPad", owner="session-b", device=TABLET)
+        duo = self.reserve("Duo", owner="session-c")
+        self.record.release("Duo", owner="session-c", revision=duo["revision"], outcome="o", restoration="r")
+
+    def test_status_without_an_owner_lists_every_entry(self):
+        self.owned()
+        code, output, error = self.cli("status")
+        self.assertEqual(code, 0, error)
+        for line in ("iPhone: held; owner session-a", f"{reservations.FOREGROUND}: held; owner session-a",
+                     "iPad: held; owner session-b", "Duo: released; last owner session-c"):
+            self.assertIn(line, output)
+        self.assertNotIn("holds no reservation", output)
+
+    def test_status_owner_lists_only_what_that_owner_holds(self):
+        # vocaro/queuekeeper#372: Closeout finds a session's reservations without reading every line.
+        self.owned()
+        code, output, error = self.cli("status", "--owner", "session-b")
+        self.assertEqual(code, 0, error)
+        self.assertIn("Device record", output)
+        self.assertIn("iPad: held; owner session-b", output)
+        self.assertNotIn("session-a", output)
+        self.assertNotIn(f"{reservations.FOREGROUND}: ", output)
+        self.assertNotIn("Duo: released", output)
+        # A released entry is held by no one, though it names its last owner.
+        output = self.cli("status", "--owner", "session-c")[1]
+        self.assertNotIn("Duo: released", output)
+        self.assertIn("session-c holds no reservation in this record", output)
+
+    def test_status_mine_lists_what_the_default_owner_holds(self):
+        self.owned()
+        with patch.dict(os.environ, {reservations.OWNER: "session-a"}):
+            code, output, error = self.cli("status", "--mine")
+        self.assertEqual(code, 0, error)
+        self.assertIn("iPhone: held; owner session-a", output)
+        self.assertIn(f"{reservations.FOREGROUND}: held; owner session-a", output)
+        self.assertNotIn("iPad: held", output)
+        self.assertNotIn("Duo: released", output)
+        # Without $QUEUEKEEPER_DEVICE_OWNER it is the agent session's, as `simulator-pool release --mine` resolves it.
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-b", "CODEX_THREAD_ID": ""}):
+            output = self.cli("status", "--mine")[1]
+        self.assertIn("iPad: held; owner session-b", output)
+        self.assertNotIn("iPhone: held", output)
+
+    def test_status_owner_with_no_match_says_so(self):
+        self.owned()
+        code, output, error = self.cli("status", "--owner", "session-z")
+        self.assertEqual(code, 0, error)
+        self.assertIn("session-z holds no reservation in this record", output)
+        for key in ("iPhone: held", "iPad: held", "Duo: released", f"{reservations.FOREGROUND}: "):
+            self.assertNotIn(key, output)
+
+    def test_status_mine_with_no_default_owner_and_both_filters_are_refused(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": ""}):
+            code, _output, error = self.cli("status", "--mine")
+        self.assertEqual(code, 2)
+        self.assertIn("name it with --owner", error)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(StringIO()):
+            reservations.main(["status", "--mine", "--owner", "session-a"])
 
 
 class ForegroundCommandTests(unittest.TestCase):
