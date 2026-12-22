@@ -27,6 +27,7 @@ from queuekeeper_mac_desktop import reservations
 from queuekeeper_mac_desktop import display, foreground
 from queuekeeper_apple.simulators import pool as simulator_pool
 import host_isolation
+from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
 from test_support import farm as farm_fixture
 from host_isolation import stretched
 

@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401 -- first, as every test module
+from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
 
 from queuekeeper import offload_host, plugins, remote
 

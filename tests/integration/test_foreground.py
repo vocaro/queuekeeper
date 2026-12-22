@@ -24,6 +24,7 @@ from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
 from queuekeeper_mac_desktop import foreground, opened_apps
 import host_isolation
+from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
 from test_support import farm as farm_fixture
 from host_isolation import stretched
 from test_support.devices import run_printed

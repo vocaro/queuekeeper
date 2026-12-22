@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation
+from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
 from test_support import farm as farm_fixture
 from host_isolation import stretched
 from queuekeeper import cli, lane_results, offload_host, remote, window_placement
