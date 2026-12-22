@@ -14,6 +14,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- Remote admission withdrawal now requires the receiver’s waiting request to name the exact dispatch journal, so an ownerless local queue gate cannot be withdrawn by the internal session command. Older receiving toolkits refuse the new binding, and a lost withdrawal reply is reported as an unknown outcome (vocaro/queuekeeper#411).
+
 - Refreshed project `scripts/qk` launchers use the installed command's landed copy when available, protecting hand-run commands from edits in the shared checkout (vocaro/queuekeeper#179).
 - The Android plugin finds Homebrew's keg-only `openjdk@21` for Gradle, `avdmanager` and SDK inventory checks without system-wide Java registration. `qk doctor` names `qk remote setup openjdk@21 --host NAME` when a farm Mac lacks Java (vocaro/queuekeeper#245).
 - Android emulator retention dry runs recognise the identity of modern AVDs that have been booted, using the emulator's own recorded AVD name and ID when `avdmanager` omits `AvdId` (vocaro/queuekeeper#245).

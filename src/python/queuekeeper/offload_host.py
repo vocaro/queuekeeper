@@ -457,7 +457,8 @@ class Journal:
         outcome = {"withdraw": "none", "message": "the run has not started a command yet"}
         if step is not None and qk is not None and step.poll() is None:
             try:
-                done = subprocess.run([*qk, "admissions", "withdraw", "--session-of", str(step.pid)],
+                done = subprocess.run([*qk, "admissions", "withdraw", "--session-of", str(step.pid),
+                                       "--dispatch-id", self.directory.name],
                                       capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                       timeout=WITHDRAW_COMMAND_SECONDS)
                 lines = done.stdout.strip().splitlines()
@@ -6126,6 +6127,9 @@ def main(plan):
         for match in matches: environment.update(match.get("environment") or {})
         # A receipt the work writes here says that it ran on another Mac, sent from this Mac (remote.DISPATCHER).
         if plan.get("dispatcher"): environment["QUEUEKEEPER_DISPATCHED_FROM"] = plan["dispatcher"]
+        # Only a journaled dispatch can authorize its receiver-side withdrawal.
+        environment.pop("QUEUEKEEPER_WITHDRAW_DISPATCH", None)
+        if _journal is not None: environment["QUEUEKEEPER_WITHDRAW_DISPATCH"] = _journal.directory.name
         # The lanes' timing history marked stale on the sending Mac (lane_timing.STALE_VARIABLE).
         if isinstance(plan.get("timingStale"), dict): environment["QUEUEKEEPER_TIMING_STALE"] = json.dumps(plan["timingStale"])
         if isinstance(plan.get("timeoutCalibrationExcluded"), str):
