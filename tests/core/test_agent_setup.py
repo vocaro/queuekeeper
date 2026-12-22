@@ -199,6 +199,17 @@ class Agents(unittest.TestCase):
         self.integrate("pull-request")
         self.assertIn("rule for landing labeled pull requests", self.qk("check")[1])
 
+    def test_hosted_queue_writes_the_agent_labeling_rule(self):
+        self.integrate("pull-request-queue")
+        path = self.root / "queuekeeper.json"
+        config = json.loads(path.read_text())
+        config["pullRequests"] = {"validation": "hosted"}
+        path.write_text(json.dumps(config))
+        self.assertEqual(self.qk("setup")[0], 0)
+        self.assertIn(agent_setup.HOSTED_QUEUE_RULE, (self.root / "AGENTS.md").read_text())
+        self.assertIn("add the project's queue label", agent_setup.HOSTED_QUEUE_RULE)
+        self.assertEqual(self.qk("check")[0], 0)
+
     def test_pull_request_queue_settings_are_checked(self):
         from queuekeeper import config
         base = {"schemaVersion": 1, "name": "x", "integration": "pull-request-queue"}
@@ -218,6 +229,13 @@ class Agents(unittest.TestCase):
                 config.parse(json.dumps({**base, "pullRequests": {"originalChecks": invalid}}))
         with self.assertRaisesRegex(ValueError, "requires pull-request-queue"):
             config.parse(json.dumps({**base, "integration": "direct-main", "pullRequests": {"originalChecks": checks}}))
+        for mode in ("hosted", "combined"):
+            settings = {"validation": mode, "originalChecks": checks, "candidateChecks": checks[:1]}
+            self.assertEqual(config.validation_mode(config.parse(json.dumps({**base, "pullRequests": settings}))), mode)
+            with self.assertRaisesRegex(ValueError, "require"):
+                config.parse(json.dumps({**base, "pullRequests": {"validation": mode}}))
+        with self.assertRaisesRegex(ValueError, "requires hosted or combined"):
+            config.parse(json.dumps({**base, "pullRequests": {"candidateChecks": checks}}))
         with self.assertRaisesRegex(ValueError, "Unknown integration"):
             config.parse(json.dumps({**base, "integration": "merge-queue"}))
 

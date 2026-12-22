@@ -452,6 +452,53 @@ ahead of it, batches and bisects as it does for `qk land`, and merges what passe
   then hold the queue. After the service recovers, resume the queue. The existing label approval,
   local batch gate and publication procedure continue to apply.
 
+- **Use GitHub-hosted batch validation.** A project whose CI and automated review already
+  run on GitHub can use the same queue with `pullRequests.validation` set to `hosted` or
+  `combined`. The following `queuekeeper.json` configures a hosted website queue.
+
+  ```json
+  {
+    "schemaVersion": 1,
+    "name": "website",
+    "integration": "pull-request-queue",
+    "pullRequests": {
+      "validation": "hosted",
+      "label": "queue",
+      "originalChecks": [{"name": "CI", "appId": 123}, {"name": "Review", "appId": 456}],
+      "candidateChecks": [{"name": "CI", "appId": 123}]
+    }
+  }
+  ```
+
+  `hosted` needs no local gate lane. `combined` runs the local gate on the same candidate
+  and requires its verified isolation receipts where isolation is configured. The default
+  `local` retains the local gate and existing owner label approval. Hosted and combined
+  queues allow agents to add the queue label to their own PRs. Run `qk agents setup` to
+  update the agent rules after configuring the mode on `main`.
+
+  Require the candidate CI contexts with their expected GitHub App IDs in active branch
+  protection or rulesets for `main`. Enable strict up-to-date checks, enable merge commits,
+  and ensure the queue credential cannot bypass the protection. A GitHub-native merge queue
+  or required linear history is incompatible. `qk doctor` checks the visible rules and holds
+  when it cannot establish these conditions. The credential needs permission to read checks
+  and protections, publish branches, create and close pull requests, and merge a passing PR.
+  Configure the existing hosted CI to produce check runs on the exact commits published to
+  `queuekeeper/batch/*`. Checks reported only on a synthetic GitHub merge commit cannot prove
+  the candidate. Automated review belongs in `originalChecks`; candidates require only the
+  configured `candidateChecks`.
+
+  Queuekeeper merges the original PRs in order into a temporary branch and opens one batch
+  PR for hosted CI. It uses GitHub's merge-commit API with a conditional head revision after
+  the required checks pass. If `main` moves or an original changes, the old candidate is
+  retired and the remaining entries are validated on a new candidate. A definitive failing
+  candidate splits into independently validated older and newer work. Unknown or inconclusive
+  checks retry before the queue holds. `qk queue status` shows the wait, and
+  `qk queue result ID --json` records `originalChecks`, `candidateChecks` and `batchPullRequest`.
+  Removing a label withdraws that PR. After the underlying check service recovers, use
+  `qk queue resume` to continue the saved batch. External changes to the candidate or a merge
+  whose parents and tree cannot be proven require owner investigation. The queue retains its
+  journal and does not report a successful landing.
+
 - **Labeled pull requests are queued by themselves.** Each look of the
   [queue launcher](#keep-the-queue-running), every two minutes, and the worker after each round,
   ask GitHub for open pull requests on `main` that carry the label, and queue each one not yet

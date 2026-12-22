@@ -94,6 +94,8 @@ def for_queue(root, number, label):
     if found.get("state") != "OPEN":
         raise ValueError(f"pull request {number} is {str(found.get('state')).lower()}, so there is nothing to queue")
     if found.get("isDraft"): raise ValueError(f"pull request {number} is a draft: mark it ready for review first")
+    if str(found.get("headRefName", "")).startswith("queuekeeper/batch/"):
+        raise ValueError(f"pull request {number} is a Queuekeeper batch candidate, not an original pull request")
     if found.get("baseRefName") != "main":
         raise ValueError(f"pull request {number} targets {found.get('baseRefName')}, and the queue lands only on main")
     if label not in {item.get("name") for item in found.get("labels") or [] if isinstance(item, dict)}:
@@ -130,7 +132,7 @@ def labeled(root, label):
     return [{"number": item["number"], "head": item["headRefOid"], "title": item.get("title") or "",
              "headRefName": branch_of(item), "url": item.get("url") or "", "label": label}
             for item in found if isinstance(item, dict) and item.get("number") and item.get("headRefOid")
-            and not item.get("isDraft")]
+            and not item.get("isDraft") and not str(item.get("headRefName", "")).startswith("queuekeeper/batch/")]
 
 
 def unchecked(root, lanes, context=CONTEXT):
@@ -238,6 +240,10 @@ def doctor_errors(root, config):
     if status or not github_repository(url):
         errors.append(f"{said}, and its origin is {url or 'not set'}, not a GitHub repository: the pull-request "
                       "integrations work only with a GitHub origin")
+    if not errors and configuration.validation_mode(config) != "local":
+        from .hosted_batches import GitHub
+        try: GitHub(root).protection(configuration.required_checks(config, "candidateChecks"))
+        except ValueError as error: errors.append(str(error))
     return errors
 
 

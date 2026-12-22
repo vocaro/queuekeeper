@@ -12,6 +12,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- `pullRequests.validation` can select `hosted` or `combined` to gate labeled pull-request batches on GitHub-hosted check runs and land passing temporary batch PRs through GitHub. Set `originalChecks` and `candidateChecks`, configure strict branch protection with merge commits and no credential bypass, and run `qk agents setup` for the agent-labeling rule (vocaro/queuekeeper#416).
+
 - A local pull-request queue can require GitHub App checks on each original pull request with `pullRequests.originalChecks` (`name` and `appId`). Missing or inconclusive checks hold the queue, failed checks send the pull request back, and the local batch gate is still required (vocaro/queuekeeper#416).
 - The pull-request queue rechecks that a queued pull request is still ready for review and targeting `main` before publication. A draft or retargeted request is taken out of the batch, and an incomplete GitHub reply holds publication (vocaro/queuekeeper#416).
 

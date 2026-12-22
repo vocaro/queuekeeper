@@ -167,6 +167,8 @@ def entry_result(queue, entry):
             "resultsSummary": (entry.get("gate") or {}).get("results"),
             **({"gateExecution": execution} if (execution := entry.get("gateExecution")) else {}),
             **({"originalChecks": checks} if (checks := entry.get("originalChecks")) else {}),
+            **({"candidateChecks": checks} if (checks := entry.get("candidateChecks")) else {}),
+            **({"batchPullRequest": entry["batchPullRequest"]} if entry.get("batchPullRequest") else {}),
             **({"environmentAttempts": entry["environmentAttempts"]} if entry.get("environmentAttempts") else {}),
             "docsOnly": entry.get("docsOnly"), "docsNamed": entry.get("docsNamed"), "ungated": entry.get("ungated"),
             "partialGate": entry.get("partialGate"),

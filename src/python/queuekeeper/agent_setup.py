@@ -24,7 +24,7 @@ import shlex
 import subprocess
 import sys
 
-from .agent_hooks import DIRECT_MAIN, PULL_REQUEST, PULL_REQUEST_QUEUE, integration
+from .agent_hooks import DIRECT_MAIN, PULL_REQUEST, PULL_REQUEST_QUEUE, integration, hosted_queue
 
 # The rules, word for word the blocks under "Tell your agents" in the user guide (a test keeps them equal): RULE for
 # a project that lands through the merge queue, PULL_REQUEST_RULE for one that integrates through pull requests.
@@ -71,10 +71,18 @@ Never poll for a run in a `sleep` loop: a background command reports when it end
 Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
 this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 """
-RULES = {DIRECT_MAIN: RULE, PULL_REQUEST: PULL_REQUEST_RULE, PULL_REQUEST_QUEUE: PULL_REQUEST_QUEUE_RULE}
+HOSTED_QUEUE_MODE = "hosted-pull-request-queue"
+HOSTED_QUEUE_RULE = PULL_REQUEST_QUEUE_RULE.replace(
+    "pull request; a person reviews it and labels it for the merge queue, which tests it with the\n"
+    "pull requests ahead of it and merges it.",
+    "pull request and add the project's queue label. Queuekeeper waits for the configured checks\n"
+    "and validates the combined candidate before merging it automatically.")
+RULES = {DIRECT_MAIN: RULE, PULL_REQUEST: PULL_REQUEST_RULE, PULL_REQUEST_QUEUE: PULL_REQUEST_QUEUE_RULE,
+         HOSTED_QUEUE_MODE: HOSTED_QUEUE_RULE}
 # What each integration is called where setup and check name it.
 MODES = {DIRECT_MAIN: "landing through the merge queue", PULL_REQUEST: "integrating through pull requests",
-         PULL_REQUEST_QUEUE: "landing labeled pull requests through the merge queue"}
+         PULL_REQUEST_QUEUE: "landing labeled pull requests through the merge queue",
+         HOSTED_QUEUE_MODE: "landing labeled pull requests using hosted batch checks"}
 BEGIN = "<!-- queuekeeper:agents begin sha256={} -- written by `qk agents setup`; `qk agents remove` takes it out -->"
 END = "<!-- queuekeeper:agents end -->"
 FENCED = re.compile(r"^<!-- queuekeeper:agents begin sha256=([0-9a-f]{16})\b[^\n]*-->\n(.*?)^<!-- queuekeeper:agents end -->\n?",
@@ -343,10 +351,11 @@ def remove_hooks(settings):
 
 def setup(root, args):
     mode = integration(root)
-    status, lines = 0, [f"the project is {MODES[mode]} (\"integration\" in queuekeeper.json), so agents get that rule"]
+    rule_mode = HOSTED_QUEUE_MODE if hosted_queue(root) else mode
+    status, lines = 0, [f"the project is {MODES[rule_mode]} (\"integration\" in queuekeeper.json), so agents get that rule"]
     warnings, files = [], instruction_files(root, args.file)
     for path in files:
-        found, said = write_rule(path, args.force, RULES[mode])
+        found, said = write_rule(path, args.force, RULES[rule_mode])
         status = max(status, found)
         lines.append(said)
         if found != 2:
@@ -379,6 +388,8 @@ def setup(root, args):
         # origin/main does not take labeled pull requests yet, so the change that makes it do so is merged by hand.
         print("commit these files on a branch and open a pull request, which a person merges by hand: origin/main "
               "does not land labeled pull requests until this change is on it; later pull requests are labeled")
+    elif status == 0 and rule_mode == HOSTED_QUEUE_MODE:
+        print("commit these files on a branch, open a pull request and add the queue label once hosted validation is configured on main")
     elif status == 0 and mode == PULL_REQUEST_QUEUE:
         print("commit these files on a branch, open a pull request and have a person label it for the merge queue, "
               "so that every worktree has them once it lands")
@@ -415,6 +426,7 @@ def remove(root, args):
 def check(root, args):
     """Exit 0 when the project's integration's rule and the SessionStart hook are both in place."""
     mode, rule, wrong = integration(root), False, False
+    rule_mode = HOSTED_QUEUE_MODE if hosted_queue(root) else mode
     files = instruction_files(root, args.file) if args.file else [root / name for name in INSTRUCTIONS]
     for warning in readme_conflicts(root, files, mode): print(conflict_line(*warning))
     for path in files:
@@ -424,10 +436,10 @@ def check(root, args):
         if found is None: continue
         rule = True
         for warning in conflicts(path, text, mode): print(conflict_line(*warning))
-        current = found.group(0) == block(RULES[mode])
-        if other := other_mode(found.group(2), RULES[mode]) if intact else None:
+        current = found.group(0) == block(RULES[rule_mode])
+        if other := other_mode(found.group(2), RULES[rule_mode]) if intact else None:
             wrong = True
-            print(f"{path}: the Queuekeeper rule for {MODES[other]}, but the project is {MODES[mode]}: "
+            print(f"{path}: the Queuekeeper rule for {MODES[other]}, but the project is {MODES[rule_mode]}: "
                   "`qk agents setup` rewrites it")
             continue
         print(f"{path}: the Queuekeeper rule, " + ("current" if current else "written by another version, which "
@@ -466,6 +478,8 @@ def doctor_warnings(root, config):
     """A warning for each agent instructions file holding the other integration's rule, unedited, which tells the
     project's agents to reach main the way it does not (vocaro/queuekeeper#374)."""
     mode = config.get("integration", DIRECT_MAIN) if config.get("integration") in RULES else DIRECT_MAIN
+    if mode == PULL_REQUEST_QUEUE and config.get("pullRequests", {}).get("validation") in ("hosted", "combined"):
+        mode = HOSTED_QUEUE_MODE
     warnings = []
     for name in INSTRUCTIONS:
         try: found, intact = find_block((Path(root) / name).read_text())

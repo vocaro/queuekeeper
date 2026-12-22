@@ -47,6 +47,7 @@ class HostedValidation(unittest.TestCase):
     def test_failed_and_inconclusive_checks_have_distinct_verdicts(self):
         review = self.run_record(3, "Review", 456)
         self.assertEqual(self.validate(self.run_record(1, conclusion="failure"), review).verdict, "failed")
+        self.assertEqual(self.validate(self.run_record(1, conclusion="failure")).verdict, "failed")
         for conclusion in (None, "cancelled", "timed_out", "skipped", "neutral", "action_required", "stale"):
             with self.subTest(conclusion=conclusion):
                 self.assertEqual(self.validate(self.run_record(1, conclusion=conclusion), review).verdict,
