@@ -30,8 +30,8 @@ given `{"device": ...}`, what there may still use a physical device a run was gi
 `devices recover`; given `{"keychain": PATH}`, the Mac's name and whether that keychain file is
 there, for `qk keychain recover`; given `{"keepUnlocked": ...}`, at the owner's terminal, it asks for
 the login keychain's password and keeps it for runs to unlock that keychain with, for `qk keychain
-keep-unlocked`; given `{"foreground": true}`, what the Mac lacks for foreground work started over
-SSH and who holds its mac-foreground, for `qk remote foreground`; given `{"pressure": true}`, its
+keep-unlocked`; given `{"foreground": true}`, what the Mac observes of its readiness for foreground work
+started over SSH and who holds its mac-foreground, for `qk remote foreground`; given `{"pressure": true}`, its
 CPU's busy share, the limit admission sets on it and its memory pressure, for the merge queue's settle wait;
 given `{"capacity": true}`, its spare capacity for heavy work, which `qk run` reads on the Macs
 before it chooses one (remote.spare); given `{"admissionLog": SINCE}`, its admission log's lines from
@@ -1251,54 +1251,17 @@ def screen_capture_allowed():
         return False
 
 
-def foreground_problems(system_events=...):
-    """What this Mac lacks for foreground work, a Mac VoiceOver session among it, run by a command started
-    over SSH, as [problem, the owner's fix] pairs; none when it is ready. Each is a setting of the owner's
-    Mac, which the owner changes, never a run.
-    It reads and changes nothing else: nothing here prompts, activates or sends a key."""
-    found = []
-    user, console = pwd.getpwuid(os.getuid()).pw_name, console_user()
-    if console != user:
-        found.append([f"{console or 'nobody'} is logged in on the screen, not {user}",
-                      f"log in as {user} on the Mac's own screen; fast user switching to another account hides it"])
+def foreground_observations(system_events=...):
+    """What this Mac says of itself to a command started over SSH, for its foreground readiness, which the Mac
+    desktop plugin's readiness.py judges; None where a reading fails. It reads and changes nothing else: nothing
+    here prompts, activates or sends a key."""
     front = output(["lsappinfo", "front"])
-    name = output(["lsappinfo", "info", "-only", "name", front]) if front else None
-    if name is not None and '"loginwindow"' in name:
-        found.append(["the screen is locked, or the login window is in front",
-                      "unlock it, and keep it from locking again: in System Settings, Lock Screen, set the screen "
-                      "saver and turning the display off to Never and requiring a password after either to Never"])
-    if not accessibility_trusted():
-        found.append(["a command started over SSH is not trusted for accessibility (AXIsProcessTrusted is false), so "
-                      "it can neither send VoiceOver keys through System Events nor read speech's observer",
-                      "in System Settings, Privacy & Security, Device Control and Data Access (macOS 27.2's name for "
-                      "Accessibility), add /usr/libexec/sshd-keygen-wrapper, which runs Remote Login's commands, and "
-                      "turn it on"])
     if system_events is ...:
         system_events = system_events_accessibility()
-    if system_events is False:
-        found.append(["System Events lacks its own Accessibility grant to post keys",
-                      "in System Settings, Privacy & Security, Device Control and Data Access (Accessibility), "
-                      "turn on System Events; if it is not listed, add /System/Library/CoreServices/System Events.app"])
-    elif system_events is None:
-        found.append(["System Events' Accessibility grant could not be read from the system TCC database",
-                      "check that the system TCC database is readable by Remote Login's commands on this Mac"])
-    if not screen_capture_allowed():
-        found.append(["a command started over SSH may not capture the screen (CGPreflightScreenCaptureAccess is "
-                      "false), so a run's screenshots can fail or raise a permission prompt that takes the focus",
-                      "in System Settings, Privacy & Security, Screen & System Audio Recording, add "
-                      "/usr/libexec/sshd-keygen-wrapper and turn it on"])
-    mode = output(["automationmodetool"]) or ""
-    if "DOES NOT REQUIRE" not in mode:
-        found.append(["XCTest's automation mode asks for authentication, which nobody at the screen gives",
-                      "run `sudo automationmodetool enable-automationmode-without-authentication` there"])
-    if output(["defaults", "read", "com.apple.VoiceOverTraining", "doNotShowSplashScreen"]) != "1":
-        found.append(["VoiceOver opens its welcome dialog when it starts, which takes the VoiceOver cursor",
-                      "run `defaults write com.apple.VoiceOverTraining doNotShowSplashScreen -bool true` there"])
-    if output(["defaults", "read", "com.apple.HIToolbox", "AppleDictationAutoEnable"]) != "0":
-        found.append(["after a few VoiceOver commands, each of which presses Control, macOS offers to enable "
-                      "Dictation, and the prompt takes the VoiceOver cursor",
-                      "run `defaults write com.apple.HIToolbox AppleDictationAutoEnable -int 0` there"])
-    return found
+    return {"user": pwd.getpwuid(os.getuid()).pw_name, "consoleUser": console_user(),
+            "frontApp": output(["lsappinfo", "info", "-only", "name", front]) if front else None,
+            "accessibilityTrusted": accessibility_trusted(), "systemEventsAccessibility": system_events,
+            "screenCaptureAllowed": screen_capture_allowed()}
 
 
 CAPTURE_APPROVALS = "Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
@@ -1471,7 +1434,7 @@ def foreground_run_state(pid, start):
 
 
 def foreground():
-    """The Mac's name, foreground readiness and mac-foreground entry, for `qk remote foreground`.
+    """The Mac's name, readiness observations and mac-foreground entry, for `qk remote foreground`.
     VoiceOver is read under the lease only."""
     try:
         record = device_record_whole()
@@ -1492,7 +1455,8 @@ def foreground():
     # VoiceOver may belong to the current holder. Even its baseline is read only after a
     # run acquires the lease; on is a valid baseline, preserved by the foreground state guard.
     system_events = system_events_accessibility()
-    return {"mac": mac_name(), "problems": foreground_problems(system_events), "voiceoverManagedUnderLease": True,
+    return {"mac": mac_name(), "observations": foreground_observations(system_events),
+            "voiceoverManagedUnderLease": True,
             "entry": entry, "condition": condition, "waiters": waiters, "crashDialogs": crash_dialogs(read_alerts=system_events is True),
             "captureApprovals": screen_capture_approvals()}
 

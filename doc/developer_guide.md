@@ -4080,6 +4080,21 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
 
 ### Foreground internals
 
+- **Readiness: observed by the core, judged by Mac desktop.** `offload_host.foreground_observations` reads what any
+  Mac can say of itself (the console's and this account's names, the front app, the accessibility, System Events and
+  screen-capture grants) and judges none of it. The Mac desktop plugin's `readiness.py` adds the desktop's own
+  settings (XCTest's automation mode, the VoiceOver welcome and the Dictation offer) and alone decides what is wrong
+  and what the owner has to change. It is one standard-library file that Python 3.9 runs, like the Apple plugin's
+  `runtime_host.py`. This Mac imports it (`foreground.problems`). For another Mac, `qk remote foreground` asks
+  `offload_host.py` for the reading and the observations, then `remote.ask` with `program` sends `readiness.py` with
+  those observations to the same Mac, so both halves are the sending Mac's revision and the other Mac needs no
+  toolkit. The return check of `qk farm restart` runs it as a process there. The toolkit names the file
+  (`remote.readiness_program`), never a project's plugins or configuration, so a project that loads no plugin is
+  judged the same. An installation without the Mac desktop plugin has no rules: `qk remote foreground` then says
+  readiness was not checked and exits 78, and the return check refuses; neither reports ready. A Mac desktop plugin
+  with a core from before this file uses that core's `offload_host.foreground_problems`. A newer core has no such
+  function, so upgrade installed core and plugin wheels together. `tests/architecture/test_desktop_readiness.py`
+  keeps the desktop settings out of the core and the probe on the standard library.
 - **Creator-owned Finder windows** (`finder_windows.py`, `finder_accessibility.py`). The foreground
   guard provides a private Unix socket to child drivers through `QUEUEKEEPER_FINDER_ENDPOINT`.
   `devices finder-window FOLDER` asks that service to create a window; it never adopts a window

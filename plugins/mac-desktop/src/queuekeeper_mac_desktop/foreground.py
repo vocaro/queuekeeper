@@ -24,7 +24,7 @@ import sys
 import time
 import warnings
 
-from . import opened_apps, reservations
+from . import opened_apps, readiness, reservations
 from queuekeeper import lane_wait, offload_host, processes, resources
 from queuekeeper.config import TOOLKIT_ROOT
 
@@ -124,8 +124,11 @@ def front():
 
 
 def problems():
-    """offload_host.foreground_problems on this Mac, as (problem, fix) pairs; none when it is ready."""
-    return [tuple(item) for item in offload_host.foreground_problems()]
+    """readiness.py's judgment of this Mac, as (problem, fix) pairs; none when it is ready."""
+    # A core from before readiness.py observes and judges in one (offload_host.foreground_problems).
+    older = getattr(offload_host, "foreground_problems", None)
+    found = older() if older else readiness.problems(offload_host.foreground_observations())
+    return [tuple(item) for item in found]
 
 
 def refusal(found):
