@@ -182,3 +182,49 @@ class Doctor(AdmissionMac):
         self.assertEqual(self.provider.original["id"], "drift")
         self.assertTrue(doctor.repair(self.registry, self.item())[0])
         self.assertEqual(len(nonces), 2)
+
+    def test_replacement_fence_refuses_changed_authority_and_stays_fenced(self):
+        # A refusal raised inside a real admission keeps its guard entry for inspection, which would fill the
+        # private Mac's slots. This is about the journal's fence, so admission is a stand-in.
+        self.enterContext(patch.object(resources, "Admission", return_value=contextlib.nullcontext()))
+        self.registry.change("remove", *VM)
+        self.provider.original["ownership"] = "managed"
+        self.registry.change("add", *VM, dict(DEFINITION, ownership="managed"))
+        self.provider.original["id"] = "drift"
+        self.provider.replacement_recipe = lambda item: "a" * 64
+        inspect = self.provider.inspect
+        self.provider.inspect = lambda provider, source: ({"id": "new-id", "ownership": "managed", "stopped": True}
+                            if source == "new-source" else inspect(provider, source))
+        during = []
+        def stage(item, *, recipe, nonce, timeout):
+            if during: during.pop()()
+            else: raise RuntimeError("interrupted staging")
+            return {"id": "new-id", "source": "new-source", "contract": item["contract"], "verified": True}
+        self.provider.stage_replacement = stage
+        self.assertFalse(doctor.repair(self.registry, self.item())[0])
+        fence = self.item()["doctorReplacement"]
+        self.assertIsNone(fence["owner"])
+        journal = self.registry.path.read_bytes()
+        self.provider.replacement_recipe = lambda item: "b" * 64
+        with self.assertRaisesRegex(ValueError, "different recipe or resource budget"):
+            doctor.repair_baseline(self.registry, self.item(), timeout=10)
+        self.provider.replacement_recipe = lambda item: "a" * 64
+        stale = dict(self.item(), revision=self.item()["revision"] - 1)
+        with self.assertRaisesRegex(ValueError, "generation or leases changed"):
+            doctor.repair_baseline(self.registry, stale, timeout=10)
+        self.assertEqual(self.registry.path.read_bytes(), journal)
+        with self.registry._changing() as data:
+            self.registry.find(data, VM)["doctorReplacement"]["owner"] = host.environment_supervisor()
+        with patch.object(host, "supervisor_alive", return_value=None):
+            with self.assertRaisesRegex(ValueError, "still live"):
+                doctor.repair_baseline(self.registry, self.item(), timeout=10)
+        def overtaken():
+            with self.registry._changing() as data:
+                self.registry.find(data, VM)["revision"] = data["revision"]
+        during.append(overtaken)
+        with patch.object(host, "supervisor_alive", return_value=False):
+            self.assertFalse(doctor.repair_baseline(self.registry, self.item(), timeout=10)[0])
+        found = self.item()
+        self.assertEqual((found["source"], found["doctorReplacement"]["nonce"], found["doctorReplacement"]["owner"]),
+                         (DEFINITION["source"], fence["nonce"], None))
+        self.assertEqual(host.environment_placement(self.registry.read())["vmInUse"], 1)

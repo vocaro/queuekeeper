@@ -1231,6 +1231,114 @@ class Baseline(PrivateMac):
         self.assertIsNone(self.registration()["verifiedAt"])
         self.assertEqual(host.environment_reservations(4), (set(), False))
 
+    def setup_plan(self, **changes):
+        """The reviewed plan as the journal sees it, with the registration's present revision."""
+        plan = dict(self.plan(), registrationRevision=self.registration()["revision"])
+        return dict(plan, **changes)
+
+    def reserve(self, plan, name="qk-probe-fixture"):
+        self.baselines.record(plan, SimpleNamespace(maximum=4, model=True), name)
+
+    def assert_unreserved(self, plan, message, name="qk-probe-fixture"):
+        marker = self.here / host.BASELINE_SETUP_MARKER
+        before = self.registry.path.read_bytes(), marker.exists()
+        with self.assertRaisesRegex(ValueError, message): self.reserve(plan, name)
+        self.assertEqual((self.registry.path.read_bytes(), marker.exists()), before)
+
+    def test_setup_reservation_refuses_changed_state_without_writing(self):
+        plan = self.setup_plan()
+        self.assert_unreserved(dict(plan, registrationRevision=plan["registrationRevision"] + 1), "registration changed")
+        self.assert_unreserved(dict(plan, registrationRevision=None), "registration changed")
+        self.assert_unreserved(dict(plan, cost=dict(plan["cost"], diskGiB=plan["cost"]["diskGiB"] + 1)),
+                               "budget changed")
+        budget = dict(BUDGET, memoryGiB=1)
+        (self.here / host.ENVIRONMENT_LIMITS).write_text(json.dumps(budget))
+        self.assert_unreserved(plan, "exceeds the Mac's environment memory budget")
+
+    def test_setup_reservation_refuses_leases_replacement_and_a_ready_candidate(self):
+        self.apply()
+        plan = self.setup_plan()
+        ready = self.registry.path.read_bytes()
+        with self.registry._changing() as data:
+            item = self.registry.find(data, VM)
+            item.update(leases={"a" * 32: "active"}, leaseCosts={"a" * 32: plan["cost"]})
+        self.assert_unreserved(plan, "registration changed")
+        self.registry.path.write_bytes(ready)
+        with self.registry._changing() as data:
+            self.registry.find(data, VM).update(ownership="managed", doctorReplacement={
+                "nonce": "b" * 32, "recipe": "c" * 64, "owner": None, "cost": plan["cost"]})
+        self.assert_unreserved(plan, "pending doctor replacement")
+        self.registry.path.write_bytes(ready)
+        with self.registry._changing() as data:
+            self.registry.find(data, VM)["source"] = "qk-base-ready"
+        for action in ("stage", "bootstrap"):
+            self.assert_unreserved(dict(plan, action=action), "became a ready baseline", "qk-base-ready")
+
+    def test_setup_reservation_records_one_charge_and_binds_identities(self):
+        plan = self.setup_plan(action="bootstrap")
+        name = "qk-base-fixture"
+        self.reserve(plan, name)
+        setup = self.registry.read()["baselineSetups"][name]
+        self.assertEqual(setup, {"profile": VM[1], "slots": [0, 1, 2, 3], "cost": plan["cost"], "model": True,
+                                 "owner": {"pid": 1, "token": "f" * 32, "boot": "fixture-boot", "start": "1"},
+                                 "storage": str(self.baselines.storage), "network": plan["network"],
+                                 "image": None, "recipeId": plan["recipeId"], "identity": None,
+                                 "bootstrapDirectory": None})
+        self.assertTrue((self.here / host.BASELINE_SETUP_MARKER).exists())
+        self.assert_refused_second(plan)
+        found = self.vm(name).stat()
+        self.baselines.created(name)
+        self.assertEqual(self.registry.read()["baselineSetups"][name]["identity"], [found.st_dev, found.st_ino])
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+
+    def assert_refused_second(self, plan):
+        before = self.registry.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "needs recovery"): self.reserve(plan)
+        self.assertEqual(self.registry.path.read_bytes(), before)
+
+    def test_interrupted_reservation_write_keeps_the_journal_and_fails_closed(self):
+        plan = self.setup_plan()
+        before = self.registry.path.read_bytes()
+        with patch.object(host.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError): self.reserve(plan)
+        self.assertEqual(self.registry.path.read_bytes(), before)
+        self.assertTrue((self.here / host.BASELINE_SETUP_MARKER).exists())
+        with self.assertRaisesRegex(ValueError, "setup journal is missing"): self.registry.read()
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+
+    def test_settlement_after_a_changed_registration_releases_the_charge_without_publishing(self):
+        plan = self.setup_plan()
+        self.reserve(plan)
+        self.registry.change("pause", *VM)
+        paused = self.registration()
+        with self.assertRaisesRegex(ValueError, "changed during baseline setup"):
+            self.baselines.clear("qk-probe-fixture", plan, {"osBuild": "24E248"})
+        self.assertEqual(self.registration(), paused)
+        self.assertEqual(self.registry.read()["baselineSetups"], {})
+        with self.assertRaisesRegex(ValueError, "journal changed"):
+            self.baselines.clear("qk-probe-fixture")
+        self.reserve(self.setup_plan())
+        self.baselines.clear("qk-probe-fixture", plan, pending=True)
+        self.assertEqual(self.registration(), paused)
+        self.assertEqual(self.registry.read()["baselineSetups"], {})
+
+    def test_uncertain_recovery_settlement_retains_the_charge(self):
+        plan = self.setup_plan()
+        name = "qk-base-fixture"
+        self.reserve(plan, name)
+        journal = self.registry.read()["baselineSetups"][name]
+        recovery = {"journalId": tart.plan_id(journal), "boot": "new-boot", "disposition": "quarantine-candidate",
+                    "profile": VM[1], "preserved": {}}
+        with self.assertRaisesRegex(ValueError, "journal changed before settlement"):
+            self.baselines.clear(name, recovery=dict(recovery, journalId="0" * 64))
+        with self.registry._changing() as data:
+            self.registry.find(data, VM).update(source=name, baselineId="id", verifiedAt="2026-01-01T00:00:00Z")
+        with self.assertRaisesRegex(ValueError, "before quarantine settlement"):
+            self.baselines.clear(name, recovery=recovery)
+        self.assertEqual(self.registry.read()["baselineSetups"], {name: journal})
+        self.assertNotIn("baselineQuarantines", self.registry.read())
+        self.assertEqual(host.environment_reservations(4), (set(range(4)), True))
+
     def test_old_host_and_capable_first_boot_both_use_attended_credentials(self):
         plan = self.plan(template=None, ipsw="latest")
         self.assertFalse(plan["firstBootAvailable"])
