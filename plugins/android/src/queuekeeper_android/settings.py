@@ -13,7 +13,8 @@ whose members are its emulators named `POOL LABEL N` (emulators/pool.py).
 emulatorRetention is the pool's retention policy (owner's decision on vocaro/queuekeeper#245, 2026-11-24). With
 deleteUnused true, `qk emulator-pool reap` deletes, on a Mac whose AVD inventory reads as verified, a member whose
 recorded last use is more than unusedDays old, and a template whose kind has no member left, never the pool's last
-template, and records each deletion. deleteUnused is false when left out, and unusedDays 14.
+template, and records each deletion. After live farm qualification, deleteUnused is true when left out, and
+unusedDays 14.
 """
 from pathlib import Path
 import re
@@ -49,6 +50,7 @@ def emulator_pool(value):
 
 
 RETENTION_KEYS = {"deleteUnused", "unusedDays"}
+DELETE_UNUSED = True
 UNUSED_DAYS = 14
 
 
@@ -62,10 +64,10 @@ def emulator_retention(value):
 
 
 def retention(config):
-    """The project's emulatorRetention, checked, with its defaults filled in: off, and 14 days."""
-    declared = (config or {}).get("emulatorRetention") or {}
+    """The project's emulatorRetention, checked, with its defaults filled in: on, and 14 days."""
+    declared = (config or {}).get("emulatorRetention", {})
     emulator_retention(declared)
-    return {"deleteUnused": False, "unusedDays": UNUSED_DAYS, **declared}
+    return {"deleteUnused": DELETE_UNUSED, "unusedDays": UNUSED_DAYS, **declared}
 
 
 def configured(config):

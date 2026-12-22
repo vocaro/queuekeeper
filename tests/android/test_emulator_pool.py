@@ -50,12 +50,19 @@ class FarmReap(unittest.TestCase):
             (core / "checkout.py").write_text("def activate(root): pass\n")
             (android / "reap_report.py").write_text(
                 'def receive(pool, unused_days=14): return {"pool": pool, "inventory": "verified", "results": []}\n')
-            request = json.dumps({"checkout": "Development/queuekeeper", "pool": "Demo", "unusedDays": 14})
+            request = json.dumps({"checkout": "Development/queuekeeper", "pool": "Demo", "unusedDays": 14,
+                                  "deleteUnused": True})
             env = {**os.environ, "QUEUEKEEPER_CHECKOUTS_DIR": str(root.parent.parent.parent)}
             result = subprocess.run([sys.executable, "-c", reap_report.PROBE, request], env=env,
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), {"pool": "Demo", "inventory": "verified", "results": []})
+            (android / "reap_report.py").write_text(
+                'def receive(pool, unused_days=14, delete_unused=False): return [pool, unused_days, delete_unused]\n')
+            result = subprocess.run([sys.executable, "-c", reap_report.PROBE, request], env=env,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), ["Demo", 14, True])
 
     def test_farm_requires_dry_run_before_reading_any_mac(self):
         with patch.object(emulator_pool, "Pool") as pool, patch.object(reap_report.farm, "active") as active:
@@ -72,10 +79,14 @@ class FarmReap(unittest.TestCase):
         self.assertEqual(reap.call_args.args[0].name, "Demo")
         self.assertEqual(reap.call_args.kwargs, {"dry_run": True})
         self.assertEqual(reap.call_args.args[0].retention, emulator_pool.Retention(False, 14))
-        # The policy's days come from the asking Mac, and the receiver never deletes.
+        # Older callers sent just the days, and current callers send the whole policy; neither applies it remotely.
         with patch.object(emulator_pool.Pool, "reap", autospec=True, return_value=[]) as reap:
             reap_report.receive("Demo", 30)
         self.assertEqual(reap.call_args.args[0].retention, emulator_pool.Retention(False, 30))
+        with patch.object(emulator_pool.Pool, "reap", autospec=True, return_value=[]) as reap:
+            reap_report.receive("Demo", 30, True)
+        self.assertEqual(reap.call_args.args[0].retention, emulator_pool.Retention(True, 30))
+        self.assertEqual(reap.call_args.kwargs, {"dry_run": True})
 
     def test_farm_reports_each_mac_and_does_not_confuse_unchecked_with_an_empty_check(self):
         macs = [{"name": "Studio", "ssh": "studio"}, {"name": "Mini", "ssh": "mini"},
@@ -99,7 +110,8 @@ class FarmReap(unittest.TestCase):
               redirect_stdout(StringIO()) as stdout):
             self.assertEqual(emulator_pool.main(["--pool", "Demo", "reap", "--farm", "--dry-run"]), 1)
         local.assert_called_once_with(dry_run=True)
-        request = {"checkout": reap_report.offload_host.TOOLKIT_CHECKOUT, "pool": "Demo", "unusedDays": 14}
+        request = {"checkout": reap_report.offload_host.TOOLKIT_CHECKOUT, "pool": "Demo", "unusedDays": 14,
+                   "deleteUnused": True}
         self.assertEqual(len(command.call_args_list), 5)
         for call in command.call_args_list:
             self.assertEqual(call.args[0], reap_report.PROBE)
@@ -696,7 +708,7 @@ class Reaping(unittest.TestCase):
 
 
 class Retention(unittest.TestCase):
-    """The retention policy (#245, owner's decision of 2026-11-24): off unless turned on; on, it deletes only a
+    """The qualified retention policy (#245): on unless turned off; it deletes only a
     member with reliable evidence of no use for the policy's days, on a verified inventory, never the pool's last
     template, and records each deletion."""
     FIRST, SECOND, TEMPLATE = (f"Demo_Pixel_8_API_36_{suffix}" for suffix in ("1", "2", "template"))
@@ -808,14 +820,15 @@ class Retention(unittest.TestCase):
         avd.write_ini(path / "config.ini", config)
         self.assertFalse(candidate._verified_directory(self.FIRST, avd.listed(self.folder)[self.FIRST]))
 
-    def test_the_setting_is_off_and_fourteen_days_unless_the_project_says_otherwise(self):
+    def test_the_setting_is_on_and_fourteen_days_unless_the_project_says_otherwise(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.assertEqual(emulator_pool.configured_retention(root), emulator_pool.Retention(False, 14))
-        (root / "queuekeeper.json").write_text(json.dumps({"emulatorPool": "Demo"}))
-        self.assertEqual(emulator_pool.configured_retention(root), emulator_pool.Retention(False, 14))
-        (root / "queuekeeper.json").write_text(json.dumps({"emulatorRetention": {"deleteUnused": True}}))
+        self.assertTrue(emulator_pool.Retention().delete)
         self.assertEqual(emulator_pool.configured_retention(root), emulator_pool.Retention(True, 14))
-        (root / "queuekeeper.json").write_text(json.dumps({"emulatorRetention": {"deleteUnused": True, "unusedDays": 30}}))
+        (root / "queuekeeper.json").write_text(json.dumps({"emulatorPool": "Demo"}))
+        self.assertEqual(emulator_pool.configured_retention(root), emulator_pool.Retention(True, 14))
+        (root / "queuekeeper.json").write_text(json.dumps({"emulatorRetention": {"deleteUnused": False}}))
+        self.assertEqual(emulator_pool.configured_retention(root), emulator_pool.Retention(False, 14))
+        (root / "queuekeeper.json").write_text(json.dumps({"emulatorRetention": {"unusedDays": 30}}))
         self.assertEqual(emulator_pool.configured_retention(root), emulator_pool.Retention(True, 30))
         for wrong in ({"deleteUnused": "yes"}, {"unusedDays": 0}, {"unusedDays": 1.5}, {"enabled": True}, ["on"]):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
@@ -824,9 +837,28 @@ class Retention(unittest.TestCase):
         declared = schema["properties"]["emulatorRetention"]
         self.assertEqual(set(declared["properties"]), emulator_pool.settings.RETENTION_KEYS)
         self.assertFalse(declared["additionalProperties"])
+        self.assertTrue(declared["properties"]["deleteUnused"]["default"])
 
-    def test_on_deletes_members_past_the_window_and_keeps_the_last_template(self):
-        rows = self.pool().reap()
+    def test_unreadable_or_invalid_policy_never_enables_deletion(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = root / "queuekeeper.json"
+        for contents in ("{", "[]", '{"emulatorRetention": null}', '{"emulatorRetention": false}'):
+            with self.subTest(contents=contents):
+                config.write_text(contents)
+                with patch.object(emulator_pool, "Pool") as pool, redirect_stderr(StringIO()):
+                    self.assertEqual(emulator_pool.main(["--pool", "Demo", "reap"], project=root), 2)
+                pool.assert_not_called()
+
+    def test_farm_dry_run_uses_the_same_opt_out_on_each_mac(self):
+        pool = self.pool(delete=False, days=30)
+        with patch.object(reap_report.farm, "active", return_value=[{"name": "Mini", "ssh": "mini"}]), \
+                patch.object(reap_report, "there", return_value=[]) as there, redirect_stdout(StringIO()):
+            self.assertEqual(reap_report.print_farm(pool), 0)
+        there.assert_called_once_with("mini", name="Demo", unused_days=30, delete_unused=False)
+
+    def test_default_deletes_members_past_the_window_and_keeps_the_last_template(self):
+        rows = emulator_pool.Pool("Demo", None, record=self.record, folder=self.folder,
+                                  deletions=self.deletions).reap()
         self.assertEqual([(line.split(":")[0], line.split(":")[1].strip()) for line, _failed in rows], [
             (self.TEMPLATE, "retention keeps it"), (self.FIRST, "deleted this member under the retention policy"),
             (self.SECOND, "deleted this member under the retention policy")])

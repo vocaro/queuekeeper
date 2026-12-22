@@ -91,11 +91,11 @@
       "pattern": "^[^/]+$"
     },
     "emulatorRetention": {
-      "description": "The Android plugin's key, which a project gets with queuekeeper_android: the emulator pool's retention policy, which qk emulator-pool reap applies on a Mac whose AVD inventory reads as verified. Off when left out",
+      "description": "The Android plugin's key, which a project gets with queuekeeper_android: the emulator pool's retention policy, which qk emulator-pool reap applies on a Mac whose AVD inventory reads as verified. On when left out",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "deleteUnused": {"description": "Delete a pool member whose recorded last use is more than unusedDays old, and a template whose kind has no member left, never the pool's last template, recording each deletion; false when left out", "type": "boolean"},
+        "deleteUnused": {"description": "Delete a pool member whose recorded last use is more than unusedDays old, and a template whose kind has no member left, never the pool's last template, recording each deletion; true when left out", "type": "boolean", "default": true},
         "unusedDays": {"description": "How many days a member stays unused before the policy deletes it; 14 when left out", "type": "integer", "minimum": 1}
       }
     },
