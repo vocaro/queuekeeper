@@ -4441,8 +4441,9 @@ network-only duration is unavailable.
 Disk observations in `vmPerformance.disk` are taken at phase boundaries. They
 contain available bytes on the VM storage volume and logical and allocated bytes
 for the baseline and clone's three VM files when readable. Allocated bytes use
-file block counts and can include APFS blocks shared with the baseline. Compare
-the largest observed clone allocation and lowest observed available space with
+file block counts and can include APFS blocks shared with the baseline. The
+`diskExtrema` fields `maxCloneAllocatedBytes` and `minAvailableBytes` retain the
+largest observed clone allocation and lowest observed available space. Compare them with
 `beforePrepare` and `disposal` for the sampled peak and post-cleanup difference.
 Transient peaks between samples, other volume activity, APFS accounting and
 asynchronous reclamation limit this comparison. Volume free-space changes cannot
