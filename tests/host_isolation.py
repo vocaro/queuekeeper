@@ -125,6 +125,9 @@ os.environ.update(HEAVY_SLOT_DIR=str(ROOT / "slots"), QUEUEKEEPER_GATE_LOCK_FILE
 os.environ["TART_HOME"] = str(ROOT / "tart")
 # Individual clone commands set this explicitly; never inherit an operator's or parent command's value in the test suite.
 os.environ.pop("TART_NO_AUTO_PRUNE", None)
+# Toolchain installers set these for their own commands. Tests must start without either setting.
+os.environ.pop("HOMEBREW_NO_AUTO_UPDATE", None)
+os.environ.pop("NONINTERACTIVE", None)
 os.environ.pop(resources.TOKEN, None)
 # A suite another Mac runs for a dispatch, as the toolkit's gate is, inherits the dispatch's variables, which make every
 # receipt a test writes say it ran there; a test of a dispatch sets them itself.
