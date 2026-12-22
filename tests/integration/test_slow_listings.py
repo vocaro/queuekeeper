@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from queuekeeper import offload_host
+from queuekeeper import offload_host, progress
 
 STATES = """WAIT_CHANNEL
     1 Ss   16:30:41 - /sbin/launchd
@@ -119,6 +119,41 @@ class SlowListings(unittest.TestCase):
                 launch.assert_called_once()
                 process.stdout.close.assert_called_once()
                 process.stderr.close.assert_called_once()
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(2))
+
+    def test_a_timed_out_cpu_read_returns_unavailable_before_reaping_even_when_the_tree_changes(self):
+        process = mock.Mock(pid=456)
+        process.communicate.side_effect = subprocess.TimeoutExpired("ps", progress.INTERVAL, stderr=b"private")
+        process.poll.return_value = None
+        reaping, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def wait():
+            reaping.set()
+            release.wait(10)
+            process.poll.return_value = -9
+            finished.set()
+            return -9
+
+        process.wait.side_effect = wait
+        birth = "Tue Nov 10 12:30:00 2026"
+        unavailable = []
+        def record(reason, detail):
+            unavailable.append((reason, detail))
+
+        try:
+            with mock.patch.object(offload_host.subprocess, "Popen", return_value=process) as launch:
+                began = time.monotonic()
+                self.assertIsNone(progress.cpu({123: birth}, unavailable=record))
+                self.assertLess(time.monotonic() - began, 2)
+                self.assertTrue(reaping.wait(2))
+                self.assertIsNone(progress.cpu({124: birth}, unavailable=record))
+                launch.assert_called_once()
+                process.kill.assert_called_once_with()
+                self.assertEqual([reason for reason, _ in unavailable], ["process-list-timeout"] * 2)
+                self.assertEqual(unavailable[0][1]["stderr"], "private")
+                self.assertEqual(unavailable[1][1]["requested"], [{"pid": 124, "start": birth}])
         finally:
             release.set()
             self.assertTrue(finished.wait(2))

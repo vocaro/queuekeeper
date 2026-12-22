@@ -2665,7 +2665,12 @@ A `compileFirst` step keeps its observations in `compile.progress.json` and in t
 `qk queue status` and `qk admissions now` show live observations. A quiet report names possible blockers outside the current process
 tree: processes still in its groups or holding its pipes. Missing pipe evidence is named too;
 sharing a pipe alone never authorizes stopping another process. Missing CPU or log observations,
-sleep and delayed samples reset the quiet interval.
+sleep and delayed samples reset the quiet interval. The bound is measured in consecutive observable
+seconds. Process-table calls on macOS can stall during process creation or simulator startup, and
+measurements on loaded Macs have found observation gaps lasting minutes. A stop may come later
+than its bound, and recurring gaps can prevent a confirmed quiet stop altogether. The lane's
+ordinary timeout still applies. See [#75](https://github.com/vocaro/queuekeeper/issues/75) for the
+qualification and [#596](https://github.com/vocaro/queuekeeper/issues/596) for improving continuity.
 
 A project's `stall` setting overrides this default. `"stall": {"seconds": 600, "action": "report"}`
 turns stopping off for that lane, even with history. To declare a different measured stopping bound:

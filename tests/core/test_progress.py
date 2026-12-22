@@ -103,7 +103,7 @@ class CpuTests(unittest.TestCase):
         output = [f"{left} {first} 00:01.25\n{child} {first} 00:00.25\n",
                   f"{left} {first} 00:02.25\n{child} {later} 00:00.50\n",
                   f"{right} {first} 00:03.25\n{child} {later} 00:00.50\n"]
-        with patch.object(progress.subprocess, "run", side_effect=[
+        with patch.object(offload_host, "listing_output", side_effect=[
                 subprocess.CompletedProcess([], 0, rows, "") for rows in output]) as run:
             left_identities = {left: first, child: first}
             self.assertEqual(progress.cpu(left_identities), {left: (first, 1.25), child: (first, 0.25)})
@@ -117,7 +117,7 @@ class CpuTests(unittest.TestCase):
         birth = "Tue Nov 10 12:30:00 2026"
         for clock, seconds in (("00:01.25", 1.25), ("01:02:03", 3723), ("2-01:02:03", 176523)):
             result = subprocess.CompletedProcess([], 0, f" 123 {birth} {clock}\n", "")
-            with self.subTest(clock=clock), patch.object(progress.subprocess, "run", return_value=result):
+            with self.subTest(clock=clock), patch.object(offload_host, "listing_output", return_value=result):
                 self.assertEqual(progress.cpu({123: birth}), {123: (birth, seconds)})
                 self.assertIsNone(progress.cpu({123: "another birth"}))
                 self.assertIsNone(progress.cpu({124: birth}))
@@ -136,7 +136,7 @@ class CpuTests(unittest.TestCase):
                       subprocess.CompletedProcess([], 0, "malformed", ""),
                       subprocess.TimeoutExpired("ps", 1), OSError("missing")):
             options = {"side_effect": value} if isinstance(value, Exception) else {"return_value": value}
-            with self.subTest(value=value), patch.object(progress.subprocess, "run", **options):
+            with self.subTest(value=value), patch.object(offload_host, "listing_output", **options):
                 self.assertIsNone(progress.cpu({123: "birth"}))
         self.assertIsNone(progress.cpu({}))
 
@@ -156,7 +156,7 @@ class CpuTests(unittest.TestCase):
         for identities, result, expected in cases:
             options = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
             reasons = []
-            with self.subTest(result=result), patch.object(progress.subprocess, "run", **options) as run:
+            with self.subTest(result=result), patch.object(offload_host, "listing_output", **options) as run:
                 self.assertIsNone(progress.cpu(identities, unavailable=lambda reason, _evidence: reasons.append(reason)))
                 self.assertEqual(reasons, [expected])
                 self.assertEqual(run.call_count, bool(identities))
@@ -168,7 +168,7 @@ class CpuTests(unittest.TestCase):
         rows = f"123 {birth} 00:01.25\n125 {other} 00:00.10\n"
         identities = {123: birth, 124: birth, 125: birth}
         left, reasons = [], []
-        with patch.object(progress.subprocess, "run",
+        with patch.object(offload_host, "listing_output",
                           return_value=subprocess.CompletedProcess([], 0, rows, "")):
             found = progress.cpu(identities, gone=lambda *args: left.append(args),
                                  unavailable=lambda reason, _evidence: reasons.append(reason))
@@ -326,7 +326,7 @@ class MonitorTests(unittest.TestCase):
             live = Path(directory) / "live.json"
             monitor = progress.Monitor({"seconds": 100, "action": "stop"}, log, None)
             monitor.live_paths = [live]
-            with patch.object(progress.subprocess, "run", side_effect=query), \
+            with patch.object(offload_host, "listing_output", side_effect=query), \
                     patch.object(progress.time, "monotonic", side_effect=lambda: clock[0]), \
                     patch.object(lane_progress, "publish") as publish:
                 for moment in range(4):
