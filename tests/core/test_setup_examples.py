@@ -38,6 +38,32 @@ def rule_problems(guide):
     return problems
 
 
+def simulator_problems(name, text):
+    """Where the iOS examples in name do not give each simulator run a member of a declared pool."""
+    problems, taken = [], False
+    for index, example in enumerate(examples(text), start=1):
+        project = json.loads(example)
+        for lane, settings in project.get("lanes", {}).items():
+            command = settings.get("command", [])
+            if "xcodebuild" in command and any("iOS Simulator" in word for word in command):
+                problems.append(f"{name} example {index} lane {lane} runs xcodebuild on a named simulator, which "
+                                "takes no pool member: run `qk simulator-tests` instead")
+            elif config.queuekeeper_at(command, "simulator-tests") is not None:
+                taken = True
+                if not project.get("simulatorPool"):
+                    problems.append(f"{name} example {index} lane {lane} needs a pool: declare `simulatorPool`")
+    if not taken: problems.append(f"{name} has no example lane that runs `qk simulator-tests`")
+    return problems
+
+
+def pane_problems(name, text):
+    """Where name installs the Claude pane by hand from the link that only a checkout following main keeps."""
+    return [f"{name} adds the Claude pane from `queuekeeper-pins`, which a release install does not keep current: "
+            "use `qk agents pane setup`, or the release checkout's path"
+            for line in text.splitlines()
+            if line.startswith("claude plugin marketplace add") and "queuekeeper-pins" in line]
+
+
 def example_problems(name, text):
     """What is wrong with the whole configurations in the document called name."""
     found, problems = examples(text), []
@@ -85,6 +111,23 @@ class SetupExamples(unittest.TestCase):
                             profile = isolation["properties"]["profile"]
                             self.assertRegex(request["profile"], profile["pattern"])
                             self.assertLessEqual(len(request["profile"]), profile["maxLength"])
+
+    def test_the_readmes_simulator_lanes_take_pool_members(self):
+        readme = (ROOT / "README.md").read_text()
+        self.assertEqual(simulator_problems("README.md", readme), [])
+        named = readme.replace('"qk", "simulator-tests",', '"xcodebuild", "test", "-destination", '
+                               '"platform=iOS Simulator,name=iPhone 17 Pro",', 1)
+        self.assertIn("takes no pool member", " ".join(simulator_problems("README.md", named)))
+        unpooled = readme.replace('  "simulatorPool": "MyApp",\n', "")
+        self.assertIn("declare `simulatorPool`", " ".join(simulator_problems("README.md", unpooled)))
+
+    def test_the_readme_installs_the_pane_as_a_release_checkout_can(self):
+        # The README's install is a release checkout, so its manual commands cannot use the main-following link.
+        readme = (ROOT / "README.md").read_text()
+        self.assertEqual(pane_problems("README.md", readme), [])
+        moving = readme.replace("~/Development/queuekeeper/plugins/",
+                                "~/Development/queuekeeper-pins/queuekeeper/current/plugins/")
+        self.assertIn("release checkout's path", " ".join(pane_problems("README.md", moving)))
 
     def test_the_guides_agent_rules_are_the_generated_ones(self):
         self.assertEqual(rule_problems((ROOT / "doc/user_guide.md").read_text()), [])

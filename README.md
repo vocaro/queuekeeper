@@ -82,11 +82,17 @@ In this iOS example, `queue.preflight` runs a quick lint check before an entry j
 runs unit tests, and `ui-smoke` runs a small set of UI tests for critical flows on an iPhone
 simulator. Each lane’s timeout is in seconds.
 
+Each run of `qk simulator-tests` takes its own iPhone simulator from the project’s
+[simulator pool](doc/user_guide.md#the-simulator-pool), which `simulatorPool` names, and releases it
+when the run ends. Listing the Apple plugin alone reserves no simulator: a lane that runs
+`xcodebuild` itself waits for its turn, then uses whichever simulator its `-destination` names.
+
 ```json queuekeeper.json
 {
   "schemaVersion": 1,
   "name": "MyApp",
   "plugins": ["queuekeeper_apple"],
+  "simulatorPool": "MyApp",
   "lanes": {
     "lint": {
       "command": ["scripts/lint.sh"],
@@ -94,21 +100,23 @@ simulator. Each lane’s timeout is in seconds.
     },
     "gate": {
       "command": [
-        "xcodebuild", "test",
-        "-project", "MyApp.xcodeproj",
-        "-scheme", "MyApp",
-        "-destination", "platform=iOS Simulator,name=iPhone 17 Pro",
-        "-only-testing:MyAppTests"
+        "qk", "simulator-tests",
+        "--xcode-project", "MyApp.xcodeproj",
+        "--scheme", "MyApp",
+        "--runtime", "iOS-27-0",
+        "--device", "iPhone-17-Pro",
+        "--", "-only-testing:MyAppTests"
       ],
       "timeout": 1800
     },
     "ui-smoke": {
       "command": [
-        "xcodebuild", "test",
-        "-project", "MyApp.xcodeproj",
-        "-scheme", "MyApp",
-        "-destination", "platform=iOS Simulator,name=iPhone 17 Pro",
-        "-only-testing:MyAppUITests/SmokeTests"
+        "qk", "simulator-tests",
+        "--xcode-project", "MyApp.xcodeproj",
+        "--scheme", "MyApp",
+        "--runtime", "iOS-27-0",
+        "--device", "iPhone-17-Pro",
+        "--", "-only-testing:MyAppUITests/SmokeTests"
       ],
       "timeout": 900
     }
@@ -208,8 +216,16 @@ each may land, each gate's progress against its usual time, and the line of entr
 **Queue** menu switches between this repository, all of them and any other. Install it once, then
 run `/queue` in a session to open it.
 
+On a release newer than v2.0.0, or on `main`, install it with:
+
 ```sh
-claude plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/claude-pane
+qk agents pane setup
+```
+
+v2.0.0 has no `pane setup`. With that release checked out, install it with:
+
+```sh
+claude plugin marketplace add ~/Development/queuekeeper/plugins/visibility-dashboard/claude-pane
 claude plugin install queuekeeper@queuekeeper
 ```
 
@@ -259,9 +275,10 @@ A plugin teaches Queuekeeper a platform. A project switches one on by listing it
 key loads the core alone.
 
 - **[Apple](plugins/apple/src/queuekeeper_apple/README.md)** lets agents build and test iOS and Mac
-  apps without getting in each other's way. Each run gets its own simulator, reset from a warmed
-  template in a fraction of a second; one build is tested on several device types at once; and agents
-  take an iPhone or iPad in turn, with a run stopped before its reservation ends.
+  apps without getting in each other's way. Each `qk simulator-tests` run gets its own simulators,
+  reset from a warmed template in a fraction of a second; one build is tested on several device types
+  at once; and agents take an iPhone or iPad in turn, with a run stopped before its reservation
+  ends.
 - **[Android](plugins/android/src/queuekeeper_android/README.md)** does the same for Android apps.
   Each run gets its own emulator, cloned from a warmed template, and one Gradle build's instrumented
   tests run on several emulators at once. Agents take an Android phone in turn, with Do Not Disturb
