@@ -70,8 +70,9 @@ def build(root, host, names, revision=None):
 def lines(plan):
     yield f"setup plan: {plan['project']} at {plan['revision']} ({plan['source']}), host {plan['host']}"
     for label, entry in plan["toolchains"].items():
-        paths = entry.get("paths", [])
-        yield f"{label}: executable search path: {':'.join([*paths, '<target login PATH>'])}"
+        paths = plan.get("safety", {}).get("effectivePaths", {}).get(label,
+                     [*entry.get("paths", []), "<target login PATH>"])
+        yield f"{label}: executable search path: {':'.join(paths)}"
         for step in plan["steps"]:
             if step["label"] != label:
                 continue
@@ -87,6 +88,12 @@ def lines(plan):
             if step.get("needs"):
                 yield f"    owner actions: {', '.join(step['needs'])}"
             yield f"    verify: {json.dumps(step['verify'])}"
+    if "safety" in plan:
+        for requirement in plan["safety"]["requirements"]:
+            tools = ", ".join(f"{name}: {detail}" for name, detail in requirement["tools"].items())
+            yield f"  configured: {requirement['project']}/{requirement['label']} ({tools}) at {requirement['revision']}"
+        for conflict in plan["safety"]["conflicts"]:
+            yield f"  conflict: {conflict}"
     command = ["qk", "remote", "setup"]
     for label in plan["toolchains"]:
         command.extend(["--toolchain", label])

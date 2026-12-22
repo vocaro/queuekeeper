@@ -45,15 +45,16 @@ class ToolchainPlans(unittest.TestCase):
                 config.parse(json.dumps(source))
         self.assertEqual(config.parse(json.dumps(declaration()))["toolchains"], declaration()["toolchains"])
 
-    def test_plan_pins_source_and_never_calls_target(self):
+    def test_plan_pins_source_and_only_requests_read_only_inventory(self):
         source = declaration()
         commit = "a" * 40
         with patch.object(remote.git_state, "git", side_effect=[
                 "", commit, json.dumps(source), f"100755 blob {'b' * 40}\ttools/setup.sh"]) as git, \
                 patch.object(toolchain_plan, "script_digest", return_value="c" * 64), \
-                patch.object(remote, "ask") as ask, contextlib.redirect_stdout(io.StringIO()) as output:
+                patch.object(remote, "ask", return_value={"requirements": [], "uncertainties": [], "conflicts": []}) as ask, contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(remote.plan_declared_toolchains(Path("/project"), "second", ["book"], json_output=True), 0)
-        ask.assert_not_called()
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args.kwargs["program"], remote.toolchain_safety.__file__)
         plan = json.loads(output.getvalue())
         self.assertEqual(plan["revision"], commit)
         self.assertEqual(plan["steps"][0]["tool"], "quarto")
