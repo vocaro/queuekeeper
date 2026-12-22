@@ -17,7 +17,7 @@ import uuid
 import sys
 
 from queuekeeper import farm_restart, isolated_wire as wire, offload_host as host, processes, remote, resources
-from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service, tart_first_boot
+from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tart_provisioning, tart_picker, tart_desktop_service, tart_first_boot, tart_probe
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
@@ -1378,11 +1378,8 @@ else:
             raw = guest(recipe["runnerPath"], "baseline-probe")
             try: observed = json.loads(raw)
             except ValueError: raise ValueError("guest baseline probe did not confirm permissions") from None
-            expected = {"runnerVersion": recipe["runnerVersion"], "runnerProtocol": recipe["contract"]["runnerProtocol"],
-                        "accountState": recipe["accountState"], "guiGrants": recipe["guiGrants"],
-                        "gui": recipe["contract"]["gui"], "network": plan["network"], "hostShares": False,
-                        "personalAccounts": False, "reusableSigningKeys": False, "testIdentity": True}
-            if tart.plan_id(observed) != tart.plan_id(expected):
+            expected = tart_probe.expected_fields(recipe, network=plan["network"])
+            if not tart_probe.meets(observed, expected):
                 raise ValueError("guest baseline probe did not meet the approved contract")
             if "desktop" in recipe:
                 expected["desktopProtocol"] = self.probe_desktop(installation, name, recipe, uid)
