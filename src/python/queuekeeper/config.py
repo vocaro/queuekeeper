@@ -60,6 +60,13 @@ def plugins_of(root, base=None):
             if isinstance(entry, dict) else (entry, None) for entry in declared]
 
 
+def load_project_plugins(folder):
+    """Load the plugins of the project in folder (plugins.load); a linked worktree's are found from its main
+    checkout."""
+    from .git_state import main_checkout
+    hooks.load(plugins_of(folder, main_checkout(folder)))
+
+
 # The key's name before #48. A project that still lists its plugins under it loads none of them.
 EXTENSIONS_RENAMED = ("extensions is now plugins (vocaro/queuekeeper#48): rename the key in queuekeeper.json, which "
                       "lists the same modules")

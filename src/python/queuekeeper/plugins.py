@@ -205,8 +205,8 @@ class Devices:
         Mac's foreground's is, refuses it too (vocaro/queuekeeper#362)."""
         if waiting is None or waiting.left() > 0: return None
         if waiting.estimate is None and waiting.window.get("bounded", True): return None
-        from queuekeeper import cli, resources  # cli loads the plugins
-        print(f"queuekeeper: {name} not run on {cli.this_mac()}: {waiting}. {waiting.unrecorded}", file=sys.stderr,
+        from queuekeeper import offload_host, resources
+        print(f"queuekeeper: {name} not run on {offload_host.this_mac_words()}: {waiting}. {waiting.unrecorded}", file=sys.stderr,
               flush=True)
         return resources.BUSY
 

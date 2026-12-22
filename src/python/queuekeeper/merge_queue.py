@@ -3985,7 +3985,7 @@ def landing_estimates(queue, root, state, waiting, at=None):
             if kind == "docs": return landing_estimate.workload(config, docs_lanes(config, changed(batch)))["id"]
             lanes = lanes_of(config, changed(batch))
             return landing_estimate.workload(config, lanes, group_members(config, lanes, changed(batch)))["id"]
-        try: marks = lane_timing.stale_marks(cli_project(root, config or {}))
+        try: marks = lane_timing.stale_marks(git_state.project_name(root, config or {}))
         except Exception: marks = {}  # noqa: BLE001 - unreadable marks leave every round in
         made = landing_estimate.estimates(state, waiting, found, workload_of, kind_of, at, marks)
     except Exception as error:  # noqa: BLE001 - an estimate never fails the status that shows it
@@ -4011,11 +4011,6 @@ def journal_estimates(queue, made, at=None, journaled=None):
                 events.emit(queue.directory, landing_estimate.ESTIMATE, entry=identifier,
                             **landing_estimate.record(estimate))
     except Exception: pass  # noqa: BLE001 - the journal explains the queue and never stops it
-
-
-def cli_project(root, config):
-    from . import cli
-    return cli.project_name(root, config)
 
 
 def status(root, as_json=False, recent=5, idle=False):

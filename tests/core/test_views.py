@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 import host_isolation  # noqa: F401
-from queuekeeper import cli, health, plugins, queue_views, readings, resources, views
+from queuekeeper import cli, config as configuration, health, plugins, queue_views, readings, resources, views
 from test_support.environment_views import vm_host
 
 OBSERVED = {"devices": [
@@ -503,7 +503,7 @@ class Places(unittest.TestCase):
         def repairing(root, config): raise AssertionError("a check with no --check-only form is not run")
         with patch.object(plugins, "DOCTOR_CHECKS", [declared, broken, repairing]), \
                 patch.dict(plugins.DOCTOR_WITHOUT_REPAIRS, {declared: declared, broken: broken}), \
-                patch.object(cli, "load_plugins"):
+                patch.object(configuration, "load_project_plugins"):
             found = views.doctor_errors(self.root)
         self.assertEqual((found["errors"], found["unrun"], found["loadError"]),
                          (["iPad is reached by no Mac"], [{"check": "broken", "error": "record unreadable"}], None))

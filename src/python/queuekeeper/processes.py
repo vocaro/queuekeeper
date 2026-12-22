@@ -523,6 +523,19 @@ def requested():
     return _stops[0] if _stops else None
 
 
+def stoppable_sleep(seconds, what):
+    """Sleep for seconds, as time.sleep does, but end it by raising Interrupted as soon as a stop signal has arrived:
+    request_stop only records the signal, so a plain sleep of a poll's length (cli.SPACE_POLL, cli.SCREEN_POLL) held a
+    stopped lane's wait until the supervisor's SIGKILL, 10 s after its SIGTERM (vocaro/queuekeeper#532)."""
+    end = time.monotonic() + max(seconds, 0)
+    while True:
+        if requested() is not None:
+            raise Interrupted(requested(), f"while {what}")
+        left = end - time.monotonic()
+        if left <= 0: return
+        time.sleep(min(STOP_POLL, left))
+
+
 @contextlib.contextmanager
 def forwarding_signals():
     """Carry out SIGTERM, SIGINT and SIGHUP as a supervised stop, then end by the first one.
@@ -1042,9 +1055,10 @@ def waited(child, timeout, stop=None):
     raise subprocess.TimeoutExpired(child.args, timeout)
 
 
-# Seconds between two looks at bounded's stop, and the kill_after a stopped command has instead of its own when that
-# is longer: whoever stopped the run that started it gives that run KILL_AFTER to end, and it reports what it left
-# undone after its commands have ended (parallel.unittest_main). Not measured.
+# Seconds between looks for a stop while a wait sleeps (stoppable_sleep, waited, and bounded's stop), and the
+# kill_after a stopped command has instead of its own when that is longer: whoever stopped the run that started it
+# gives that run KILL_AFTER to end, and it reports what it left undone after its commands have ended
+# (parallel.unittest_main). Not measured.
 STOP_POLL = 0.2
 STOPPED_KILL_AFTER = 2
 

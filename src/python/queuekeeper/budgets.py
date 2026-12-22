@@ -250,8 +250,7 @@ def stale_mark(root, config):
     """When the gate's timing history was last marked stale on this Mac (lane_timing), or None."""
     from . import git_state, lane_timing
     try:
-        name = config.get("name") or (git_state.main_checkout(root) or Path(root)).name
-        return lane_timing.stale_since(lane_timing.stale_marks(name), GATE)
+        return lane_timing.stale_since(lane_timing.stale_marks(git_state.project_name(root, config)), GATE)
     except Exception:  # noqa: BLE001 - an unreadable history marks nothing stale
         return None
 

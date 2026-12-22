@@ -6,14 +6,13 @@ import os
 import subprocess
 import sys
 
-from queuekeeper import plugins, lane_results, resources
+from queuekeeper import plugins, lane_results, offload_host, resources
 from queuekeeper.resources import BUSY
 from . import capture_approvals, crash_alerts, finder_windows, foreground, keychain, notification_center, reservations
 
 
 def this_mac():
-    from queuekeeper import cli  # cli loads the plugin
-    return cli.this_mac()
+    return offload_host.this_mac_words()
 
 
 class Foreground(plugins.Foreground):

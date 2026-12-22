@@ -724,6 +724,17 @@ def mac_name():
     return output(["scutil", "--get", "LocalHostName"]) or os.uname().nodename
 
 
+# The variable that names the Mac which sent the work a process runs (remote.DISPATCHER).
+DISPATCHER = "QUEUEKEEPER_DISPATCHED_FROM"
+
+
+def this_mac_words():
+    """The Mac this queuekeeper runs on, as messages name it: `this Mac (NAME)`, or NAME alone for work it runs
+    for the Mac that sent it (DISPATCHER), where `this Mac` is the sender, so that a log never leaves the Mac
+    to be guessed."""
+    return mac_name() if os.environ.get(DISPATCHER) else f"this Mac ({mac_name()})"
+
+
 # The variable that names a Mac's hardware UUID in place of the IORegistry's, for a test whose Macs are one machine.
 HARDWARE_VARIABLE = "QUEUEKEEPER_HARDWARE_UUID"
 HARDWARE = re.compile(r'"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"')

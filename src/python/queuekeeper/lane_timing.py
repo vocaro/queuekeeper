@@ -767,7 +767,7 @@ def show_everywhere(project, config, macs, as_json):
 
 def main(root, argv):
     """`qk timing show|runs|exclude|stale`."""
-    from . import cli, config as configuration
+    from . import config as configuration, git_state
     parser = argparse.ArgumentParser(prog="qk timing", description="Each lane's timing baseline on this Mac, and "
                                      "its retained passing runs and their exclusions from timeout advice")
     actions = parser.add_subparsers(dest="action", required=True)
@@ -792,7 +792,7 @@ def main(root, argv):
     stale.add_argument("--reason", required=True, help="what changed the lanes' work on purpose")
     args = parser.parse_args(argv)
     config = configuration.load(root)
-    project = cli.project_name(root, config)
+    project = git_state.project_name(root, config)
     macs = None
     if args.action in ("show", "runs") and (args.all_macs or args.host):
         try: macs = farm_macs(project, args.host)

@@ -205,7 +205,7 @@ RENAMED = {}
 # Set by offload_host.py for the work it runs: the name of the Mac that sent it, which a receipt records. That it
 # is set is also the documented way a project's script asks whether it runs on another Mac
 # (vocaro/queuekeeper#93), so neither its name nor when it is set changes without the user guide.
-DISPATCHER = "QUEUEKEEPER_DISPATCHED_FROM"
+DISPATCHER = offload_host.DISPATCHER
 # An automatically placed lane checks its explicit labels again when it reaches the receiving Mac.
 CHECK_LANE_LABELS = "QUEUEKEEPER_CHECK_LANE_LABELS"
 # Seconds `qk doctor` waits for another Mac to report its Xcodes and runtimes.
@@ -2494,8 +2494,7 @@ def slowest_step(root, config, lane, host):
     as when the history cannot be read."""
     from . import lane_timing
     try:
-        name = config.get("name") or (git_state.main_checkout(root) or Path(root)).name
-        return lane_timing.slowest_step(name, lane, host)
+        return lane_timing.slowest_step(git_state.project_name(root, config), lane, host)
     except Exception:  # noqa: BLE001 - a history that cannot be read judges nothing
         return None
 
@@ -2504,8 +2503,7 @@ def record_step(root, config, lane, host, seconds):
     """Keep a passing run's longest wait between progress lines in this Mac's timing history; never fails the run."""
     from . import lane_timing
     try:
-        name = config.get("name") or (git_state.main_checkout(root) or Path(root)).name
-        lane_timing.record_step(name, lane, host, seconds)
+        lane_timing.record_step(git_state.project_name(root, config), lane, host, seconds)
     except Exception:  # noqa: BLE001 - lane_timing.append says on stderr why a history was not written
         pass
 
@@ -2515,8 +2513,7 @@ def timing_marks(root, config):
     nothing when it cannot be read."""
     from . import lane_timing
     try:
-        name = config.get("name") or (git_state.main_checkout(root) or Path(root)).name
-        return lane_timing.stale_marks(name)
+        return lane_timing.stale_marks(git_state.project_name(root, config))
     except Exception:  # noqa: BLE001 - a mark that cannot be read sends nothing
         return {}
 
@@ -5315,8 +5312,7 @@ def wait_isolated(survey, timeout, poll=30):
             raise processes.Interrupted(processes.requested(), "while waiting for isolated placement")
         found = survey()
         if found.status != BUSY or time.monotonic() >= deadline: return found
-        from .cli import stoppable_sleep
-        stoppable_sleep(min(poll, deadline - time.monotonic()), "waiting for isolated placement")
+        processes.stoppable_sleep(min(poll, deadline - time.monotonic()), "waiting for isolated placement")
 
 
 def settings_reading(reading):

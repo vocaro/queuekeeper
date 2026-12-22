@@ -20,7 +20,7 @@ import traceback
 
 from . import lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
     direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
-from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, plugins_of, lane_to_run, load, parse as parse_configuration, qk_said, \
+from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
     project_siblings, renamed_plugins_key, self_lane_warnings, sibling_declarations, sibling_folders, sibling_links, sibling_revisions, start_free, stays, unadmitted, unlocked_screen
 from .resources import BUSY, FREE_WAIT
@@ -540,8 +540,8 @@ def lane_label(root, config, lane):
 
 
 def project_name(root, config):
-    """The project's name as a lane's label gives it (lane_label): queuekeeper.json's, else its main checkout's."""
-    return config.get("name") or (git_state.main_checkout(root) or root).name
+    """The project's name as a lane's label gives it (lane_label): git_state.project_name."""
+    return git_state.project_name(root, config)
 
 
 def placement(reason):
@@ -565,16 +565,12 @@ def admission_placement(offered, reason):
 
 
 def this_mac():
-    """The Mac this queuekeeper runs on, as messages name it: `this Mac (NAME)`, or NAME alone for work it runs
-    for the Mac that sent it (remote.DISPATCHER), where `this Mac` is the sender, so that a log never leaves the Mac
-    to be guessed."""
-    return offload_host.mac_name() if os.environ.get(remote.DISPATCHER) else f"this Mac ({offload_host.mac_name()})"
+    """The Mac this queuekeeper runs on, as messages name it (offload_host.this_mac_words)."""
+    return offload_host.this_mac_words()
 
 
 # Seconds between readings while a lane needs the screen unlocked.
 SCREEN_POLL = 30
-# Seconds between looks for a stop while a wait sleeps (stoppable_sleep).
-STOP_POLL = 0.2
 # Limit a reading made while the supervisor is also responsible for a running command.
 SCREEN_RUN_READ_LIMIT = 2
 # A test's own report that a lock left it unmeasured, such as ExampleProject's `Unmeasured: the screen is locked`.
@@ -631,17 +627,8 @@ def drawing_recorded(receipt, lane, inherited):
     print(f"queuekeeper: {offload_host.display_line(displays, where, found['at'])}", file=sys.stderr, flush=True)
 
 
-def stoppable_sleep(seconds, what):
-    """Sleep for seconds, as time.sleep does, but end it by raising processes.Interrupted as soon as a stop signal
-    has arrived: request_stop only records the signal, so a plain sleep of a poll's length (SPACE_POLL, SCREEN_POLL)
-    held a stopped lane's wait until the supervisor's SIGKILL, 10 s after its SIGTERM (vocaro/queuekeeper#532)."""
-    end = time.monotonic() + max(seconds, 0)
-    while True:
-        if processes.requested() is not None:
-            raise processes.Interrupted(processes.requested(), f"while {what}")
-        left = end - time.monotonic()
-        if left <= 0: return
-        time.sleep(min(STOP_POLL, left))
+# A wait here sleeps with this, so that a stop ends it (processes.stoppable_sleep).
+stoppable_sleep = processes.stoppable_sleep
 
 
 def screen_wait(name, seconds, said, on_locked=None):
@@ -1942,10 +1929,9 @@ def view(name, as_json, root=None):
 
 
 def load_plugins(argv):
-    """Load the plugins of the project argv names: its folder is --project's when that comes first, as a launcher
-    gives it, else the current one, and a linked worktree's plugins are found from its main checkout."""
-    folder = project_folder(argv)
-    plugins.load(plugins_of(folder, git_state.main_checkout(folder)))
+    """Load the plugins of the project argv names (config.load_project_plugins): its folder is --project's when that
+    comes first, as a launcher gives it, else the current one."""
+    load_project_plugins(project_folder(argv))
 
 
 def project_folder(argv):

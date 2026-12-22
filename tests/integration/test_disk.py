@@ -14,7 +14,7 @@ from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, disk
+from queuekeeper import cli, config as configuration, disk
 import host_isolation
 
 LATER = time.time() + 10 * 86400  # every fixture looks idle from here
@@ -85,7 +85,7 @@ class Extended(Fixture):
         for folder in (self.scratch, self.other): folder.mkdir(parents=True)
         self.ledger = self.root / "ledger.jsonl"
         listed = scratch_items(self.root)
-        for patched in (patch.object(cli, "plugins_of", lambda *folders: []), patch.object(disk, "PLUGIN_HOSTS", []),
+        for patched in (patch.object(configuration, "plugins_of", lambda *folders: []), patch.object(disk, "PLUGIN_HOSTS", []),
                         patch.object(disk, "PLUGIN_PRIMES", []),
                         patch.object(disk, "PLUGIN_ITEMS", [listed]),
                         patch.dict(disk.PLUGIN_CATEGORIES, {listed: ["scratch"]}),
