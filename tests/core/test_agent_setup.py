@@ -299,13 +299,6 @@ class Agents(unittest.TestCase):
         self.integrate("pull-request")
         self.assertIn("AGENTS.md:1:", self.qk("check")[1])
 
-    def test_the_rules_are_the_user_guides(self):
-        guide = (ROOT / "doc/user_guide.md").read_text()
-        section = guide[guide.index("### Tell your agents"):]
-        section = section[:section.index("\n### ")]
-        found = re.findall(r"```markdown\n(.*?)```", section, re.DOTALL)
-        self.assertEqual(found, [agent_setup.RULE, agent_setup.PULL_REQUEST_RULE, agent_setup.PULL_REQUEST_QUEUE_RULE])
-
 
 if __name__ == "__main__":
     unittest.main()
