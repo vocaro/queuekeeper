@@ -71,7 +71,7 @@ import zlib
 from dataclasses import dataclass, field
 
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, resources, git_state
-from . import count_history, window_placement, toolchains, toolchain_plan
+from . import count_history, window_placement, toolchains, toolchain_plan, toolchain_safety
 from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
 from .resources import BUSY, FREE_WAIT
@@ -3564,11 +3564,20 @@ def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
 
 def plan_declared_toolchains(root, host, names, revision=None, *, json_output=False):
     plan = toolchain_plan.build(root, host, names, revision)
+    try:
+        safety = ask(host, {"plan": plan}, program=toolchain_safety.__file__, timeout=120)
+        if not isinstance(safety, dict) or not all(isinstance(safety.get(key), list)
+                                                   for key in ("requirements", "uncertainties", "conflicts")):
+            raise ValueError("receiver returned an incomplete safety inventory")
+    except (Unavailable, ValueError) as error:
+        safety = {"requirements": [], "uncertainties": [str(error)],
+                  "conflicts": [f"{host}: cannot establish compatibility: {error}; restore receiver access and replan"]}
+    plan["safety"] = safety
     if json_output:
         print(json.dumps(plan))
     else:
         print("\n".join(toolchain_plan.lines(plan)))
-    return 0
+    return 1 if safety["conflicts"] else 0
 
 
 def check_declared_toolchains(root, host, names, revision=None, *, json_output=False):

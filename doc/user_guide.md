@@ -5195,6 +5195,37 @@ result never substitutes for a fresh check. On a remote run the existing checkou
 can precede this guard. `qk admit` and a bare runner in the project verify their required labels as
 well, with the same executable search directories.
 
+#### Shared-host installer safety
+
+Declared installation considers the selected revision, the other toolchains in its configuration,
+committed configurations in Git checkouts beneath the receiving Mac's checkout directory
+(`QUEUEKEEPER_CHECKOUTS_DIR`, normally `~/Development`), and checkout or pending dispatch commits held by its farm repositories.
+It also looks for advisory verification records whose declared requirements can no longer be
+identified. Reconnect or restore the corresponding committed configuration before installing.
+An inventory with more than 100 distinct revisions per repository requires the owner to reconcile
+old worktrees or pending receiver refs before a shared installation. Checks outside the selected
+labels run only for landed declarations whose digest matches a retained reading; other
+configurations constrain the proposed changes.
+The retained check's verdict and version never establish compatibility.
+
+A Homebrew installation can upgrade shared libraries even when its requested formula is entirely
+unrelated to another executable. Declared formulae, casks and arbitrary installation commands or
+scripts are refused when other configured toolchains could be affected and their compatibility
+cannot be established. The plan names the potentially affected projects, labels and requirements.
+The installer repeats the safety check before changes. An integrity-checked archive installed into
+an unused directory with disjoint executable paths can coexist with another version of the same
+tool. Python import checks may depend on interpreter-specific search directories that a read-only
+plan cannot establish. Use separate paths in each toolchain or a dedicated Mac when a shared
+change cannot be established safe.
+
+After installation the checks run again using each affected toolchain's own effective paths.
+A regression, including a command that cannot start because a shared library is missing, prevents
+a successful setup verdict. Configuration discovery is bounded to the selected declaration,
+known receiver repositories and retained records. It does not discover tools used only in
+unregistered projects or hidden dependencies of arbitrary scripts, or provide a transactional
+rollback for host mutations. Arrange those dependencies and any administrator steps with the Mac's
+owner.
+
 #### Simulator runtimes
 
 ```sh
