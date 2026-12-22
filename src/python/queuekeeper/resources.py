@@ -1117,8 +1117,8 @@ class Place:
             record_queue(directory / QUEUE, waiters)
 
     def _offered(self, offering):
-        """Mark under the coordination lock that this place's work is, or no longer is, offered to another Mac, which
-        `qk admissions withdraw` declines to stop (vocaro/queuekeeper#411). A withdrawal accepted before the offer
+        """Mark under the coordination lock that this place's work is, or no longer is, offered to another Mac.
+        A withdrawal accepted before the offer
         ends the request here instead: it logs it withdrawn, leaves the queue and raises Withdrawn, so that no offer
         is made. Nothing that goes wrong leaving an offer may stop the work."""
         directory = slot_directory()
@@ -1128,7 +1128,9 @@ class Place:
             waiters = queued_requests(directory / QUEUE)
             mine = next((waiter for waiter in waiters if waiter["identity"] == self.identity), None)
             if not offering:
-                if mine is not None and mine.pop("offer", None) is not None: record_queue(directory / QUEUE, waiters)
+                if mine is not None and mine.pop("offer", None) is not None:
+                    mine.pop("offerDispatch", None)
+                    record_queue(directory / QUEUE, waiters)
                 return
             if ((self.request and withdrawal_requested(directory, self.request, self.identity))
                     or (mine is not None and mine.get("withdrawRequested") is True)):
@@ -1144,6 +1146,17 @@ class Place:
             if mine is None: return
             mine["offer"] = True
             record_queue(directory / QUEUE, waiters)
+
+    def bind_offer(self, journal):
+        """Name the exact dispatch currently offered by this retained request, under its queue lock."""
+        directory = slot_directory()
+        with (directory / "coordination.lock").open("a+") as bridge:
+            fcntl.flock(bridge, fcntl.LOCK_EX)
+            waiters = queued_requests(directory / QUEUE)
+            mine = next((waiter for waiter in waiters if waiter["identity"] == self.identity), None)
+            if mine is not None and mine.get("offer") is True and mine.get("request") == self.request:
+                mine["offerDispatch"] = journal
+                record_queue(directory / QUEUE, waiters)
 
     def still_waiting(self):
         """Say that the work still waits for this Mac though its process is not asking now: the place goes on holding
@@ -3479,9 +3492,9 @@ def now_lines(reading, at=None):
                 else:
                     why = reason or "asking, with no reason recorded (a toolkit older than its record, or before its first refusal)"
                 status = "; its process could not be checked" if waiter.get("process") == "unknown" else ""
-                request = (f"; request {waiter['request']}" if waiter.get("withdrawable") else
-                           f"; request {waiter['request']}, offered to another Mac: it cannot be withdrawn yet"
-                           if waiter.get("offered") and waiter.get("request") else "")
+                request = (f"; request {waiter['request']}, offered to another Mac"
+                           if waiter.get("offered") and waiter.get("request") else
+                           f"; request {waiter['request']}" if waiter.get("withdrawable") else "")
                 lines.append(f"    {waiter['label']}: {kind}, PID {waiter['pid']}, {waited}: {why}{status}{request}")
                 if whence(waiter.get("origin")): lines.append(f"      from {whence(waiter['origin'])}")
     return lines
@@ -4131,7 +4144,8 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
     directory = slot_directory()
     from . import offload_host
     held = lambda pid: type(pid) is int and pid > 0 and session_of(pid) == session
-    with locked_guard(out) as opened:
+    with contextlib.ExitStack() as stack:
+        opened = stack.enter_context(locked_guard(out))
         if opened is None:
             return 1
         _guard, _state, owners = opened
@@ -4203,11 +4217,16 @@ def withdraw(request, out=print, session=None, verdict=None, dispatch=None):
                 "Nothing was changed.")
             return 1
         if waiter.get("offer") is True:
-            out(f"Admission request {request} has been offered to another Mac, and withdrawing a request that is "
-                "waiting there, or being offered, is not supported yet (vocaro/queuekeeper#411). Nothing was "
-                "changed: it was not stopped, and it may still be admitted there. Interrupt its `qk run` or "
-                "`qk admit` process to stop it, as its session started it.")
-            return 1
+            journal = waiter.get("offerDispatch")
+            if session is not None or not isinstance(journal, str) or not re.fullmatch(offload_host.DISPATCH_ID, journal):
+                out(f"Admission request {request} is being offered but has no active withdrawable dispatch yet. "
+                    "Nothing was changed; repeat the withdrawal as the offer progresses.")
+                return 1
+            # Never hold this Mac's admission lock while asking another Mac. The exact dispatch id is immutable;
+            # the sender's record will refuse if the offer has already settled.
+            stack.close()
+            from . import remote
+            return remote.withdraw_dispatch(journal, out=out)
         receipt = {"schemaVersion": 1, "request": request, "identity": waiter.get("identity"),
                    "pid": pid, "start": start, "withdrawOwner": stored}
         if session is not None:
@@ -4259,8 +4278,12 @@ def withdraw_main(argv=None):
     # The receiving Mac's own form (offload_host.Journal.withdraw): the request its dispatched run waits with.
     parser.add_argument("--session-of", type=int, metavar="PID", help=argparse.SUPPRESS)
     parser.add_argument("--dispatch-id", help=argparse.SUPPRESS)
+    # An older toolkit must refuse this form before cancelling: the sender requires a durable offer receipt.
+    parser.add_argument("--offer-withdrawal", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
+        if args.offer_withdrawal and (args.session_of is None or not args.dispatch_id):
+            parser.error("--offer-withdrawal requires a dispatch and its session")
         if args.session_of is not None:
             verdict, lines = {}, []
             status = withdraw(None, out=lines.append, session=args.session_of, verdict=verdict, dispatch=args.dispatch_id)

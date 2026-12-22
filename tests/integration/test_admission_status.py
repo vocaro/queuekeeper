@@ -845,7 +845,7 @@ class WaiterTests(Namespace):
         self.assertEqual(withdrawn["origin"], {"repository": "farm-project"})
         self.assertFalse((self.directory / resources.QUEUE).exists())
 
-    def test_farm_only_offer_refuses_withdrawal_and_removes_its_sender_record_on_exit(self):
+    def test_farm_only_offer_without_an_active_dispatch_refuses_and_removes_its_sender_record_on_exit(self):
         from queuekeeper import remote
         from unittest.mock import Mock
         offered = Mock(started=time.time())
@@ -1265,7 +1265,7 @@ class WaiterTests(Namespace):
         self.assertEqual([(row["event"], row["outcome"]) for row in entries if row["identity"] in (first.identity, second.identity)],
                          [("withdrawn", "timed-out"), ("withdrawn", "withdrawn")])
 
-    def test_a_withdrawal_accepted_before_an_offer_ends_the_request_and_one_during_an_offer_is_refused(self):
+    def test_a_withdrawal_accepted_before_an_offer_ends_the_request_and_one_without_a_dispatch_is_refused(self):
         held = self.hold_slots()
         for fd in held: self.addCleanup(os.close, fd)
         queue = self.directory / resources.QUEUE
@@ -1279,10 +1279,10 @@ class WaiterTests(Namespace):
                 self.assertTrue(waiter["offered"])
                 self.assertNotIn("withdrawable", waiter)
                 reading = {"hosts": [{**self.read(), "name": "this Mac"}]}
-                self.assertIn("offered to another Mac: it cannot be withdrawn yet", "\n".join(resources.now_lines(reading)))
+                self.assertIn("offered to another Mac", "\n".join(resources.now_lines(reading)))
                 before = queue.read_bytes()
                 self.assertEqual(resources.withdraw(request, out=said.append), 1)
-                self.assertIn("not supported yet", said[-1])
+                self.assertIn("no active withdrawable dispatch yet", said[-1])
                 self.assertEqual(queue.read_bytes(), before)
             # The offer ended, declined: the request is between waits again and a withdrawal now stops it.
             waiter, = self.read()["waiters"]

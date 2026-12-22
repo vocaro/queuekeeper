@@ -17,6 +17,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- A session can withdraw its in-flight declining farm offer using `qk admissions withdraw` with the offered request ID or dispatch ID. An accepted withdrawal ends the whole request with exit 75. An unresolved withdrawal whose dispatch result is lost prevents local or remote fallback (vocaro/queuekeeper#411).
+
 - Repeat `qk admissions withdraw DISPATCH-ID` after a lost reply to recover a confirmed withdrawal of a direct remote dispatch, even after its dispatcher and journal have ended. The receiving admission publishes the binding receipt under its lock, and the sender retains the original session identity for recovery (vocaro/queuekeeper#411).
 
 - `pullRequests.validation` can select `hosted` or `combined` to gate labeled pull-request batches on GitHub-hosted check runs and land passing temporary batch PRs through GitHub. Set `originalChecks` and `candidateChecks`, configure strict branch protection with merge commits and no credential bypass, and run `qk agents setup` for the agent-labeling rule (vocaro/queuekeeper#416).
