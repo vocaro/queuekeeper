@@ -3599,6 +3599,10 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   (`var/db/lsd/*.csstore`); otherwise members shared the template's app-group containers. A copy that
   still names another device is refused: a reset falls back to an erase, a clone is erased. Entries
   record `resetFrom`, `clonedFrom` or `erasedBecause`, and `keptState` for a kept take.
+  For a successful reset on take or on `release --reclaim`, `resetFrom` records `freeBefore` just
+  before the erase, `freeAfter` after checking the copy, and `freed` (after minus before), in bytes
+  on the member's volume. An unreadable measurement and any difference that depends on it are null.
+  Concurrent writes and other removals count in the difference (vocaro/queuekeeper#387).
   When `simctl boot` rejects a reset member with POSIX invalid argument (22), the log reports the
   member and template runtime settings from their `device.plist` files and the template's recorded
   warm-up build. The normal retry can use another member. A `bootstatus -b` failure is reported

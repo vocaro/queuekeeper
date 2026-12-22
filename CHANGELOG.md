@@ -17,6 +17,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 - Android emulator retention dry runs recognise the identity of modern AVDs that have been booted, using the emulator's own recorded AVD name and ID when `avdmanager` omits `AvdId` (vocaro/queuekeeper#245).
 - `qk doctor` compares Android SDK package inventories from both SDK Manager and the newer Android CLI table, including image package paths and equivalent numeric revisions (vocaro/queuekeeper#245).
 - Foreground lanes and `qk remote admit --foreground` coordinate the unattended Mac's screen with heavy admission, so waiting for a gate does not reserve the screen and waiting for a screen does not hold capacity (vocaro/queuekeeper#574).
+- `qk simulator-pool take` and `release UDID --reclaim` now report the change in volume free space when they reset a member from its warmed template (vocaro/queuekeeper#387).
 - Foreground lanes and ad hoc foreground commands on an unattended Mac now wait in one FIFO reservation queue; `qk remote foreground` shows its waiting order (vocaro/queuekeeper#592).
 
 - `"unity": true` lanes and `qk unity ready`, `test`, `closed` and `run` now exit 3 before starting work if the editor's licensing client cannot confirm a batch license in the executing session. Run `qk unity ready -- true` to check without launching Unity (vocaro/queuekeeper#123).
