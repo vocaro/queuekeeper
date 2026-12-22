@@ -33,15 +33,12 @@ of the Mac's foreground: whether queuekeeper takes that for a run is the Mac's o
 import argparse
 import contextlib
 from datetime import datetime, timedelta, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
 import pwd
 import subprocess
 import sys
-import tempfile
-import time
 
 from queuekeeper import offload_host, processes
 from queuekeeper.config import TOOLKIT_ROOT
@@ -333,12 +330,17 @@ def waiting(record, key):
     return [item for item in candidates if process_start(item["pid"]) == item["start"]]
 
 
-def _owned(key, entry, owner):
+def require_owner(key, entry, owner):
+    """Refuse unless entry, key's, is held by owner: held, active, orphaned or uncertain."""
     if entry is None:
         raise Refused(f"{key} has no entry; nothing was changed")
     if entry.get("ownerChatID") != owner or entry.get("state") == "released":
         raise Refused(f"{key} is not held by {owner} (owner {entry.get('ownerChatID')}, state "
                       f"{entry.get('state')}); nothing was changed")
+
+
+# Its name until vocaro/queuekeeper#621, for the clients #622 moves.
+_owned = require_owner
 
 
 class Record:
@@ -364,58 +366,68 @@ class Record:
     def entry(self, key):
         return self.load()["devices"].get(key)
 
+    # Persistence. The lock and the replacement are the host program's (offload_host.record_lock and
+    # replace_record), which the standalone reaper takes too, so that there is one of each. Clients use locked(),
+    # transaction() and modify(); the private names under them stay the ones called, so that a client that calls or
+    # overrides one works until vocaro/queuekeeper#622 has moved it.
+
     @contextlib.contextmanager
     def _exclusive(self):
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            started = time.monotonic()
-            while True:
-                try:
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() - started >= self.timeout:
-                        raise TimeoutError(f"{self.lock} stayed locked for {self.timeout}s; nothing was changed") from None
-                    time.sleep(0.02)
+        busy = lambda lock, seconds: TimeoutError(f"{lock} stayed locked for {seconds}s; nothing was changed")
+        with offload_host.record_lock(self.path, self.timeout, busy):
             yield
-        finally:
-            os.close(descriptor)
 
     def _replace(self, record):
-        record["revision"] = record.get("revision", 0) + 1
-        record["updatedAt"] = now()
-        staged = None
-        try:
-            with tempfile.NamedTemporaryFile("w", dir=self.path.parent, prefix=".device-handoff-", delete=False) as stream:
-                staged = Path(stream.name)
-                json.dump(record, stream, indent=2)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(staged, self.path)
-        finally:
-            if staged is not None:
-                staged.unlink(missing_ok=True)
-        directory = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        offload_host.replace_record(record, self.path)
 
     def _change(self, key, revision, change):
-        """Compare-and-replace one entry: refuse unless it is still at the revision the caller read."""
+        """modify()."""
         with self._exclusive():
             record = self.load()
             current = record["devices"].get(key)
             found = current.get("revision", 0) if current is not None else 0
             if found != revision:
                 raise Stale(f"{key} is at revision {found}, not {revision}; read it again. Nothing was changed")
-            entry = change(current, record)
+            entry = self.classify(current, change(current, record))
             entry.pop("revision", None)
             record["devices"][key] = {"revision": found + 1, **entry}
             self._replace(record)
             return record["devices"][key]
+
+    def locked(self):
+        """Hold the record's lock, for a check and what no other session's change may overtake; read with load().
+        It is not reentrant: inside it, call no operation that changes the record."""
+        return self._exclusive()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """The whole record, read fresh under its lock, for bookkeeping that spans entries or is kept beside them:
+        yields (record, write). Nothing is written unless write() is called, within the block; it replaces the file
+        with record. An entry that changes must advance its own revision, and none may be removed, so that a session
+        holding the former revision is refused."""
+        with self.locked():
+            record = self.load()
+            read, inside = json.dumps(record["devices"]), [True]
+
+            def write():
+                if not inside:
+                    raise RuntimeError("the record's lock was let go; nothing was changed")
+                for key, entry in json.loads(read).items():
+                    found = record["devices"].get(key)
+                    if found != entry and (found is None or found.get("revision", 0) <= entry.get("revision", 0)):
+                        raise Refused(f"{key} changed without advancing its revision; nothing was changed")
+                self._replace(record)
+            try:
+                yield record, write
+            finally:
+                inside.clear()
+
+    def modify(self, key, revision, change):
+        """Change one entry, refused with Stale unless it is still at revision, the one the caller read, 0 for no
+        entry. change(entry, record), given the entry or None, returns the entry to write, or raises to write
+        nothing; it checks ownership itself (require_owner). What it changes beside the entries of record is written
+        too. The revision is this operation's: any change returns is replaced. Returns the entry written."""
+        return self._change(key, revision, change)
 
     def reserve(self, key, *, owner, revision, purpose, release_by, device=None, title=None, details=None,
                 approval=None):
@@ -519,7 +531,7 @@ class Record:
         json.dumps(changes)
 
         def change(current, record):
-            _owned(key, current, owner)
+            require_owner(key, current, owner)
             self._placed(key, changes.get("device"), record)
             entry = {**current, **changes}
             if owned:
@@ -567,7 +579,7 @@ class Record:
             raise ValueError(f"frontmost is one of {', '.join(FRONTMOST)}")
 
         def change(current, _record):
-            _owned(key, current, owner)
+            require_owner(key, current, owner)
             if current.get("activeRun"):
                 raise Refused(f"{key} has an active run; record its confirmed terminal result first. "
                               "Nothing was changed")
@@ -602,7 +614,7 @@ class Record:
     def recover(self, key, *, by, revision, verified, unchecked=None, users=None, notifications=None):
         """Attended recovery of an entry whose owner cannot release it, once its work has stopped.
 
-        A plugin's record may make an entry wait for a check elsewhere too (_checked_elsewhere), which
+        A plugin's record may make an entry wait for a check elsewhere too (check_elsewhere), which
         unchecked and users are for. notifications, what was done to put the owner's notifications back, joins
         the entry's notifications."""
         if not by or not verified:
@@ -655,15 +667,33 @@ class Record:
             return {**current, "automaticRecovery": {**claim, "failed": reason, "failedAt": now()}}
         return self._change(key, revision, change)
 
-    def _named(self, device):
+    # What a subclass says of the entries of its own kinds. The record calls each by its private name, which calls the
+    # public one, so that an override of either is used until vocaro/queuekeeper#622 has moved the clients.
+
+    def check_device(self, device):
         """Refuse a device identifier this record does not take. This record, which knows no devices, takes any."""
 
+    def check_placement(self, key, identifier, record):
+        """Refuse, under the lock, an entry for identifier that belongs in another Mac's record. This record refuses
+        none."""
+
+    def check_elsewhere(self, key, revision, unchecked, users):
+        """What a recovery of key checked on another Mac first, before the lock, for its entry's recovery to record,
+        or None."""
+        return None
+
+    def classify(self, current, entry):
+        """entry as every change writes it, after current, the entry it replaces or None."""
+        return entry
+
+    def _named(self, device):
+        self.check_device(device)
+
     def _placed(self, key, identifier, record):
-        """Refuse an entry for identifier that belongs in another Mac's record. This record refuses none."""
+        self.check_placement(key, identifier, record)
 
     def _checked_elsewhere(self, key, revision, unchecked, users):
-        """What a recovery of key checked on another Mac first, for its entry's recovery to record, or None."""
-        return None
+        return self.check_elsewhere(key, revision, unchecked, users)
 
 
 def takes_foreground():
