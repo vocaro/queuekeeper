@@ -5,7 +5,8 @@ import os
 import subprocess
 import sys
 
-from . import checkout, offload_host, processes, remote
+# checkout stays bound here for the callers that patch farm_vm.checkout.
+from . import checkout, offload_host, processes, providers, remote
 
 
 VERSION = 1
@@ -45,12 +46,11 @@ def setup(mac, args):
         return baseline_setup(mac, args)
     args.network = args.network or "none"
     # Use the toolkit's own optional provider program, never a project module or request-supplied path.
-    package = "queuekeeper_mac_desktop"
     try:
-        program = checkout.package_root(package) / package / "tart_host.py"
-    except ModuleNotFoundError:
-        raise ValueError("Tart setup needs Queuekeeper's Mac desktop provider") from None
-    if not program.is_file(): raise ValueError("this toolkit has no Tart setup provider")
+        program = providers.tart_setup_program()
+    except ModuleNotFoundError as error:
+        raise ValueError(f"Tart setup needs Queuekeeper's Mac desktop provider: {error}") from None
+    if program is None: raise ValueError("this toolkit has no Tart setup provider")
     request = {"version": VERSION, "parentId": mac["id"], "profile": args.profile, "network": args.network,
                "install": args.install_tart, "planId": args.apply}
     timeout = 1800 if args.apply else 180
@@ -58,7 +58,9 @@ def setup(mac, args):
         found = remote.ask(mac["ssh"], request, timeout=timeout, program=program)
     else:
         try:
+            # It imports the standard library only, so no inherited import path may stand in for any of it.
             result = subprocess.run([sys.executable, str(program), json.dumps(request)], stdin=subprocess.DEVNULL,
+                                    env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
                                     capture_output=True, text=True, timeout=timeout, check=True)
             found = json.loads(result.stdout)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -100,9 +102,9 @@ def baseline_setup(mac, args):
         return remote.toolkit_qk(mac["ssh"], ["farm", "vm", "setup", args.profile, "--host", "here",
                                               "--parent-id", mac["id"], *source, *phase], timeout=10800)
     try:
-        paths = checkout.python_path("queuekeeper_mac_desktop")
-    except ModuleNotFoundError:
-        raise ValueError("guest setup needs Queuekeeper's Mac desktop provider") from None
+        paths = providers.child_path()
+    except ModuleNotFoundError as error:
+        raise ValueError(f"guest setup needs Queuekeeper's Mac desktop provider: {error}") from None
     request = {"parentId": mac["id"], "profile": args.profile, "ipsw": args.from_ipsw,
                "template": template, "prepare": args.prepare_template is not None, "stage": args.prepare_runner is not None,
                "bootstrap": args.prepare_bootstrap is not None,
@@ -110,7 +112,7 @@ def baseline_setup(mac, args):
                **({"quarantine": True} if getattr(args, "quarantine_interrupted", False) else {}),
                "planId": args.apply}
     # Use the toolkit's provider as a separate process, before any project plugins load.
-    command = [sys.executable, "-m", "queuekeeper_mac_desktop.tart_baseline", json.dumps(request)]
+    command = providers.tart_baseline_command(request)
     environment = {**os.environ, "PYTHONPATH": paths}
     if args.prepare_bootstrap and args.apply:
         # The provider records and settles its own admitted guest processes.

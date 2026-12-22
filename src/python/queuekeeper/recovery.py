@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 
+from . import providers
+
 
 def advice(code, party, retryable, action, message, commands=()):
     return {"reasonCode": code, "responsibleParty": party, "retryable": retryable,
@@ -79,7 +81,7 @@ def isolated_doctor(attempt):
     host = (attempt.get('blockedHostSelector') or attempt.get('blockedPhysicalHost')
             or attempt.get('hostSelector') or attempt.get('physicalHost'))
     kind, _, profile = str(attempt.get('requested') or '').partition(':')
-    provider = {'clean-user': 'users', 'clean-vm': 'tart'}.get(kind)
+    provider = providers.BY_KIND.get(kind)
     if not (host and profile and provider): return None
     return ['qk', 'doctor', '--isolation', '--host', host, '--provider', provider, '--profile', profile, '--json']
 

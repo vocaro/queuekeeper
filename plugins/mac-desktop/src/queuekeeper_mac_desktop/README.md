@@ -14,6 +14,15 @@ REQUIRES = ("queuekeeper_mac_desktop",)
 Queuekeeper loads those first, once each, so a project's `queuekeeper.json` lists only the plugins
 it uses itself.
 
+## Two roles
+
+This package is a plugin, which does the work below in the projects that list it. It also holds
+Queuekeeper's own providers of isolated environments: the clean-user account adapter and the Tart
+virtual machine adapter and setup programs. No project registers those or can replace them.
+Queuekeeper finds them by where it is itself installed, before it loads any project's plugins
+([trusted providers](../../../../doc/developer_guide.md#trusted-providers)). A Queuekeeper without
+this package still runs ordinary lanes.
+
 ## What it handles
 
 A UI test on a Mac nobody is watching fails for reasons unrelated to the code. The plugin handles

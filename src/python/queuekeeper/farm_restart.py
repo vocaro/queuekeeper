@@ -16,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from . import checkout, farm, offload_host as host, remote, resources
+from . import farm, offload_host as host, providers, remote, resources
 
 LIMIT = 180
 VERSION = 1
@@ -123,10 +123,9 @@ def lock(path):
 
 
 def setup_proof(parent, profile):
-    paths = checkout.python_path("queuekeeper_mac_desktop")
-    command = [sys.executable, "-m", "queuekeeper_mac_desktop.tart_baseline",
-               json.dumps({"restartProof": profile, "parentId": parent})]
-    result = subprocess.run(command, env={**os.environ, "PYTHONPATH": paths}, stdin=subprocess.DEVNULL,
+    paths = providers.child_path()
+    command = providers.tart_baseline_command({"restartProof": profile, "parentId": parent})
+    result = subprocess.run(command, cwd="/", env={**os.environ, "PYTHONPATH": paths}, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=90)
     proof = json.loads(result.stdout)
     if (result.returncode or proof.get("action") != "restart" or proof.get("parentId") != parent
@@ -324,10 +323,9 @@ def ready(request, old):
     if problems is None: raise ValueError(remote.UNJUDGED)
     if problems:
         raise ValueError("foreground is not ready; inspect qk remote foreground --host NAME")
-    paths = checkout.python_path("queuekeeper_mac_desktop")
-    result = subprocess.run([sys.executable, "-c",
-                             "from queuekeeper_mac_desktop.keychain import restart_check; import json; print(json.dumps(restart_check()))"],
-                            env={**os.environ, "PYTHONPATH": paths}, capture_output=True, text=True, timeout=90)
+    paths = providers.child_path()
+    result = subprocess.run(providers.keychain_check_command(), cwd="/", env={**os.environ, "PYTHONPATH": paths},
+                            capture_output=True, text=True, timeout=90)
     try:
         checked = json.loads(result.stdout) if result.returncode == 0 else {}
         unlocked = checked.get("keychain", {}).get("status") == "unlocked"
@@ -597,6 +595,6 @@ def receive_main(raw):
             result = {"status": "waiting", "message": str(error)}
         print(json.dumps({**result, **{key: request.get(key) for key in ("version", "parent", "id", "phase", "logout", "profile")}}))
         return 0
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError, ModuleNotFoundError) as error:
         print(str(error), file=sys.stderr)
         return 75

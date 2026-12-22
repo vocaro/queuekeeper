@@ -3,7 +3,7 @@ has to change.
 
 It imports nothing but the standard library and Python 3.9, a Mac's system Python, runs it, because
 `qk remote foreground` sends it whole to another Mac (core remote.ask's program), where no toolkit need be checked
-out. The toolkit chooses it (core remote.readiness_program), never a project's plugins or configuration.
+out. The toolkit chooses it (core providers.readiness_program), never a project's plugins or configuration.
 
 The core host program observes what any Mac can say of itself (offload_host.foreground_observations); this file
 reads the desktop's own settings beside them and judges both. Run with `{"observations": ...}` as its one argument,

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from . import count_history, farm, offload_host, remote
+from . import count_history, farm, offload_host, providers, remote
 
 
 EXPORTS = ('run.log', 'compile.log', 'provision.log', 'source.json')
@@ -212,7 +212,7 @@ def finish(root, path, record, public, evidence, definition, *, whole):
 def verified(record, lane, request, head, dispatch=None, *, vm_policy=None):
     """A worker may accept only the confirmed result of the selected environment and workload."""
     workload = record.get('workload', {})
-    provider = 'tart' if request.kind == 'clean-vm' else 'users'
+    provider = providers.BY_KIND[request.kind]
     if provider == 'tart':
         from . import isolation
         default = isolation.vm_policy({})

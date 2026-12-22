@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 from dataclasses import dataclass
 
-from . import git_state, offload_host
+from . import git_state, offload_host, providers
 
-KINDS = ("clean-user", "clean-vm")
+KINDS = tuple(providers.BY_KIND)
 PROFILE = offload_host.ENVIRONMENT_PROFILE
 FILE = "isolation.json"
 SPLIT = "Split mixed work into separate admitted commands in queue.lanes."

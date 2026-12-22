@@ -54,9 +54,9 @@ class DesktopReadiness(unittest.TestCase):
                          [".", "queuekeeper"])
 
     def test_the_toolkit_finds_the_probe_with_no_plugin_loaded(self):
-        probe = ("from queuekeeper import config, remote\n"
+        probe = ("from queuekeeper import config, providers, remote\n"
                  "assert config.PLUGINS == ()\n"
-                 "print(remote.readiness_program())\n")
+                 "print(providers.readiness_program())\n")
         done = subprocess.run([sys.executable, "-S", "-c", probe], cwd=ROOT / "tests", capture_output=True, text=True,
                               env={**os.environ, "PYTHONPATH": str(ROOT / "src/python")},
                               timeout=host_isolation.stretched(60))
