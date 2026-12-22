@@ -381,7 +381,7 @@ def loaded_from(module, folders):
 def tree_imports(roots):
     """While discovery imports the modules of the tree under test, whose folders are roots: no plugin folder outside
     them on the import path, and none of the modules loaded from one, as a shard's own process has neither. A linked
-    worktree's plugins load from its main checkout (cli.load_plugins), so a package that is both the project's
+    worktree's plugins load from its main checkout (config.load_project_plugins), so a package that is both the project's
     and a plugin's was otherwise the main checkout's copy, cached, and a test module importing a module or name
     only the tree under test has failed to import here though it imports in its shard (vocaro/queuekeeper#240). The
     plugins' own copies come back afterwards, for their hooks, which still run the main checkout's code."""

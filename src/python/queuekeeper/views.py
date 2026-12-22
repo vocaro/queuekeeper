@@ -331,10 +331,10 @@ def diagnosis(root):
 def doctor_errors(root):
     """The errors `qk doctor` fails on that its plugins' checks find (plugins.DOCTOR_CHECKS), each read as `qk doctor
     --check-only` reads it, so that nothing is repaired: errors, each in the check's words, and unrun, each check that
-    could not run ({check, error}), which finds nothing. The project's plugins are loaded first (cli.load_plugins), for
+    could not run ({check, error}), which finds nothing. The project's plugins are loaded first (config.load_project_plugins), for
     a process that has not loaded them; loadError says why they could not be."""
-    from . import cli, environment_doctor, isolation, merge_queue
-    try: cli.load_plugins(["--project", str(root)]); load_error = None
+    from . import config as configuration, environment_doctor, isolation, merge_queue
+    try: configuration.load_project_plugins(Path(root)); load_error = None
     except Exception as failure: load_error = str(failure) or type(failure).__name__  # noqa: BLE001
     errors, unrun = [], []
     try: config = merge_queue.config_at(root, merge_queue.MAIN)

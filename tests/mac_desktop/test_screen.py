@@ -18,6 +18,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401  Keeps every test out of the host's heavy-work admission.
 from queuekeeper import cli, config, merge_queue as mq, offload_host, processes, remote, resources
+from queuekeeper_mac_desktop import lane
 
 SCREENS = Path(__file__).resolve().parents[1] / "mac_desktop/fixtures/ScreenState"
 # offload_host.screen itself, which some tests replace with readings it gives.
@@ -649,6 +650,13 @@ class MessageTests(unittest.TestCase):
         self.assertEqual(error.getvalue(), "queuekeeper: gate runs on this Mac (Workstation-MacBook-Pro), not another Mac: "
                          "worker is busy: worker did not take it: its heavy-work queue cannot take the lane now; "
                          "another Mac's lines above are from the offer it did not take\n")
+
+    def test_the_plugins_lane_hooks_name_the_mac_as_the_core_does(self):
+        with patch.dict(os.environ):
+            os.environ.pop(remote.DISPATCHER, None)
+            self.assertEqual(lane.this_mac(), "this Mac (Workstation-MacBook-Pro)")
+            os.environ[remote.DISPATCHER] = "Studio"
+            self.assertEqual(lane.this_mac(), "Workstation-MacBook-Pro")
 
     def test_an_unmeasured_run_reads_the_screen_again_and_names_the_mac(self):
         receipt = {}

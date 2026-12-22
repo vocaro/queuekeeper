@@ -178,3 +178,9 @@ def main_checkout(root):
     # A worktree of a bare repository, such as a dispatched checkout on another Mac, has no main checkout.
     common = common.resolve()
     return common.parent if common.name == ".git" else None
+
+
+def project_name(root, config):
+    """The project's name, as lane labels and timing history know it: queuekeeper.json's, else the directory name of
+    its main checkout, since a linked worktree's directory is named for its session; else root's own, as given."""
+    return config.get("name") or (main_checkout(root) or Path(root)).name

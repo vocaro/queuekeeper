@@ -1,4 +1,5 @@
 """What git_state reads of a checkout, against throwaway repositories."""
+import contextlib
 import io
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import cli, git_state, offload_host, remote
+from queuekeeper import budgets, cli, git_state, lane_timing, offload_host, remote, trends
 
 
 class Fixture(unittest.TestCase):
@@ -86,6 +87,68 @@ class MainCheckoutTests(Fixture):
         placed = self.root / "slot/project"
         self.git(self.origin, "worktree", "add", "-q", "--detach", str(placed), "main")
         self.assertIsNone(git_state.main_checkout(placed))
+
+
+class ProjectNameTests(Fixture):
+    """The name lane labels and timing history share: each reader must keep giving the same one for the same
+    checkout, or its history is filed under another."""
+
+    def keys(self, root, config):
+        """The project name each reader of timing history asks by, or None for one that asked nothing."""
+        with patch.object(lane_timing, "slowest_step", return_value=None) as slowest, \
+                patch.object(lane_timing, "record_step") as step, \
+                patch.object(lane_timing, "stale_marks", return_value={}) as marks:
+            remote.slowest_step(root, config, "gate", "mac")
+            remote.record_step(root, config, "gate", "mac", 1)
+            remote.timing_marks(root, config)
+            budgets.stale_mark(root, config)
+        return [call.args[0] for call in slowest.call_args_list + step.call_args_list] \
+            + [call.args[0] for call in marks.call_args_list]
+
+    def assert_named(self, name, root, config):
+        for given in (root, str(root)):
+            self.assertEqual(git_state.project_name(given, config), name)
+            self.assertEqual(cli.project_name(given, config), name)
+            self.assertEqual(cli.lane_label(given, config, "gate"), f"{name} gate")
+            self.assertEqual(self.keys(given, config), [name] * 4)
+
+    def test_a_configured_name_is_used_without_reading_the_checkout(self):
+        self.assert_named("Example", self.root / "nowhere", {"name": "Example"})
+        with patch.object(git_state, "main_checkout", side_effect=AssertionError("read")):
+            self.assertEqual(git_state.project_name(None, {"name": "Example"}), "Example")
+
+    def test_a_main_checkout_and_its_linked_worktree_share_the_main_checkouts_name(self):
+        linked = self.root / "session-1234"
+        self.git(self.checkout, "worktree", "add", "-q", "--detach", str(linked))
+        for root in (self.checkout, linked):
+            self.assert_named("checkout", root, {})
+            self.assert_named("checkout", root, {"name": ""})
+
+    def test_without_a_main_checkout_to_read_the_folders_own_name_is_used(self):
+        plain = self.root / "plain"
+        plain.mkdir()
+        self.assert_named("plain", plain, {})
+        (plain / ".git").write_text("not a worktree's pointer\n")
+        self.assert_named("plain", plain, {})
+        (plain / ".git").write_text("gitdir: ../no-such-repository\n")
+        self.assert_named("plain", plain, {})
+        # The folder is named as given, not resolved: `.` has no name of its own.
+        with contextlib.chdir(self.checkout):
+            self.assertEqual(git_state.project_name(".", {}), "")
+
+    def test_a_checkout_that_cannot_be_read_stops_a_label_and_leaves_timing_history_alone(self):
+        broken = self.root / "broken"
+        broken.mkdir()
+        (broken / ".git").write_bytes(b"\xff\xfe")
+        for read in (git_state.project_name, cli.project_name):
+            with self.assertRaises(UnicodeDecodeError):
+                read(broken, {})
+        self.assertEqual(self.keys(broken, {}), [])
+        self.assertIsNone(remote.slowest_step(broken, {}, "gate", "mac"))
+        self.assertEqual(remote.timing_marks(broken, {}), {})
+        self.assertIsNone(budgets.stale_mark(broken, {}))
+        with patch.object(trends.configuration, "load", return_value={}):
+            self.assertEqual(trends.baselines(broken), [])
 
 
 class SiblingRequestTests(Fixture):

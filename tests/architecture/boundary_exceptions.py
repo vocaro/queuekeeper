@@ -31,22 +31,6 @@ ALLOWED = (
 )
 
 TEMPORARY = (
-    # Command dispatch reached from below it.
-    Listed(CLI, "queuekeeper.lane_timing", "queuekeeper.cli",
-           "takes cli.project_name", "#624"),
-    Listed(CLI, "queuekeeper.merge_queue", "queuekeeper.cli",
-           "cli_project takes cli.project_name", "#624"),
-    Listed(CLI, "queuekeeper.remote", "queuekeeper.cli",
-           "wait_isolated takes cli.stoppable_sleep", "#624"),
-    Listed(CLI, "queuekeeper.trends", "queuekeeper.cli",
-           "takes cli.project_name", "#624"),
-    Listed(CLI, "queuekeeper.plugins", "queuekeeper.cli",
-           "Window.window_closed takes cli.this_mac", "#624"),
-    Listed(CLI, "queuekeeper_mac_desktop.lane", "queuekeeper.cli",
-           "takes cli.this_mac", "#624"),
-    Listed(CLI, "queuekeeper.views", "queuekeeper.cli",
-           "doctor_errors takes cli.load_plugins", "#624"),
-
     # Trusted providers loaded before any project plugin.
     Listed(LOADER, "queuekeeper.isolated_execution", "module spec in provider_for",
            "loads the clean-user provider by file", "#611"),

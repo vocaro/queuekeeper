@@ -6,12 +6,11 @@ These are judgments, not words: a UI, the dashboard's Trends tab among them, say
 here is plain data. Times are seconds since the epoch, and a day is its local midnight."""
 import math
 import os
-from pathlib import Path
 import re
 import statistics
 import time
 
-from . import config as configuration, farm, lane_results, lane_timing
+from . import config as configuration, farm, git_state, lane_results, lane_timing
 
 PERIOD = 60  # the days daily covers, today last: twice the longest period set against the one before
 SPANS = (7, 30)  # the periods a period may be: the last week, or the last month
@@ -272,8 +271,7 @@ def baselines(root, entries=None):
     mark (counted, vocaro/queuekeeper#280)."""
     try:
         config = configuration.load(root)
-        from . import cli
-        project = cli.project_name(Path(root), config)
+        project = git_state.project_name(root, config)
     except Exception:  # noqa: BLE001 - a configuration that cannot be read leaves no baselines
         return []
     entries = lane_timing.read() if entries is None else entries
