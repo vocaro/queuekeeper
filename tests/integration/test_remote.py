@@ -4704,7 +4704,7 @@ class RemoteTests(unittest.TestCase):
             holder.stdout.close()
 
     @contextlib.contextmanager
-    def dispatched_admit(self, *command):
+    def dispatched_admit(self, *command, leased=False):
         """`qk remote admit -- COMMAND` from a dispatcher process of its own, in this test's session, with the project's
         provision lane left out so that only the command asks the other Mac for admission, and its dispatch id once
         the dispatcher has recorded it. The dispatcher is stopped, and the run it sent, at the block's end."""
@@ -4715,7 +4715,9 @@ class RemoteTests(unittest.TestCase):
         log = Path(self.temp.name) / "withdraw-dispatch.log"
         with log.open("w") as output:
             dispatcher = subprocess.Popen([sys.executable, str(self.toolkit / "bin/qk"), "--project", str(self.project),
-                                           "remote", "admit", "--timeout", "120", "--", *command],
+                                           "remote", "admit", "--timeout", "120",
+                                           *(["--device", "iPhone", "--device-owner", "session-a"] if leased else []),
+                                           "--", *command],
                                           stdout=output, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + stretched(120)
@@ -4770,6 +4772,90 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
             self.assertNotIn("work ran", log.read_text())
             self.wait_for(lambda: not self.waiting_there(), "the request still waits there")
+
+    def test_a_leased_dispatch_can_be_withdrawn_and_its_receipt_recovered_without_a_journal(self):
+        self.hold()
+        with self.busy_mac(kind="--whole-host"), \
+                self.dispatched_admit(sys.executable, "-c", "print('work ran')", leased=True) as (dispatcher, journal, log):
+            self.wait_for(self.waiting_there, "the leased request never waited there")
+            control = self.home / remote.ROOT / offload_host.DISPATCH_CONTROLS / journal
+            self.assertTrue(control.is_dir())
+            self.assertEqual((control / offload_host.FRAMES).stat().st_size, 0)
+            self.assertEqual(self.journals(), [])
+            self.assertIn(f"qk admissions withdraw {journal}", log.read_text())
+            with patch.object(resources, "withdrawal_owner", return_value={"shellSession": 1, "sessionStart": "x"}):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("not owned by this session", output)
+            connect = remote.ssh
+            def lose_reply(*args, **kwargs):
+                result = connect(*args, **kwargs)
+                self.assertEqual(remote.final_object(result)["withdraw"], "withdrawn")
+                return subprocess.CompletedProcess(result.args, 255, "", "connection lost after withdrawal")
+            with patch.object(remote, "ssh", side_effect=lose_reply):
+                status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertNotIn("work ran", log.read_text())
+            self.assertFalse(control.exists())
+            self.assertEqual(self.journals(), [])
+            self.assertEqual(self.dispatch_records_here(), [])
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 0, output + error)
+            self.assertIn("Withdrawn: fake ended the request", output)
+            entry = devices.Record(self.record_here).entry("iPhone")
+            self.assertEqual((entry["ownerChatID"], entry["state"]), ("session-a", "reserved"))
+            self.assertFalse(devices.running(entry))
+            self.assertEqual(entry["run"]["outcome"], "exit 75 (withdrawn)")
+
+    def test_a_leased_dispatch_already_admitted_is_left_alone(self):
+        self.hold()
+        marker = Path(self.temp.name) / "admitted-lease.pid"
+        command = (f"import os, pathlib, time; pathlib.Path({str(marker)!r}).write_text(str(os.getpid())); "
+                   "time.sleep(600)")
+        pid = None
+        with self.dispatched_admit(sys.executable, "-c", command, leased=True) as (dispatcher, journal, log):
+            try:
+                self.wait_for(lambda: marker.exists() and marker.read_text().strip().isdigit(), "the command never ran")
+                pid = int(marker.read_text())
+                status, output, error = self.qk("admissions", "withdraw", journal)
+                self.assertEqual(status, 1, output + error)
+                self.assertIn(f"{journal} has already been admitted on fake. It was left alone.", output)
+                os.kill(pid, 0)
+                self.assertIsNone(dispatcher.poll())
+            finally:
+                self.reap(pid)
+
+    def test_a_leased_dispatch_requires_durable_withdrawal_support_from_its_toolkit(self):
+        self.hold()
+        source = self.toolkit / "src/python/queuekeeper/resources.py"
+        text = source.read_text()
+        old = text.replace('    parser.add_argument("--offer-withdrawal", action="store_true", help=argparse.SUPPRESS)\n', '')
+        self.assertNotEqual(old, text)
+        source.write_text(old)
+        commit_all(self.toolkit)
+        with self.busy_mac(kind="--whole-host"), \
+                self.dispatched_admit(sys.executable, "-c", "print('work ran')", leased=True) as (dispatcher, journal, log):
+            self.wait_for(self.waiting_there, "the leased request never waited there")
+            before = self.waiting_there()
+            status, output, error = self.qk("admissions", "withdraw", journal)
+            self.assertEqual(status, 1, output + error)
+            self.assertIn("--offer-withdrawal", output)
+            self.assertIsNone(dispatcher.poll())
+            self.assertEqual([row["request"] for row in self.waiting_there()],
+                             [row["request"] for row in before])
+
+    def test_a_withdrawn_leased_dispatch_is_never_rerun_after_a_notification(self):
+        self.hold()
+        watches = Watches(BANNER)
+        with patch.object(remote, "execute", side_effect=resources.Withdrawn("withdrawn")) as send:
+            status, _output, error, runs = self.leased(watches)
+        self.assertEqual((status, runs), (resources.BUSY, 0), error)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(watches.devices, [PHONE])
+        entry = devices.Record(self.record_here).entry("iPhone")
+        self.assertEqual(entry["run"]["outcome"], "exit 75 (withdrawn)")
+        self.assertFalse(devices.running(entry))
 
     def test_a_lost_withdrawal_reply_is_recovered_after_the_dispatcher_and_journal_end(self):
         with self.busy_mac(kind="--whole-host"), \

@@ -3176,7 +3176,7 @@ settled, repeat the command once its state changes. A merge-queue gate uses its 
 A run this session sent to another Mac, whether explicitly with `qk remote admit` or `qk remote run`
 or as a farm offer, is withdrawn while it still waits in that Mac's queue by the dispatch id the dispatcher prints (`remote: while it waits in
 HOST's queue, qk admissions withdraw ID withdraws it`), also run from the same agent or shell
-session. This Mac asks the other Mac over ssh, using the dispatch's own journal there, and the run
+session. This Mac asks the other Mac over ssh, using the dispatch's own journal or live control there, and the run
 there withdraws its request under its admission lock: if the request was waiting it ends, nothing
 runs, and the dispatch finishes with exit 75; if it was admitted first, the command says so, exits 1
 and leaves the run alone. It exits 1 and changes nothing when the id is unknown, belongs to another
@@ -3186,7 +3186,9 @@ be admitted there. For a declining farm offer, acceptance ends the whole request
 a local admission. If the offer is lost while a withdrawal is unresolved, the sender returns an
 unmeasured result instead of trying another Mac, unless it recovers a matching withdrawal receipt.
 A confirmed busy decline without an accepted withdrawal still permits fallback. Older receiving
-toolkits may refuse this protocol.
+toolkits may refuse this protocol. A device-leased dispatch also supports withdrawal while waiting
+in admission. Acceptance ends it with exit 75, records the outcome in the device reservation,
+and prevents a notification-triggered rerun. The session keeps its reservation until it releases it.
 A lost reply leaves the withdrawal outcome unknown. Repeat the withdrawal by dispatch ID in
 its original session to recover the receiving admission’s durable receipt, even after the dispatcher
 and its journal have ended, when the receiving toolkit supports durable withdrawal receipts. Receipts
@@ -5741,7 +5743,8 @@ the other Mac if your Mac sleeps or the connection drops. The sender reconnects 
 same run's result. This also applies to `qk remote admit --foreground` without a device lease.
 Stopping a run here asks the other Mac to stop it, including on reconnection.
 A run with a device lease, or whose journal was never acknowledged, stops when its connection
-ends or the sender is silent past its bound.
+ends or the sender is silent past its bound. A device-leased dispatch has a live withdrawal control
+endpoint and keeps no journal for replay.
 
 When a dispatch observes a stop and returns a result, `result.stopReason` records its first
 observed stop request. A request may arrive while the run is already ending. If the receiver

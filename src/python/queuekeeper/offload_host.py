@@ -277,6 +277,7 @@ UPDATE_LOCK = "toolkit-update.lock"
 # The journals of dispatches a connection's end does not stop, under qk remote's root, each in a directory named
 # for its dispatch; the frames in one, and the file a later connection's stop leaves there for the run.
 JOURNALS, FRAMES, STOP_FILE = "dispatches", "frames", "stop"
+DISPATCH_CONTROLS = "dispatch-controls"
 # The marker a withdrawal leaves in a journal's directory for the run's warden, which answers in the second file; the
 # seconds the withdrawal waits for that answer, and the seconds its `qk admissions withdraw` here may take.
 WITHDRAW_FILE, WITHDRAWN_FILE, WITHDRAW_SECONDS, WITHDRAW_COMMAND_SECONDS = "withdraw", "withdrawn", 50, 40
@@ -393,7 +394,68 @@ def write_all(data):
         data = data[os.write(1, data):]
 
 
-class Journal:
+class DispatchControl:
+    """A live, connection-bound dispatch's control endpoint. Its locked file keeps no output."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.withdraw_offer = True  # Require a receiver capable of publishing a durable receipt.
+        directory.mkdir(parents=True, exist_ok=True)
+        self.stream = (directory / FRAMES).open("ab", buffering=0)
+        fcntl.flock(self.stream, fcntl.LOCK_EX)
+        self.closed = threading.Event()
+        threading.Thread(target=self.warden, daemon=True).start()
+
+    def warden(self):
+        while not self.closed.wait(0.5):
+            if (self.directory / STOP_FILE).exists(): request_stop("a stop was requested for the dispatch")
+            if (self.directory / WITHDRAW_FILE).exists(): self.withdraw()
+
+    def finish(self):
+        self.closed.set()
+        shutil.rmtree(self.directory, ignore_errors=True)
+        self.stream.close()
+
+    def withdraw(self):
+        """Withdraw the request the run's step waits with in this Mac's admission, only while it still waits, and
+        write what happened for the withdrawal that asked (withdraw_journal). `qk admissions withdraw --session-of`
+        decides under the admission lock, against the run's admission, so a run already admitted is left alone."""
+        (self.directory / WITHDRAW_FILE).unlink(missing_ok=True)
+        step, qk = _step, _qk
+        outcome = {"withdraw": "none", "message": "the run has not started a command yet"}
+        if step is not None and qk is not None and step.poll() is None:
+            try:
+                done = subprocess.run([*qk, "admissions", "withdraw", "--session-of", str(step.pid),
+                                       "--dispatch-id", self.directory.name,
+                                       *(["--offer-withdrawal"] if self.withdraw_offer else [])],
+                                      capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                      timeout=WITHDRAW_COMMAND_SECONDS)
+                lines = done.stdout.strip().splitlines()
+                try: outcome = json.loads(lines[-1]) if lines else None
+                except ValueError: outcome = None
+                if not isinstance(outcome, dict) or outcome.get("withdraw") not in ("withdrawn", "admitted", "none",
+                                                                                    "refused"):
+                    outcome = {"withdraw": "unsupported", "message": "this Mac's Queuekeeper does not withdraw a "
+                              "dispatched run's request: " + (done.stderr.strip().splitlines() or ["no reply"])[-1][:200]}
+            except (OSError, subprocess.SubprocessError) as error:
+                outcome = {"withdraw": "unanswered", "message": str(error)}
+        # The durable receipt is the successful answer, even if this helper lost the subprocess's reply.
+        # Only a nonterminal (or legacy) answer needs the transient file beside the journal.
+        try:
+            if dispatch_withdrawal(self.directory.name) is not None:
+                return
+        except (OSError, ValueError):
+            pass
+        # Beside the journal's directory, not in it: the dispatcher may remove the directory before the answer is read.
+        found = self.directory.with_name(self.directory.name + "." + WITHDRAWN_FILE)
+        partial = found.with_name(found.name + ".partial")
+        try:
+            partial.write_text(json.dumps(outcome))
+            partial.rename(found)
+        except OSError: pass
+
+
+class Journal(DispatchControl):
     """Every frame of a run, kept on this Mac, so that a run outlives its connection and a later one can collect it.
 
     The run writes frames here alone, so its output never waits on the network: a connection whose far end has
@@ -450,44 +512,6 @@ class Journal:
                 _overran.set()
                 request_stop(f"the run outlasted its {self.limit:g} s unattended bound")
                 say(f"the run outlasted the {self.limit:g} s it may run with nobody attending; stopping it")
-
-    def withdraw(self):
-        """Withdraw the request the run's step waits with in this Mac's admission, only while it still waits, and
-        write what happened for the withdrawal that asked (withdraw_journal). `qk admissions withdraw --session-of`
-        decides under the admission lock, against the run's admission, so a run already admitted is left alone."""
-        (self.directory / WITHDRAW_FILE).unlink(missing_ok=True)
-        step, qk = _step, _qk
-        outcome = {"withdraw": "none", "message": "the run has not started a command yet"}
-        if step is not None and qk is not None and step.poll() is None:
-            try:
-                done = subprocess.run([*qk, "admissions", "withdraw", "--session-of", str(step.pid),
-                                       "--dispatch-id", self.directory.name,
-                                       *(["--offer-withdrawal"] if self.withdraw_offer else [])],
-                                      capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                      timeout=WITHDRAW_COMMAND_SECONDS)
-                lines = done.stdout.strip().splitlines()
-                try: outcome = json.loads(lines[-1]) if lines else None
-                except ValueError: outcome = None
-                if not isinstance(outcome, dict) or outcome.get("withdraw") not in ("withdrawn", "admitted", "none",
-                                                                                    "refused"):
-                    outcome = {"withdraw": "unsupported", "message": "this Mac's Queuekeeper does not withdraw a "
-                              "dispatched run's request: " + (done.stderr.strip().splitlines() or ["no reply"])[-1][:200]}
-            except (OSError, subprocess.SubprocessError) as error:
-                outcome = {"withdraw": "unanswered", "message": str(error)}
-        # The durable receipt is the successful answer, even if this helper lost the subprocess's reply.
-        # Only a nonterminal (or legacy) answer needs the transient file beside the journal.
-        try:
-            if dispatch_withdrawal(self.directory.name) is not None:
-                return
-        except (OSError, ValueError):
-            pass
-        # Beside the journal's directory, not in it: the dispatcher may remove the directory before the answer is read.
-        found = self.directory.with_name(self.directory.name + "." + WITHDRAWN_FILE)
-        partial = found.with_name(found.name + ".partial")
-        try:
-            partial.write_text(json.dumps(outcome))
-            partial.rename(found)
-        except OSError: pass
 
     def finish(self):
         """After the last frame: wait for it to reach the connection, while bytes are moving, and for the dispatcher
@@ -597,12 +621,15 @@ def reattach(request):
 
     With `stop` in the request it follows nothing: it stops this one run, and says on one line what it found.
     `stopping` is a run told to stop, `ended` one that had already ended, and `gone` a journal not here."""
-    directory = Path.home() / request["root"] / JOURNALS / request["id"]
+    directory = Path.home() / request["root"] / (DISPATCH_CONTROLS if request.get("controlOnly") else JOURNALS) / request["id"]
     if request.get("stop"):
         print(json.dumps({"stop": stop_journal(directory)}))
         return
     if request.get("withdraw"):
         print(json.dumps(withdraw_journal(directory, receipt_only=request.get("receiptOnly", False))))
+        return
+    if request.get("controlOnly"):
+        emit(b"E", b"")
         return
     received = threading.Event()
 
@@ -6107,6 +6134,15 @@ def main(plan):
             emit(b"J", json.dumps({"id": detach["id"]}).encode())
         except OSError as error:
             say(f"keeps no journal, so a lost connection stops this run: {error}")
+    control = None
+    if plan.get("control") and plan.get("lease") and not detach:
+        controls = Path.home() / plan["root"] / DISPATCH_CONTROLS
+        try:
+            prune_journals(controls)
+            control = DispatchControl(controls / plan["control"])
+            emit(b"C", json.dumps({"id": plan["control"]}).encode())
+        except OSError as error:
+            say(f"cannot expose withdrawal control for this dispatch: {error}")
     # The seconds each stage here took: the wait for a free checkout, placing the commits in it, and each
     # queuekeeper command, whose own receipt tells its queue's wait from its run.
     phases = {}
@@ -6167,9 +6203,10 @@ def main(plan):
         for match in matches: environment.update(match.get("environment") or {})
         # A receipt the work writes here says that it ran on another Mac, sent from this Mac (remote.DISPATCHER).
         if plan.get("dispatcher"): environment["QUEUEKEEPER_DISPATCHED_FROM"] = plan["dispatcher"]
-        # Only a journaled dispatch can authorize its receiver-side withdrawal.
+        # A journal or live control endpoint authorizes receiver-side withdrawal.
         environment.pop("QUEUEKEEPER_WITHDRAW_DISPATCH", None)
-        if _journal is not None: environment["QUEUEKEEPER_WITHDRAW_DISPATCH"] = _journal.directory.name
+        if endpoint := control or _journal:
+            environment["QUEUEKEEPER_WITHDRAW_DISPATCH"] = endpoint.directory.name
         # The lanes' timing history marked stale on the sending Mac (lane_timing.STALE_VARIABLE).
         if isinstance(plan.get("timingStale"), dict): environment["QUEUEKEEPER_TIMING_STALE"] = json.dumps(plan["timingStale"])
         if isinstance(plan.get("timeoutCalibrationExcluded"), str):
@@ -6253,9 +6290,10 @@ def main(plan):
             result["receipt"] = json.loads(receipt.read_text())
         # A withdrawal accepted by admission is terminal for the entire offer, even though both it and
         # an ordinary busy decline exit with 75. Only the latter permits another offer.
-        if plan.get("withdrawOffer") and detach and result["exitStatus"] == plan["busy"]:
-            if dispatch_withdrawal(detach["id"]) is not None:
-                result["withdrawn"] = detach["id"]
+        if (control or (plan.get("withdrawOffer") and _journal)) and result["exitStatus"] == plan["busy"]:
+            dispatch = (control or _journal).directory.name
+            if dispatch_withdrawal(dispatch) is not None:
+                result["withdrawn"] = dispatch
         # `qk run --if-free` declined the lane, or its provision lane, before running it, and wrote no receipt.
         if plan.get("decline") and result.get("stage") in ("provision", "work") and result["exitStatus"] == plan["busy"] \
                 and not fresh and "withdrawn" not in result:
@@ -6289,6 +6327,7 @@ def main(plan):
             try: send_back(*back)
             except OSError as error: say(f"could not send back what the run wrote in {back[0]}: {error}")
         emit(b"R", json.dumps(result).encode())
+        if control is not None: control.finish()
         if _journal is not None and not _silent.is_set(): _journal.finish()
     return result
 

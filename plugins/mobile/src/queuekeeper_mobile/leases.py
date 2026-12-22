@@ -4,7 +4,7 @@ queuekeeper.plugins.DEVICES, which lane.py's Devices, built on the one here, fil
 from pathlib import Path
 import sys
 
-from queuekeeper import plugins
+from queuekeeper import plugins, resources
 from . import devices, platforms
 
 
@@ -50,6 +50,9 @@ class Lease(devices.BoundedRun):
                 if watch is not None: self.run = {**self.run, "notificationWatch": watch.stop()}
             outcome = f"exit {status}"
             return status
+        except resources.Withdrawn:
+            outcome = f"exit {resources.BUSY} (withdrawn)"
+            raise
         except BaseException as error:
             outcome = f"{type(error).__name__}: {error}"
             raise
@@ -122,6 +125,8 @@ def carrying(lease, root, host, work, name, send):
     try:
         return devices.watched_run(lease, list(lease.devices), send, {
             "host": host, "work": work, "results": str(Path(root) / ".build/queuekeeper/remote" / name)}, said)
+    except resources.Withdrawn:
+        return resources.BUSY
     except devices.Unmeasured:
         print(f"remote: the run is unmeasured; {' and '.join(lease.devices)} "
               f"{'stays' if len(lease.devices) == 1 else 'stay'} reserved", file=sys.stderr)
