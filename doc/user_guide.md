@@ -7814,7 +7814,8 @@ In Claude Code and the Claude desktop app's Code tab, a pane beside the chat sho
 without leaving the session: the queue's verdict and when it should clear, what needs attention,
 this session's own entries with each one's place in line and when it may land, the round being
 tested, and the line of entries waiting. It draws the dashboard's data and makes no model calls. If
-you have the `claude` command, install it once for your user with:
+you have the `claude` command, install it once for your user. `qk agents pane setup` does it, on
+releases newer than v2.0.0 and on `main`:
 
 ```sh
 qk agents pane setup
@@ -7831,8 +7832,8 @@ user installation alone. A failed or interrupted Claude command leaves its inten
 removal refuses unconfirmed ownership and keeps the data for review. Setup retries a failed step
 only when the inventory still shows that step did not happen.
 
-As a manual fallback, if your installed `qk` follows Queuekeeper's `main`, run it once to prepare
-the current copy, then install the pane from the link that follows that copy:
+On v2.0.0, which has no `pane setup`, or as a manual fallback, add the pane by hand. If your
+installed `qk` follows Queuekeeper's `main`, run it once to prepare the current copy, then install the pane from the link that follows that copy:
 
 ```sh
 claude plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/claude-pane
