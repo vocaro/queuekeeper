@@ -196,6 +196,7 @@ class FirstBoot(unittest.TestCase):
             for directory, mode in ((sibling, 0o775), (versions, 0o775),
                                     (version, 0o753), (bin_directory, 0o777)):
                 directory.chmod(mode)
+            python.chmod(python.stat().st_mode | stat.S_IWGRP)
             digest = hashlib.sha256(python.read_bytes()).hexdigest()
             for _ in range(2):
                 repair(python, digest, root, os.getuid())
@@ -206,7 +207,7 @@ class FirstBoot(unittest.TestCase):
     def test_desktop_framework_permissions_repair_refuses_untrusted_objects_before_chmod(self):
         repair = self.framework_repair()
         for problem in ('parent-mode', 'directory-link', 'executable-link', 'hard-link',
-                        'executable-mode', 'wrong-owner', 'digest'):
+                        'wrong-owner', 'digest'):
             with self.subTest(problem=problem), tempfile.TemporaryDirectory() as temporary:
                 root, python = self.framework_fixture(temporary)
                 versions = python.parents[2]
@@ -225,15 +226,16 @@ class FirstBoot(unittest.TestCase):
                     python.symlink_to(target)
                 elif problem == 'hard-link':
                     os.link(python, python.with_name('another-python'))
-                elif problem == 'executable-mode':
-                    python.chmod(python.stat().st_mode | stat.S_IWGRP)
                 elif problem == 'wrong-owner':
                     uid += 1
                 else:
+                    python.chmod(python.stat().st_mode | stat.S_IWGRP)
                     digest = '0' * 64
                 with self.assertRaises((AssertionError, OSError)):
                     repair(python, digest, root, uid)
                 self.assertEqual(stat.S_IMODE(versions.stat().st_mode), 0o775)
+                if problem == 'digest':
+                    self.assertEqual(stat.S_IMODE(python.stat().st_mode), 0o775)
 
     def test_desktop_framework_permissions_repair_ignores_alternate_interpreter_paths(self):
         repair = self.framework_repair()
@@ -348,6 +350,7 @@ elif name == 'pkgutil': print('Python Software Foundation')
 elif name == 'xip':
     p = pathlib.Path.cwd()/'Xcode.app/Contents/Developer/usr/bin/xcodebuild'; p.parent.mkdir(parents=True)
     shutil.copy2(r/'stubs/xcodebuild',p)
+    (pathlib.Path.cwd()/'Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk').mkdir(parents=True)
 elif name == 'python3':
     if len(args) >= 3 and args[-3] == '-' and pathlib.Path(args[-2]).name == 'desktop-service.json':
         sys.stdin.read()
@@ -374,6 +377,10 @@ elif name == 'codesign':
         assert args[args.index('-R')+1] == '=anchor apple and identifier "com.apple.dt.Xcode"'
         if os.environ.get('FIXTURE_XCODE_SIGNATURE_FAIL') == 'yes': sys.exit(2)
 elif name == 'swiftc':
+    assert args[:2] == ['-sdk', str(r/'Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk')]
+    assert args[2] == '-module-cache-path' and pathlib.Path(args[3]).is_dir()
+    assert pathlib.Path(args[4]).name == 'rotate-admin.swift' and args[5] == '-o'
+    if os.environ.get('FIXTURE_ROTATION_COMPILE_FAIL') == 'yes': sys.exit(2)
     shutil.copy2(r/'stubs/rotate-admin', pathlib.Path(args[-1]))
 elif name == 'rotate-admin':
     if os.environ.get('FIXTURE_ROTATION_FAIL') == 'yes': sys.exit(2)
@@ -490,6 +497,23 @@ elif name == 'launchctl':
             self.assertNotEqual(run('--resume').returncode, 0)
             agent.write_bytes((media / 'tart-guest-agent').read_bytes())
             receipt = agent.parent / 'qk-admin-rotation-v1'
+            operations_before = log.read_text()
+            compile_failed = run(FIXTURE_CHOICE='1', FIXTURE_ROTATION_COMPILE_FAIL='yes')
+            self.assertNotEqual(compile_failed.returncode, 0, compile_failed.stderr)
+            self.assertEqual((journal / 'state').read_text().strip(), 'account-ready')
+            self.assertFalse(receipt.exists())
+            operations_after = log.read_text()[len(operations_before):]
+            self.assertIn('swiftc -sdk ', operations_after)
+            self.assertNotIn('desktop-python -I -S ', operations_after)
+            self.assertNotIn('\nrotate-admin ', operations_after)
+            sdk = xcode / 'Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk'
+            sdk.rmdir()
+            missing_sdk = run(FIXTURE_CHOICE='1')
+            self.assertNotEqual(missing_sdk.returncode, 0, missing_sdk.stderr)
+            self.assertIn('reviewed Xcode macOS SDK is unavailable', missing_sdk.stderr)
+            self.assertEqual((journal / 'state').read_text().strip(), 'account-ready')
+            self.assertFalse(receipt.exists())
+            sdk.mkdir()
             if desktop:
                 denied = run(FIXTURE_CHOICE='1', FIXTURE_DESKTOP_FAIL='yes')
                 self.assertNotEqual(denied.returncode, 0)
@@ -532,6 +556,7 @@ elif name == 'launchctl':
             self.assertIn('sudo -u qk-admin ', operations)
             if desktop:
                 self.assertIn('desktop-python -I -S ', operations)
+                self.assertLess(operations.rindex('swiftc -sdk '), operations.rindex('desktop-python -I -S '))
                 self.assertLess(operations.rindex('desktop-python -I -S '), operations.rindex('rotate-admin '))
             else:
                 self.assertNotIn('desktop-python -I -S ', operations)

@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- Disconnected guest setup compiles the administrator rotation helper against the reviewed Xcode macOS SDK before protected service installation and rotation; desktop setup also hardens the pinned, hash-verified Python executable when the approved framework installed it group-writable (vocaro/queuekeeper#586).
 - Stall-monitor CPU observations return unavailable at their query deadline even when a killed process listing is still blocked in the kernel. Quiet limits count consecutive observable seconds, and the user guide documents the delayed-stop behavior under load (vocaro/queuekeeper#75).
 
 - The reviewed disconnected desktop guest installer removes group/other write access from the approved versioned Python framework directories before its strict interpreter and protected service checks (vocaro/queuekeeper#586).

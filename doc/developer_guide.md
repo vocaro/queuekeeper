@@ -1726,8 +1726,13 @@ rotation and shutdown. For the canonical Python.org versioned framework path,
 the installer opens the complete directory chain without following links and
 validates root ownership, the regular single-link interpreter and its pinned
 digest before removing group/other write bits from only `Versions`, its selected
-version and `bin`. The installer subsequently checks the complete path again;
+version, `bin` and the pinned executable. The installer subsequently checks the complete path again;
 the protected service installer independently applies its own deployment checks.
+The administrator rotation helper is compiled against the reviewed Xcode's explicit
+macOS SDK in private staging before protected service installation and before
+the rotation checkpoint. A missing SDK or failed compile can be retried from the
+authenticated account checkpoint. Once rotation starts, interruption still requires
+a fresh candidate.
 No system privacy grants, account sign-in or automatic
 login are introduced. Historic CLI evidence and its recipe remain distinct.
 The explicit desktop preparation plan allows a bounded attended runner-staging
