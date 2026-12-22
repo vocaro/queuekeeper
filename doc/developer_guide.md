@@ -480,6 +480,28 @@ project's launcher, or for a project without one its own Queuekeeper's command w
 with `--json` for each tool, so the commands stay the authority for every
 result, and it implements the stdio protocol with the standard library.
 
+### Adding a configuration key
+
+A key a plugin adds to `queuekeeper.json`, at the top level or in a lane, is written in four places, and
+`tests/architecture/test_config_keys.py` fails when they disagree:
+
+- **The core's parser** (`config.py`) declares the owner: `PLUGIN_CONFIG_KEYS` for a top-level key, and both
+  `LANE_KEYS` and `PLUGIN_LANE_KEYS` for a lane key. `parse` refuses a key whose plugin is not switched on,
+  naming the package to list. A key the core itself takes goes in `TOP_LEVEL_KEYS` or `LANE_KEYS` alone.
+- **The schema** (`schemas/queuekeeper.schema.json`) lists it, since an editor loads no plugin. A lane key goes in the
+  lane's `properties` and in the `command` form's `propertyNames`.
+- **The plugin's `register`** adds its validator to `plugins.CONFIG_KEYS` or `plugins.LANE_KEYS`. Only the declared
+  owner registers it. A plugin that needs another's key names that plugin in `REQUIRES`.
+- **The test** takes a valid value of the key, with which it parses a project that has the plugin and one that
+  does not.
+
+The core and the plugins are released together at one version, so a key reaches a project when the Queuekeeper it
+runs has all four: before a project's `queuekeeper.json` uses the key, every Mac needs that release or landed
+commit. A project can name the release with
+[`queuekeeper.minimum`](user_guide.md#the-release-a-project-needs), which warns an older one. Renaming or removing a key is
+[Renaming or retiring a setting](#renaming-or-retiring-a-setting). A plugin in a project's own folder can add a lane
+key with no declaration in the core; `parse` accepts it once the command has loaded the plugin.
+
 ## The merge queue
 
 How the worker in `merge_queue.py` runs a round, settles a failure, pushes and recovers. The user

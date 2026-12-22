@@ -208,6 +208,11 @@ LANE_KEYS = frozenset({"command", "resource", "minimumTests", "timeout", "foregr
 PLUGIN_LANE_KEYS = {"display": "queuekeeper_mac_desktop", "unity": "queuekeeper_unity", "devices": "queuekeeper_mobile",
                        "deviceRunMinutes": "queuekeeper_mobile", "idioms": "queuekeeper_apple",
                        "dimensions": "queuekeeper_apple"}
+# The top-level keys the core itself takes. A plugin's are PLUGIN_CONFIG_KEYS's, and every one of both is listed in
+# schemas/queuekeeper.schema.json (tests/architecture/test_config_keys.py).
+TOP_LEVEL_KEYS = frozenset({"schemaVersion", "name", "plugins", "lanes", "integration", "pullRequests", "repository",
+                            "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels",
+                            "vmPolicy", "toolchains"})
 # The top-level keys a plugin shipped here adds (hooks.CONFIG_KEYS), by its module, refused the same way.
 PLUGIN_CONFIG_KEYS = {"unity": "queuekeeper_unity", "app": "queuekeeper_apple", "simulatorPool": "queuekeeper_apple",
                          "android": "queuekeeper_android", "emulatorPool": "queuekeeper_android",
@@ -292,12 +297,10 @@ def parse(source):
     value = json.loads(source)
     if not isinstance(value, dict) or value.get("schemaVersion") != 1:
         raise ValueError("queuekeeper.json requires schemaVersion 1")
-    allowed = {"schemaVersion", "name", "plugins", "lanes", "integration", "pullRequests", "repository",
-               "queue", "release", "testLanes", "gitHooks", "docs", "siblings", "disk", "queuekeeper", "labels", "vmPolicy", "toolchains"}
     if "spelling" in value: raise ValueError(f"spelling {SPELLING_GONE}")
     if "extensions" in value: raise ValueError(EXTENSIONS_RENAMED)
-    if set(value) - allowed - set(PLUGIN_CONFIG_KEYS):
-        raise ValueError(f"Unknown configuration keys: {sorted(set(value) - allowed - set(PLUGIN_CONFIG_KEYS))}")
+    if set(value) - TOP_LEVEL_KEYS - set(PLUGIN_CONFIG_KEYS):
+        raise ValueError(f"Unknown configuration keys: {sorted(set(value) - TOP_LEVEL_KEYS - set(PLUGIN_CONFIG_KEYS))}")
     if not isinstance(value.get("name"), str) or not value["name"]:
         raise ValueError("Project name must be a nonempty string")
     toolchains.validate(value.get("toolchains", {}))
