@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import cli, config, offload_host, processes, remote, resources
 from queuekeeper_mobile import devices
 from queuekeeper_mac_desktop import reservations
-from queuekeeper_mac_desktop import foreground, opened_apps
+from queuekeeper_mac_desktop import foreground, opened_apps, readiness
 import host_isolation
 from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
 from test_support import farm as farm_fixture
@@ -1171,8 +1171,9 @@ class ReadinessTests(unittest.TestCase):
              patch.object(offload_host, "system_events_accessibility", return_value=system_events), \
              patch.object(offload_host, "screen_capture_allowed", return_value=capture), \
              patch.object(offload_host.pwd, "getpwuid", return_value=user), \
-             patch.object(offload_host, "output", side_effect=lambda command, *_: settings.get(" ".join(command))):
-            return [problem for problem, _fix in offload_host.foreground_problems()]
+             patch.object(offload_host, "output", side_effect=lambda command, *_: settings.get(" ".join(command))), \
+             patch.object(readiness, "output", side_effect=lambda command: settings.get(" ".join(command))):
+            return [problem for problem, _fix in foreground.problems()]
 
     def test_each_missing_setting_is_reported_alone_and_a_ready_mac_has_none(self):
         self.assertEqual(self.problems(), [])
@@ -1190,6 +1191,47 @@ class ReadinessTests(unittest.TestCase):
                 found = self.problems(**case)
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(words, found[0])
+
+    def test_readings_that_all_fail_are_judged_as_not_ready_except_the_front_app(self):
+        found = self.problems(console=None, trusted=False, system_events=None, capture=False,
+                              settings=dict.fromkeys(("lsappinfo front", "lsappinfo info -only name ASN:0x0-0x2:",
+                                  "automationmodetool",
+                                  "defaults read com.apple.VoiceOverTraining doNotShowSplashScreen",
+                                  "defaults read com.apple.HIToolbox AppleDictationAutoEnable")))
+        self.assertEqual(len(found), 7, found)
+        self.assertEqual(found[0], "nobody is logged in on the screen, not user")
+        self.assertFalse(any("screen is locked" in problem for problem in found))
+
+    def observed(self, **changes):
+        return {"user": "user", "consoleUser": "user", "frontApp": '"Safari" ASN', "accessibilityTrusted": True,
+                "systemEventsAccessibility": True, "screenCaptureAllowed": True, **changes}
+
+    def test_remote_foreground_has_the_other_mac_judge_what_it_observed_with_the_toolkits_probe(self):
+        asked = []
+        def ask(host, request, program=None):
+            asked.append((request, program))
+            if program is None:
+                return {"mac": "Second", "entry": None, "condition": "released",
+                        "observations": self.observed(consoleUser="other")}
+            settings = {"automationMode": "DOES NOT REQUIRE", "voiceOverSkipsWelcome": "1", "dictationOffer": "0"}
+            return {"problems": readiness.judge({**request["observations"], **settings})}
+        with patch.object(remote, "ask", ask), contextlib.redirect_stdout(StringIO()) as output:
+            self.assertEqual(remote.foreground_report("worker"), remote.MISCONFIGURED)
+        self.assertEqual(asked[0], ({"foreground": True}, None))
+        self.assertEqual(asked[1], ({"observations": self.observed(consoleUser="other")}, Path(readiness.__file__)))
+        self.assertIn("- other is logged in on the screen, not user: log in as user", output.getvalue())
+
+    def test_remote_foreground_without_the_probe_says_nothing_was_judged_rather_than_ready(self):
+        answer = {"mac": "Second", "entry": None, "condition": "released", "observations": self.observed()}
+        with patch.object(remote, "readiness_program", return_value=None), \
+                patch.object(remote, "ask", return_value=answer), contextlib.redirect_stdout(StringIO()) as output:
+            self.assertEqual(remote.foreground_report("worker"), remote.MISCONFIGURED)
+        self.assertIn(remote.UNJUDGED, output.getvalue())
+        self.assertNotIn("Ready for foreground", output.getvalue())
+
+    def test_a_core_from_before_the_probe_still_judges_for_this_plugin(self):
+        with patch.object(offload_host, "foreground_problems", create=True, return_value=[["problem", "fix"]]):
+            self.assertEqual(foreground.problems(), [("problem", "fix")])
 
     def test_system_events_checks_only_its_own_accessibility_grant_in_a_read_only_database(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "TCC.db"
@@ -1217,14 +1259,14 @@ class ReadinessTests(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "missing"
         for grant in (None, False, True):
             with self.subTest(grant), patch.object(offload_host, "system_events_accessibility", return_value=grant), \
-                    patch.object(offload_host, "foreground_problems", return_value=[]) as problems, \
+                    patch.object(offload_host, "foreground_observations", return_value={}) as observations, \
                     patch.object(offload_host, "record_path", return_value=path), \
                     patch.object(offload_host, "crash_dialog_record", return_value=path), \
                     patch.object(offload_host, "crash_dialog", return_value="basic"), \
                     patch.object(offload_host, "screen_capture_approvals", return_value=[]), \
                     patch.object(offload_host, "system_alerts", return_value=[]) as alerts:
                 report = offload_host.foreground()
-            problems.assert_called_once_with(grant)
+            observations.assert_called_once_with(grant)
             self.assertEqual(alerts.call_count, int(grant is True))
             self.assertEqual(report["crashDialogs"]["alerts"], [] if grant is True else None)
 
@@ -1238,7 +1280,7 @@ class ReadinessTests(unittest.TestCase):
         with patch.object(offload_host, "record_path", return_value=path), \
                 patch.object(offload_host, "census", return_value={11: "started", 33: None, 44: "started"}), \
                 patch.object(offload_host, "system_events_accessibility", return_value=False), \
-                patch.object(offload_host, "foreground_problems", return_value=[]), \
+                patch.object(offload_host, "foreground_observations", return_value={}), \
                 patch.object(offload_host, "crash_dialogs", return_value={}), \
                 patch.object(offload_host, "screen_capture_approvals", return_value=[]):
             report = offload_host.foreground()
@@ -1294,11 +1336,12 @@ class ReadinessTests(unittest.TestCase):
                 with patch.object(offload_host, "record_path", return_value=path), \
                      patch.object(offload_host, "mac_name", return_value="Second"), \
                      patch.object(offload_host, "system_events_accessibility", return_value=True), \
-                     patch.object(offload_host, "foreground_problems", return_value=[]), \
+                     patch.object(offload_host, "foreground_observations", return_value={}), \
                      patch.object(offload_host, "crash_dialogs", return_value=None), \
                      patch.object(offload_host, "screen_capture_approvals", return_value=[]), \
                      patch.object(offload_host, "census", return_value=processes) as census, \
-                     patch.object(remote, "ask", side_effect=lambda _host, request: offload_host.answer(request)), \
+                     patch.object(remote, "ask", side_effect=lambda _host, request, program=None:
+                                  {"problems": []} if program else offload_host.answer(request)), \
                      contextlib.redirect_stdout(StringIO()) as output:
                     self.assertEqual(remote.foreground_report("worker"), status)
                 said = output.getvalue()

@@ -314,7 +314,15 @@ def ready(request, old):
     check_return(request, old, boot(), current)
     if pwd.getpwuid(os.getuid()).pw_name != old["account"] or current.get("user") != old["account"] or current.get("uid") != old["uid"] or current["state"] != "unlocked":
         raise ValueError("log into the original SSH account at the Mac's console and unlock its screen")
-    if host.foreground()["problems"]:
+    def probe(program, request):
+        ran = subprocess.run([sys.executable, str(program), json.dumps(request)], capture_output=True, text=True,
+                             timeout=90)
+        if ran.returncode: raise ValueError("the foreground readiness probe failed; inspect qk remote foreground --host NAME")
+        return json.loads(ran.stdout)
+
+    problems = remote.readiness_problems(host.foreground(), probe)
+    if problems is None: raise ValueError(remote.UNJUDGED)
+    if problems:
         raise ValueError("foreground is not ready; inspect qk remote foreground --host NAME")
     paths = checkout.python_path("queuekeeper_mac_desktop")
     result = subprocess.run([sys.executable, "-c",

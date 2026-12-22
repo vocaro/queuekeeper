@@ -72,7 +72,7 @@ import uuid
 import zlib
 from dataclasses import dataclass, field
 
-from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, resources, git_state
+from . import checkout, direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, resources, git_state
 from . import count_history, window_placement, toolchains, toolchain_plan, toolchain_safety
 from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
@@ -3485,11 +3485,37 @@ def local_network_prompt(dialogs):
                for alert in (dialogs or {}).get("alerts") or ())
 
 
+def readiness_program():
+    """The Mac desktop plugin's standalone readiness probe (queuekeeper_mac_desktop/readiness.py), which alone judges
+    a Mac's foreground observations, or None when this installation has no Mac desktop plugin. The toolkit names it,
+    never a project's plugins or configuration, so a project that loads no plugin is judged too."""
+    package = "queuekeeper_mac_desktop"
+    try: program = checkout.package_root(package) / package / "readiness.py"
+    except ModuleNotFoundError: return None
+    return program if program.is_file() else None
+
+
+def readiness_problems(found, probe):
+    """The [problem, the owner's fix] pairs of found, offload_host.foreground's reading of a Mac, or None when they
+    cannot be judged here (readiness_program). probe(program, request) runs the program on the Mac that was read and
+    returns its answer. A reading with no observations carries its problems already judged."""
+    observed = found.get("observations")
+    if observed is None: return found.get("problems", [])
+    program = readiness_program()
+    return None if program is None else probe(program, {"observations": observed})["problems"]
+
+
+# Said instead of readiness where no rules can judge it, so that nothing reads as ready.
+UNJUDGED = ("foreground readiness was not checked: the Mac desktop plugin, which holds its rules, is not installed "
+            "with this Queuekeeper; install queuekeeper-mac-desktop")
+
+
 def foreground_report(host, capture_runner=None):
     """Print what another Mac lacks for foreground work started over SSH, each with the owner's fix, and who
     holds its foreground. A lease needing attended recovery is refused as it is by admission.
     A caller can also require an approval record, lapsed or not, for its exact stable capture runner."""
     found = ask(host, {"foreground": True})
+    problems = readiness_problems(found, lambda program, request: ask(host, request, program=program))
     entry = found.get("entry")
     condition = found.get("condition")
     if condition is None:  # older replies identify a holder without checking its PID there
@@ -3528,9 +3554,12 @@ def foreground_report(host, capture_runner=None):
     for line in crash_dialog_report(dialogs, entry): print(line)
     if "captureApprovals" in found:  # another Mac whose toolkit predates them says nothing
         for line in plugins.FOREGROUND.capture_lines(found["captureApprovals"]): print(line)
-    for problem, fix in found.get("problems", []):
+    for problem, fix in problems or ():
         print(f"- {problem}: {fix}")
-    if found.get("problems"):
+    if problems is None:
+        print(f"- {UNJUDGED}")
+        return MISCONFIGURED
+    if problems:
         print(f"These are the owner's settings to change, on {called(host)}; "
               "foreground work there stops until they are.")
         return MISCONFIGURED
