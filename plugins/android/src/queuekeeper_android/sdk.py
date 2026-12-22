@@ -7,6 +7,7 @@ is missing says which SDK package provides it.
 """
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -92,28 +93,45 @@ def environment(environ=None):
 
 
 def package_revisions(output):
-    """The platform-tools, emulator and system image revisions from sdkmanager's installed table."""
-    packages, installed, table = {}, False, False
+    """The platform-tools, emulator and system image revisions from either SDK Manager installed table."""
+    packages, installed, table = {}, False, None
     for line in output.splitlines():
         section = line.strip().casefold()
         if section == "installed packages:":
             installed = True
             continue
-        if not installed:
+        if not installed or not section:
             continue
         if section in ("available packages:", "available updates:"):
             break
         columns = [field.strip() for field in line.split("|")]
         if columns[:2] == ["Path", "Version"]:
-            table = True
+            table = "pipes"
             continue
-        if table and (columns[0] in ("platform-tools", "emulator") or columns[0].startswith("system-images;")):
+        if table != "pipes":
+            # SDK Manager 24 delegates to Android CLI, which prints aligned columns without a header
+            # and writes package paths with slashes rather than semicolons.
+            columns = re.split(r"\s{2,}", line.strip(), maxsplit=2)
+            if (len(columns) != 3 or not re.fullmatch(r"[\w.;/+\-]+", columns[0]) or
+                    not re.fullmatch(r"\d+(?:\.\d+)*(?:[-+][\w.\-]+)?", columns[1])):
+                raise ValueError(f"sdkmanager did not print a readable installed package row: {line.strip()}")
+            table = "columns"
+        name = columns[0].replace("/", ";")
+        if name in ("platform-tools", "emulator") or name.startswith("system-images;"):
             if len(columns) < 2 or not columns[1]:
-                raise ValueError(f"sdkmanager did not report a version for {columns[0]}")
-            packages[columns[0]] = columns[1]
+                raise ValueError(f"sdkmanager did not report a version for {name}")
+            packages[name] = columns[1]
     if not table:
         raise ValueError("sdkmanager did not print an installed packages table")
     return packages
+
+
+def revision_key(revision):
+    """Android CLI writes numeric revisions as triples (7.0.0 where SDK Manager writes 7)."""
+    if revision is not None and re.fullmatch(r"\d+(?:\.\d+){0,2}", revision):
+        parts = tuple(int(part) for part in revision.split("."))
+        return parts + (0,) * (3 - len(parts))
+    return revision
 
 
 def inventory():

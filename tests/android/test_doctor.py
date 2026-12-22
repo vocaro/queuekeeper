@@ -31,6 +31,12 @@ Available Packages:
   emulator | 36.2.3 | Android Emulator
 """
 PACKAGES = {"emulator": "36.1.2", "platform-tools": "36.0.0", IMAGE: "7"}
+ANDROID_CLI = """Installed packages:
+  build-tools/36.0.0                                 36.0.0            Android SDK Build-Tools 36
+  emulator                                           36.1.2            Android Emulator
+  platform-tools                                     36.0.0            Android SDK Platform-Tools
+  system-images/android-36/google_apis/arm64-v8a      7.0.0             Google APIs ARM 64 v8a System Image
+"""
 
 
 class JavaHome(unittest.TestCase):
@@ -65,9 +71,15 @@ class Inventory(unittest.TestCase):
         self.assertEqual(sdk.package_revisions(INSTALLED), PACKAGES)
         self.assertEqual(sdk.package_revisions("Installed packages:\nPath | Version | Description\n"), {})
 
+    def test_the_new_android_cli_table_normalises_the_package_names(self):
+        self.assertEqual(sdk.package_revisions(ANDROID_CLI), {**PACKAGES, IMAGE: "7.0.0"})
+        self.assertEqual(sdk.package_revisions("Installed packages:\n  build-tools/36.0.0   36.0.0   Build Tools\n"), {})
+
     def test_an_invalid_table_is_not_read_as_an_empty_success(self):
         for output in ("Loading package information...", "Installed packages:\n",
-                       "Installed packages:\nPath | Version\nplatform-tools |"):
+                       "Installed packages:\nPath | Version\nplatform-tools |",
+                       "Installed packages:\n  emulator   unknown   Android Emulator\n",
+                       ANDROID_CLI + "  system-images/android-35/default/arm64-v8a   Android System Image\n"):
             with self.subTest(output=output), self.assertRaises(ValueError):
                 sdk.package_revisions(output)
 
@@ -112,6 +124,15 @@ def comparison(host, *, remote=True):
 
 
 class Comparison(unittest.TestCase):
+    def test_sdk_manager_and_android_cli_numeric_revisions_are_comparable(self):
+        report = comparison("build")
+        with patch.object(sdk, "inventory", return_value={"packages": sdk.package_revisions(ANDROID_CLI)}), \
+                patch.object(doctor, "inventory_there", return_value={"packages": PACKAGES}):
+            doctor.compare_sdk(None, {"emulatorPool": "Android"}, [report])
+        self.assertEqual(report["errors"], [])
+        self.assertNotEqual(sdk.revision_key("7.0.1"), sdk.revision_key("7"))
+        self.assertNotEqual(sdk.revision_key("7.0.0-rc01"), sdk.revision_key("7"))
+
     def test_a_differing_version_or_missing_package_fails_doctor_on_the_respective_mac(self):
         reports = {host: comparison(host) for host in ("build", "mini")}
         there = {"packages": {"emulator": "36.0.9", IMAGE: "6"}}
