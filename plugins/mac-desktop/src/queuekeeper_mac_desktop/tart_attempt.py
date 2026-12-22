@@ -63,6 +63,7 @@ class TartAttempts:
         data = self.measurements.setdefault(attempt['id'], {
             'phases': dict(attempt.get('vmPerformance', {}).get('phases', {})),
             'disk': dict(attempt.get('vmPerformance', {}).get('disk', {})),
+            'diskExtrema': dict(attempt.get('vmPerformance', {}).get('diskExtrema', {})),
             **({'guestSeconds': attempt['vmPerformance']['guestSeconds']}
                if attempt.get('vmPerformance', {}).get('guestSeconds') else {}),
         })
@@ -100,7 +101,15 @@ class TartAttempts:
             except (OSError, ValueError):
                 pass
         if observation:
-            self.measurements[attempt['id']]['disk'][phase] = observation
+            data = self.measurements[attempt['id']]
+            data['disk'][phase] = observation
+            extrema = data['diskExtrema']
+            if 'availableBytes' in observation:
+                value = observation['availableBytes']
+                extrema['minAvailableBytes'] = min(value, extrema.get('minAvailableBytes', value))
+            if 'clone' in observation:
+                value = observation['clone']['allocatedBytes']
+                extrema['maxCloneAllocatedBytes'] = max(value, extrema.get('maxCloneAllocatedBytes', value))
 
     def supports_desktop(self, registration):
         return (registration['contract']['network'] == 'none' and

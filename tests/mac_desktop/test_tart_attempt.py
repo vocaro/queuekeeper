@@ -103,6 +103,7 @@ elif command == 'exec':
         if mode == 'export-fail': files['../escape'] = 'YQ=='
         print(json.dumps({'challenge': 'wrong' if mode == 'wrong-result' else request['challenge'],
                           'attempt': request['attempt'], 'workload': identity, 'exitCode': status,
+                          'guestSeconds': {'staging': 0.1, 'workload': 0.2, 'collection': 0.3},
                           'files': files}))
     else: sys.exit(1)
 else: sys.exit(1)
@@ -233,6 +234,8 @@ class Clones(AdmissionMac):
             self.assertGreater(metrics['disk']['clone']['clone']['logicalBytes'], 0)
             self.assertGreater(metrics['disk']['clone']['clone']['allocatedBytes'], 0)
             self.assertNotIn('clone', metrics['disk']['disposal'])
+            self.assertGreaterEqual(metrics['diskExtrema']['maxCloneAllocatedBytes'],
+                                    metrics['disk']['clone']['clone']['allocatedBytes'])
         self.check_originals()
 
     def test_desktop_receiver_keeps_its_guest_lease_through_work_and_restoration(self):
@@ -597,12 +600,15 @@ class Clones(AdmissionMac):
             attempt.dispose(12)
         kept = self.registry.attempt(attempt.record['id'])
         self.assertEqual(kept['state'], 'quarantined')
+        self.assertFalse(kept['vmPerformance']['phases']['disposal']['completed'])
         self.assertIsNone(kept['result'])
         self.assertTrue((self.backend.base.vms / kept['name']).is_dir())
         self.check_originals()
         self.mode('ok')
         recovered = environment_attempts.recover(self.registry, kept['id'], timeout=12)
         self.assertEqual(recovered['state'], 'released')
+        self.assertEqual(recovered['vmPerformance']['phases']['disposal']['calls'], 2)
+        self.assertTrue(recovered['vmPerformance']['phases']['disposal']['completed'])
         self.assertIsNone(recovered['result'])
 
     def test_renamed_clone_is_not_deleted_as_an_unrelated_vm(self):
