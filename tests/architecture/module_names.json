@@ -1,6 +1,7 @@
 {
   "modules": [
     "queuekeeper",
+    "queuekeeper.admission_reporting",
     "queuekeeper.agent_cli",
     "queuekeeper.agent_logs",
     "queuekeeper.agent_pane",

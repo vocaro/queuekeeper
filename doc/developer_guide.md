@@ -58,7 +58,8 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/agent_setup.py`, `agent_hooks.py` | `qk agents`, which tells a project's agents how their work reaches main, through the queue or a pull request, and the Claude Code hooks it installs (`qk hook`) |
 | `src/python/queuekeeper/pull_requests.py` | `qk pr check`, which runs lanes on a GitHub pull request merged with its base and posts each result as a `queuekeeper/LANE` commit status through `gh` |
 | `src/python/queuekeeper/worktree_ownership.py` | Records of who made each scratch worktree, and recovery of one its maker left |
-| `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac |
+| `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac, and the commands that read its logs and print them |
+| `src/python/queuekeeper/admission_reporting.py` | What the admission log and capacity readings say: the text of `qk admissions` and `qk admissions usage` ([reporting](#reporting-on-the-admission-log)) |
 | `src/python/queuekeeper/remote.py`, `offload_host.py` | Placement and running work on another Mac |
 | `src/python/queuekeeper/toolchain_plan.py`, `toolchains.py` | Committed installation plans and standalone host-tool verification |
 | `src/python/queuekeeper/config.py`, `schemas/queuekeeper.schema.json` | Project settings |
@@ -3042,6 +3043,24 @@ times, including records outside the request filter. Only the gate endpoint can 
 another Mac. Older backfills need a unique local wait covering their admission. The report
 sums intervals per gate where only its backfilled jobs occupied slots. It counts incomplete
 cases separately. Even a run below p90 can hold the last slot after an earlier job finishes early.
+
+### Reporting on the admission log
+
+`qk admissions` and `qk admissions usage` divide into three parts:
+
+| Part | Owner |
+|---|---|
+| Reading the logs, asking the Macs and the present time | `resources`: `read_log`, `gate_endpoints`, `usage_main` |
+| Calculating and wording | `admission_reporting`: `summarize`, `log_lines`, `request_lines`, `usage_lines`, `placement_lines`, `window_lines`, `capacity_lines`, `foreground_line` |
+| Printing and the exit status | `resources`: `report`, `usage`, `usage_main` |
+
+`admission_reporting` takes log entries, the period's boundaries and capacity readings. A capacity reading
+is `offload_host.capacity()`'s dictionary, or a string saying why the Mac could not be read, and what it
+means is placement's to decide: `CapacityRules` carries `remote.spare`, `remote.settings_reading`,
+`offload_host.KINDS` and the memory pressure names. `resources` still answers to the old names
+(`resources.summarize`, `resources.placed` and the rest) and loads the module only when one is used.
+Admission must not import it, and it takes no lock, starts no process and reaches no Mac;
+`tests/architecture/test_admission_reporting.py` checks both.
 
 ### The wait history
 
