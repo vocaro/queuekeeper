@@ -60,6 +60,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/worktree_ownership.py` | Records of who made each scratch worktree, and recovery of one its maker left |
 | `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac |
 | `src/python/queuekeeper/remote.py`, `offload_host.py` | Placement and running work on another Mac |
+| `src/python/queuekeeper/toolchain_plan.py`, `toolchains.py` | Committed installation plans and standalone host-tool verification |
 | `src/python/queuekeeper/config.py`, `schemas/queuekeeper.schema.json` | Project settings |
 | `src/python/queuekeeper/isolation.py` | Lane isolation requirements and checks before loading project code |
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |

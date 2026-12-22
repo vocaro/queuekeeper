@@ -2224,9 +2224,10 @@ def perform(argv, report, *, start_project=None):
                               help="check that another Mac's python3 imports MODULE (repeatable)")
     remote_setup.add_argument("--check", action="store_true", help="only check, including a comparison of installed "
                               "versions of named formulae on both Macs")
-    remote_setup.add_argument("--toolchain", action="append", metavar="LABEL", help="check the declared toolchain (repeatable)")
-    remote_setup.add_argument("--rev", metavar="COMMIT", help="check the toolchains declared in this committed revision instead of origin/main")
-    remote_setup.add_argument("--json", action="store_true", help="return a declared toolchain check as JSON")
+    remote_setup.add_argument("--plan", action="store_true", help="review the committed toolchain installation plan without running it")
+    remote_setup.add_argument("--toolchain", action="append", metavar="LABEL", help="select the declared toolchain (repeatable)")
+    remote_setup.add_argument("--rev", metavar="COMMIT", help="use the toolchains declared in this committed revision instead of origin/main")
+    remote_setup.add_argument("--json", action="store_true", help="return a declared toolchain check or plan as JSON")
     remote_foreground = operations.add_parser("foreground", help="say what another Mac lacks for foreground work, "
         "Mac VoiceOver and Mac UI tests, started over SSH, each with the owner's fix, and which run holds its "
         f"foreground; exit 0 when the host is configured, {remote.MISCONFIGURED} when its settings need attention, "

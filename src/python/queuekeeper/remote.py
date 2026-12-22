@@ -71,7 +71,7 @@ import zlib
 from dataclasses import dataclass, field
 
 from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, resources, git_state
-from . import count_history, window_placement, toolchains
+from . import count_history, window_placement, toolchains, toolchain_plan
 from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
 from .resources import BUSY, FREE_WAIT
@@ -3053,6 +3053,10 @@ def main(root, config, args):
         revision = getattr(args, "rev", None)
         declared = config.get("toolchains") and not (args.formulae or args.imports or args.runtimes)
         json_output = getattr(args, "json", False)
+        if getattr(args, "plan", False):
+            if args.check or args.formulae or args.imports or args.runtimes:
+                raise ValueError("--plan only reviews declared toolchains; omit --check, formulae, --import and --runtimes")
+            return plan_declared_toolchains(root, host, named, revision, json_output=json_output)
         if named or revision or declared or json_output:
             if not args.check or args.formulae or args.imports or args.runtimes:
                 raise ValueError("Declared toolchains support read-only --check at present; use explicit formulae for the existing installer")
@@ -3558,27 +3562,22 @@ def verify_script(formulae, modules, siblings=(), checks=(), versioned=()):
     return "\n".join(lines) + "\n"
 
 
+def plan_declared_toolchains(root, host, names, revision=None, *, json_output=False):
+    plan = toolchain_plan.build(root, host, names, revision)
+    if json_output:
+        print(json.dumps(plan))
+    else:
+        print("\n".join(toolchain_plan.lines(plan)))
+    return 0
+
+
 def check_declared_toolchains(root, host, names, revision=None, *, json_output=False):
     """Check the selected committed declaration in a remote login shell, with no installer or checkout."""
-    if revision is None and git_state.git(root, "fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main") is None:
-        raise ValueError("Could not fetch the latest landed main for the toolchain check; name a committed --rev to check it explicitly")
-    commit = git_state.git(root, "rev-parse", "--verify", "--end-of-options", f"{revision or 'origin/main'}^{{commit}}")
-    if commit is None:
-        raise ValueError("Could not resolve the declared-toolchain revision; fetch main or name a committed --rev")
-    source = git_state.git(root, "show", f"{commit}:queuekeeper.json")
-    if source is None:
-        raise ValueError(f"No queuekeeper.json at {commit}")
-    declaration = json.loads(source)
-    tools = declaration.get("toolchains", {})
-    toolchains.validate(tools)
-    if not tools or names and any(name not in tools for name in names):
-        raise ValueError(f"No matching declared toolchains at {commit}")
-    if names:
-        tools = {name: tools[name] for name in dict.fromkeys(names)}
+    project, commit, tools = toolchain_plan.committed(root, names, revision)
     source = "explicit revision" if revision else "origin/main"
-    print(f"setup: {declaration['name']} at {commit} ({source}), host {host}",
+    print(f"setup: {project} at {commit} ({source}), host {host}",
           file=sys.stderr if json_output else sys.stdout, flush=True)
-    result = ask(host, {"project": declaration["name"], "revision": commit, "toolchains": tools},
+    result = ask(host, {"project": project, "revision": commit, "toolchains": tools},
                  program=toolchains.__file__, timeout=30 + 15 * sum(len(entry["tools"]) for entry in tools.values()))
     if not isinstance(result, dict) or set(result) != set(tools) or any(
             not isinstance(result[label], dict) or set(result[label]) != set(entry["tools"]) or any(
@@ -3586,14 +3585,14 @@ def check_declared_toolchains(root, host, names, revision=None, *, json_output=F
             for label, entry in tools.items()):
         message = f"{host} returned an incomplete toolchain check"
         if json_output:
-            print(json.dumps({"schemaVersion": 1, "project": declaration["name"], "host": host, "revision": commit, "source": source,
+            print(json.dumps({"schemaVersion": 1, "project": project, "host": host, "revision": commit, "source": source,
                               "passed": False, "error": message}))
         else:
             print(f"queuekeeper: {message}", file=sys.stderr)
         return 1
     ready = toolchains.passed(result)
     if json_output:
-        print(json.dumps({"schemaVersion": 1, "project": declaration["name"], "host": host, "revision": commit, "source": source,
+        print(json.dumps({"schemaVersion": 1, "project": project, "host": host, "revision": commit, "source": source,
                           "passed": ready, "toolchains": result}))
     else:
         for line in toolchains.lines(result):

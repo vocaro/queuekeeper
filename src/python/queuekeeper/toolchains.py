@@ -2,7 +2,7 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -17,6 +17,80 @@ VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*\Z")
 
 def absolute(value):
     return isinstance(value, str) and bool(value) and (value.startswith("/") or value.startswith("~/")) and "\0" not in value
+
+
+INSTALL_FIELDS = {
+    "brew": {"package"}, "brew-cask": {"package"},
+    "download": {"url", "sha256", "version", "directory"},
+    "command": {"install"}, "script": {"script"},
+}
+OWNER_ACTIONS = {"administrator", "license", "interactive"}
+
+
+def argv(value):
+    return isinstance(value, list) and bool(value) and all(
+        isinstance(word, str) and word and "\0" not in word for word in value)
+
+
+def dependencies(tools):
+    """Order each declaration's tools, preserving declaration order when independent."""
+    pending = dict(tools)
+    ordered = []
+    while pending:
+        ready = [name for name, settings in pending.items()
+                 if all(after in ordered for after in settings.get("after", []))]
+        if not ready:
+            raise ValueError("Toolchain dependency cycle: " + ", ".join(pending))
+        for name in ready:
+            ordered.append(name)
+            del pending[name]
+    return ordered
+
+
+def validate_install(name, settings, tools):
+    provider = settings.get("provider")
+    expected = INSTALL_FIELDS.get(provider) if isinstance(provider, str) else None
+    if "provider" in settings and expected is None:
+        raise ValueError(f"{name}.provider is unknown")
+    extra = set(settings) - {"verify", "after"}
+    if expected is None:
+        if extra:
+            raise ValueError(f"{name} needs a provider for installation fields")
+    elif not expected <= extra or extra - (expected | {"provider", "needs"}):
+        raise ValueError(f"{name} must supply the fields for provider {provider}")
+    after = settings.get("after", [])
+    if (not isinstance(after, list) or not all(isinstance(item, str) and item in tools for item in after)
+            or len(after) != len(set(after))):
+        raise ValueError(f"{name}.after must list distinct tools in the same toolchain")
+    needs = settings.get("needs", [])
+    if (not isinstance(needs, list) or not all(isinstance(item, str) and item in OWNER_ACTIONS for item in needs)
+            or len(needs) != len(set(needs))):
+        raise ValueError(f"{name}.needs must list distinct owner actions")
+    if provider in ("brew", "brew-cask"):
+        if not isinstance(settings["package"], str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@+-]*(?:/[a-zA-Z0-9][a-zA-Z0-9_.@+-]*)*", settings["package"]):
+            raise ValueError(f"{name}.package must name a Homebrew package")
+    if provider == "command":
+        command = settings["install"]
+        if not argv(command) or ("/" in command[0] and not absolute(command[0])):
+            raise ValueError(f"{name}.install needs an argv with a bare or absolute executable")
+    if provider == "script":
+        script = settings["script"]
+        if (not isinstance(script, str) or not script or "\0" in script or "\n" in script
+                or PurePosixPath(script).is_absolute() or script.startswith("~")
+                or any(part in ("", ".", "..", ".git") for part in script.split("/"))):
+            raise ValueError(f"{name}.script must name a tracked project-relative file")
+    if provider == "download":
+        from urllib.parse import urlsplit
+        url = settings["url"]
+        if (not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() for c in url)
+                or not urlsplit(url).hostname or urlsplit(url).username):
+            raise ValueError(f"{name}.url must be an HTTPS download URL")
+        if not isinstance(settings["sha256"], str) or not re.fullmatch(r"[0-9a-fA-F]{64}", settings["sha256"]):
+            raise ValueError(f"{name}.sha256 must contain 64 hexadecimal digits")
+        if not isinstance(settings["version"], str) or not settings["version"].strip() or "\0" in settings["version"]:
+            raise ValueError(f"{name}.version must name the download's version")
+        if not absolute(settings["directory"]):
+            raise ValueError(f"{name}.directory must name an absolute or ~/ installation directory")
 
 
 def validate(declarations):
@@ -34,8 +108,9 @@ def validate(declarations):
             raise ValueError(f"{name}.tools must be a nonempty object")
         for tool, settings in tools.items():
             name = f"toolchains.{label}.tools.{tool}"
-            if not NAME.fullmatch(tool) or not isinstance(settings, dict) or set(settings) != {"verify"}:
-                raise ValueError(f"{name} must declare verify (installation providers are not yet supported)")
+            if not NAME.fullmatch(tool) or not isinstance(settings, dict) or "verify" not in settings:
+                raise ValueError(f"{name} must declare verify")
+            validate_install(name, settings, tools)
             verify = settings["verify"]
             if not isinstance(verify, dict) or set(verify) not in ({"path"}, {"command"}, {"command", "atLeast"}):
                 raise ValueError(f"{name}.verify needs a path or a command and optional atLeast")
@@ -48,6 +123,7 @@ def validate(declarations):
                     raise ValueError(f"{name}.verify.command needs an argv with a bare or absolute executable")
             if "atLeast" in verify and (not isinstance(verify["atLeast"], str) or not VERSION.fullmatch(verify["atLeast"])):
                 raise ValueError(f"{name}.verify.atLeast must be a dotted numeric version")
+        dependencies(tools)
 
 
 def required(config, labels):

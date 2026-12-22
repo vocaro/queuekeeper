@@ -5135,8 +5135,59 @@ without formulae or `--import` verifies each named toolchain independently with 
 It reports each tool and its resolved
 path, version when requested and verdict. It exits 1 if any check fails, and keeps the latest
 advisory result per project and toolchain on the receiving Mac. The owner still assigns labels;
-verification changes no label or installed tool. Install missing tools separately; declared
-installation providers are not yet available. Explicit formula setup continues to work.
+verification changes no label or installed tool. Explicit formula setup continues to work.
+
+Review an installation plan before preparing a host:
+
+```sh
+qk remote setup --plan --toolchain book-tools --host NAME
+```
+
+This fetches and pins the latest landed main, prints the selected host and executable search
+directories, and lists the planned steps with their prerequisites and owner actions. Add
+`--json` for the same plan in structured form. An explicit `--rev COMMIT` selects a committed
+revision and identifies a non-main source. Planning invokes neither verification commands nor
+installers. Use the full revision printed in the plan when proceeding, even if main advances.
+
+An example mixing a formula, a versioned download (illustrative URL and digest), and
+a command that depends on Quarto:
+
+```json
+{
+  "tools": {
+    "ffmpeg": {
+      "provider": "brew", "package": "ffmpeg",
+      "verify": {"command": ["ffmpeg", "-version"]}
+    },
+    "quarto": {
+      "provider": "brew-cask", "package": "quarto",
+      "needs": ["administrator"],
+      "verify": {"command": ["quarto", "--version"], "atLeast": "1.11.9"}
+    },
+    "example": {
+      "provider": "download", "version": "2.1",
+      "url": "https://example.invalid/example-2.1.zip",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "directory": "~/tools/example-2.1",
+      "verify": {"path": "~/tools/example-2.1"}
+    },
+    "tinytex": {
+      "provider": "command", "after": ["quarto"],
+      "install": ["quarto", "install", "tinytex", "--no-prompt"],
+      "verify": {"command": ["lualatex", "--version"]}
+    }
+  }
+}
+```
+
+This is the contents of a named toolchain. Each tool still requires `verify`. A tool may omit
+its provider for verification alone. The `script` provider takes a project-relative `script`
+path, which must be an executable regular file tracked at the selected commit. The `download`
+provider requires an HTTPS URL, explicit version, SHA-256 digest and absolute or `~/`
+installation directory. The `command` provider takes an argv. Dependencies in `after` name
+tools in the same toolchain and must be acyclic. Owner actions in `needs` can be
+`administrator`, `license` or `interactive`. Declared installation execution is a separate
+step from planning.
 
 An admitted `qk run` lane verifies its declared toolchains on the Mac running it before the lane's
 own command starts. Failure ends it with exit 78 without a test verdict. The latest advisory
