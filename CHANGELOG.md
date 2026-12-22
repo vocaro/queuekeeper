@@ -12,6 +12,9 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ### Changes
 
+- A local pull-request queue can require GitHub App checks on each original pull request with `pullRequests.originalChecks` (`name` and `appId`). Missing or inconclusive checks hold the queue, failed checks send the pull request back, and the local batch gate is still required (vocaro/queuekeeper#416).
+- The pull-request queue rechecks that a queued pull request is still ready for review and targeting `main` before publication. A draft or retargeted request is taken out of the batch, and an incomplete GitHub reply holds publication (vocaro/queuekeeper#416).
+
 - Refreshed project `scripts/qk` launchers use the installed command's landed copy when available, protecting hand-run commands from edits in the shared checkout (vocaro/queuekeeper#179).
 - The Android plugin finds Homebrew's keg-only `openjdk@21` for Gradle, `avdmanager` and SDK inventory checks without system-wide Java registration. `qk doctor` names `qk remote setup openjdk@21 --host NAME` when a farm Mac lacks Java (vocaro/queuekeeper#245).
 - Android emulator retention dry runs recognise the identity of modern AVDs that have been booted, using the emulator's own recorded AVD name and ID when `avdmanager` omits `AvdId` (vocaro/queuekeeper#245).

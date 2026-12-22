@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import merge_queue as mq, pull_requests
+from queuekeeper import hosted_validation, merge_queue as mq, pull_requests
 from test_support.queue import Fixture, run
 
 
@@ -142,6 +142,84 @@ class PullRequestQueue(PullRequestProject):
         self.assertEqual(self.state(ids[1])["state"], "landed")
         self.assertEqual(self.gates(), 2)
         self.assertEqual({"one.txt", "two.txt"} & self.main_files(), {"two.txt"})
+
+    def require_original_check(self):
+        config = self.config()
+        config["pullRequests"] = {"originalChecks": [{"name": "CI", "appId": 123}]}
+        self.publish(config, "Require original CI")
+
+    def original_verdict(self, head, conclusion):
+        required = [hosted_validation.RequiredCheck("CI", 123)]
+        runs = [{"id": 7, "name": "CI", "head_sha": head, "app": {"id": 123},
+                 "status": "completed", "conclusion": conclusion}]
+        return hosted_validation.evaluate(head, required, runs)
+
+    def test_original_checks_are_required_before_the_local_gate_and_publication(self):
+        self.require_original_check()
+        request = self.pull(7, "feature.txt")
+        identifier = self.queue(request)
+        passed = self.original_verdict(request["head"], "success")
+        with patch.object(hosted_validation, "validate", return_value=passed) as validate, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(identifier)["state"], "landed")
+        self.assertEqual(self.gates(), 1)
+        self.assertEqual(validate.call_count, 2)
+        self.assertEqual(self.state(identifier)["originalChecks"]["revision"], request["head"])
+        self.assertEqual(self.state(identifier)["originalChecks"]["checks"][0]["runId"], 7)
+
+    def test_original_check_failure_after_the_local_gate_invalidates_its_pass(self):
+        self.require_original_check()
+        request = self.pull(7, "feature.txt")
+        identifier = self.queue(request)
+        before = run(self.repo, "git", "rev-parse", "origin/main")
+        passed = self.original_verdict(request["head"], "success")
+        failed = self.original_verdict(request["head"], "failure")
+        with patch.object(hosted_validation, "validate", side_effect=[passed, failed]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.work()
+        self.assertEqual(self.state(identifier)["state"], "failed")
+        self.assertEqual(self.gates(), 1)
+        self.assertEqual(run(self.repo, "git", "rev-parse", "origin/main"), before)
+        self.assertEqual(self.state(identifier)["originalChecks"]["verdict"], "failed")
+
+    def test_failed_original_check_sends_back_the_pr_without_a_local_gate(self):
+        self.require_original_check()
+        request = self.pull(7, "feature.txt")
+        identifier = self.queue(request)
+        verdict = self.original_verdict(request["head"], "failure")
+        with patch.object(hosted_validation, "validate", return_value=verdict), contextlib.redirect_stdout(io.StringIO()):
+            self.work()
+        self.assertEqual(self.state(identifier)["state"], "failed")
+        self.assertEqual(self.gates(), 0)
+        self.assertIn("original pull request checks failed", self.state(identifier)["why"])
+
+    def test_inconclusive_original_check_holds_without_publishing(self):
+        self.require_original_check()
+        request = self.pull(7, "feature.txt")
+        identifier = self.queue(request)
+        before = run(self.repo, "git", "rev-parse", "origin/main")
+        verdict = self.original_verdict(request["head"], "cancelled")
+        slept = []
+        with patch.object(hosted_validation, "validate", return_value=verdict), patch.object(mq, "pause", slept.append), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 1)
+        self.assertEqual(self.state(identifier)["state"], "queued")
+        self.assertEqual(self.gates(), 0)
+        self.assertEqual(run(self.repo, "git", "rev-parse", "origin/main"), before)
+        self.assertEqual(slept, list(mq.CLEARING_WAITS))
+        self.assertIn("waiting for required original pull request checks", mq.Queue(self.repo).held())
+
+    def test_a_pull_request_withdrawn_at_publication_is_not_pushed(self):
+        identifier = self.queue(self.pull(7, "feature.txt"))
+        before = run(self.repo, "git", "rev-parse", "origin/main")
+        why = "pull request 7 became a draft while it waited in the queue"
+        with patch.object(pull_requests, "recheck", side_effect=[(True, None), (False, why)]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(identifier)["state"], "removed")
+        self.assertEqual(self.state(identifier)["removedWhy"], why)
+        self.assertEqual(run(self.repo, "git", "rev-parse", "origin/main"), before)
 
     def test_nothing_is_pushed_while_gh_cannot_say_whether_a_pull_request_is_still_labeled(self):
         identifier = self.queue(self.pull(7, "feature.txt"))
