@@ -47,9 +47,10 @@ tell whether the project should keep its pull requests.
 
 1. **Install once per Mac.** Clone this repository into `~/Development/queuekeeper`, check out the
    [latest release](https://github.com/vocaro/queuekeeper/releases/latest)'s tag and run
-   `python3 tools/install-checkout.py`. Keep the checkout: the installed `qk` command and each
-   project's merge queue run that release until you check out another
-   ([details](doc/user_guide.md#install)).
+   `python3 tools/install-checkout.py`. Keep the checkout. The installed `qk` command and each
+   project's merge queue run that release until you [update it](doc/user_guide.md#install).
+   If [project scripts import Queuekeeper](doc/user_guide.md#project-scripts-that-import-queuekeeper)
+   with another Python, set up that Python's imports separately.
 2. **Configure each project.** Add a `queuekeeper.json` whose gate runs the project's checks, enable
    the [plugins](#plugins) it needs, and resolve what `qk doctor` reports. A project that keeps
    pull requests sets `"integration": "pull-request"`, or `"pull-request-queue"` to have the merge

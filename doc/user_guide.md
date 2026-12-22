@@ -100,8 +100,12 @@ The Apple plugin has [requirements of its own](../plugins/apple/src/queuekeeper_
 
 ### Install
 
+Queuekeeper supports installation from a Git checkout. A release tag selects the core and all
+plugins together. There is no supported `pip install` of a Queuekeeper release. Projects sharing
+the checkout can declare [the oldest release they need](#the-release-a-project-needs).
+
 Clone the repository, check out the latest release, and run its setup script with the Python that
-will run Queuekeeper:
+will run Queuekeeper.
 
 ```sh
 git clone https://github.com/vocaro/queuekeeper.git ~/Development/queuekeeper
@@ -116,12 +120,13 @@ qk --version
 Git says the checkout is in "detached HEAD" state, which is how a checkout of a tag looks.
 
 The script's first line says whether Queuekeeper is installed, and its last says what to do next.
-It:
+It makes three changes.
 
-- puts the `qk` command on your PATH, in `~/.local/bin` unless another writable folder on your
-  PATH comes first, and tells you if that folder is not on your PATH yet;
-- makes the `queuekeeper` package importable for projects whose own scripts use it;
-- gives this Mac a CPU limit of 70% (`"busyLimit": 70` in its limits file), on the assumption
+- It puts the `qk` command on your PATH, in `~/.local/bin` unless another writable folder on your
+  PATH comes first, and tells you if that folder is not on your PATH yet.
+- It makes the core and plugins available to [project scripts](#project-scripts-that-import-queuekeeper)
+  that use that Python's user site.
+- It gives this Mac a CPU limit of 70% (`"busyLimit": 70` in its limits file), on the assumption
   that it is the Mac you work at. Macs you add later keep the default of 90%, so they take more
   of the load. A limits file that already sets `busyLimit` is left alone.
 
@@ -161,8 +166,43 @@ While the checkout is at a release tag, `qk doctor` asks the remote for its rele
 be reached, or doesn't answer in time, leaves out the note and fails nothing. A checkout on `main`
 asks nothing: `git pull --ff-only` already brings it every release.
 
-`python3 tools/install-checkout.py --check` says whether everything is in place, and `--remove`
-takes it out again.
+Use the Python that installed `qk` to run `python3 tools/install-checkout.py --check`. It checks
+the command and that Python's import paths. With `--remove` it removes both, leaving the CPU limit
+alone.
+
+#### Project scripts that import Queuekeeper
+
+The installer writes `queuekeeper.pth` in the installing Python's user site-packages directory.
+It lists the core and plugin source folders in the checkout. A script that imports `queuekeeper`
+or `queuekeeper_apple` through that file reads the checkout directly, even on `main` where the
+installed command uses a copy.
+
+A Homebrew upgrade can change `python3` from Python 3.14 to 3.15. By default the new Python has
+a different user site, so a project script can lose its imports even while `qk --version` still
+works. Run the check from the checkout with the Python the project uses, here `python3.15`.
+
+```sh
+python3.15 tools/install-checkout.py --imports-only --check
+```
+
+The check names the interpreter and the file. If the file is missing or out of date, set up that
+Python's imports and verify where it finds the package.
+
+```sh
+python3.15 tools/install-checkout.py --imports-only
+python3.15 -c 'import queuekeeper; print(queuekeeper.__file__)'
+```
+
+`--imports-only` leaves the `qk` command and the Mac's CPU limit alone. Add `--remove` to remove
+only the file shown by the check. Interpreters that share a user site also share that file.
+To switch the command to the new Python too, run the full installer with that Python. On releases
+through v2.0.0, which lack `--imports-only`, use the full installer or run project scripts with
+the Python that installed `qk`.
+
+Python must load its user site for these imports to work. For example, `python3 -s` skips it.
+With the user site disabled, the full installer still installs or removes the command and leaves
+the file alone.
+`--imports-only` and `--check` report the disabled site and exit 1.
 
 ### Configure a project
 

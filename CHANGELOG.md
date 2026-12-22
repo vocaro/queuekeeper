@@ -17,6 +17,8 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 - Explicit fresh-provisioning GUI recipes can opt into `firstBoot: provisioned-desktop` for the reviewed native first-boot helper, protected service installation and attended guest-only runner staging. The new GUI and CLI first-boot generations automatically log into the temporary guest administrator, then require verified automatic-login disablement and password rotation before staging, qualification and workload execution. Apple license and grant prompts remain attended. Existing reviewed manual-login generations retain their original requirements. Scoped desktop diagnostics remain distinct from baseline qualification (vocaro/queuekeeper#586).
 
+- After a Python upgrade, run `python3 tools/install-checkout.py --imports-only` with the Python your project scripts use to restore core and plugin imports without changing `qk` or the CPU limit. Add `--check` or `--remove` to check or remove just that Python's import paths. With the user site disabled, setup skips the import file and `--check` exits 1 (vocaro/queuekeeper#351).
+
 - Isolated guest startup uses canonical macOS temporary paths; a remote receiver returns its receipt while sender input stays open and retains bounded startup output when no workload receipt exists (vocaro/queuekeeper#569).
 
 - Disconnected fresh-provisioning CLI lanes and operator recipes can explicitly agree on `systemKeychain: allow-system-records`; staged and disposable guest probes still refuse visible private keys outside System and unavailable classifications (vocaro/queuekeeper#569).

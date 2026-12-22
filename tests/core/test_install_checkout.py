@@ -30,12 +30,15 @@ class Setup(unittest.TestCase):
         self.slots = self.home / "slots"
         self.limits = self.slots / resources.LIMITS
 
-    def run_script(self, *arguments):
+    def python(self, *arguments, **overrides):
         environment = {"HOME": str(self.home), "PYTHONUSERBASE": str(self.home / "userbase"),
                        "PATH": os.pathsep.join([*map(str, self.path), "/usr/bin", "/bin"]),
-                       "HEAVY_SLOT_DIR": str(self.slots)}
-        return subprocess.run([sys.executable, str(SCRIPT), *arguments], capture_output=True, text=True, env=environment,
+                       "HEAVY_SLOT_DIR": str(self.slots), **overrides}
+        return subprocess.run([sys.executable, *arguments], cwd=self.home, capture_output=True, text=True, env=environment,
                               timeout=host_isolation.stretched(60))
+
+    def run_script(self, *arguments, **overrides):
+        return self.python(str(SCRIPT), *arguments, **overrides)
 
     def package(self):
         found = list((self.home / "userbase").rglob("queuekeeper.pth"))
@@ -59,6 +62,65 @@ class Setup(unittest.TestCase):
         self.assertNotIn("is not on the PATH", done.stdout)
         self.assertEqual(done.stderr, "")
         self.assertEqual(self.run_script("--check").returncode, 0)
+
+    def test_another_python_can_install_check_and_remove_its_imports_without_replacing_qk(self):
+        # A Python upgrade can give project scripts a different user site from the one that installed qk (#351).
+        self.assertEqual(self.run_script().returncode, 0)
+        command = self.local / "qk"
+        before = command.stat().st_ino, command.read_bytes(), self.package()
+        other = {"PYTHONUSERBASE": str(self.home / "other"), "HEAVY_SLOT_DIR": str(self.home / "unused")}
+        missing = self.run_script("--check", "--imports-only", **other)
+        self.assertEqual(missing.returncode, 1, missing.stderr)
+        self.assertIn(sys.executable, missing.stdout)
+        self.assertIn("missing", missing.stdout)
+        self.assertIn("--imports-only", missing.stdout)
+        installed = self.run_script("--imports-only", **other)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertEqual(self.run_script("--imports-only", "--check", **other).returncode, 0)
+        # A fresh process outside the checkout, without the installer's sys.path or a PYTHONPATH.
+        imported = self.python("-c", "import queuekeeper, queuekeeper_apple; "
+                               "print(queuekeeper.__file__); print(queuekeeper_apple.__file__)", **other)
+        self.assertEqual(imported.returncode, 0, imported.stderr)
+        self.assertEqual(imported.stdout.splitlines(), [str(ROOT / "src/python/queuekeeper/__init__.py"),
+                                                        str(ROOT / "plugins/apple/src/queuekeeper_apple/__init__.py")])
+        self.assertEqual(self.run_script("--imports-only", "--remove", **other).returncode, 0)
+        self.assertEqual(self.run_script("--imports-only", "--check", **other).returncode, 1)
+        self.assertFalse(list((self.home / "other").rglob("queuekeeper.pth")))
+        self.assertFalse((self.home / "unused" / resources.LIMITS).exists())
+        self.assertEqual((command.stat().st_ino, command.read_bytes(), self.package()), before)
+
+    def test_imports_only_needs_no_command_and_checks_the_user_site(self):
+        self.path = []
+        self.assertEqual(self.run_script("--imports-only").returncode, 0)
+        self.assertFalse((self.local / "qk").exists())
+        self.assertFalse(self.limits.exists())
+        self.assertEqual(self.run_script("--check", "--imports-only").returncode, 0)
+        self.assertEqual(self.run_script("--check").returncode, 1)
+        package = next((self.home / "userbase").rglob("queuekeeper.pth"))
+        package.write_text("/another/checkout/src/python\n")
+        self.assertEqual(self.run_script("--check", "--imports-only").returncode, 1)
+
+    def test_a_disabled_user_site_cannot_supply_imports_but_qk_still_installs(self):
+        disabled = {"PYTHONNOUSERSITE": "1"}
+        refused = self.run_script("--imports-only", **disabled)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("disabled", refused.stderr)
+        self.assertIsNone(self.package())
+        self.assertFalse((self.local / "qk").exists())
+        done = self.run_script(**disabled)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("disabled", done.stdout)
+        self.assertTrue((self.local / "qk").exists())
+        self.assertIsNone(self.package())
+        self.assertEqual(self.run_script("--imports-only").returncode, 0)
+        for arguments in (["--check"], ["--check", "--imports-only"]):
+            checked = self.run_script(*arguments, **disabled)
+            self.assertEqual(checked.returncode, 1)
+            self.assertIn("disabled", checked.stdout)
+        self.assertEqual(self.run_script("--imports-only", "--remove", **disabled).returncode, 1)
+        self.assertEqual(self.run_script("--remove", **disabled).returncode, 0)
+        self.assertFalse((self.local / "qk").exists())
+        self.assertIsNotNone(self.package())
 
     def test_the_command_runs_this_checkout_with_the_python_that_installed_it_from_any_folder(self):
         self.run_script()
@@ -225,7 +287,8 @@ class Setup(unittest.TestCase):
         self.assertNotIn("git pull", advice)
 
     def test_a_mistaken_command_line_prints_the_usage(self):
-        for arguments in (["--nope"], ["--check", "--remove"], ["--bin"]):
+        for arguments in (["--nope"], ["--check", "--remove"], ["--bin"], ["--imports-only", "--bin", "dir"],
+                          ["--imports-only", "--check", "--remove"], ["--imports-only", "--imports-only"]):
             done = self.run_script(*arguments)
             self.assertEqual(done.returncode, 2, arguments)
             self.assertIn("python3 tools/install-checkout.py --check", done.stderr)

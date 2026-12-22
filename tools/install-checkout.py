@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Set this checkout up for the Python that runs this script: put the `qk` command on the PATH, and make the
-`queuekeeper` package importable by every program that interpreter runs, since a project's own scripts import
-Queuekeeper's modules (`from queuekeeper import processes`). Installing also gives this Mac its CPU limit.
+"""Set this checkout up for the Python that runs this script. Put the `qk` command on the PATH and make the
+core and plugins importable by project scripts that use this Python's user site. Installing also gives this
+Mac its CPU limit.
 
     python3 tools/install-checkout.py              install both, and set this Mac's CPU limit if it has none
     python3 tools/install-checkout.py --check      exit 0 when both name this checkout, 1 otherwise
     python3 tools/install-checkout.py --remove     remove both; the CPU limit stays
     python3 tools/install-checkout.py --bin DIR    put the command in DIR instead; with --check and --remove too
+    python3 tools/install-checkout.py --imports-only
+        install just this Python's import paths, or check or remove just those with --check or --remove
 
 The command is a short script, `qk`, that runs this checkout with the interpreter that ran this script, whatever
 `python3` a shell finds first. While the checkout is on main, it runs the newest landed commit from a copy
@@ -14,10 +16,10 @@ The command is a short script, `qk`, that runs this checkout with the interprete
 that is on the PATH and can be written, or in ~/.local/bin when none is, which the script then says to add to the
 PATH. A `qk` that this script did not write is left alone and reported.
 
-The packages are this checkout's core and plugin source roots, one per line in a .pth file in the interpreter's user site folder, as
-`pip install --editable` would write. Run the script once on each Mac with the interpreter that runs Queuekeeper
-there. A process that names another copy in QUEUEKEEPER_ROOT and runs it through scripts/qk still runs that copy,
-since the launcher puts it first.
+The .pth file in the interpreter's user site folder names this checkout's core and plugin source roots.
+If a project uses another Python, run this script with that Python and --imports-only to leave the command
+and CPU limit alone. A process that names another copy in QUEUEKEEPER_ROOT and runs it through scripts/qk
+still runs that copy, since the launcher puts it first.
 
 The CPU limit is `busyLimit` in this Mac's admission limits file.
 The script takes the Mac it runs on to be its owner's workstation and writes 70 there, below the default of 90 that
@@ -128,28 +130,65 @@ def limit_line():
     return f"{resources.limits_path()}: this Mac's CPU limit is {limit:g}% ({resources.limit_source(source, resources.limits_path())})"
 
 
+def check_imports(package):
+    """Check the paths registered for this Python. The installer itself puts its core on sys.path."""
+    imported = package.read_text(errors="replace").strip() if package.is_file() else None
+    print(f"Python {sys.version.split()[0]} ({sys.executable})")
+    print(f"{package}: {imported or 'missing'}")
+    if not site.ENABLE_USER_SITE:
+        print("The user site is disabled. Use a Python with the user site enabled.")
+        return False
+    if imported != "\n".join(map(str, source_paths(CHECKOUT))):
+        repair = shlex.join([sys.executable, str(Path(__file__).resolve()), "--imports-only"])
+        print(f"To set up imports from {CHECKOUT} for this Python, run `{repair}`.")
+        return False
+    return True
+
+
+def change_imports(package, remove):
+    """A Python with its user site disabled can name another interpreter's active site. Leave it alone."""
+    if not site.ENABLE_USER_SITE:
+        return (f"Python package: the user site is disabled for {sys.executable}. Left {package} alone. "
+                "Use a Python with the user site enabled."), False
+    if remove:
+        package.unlink(missing_ok=True)
+        return f"removed {package}", True
+    package.parent.mkdir(parents=True, exist_ok=True)
+    package.write_text("".join(f"{path}\n" for path in source_paths(CHECKOUT)))
+    return (f"Python package: {sys.executable} now imports the queuekeeper package from this checkout "
+            f"({CHECKOUT}) for projects whose own scripts use it. {package} names the folders."), True
+
+
 def main(arguments):
+    imports_only = "--imports-only" in arguments
+    if imports_only:
+        at = arguments.index("--imports-only")
+        arguments = arguments[:at] + arguments[at + 1:]
     folder = None
     if "--bin" in arguments:
         at = arguments.index("--bin")
-        if at + 1 >= len(arguments): return usage()
+        if imports_only or at + 1 >= len(arguments): return usage()
         folder, arguments = arguments[at + 1], arguments[:at] + arguments[at + 2:]
     if arguments not in ([], ["--check"], ["--remove"]): return usage()
     package = Path(site.getusersitepackages()) / "queuekeeper.pth"
-    folder, found = command_folder(folder)
-    command = folder / COMMAND
-    imported = package.read_text().strip() if package.is_file() else None
-    current = command.read_text(errors="replace") if command.is_file() and not command.is_symlink() else None
+    if not imports_only:
+        folder, found = command_folder(folder)
+        command = folder / COMMAND
     if arguments == ["--check"]:
-        right = imported == "\n".join(map(str, source_paths(CHECKOUT))), current == wanted() and os.access(command, os.X_OK)
-        print(f"{package}: {imported or 'missing'}")
-        print(f"{command}: {'runs this checkout' if right[1] else 'missing' if current is None else 'runs something else'}"
+        installed = check_imports(package)
+        if imports_only: return 0 if installed else 1
+        current = command.read_text(errors="replace") if command.is_file() and not command.is_symlink() else None
+        right = current == wanted() and os.access(command, os.X_OK)
+        print(f"{command}: {'runs this checkout' if right else 'missing' if current is None else 'runs something else'}"
               + ("" if found else f", and {folder} is not on the PATH"))
         print(limit_line())
-        return 0 if all(right) and found else 1
+        return 0 if installed and right and found else 1
+    imports, changed = change_imports(package, remove=arguments == ["--remove"])
+    if imports_only:
+        print(imports, file=sys.stdout if changed else sys.stderr)
+        return 0 if changed else 1
     if arguments == ["--remove"]:
-        package.unlink(missing_ok=True)
-        print(f"removed {package}")
+        print(imports)
         if ours(command):
             command.unlink()
             print(f"removed {command}")
@@ -157,10 +196,6 @@ def main(arguments):
             print(f"left {command}, which this script did not write")
         return 0
     # Every line about the install is said once it is done, so that its first line says whether it worked.
-    package.parent.mkdir(parents=True, exist_ok=True)
-    package.write_text("".join(f"{path}\n" for path in source_paths(CHECKOUT)))
-    imports = (f"Python package: {sys.executable} now imports the queuekeeper package from this checkout, for "
-               f"projects whose own scripts use it. {package} names the folders.")
     limit, limit_error = limit_set()
     if (command.exists() or command.is_symlink()) and not ours(command):
         print(f"queuekeeper: installing failed: {command} is a command this script did not write, so it is left as it "
