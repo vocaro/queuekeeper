@@ -2174,7 +2174,7 @@ def perform(argv, report, *, start_project=None):
         "command's output to stderr")
     admission.add_argument("command", nargs=argparse.REMAINDER, help="the command and its arguments, after --; "
         "it runs in the current directory")
-    logged = commands.add_parser("admissions", usage="%(prog)s [-h] [--since WHEN] [--until WHEN] [--wait-breakdown] [log ...]\n"
+    logged = commands.add_parser("admissions", usage="%(prog)s [-h] [--since WHEN] [--until WHEN] [--wait-breakdown] [--there LOG ...] [log ...]\n"
         "       %(prog)s recover [--host HOST] [OWNER]\n       %(prog)s remove OWNER --why TEXT\n       %(prog)s limits\n"
         "       %(prog)s usage [--since WHEN] [--until WHEN] [--there LOG ...]\n"
         "       %(prog)s waits [--since WHEN] [--until WHEN] [--kind KIND ...] [--there LOG ...]\n"
@@ -2200,7 +2200,9 @@ def perform(argv, report, *, start_project=None):
                         "an ISO 8601 date or time, local unless it names a zone")
     logged.add_argument("--until", type=resources.local_time, metavar="WHEN", help="count requests made before WHEN")
     logged.add_argument("--wait-breakdown", action="store_true", help="show waits by slot scope and estimated time "
-                        "by blocker, including CPU readings when guaranteed slots kept a whole-host request out")
+                        "by blocker, including time backfill alone blocked a gate")
+    logged.add_argument("--there", action="append", type=Path, metavar="LOG", help="with --wait-breakdown, read "
+                        "gate outcomes from this copy of another Mac's admission log instead of asking the farm")
     logged.add_argument("logs", nargs="*", type=Path, metavar="log", help="a copy of a log, such as another Mac's, "
                         "to read instead of this host's; name the previous generation first")
     distant = commands.add_parser("remote", help="run a lane or other heavy command on another Mac of the farm over "
@@ -2444,7 +2446,8 @@ def perform(argv, report, *, start_project=None):
         # A view is the host's, the farm's or the project's queue, read with no project configuration (queuekeeper.views).
         if args.action == "view": return view(args.name, args.json, root)
         if args.action == "admissions":
-            return resources.report(args.logs or None, args.since, args.until, wait_breakdown=args.wait_breakdown)
+            if args.there and not args.wait_breakdown: parser.error("--there needs --wait-breakdown")
+            return resources.report(args.logs or None, args.since, args.until, wait_breakdown=args.wait_breakdown, there=args.there)
         # The queue reads a project's settings from its commits, and never from this working tree,
         # which for its worker is a main checkout that may lag.
         if args.action == "land": return merge_queue.land(root, args, Path.cwd())

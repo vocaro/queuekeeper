@@ -89,7 +89,7 @@ import threading
 import time
 import uuid
 
-from . import lane_timing, lane_wait
+from . import backfill, lane_timing, lane_wait
 from .config import qk_said
 
 TOKEN = "QUEUEKEEPER_RESOURCE_TOKEN"
@@ -1080,6 +1080,7 @@ class Place:
         # wait's), and what a withdrawn line says of the work, both set by the Admission that waits in it.
         self.request, self.profile = None, None
         self.screen = False
+        self.gate_timeout = False
 
     def register_remote_wait(self, label):
         """Publish a sender-owned farm-only request without reserving a place on this Mac.
@@ -1096,7 +1097,8 @@ class Place:
             raise OSError("the farm wait's process identity cannot be read")
         self.request = uuid.uuid4().hex
         origin = work_origin()
-        self.profile = {"kind": "heavy", "label": label[:LABEL_LIMIT], **({"origin": origin} if origin else {})}
+        self.profile = {"kind": "heavy", "label": label[:LABEL_LIMIT], "gateId": self.identity,
+                        **({"origin": origin} if origin else {})}
         with (directory / "coordination.lock").open("a+") as bridge:
             fcntl.flock(bridge, fcntl.LOCK_EX)
             waiters = queued_requests(directory / QUEUE)
@@ -1128,6 +1130,9 @@ class Place:
                             "holders": None, "load": None, "busy": None, **(self.profile or {"kind": "heavy", "label": ""})})
                 raise Withdrawn(f"admission request {self.request or self.identity} was withdrawn before it was "
                                 "offered to another Mac; nothing ran")
+            # A remote offer may take the gate. Its own admission time then ends the
+            # wait, even if much later this sender finally leaves the local queue.
+            self.gate_timeout = False
             if mine is None: return
             mine["offer"] = True
             record_queue(directory / QUEUE, waiters)
@@ -1191,6 +1196,11 @@ class Place:
             waiters = queued_requests(directory / QUEUE)
             if any(waiter["identity"] == self.identity for waiter in waiters):
                 record_queue(directory / QUEUE, [waiter for waiter in waiters if waiter["identity"] != self.identity])
+                if self.gate_timeout:
+                    # The last local timeout became final. Do not count a second withdrawal.
+                    append_log({"event": "gate-expired", "identity": self.identity, "pid": os.getpid(),
+                                **self.profile})
+                    self.gate_timeout = False
 
 
 class AdmissionRecordError(RuntimeError):
@@ -1391,17 +1401,20 @@ class Admission:
         self.place = place
         self.ordered = place.started if place is not None else request_started()
         self.queued_as = place.identity if place is not None else self.identity
+        # A receiver passes the sender's place. Keep its identity for observation too, even
+        # when this Mac has enough slots to admit the same gate as a wide lane.
+        self.kin = os.environ.get(PLACE) or None
+        self.gate_id = (self.kin or self.queued_as) if self.whole_host or self.wide else None
         # The id `qk admissions withdraw` names: its place's, the first wait's, kept across the place's waits and the
         # offers between them, or its own.
         if place is not None:
             if place.request is None: place.request = self.identity
+            place.gate_timeout = False
             place.profile = {"kind": self.kind, "label": self.label[:LABEL_LIMIT], "wholeHost": self.whole_host,
+                             **({"gateId": self.gate_id} if self.gate_id else {}),
                              **({"origin": self.origin} if self.origin else {}),
                              **({"width": self.wide} if self.wide else {})}
         self.request = place.request if place is not None else self.identity
-        # The place its sender holds for it in this queue while it waited on that Mac (PLACE), if it was sent here
-        # for one: a whole-host request queued for this very work, which therefore holds none of its admissions back.
-        self.kin = os.environ.get(PLACE) or None
         # What supervision in this process sees of each command, for the entry's recovery, and
         # whether a line failed to reach it, which ends recording. Lane groups supervise in threads.
         self.process_record = record_path(self.guard, self.identity)
@@ -1621,6 +1634,7 @@ class Admission:
     def _log(self, event, **fields):
         """Append this request's line to the admission log. The caller holds the coordination lock."""
         append_log({"event": event, "identity": self.identity, "pid": os.getpid(), "kind": self.kind,
+                    **({"gateId": self.gate_id} if self.gate_id else {}),
                     "label": self.label[:LABEL_LIMIT], **({"origin": self.origin} if self.origin else {}), **fields})
 
     def _seen(self):
@@ -1658,7 +1672,9 @@ class Admission:
             else:
                 blocker += "CpuUnder" if busy < self.busy_limit else "CpuAtLimit"
         self.blockers[blocker] += 1
-        if self.backfill_cause: self.backfill_refusals[self.backfill_cause] += 1
+        # _held_back can replace a provisional refusal with the exclusive holder (#600).
+        if blocker == "wholeHostAhead" and self.backfill_cause:
+            self.backfill_refusals[self.backfill_cause] += 1
         level = memory_level()
         if level is not None: self.memory = max(level, self.memory or 0)
 
@@ -1681,6 +1697,7 @@ class Admission:
             if self.queued:
                 # A timed-out wait keeps its place for another offer, with no active request left to withdraw.
                 if self.place is not None and outcome == "timed-out":
+                    self.place.gate_timeout = self.whole_host and not self.kin
                     # The request id stays, for `qk admissions withdraw` between waits and offers (#411); the owner
                     # goes with it, as the observation record that held it ends with this wait.
                     if mine is not None:
@@ -1689,6 +1706,7 @@ class Admission:
                 else:
                     self._record([waiter for waiter in waiters if waiter["identity"] != self.queued_as])
             self._log("withdrawn", outcome=outcome, waited=round(time.monotonic() - self.started, 3),
+                      **({"retained": True} if self.gate_id and self.place and outcome == "timed-out" else {}),
                       wholeHost=self.whole_host, **({"width": self.wide} if self.wide else {}), **self._seen())
         self.queued = False
         return error
@@ -1961,18 +1979,18 @@ class Admission:
         return read[1]
 
     def _expected_free(self, owner, now):
-        """When the admission owner is expected to free its slots, as _late judges it: its admission plus the p90 of its
-        lane's passing runs on this Mac, while it has not outrun that; or None when that cannot be said."""
+        """Return the owner's expected release and, when unknown, the reason. As in _late,
+        its estimate runs from admission through the p90 of its lane's passing runs here."""
         try:
             admitted = datetime.fromisoformat(owner["admitted"])
         except (KeyError, ValueError, TypeError):
-            return None
-        if admitted.tzinfo is None: return None
+            return None, "holderEndUnknown"
+        if admitted.tzinfo is None or admitted > now: return None, "holderEndUnknown"
+        if not owner.get("timingLane"): return None, "holderNoTimingLane"
         history = self._baseline(owner.get("timingLane"))
-        if history is None: return None
-        elapsed = (now - admitted).total_seconds()
-        if not 0 <= elapsed <= history["p90"]: return None
-        return admitted + timedelta(seconds=history["p90"])
+        if history is None: return None, "holderTooLittleHistory"
+        if (now - admitted).total_seconds() > history["p90"]: return None, "holderPastEstimate"
+        return admitted + timedelta(seconds=history["p90"]), None
 
     def _backfill_refusal(self, state, label):
         """Why this one-slot request may not backfill a slot kept for the whole-host lane label queued ahead, or
@@ -1991,9 +2009,8 @@ class Admission:
         ends = []
         for identity, owner in state["owners"].items():
             if identity in self.stranded: continue
-            end = self._expected_free(owner, now)
+            end, self.backfill_cause = self._expected_free(owner, now)
             if end is None:
-                self.backfill_cause = "holderEndUnknown"
                 held = str(owner.get("label") or "an unnamed owner")[:LABEL_LIMIT]
                 return f"when {held} frees its slot cannot be estimated (no timing history, or it has outrun its usual time)"
             ends.append(end)
@@ -2019,7 +2036,12 @@ class Admission:
         if why is None:
             taken = take_slot(self.directory, self.slots, skip=reserved)
             if taken is None: taken = self._extra_slot(reserved)
-            if taken is not None: return taken
+            if taken is not None:
+                # The queue entry can be a place held over SSH, or the receiver's local
+                # request for that place. Record the co-holders before adding ourselves.
+                self.backfill.update(gateId=kept.get("gateId") or kept["identity"],
+                                     otherHolders=[key for key in state["owners"] if key not in self.stranded])
+                return taken
             self.backfill = None
             return None
         self.blocker = "wholeHostAhead"
@@ -2056,6 +2078,7 @@ class Admission:
                     raise RuntimeError("Cannot establish the admission owner's process identity")
                 mine = {"identity": self.queued_as, "pid": os.getpid(), "start": born,
                         "label": self.label[:LABEL_LIMIT], "queuedAt": self.ordered,
+                        **({"gateId": self.gate_id} if self.gate_id else {}),
                         # A wide lane's record says whole-host too, so that an older toolkit, which reads a record that
                         # says neither as exclusive, holds the guaranteed slots back from later work as it does for a
                         # whole-host lane: the safe reading of a width it does not know.
@@ -2564,6 +2587,7 @@ def read_entry(line):
         entry["time"] = datetime.fromisoformat(entry["time"])
         # A recovery's line counts no seconds of its own.
         field = {"admitted": "waited", "withdrawn": "waited", "ended": "held", "recovered": None, "reclaimed": None,
+                 "gate-expired": None,
                  "device-lane-passed": "held"}[entry["event"]]
         seconds = entry[field] if field else 0
         # What the request saw, as the summary reads it: the load, and the refusals of each kind and the
@@ -2634,6 +2658,9 @@ BACKFILL_REFUSAL_WORDS = {
     "noTimingLane": "not a `qk run` lane with timing history",
     "tooLittleHistory": "too few passing runs of its lane to know its usual time",
     "holderEndUnknown": "a running job whose end cannot be estimated",
+    "holderNoTimingLane": "a running job with no timing lane",
+    "holderTooLittleHistory": "a running lane with too few passing runs",
+    "holderPastEstimate": "a running lane past its usual time",
     "runsPastFree": "its usual time plus the margin runs past when the kept slots free",
 }
 BLOCKER_WORDS = {
@@ -2670,8 +2697,8 @@ SLICE_GAP = 60
 def join_slices(entries):
     """The entries with each wait's timed-out slices joined into the request that ended it.
 
-    The slices a process logged in turn for one label and scope, each beginning within SLICE_GAP seconds of the end of
-    the one before, become one entry: the last slice's, with the waits and refusals of all of them, so that a gate
+    Slices of one gate share its place identity. Without it, join slices a process logged for one label and scope
+    within SLICE_GAP seconds of one another. The last slice carries the waits and refusals of all of them, so a gate
     that waited 12 minutes in 24 slices is one request that waited 12 minutes, not 24 requests that waited 30 seconds.
     Blocker counts are joined only when every slice has them.
     """
@@ -2710,18 +2737,20 @@ def join_slices(entries):
         if entry["event"] not in ("admitted", "withdrawn"):
             out.append(entry)
             continue
-        key = (entry.get("pid"), entry["label"], wait_scope(entry))
+        entry = backfill.attributed(entry)
+        gate = backfill.gate_id(entry)
+        key = (gate or entry.get("pid"), entry["label"], wait_scope(entry))
         earlier = pending.pop(key, None)
         if earlier:
             began = entry["time"].timestamp() - entry["waited"]
-            if began - earlier["time"].timestamp() > SLICE_GAP: out.append(earlier)
+            if not gate and began - earlier["time"].timestamp() > SLICE_GAP: out.append(earlier)
             else: entry = merged(earlier, entry)
         if entry["event"] == "withdrawn" and entry.get("outcome") == "timed-out": pending[key] = entry
         else: out.append(entry)
     return out + list(pending.values())
 
 
-def summarize(entries, since=None, until=None, *, wait_breakdown=False):
+def summarize(entries, since=None, until=None, *, wait_breakdown=False, peers=()):
     """Lines that summarize the requests made in the period, for each kind and each label within it.
 
     A request counts in the period when its admitted or withdrawn line falls in it; its end may come
@@ -2790,7 +2819,7 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
                                             "behind": Counter(), "blockerCoverage": Counter(),
                                             "queued": Counter(), "loads": [], "peaks": [], "busies": [],
                                             "busyPeaks": [], "backfills": 0, "backfillRefused": Counter(),
-                                            "backfillWaited": Counter(), "overruns": []})
+                                            "backfillWaited": Counter(), "overruns": [], "unmeasured": 0})
             group["waited"].append(first["waited"])
             saw(group, first)
             if first["event"] == "withdrawn":
@@ -2803,7 +2832,8 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
                 group["backfills"] += 1
                 ended_as = (end or {}).get("backfill")
                 overrun = ended_as.get("overrunSeconds") if isinstance(ended_as, dict) else None
-                if type(overrun) in (int, float) and overrun > 0: group["overruns"].append(overrun)
+                if type(overrun) not in (int, float): group["unmeasured"] += 1
+                elif overrun > 0: group["overruns"].append(overrun)
             # An admission with no end logged is still held, or its process was killed and its entry
             # either awaits recovery or was recovered or reclaimed since (vocaro/queuekeeper#23).
             group["ends"][end["outcome"] if end else "recovered" if "recovered" in lines
@@ -2836,7 +2866,13 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False):
             overruns = group["overruns"]
             text += f"; backfilled beside a waiting whole-host lane {backfills}"
             text += (f", {len(overruns)} overran their usual time by {duration(sum(overruns))} in all, max "
-                     f"{duration(max(overruns))}" if overruns else ", none overran its usual time")
+                     f"{duration(max(overruns))}" if overruns else
+                     ", no known overrun" if group["unmeasured"] else ", none overran its usual time")
+            if group["unmeasured"]: text += f", overrun unknown for {group['unmeasured']}"
+            if wait_breakdown:
+                seconds, unknown = backfill.blocking(entries, peers, since, until)
+                text += (f"; gates blocked by backfill alone {len(seconds)} ({duration(sum(seconds))} in all, "
+                         f"max {duration(max(seconds, default=0))} per gate), unknown {unknown}")
         if refused := group["backfillRefused"]:
             text += "; refused backfill by " + ", ".join(
                 f"{BACKFILL_REFUSAL_WORDS[cause]} {refused[cause]} ({duration(group['backfillWaited'][cause])})"
@@ -2866,7 +2902,29 @@ def local_time(text):
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def report(paths=None, since=None, until=None, out=print, *, wait_breakdown=False):
+def gate_endpoints(entries, there, live, out, since=None, until=None):
+    """Read only the missing gate outcomes from other Macs. Their jobs never count as local holders."""
+    if there: return read_log(there)[0]
+    if not live: return []
+    needed = backfill.unresolved(entries, since, until)
+    if not needed: return []
+    from . import farm, remote
+    try: macs = farm.read()
+    except ValueError as error:
+        out(f"Cannot read the farm for gate outcomes: {error}")
+        return []
+    earliest = min(needed.values())
+    peers = []
+    for mac in macs:
+        try: lines = remote.admission_log_there(mac["ssh"], earliest)
+        except (remote.Unavailable, remote.Misconfigured, remote.Unreachable) as error:
+            out(f"Cannot read gate outcomes on {mac['name']}: {error}")
+            continue
+        peers.extend(line for line in lines if backfill.gate_id(line) in needed and backfill.terminal(line))
+    return peers
+
+
+def report(paths=None, since=None, until=None, out=print, *, wait_breakdown=False, there=None):
     """Print a summary of the admission log, this host's or the copies named, and return 0."""
     entries, unreadable = read_log(paths)
     source = ", ".join(map(str, paths)) if paths else str(log_path())
@@ -2879,12 +2937,16 @@ def report(paths=None, since=None, until=None, out=print, *, wait_breakdown=Fals
         if since and since < oldest:
             out(f"The period begins before the log does: requests made before {shown(oldest)} are no longer in it.")
         period = " ".join(([f"from {shown(since)}"] if since else []) + ([f"until {shown(until)}"] if until else []))
-        summary = summarize(entries, since, until, wait_breakdown=wait_breakdown)
+        peers = gate_endpoints(entries, there, not paths, out, since, until) if wait_breakdown else ()
+        summary = summarize(entries, since, until, wait_breakdown=wait_breakdown, peers=peers)
         out(f"Requests made {period or 'at any time the log covers'}:" if summary else
             f"No requests were made {period or 'at any time the log covers'}.")
         if summary and wait_breakdown:
             out("Wait time by blocker is estimated from the share of refused attempts. A wait that was offered to other "
                 "Macs between slices of about 30 s counts as one request.")
+            if any(entry.get("backfill") and entry["event"] == "admitted" for entry in entries):
+                out("Backfill blocking measures time holding the last busy slots. Other admission checks and polling "
+                    "can also affect when a gate starts.")
         for line in summary: out(line)
     if unreadable: out(f"{unreadable} line(s) could not be read.")
     return 0

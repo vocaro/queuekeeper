@@ -5,6 +5,7 @@
     "queuekeeper.agent_logs",
     "queuekeeper.agent_pane",
     "queuekeeper.agent_results",
+    "queuekeeper.backfill",
     "queuekeeper.budgets",
     "queuekeeper.checkout",
     "queuekeeper.checkpoint_hold",

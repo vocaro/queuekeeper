@@ -3197,7 +3197,7 @@ is not a stated limit.
 ```sh
 qk admissions now [--json] [--here]            # every Mac now: holders, waiters, reasons
 qk admissions [--since WHEN] [--until WHEN]    # summarize this Mac's admission log
-qk admissions --wait-breakdown [--since WHEN]  # wait estimates by slot scope and blocker
+qk admissions --wait-breakdown [--since WHEN] [--there LOG]  # waits by blocker and gates blocked by backfill
 qk admissions waits [--since WHEN] [--kind screen]   # how often and how long lanes waited
 ```
 
@@ -3258,20 +3258,32 @@ was busy. Older records can leave a withdrawal's scope or a blocker's details un
 The report counts how many requests with refusals in each group have a complete blocker breakdown.
 It also shows nearest-rank p50 and p95 waits for admitted requests. The mean and maximum for all
 requests include withdrawals. A wait that is offered to other Macs between its turns here is logged
-in slices of about 30 seconds, each a request that timed out; the report joins the slices one process
-logged in turn for a label into the request that ended them, so that a gate's wait is its whole wait
-and not its last 30 seconds. Whole-host work is also listed under each label, indented, so a project's
+in slices of about 30 seconds. The report joins slices by the gate's reservation ID where recorded,
+otherwise by process, label, scope and timing. Whole-host work is also listed under each label, indented, so a project's
 gate waits are read apart from another's. Without `--wait-breakdown`, each slice counts as a request.
 A whole-host request that waits for slots beyond the guaranteed ones counts behind "slots beyond the
 guaranteed ones busy". Each group that backfilled says how many of its requests ran beside a waiting
 whole-host lane, how many overran their usual time and by how much in all; with or without
 `--wait-breakdown`, an overrun is the time a backfilled run held its slot past its usual time.
-With `--wait-breakdown`, each group also says how many of its requests were refused backfill, by cause,
-and about how long they waited for each, in proportion to their refused attempts. A request counts once under
-each cause that refused it. The causes are that the request is not a `qk run` lane with timing history, that
-its lane has too few passing runs to know its usual time, that a running job's end cannot be estimated, and
-that its usual time plus the margin runs past when the kept slots free. Records written before this report
-say nothing of a cause and add to none.
+
+**Backfill refusals.** With `--wait-breakdown`, a request counts once under each cause that
+refused it. Only attempts blocked by a waiting whole-host reservation contribute to those counts
+and estimated waits. An exclusive job holding the Mac takes precedence. The report distinguishes
+a missing timing lane or too few passes on the request from the same problems on a running job.
+It also counts holders already past their estimate and requests whose usual time plus margin
+would exceed the time available. Older records can leave the holder's reason unknown.
+
+**Gates blocked by backfill alone.** The report counts affected gates on this Mac and gives the
+total and maximum time per gate. Each second counts once per gate while only its backfilled jobs
+hold slots, even when several overlap. A gate can be blocked for 58 seconds with zero overrun
+if the original holder finishes 58 seconds before the backfill. This measures slot occupancy.
+Other admission checks and polling make the exact time the gate would have saved uncertain.
+
+The interval ends when the last blocking slot frees, the gate withdraws or a Mac admits it.
+For a missing gate outcome the live report asks the other farm Macs. To use saved logs instead,
+give the measured Mac's log as an argument and repeat `--there LOG` for the other Macs' logs.
+Only the measured Mac contributes slots and request counts. An ambiguous match or missing
+endpoint counts as unknown. Cross-Mac durations assume the Macs' clocks are synchronized.
 
 Each Mac's `checkpoints` list shows checkpoint runs recorded by compatible workflows, including those still
 preparing their first lane or waiting for a slot. An unavailable reading is unknown. A held slot

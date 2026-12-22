@@ -2904,13 +2904,27 @@ admission.
 | `holders`, `load`, `busy` | `admitted`, `withdrawn` | Admissions in the guard, load and busy share when asked |
 | `wait` | a refused request's `admitted` or `withdrawn` | `refusals` by kind, `first` and `last` kinds, `load`, `busy` and peak `memory`. New lines also record `blockers`, distinguishing queued work, holders, and the CPU samples while a whole-host request lacked guaranteed slots, and `extraSlots` while it waited for slots beyond them. |
 | `stranded` | when one was counted | Each stranded entry counted |
-| `backfill` | a backfilled request's `admitted`, `ended` | `expectedSeconds` (its lane's p90 here), `marginSeconds`, `slotsFreeAt` (when every held slot was expected free) and `beside` (the waiting whole-host lane); on `ended`, `overrunSeconds`, how long it held past `expectedSeconds` |
+| `gateId` | whole-host and wide requests | The queue place's identity across slices and offers. A timed-out slice marked `retained` leaves the place for another attempt. A `gate-expired` line ends a final local timeout without counting a second request. |
+| `backfill` | a backfilled request's `admitted`, `ended` | `expectedSeconds` (its lane's p90 here), `marginSeconds`, `slotsFreeAt` (when every held slot was expected free), `beside` (the waiting lane), its `gateId` and `otherHolders` (admission identities at the decision). On `ended`, `overrunSeconds` measures time past `expectedSeconds`. |
 | `outcome` | `ended`, `withdrawn` | `released`, `not-started`, `stopped`, `timed-out`, `uncertain`; or `timed-out`, `stopped`, `failed` |
 | recovery fields | `recovered`, `reclaimed` | Census counts, `automatic` or `byHand` with `why`; what was signaled, survived and replaced, and `by` |
 
 An `admitted` line with no `ended` line is still held, or was killed and a `recovered` line will
 follow. The refusal kinds are those of the waiting messages. Older lines lack some fields, and may
 count `load` or `legacy` refusals.
+
+`Admission._count` adds to `wait.backfillRefusals` only for a final `wholeHostAhead` blocker.
+The requesting lane can lack a timing identity or passing history. The holder's separate reasons
+are `holderNoTimingLane`, `holderTooLittleHistory` and `holderPastEstimate`. The older
+`holderEndUnknown` remains readable. Before joining old slices, the reader bounds a single cause
+by its reservation count and omits a split it cannot recover among multiple causes.
+
+For `qk admissions --wait-breakdown`, `backfill.py` matches the place held by the sender
+to the receiver's `QUEUEKEEPER_ADMISSION_PLACE`. It uses the original admission and release
+times, including records outside the request filter. Only the gate endpoint can come from
+another Mac. Older backfills need a unique local wait covering their admission. The report
+sums intervals per gate where only its backfilled jobs occupied slots. It counts incomplete
+cases separately. Even a run below p90 can hold the last slot after an earlier job finishes early.
 
 ### The wait history
 

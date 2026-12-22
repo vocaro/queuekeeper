@@ -2045,14 +2045,15 @@ class ResourceTests(unittest.TestCase):
                 "ExampleProject build", timeout=0, timing_lane={"project": "ExampleProject", "lane": "build"}), \
                 patch.dict(os.environ):
             os.environ.pop(resources.TOKEN)
-            self.queue(self.waiter("ExampleLibrary gate", wholeHost=True, seen=time.time()))
-            yield
+            gate = self.waiter("ExampleLibrary gate", wholeHost=True, seen=time.time())
+            self.queue(gate)
+            yield gate
 
     def test_a_short_lane_backfills_a_slot_kept_for_a_waiting_whole_host_lane_and_a_long_one_does_not(self):
         """vocaro/queuekeeper#533: 40 of the 48 one-slot requests held back by a waiting gate then held their slot for
         at most 5 minutes. A later `qk run` lane whose usual time on this Mac, with a margin, ends before every held slot
         is expected free backfills one; a longer lane, or one with too few passing runs, waits behind the gate."""
-        with self.backfill_setup(1000):
+        with self.backfill_setup(1000) as gate:
             for at in range(30, 35):
                 lane_timing.record("ExampleProject", "check", 60, at=at)
                 lane_timing.record("ExampleProject", "suite", 900, at=at)
@@ -2071,6 +2072,8 @@ class ResourceTests(unittest.TestCase):
                         self.assertEqual((admitted["backfill"]["expectedSeconds"], admitted["backfill"]["marginSeconds"],
                                           admitted["backfill"]["beside"]), (60, 60, "ExampleLibrary gate"))
                         self.assertEqual(ended["backfill"]["overrunSeconds"], 0)
+                        self.assertEqual(admitted["backfill"]["gateId"], gate["identity"])
+                        self.assertEqual(admitted["backfill"]["otherHolders"], [self.log_lines()[0]["identity"]])
                         continue
                     with self.assertRaisesRegex(TimeoutError, re.escape("every slot is kept for a whole-host lane queued "
                                                                         f"ahead of it: ExampleLibrary gate; {refusal}")):
@@ -2098,7 +2101,64 @@ class ResourceTests(unittest.TestCase):
                                         timing_lane={"project": "ExampleProject", "lane": "check"})
             with contextlib.redirect_stderr(StringIO()), self.assertRaises(TimeoutError), asked: self.fail("backfilled")
             withdrawn, = [line for line in self.log_lines() if line["identity"] == asked.identity and line["event"] == "withdrawn"]
-            self.assertEqual(withdrawn["wait"]["backfillRefusals"], {"holderEndUnknown": 1})
+            self.assertEqual(withdrawn["wait"]["backfillRefusals"], {"holderTooLittleHistory": 1})
+
+    def test_only_the_final_reservation_blocker_counts_even_after_an_exclusive_holder(self):
+        with contextlib.redirect_stderr(StringIO()), patch.dict(os.environ, {"HEAVY_QUIET_SECONDS": "0"}):
+            request = resources.Admission("short", timeout=0)
+            with resources.Admission("exclusive", exclusive=True, timeout=0), patch.dict(os.environ):
+                os.environ.pop(resources.TOKEN)
+                self.queue(self.waiter("gate", wholeHost=True, seen=time.time()))
+                self.assertFalse(request._attempt())
+                request._count()
+                self.assertEqual(request.blockers, {"exclusiveHolding": 1})
+                self.assertFalse(request.backfill_refusals)
+            self.assertFalse(request._attempt())
+            request._count()
+            self.assertEqual(request.blockers, {"exclusiveHolding": 1, "wholeHostAhead": 1})
+            self.assertEqual(request._seen()["wait"]["backfillRefusals"], {"noTimingLane": 1})
+
+    def test_a_holder_without_a_timing_lane_and_one_past_its_estimate_have_distinct_causes(self):
+        for at in range(30, 35): lane_timing.record("ExampleProject", "check", 60, at=at)
+        timing = {"project": "ExampleProject", "lane": "check"}
+        for lane, cause in [(None, "holderNoTimingLane"), (timing, "holderPastEstimate")]:
+            with self.subTest(cause):
+                owner = {"admitted": (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat(),
+                         "timingLane": lane}
+                request = resources.Admission("short", timeout=0, timing_lane=timing)
+                self.assertIsNotNone(request._backfill_refusal({"owners": {"holder": owner}}, "gate"))
+                self.assertEqual(request.backfill_cause, cause)
+
+    def test_gate_identity_follows_a_place_across_slices_and_the_offered_lane_on_another_mac(self):
+        place = resources.Place()
+        self.hold(0)
+        with contextlib.redirect_stderr(StringIO()):
+            for _ in range(2):
+                with self.assertRaises(TimeoutError), resources.Admission("gate", whole_host=True, timeout=0, place=place):
+                    self.fail("admitted")
+            waits = self.log_lines()
+            self.assertNotEqual(waits[0]["identity"], waits[1]["identity"])
+            self.assertTrue(all(w["gateId"] == place.identity and w["retained"] for w in waits))
+            with place.kept(lambda: False, every=0):
+                with patch.dict(os.environ, {resources.PLACE: place.identity,
+                                              "HEAVY_SLOT_DIR": str(Path(self.temp.name) / "receiver")}):
+                    with resources.Admission("gate", whole_host=True, timeout=0, place=resources.Place()):
+                        self.assertEqual(self.log_lines()[-1]["gateId"], place.identity)
+            place.leave()
+            self.assertEqual(self.log_lines(), waits)
+
+    def test_a_final_local_gate_timeout_ends_the_wait_without_another_request(self):
+        place = resources.Place()
+        self.hold(0)
+        with contextlib.redirect_stderr(StringIO()), self.assertRaises(TimeoutError), \
+                resources.Admission("gate", whole_host=True, timeout=0, place=place):
+            self.fail("admitted")
+        place.leave()
+        entries, unreadable = resources.read_log()
+        self.assertEqual(unreadable, 0)
+        self.assertEqual([r["event"] for r in entries], ["withdrawn", "gate-expired"])
+        self.assertEqual(entries[1]["gateId"], place.identity)
+        self.assertIn("1 withdrawn", resources.summarize(entries, wait_breakdown=True)[0])
 
     def test_no_backfill_beside_a_holder_whose_end_cannot_be_estimated(self):
         with self.backfill_setup(1000, holder_history=False):
