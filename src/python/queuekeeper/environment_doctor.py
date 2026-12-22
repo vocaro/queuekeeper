@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from . import config as configuration, environment_attempts, farm, isolation, offload_host as host, processes, remote, resources
+from . import config as configuration, environment_attempts, farm, isolation, offload_host as host, processes, providers, remote, resources
 
 PROBE_TIMEOUT = 60
 TART_SCOPED_PROBE_TIMEOUT = 300
@@ -58,7 +58,7 @@ def inspect_lanes(config, policy=None, *, root=None):
     for name, lane in sorted(lanes.items()):
         if "isolation" not in lane: continue
         request = isolation.requirement(name, lane["isolation"])
-        provider = "tart" if request.kind == "clean-vm" else "users"
+        provider = providers.BY_KIND[request.kind]
         placement = remote.isolated_placement(lanes, name, diagnostic=True, vm_placement=vm["placement"])
         error = placement.status == remote.MISCONFIGURED and name in required
         row = {"lane": name, "provider": provider, "profile": request.profile, "mode": request.mode, "required": name in required,

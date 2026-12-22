@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from . import config, isolation_receipts, isolation, offload_host as host, pins, processes, remote, resources
+from . import config, isolation_receipts, isolation, offload_host as host, pins, processes, providers, remote, resources
 
 MAX_TREE = 256 * 1024 * 1024
 MAX_EXPORT = 16 * 1024 * 1024
@@ -33,28 +33,8 @@ class NoVerdict(RuntimeError):
 
 
 def provider_for(provider):
-    """Operator-owned adapter lookup, independent of project plugin declarations."""
-    if provider not in ('users', 'tart'): return None
-    import importlib.util
-    from . import checkout
-    package = 'queuekeeper_mac_desktop'
-    if package not in checkout.components(): return None
-    try: source = checkout.package_root(package) / package
-    except ModuleNotFoundError: return None
-    if provider == 'users':
-        path = source / 'clean_users.py'
-        if path.is_file():
-            spec = importlib.util.spec_from_file_location('_qk_clean_users', path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module.available()
-    else:
-        path = source / 'tart_attempt.py'
-        parent = importlib.util.find_spec(package)
-        if path.is_file() and parent and parent.origin and Path(parent.origin).resolve() == (source / '__init__.py').resolve():
-            module = importlib.import_module(package + '.tart_attempt')
-            if Path(module.__file__).resolve() == path.resolve(): return module.available()
-    return None
+    """Operator-owned adapter lookup, independent of project plugin declarations (providers.adapter)."""
+    return providers.adapter(provider)
 
 
 def local_provider_health(provider):
@@ -513,7 +493,7 @@ def receive(root, mac, registration, workload, dispatch, *, if_free=False):
     required = isolation.requirements(project, [workload.lane], isolation.operator(root),
                                       additions=[workload.requirement])
     request = required[workload.lane]
-    provider = 'tart' if request.kind == 'clean-vm' else 'users'
+    provider = providers.BY_KIND[request.kind]
     if ((registration['provider'], registration['profile']) != (provider, request.profile)
             or not request.matches(registration.get('contract'))):
         raise isolation.Invalid('receiving registration does not meet the workload requirement')
@@ -582,7 +562,7 @@ def execute(root, project, args, required, placement, toolkit, *, queue_dispatch
     vm = vm_policy or isolation.vm_policy(project)
     placement = dict(placement, vm_placement=vm["placement"])
     lanes = {**project['lanes'], name: {**project['lanes'][name], 'isolation': request._asdict()}}
-    provider = 'tart' if request.kind == 'clean-vm' else 'users'
+    provider = providers.BY_KIND[request.kind]
     guest_gui = remote.lane_needs(lanes, name)['guest_gui'] or getattr(args, 'unlocked_screen', False)
 
     def survey():
@@ -695,7 +675,7 @@ def placements(lanes, name, provider, placement, *, screen=False):
 def check_queue(project, required, *, protected=None):
     """Check availability before entering project startup, even for a mixed queue."""
     for name, request in required.items():
-        provider = 'tart' if request.kind == 'clean-vm' else 'users'
+        provider = providers.BY_KIND[request.kind]
         lanes = {**project['lanes'], name: {**project['lanes'][name], 'isolation': request._asdict()}}
         try: observed, found = placements(lanes, name, provider, {"vm_placement": isolation.effective_vm_policy(project, protected)["placement"]})
         except (OSError, ValueError, remote.Unavailable) as error:

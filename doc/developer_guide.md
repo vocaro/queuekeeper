@@ -64,6 +64,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/toolchain_plan.py`, `toolchains.py` | Committed installation plans and standalone host-tool verification |
 | `src/python/queuekeeper/config.py`, `schemas/queuekeeper.schema.json` | Project settings |
 | `src/python/queuekeeper/isolation.py` | Lane isolation requirements and checks before loading project code |
+| `src/python/queuekeeper/providers.py` | The toolkit's own environment providers: each lane kind's provider, and how its code is found and started ([trusted providers](#trusted-providers)) |
 | `src/python/queuekeeper/sandbox.py` | A lane's Seatbelt sandbox: its profile, the words that start its command under it, the refusals read from the kernel's log while it runs, and doctor's check that each Mac applies one |
 | `src/python/queuekeeper/plugins.py` | Plugin hooks. The core never imports a plugin directly |
 | `src/python/queuekeeper/events.py` | The event journal |
@@ -339,9 +340,9 @@ Use `core.test_environment_attempts` for synthetic lifecycle, interrupted transi
 ### Isolated workload execution
 
 `isolated_execution` is the trusted direct-run and queue path, called by `cli` before project pinning,
-startup or plugin loading. The adapter and remote transport selectors are owned by the toolkit.
-The clean-user selector can load the optional local account-service adapter, and the Tart CLI
-provider uses the trusted remote transport. The ordinary remote program checks the incoming
+startup or plugin loading. The adapter and remote transport selectors are owned by the toolkit
+([trusted providers](#trusted-providers)). Both the clean-user and the Tart adapter are reached on
+another Mac through the trusted remote transport. The ordinary remote program checks the incoming
 commit before running match probes, checkout setup or provision. The queue resolves effective
 requirements before starting project code, then starts the isolated supervisor from its own trusted
 toolkit for each selected isolated lane.
@@ -373,6 +374,28 @@ on its entries and uses the whole-lane receipt for count history and publication
 implement allocation, transport, guest process supervision and recovery. Providers can report their
 installed version as an operator-authored `provider_version` string. The receipt also records the
 trusted toolkit revision and the registered OS and toolchain contract.
+
+### Trusted providers
+
+The Mac desktop package has two roles. As a [plugin](#plugins) it registers lane behavior in projects
+that list it. As the toolkit's environment provider it runs for isolated lanes and operator commands,
+before any project plugin loads and whether or not a project lists it. `providers.py` alone names that
+second role: the provider of each lane kind (`BY_KIND`), the lifecycle adapters (`adapter`), the Tart
+setup program (`tart_setup_program`), the [readiness probe](#foreground-internals) (`readiness_program`),
+and the path and words of the separate processes that run guest setup, the restart proof and the keychain
+check (`child_path`, `tart_baseline_command`, `keychain_check_command`). `offload_host.py` stands alone and checks provider names itself.
+
+Nothing a project controls chooses what runs. A checkout takes the folder its workspace manifest names,
+and an installed Queuekeeper only a package installed in the same folder as the core. An adapter that
+must be imported as a member of the package is refused when the import path gives another file. A
+separate process gets a `PYTHONPATH` of the toolkit's folders and `/` as its working folder, since
+Python puts that folder first for `-m` and `-c`, and the standalone setup program gets no
+`PYTHONPATH`. Which Queuekeeper runs at all is the launcher's choice, not this module's. A missing or
+refused provider means no adapter: ordinary lanes run, and isolated ones are refused.
+
+`core.test_providers` covers this with synthetic providers and a decoy package.
+`architecture.test_provider_loading` keeps provider names and the kind mapping in `providers.py`, and
+the [loader check](#dependency-directions) approves its two loads.
 
 ### Clean-user service lifecycle
 
@@ -485,7 +508,8 @@ operator review.
 A plugin teaches Queuekeeper a platform. A project lists its package in `plugins`, and the
 plugin registers commands, lane behavior and checks through the hooks in `plugins.py`. The
 core never imports a plugin, and platform behavior stays in its plugin. A plugin that fails to
-load stops the run with exit 70 rather than running without it.
+load stops the run with exit 70 rather than running without it. The Mac desktop package's
+[environment providers](#trusted-providers) are a separate role, which no project registers.
 
 `queuekeeper-workspace.json` names each plugin's source folder and the plugins it `requires`; the
 architecture tests hold each plugin's imports to that list. `checkout.activate` puts every folder on
@@ -1846,8 +1870,8 @@ Use `core.test_farm_environments` for synthetic examples.
 ### Tart tool setup
 
 `farm_vm` dispatches an explicit `qk farm vm setup` request to the selected parent.
-Like other operator commands it executes before project plugins load. It finds the
-Mac desktop provider's own `tart_host.py` through the toolkit composition and uses
+Like other operator commands it executes before project plugins load. It takes the
+Mac desktop provider's own `tart_host.py` from [`providers`](#trusted-providers) and uses
 `remote.ask` to send that standalone program into the receiving Mac's login shell.
 The local command runs the same program. Both ends check operator markers and the
 receiver checks the physical hardware UUID before reading its settings. No request
@@ -4089,7 +4113,7 @@ Code: `queuekeeper_apple/simulators/pool.py` and `template.py`.
   `offload_host.py` for the reading and the observations, then `remote.ask` with `program` sends `readiness.py` with
   those observations to the same Mac, so both halves are the sending Mac's revision and the other Mac needs no
   toolkit. The return check of `qk farm restart` runs it as a process there. The toolkit names the file
-  (`remote.readiness_program`), never a project's plugins or configuration, so a project that loads no plugin is
+  (`providers.readiness_program`), never a project's plugins or configuration, so a project that loads no plugin is
   judged the same. An installation without the Mac desktop plugin has no rules: `qk remote foreground` then says
   readiness was not checked and exits 78, and the return check refuses; neither reports ready. A Mac desktop plugin
   with a core from before this file uses that core's `offload_host.foreground_problems`. A newer core has no such

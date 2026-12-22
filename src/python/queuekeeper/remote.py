@@ -72,7 +72,7 @@ import uuid
 import zlib
 from dataclasses import dataclass, field
 
-from . import checkout, direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, resources, git_state
+from . import direct_status, disk, plugins, lane_results, lane_wait, offload_host, parallel, pins, place_holder, processes, providers, resources, git_state
 from . import count_history, window_placement, toolchains, toolchain_plan, toolchain_safety
 from .config import LABEL, TOOLKIT_ROOT, exclusive_refusal, lane_width, needed_labels, sibling_declarations, sibling_folders, unadmitted, unlocked_screen
 from . import farm
@@ -3485,23 +3485,13 @@ def local_network_prompt(dialogs):
                for alert in (dialogs or {}).get("alerts") or ())
 
 
-def readiness_program():
-    """The Mac desktop plugin's standalone readiness probe (queuekeeper_mac_desktop/readiness.py), which alone judges
-    a Mac's foreground observations, or None when this installation has no Mac desktop plugin. The toolkit names it,
-    never a project's plugins or configuration, so a project that loads no plugin is judged too."""
-    package = "queuekeeper_mac_desktop"
-    try: program = checkout.package_root(package) / package / "readiness.py"
-    except ModuleNotFoundError: return None
-    return program if program.is_file() else None
-
-
 def readiness_problems(found, probe):
     """The [problem, the owner's fix] pairs of found, offload_host.foreground's reading of a Mac, or None when they
-    cannot be judged here (readiness_program). probe(program, request) runs the program on the Mac that was read and
+    cannot be judged here (providers.readiness_program). probe(program, request) runs the program on the Mac that was read and
     returns its answer. A reading with no observations carries its problems already judged."""
     observed = found.get("observations")
     if observed is None: return found.get("problems", [])
-    program = readiness_program()
+    program = providers.readiness_program()
     return None if program is None else probe(program, {"observations": observed})["problems"]
 
 
@@ -5148,7 +5138,7 @@ def environment_candidate(reading, mac, environment, guest_gui=False, parent_id=
     """The exact registration in a physical host's survey, or its permanent or temporary refusal."""
     from . import isolation
     request = isolation.requirement("isolation", environment)
-    provider = "tart" if request.kind == "clean-vm" else "users"
+    provider = providers.BY_KIND[request.kind]
     inventory = reading.get("environments")
     if not isinstance(inventory, dict):
         return None, Unfit(f"{mac} has no environment inventory for {request} (unregistered or older host)")

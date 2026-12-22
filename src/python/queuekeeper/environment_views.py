@@ -1,7 +1,7 @@
 """Public, read-only environment facts for the farm. The journal and placement survey belong to the parent Mac."""
 from datetime import datetime
 
-from . import offload_host, remote
+from . import offload_host, providers, remote
 
 
 FRESH = 60.0
@@ -114,7 +114,7 @@ def requirement(value):
 def diagnostic(request, selector):
     if not offload_host.environment_label(selector): return "qk doctor --check-only"
     from . import environment_doctor
-    provider = "tart" if request.kind == "clean-vm" else "users"
+    provider = providers.BY_KIND[request.kind]
     return environment_doctor.command(selector, provider, request.profile, "check-only")
 
 
@@ -130,6 +130,8 @@ def gate(hosts, found, repository, round_, peers=()):
     identifier, dispatch = found.get("environmentAttempt"), found.get("environmentDispatch")
     exact = identifier or dispatch
     user = request and request.kind == "clean-user"
+    # An environment that names no known kind is looked for among the VM waiters.
+    provider = providers.BY_KIND[request.kind if request else "clean-vm"]
     matches, waiting, profiles = [], [], []
     same = [one for one in peers if one.get("role") != found.get("role") and
             (one.get("repository"), one.get("round"), one.get("lane")) == (repository, round_, found.get("lane"))]
@@ -154,7 +156,7 @@ def gate(hosts, found, repository, round_, peers=()):
             matches.append((host, attempt, fresh))
         for waiter in host.get("waiters") or []:
             environment = waiter.get("environment") or {}
-            if environment.get("provider") != ("users" if user else "tart"): continue
+            if environment.get("provider") != provider: continue
             job = waiter.get("environmentJob") or offload_host.environment_job(waiter.get("origin"), waiter.get("lane"))
             if repository and round_ and found.get("lane") and job == {"repository": repository, "round": round_, "lane": found["lane"]}:
                 waiting.append((environment["profile"], inventory.get("capacity") if fresh else None))

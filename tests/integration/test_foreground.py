@@ -1223,7 +1223,7 @@ class ReadinessTests(unittest.TestCase):
 
     def test_remote_foreground_without_the_probe_says_nothing_was_judged_rather_than_ready(self):
         answer = {"mac": "Second", "entry": None, "condition": "released", "observations": self.observed()}
-        with patch.object(remote, "readiness_program", return_value=None), \
+        with patch.object(remote.providers, "readiness_program", return_value=None), \
                 patch.object(remote, "ask", return_value=answer), contextlib.redirect_stdout(StringIO()) as output:
             self.assertEqual(remote.foreground_report("worker"), remote.MISCONFIGURED)
         self.assertIn(remote.UNJUDGED, output.getvalue())
