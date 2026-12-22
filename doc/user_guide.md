@@ -44,7 +44,7 @@ right one depends on that:
 |---|---|---|---|
 | `"direct-main"`, the default | Agents run `qk land`; the merge queue tests and pushes | A `gate` lane; a `main` Queuekeeper may push to, with no rule requiring pull requests | No pull requests and no review before a change lands |
 | `"pull-request"` | Pull requests, merged as now | `gh` signed in, for `qk pr check` | Nothing about merging; builds and tests take admission, and `qk pr check` can be a required check |
-| `"pull-request-queue"` | Pull requests a person labels; the merge queue tests and merges them | A `gate` lane; `gh` signed in; where `main` requires pull requests, a ruleset bypass for the account the queue pushes with | A person labels instead of merging; the queue merges |
+| `"pull-request-queue"` | Pull requests given the queue's label; the merge queue validates and merges them | `gh` signed in; a test lane, hosted checks or both, and rules on `main` that differ with each ([Validation modes](#validation-modes)) | A label is added instead of merging, by a person or, with hosted checks, by the agent; the queue merges |
 
 Every way keeps the rest of Queuekeeper: admission, the build farm, simulators and devices, and
 the dashboard.
@@ -55,8 +55,10 @@ the owner's whenever the signs above point away from the default:
 - The project requires pull requests or review, by a rule or an instruction, or its `main` is
   made of pull request merges: `"direct-main"` would remove that review. Lay out the three, and
   say which you recommend: `"pull-request"` changes nothing about how the project merges, and
-  `"pull-request-queue"` keeps review and adds the queue's testing of each change with what lands
-  ahead of it.
+  `"pull-request-queue"` keeps pull requests and adds the queue's testing of each change with what
+  lands ahead of it. Its default `local` validation keeps a person's approval; `hosted` and
+  `combined` let agents label their own pull requests, which is the owner's choice too
+  ([Validation modes](#validation-modes)).
 - Other people work in the repository, and the owner has not said how they want changes landed.
 - The owner has asked for the merge queue, or the project is theirs alone, takes direct commits
   on `main` and requires no pull requests: `"direct-main"` fits, with no question needed. Say
@@ -70,7 +72,7 @@ merging, to make `"direct-main"` work, unless the owner says to.
 - `qk agents setup --guard` writes `.claude/settings.json`, and Claude Code reads it at once, so
   the guard applies to the session running setup from then on. It refuses pushing to `main` and
   a `sleep` loop that polls for a run and `tail -f` into `grep -m1` or `head` in every mode, `gh pr merge` in the pull-request modes, and
-  adding the queue's label in `"pull-request-queue"`. A pull request that carries the setup
+  adding the queue's label in `"pull-request-queue"` with `local` validation. A pull request that carries the setup
   itself is then merged by a person.
 - The rule setup writes into `AGENTS.md`, or `CLAUDE.md`, sits between two marker lines, so it
   stays apart from the project's own text; `qk agents remove` takes it out. Where those files come
@@ -94,7 +96,8 @@ merging, to make `"direct-main"` work, unless the owner says to.
   - lets Queuekeeper push to `main`, for its merge queue, unless the project keeps merging pull
     requests itself ([Pull requests or the merge queue](#pull-requests-or-the-merge-queue)).
 - **A command that tests the project** and exits nonzero when it fails. This becomes the gate,
-  which a `"pull-request"` project may leave out.
+  which a `"pull-request"` project, or a `"pull-request-queue"` project with `hosted` validation,
+  may leave out.
 
 The Apple plugin has [requirements of its own](../plugins/apple/src/queuekeeper_apple/README.md#requirements).
 
@@ -303,7 +306,7 @@ A project chooses how its changes reach `main` with `integration` in `queuekeepe
 |---|---|---|
 | `"direct-main"`, the default | Agents run `qk land`; the merge queue tests each change with what lands ahead of it and pushes what passes | Everything in this guide |
 | `"pull-request"` | Agents push a branch and open a pull request; a person, or the project's own merge rules, merges it | Everything except the merge queue: lanes and admission, the build farm, simulators and devices, the dashboard and notifications |
-| `"pull-request-queue"` | Agents open a pull request; a person labels it, and the merge queue tests it with what lands ahead of it and merges what passes | Everything in this guide, with pull requests as the queue's entries ([The queue for pull requests](#the-queue-for-pull-requests)) |
+| `"pull-request-queue"` | Agents open a pull request; once it carries the queue's label, the merge queue validates it with what lands ahead of it and merges what passes. Who adds the label and what validates it follow [Validation modes](#validation-modes) | Everything in this guide, with pull requests as the queue's entries ([The queue for pull requests](#the-queue-for-pull-requests)) |
 
 Choose `"pull-request"` when the project's `main` requires an approved pull request or checks
 that run on GitHub, or when you want to review every change before it lands:
@@ -394,24 +397,43 @@ to run it after opening a pull request and after each push
 
 #### The queue for pull requests
 
-With `"integration": "pull-request-queue"` a person still reviews every pull request, and the
-merge queue does the rest: it tests each approved pull request together with the ones landing
-ahead of it, batches and bisects as it does for `qk land`, and merges what passes.
+With `"integration": "pull-request-queue"` the merge queue takes each pull request that carries
+its label, validates it together with the ones landing ahead of it, batches and bisects as it does
+for `qk land`, and merges what passes. Nothing else merges it, where a `"pull-request"` project
+leaves merging to a person or to its own merge rules.
 
 ```json
 "integration": "pull-request-queue",
 "pullRequests": {"label": "queue"}
 ```
 
-- **Approval is a label.** When you have reviewed a pull request, add the label, `queue` unless
-  `pullRequests.label` names another. The queue picks it up by itself (below), or
-  `qk land --pr NUMBER` queues it at once. A label works
+##### Validation modes
+
+`pullRequests.validation` sets who adds the label, what validates a pull request and what the
+rules on `main` must allow. This table is the reference for all three:
+
+| `pullRequests.validation` | Who adds the label | What must pass before merging | How it reaches `main` | What the rules on `main` must allow |
+|---|---|---|---|---|
+| `"local"`, the default | A person, as approval after review; the [guard](#claude-codes-hooks) keeps agents from adding it | The local gate on your Macs, on the batch merged onto `main`; also `originalChecks` on each pull request's head, when set | The queue pushes the merge commits it tested | The queue's push: where `main` requires pull requests, a bypass for the account the queue pushes with |
+| `"hosted"` | The agent, to its own pull request | `originalChecks` on each pull request's head and `candidateChecks` on the exact candidate, both run on GitHub; no local gate | The queue merges a batch pull request through GitHub | Merge commits, with every candidate check and its GitHub App ID required, strict up-to-date checks and no bypass for the merging credential |
+| `"combined"` | The agent, to its own pull request | Everything `hosted` requires, plus the local gate on the same exact candidate | As `hosted` | As `hosted`: no bypass |
+
+A bypass belongs to `local` alone. With `hosted` or `combined`, `qk doctor` reports an error and the
+queue holds unless `main` enforces every candidate check with no bypass for the merging credential.
+The modes are detailed below.
+
+- **The label puts a pull request in the queue.** It is `queue` unless `pullRequests.label` names
+  another. The queue picks it up by itself (below), or `qk land --pr NUMBER` queues it at once.
+  With `local` validation the label is your approval: add it when you have reviewed the pull
+  request. A label works
   where a GitHub review cannot: when agents push with your own account, you are the author, and
   GitHub does not let an author approve their own pull request. `qk land --pr` refuses a pull
   request that is closed, a draft, not based on `main`, or not labeled. Since GitHub records the
-  label as yours whoever adds it, the [guard](#claude-codes-hooks) keeps agents from adding it.
+  label as yours whoever adds it, the [guard](#claude-codes-hooks) keeps agents from adding it
+  where it is your approval.
 - **It lands as a merge.** The queue merges the pull request's head into `main` with a merge
-  commit, `Merge pull request #N from OWNER/BRANCH`, tests that, and pushes exactly what it tested.
+  commit, `Merge pull request #N from OWNER/BRANCH`, and validates that. With `local` validation
+  it pushes exactly what it tested; the other modes merge it through a batch pull request (below).
   GitHub marks the pull request merged, since its head is then on `main`. The entry's `landedAs`
   is the merge commit.
 - **Merges in its history land as they are.** A pull request whose branch merged `main`, as
@@ -420,8 +442,9 @@ ahead of it, batches and bisects as it does for `qk land`, and merges what passe
 - **A conflict** with `main` or a pull request ahead sends it back, and is never settled by the
   queue: rebase the branch and queue it again. Queuing the same pull request again replaces its
   earlier entry.
-- **The queue's push must be allowed.** A ruleset that requires pull requests on `main` would
-  refuse the queue's push too, so give the account the queue pushes with a bypass. On a
+- **With `local` validation, the queue's push must be allowed.** A ruleset that requires pull
+  requests on `main` would refuse the queue's push too, so give the account the queue pushes with
+  a bypass. Give none for `hosted` or `combined`, which refuse it. On a
   repository a person owns, not an organization, GitHub's bypass list names repository roles,
   not people: `{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}` is the
   admin role, which only the owner holds. The queue's push then shows as a bypass in the
@@ -429,7 +452,8 @@ ahead of it, batches and bisects as it does for `qk land`, and merges what passe
 - **`queuekeeper/gate` is the queue's alone.** Here the queue posts it: `pending` while it waits
   and is gated, `success` once it lands. `qk pr check` posts `queuekeeper/check/LANE` instead,
   so that a ruleset requiring `queuekeeper/gate` cannot be satisfied by a check by hand, which
-  would let an unlabeled pull request be merged outside the queue.
+  would let an unlabeled pull request be merged outside the queue. With `hosted` or `combined`,
+  require only the candidate checks on `main`, as below.
 - **`qk land` without `--pr`** queues no branch in such a project, and says to open a pull
   request instead.
 
@@ -438,7 +462,7 @@ ahead of it, batches and bisects as it does for `qk land`, and merges what passe
   `failure` when it comes back, with why, and `error` when it is taken out or refused before it
   is queued. `gh pr list --label` can lag a label added seconds ago, so a `qk pr queue` run at once
   may not see it yet; the next look does.
-- **Approval is asked again before the push.** Once a batch passes, the queue asks GitHub
+- **The pull request is checked again before the queue pushes or merges.** Once a batch passes, the queue asks GitHub
   about each pull request in it. One that was closed, pushed again, made a draft, retargeted
   away from `main`, or had its label taken off while it waited is taken out, with the reason in `removedWhy`, and the rest are gated again
   without it. While `gh` cannot answer, the queue holds and pushes nothing.
@@ -464,7 +488,7 @@ ahead of it, batches and bisects as it does for `qk land`, and merges what passe
   run on GitHub can use the same queue with `pullRequests.validation` set to `hosted` or
   `combined`. The following `queuekeeper.json` configures a hosted website queue.
 
-  ```json
+  ```json queuekeeper.json
   {
     "schemaVersion": 1,
     "name": "website",
@@ -478,11 +502,10 @@ ahead of it, batches and bisects as it does for `qk land`, and merges what passe
   }
   ```
 
-  `hosted` needs no local gate lane. `combined` runs the local gate on the same candidate
-  and requires its verified isolation receipts where isolation is configured. The default
-  `local` retains the local gate and existing owner label approval. Hosted and combined
-  queues allow agents to add the queue label to their own PRs. Run `qk agents setup` to
-  update the agent rules after configuring the mode on `main`.
+  `hosted` needs no local gate lane. `combined` needs one, runs it on the same candidate
+  and requires its verified isolation receipts where isolation is configured. A change whose
+  required lanes ask for isolation cannot pass with `hosted` alone. After configuring the mode
+  on `main`, run `qk agents setup` to update the agent rules.
 
   Require the candidate CI contexts with their expected GitHub App IDs in active branch
   protection or rulesets for `main`. Enable strict up-to-date checks, enable merge commits,
@@ -560,7 +583,7 @@ hook. Commit both files and land them, so that every worktree has them.
 For other agents, add the rule to the instructions they read yourself, adapting the lane names.
 A project that lands through the merge queue gets:
 
-```markdown
+```markdown direct-main
 Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
 background command from your own session's folder, even when the branch is checked out in
 another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
@@ -582,7 +605,7 @@ command, leaving a compound one to Claude Code auto mode's classifier, which may
 
 A project with `"integration": "pull-request"` gets:
 
-```markdown
+```markdown pull-request
 Never push to main or merge a pull request. Commit on your own branch, push it and open a
 pull request; a person reviews and merges it. Then run `qk pr check` as a background command,
 which tests the pull request on the shared Macs and posts the result on it, and follow it to its
@@ -596,12 +619,26 @@ Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk ru
 this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
 ```
 
-A project with `"integration": "pull-request-queue"` gets:
+A project with `"integration": "pull-request-queue"` and `local` validation, the default, gets:
 
-```markdown
+```markdown pull-request-queue
 Never push to main or merge a pull request. Commit on your own branch, push it and open a
 pull request; a person reviews it and labels it for the merge queue, which tests it with the
 pull requests ahead of it and merges it. Run tests and builds with `qk run LANE` or
+`qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
+suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
+through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
+Never poll for a run in a `sleep` loop: a background command reports when it ends.
+Do not commit, switch branch or otherwise move HEAD in a checkout while a `qk run` is running in it: a run on
+this Mac then ends unmeasured (exit 3), so commit first or hold the commit until the run reports.
+```
+
+With `hosted` or `combined` [validation](#validation-modes), it gets:
+
+```markdown hosted-pull-request-queue
+Never push to main or merge a pull request. Commit on your own branch, push it and open a
+pull request and add the project's queue label. Queuekeeper waits for the configured checks
+and validates the combined candidate before merging it automatically. Run tests and builds with `qk run LANE` or
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
@@ -7384,10 +7421,12 @@ The hook checks these changes.
   pass;
 - moving `main` with `git update-ref` or `git branch -f`;
 - `gh pr merge`;
-- in a project with `"integration": "pull-request-queue"`, adding the queue's label to a pull
-  request, the person's approval: `gh pr edit` or `gh issue edit` with `--add-label`,
+- in a project with `"integration": "pull-request-queue"` and `local`
+  [validation](#validation-modes), adding the queue's label to a pull request, the person's approval: `gh pr edit` or `gh issue edit` with `--add-label`,
   `gh pr create` or `gh issue create` with `--label`, and a `gh api` write to an issue's or
-  pull request's labels or GraphQL's `addLabelsToLabelable`. Taking the label off passes.
+  pull request's labels or GraphQL's `addLabelsToLabelable`. Taking the label off passes. When
+  `origin/main` says `hosted` or `combined`, adding the label passes; the guard does not check
+  whose pull request it is.
 
 It also refuses a `while` or `until` loop that runs `sleep` while it polls for a Queuekeeper run,
 with `pgrep`, `ps`, `grep` or another check naming `qk` or `queuekeeper`, or for a Claude Code

@@ -4158,13 +4158,19 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
   none before the gate. See [Spelling](#spelling), below.
 - **Docs check.** `python3 scripts/qk docs check` checks links, anchors and the `qk` commands a
   document tells a reader to type. See [Docs check](#docs-check), below.
-- **The setup examples.** `tests/core/test_setup_examples.py` parses each complete
-  `queuekeeper.json` example in the [user guide](user_guide.md) and [README](../README.md).
-  The user guide's examples use the core alone, and the README's iOS example uses the Apple plugin.
-  Tag a whole configuration `json queuekeeper.json` so the test reads it and GitHub highlights
-  it as JSON. Tag fragments and `--json` results plain `json`. A documentation-only change to
-  either document runs the test through the `setup-examples` lane
-  (see `queue.unread` in [queuekeeper.json](../queuekeeper.json)).
+- **The setup examples and agent rules.** `tests/core/test_setup_examples.py` parses each complete
+  `queuekeeper.json` example in the [user guide](user_guide.md) and [README](../README.md), indented
+  ones too, and compares the four agent rules under [Tell your agents](user_guide.md#tell-your-agents)
+  with `agent_setup.RULES`. The user guide's examples use the core alone, and the README's iOS example
+  uses the Apple plugin. Tag a whole configuration `json queuekeeper.json` so the test reads it and
+  GitHub highlights it as JSON; `lanes` and `plugins` may be omitted. Tag fragments and `--json`
+  results plain `json`. Tag each rule `markdown MODE`, with `MODE` its key in `agent_setup.RULES`.
+  A documentation-only change to either document runs the test through the `setup-examples` lane.
+- **Checks that read a document.** The gate is skipped for a documentation-only change, so give such
+  a check a small suite with one purpose and a lane of its own name, and list the lane on each path
+  the suite reads under `queue.unread.paths` in [queuekeeper.json](../queuekeeper.json). In the suite,
+  assert that route with `config.unread_named`, and show with altered copies of the text that the
+  check fails.
 - **The plugin lists.** `tests/core/test_plugin_lists.py` fails when a platform plugin, a folder
   under `plugins/` not named `visibility-*`, is missing from `queuekeeper-workspace.json`, is not
   linked from the README's [Plugins](../README.md#plugins) section, this guide's

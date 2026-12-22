@@ -41,7 +41,7 @@
     "preflight": [],
     "unread": {"paths": {
       "doc/user_guide.md": {
-        "why": "only test_setup_examples (the JSON setup example agents copy, vocaro/queuekeeper#147) and test_plugin_lists (its Further reading) read it",
+        "why": "only test_setup_examples (the JSON setup examples and agent rules agents copy, vocaro/queuekeeper#147 and vocaro/queuekeeper#605) and test_plugin_lists (its Further reading) read it",
         "lanes": ["setup-examples", "plugin-lists"]},
       "doc/developer_guide.md": {
         "why": "only test_plugin_lists reads it, for its plugin list (vocaro/queuekeeper#253)",
