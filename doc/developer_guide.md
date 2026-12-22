@@ -73,13 +73,51 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `tests/` | Component suites, `integration/`, architecture checks and `test_support/` fixtures |
 | `tools/` | Install script, screenshot script and other one-off tools |
 
-Tests set up host isolation first (`import host_isolation`); follow the neighboring tests.
+Tests set up host isolation first (`import host_isolation`); follow the neighboring tests, and see
+[Test fixtures and plugins](#test-fixtures-and-plugins).
 
 A focused test run can see the core default in a plugin slot such as `plugins.DEVICES` or
 `plugins.FOREGROUND`. In the full gate, another test in the same process may already have
 discovered the plugin that fills the slot. Read the slot when forming the assertion. If a test
 needs a stub, finish any plugin discovery first and replace the slot itself with
 `patch.object(plugins, "DEVICES", stub)`. Give the stub every attribute the code under test reads.
+
+### Test fixtures and plugins
+
+A test module asks for two things apart from each other.
+
+**Host isolation is mandatory and registers nothing.** `tests/host_isolation.py` redirects this
+Mac's admission, files, SSH, GitHub and device listings. A plugin's functions that reach the
+screen, running apps or a paired device are replaced as soon as their module is imported, by a
+fixture, a test or `plugins.load`, so no choice of fixtures leaves one out. `host_isolation.GUARDS`
+lists them; a plugin that gains such a function adds it there and to `GuardTests` in
+`test_host_isolation`.
+
+**Plugin registration is requested.** A module that needs a plugin's hooks, lane keys or settings
+imports its fixture from `tests/test_support/`, after `import host_isolation`. Take the smallest
+one that covers the module. Each names in `REGISTERS` every plugin that importing it registers:
+
+| Fixture | Registers |
+|---|---|
+| `desktop_host` | Mac desktop |
+| `mobile_host` | Mac desktop, Mobile |
+| `android_host` | Mac desktop, Mobile, Android |
+| `apple_host` | Mac desktop, Mobile, Apple |
+| `plugins` | The same as `apple_host`: the composition for tests across components, which consumer projects import too |
+
+A component's suite takes its fixture in the package's `__init__.py`. The `integration/`, `core`,
+`mcp` and `visibility` suites register nothing there, so a module in them that needs a plugin
+imports the fixture itself:
+
+```python
+import host_isolation
+from test_support import desktop_host  # noqa: F401 -- registers Mac desktop
+```
+
+Don't rely on another module having loaded a plugin: `qk unittest` runs modules in processes of
+their own. `PluginFixtureTests` in `test_host_isolation` checks in fresh processes that the
+integration bootstrap registers nothing, that each fixture registers what it declares, and that
+import order does not matter.
 
 ## Hosted pull-request batches
 

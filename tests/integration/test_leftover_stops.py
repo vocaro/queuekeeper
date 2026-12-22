@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import offload_host, remote
 from queuekeeper_apple.simulators import pool as simulator_pool
 import host_isolation
+from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
 from host_isolation import stretched
 from test_support import farm as farm_fixture
 

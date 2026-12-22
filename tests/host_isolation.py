@@ -25,9 +25,14 @@ FIX_HOSTS, the real one, against fakes. A heavy run here reaps this Mac first (c
 is set to off, so no run a test makes does.
 
 QUEUEKEEPER_EVIDENCE_RETRY is set to off, so no queuekeeper a test runs offloads this Mac's evidence archives.
+
+What is here is mandatory and registers no plugin. A plugin's functions that would reach this Mac's screen, apps or
+paired devices are replaced as their module is imported, whoever imports it (GUARDS). A test that needs a plugin's
+hooks asks for them by importing that plugin's fixture from test_support, whose REGISTERS names what it registers.
 """
 import atexit
 import contextlib
+import importlib.abc
 import ipaddress
 import json
 import os
@@ -288,6 +293,71 @@ os.environ["QUEUEKEEPER_DEVICE_RECORD"] = str(RECORDS / "devices" / "device-hand
 
 
 FIX_HOSTS = cli.fix_hosts
+
+
+def quiet_crash_alerts(module):
+    """No reach to the host's crash-report setting or its screen's alerts (#118): a foreground run a test makes reads
+    DialogType unset and no alert, and changes nothing."""
+    module.run = lambda command, environment=None: "" if command[0] == "osascript" else None
+    module.change = lambda value: True
+
+
+def quiet_notification_center(module):
+    """No reach to the screen's Notification Center windows (#204): a foreground run a test makes on another Mac finds
+    none, and closes nothing."""
+    module.run = lambda command, environment=None: "[]" if command[:3] == ["osascript", "-l", "JavaScript"] else None
+
+
+def quiet_opened_apps(module):
+    """No app on this Mac is quit (vocaro/queuekeeper#104): a foreground run a test makes reads no running app, so it
+    finds none it opened, and asks none to quit."""
+    module.run = lambda command, environment=None: "[]" if command[-1] == module.LIST_SCRIPT else None
+    module.alive = lambda pid: False
+
+
+def quiet_device_notifications(module):
+    """No reach to a paired device's Focus (#144): a reservation a test makes that would run the owner's notification
+    shortcuts finds devicectl unable to open Shortcuts."""
+    module.run = lambda command: (None, "tests never reach a device")
+
+
+# The stand-ins of plugin modules: {module name: what replaces its reach to the host}. Each is applied as soon as the
+# module has run, before anything can call into it, so no choice of fixtures leaves it out; a test of one of these
+# functions replaces the stand-in again. The plugins are named, never imported here, so this registers none of them.
+GUARDS = {
+    "queuekeeper_mac_desktop.crash_alerts": quiet_crash_alerts,
+    "queuekeeper_mac_desktop.notification_center": quiet_notification_center,
+    "queuekeeper_mac_desktop.opened_apps": quiet_opened_apps,
+    "queuekeeper_apple.device_notifications": quiet_device_notifications,
+}
+
+
+class Guarding(importlib.abc.MetaPathFinder):
+    """Apply a GUARDS stand-in as part of its module's import, a reload of it among them."""
+    # A consumer's suite may run this file a second time under another name; neither finder asks the other.
+    queuekeeper_guarding = True
+
+    def find_spec(self, name, path=None, target=None):
+        if name not in GUARDS: return None
+        for finder in sys.meta_path:
+            if getattr(finder, "queuekeeper_guarding", False) or not hasattr(finder, "find_spec"): continue
+            spec = finder.find_spec(name, path, target)
+            if spec is None: continue
+            run = spec.loader.exec_module
+
+            def exec_module(module, run=run, guard=GUARDS[name]):
+                run(module)
+                guard(module)
+
+            spec.loader.exec_module = exec_module
+            return spec
+        return None
+
+
+sys.meta_path.insert(0, Guarding())
+# A consumer's suite may have imported a plugin before it ran this file.
+for imported, stand_in in GUARDS.items():
+    if imported in sys.modules: stand_in(sys.modules[imported])
 
 # Nor does any reach check a test makes in this process ask macOS which process is responsible for it
 # (remote.responsible_for): run by a queue worker whose session ended, every test of an unreachable other Mac would

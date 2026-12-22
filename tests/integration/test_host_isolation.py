@@ -15,9 +15,10 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import offload_host, parallel, resources, shims, waiting
+from queuekeeper import offload_host, parallel, plugins, resources, shims, waiting
 from queuekeeper.parallel import unisolated
 import host_isolation
+from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop, whose variables are checked
 from host_isolation import stretched
 
 TESTS = Path(__file__).resolve().parents[1]
@@ -831,6 +832,162 @@ class StretchedTests(unittest.TestCase):
         self.assertRegex(result.stderr, r"test_a_command_that_ends .* ok")
         # The bound it failed at was stretched: four times 0.25 s at least.
         self.assertGreaterEqual(float(re.search(r"bound (\S+)\n", result.stderr).group(1)), 1)
+
+
+# Imports each step named, in a process of its own, and prints which plugins that loaded and which hooks they hold.
+# A step "-NAME" makes the package NAME fail to import, as where an optional plugin is not installed.
+COMPOSED = """
+import importlib, json, sys
+sys.path[:0] = sys.argv[1:3]
+steps, then = json.loads(sys.argv[3]), sys.argv[4]
+
+class Missing:
+    def __init__(self, package): self.package = package
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] == self.package: raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+for step in steps:
+    if step.startswith("-"): sys.meta_path.insert(0, Missing(step[1:]))
+    else: importlib.import_module(step)
+from queuekeeper import plugins
+
+def held(value):
+    if isinstance(value, dict): return [name for pair in value.items() for item in pair for name in held(item)]
+    if isinstance(value, (list, tuple, set, frozenset)): return [name for item in value for name in held(item)]
+    value = getattr(value, "func", value)
+    named = value if callable(value) else type(value)
+    module = getattr(named, "__module__", None) or ""
+    return [f"{module}.{named.__qualname__}"] if module.startswith("queuekeeper_") else []
+
+hooks = {name: sorted(held(value)) for name, value in vars(plugins).items() if name.isupper() and held(value)}
+platforms = sys.modules.get("queuekeeper_mobile.platforms")
+result = {"loaded": sorted({name.partition(".")[0] for name in sys.modules if name.startswith("queuekeeper_")}),
+          "hooks": hooks, "platforms": sorted(each.name for each in platforms.PLATFORMS) if platforms else [],
+          "declared": {step: list(sys.modules[step].REGISTERS) for step in steps
+                       if step in sys.modules and hasattr(sys.modules[step], "REGISTERS")}}
+exec(then)
+print(json.dumps(result))
+"""
+
+
+def owners(composed):
+    return {name.partition(".")[0] for names in composed["hooks"].values() for name in names}
+
+
+class PluginFixtureTests(unittest.TestCase):
+    """What each fixture registers, and that nothing else does (vocaro/queuekeeper#629)."""
+
+    def composed(self, *steps, then=""):
+        done = subprocess.run([sys.executable, "-c", COMPOSED, str(TESTS), str(TESTS.parent / "src/python"),
+                               json.dumps(steps), then], capture_output=True, text=True, timeout=stretched(60))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.splitlines()[-1])
+
+    def test_the_integration_bootstrap_registers_no_plugin(self):
+        for steps in (["integration"], ["integration", "integration.test_pins"]):
+            with self.subTest(steps):
+                composed = self.composed(*steps)
+                self.assertEqual((composed["loaded"], composed["hooks"]), ([], {}),
+                                 "the integration bootstrap must register no plugin: import the fixture from "
+                                 "test_support in the module that needs one")
+
+    def test_each_fixture_registers_exactly_what_it_declares(self):
+        fixtures = sorted(path.stem for path in (TESTS / "test_support").glob("*_host.py")) + ["plugins"]
+        self.assertGreaterEqual(set(fixtures), {"android_host", "apple_host", "desktop_host", "mobile_host"})
+        for fixture in fixtures:
+            with self.subTest(fixture):
+                composed = self.composed("integration", f"test_support.{fixture}")
+                declared = set(composed["declared"][f"test_support.{fixture}"])
+                self.assertEqual((set(composed["loaded"]), owners(composed)), (declared, declared))
+                for slot, names in composed["hooks"].items():
+                    # A mapping may hold one function as both a key and its value.
+                    if isinstance(getattr(plugins, slot), list):
+                        self.assertEqual(sorted(set(names)), names, f"{slot} holds a hook twice")
+
+    def test_the_order_of_imports_does_not_change_what_is_registered(self):
+        for first, second in (("test_support.apple_host", "test_support.desktop_host"),
+                              ("test_support.apple_host", "test_support.android_host"),
+                              ("integration.test_pins", "integration.test_lane_wait")):
+            with self.subTest((first, second)):
+                forward = self.composed("integration", first, second)
+                backward = self.composed("integration", second, first)
+                self.assertEqual({**forward, "declared": None}, {**backward, "declared": None})
+        # A combined run holds what its modules asked for and no more.
+        focused = self.composed("integration", "integration.test_lane_wait")
+        combined = self.composed("integration", "integration.test_pins", "integration.test_lane_wait")
+        self.assertEqual(focused, combined)
+        self.assertEqual(owners(focused), {"queuekeeper_mac_desktop"})
+
+    def test_a_plugin_no_fixture_asked_for_is_absent_and_a_composed_one_is_there(self):
+        parse = ("from queuekeeper import config\n"
+                 "try: config.parse(json.dumps({'schemaVersion': 1, 'name': 'P', 'plugins': %s, "
+                 "'simulatorPool': 'P'})); result['refused'] = None\n"
+                 "except ValueError as error: result['refused'] = str(error)")
+        alone = self.composed("integration", "test_support.desktop_host", then=parse % [])
+        self.assertIn("list queuekeeper_apple in plugins", alone["refused"])
+        self.assertNotIn("queuekeeper_apple", alone["loaded"])
+        together = self.composed("integration", "test_support.plugins", then=parse % ["queuekeeper_apple"])
+        self.assertIsNone(together["refused"])
+        self.assertEqual(owners(together), {"queuekeeper_mac_desktop", "queuekeeper_mobile", "queuekeeper_apple"})
+        # Where the plugin is not installed, its fixture fails loudly and the others still compose.
+        refused = ("try: import test_support.apple_host\n"
+                   "except ModuleNotFoundError as error: result['missing'] = error.name")
+        without = self.composed("integration", "-queuekeeper_apple", "test_support.desktop_host", then=refused)
+        self.assertEqual((without["missing"], owners(without)), ("queuekeeper_apple", {"queuekeeper_mac_desktop"}))
+
+
+# Prints, for each host_isolation.GUARDS module, which module defined each function that reaches the host.
+REACHES = """
+import importlib, json, sys
+sys.path[:0] = sys.argv[1:3]
+order, modules = sys.argv[3], json.loads(sys.argv[4])
+if order in ("isolation first", "reloaded"): import host_isolation
+from queuekeeper.checkout import activate
+activate()
+imported = [importlib.import_module(name) for name in modules]
+if order == "plugin first": import host_isolation
+if order == "reloaded": imported = [importlib.reload(module) for module in imported]
+from queuekeeper import plugins
+print(json.dumps({"reaches": {module.__name__: {name: getattr(module, name).__module__
+                                                for name in ("run", "change", "alive") if hasattr(module, name)}
+                              for module in imported},
+                  "registered": [name for name, value in vars(plugins).items()
+                                 if name in ("BEFORE_LANE", "AROUND_RUN", "DOCTOR", "LANE_KEYS") and value]}))
+"""
+
+
+class GuardTests(unittest.TestCase):
+    """A plugin's reach to the host is replaced when its module is imported, whatever fixtures a suite chose."""
+    # What each guarded module has that reaches the host; a new one belongs in host_isolation.GUARDS.
+    REACHES = {"queuekeeper_mac_desktop.crash_alerts": {"run", "change"},
+               "queuekeeper_mac_desktop.notification_center": {"run"},
+               "queuekeeper_mac_desktop.opened_apps": {"run", "alive"},
+               "queuekeeper_apple.device_notifications": {"run"}}
+
+    def reaches(self, order):
+        done = subprocess.run([sys.executable, "-c", REACHES, str(TESTS), str(TESTS.parent / "src/python"), order,
+                               json.dumps(sorted(self.REACHES))], capture_output=True, text=True,
+                              timeout=stretched(60))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.splitlines()[-1])
+
+    def test_every_guarded_function_is_a_stand_in_however_its_module_is_imported(self):
+        self.assertEqual(set(host_isolation.GUARDS), set(self.REACHES))
+        expected = {module: dict.fromkeys(names, "host_isolation") for module, names in self.REACHES.items()}
+        for order in ("isolation first", "plugin first", "reloaded"):
+            with self.subTest(order):
+                seen = self.reaches(order)
+                self.assertEqual(seen["reaches"], expected,
+                                 "a plugin module's reach to the host has no stand-in: add it to "
+                                 "host_isolation.GUARDS")
+                self.assertEqual(seen["registered"], [])
+
+    def test_without_host_isolation_the_functions_are_the_real_ones(self):
+        # The control: each module has every function named, and none is a stand-in until host_isolation makes it one,
+        # so the check above would see a missing guard.
+        reaches = self.reaches("never")["reaches"]
+        self.assertEqual({module: set(found) for module, found in reaches.items()}, self.REACHES)
+        self.assertNotIn("host_isolation", [made for found in reaches.values() for made in found.values()])
 
 
 if __name__ == "__main__":

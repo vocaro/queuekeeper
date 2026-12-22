@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "src/python"))
 from queuekeeper import processes, cli, lane_timing, lane_wait, offload_host, remote, resources, wait_history
 from queuekeeper_mac_desktop import foreground
 import host_isolation
+from test_support import desktop_host  # noqa: F401 -- registers Mac desktop
 
 
 class Named(unittest.TestCase):

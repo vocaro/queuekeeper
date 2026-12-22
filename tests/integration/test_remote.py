@@ -40,6 +40,7 @@ from queuekeeper_mobile import devices, leases
 from queuekeeper import disk as disk_module, plugins
 from queuekeeper import waiting
 import host_isolation
+from test_support import apple_host  # noqa: F401 -- registers Apple, Mobile and Mac desktop
 from host_isolation import stretched
 from test_support import farm as farm_fixture
 from test_support.runtime_images import delete_image, write_inventory
