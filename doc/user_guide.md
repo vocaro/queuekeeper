@@ -1992,7 +1992,7 @@ what lands, leave it out of `queue.lanes`. Here the queue still runs only `gate`
   with a letter, with single hyphens between parts. Queuekeeper never interprets it as a host,
   login, path, URL or command. A project cannot authorize a provider or grant itself privileges.
 
-`qk run install` and `qk remote run --host build-host install` require a compatible
+`qk run install` and `qk remote run --host second-mac install` require a compatible
 executor on an eligible physical Mac. When none can satisfy the requirement they exit 78
 before lane setup, compilation or tests. To add a requirement just once, use
 `qk run --isolation clean-vm:cli-v1 gate`. The same option works on `qk remote run`.
