@@ -13,8 +13,11 @@ once called a cable-attached iPad disconnected while `qk devices status` said it
 
 Each view takes no arguments it does not need and returns a dict with "schemaVersion". A field is added, never
 renamed or removed, without raising SCHEMA."""
+import json
 import os
 from pathlib import Path
+import re
+import stat
 import time
 
 from . import __version__, environment_views, health, host_health, landing_estimate, lane_timing, plugins, readings, resources, round_feed, \
@@ -23,6 +26,9 @@ from . import __version__, environment_views, health, host_health, landing_estim
 SCHEMA = 1
 # Environment that puts a process in an admission namespace of its own, such as a test's, which is this Mac's alone.
 ISOLATED = ("HEAVY_SLOT_DIR", "QUEUEKEEPER_GATE_LOCK_FILE")
+# The entry ids entry answers for: no separator and no leading dot or dash, so that one never leaves entries/.
+ENTRY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,159}")
+RECORD_LIMIT = 1024 * 1024  # the most bytes of one of the queue's records a view reads
 
 
 def devices():
@@ -165,9 +171,75 @@ def age_environment_hosts(hosts, *, lost=False):
 
 def snapshot(root, recent=20):
     """The queue's state at root as `qk queue status --json` prints it (merge_queue.snapshot), with its last recent
-    settled entries: the worker, any hold, the round's account, the entries waiting, and who closed it and why."""
+    settled entries: the worker, any hold, the round's account, the entries waiting, and who closed it and why; and
+    testing and pending, the ids of the waiting entries as testing_order sorts them."""
     from . import merge_queue
-    return {"schemaVersion": SCHEMA, **merge_queue.snapshot(root, recent)}
+    found = merge_queue.snapshot(root, recent)
+    return {"schemaVersion": SCHEMA, **found, **testing_order(found)}
+
+
+def testing_order(state):
+    """The ids of state's waiting entries, state being a queue's snapshot: testing, those in the round or in any of
+    its gates, or whose own state is testing or passed, in the order the snapshot has them; and pending, those that
+    wait for a round, in the order they were submitted. Every UI shows the two as given."""
+    waiting, current = state.get("waiting") or [], state.get("round") or {}
+    inside = set(current.get("entries") or []) | {
+        one for gate in (current.get("gates") or {}).values() for one in gate.get("entries") or []}
+    testing = [one for one in waiting if one.get("id") in inside or one.get("state") in ("testing", "passed")]
+    pending = sorted((one for one in waiting if one not in testing), key=lambda one: one.get("submitted") or 0)
+    return {"testing": [one.get("id") for one in testing], "pending": [one.get("id") for one in pending]}
+
+
+def _read_record(path, follow=True):
+    """The text of one of the queue's records, a regular file of RECORD_LIMIT bytes at most. It raises
+    FileNotFoundError for none, OSError for one that cannot be read, and ValueError, whose first argument is
+    notAFile, oversized or unreadable, for one that is not such a record. It never follows a link when not follow,
+    and never waits on a pipe."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if follow else os.O_NOFOLLOW))
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode): raise ValueError("notAFile")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream: found = stream.read(RECORD_LIMIT + 1)
+    finally: os.close(descriptor)
+    if len(found) > RECORD_LIMIT: raise ValueError("oversized")
+    try: return found.decode()
+    except UnicodeDecodeError: raise ValueError("unreadable") from None
+
+
+def entry(root, identifier, state=None, directory=None):
+    """One entry of the queue at root by its id, however long ago it settled: entry, its record, or None with
+    problem, why there is none: unsafeId, an id no entry can have (ENTRY_ID); missing; notAFile, a link or anything
+    else that is not a regular file; oversized, over RECORD_LIMIT bytes; or unreadable, one that cannot be read or
+    is not this entry's record. state, a snapshot or queue view the caller holds, is looked in first, its waiting and
+    recent entries, so that one it has is answered as it has it. directory names the queue's folder in place of
+    root's (place), for a process given only that."""
+    found = lambda record=None, problem=None: {"schemaVersion": SCHEMA, "id": identifier, "entry": record, "problem": problem}
+    if not isinstance(identifier, str) or not ENTRY_ID.fullmatch(identifier): return found(problem="unsafeId")
+    for one in [*((state or {}).get("waiting") or []), *((state or {}).get("recent") or [])]:
+        if one.get("id") == identifier: return found(one)
+    directory = Path(place(root)["queue"]) if directory is None else Path(directory)
+    path = directory / "entries" / f"{identifier}.json"
+    try:
+        # A record that is a link is not read, whatever it names.
+        if stat.S_ISLNK(path.lstat().st_mode): return found(problem="notAFile")
+        record = json.loads(_read_record(path, follow=False))
+    except FileNotFoundError: return found(problem="missing")
+    except ValueError as failure:
+        return found(problem=failure.args[0] if failure.args[0] in ("notAFile", "oversized") else "unreadable")
+    except (OSError, RecursionError): return found(problem="unreadable")
+    if not isinstance(record, dict) or record.get("id") != identifier: return found(problem="unreadable")
+    return found(record)
+
+
+def hold(root, directory=None):
+    """The queue's hold now, read from the queue at root: held, why it is held, or None when it is not; and error,
+    why the hold could not be read, which leaves held None and says nothing of whether there is one. directory names
+    the queue's folder in place of root's (place), for a process given only that."""
+    directory = Path(place(root)["queue"]) if directory is None else Path(directory)
+    held, error = None, None
+    try: held = _read_record(directory / "hold").strip()
+    except FileNotFoundError: pass
+    except (OSError, ValueError) as failure: error = str(failure) or type(failure).__name__
+    return {"schemaVersion": SCHEMA, "held": held, "error": error}
 
 
 def kept(*roots, begin=None):
@@ -298,7 +370,8 @@ def queue(root, state=None, journal=None, fleet=None, findings=None, unasked=Non
     (landing), and each gate of the round ssh, the farm Mac it runs on by its SSH destination, None for this Mac
     (lane_wait.host_of). Beside them: health, the verdict `qk queue health` gives (health.assess); attention, what is
     open and needs someone (health.attention); usualGate, the range a gate usually takes (health.usual_range), None
-    with too few runs; testing and pending, the ids of the entries being tested and of those waiting for a round; and
+    with too few runs; testing and pending, the ids of the entries being tested and of those waiting for a round
+    (testing_order); and
     blocks, the stack of when each may land (landing_estimate.stack).
 
     state and journal are the queue's snapshot and events, read from root when not given. fleet is the Macs' and
@@ -337,9 +410,9 @@ def queue(root, state=None, journal=None, fleet=None, findings=None, unasked=Non
     if current: state = {**state, "round": {**current, "gates": gates}}
     verdict = health.assess(state, journal, now=now, readings=found, record=(fleet or {}).get("devices"), findings=findings,
                             unasked=bool(unasked))
-    inside = set(current.get("entries") or []) | {one for gate in gates.values() for one in gate.get("entries") or []}
-    testing = [one for one in waiting if one.get("id") in inside or one.get("state") in ("testing", "passed")]
-    pending = sorted((one for one in waiting if one not in testing), key=lambda one: one.get("submitted") or 0)
+    order = testing_order({"waiting": waiting, "round": {**current, "gates": gates}})
+    by_id = {one.get("id"): one for one in waiting}
+    testing, pending = [by_id[one] for one in order["testing"]], [by_id[one] for one in order["pending"]]
     usual = health.usual_range(journal)
     blocks = landing_estimate.stack([{**gate, "role": role} for role, gate in gates.items()], testing, pending,
                                     (usual or {}).get("low") or 300, now)
@@ -367,7 +440,7 @@ def queue(root, state=None, journal=None, fleet=None, findings=None, unasked=Non
     return {"schemaVersion": SCHEMA, **state, "waiting": waiting,
             "round": {**current, "gates": gates} if state.get("round") is not None else None,
             "health": verdict, "attention": attention, "usualGate": usual,
-            "testing": [one.get("id") for one in testing], "pending": [one.get("id") for one in pending], "blocks": blocks}
+            **order, "blocks": blocks}
 
 
 def everywhere(parts):
@@ -437,8 +510,8 @@ def logs(root, name=None, offset=None, before=None, at=None, line=None, find=Non
 # Each view by the name `qk view` takes; those in PROJECT take the project's root.
 VIEWS = {"devices": devices, "macs": macs, "fleet": fleet, "queue": queue, "activity": activity, "trends": trends, "logs": logs,
          "place": place, "journal": journal, "diagnosis": diagnosis, "doctor-errors": doctor_errors,
-         "snapshot": snapshot, "kept": kept, "about": about}
-PROJECT = {"queue", "activity", "trends", "logs", "place", "journal", "diagnosis", "doctor-errors", "snapshot", "kept"}
+         "snapshot": snapshot, "hold": hold, "kept": kept, "about": about}
+PROJECT = {"queue", "activity", "trends", "logs", "place", "journal", "diagnosis", "doctor-errors", "snapshot", "hold", "kept"}
 
 
 def lines(name, answer):
@@ -487,6 +560,9 @@ def lines(name, answer):
     if name == "snapshot":
         return [f"{len(answer.get('waiting') or [])} waiting, {len(answer.get('recent') or [])} recently settled"
                 + ("; held" if answer.get("held") else "") + ("; idle" if answer.get("idle") else "")]
+    if name == "hold":
+        if answer["error"]: return [f"the hold could not be read: {answer['error']}"]
+        return [f"held: {answer['held']}" if answer["held"] is not None else "not held"]
     if name == "kept":
         fleet = answer["fleet"]
         found = [f"the Macs and devices kept at {fleet['at']}" if fleet else "the Macs and devices are not kept yet"]

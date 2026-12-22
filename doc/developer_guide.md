@@ -3977,16 +3977,39 @@ the Claude and Codex panes, notify and watch draw what a view says; none judges 
   in `environmentHosts`, with their original observation time. An unreachable parent retains a stale reading;
   a released attempt occupies no live capacity. Gates match the attempt's durable identity or its unique recorded
   repository, round and lane. Provider identity, source paths, login data and private receipt fields stay on the host.
-- **The dashboard's own plumbing** reads through views too: `views.snapshot` and `views.journal` for each
-  repository's queue, `views.kept` for the readings `qk dashboard now` takes without asking a Mac, `views.place`
+- **The dashboard's own plumbing** reads through views too: `views.snapshot`, `views.journal` and
+  `views.entry` for each repository's queue, `views.kept` for the readings `qk dashboard now` takes without asking a Mac, `views.place`
   for the repository a folder is in, `views.about` for the About page's commit, and `views.range_words` to say a
   usual time as `qk` does. The macs view gives each admission's short name (`slug`) and the queue view each
   unknown landing estimate's `brief`, judgments the dashboard once made itself.
 - **Notify and watch** read nothing else. `views.place` finds the queue of the repository a folder is in (its main
   checkout from a linked worktree), `views.journal` gives the journal's events with a mark that changes with it, so
   that watch reads it again only once it has changed, and notify's look for a stuck queue reads `views.diagnosis`,
-  doctor's findings or why it could not finish, and `views.doctor_errors`, what the plugins' checks that fail
+  doctor's findings or why it could not finish, `views.hold` before an owner-hold retry, and `views.doctor_errors`, what the plugins' checks that fail
   `qk doctor` find, read as `--check-only` reads them, after loading the project's plugins.
+
+Which entries are being tested and in what order the rest wait is one of those judgments. `views.snapshot` and
+`views.queue` both give `testing`, the ids of the waiting entries in the round, in any of its gates, or whose
+own state is testing or passed, and `pending`, the ids of the others, oldest submitted first
+(`views.testing_order`). An entry in a gate alone is being tested. A UI shows both as given: the dashboard's
+Queue answer carries them as `testing` and `pending`, and its lists, counts, flow map and Home headline
+follow them. Across repositories it interleaves their entries by when each was submitted, keeping each
+repository's own order.
+
+Two reads cover the queue's records that a snapshot leaves out. A UI never opens those files itself.
+
+- **`views.entry(root, id)`** answers one entry however long ago it settled:
+  `{schemaVersion, id, entry, problem}`. It looks first in the `state` the caller passes, a snapshot or queue
+  view, then reads `entries/ID.json`. `entry` is null with a `problem` of `unsafeId` (not a letter or digit
+  followed by at most 159 letters, digits or hyphens), `missing`, `notAFile` (a link, folder or pipe),
+  `oversized` (over 1 MiB) or `unreadable` (it cannot be read, or is not that entry's JSON record).
+- **`views.hold(root)`** answers the hold now: `{schemaVersion, held, error}`, which `qk view hold` prints.
+  `held` is the hold's words, or null when there is none. With `error` set the hold could not be read, so
+  `held` says nothing: notify keeps a pending owner-hold retry for its next look.
+
+Each takes `directory`, the queue's folder, for a process given only that; otherwise `views.place` finds it.
+`tests/architecture/test_core_file_reads.py` watches which module opens each of these records and the journal,
+the round's account, the closure and the locks, and reads the UIs' sources for a path built to one.
 
 A UI that needs a judgment no view gives gets a new view, or a new field in one, in the core, with its test in
 `tests/core/test_views.py`. A field is added, never renamed or removed, without raising `views.SCHEMA`. A plugin that

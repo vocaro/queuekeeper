@@ -42,7 +42,7 @@ def headline(state):
     if state.get("held"): return f"Held {state['held']}"
     current = state.get("round") or {}
     if state.get("worker") and current.get("round"):
-        testing = len(current.get("entries") or [])
+        testing = len(state.get("testing") or [])
         behind = waiting - testing
         return f"Testing {count(testing, 'entry', 'entries')}" + (f", {behind} more waiting" if behind > 0 else "")
     if state.get("worker"): return f"Worker running, {waiting} waiting"

@@ -219,10 +219,11 @@ def retry_owner_hold(directory, now):
         if (isinstance(event, dict) and isinstance(names, list)
                 and rules.rule_of(event, on) == "held-owner"
                 and last_hold_transition(pending(directory, cursor, now)) is None):
-            try: why = (Path(directory) / "hold").read_text().strip()
-            except FileNotFoundError: why = None
+            current = views.hold(None, directory=directory)
+            # A hold that cannot be read is not known to be gone: the retry is kept for the next look.
+            if current["error"]: raise OSError(f"the hold could not be read: {current['error']}")
             original = event.get("why")
-            if isinstance(original, str) and why == original.strip():
+            if isinstance(original, str) and current["held"] == original.strip():
                 notice = rules.notice(event, on, repository_of(directory))
         # Consume before sending, as for new events. Never repeat a channel after an uncertain result.
         write_cursor(directory, cursor)

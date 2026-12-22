@@ -139,7 +139,8 @@ class QueueDetails(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.repository = type("Repository", (), {"name": "project", "directory": Path(self.directory.name)})()
+        self.repository = type("Repository", (), {"name": "project", "root": Path(self.directory.name),
+                                                  "directory": Path(self.directory.name)})()
         (self.repository.directory / "entries").mkdir()
 
     def test_farm_can_link_a_guest_without_job_labels_only_to_the_matching_dispatch(self):
@@ -287,9 +288,9 @@ class Panels(Fixture):
                  ("danger", "Held for you", "for the owner, since nobody else can fix it: a key")),
                 ({"held": "for a session, not the owner: a cause"},
                  ("danger", "Held for an agent", "for a session, not the owner: a cause")),
-                ({"worker": True, "round": {"round": "r", "entries": ["a"], "gates": gates}, "waiting": waiting},
+                ({"worker": True, "round": {"round": "r", "entries": ["a"], "gates": gates}, "waiting": waiting, "testing": ["a"]},
                  ("active", "Testing 1 entry", "The gate lane is running on this Mac. 2 more waiting.")),
-                ({"worker": True, "round": {"round": "r", "entries": ["a", "b"]}, "waiting": waiting[:2]},
+                ({"worker": True, "round": {"round": "r", "entries": ["a", "b"]}, "waiting": waiting[:2], "testing": ["a", "b"]},
                  ("active", "Testing 2 entries", "Its round is starting.")),
                 ({"worker": True, "waiting": waiting}, ("active", "Worker running", "3 waiting.")),
                 ({"waiting": waiting}, ("warning", "3 waiting with no worker", "`qk queue resume` starts one."))):
@@ -371,7 +372,7 @@ class Panels(Fixture):
         recent = [{"id": "old", "branch": "codex/y", "state": "failed", "settled": now - queue.NEWS - 1},
                   {"id": "new", "branch": "zed/y", "state": "conflict", "subject": "Z", "settled": now - 60},
                   {"id": "landed", "branch": "claude/z", "state": "landed", "settled": now - 10}]
-        state = {"waiting": waiting, "recent": recent, "round": {"entries": ["c"]}}
+        state = {"waiting": waiting, "recent": recent, "testing": ["a", "c"]}
         gates = [("batch", {"mac": "this Mac"}), ("stacked", {"mac": "build"}), ("older half", {})]
         self.assertEqual(queue.flow(state, gates, now)["macs"], [])  # before the farm's first reading
         self.read_farm()
@@ -1168,7 +1169,9 @@ def queue_part(name, waiting=(), gates=None, recent=(), health_=None, counts=Non
     """What queue.data answers for one repository, as queue.combine reads it."""
     round_ = {"name": f"{name}-round", "entries": [one["id"] for one in waiting if one.get("state") == "testing"],
               "bisect": None, "gates": gates} if gates else None
-    return {"overview": {"level": "idle", "headline": "Idle", "detail": "Nothing is waiting.", "lines": [],
+    order = views.testing_order({"waiting": list(waiting), "round": {**(round_ or {}), "gates": {
+        one["role"]: one for one in (round_ or {}).get("gates") or []}}})
+    return {**order, "overview": {"level": "idle", "headline": "Idle", "detail": "Nothing is waiting.", "lines": [],
                          "counts": counts or {"waiting": len(waiting), "landed": 0, "cameBack": 0},
                          "trend": {"waiting": [len(waiting)] * 24, "landed": [0] * 24, "cameBack": [0] * 24, "medianGateSeconds": 300, "p90GateSeconds": 500}},
             "health": health_ or {"verdict": "quiet", "level": "idle", "label": "All quiet", "sentence": "Nothing is waiting.",
@@ -1315,6 +1318,62 @@ class EveryRepository(Fixture):
         with self.assertRaises(LookupError): panels.load("logs").everywhere({"project": self.one}, {"name": "r-gate.log"})
         self.assertEqual({panel["name"]: panel["everywhere"] for panel in panels.listed()},
                          {"queue": True, "farm": True, "history": True, "activity": True, "logs": True, "about": True})
+
+
+class SuppliedViews(unittest.TestCase):
+    """The panels draw what the views supply and open none of the queue's files: there are none here."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        one = lambda identifier, submitted: {"id": identifier, "state": "queued", "subject": identifier.title(),
+                                             "submitted": submitted, "branch": "codex/x"}
+        # g1 is tested by a gate alone, old by the same gate and settled long ago, and the core's order of what
+        # waits is not the order of submission.
+        self.state = {"worker": True, "held": None, "waiting": [one("g1", 5), one("p1", 10), one("p2", 20)], "recent": [],
+                      "ungated": [], "testing": ["g1"], "pending": ["p2", "p1"],
+                      "round": {"round": "r", "entries": [], "gates": {"stacked": {"lane": "gate", "entries": ["g1", "old"]}}}}
+        old = {"id": "old", "state": "landed", "subject": "Long ago"}
+        supplied = {"schemaVersion": views.SCHEMA, **self.state, "health": None, "attention": [], "usualGate": None, "blocks": []}
+        def looked(root, identifier, state=None, directory=None):
+            found = next((item for item in [*self.state["waiting"], old] if item["id"] == identifier), None)
+            return {"schemaVersion": views.SCHEMA, "id": identifier, "entry": found, "problem": None if found else "missing"}
+        for target, name, value in (
+                (views, "place", lambda root: {"queue": str(self.root / "queue"), "error": None}),
+                (views, "snapshot", lambda root, recent=20: self.state), (views, "queue", lambda root, **given: supplied),
+                (views, "journal", lambda *a, **k: {"mark": [1], "events": []}), (views, "doctor", lambda root: []),
+                (views, "entry", looked), (panels, "available", lambda: ["home", "queue"]),
+                (home, "available", lambda: ["home", "queue"]), (queue, "DOCTOR", {})):
+            replaced = patch.object(target, name, value)
+            replaced.start()
+            self.addCleanup(replaced.stop)
+        self.one = repository.Repository("project", self.root)
+
+    def test_detail_totals_flow_and_lists_agree_on_the_cores_classification(self):
+        found = queue.data(self.one, {"gate": "stacked"})
+        self.assertEqual([(row["id"], row["subject"]) for row in found["detail"]["entries"]], [("g1", "G1"), ("old", "Long ago")])
+        self.assertEqual((found["overview"]["headline"], found["overview"]["detail"].rsplit(". ", 1)[1]),
+                         ("Testing 1 entry", "2 more waiting."))
+        self.assertEqual((found["flow"]["testing"], found["flow"]["waiting"]), (1, 2))
+        self.assertEqual(found["flow"]["agents"], [{"name": "Codex", "waiting": 2, "testing": 1}])
+        lists = next(section for section in found["sections"] if section["id"] == "queue")
+        self.assertEqual(lists["summary"], "1 testing · 2 waiting")
+        self.assertEqual([[row["link"]["entry"] for row in group["rows"]] for group in lists["groups"]], [["g1"], ["p2", "p1"]])
+        everywhere = queue.combine([("project", found, None)])
+        self.assertEqual((everywhere["counts"]["testing"], [row["id"] for row in everywhere["pending"]]), (1, ["p2", "p1"]))
+        self.assertEqual((everywhere["flow"]["queues"][0]["testing"], everywhere["flow"]["queues"][0]["waiting"]), (1, 2))
+        self.assertEqual(everywhere["flow"]["agents"], [{"name": "Codex", "waiting": 2, "testing": 1, "queues": ["project"]}])
+        # Merged across repositories by when each was submitted, each repository's own order kept.
+        other = {**found, "waiting": [{"id": "q1", "state": "queued", "submitted": 15}], "testing": [], "pending": ["q1"]}
+        merged = queue.combine([("project", found, None), ("other", other, None)])
+        self.assertEqual([row["id"] for row in merged["pending"]], ["q1", "p2", "p1"])
+        self.assertFalse((self.root / "queue").exists())
+
+    def test_an_older_entry_is_shown_as_the_view_supplies_it(self):
+        found = queue.data(self.one, {"entry": "old"})["detail"]
+        self.assertEqual((found["kind"], found["entry"]["subject"]), ("entry", "Long ago"))
+        self.assertEqual(queue.data(self.one, {"entry": "gone"})["detail"], {"kind": "missing", "id": "gone"})
 
 
 class Served(Fixture):

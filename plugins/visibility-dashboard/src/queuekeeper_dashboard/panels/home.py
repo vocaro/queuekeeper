@@ -17,7 +17,7 @@ def headline(state, now):
         return "danger", "Held for you" if held.startswith("for the owner") else "Held for an agent", held
     current = state.get("round") or {}
     if state.get("worker") and current.get("round"):
-        testing = len(current.get("entries") or [])
+        testing = len(state.get("testing") or [])
         gates = list((current.get("gates") or {}).values())
         detail = "Its round is starting."
         if gates:
