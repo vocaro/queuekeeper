@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- The reviewed disconnected desktop guest installer removes group/other write access from the approved versioned Python framework directories before its strict interpreter and protected service checks (vocaro/queuekeeper#586).
 - Tart VM attempts record optional `vmPerformance` timing and disk observations in isolated results and `qk queue result ID --json`, including baseline verification, cloning, boot, guest readiness, workload transport, collection, disposal and sampled volume space (vocaro/queuekeeper#569).
 
 ### Breaking changes
