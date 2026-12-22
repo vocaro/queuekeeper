@@ -27,6 +27,14 @@ def declaration():
 
 
 class ToolchainPlans(unittest.TestCase):
+    def test_direct_privilege_requests_are_always_owner_steps(self):
+        tool = {"provider": "command", "install": ["/usr/bin/sudo", "example"],
+                "verify": {"path": "~/bin/example"}}
+        declarations = {"book": {"tools": {"example": tool}}}
+        with patch.object(toolchain_plan, "committed", return_value=("Demo", "a" * 40, declarations)):
+            plan = toolchain_plan.build(Path("/project"), "second", ["book"])
+        self.assertEqual(plan["steps"][0]["needs"], ["administrator"])
+
     def test_invalid_declarations(self):
         for tool, update in [
             ("quarto", {"after": ["tinytex"]}),

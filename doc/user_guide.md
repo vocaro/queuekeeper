@@ -5186,9 +5186,10 @@ path, which must be an executable regular file tracked at the selected commit. T
 provider requires an HTTPS URL, explicit version, SHA-256 digest and absolute or `~/`
 installation directory. The `command` provider takes an argv. Dependencies in `after` name
 tools in the same toolchain and must be acyclic. Owner actions in `needs` can be
-`administrator`, `license` or `interactive`.
+`administrator`, `license` or `interactive`. A command that starts with `sudo` or `su`
+always requires the owner. Declare any other privilege or interaction requirements explicitly.
 
-Run the plan's printed command to install, and then check the host:
+After resolving any conflicts, run the plan's printed command to install. Check the same revision afterward.
 
 ```sh
 qk remote setup --toolchain book-tools --host NAME --rev COMMIT
@@ -5210,11 +5211,18 @@ is staged privately and published atomically after checking the SHA-256 digest; 
 need owner inspection if they fail verification. Shared-host conflict checks can refuse an
 installation that risks other declared dependencies. Setup leaves the account's login profile alone.
 
-An admitted `qk run` lane verifies its declared toolchains on the Mac running it before the lane's
-own command starts. Failure ends it with exit 78 without a test verdict. The latest advisory
-result never substitutes for a fresh check. On a remote run the existing checkout-provision step
-can precede this guard. `qk admit` and a bare runner in the project verify their required labels as
-well, with the same executable search directories.
+Automatic placement checks the lane's required toolchains and passes over Macs whose checks fail.
+The receiving Mac checks again before its provision lane starts; the admitted lane verifies again
+before running its own command. Failure with no eligible Mac ends with exit 78 without a test
+verdict. `qk admit` and a bare runner also verify required labels using the same search directories.
+The latest advisory result never substitutes for a fresh execution check.
+
+Run `qk doctor` to check landed toolchain declarations on labeled Macs. `qk doctor --check-only`
+and `qk queue placement LANE` report the last advisory evidence without executing verification
+commands; missing evidence is reported as unverified. Check a changed declaration explicitly using
+`qk remote setup --check --rev COMMIT`, then run a trial lane with `qk remote run LANE --host NAME`
+before assigning its label. If a tool is installed in a standard directory outside the effective
+search path, add that directory to the toolchain's `paths` and repeat the checks.
 
 #### Shared-host installer safety
 

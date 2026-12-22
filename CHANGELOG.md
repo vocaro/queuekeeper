@@ -17,6 +17,12 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 - Repeat `qk admissions withdraw DISPATCH-ID` after a lost reply to recover a confirmed withdrawal of a direct remote dispatch, even after its dispatcher and journal have ended. The receiving admission publishes the binding receipt under its lock, and the sender retains the original session identity for recovery (vocaro/queuekeeper#411).
 
+- `qk remote setup --plan --toolchain LABEL --host NAME` reviews declared installation steps, dependencies and owner actions before setup, pins the committed source revision and supports `--rev` and `--json` (vocaro/queuekeeper#601).
+- Install a declared toolchain explicitly with `qk remote setup --toolchain LABEL --host NAME --rev COMMIT` after reviewing `--plan`. Setup checks each dependency before and after installation, checks for conflicts with other toolchains, reports owner-only steps and resumes by rechecking the receiving Mac (vocaro/queuekeeper#602).
+- Declared `qk remote setup` plans report potentially affected toolchains and refuse shared installations whose compatibility cannot be established. Use independent executable paths and an isolated versioned download or a dedicated Mac, and recheck affected requirements after a change (vocaro/queuekeeper#603).
+- Automatic placement checks required toolchains, remote receivers check before checkout provisioning, and `qk doctor` and `qk queue placement` report declared-toolchain qualification (vocaro/queuekeeper#598).
+- Declared toolchain verification supports Python module imports through `verify.python` and `verify.imports` on each Mac. The standalone `qk remote setup --import MODULE` option is deprecated. Migrate to a declared toolchain check (vocaro/queuekeeper#599).
+
 - `pullRequests.validation` can select `hosted` or `combined` to gate labeled pull-request batches on GitHub-hosted check runs and land passing temporary batch PRs through GitHub. Set `originalChecks` and `candidateChecks`, configure strict branch protection with merge commits and no credential bypass, and run `qk agents setup` for the agent-labeling rule (vocaro/queuekeeper#416).
 
 - A local pull-request queue can require GitHub App checks on each original pull request with `pullRequests.originalChecks` (`name` and `appId`). Missing or inconclusive checks hold the queue, failed checks send the pull request back, and the local batch gate is still required (vocaro/queuekeeper#416).

@@ -1,6 +1,7 @@
 """Source-pinned installation plans. Preparing a plan never contacts the target."""
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 
@@ -54,6 +55,8 @@ def build(root, host, names, revision=None):
                 step["argv"] = ["brew", "install", *(["--cask"] if provider == "brew-cask" else []), settings["package"]]
             elif provider == "command":
                 step["argv"] = settings["install"]
+                if os.path.basename(step["argv"][0]) in ("sudo", "su") and "administrator" not in step.get("needs", []):
+                    step["needs"] = [*step.get("needs", []), "administrator"]
             elif provider == "script":
                 script = settings["script"]
                 listing = git_state.git(root, "ls-tree", commit, "--", f":(literal){script}")
