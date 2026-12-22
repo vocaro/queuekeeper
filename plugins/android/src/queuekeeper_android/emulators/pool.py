@@ -163,7 +163,7 @@ class Pool(Holds):
             start = None
         if start is not None: details[device_record.HOLDER] = {"pid": os.getpid(), "start": start}
         entry = self.record.reserve(key, owner=self.owner, revision=(current or {}).get("revision", 0),
-                                    device=f"avd:{key}", purpose=purpose, release_by=self._release_by(),
+                                    device=f"avd:{key}", purpose=purpose, release_by=self.release_by(),
                                     details=details)
         return entry["revision"]
 
@@ -477,7 +477,7 @@ class Pool(Holds):
 
     def _reap_stop(self, name, entry):
         """Request shutdown under the record's lock and wait outside it. The reservation remains held."""
-        with self.record._exclusive():
+        with self.record.locked():
             entries = self.record.load()["devices"]
             if entries.get(name) != entry:
                 raise device_record.Stale("its reservation changed before the stop")
@@ -678,7 +678,7 @@ class Pool(Holds):
         try:
             held = self.record.reserve(
                 name, owner=owner, revision=entry["revision"], purpose="delete it under the emulator pool's retention policy",
-                device=f"avd:{name}", release_by=self._release_by(timedelta(hours=1)),
+                device=f"avd:{name}", release_by=self.release_by(timedelta(hours=1)),
                 details={device_record.HOLDER: {"pid": os.getpid(), "start": start}} if start is not None else None)
         except (device_record.Refused, ValueError) as error:
             return f"{name}: retention keeps it: its reservation changed: {error}", False

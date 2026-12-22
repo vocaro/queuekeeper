@@ -91,7 +91,7 @@ class Session:
             self.backend = factory()
             self.start = reservations.process_start(self.backend.pid)
             if self.start is None: raise Unavailable("Finder ended before observation began")
-        with self.record._exclusive():
+        with self.record.locked():
             self.check()
             try: ref, number = self.backend.create(path, self.check)
             except Exception as error:
@@ -113,7 +113,7 @@ class Session:
         if token not in self.windows: raise Unavailable("the token was not created by this observer")
         item = self.windows[token]
         if "result" in item: return item["result"]
-        with self.record._exclusive():
+        with self.record.locked():
             self.check()
             result = self.backend.close(item["ref"], self.check)
         item["result"] = result
@@ -136,7 +136,7 @@ class Session:
         uncertain. Generic update deliberately refuses uncertainReason; this operation owns it.
         """
         def change(current, _record):
-            reservations._owned(reservations.FOREGROUND, current, self.owner)
+            reservations.require_owner(reservations.FOREGROUND, current, self.owner)
             if reservations.identity(current) != self.identity:
                 raise Unavailable("the creator's foreground lease has been replaced")
             updated = {**current, "finderWindows": results}
@@ -151,7 +151,7 @@ class Session:
         for _attempt in range(3):
             current = self.record.entry(reservations.FOREGROUND)
             try:
-                return self.record._change(reservations.FOREGROUND, (current or {}).get("revision", 0), change)
+                return self.record.modify(reservations.FOREGROUND, (current or {}).get("revision", 0), change)
             except reservations.Stale: continue
         raise Unavailable("the foreground record kept changing while recording Finder cleanup")
 

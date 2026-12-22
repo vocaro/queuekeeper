@@ -610,19 +610,19 @@ class AbandonedRunTests(unittest.TestCase):
 
     def test_uncertainty_other_than_a_voiceover_restoration_is_left_for_attended_recovery(self):
         self.left_by_a_dead_run()
-        with self.record._exclusive():
+        with self.record.locked():
             value = self.record.load()
             value["devices"][devices.FOREGROUND]["uncertainReason"] = "its termination is unconfirmed"
-            self.record._replace(value)
+            offload_host.replace_record(value, self.record.path)
         before = self.refused("not only a restoration")
         self.assertEqual(self.record.entry(devices.FOREGROUND), before)
 
     def test_an_original_recorded_under_another_lease_is_not_put_back(self):
         self.left_by_a_dead_run()
-        with self.record._exclusive():
+        with self.record.locked():
             value = self.record.load()
             value["devices"][devices.FOREGROUND]["voiceOverOriginal"]["reservedAt"] = "2026-12-09T18:30:25+00:00"
-            self.record._replace(value)
+            offload_host.replace_record(value, self.record.path)
         before = self.refused("recorded under another lease")
         self.assertEqual(self.record.entry(devices.FOREGROUND), before)
 
@@ -634,24 +634,24 @@ class AbandonedRunTests(unittest.TestCase):
                 self.record = devices.Record(self.root / f"{field}.json")
                 os.environ[devices.OVERRIDE] = str(self.record.path)
                 self.left_by_a_dead_run()
-                with self.record._exclusive():
+                with self.record.locked():
                     value_ = self.record.load()
                     entry = value_["devices"][devices.FOREGROUND]
                     if field == "voiceOverOriginal": entry[field] = {**entry[field], **value}
                     else: entry.pop(field)
-                    self.record._replace(value_)
+                    offload_host.replace_record(value_, self.record.path)
                 before = self.refused(words)
                 self.assertEqual(self.record.entry(devices.FOREGROUND), before)
 
     def test_a_run_another_process_is_recovering_is_waited_for(self):
         self.left_by_a_dead_run()
         recoverer = self.sleeper()
-        with self.record._exclusive():
+        with self.record.locked():
             value = self.record.load()
             entry = value["devices"][devices.FOREGROUND]
             entry["automaticRecovery"] = {"pid": recoverer.pid, "start": reservations.process_start(recoverer.pid),
                                           "identity": list(reservations.identity(entry))}
-            self.record._replace(value)
+            offload_host.replace_record(value, self.record.path)
         with patch.object(voiceover_state, "_toggle", self.toggle), self.assertRaisesRegex(TimeoutError, "stayed held"):
             with self.slot(timeout=0.3): self.fail("ran beside a recovery")
         self.assertEqual(self.keys, [])
@@ -664,10 +664,10 @@ class AbandonedRunTests(unittest.TestCase):
     def test_an_entry_changed_during_its_recovery_stops_it_before_any_further_key(self):
         self.left_by_a_dead_run()
         def changed_then_toggle():
-            with self.record._exclusive():
+            with self.record.locked():
                 value = self.record.load()
                 value["devices"][devices.FOREGROUND]["revision"] += 1
-                self.record._replace(value)
+                offload_host.replace_record(value, self.record.path)
             self.toggle()
         with patch.object(voiceover_state, "_toggle", changed_then_toggle), \
                 self.assertRaisesRegex(devices.Refused, "automatic recovery failed: the foreground entry changed "

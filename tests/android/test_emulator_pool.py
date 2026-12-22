@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401
+from queuekeeper import offload_host
 from queuekeeper_android import adb
 from queuekeeper_android.emulators import avd, pool as emulator_pool, reap_report
 from queuekeeper_mobile import devices
@@ -538,7 +539,7 @@ class PruneCheck(unittest.TestCase):
                          "emulatorProcess": {"pid": 403, "start": start}}
         self.entries = {self.TARGET: self.released}
         self.enterContext(patch.object(self.record, "load", return_value={"devices": self.entries}))
-        self.change = self.enterContext(patch.object(self.record, "_change"))
+        self.change = self.enterContext(patch.object(self.record, "modify"))
         self.delete = self.enterContext(patch.object(avd, "delete"))
         self.inventory = self.enterContext(patch.object(avd, "running_inventory", return_value=({}, True)))
         self.enterContext(patch.object(self.pool, "_reap_listed", return_value=False))
@@ -737,14 +738,14 @@ class Retention(unittest.TestCase):
     def age(self, name, days, *, files=None, port=5554):
         """Record name released days ago, after a reservation, with its files last changed files days ago."""
         released = datetime.now(timezone.utc) - timedelta(days=days)
-        with self.record._exclusive():
+        with self.record.locked():
             value = self.record.load()
             value["devices"][name] = {
                 "revision": value["devices"].get(name, {}).get("revision", 0) + 1, "device": f"avd:{name}",
                 "state": "released", "activeRun": False, "reservedAt": (released - timedelta(hours=1)).isoformat(),
                 "releasedAt": released.isoformat(), "port": port, "serial": f"emulator-{port}",
                 "emulatorProcess": {"pid": 403, "start": self.start}}
-            self.record._replace(value)
+            offload_host.replace_record(value, self.record.path)
         moment = (released - timedelta(minutes=30) if files is None
                   else datetime.now(timezone.utc) - timedelta(days=files)).timestamp()
         for path in [self.folder / f"{name}.ini", *(self.folder / f"{name}.avd").rglob("*"), self.folder / f"{name}.avd"]:
@@ -930,16 +931,16 @@ class Retention(unittest.TestCase):
                             release_by=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
 
     def forget(self, name):
-        with self.record._exclusive():
+        with self.record.locked():
             value = self.record.load()
             del value["devices"][name]
-            self.record._replace(value)
+            offload_host.replace_record(value, self.record.path)
 
     def edit(self, name, **changes):
-        with self.record._exclusive():
+        with self.record.locked():
             value = self.record.load()
             value["devices"][name].update(changes)
-            self.record._replace(value)
+            offload_host.replace_record(value, self.record.path)
 
     def stop_unknown(self):
         self.inventory.return_value = {}, False

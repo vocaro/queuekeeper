@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401  (first: keeps every test out of the host's admission)
-from queuekeeper import budgets, cli
+from queuekeeper import budgets, cli, offload_host
 from queuekeeper_apple import app_builds, core_device, device_notifications
 from queuekeeper_mobile import device_pass, devices
 from test_support.devices import BANNER, Devicectl, PHONE, TABLET, Watches, approval, later, scratch
@@ -182,7 +182,7 @@ class DevicePass(Fixture):
         from queuekeeper_mobile import reach
         value = self.record.load()
         value[reach.USE_KEY] = {"iPad": reach.declared_use("standing", by="owner", at=later())}
-        self.record._replace(value)
+        offload_host.replace_record(value, self.record.path)
         parts, code, said = self.run_pass(["iPad", "iPhone"], self.command("{key}"))
         self.assertEqual((code, {key: part.outcome for key, part in parts.items()}),
                          (0, {"iPad": "passed", "iPhone": "passed"}), said)
@@ -191,7 +191,7 @@ class DevicePass(Fixture):
         self.assertNotIn("iPad: the owner has not declared", said)
         value = self.record.load()
         value[reach.USE_KEY]["iPhone"] = reach.declared_use("ask", by="owner", at=later())
-        self.record._replace(value)
+        offload_host.replace_record(value, self.record.path)
         _parts, code, said = self.run_pass(["iPhone"], self.command("{key}"))
         self.assertEqual(code, 0, said)
         self.assertIn("iPhone: the owner declared it ask-first. Ask the owner first", said)
