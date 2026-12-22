@@ -5,7 +5,8 @@
     "requires": [
       "queuekeeper_mac_desktop",
       "queuekeeper_mobile"
-    ]
+    ],
+    "mobile_platform": {"apple": "queuekeeper_apple.apple_platform"}
   },
   "queuekeeper_android": {
     "source": "plugins/android/src",
@@ -13,7 +14,8 @@
     "requires": [
       "queuekeeper_mac_desktop",
       "queuekeeper_mobile"
-    ]
+    ],
+    "mobile_platform": {"android": "queuekeeper_android.android_platform"}
   },
   "queuekeeper_mac_desktop": {
     "source": "plugins/mac-desktop/src",

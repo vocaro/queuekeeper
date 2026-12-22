@@ -24,6 +24,10 @@ ALLOWED = (
            "loads the notifier's own channels by name"),
     Listed(LOADER, "queuekeeper_apple.simulators.voiceover_capture", "import_module in runner",
            "the optional AXVerify runner, named by a constant and refused unless its API version matches"),
+    Listed(LOADER, "queuekeeper_mobile.platforms", "entry_points in available",
+           "finds the installed platform adapters"),
+    Listed(LOADER, "queuekeeper_mobile.platforms", "import_module in discover",
+           "imports the adapters the platform plugins declare"),
 )
 
 TEMPORARY = (
@@ -48,10 +52,6 @@ TEMPORARY = (
            "loads the clean-user provider by file", "#611"),
     Listed(LOADER, "queuekeeper.isolated_execution", "import_module in provider_for",
            "imports the Tart provider by a computed name", "#611"),
-
-    # Mobile names its child platforms.
-    Listed(LOADER, "queuekeeper_mobile.platforms", "import_module in discover",
-           "imports whichever of the named Apple and Android adapters are installed", "#615"),
 
     # The device record's persistence, used by its clients.
     Listed(PRIVATE, "queuekeeper_mobile.devices", "queuekeeper_mac_desktop.reservations._owned",

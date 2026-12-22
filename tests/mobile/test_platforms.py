@@ -3,8 +3,10 @@ and packs shards the same way for every platform (queuekeeper_mobile.shards)."""
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from io import StringIO
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -178,6 +180,81 @@ class Record(unittest.TestCase):
     def test_reach_merges_every_platform_s_listing(self):
         found, _seconds = reach.read_here()
         self.assertEqual(set(found), {"FAKE-1"})
+
+
+# Adapter modules as a platform plugin's: importing one registers it. Each restore it makes is noted in a file.
+ADAPTER = """
+from pathlib import Path
+from queuekeeper_mobile import platforms
+
+
+class Adapter(platforms.Platform):
+    name = paired_name = {name!r}
+
+    def physical(self, identifier):
+        return identifier.startswith({prefix!r})
+
+    def restore(self, key, entry, said):
+        Path(__file__).with_name("restored").write_text(key)
+        return {{"restore": "done", "restoreDetail": "put back"}}
+
+
+platforms.register(Adapter())
+"""
+
+
+class Standalone(unittest.TestCase):
+    """A process that loads no project switches on the adapters declared to it, here two made for the test."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.site = Path(temp.name)
+        self.record = self.site / "record.json"
+        for name, prefix in (("zeta", "ZETA#"), ("eta", "ETA#")):
+            (self.site / f"qk_test_{name}.py").write_text(ADAPTER.format(name=name, prefix=prefix))
+        info = self.site / "qk_test-1.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text("Name: qk-test\n")
+        (info / "entry_points.txt").write_text(f"[{platforms.GROUP}]\nzeta = qk_test_zeta\neta = qk_test_eta\n"
+                                               "gone = qk_test_not_installed.adapter\n")
+
+    def run_python(self, *arguments):
+        environment = {**os.environ, "QUEUEKEEPER_DEVICE_RECORD": str(self.record),
+                       "PYTHONPATH": os.pathsep.join([str(self.site), host_isolation.pythonpath()])}
+        done = subprocess.run([sys.executable, *arguments], cwd=self.site, env=environment, capture_output=True,
+                              text=True, timeout=host_isolation.stretched(60))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+    def test_discovery_takes_the_declared_adapters_in_name_order_once_and_skips_an_absent_one(self):
+        done = self.run_python("-c", "from queuekeeper_mobile import platforms\n"
+                               "platforms.discover(); platforms.discover()\n"
+                               "print([each.name for each in platforms.PLATFORMS if each.name in ('eta', 'zeta')])\n"
+                               "print('gone' in platforms.available())")
+        self.assertEqual(done.stdout.splitlines(), ["['eta', 'zeta']", "False"])
+
+    def test_deferred_work_and_upkeep_reach_a_declared_adapter(self):
+        fake = Fake()
+        fake.physical = lambda identifier: identifier.startswith("ZETA#")
+        with patch.object(platforms, "PLATFORMS", [fake]):
+            record = devices.Record(self.record)
+            entry = record.reserve("phone", owner="a", revision=0, purpose="p", release_by=later(), device="ZETA#1")
+            devices.silence_notifications(record, "phone", owner="a", revision=entry["revision"], said=lambda _: None)
+        value = json.loads(self.record.read_text())
+        value["devices"]["phone"]["expectedReleaseBy"] = later(-60)
+        self.record.write_text(json.dumps(value))
+        done = self.run_python("-m", "queuekeeper_mobile.upkeep")
+        self.assertEqual((self.site / "restored").read_text(), "phone", done.stderr)
+        self.assertEqual(devices.Record(self.record).entry("phone")["notifications"]["restore"], "done")
+        # Another Mac runs this before a dispatch. A record that holds a physical device cannot defer.
+        environment = {**os.environ, "QUEUEKEEPER_DEVICE_RECORD": str(self.record),
+                       "PYTHONPATH": os.pathsep.join([str(self.site), host_isolation.pythonpath()])}
+        refused = subprocess.run([sys.executable, "-m", "queuekeeper_mobile.devices", "defer", "keeper"],
+                                 cwd=self.site, env=environment, capture_output=True, text=True,
+                                 timeout=host_isolation.stretched(60))
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("phone", refused.stderr)
 
 
 class PoolReservations(unittest.TestCase):

@@ -24,6 +24,10 @@ platform that owns a device's identifier:
 Queuekeeper has one device slot, `plugins.DEVICES`, and a slot takes one provider. The mobile plugin provides it
 and hands each question to the platform that owns the device, so a project can list both platforms.
 
+The mobile plugin names none of them. A project switches on the platforms it lists, and a command that loads no
+project switches on each one an installed or checked-out plugin declares ([Mobile platform
+adapters](../../../../doc/developer_guide.md#mobile-platform-adapters)).
+
 ## What it adds
 
 - **`qk devices`**: the device record's command line. Use it to reserve, update, take in turn, release and recover
