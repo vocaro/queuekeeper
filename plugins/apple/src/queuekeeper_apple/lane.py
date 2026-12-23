@@ -61,6 +61,8 @@ def register():
     if ABANDONED_VOICEOVER not in getattr(foreground, "RECOVERIES", [ABANDONED_VOICEOVER]):
         foreground.RECOVERIES.append(ABANDONED_VOICEOVER)
     for hooks, hook in ((plugins.AROUND_RUN, app_registrations.around_run), (plugins.REPORT_RESULTS, run_results.report),
+                        (plugins.KEPT_COUNTS, run_results.counts),
+                        (plugins.LOG_TOTALS, run_results.LOG_TOTAL),
                         (plugins.TEST_ALLOWANCE, matrix.default_test_allowance),
                         (plugins.LANE_TEST_ALLOWANCE, matrix.lane_test_allowance)):
         if hook not in hooks: hooks.append(hook)

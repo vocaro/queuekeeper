@@ -62,6 +62,7 @@ class Crash(unittest.TestCase):
         found = self.crash()
         self.assertEqual((found["process"], found["simulator"], found["report"]), ("SpringBoard", UDID, str(path)))
         self.assertEqual(found["tests"], ["ReadingTests.testRelaunch"])
+        self.assertEqual((found["device"], found["deviceKind"]), (UDID, "simulator"))
         self.assertIn("the Mac's fault, not the commits'", found["words"])
 
     def test_backboardd_counts_too(self):

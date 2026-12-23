@@ -277,7 +277,7 @@ def host_faulted(lane, status, receipt, results):
 
 def system_crashed(lane, status, receipt, results, log, began):
     """What shows that a run of lane that ended with status, which began at began, an epoch time, failed only because
-    a simulator's system process crashed, as a plugin corroborated it, or None, after saying so
+    a device's system process crashed, as a plugin corroborated it, or None, after saying so
     (plugins.SYSTEM_CRASHES).
     On 2026-11-12 a SpringBoard crash under a ExampleApp gate sent back a change that had nothing to do with it
     (vocaro/queuekeeper#12)."""
@@ -288,7 +288,7 @@ def system_crashed(lane, status, receipt, results, log, began):
     if found is None: return None
     print(f"queuekeeper: unmeasured: {lane} failed on {this_mac()} for the Mac's fault, which says nothing of the "
           f"commits it ran: {found['words']}", file=sys.stderr, flush=True)
-    return found
+    return plugins.with_device(found) or found
 
 
 def failed_short(status, admission, tree):

@@ -32,7 +32,7 @@ import sys
 import threading
 import time
 
-from . import lane_record, lane_results, remote, resources, sandbox
+from . import lane_record, lane_results, plugins, remote, resources, sandbox
 from .config import queuekeeper_at
 
 # The failing tests a summary names; the rest are in its failures.txt or log.
@@ -55,10 +55,6 @@ SWIFT_TESTING_ISSUE = re.compile(r"^\S+ Test (?!run with \d)(.+?) recorded an is
 # qk simulator-tests' line for a device, which counts the tests that failed on it apart, as the device's result bundle or
 # its console does: `Executed 5 tests, 1 skipped, 2 failed`. The lines that name them are in the device's log alone.
 DEVICE_FAILED = re.compile(r"Executed \d+ tests(?:, \d+ skipped)?, (\d+) failed\b")
-# A script that calls qk results keep can run each device in a separate xcodebuild. The kept totals include
-# every device whether or not the lane script echoed xcodebuild's own totals.
-KEPT_XCODE_TOTAL = re.compile(r"^\S[^\n]*: (\d+) passed, (\d+) failed, (\d+) skipped, "
-                              r"(\d+) expected failure, (\d+) unmeasured \(xcodebuild status \-?\d+\)$", re.M)
 # unittest's heading for a failure or error, what ends its traceback, and a traceback's frame (lane_results.FRAME).
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^()\n]*)\)", re.M)
 UNITTEST_END = re.compile(r"^={70}$|^-{70}\nRan \d", re.M)
@@ -142,12 +138,9 @@ def unmeasured_count(text):
 def counts(text):
     """A log's {passed, failed, skipped, unmeasured}, passed and failed None when it cannot tell them apart, or None
     when it counts no test. An unmeasured test is reported as a skip, so it comes out of the skipped."""
-    # The keep totals already count the xcodebuild runs a script may also have echoed.
-    kept = KEPT_XCODE_TOTAL.findall(lane_results.outside_unittest(lane_results.unquoted(lane_results.set_apart(text)[0])))
-    if kept:
-        passed, failed, skipped, expected, unmeasured = map(sum, zip(*(map(int, total) for total in kept)))
-        return {"passed": passed + expected, "failed": failed, "skipped": skipped, "unmeasured": unmeasured,
-                "ran": passed + expected + failed}
+    # A plugin's own totals already count the runs a script may also have echoed.
+    stated = plugins.log_totals(lane_results.outside_unittest(lane_results.unquoted(lane_results.set_apart(text)[0])))
+    if stated: return stated
     found = lane_results.counted(text)
     if found is None or found[0] == 0: return None
     ran, skipped = found
@@ -185,8 +178,8 @@ def outcome_lines(text):
     """The lines of a log that state a count or a test's outcome."""
     patterns = (lane_results.EXECUTED, lane_results.SWIFT_TESTING_RUN, lane_results.SWIFT_TESTING_SKIP,
                 lane_results.RAN, lane_results.PYTEST_SUMMARY, lane_results.CARGO_TEST_RESULT,
-                lane_results.UNMEASURED_TEST, KEPT_XCODE_TOTAL, XCTEST_FAILED, SWIFT_TESTING_FAILED, UNITTEST_FAILED,
-                PYTEST_FAILED)
+                lane_results.UNMEASURED_TEST, *(pattern for pattern, _ in plugins.LOG_TOTALS), XCTEST_FAILED,
+                SWIFT_TESTING_FAILED, UNITTEST_FAILED, PYTEST_FAILED)
     text = lane_results.set_apart(text)[0]
     return [line for line in text.splitlines() if any(pattern.search(line) for pattern in patterns)]
 
@@ -347,27 +340,6 @@ def recorded_counts(kept):
     if not bundles: return None
     total = {key: sum(bundle.get(key) or 0 for bundle in bundles) for key in ("passed", "failed", "skipped")}
     return {**total, "unmeasured": 0, "ran": total["passed"] + total["failed"]} if any(total.values()) else None
-
-
-def device_counts(results):
-    """The counts of the per-device results qk simulator-tests keeps under results/simulator-tests/KIND.json, summed over
-    the devices, or None when none holds a test: a lane's log can quote only the end of one device's log, and a passing
-    run leaves no failure record (vocaro/queuekeeper#548). Each record's tests have an outcome."""
-    total, found = {"passed": 0, "failed": 0, "skipped": 0, "unmeasured": 0}, False
-    for path in sorted(results.rglob("simulator-tests/*.json")) if results.is_dir() else ():
-        try: record = json.loads(path.read_text())
-        except (OSError, ValueError): continue
-        tests = record.get("tests") if isinstance(record, dict) else None
-        if not isinstance(tests, list): continue
-        for test in tests:
-            outcome = test.get("outcome") if isinstance(test, dict) else None
-            if outcome in ("passed", "expected failure"): total["passed"] += 1
-            elif outcome in total: total[outcome] += 1
-            elif isinstance(outcome, str): total["unmeasured"] += 1
-            else: continue
-            found = True
-    if not found: return None
-    return {**total, "ran": total["passed"] + total["failed"]}
 
 
 def said_tests(found, unmeasured, absent=()):
@@ -743,13 +715,13 @@ class Report:
             # Where records count, a lane without them is filled in from its own kept device results alone.
             for name in (texts if live and self.group is not None else ()):
                 if measures[name].records: continue
-                kept_there = device_counts(own[name])
+                kept_there = plugins.kept_counts(own[name])
                 if kept_there and (parts[name] is None or kept_there["ran"] > parts[name]["ran"]): parts[name] = kept_there
             present = [part for part in parts.values() if part]
             found = combined(present, status if known else None)
             # A log that quotes the end of one device's log leaves the other devices out and may not tell failed from
             # passed; the devices' kept results hold every test (vocaro/queuekeeper#548).
-            devices = None if live else device_counts(directory / "results")
+            devices = None if live else plugins.kept_counts(directory / "results")
             if devices and (found is None or devices["ran"] > found["ran"]
                             or (self.group is None and not found["failed"] and devices["failed"])): found = devices
             found = found or (None if live else recorded_counts(kept))

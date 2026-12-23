@@ -110,6 +110,40 @@ def keep(log, bundle, name, status, results=None, out=print, *, activity_prefixe
     return lane_results.UNMEASURED if unread is not None else 0
 
 
+def stated_total(match):
+    passed, failed, skipped, expected, unmeasured = map(int, match.groups())
+    return {"passed": passed + expected, "failed": failed, "skipped": skipped, "unmeasured": unmeasured}
+
+
+# The totals line `lines` prints for one run, and how to count it (queuekeeper.plugins.LOG_TOTALS). A script that calls
+# qk results keep can run each device in a separate xcodebuild, so these include every device whether or not the lane's
+# script echoed xcodebuild's own totals.
+LOG_TOTAL = (re.compile(r"^\S[^\n]*: (\d+) passed, (\d+) failed, (\d+) skipped, "
+                        r"(\d+) expected failure, (\d+) unmeasured \(xcodebuild status \-?\d+\)$", re.M), stated_total)
+
+
+def counts(results):
+    """The outcomes of the tests in the per-device records `kept` wrote at any depth of results, a run's results folder,
+    or None when none holds a test (queuekeeper.plugins.KEPT_COUNTS): a lane's log can quote only the end of one
+    device's log, and a passing run leaves no failure record (vocaro/queuekeeper#548). It takes a record from any
+    command and any version that kept one with a list of tests, each with an outcome."""
+    total, found = dict.fromkeys(("passed", "failed", "skipped", "unmeasured"), 0), False
+    results = Path(results)
+    for path in sorted(results.rglob(f"{matrix.KEPT}/*.json")) if results.is_dir() else ():
+        try: record = json.loads(path.read_text())
+        except (OSError, ValueError): continue
+        tests = record.get("tests") if isinstance(record, dict) else None
+        if not isinstance(tests, list): continue
+        for test in tests:
+            outcome = test.get("outcome") if isinstance(test, dict) else None
+            if outcome in ("passed", "expected failure"): total["passed"] += 1
+            elif outcome in total: total[outcome] += 1
+            elif isinstance(outcome, str): total["unmeasured"] += 1
+            else: continue
+            found = True
+    return total if found else None
+
+
 def rate(part, whole):
     return f"{100 * part / whole:.0f}%" if whole else "no rate"
 

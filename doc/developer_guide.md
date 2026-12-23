@@ -740,9 +740,21 @@ together: `counted`, `unmeasured`, `gaps` and `totals`.
 | What the results folder holds | What is counted |
 |---|---|
 | Records | Their counts, plus what the log counts once each `echoed` line is taken out, so that another runner in the same lane still counts. With `wholeLane`, their counts alone |
-| No record | The log alone (`lane_results`), with the per-device results and failure records as before: older runs, a tool run directly, and projects with no platform plugin |
+| No record | The log alone (`lane_results`), with a plugin's per-device results and the failure records: older runs, a tool run directly, and projects with no platform plugin |
 
 A test the log itself reports unmeasured leaves the run unmeasured, record or none.
+
+**Per-device results.** A lane with no record may still hold results that a plugin kept in its
+results folder, such as those of `qk results keep`, which writes no record, or a run by an older
+toolkit. Their layout is the plugin's alone: `plugins.KEPT_COUNTS` readers return their `passed`,
+`failed`, `skipped` and `unmeasured` tests, and `qk run`'s summary takes these where they hold more
+than the log tells (`plugins.kept_counts`). The Apple plugin's reader is `run_results.counts`. A
+project that does not load the plugin that kept the files does not read them: its summary counts
+from the log and the failure records alone, and says when it has no counts. A totals line a plugin's runner prints,
+such as `qk results keep`'s, is read the same way, through `plugins.LOG_TOTALS`. That arises only where
+a lane starts Queuekeeper for another project, whose results come up into this one's, since the
+commands that keep such files come with the plugin.
+`tests/architecture/test_kept_results_layout.py` keeps the layout out of the core.
 
 **Partial evidence.** A run whose command ended 0 is unmeasured (exit 3), never passed, when a
 record of the lane's own is incomplete, counts or names an unmeasured or a failed test, or cannot be
@@ -1535,7 +1547,11 @@ events, and goes on to later entries. Newly arrived entries have their own retry
   and without the batch, within `START_LIMIT` (60 s). If only the batch breaks it, the batch is
   bisected; otherwise the queue holds for a session.
 - **A system process's crash.** `cli.system_crashed` asks `plugins.SYSTEM_CRASHES` whether a failed
-  lane failed only because a simulator's system process crashed. The Apple plugin
+  lane failed only because a device's system process crashed. A reader names the device as `device`,
+  its identifier, and `deviceKind`, such as `simulator`. `plugins.with_device` reads those, or the
+  `simulator` alone that receipts, queue entries and journals held before, and keeps `simulator`
+  beside them for a simulator, which is all a queue worker from before reads. Such a worker treats a
+  crash on another kind of device as any fault of the Mac's. The Apple plugin
   (`queuekeeper_apple.system_crash`) answers when every failure the kept results, failure records and
   log name is XCTest's `Critical process SpringBoard|backboardd crashed` and a crash report of that
   process names the simulator's UDID and was captured inside the run; or one names another simulator and the
@@ -4846,7 +4862,7 @@ fault in its gate lane receipt. A missing value leaves the cause unknown.
 | `gate.ended` | A lane of a gate ended | `lane`, `round`, `role`, `status` (an exit status, `withdrawn` or `canceled`), `log`, `mac`, `seconds` |
 | `gate.stuck` | A gate's wait for admission is held up by dead entries | `lane`, `role`, `why`, `waitingSince` |
 | `gate.screen-locked` | A lane ended unmeasured behind a screen that locked (`Worker.no_verdict`), which `qk queue doctor` counts (`screen_hints`) | `lane`, `reading`, `declared` (whether the lane says `unlockedScreen`) |
-| `gate.system-crash` | A gate lane failed only because a simulator's system process crashed | `lane`, `commit`, `process`, `simulator`, `report`, `mac`, `entries`, `again` (a second at that commit, which holds) |
+| `gate.system-crash` | A gate lane failed only because a device's system process crashed | `lane`, `commit`, `process`, `device`, `deviceKind`, `simulator` (for a simulator), `report`, `mac`, `entries`, `again` (a second at that commit, which holds) |
 | `batch.passed` | A batch's lanes passed, before its push | `head`, `base`, `entries`, and for an ordinary round `roundSeconds`, `workload` and `mac` |
 | `batch.pushed` | A batch was pushed to `main`, or a push without an answer was found there (`reconciled`) | `head`, `base`, `entries`, `ungated`, `reconciled` |
 | `test.flaky` | A failed test passed alone | `test`, `commit`, `issue`, `landed`, `entries` |

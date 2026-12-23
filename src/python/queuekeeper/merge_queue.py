@@ -3707,8 +3707,9 @@ def describe(entry):
                  f"{len(flake['rerunLogs'])} times"
                  + (f"; {flake['issue']}" if flake.get("issue") else f"; not on the tracker: {flake.get('trackerError')}"))
     for crash in entry.get("systemCrashes", []):
+        crash = plugins.with_device(crash) or crash
         line += (f"\n         system crash: {crash.get('lane')} at {str(crash.get('commit'))[:12]}: "
-                 f"{crash.get('process')} crashed on the simulator {crash.get('simulator')} on {crash.get('mac')}; "
+                 f"{crash.get('process')} crashed on the {crash.get('deviceKind')} {crash.get('device')} on {crash.get('mac')}; "
                  f"{crash.get('report')}")
     if entry.get("why"): line += f"\n         {entry['why']}"
     if entry.get("removedWhy"): line += f"\n         removed: {entry['removedWhy']}"
@@ -5280,7 +5281,7 @@ def gate_system_crash(dispatch, lane_log, head, began):
     """The system process crash this gate's terminal lane receipt says was all that failed the lane
     (cli.system_crashed), or None (vocaro/queuekeeper#12)."""
     crash = (gate_fault_receipt(dispatch, lane_log, head, began) or {}).get("systemCrash")
-    return crash if isinstance(crash, dict) and crash.get("process") and crash.get("simulator") else None
+    return plugins.with_device(crash) if isinstance(crash, dict) and crash.get("process") else None
 
 
 class Alone(NamedTuple):
@@ -9385,7 +9386,7 @@ class Worker:
         return NO_VERDICT_OUTCOME
 
     def system_crash(self, config, applied, log, runner, lane, commit, crash):
-        """What becomes of applied after lane, gating commit, failed only because a simulator's system process crashed,
+        """What becomes of applied after lane, gating commit, failed only because a device's system process crashed,
         which a crash report corroborates (cli.system_crashed): the occurrence is kept in each entry's systemCrashes
         and the journal; the first for this lane and commit gates again once the Mac settles, outside
         queue.noVerdictRuns, and a second holds the queue for a session (the owner's decision, vocaro/queuekeeper#12).
@@ -9397,7 +9398,8 @@ class Worker:
             tree = git(runner.checkout, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}").stdout.strip()
         except (OSError, subprocess.SubprocessError):
             tree = ""
-        occurrence = {"lane": lane, "commit": commit, "tree": tree or commit, "process": crash["process"], "simulator": crash["simulator"],
+        occurrence = {"lane": lane, "commit": commit, "tree": tree or commit, "process": crash["process"],
+                      **{key: crash[key] for key in ("device", "deviceKind", "simulator") if key in crash},
                       "report": crash.get("report"), "captured": crash.get("captured"), "tests": crash.get("tests"),
                       "mac": where, "log": str(log), "at": time.time()}
         earlier = []
@@ -9409,28 +9411,32 @@ class Worker:
                     earlier.append(seen)
             queue.record(entry, systemCrashes=current.get("systemCrashes", []) + [occurrence])
         queue.emit("gate.system-crash", lane=lane, commit=commit, process=crash["process"],
-                   simulator=crash["simulator"], report=crash.get("report"), mac=where,
+                   device=crash["device"], deviceKind=crash["deviceKind"], simulator=crash.get("simulator"),
+                   report=crash.get("report"), mac=where,
                    entries=[entry["id"] for entry in applied], again=bool(earlier) or None)
+        kind = crash["deviceKind"]
+        a_device = f"{'an' if kind[:1] in 'aeiou' else 'a'} {kind}"
         def said(seen):
-            return (f"{seen['process']} on the simulator {seen['simulator']} on {seen.get('mac')} at "
+            seen = plugins.with_device(seen) or seen
+            return (f"{seen['process']} on the {seen.get('deviceKind')} {seen.get('device')} on {seen.get('mac')} at "
                     f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(seen.get('at') or 0))}, crash report "
                     f"{seen.get('report')}, log {seen.get('log')}")
         if earlier:
             self.reset_no_verdict()
-            queue.hold(worded(SESSION, f"{lane} failed at {commit[:12]} only because a simulator's system process "
+            queue.hold(worded(SESSION, f"{lane} failed at {commit[:12]} only because {a_device}'s system process "
                                        "crashed, a second time for that lane and commit, the same changes on the same "
                                        f"main: first {said(earlier[-1])}; "
                                        f"then {said(occurrence)}. A commit gates again only once after such a crash, "
-                                       "and no entry is sent back: read the crash reports for why the simulator's "
+                                       f"and no entry is sent back: read the crash reports for why the {kind}'s "
                                        "process crashes, such as the Mac's load or a change that crashes it, fix or "
                                        f"rule that out, then resume the queue; see {log}"))
             return NO_VERDICT_OUTCOME
-        self.say(f"no verdict: {lane} failed{runner.ran_where} only because the simulator {crash['simulator']}'s "
+        self.say(f"no verdict: {lane} failed{runner.ran_where} only because the {kind} {crash['device']}'s "
                  f"{crash['process']} crashed, which its crash report {crash.get('report')} corroborates; it gates "
                  f"again once the Mac settles, and a second such crash at {commit[:12]} holds the queue")
         busy = self.settle("the lanes run", macs=lambda: self.retry_macs(config, runner))
         if busy:
-            return self.send_back_no_verdict(applied, log, f"{lane} failed only because a simulator's "
+            return self.send_back_no_verdict(applied, log, f"{lane} failed only because {a_device}'s "
                                              f"{crash['process']} crashed, and {busy}", runner, failureKind="host")
         return NO_VERDICT_OUTCOME
 

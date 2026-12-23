@@ -46,8 +46,18 @@ SANDBOX_NESTED = []
 # The result comes from what the lane's commands left in its results folder. The Apple plugin names a build plan
 # that kept a Metal Toolchain mount macOS has since replaced (vocaro/queuekeeper#281).
 HOST_FAULTS = []
-# Each (results, log, began, ended) -> what shows that a lane's failed run failed only because a simulator's system
-# process crashed, or None: {"words", "process", "simulator", "report", "captured", "tests"}, from its results folder,
+# Each (results) -> {"passed", "failed", "skipped", "unmeasured"}, the tests in the per-device results a plugin keeps at
+# any depth of a run's results folder, or None when those hold none; an expected failure counts as passed. The files'
+# layout is the plugin's alone, and qk run counts from them what no lane-result record states (kept_counts). The Apple
+# plugin reads what qk simulator-tests and qk results keep leave (vocaro/queuekeeper#648).
+KEPT_COUNTS = []
+# Each (pattern, read): a compiled pattern of a line a plugin's runner prints that states one run's totals, and
+# read(match) -> {"passed", "failed", "skipped", "unmeasured"}, an expected failure counted as passed. Where a log
+# holds such lines, their sum is its count (log_totals). The Apple plugin reads qk results keep's.
+LOG_TOTALS = []
+# Each (results, log, began, ended) -> what shows that a lane's failed run failed only because a device's system
+# process crashed, or None: {"words", "process", "device", "deviceKind", "report", "captured", "tests"}, device being
+# its identifier and deviceKind the word for it, such as "simulator" (with_device). It reads the run's results folder,
 # its log's text and its command's start and end, epoch times. The run ends unmeasured, and the merge queue gates it
 # again once, holding the queue when it happens again at the same commit (system_crash). The Apple plugin reads
 # XCTest's "Critical process SpringBoard crashed" and the simulator's crash report (vocaro/queuekeeper#12).
@@ -380,6 +390,44 @@ def host_fault(results):
         except Exception: continue
         if words: return words
     return None
+
+
+def kept_counts(results):
+    """The sum of what each plugin counts in the per-device results in a run's results folder (KEPT_COUNTS), with "ran",
+    those that passed or failed, or None when none counts a test, as without a plugin that keeps any. A reader that
+    cannot read raises nothing here."""
+    total = dict.fromkeys(("passed", "failed", "skipped", "unmeasured"), 0)
+    counted = False
+    for counts in KEPT_COUNTS:
+        try:
+            found = counts(results)
+            if found is None: continue
+            total = {key: total[key] + found[key] for key in total}
+        except Exception: continue
+        counted = True
+    return {**total, "ran": total["passed"] + total["failed"]} if counted else None
+
+
+def log_totals(text):
+    """The sum of the totals plugins' lines in text state (LOG_TOTALS), with "ran", those that passed or failed, or
+    None without such a line."""
+    stated = [read(match) for pattern, read in LOG_TOTALS for match in pattern.finditer(text)]
+    if not stated: return None
+    total = {key: sum(each[key] for each in stated) for key in ("passed", "failed", "skipped", "unmeasured")}
+    return {**total, "ran": total["passed"] + total["failed"]}
+
+
+def with_device(crash):
+    """A system crash (SYSTEM_CRASHES), as a plugin gives it or a receipt, a queue entry or the journal keeps it, with
+    the device it names as "device" and "deviceKind", or None when it names none. Before vocaro/queuekeeper#648 it
+    named a simulator alone, as "simulator", which is still read, and still kept for a simulator so that a queue worker
+    or reader from before then knows the crash."""
+    if crash.get("device"): device, kind = crash["device"], crash.get("deviceKind") or "device"
+    elif crash.get("simulator"): device, kind = crash["simulator"], "simulator"
+    else: return None
+    named = {**crash, "device": device, "deviceKind": kind}
+    if kind == "simulator": named["simulator"] = device
+    return named
 
 
 def system_crash(results, log, began, ended):

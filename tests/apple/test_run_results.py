@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, lane_record, lane_report, lane_results, parallel, processes, remote
+from queuekeeper import cli, lane_record, lane_report, lane_results, parallel, plugins, processes, remote
 from queuekeeper_apple import run_results
 from queuekeeper_apple.simulators import matrix
 from queuekeeper_mobile import results as mobile_results, runner
@@ -627,6 +627,102 @@ class KeepTests(unittest.TestCase):
         self.assertIn("UNMEASURED iPad: no test's outcome is known, whatever xcodebuild's status 0 says: no result bundle at x\n", out.getvalue())
         self.assertRegex(out.getvalue(), r"damaged\.json could not be read")
 
+
+
+def outcomes(*each):
+    return [{"test": f"T/test{number}()", "outcome": outcome} for number, outcome in enumerate(each)]
+
+
+class KeptCounts(unittest.TestCase):
+    """qk run's summary counts what this plugin reads of the per-device results, for a run with no lane-result record
+    (vocaro/queuekeeper#548 and vocaro/queuekeeper#648)."""
+
+    TEN = outcomes("failed", "failed", "skipped", *["passed"] * 7)
+    # The end of one device's log, as an unsharded run quotes it: it leaves the other device out.
+    TAIL = "FAIL iPad: Executed 10 tests, 1 skipped, 2 failed in 3s; log: x\n"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name)
+        (self.directory / "results").mkdir()
+
+    def write(self, path, value):
+        path = self.directory / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value if isinstance(value, str) else json.dumps(value))
+
+    def device(self, name, tests, within=""):
+        self.write(f"results/{within}simulator-tests/{name}.json", {"run": name, "tests": tests})
+
+    def said(self, log="built\n", status=0, group=None):
+        report = lane_report.Report()
+        report.root, report.lane, report.group = self.directory, "ui", group and list(group)
+        if group:
+            for member, text in group.items(): self.write(f"lanes/{member}.log", text)
+        else:
+            self.write("run.log", log)
+        with patch.object(lane_report.remote, "dispatch", return_value=(self.directory, "worker")), \
+                patch.object(plugins, "KEPT_COUNTS", [run_results.counts]):
+            return next(line for line in report.lines(status, None) if line.startswith("  tests: "))[len("  tests: "):]
+
+    def test_the_plugin_registers_its_readers(self):
+        self.assertIn(run_results.counts, plugins.KEPT_COUNTS)
+        self.assertIn(run_results.LOG_TOTAL, plugins.LOG_TOTALS)
+
+    def test_the_kept_totals_count_both_devices_even_when_only_one_xctest_total_is_echoed(self):
+        iphone = "iPhone: 14 passed, 0 failed, 0 skipped, 0 expected failure, 0 unmeasured (xcodebuild status 0)"
+        ipad = "iPad: 13 passed, 1 failed, 0 skipped, 0 expected failure, 0 unmeasured (xcodebuild status 65)"
+        for raw in ("", "Test Suite 'All tests' passed at noon.\nExecuted 14 tests, with 0 failures\n",
+                    "PASS iPad: Executed 16 tests\n"):
+            with self.subTest(raw=raw):
+                counts = lane_report.counts(f"{raw}{iphone}\n{ipad}\n")
+                self.assertEqual((counts["passed"], counts["failed"], counts["ran"]), (27, 1, 28))
+        counts = lane_report.counts(
+            "iPad: 7 passed, 1 failed, 0 skipped, 0 expected failure, 0 unmeasured (xcodebuild status 65)\n"
+            "iPhone: 7 passed, 1 failed, 0 skipped, 0 expected failure, 0 unmeasured (xcodebuild status 65)\n"
+        )
+        self.assertEqual((counts["passed"], counts["failed"]), (14, 2))
+
+    def test_both_devices_count_though_the_log_quotes_one(self):
+        self.device("iPhone", self.TEN)
+        self.device("iPad", self.TEN)
+        self.assertEqual(self.said(self.TAIL, 1), "14 passed, 4 failed, 2 skipped, 0 unmeasured")
+
+    def test_a_log_with_no_totals_counts_from_the_devices(self):
+        self.device("iPhone", self.TEN[2:])
+        self.assertEqual(self.said(), "7 passed, 0 failed, 1 skipped, 0 unmeasured")
+
+    def test_a_log_that_counts_more_than_the_files_stands(self):
+        self.device("iPhone", outcomes("passed"))
+        self.assertEqual(self.said("Ran 30 tests in 1s\n\nOK\n"), "30 passed, 0 failed, 0 skipped, 0 unmeasured")
+
+    def test_an_older_toolkits_record_and_unreadable_ones(self):
+        self.device("a", outcomes("passed", "expected failure", "interrupted", "skipped") + ["junk", {"outcome": 3}])
+        self.device("b", outcomes("passed"), within="nested/ios/")
+        self.write("results/simulator-tests/bad.json", "{")
+        self.write("results/simulator-tests/series.json", {"runs": 3})
+        self.write("results/simulator-tests/list.json", [1])
+        self.assertEqual(run_results.counts(self.directory / "results"),
+                         {"passed": 3, "failed": 0, "skipped": 1, "unmeasured": 1})
+
+    def test_no_test_is_no_count(self):
+        self.assertIsNone(run_results.counts(self.directory / "absent"))
+        self.device("a", [])
+        self.assertIsNone(run_results.counts(self.directory / "results"))
+
+    def test_a_group_counts_each_members_files(self):
+        self.device("a", self.TEN, within="ios/")
+        self.device("a", outcomes("passed"), within="mac/")
+        self.assertEqual(self.said(status=1, group={"ios": self.TAIL, "mac": "built\n"}),
+                         "8 passed, 2 failed, 1 skipped, 0 unmeasured; no test counts from mac")
+
+    def test_a_group_member_without_a_record_counts_from_its_files_beside_one_with(self):
+        self.write("results/unit/lane-results/u.json", {
+            "schema": "queuekeeper.lane-result", "schemaVersion": 1, "producer": "p", "part": "u", "run": None,
+            "complete": True, "counts": {"passed": 5, "failed": 0, "skipped": 0, "unmeasured": 0}})
+        self.device("a", outcomes("passed", "passed", "skipped"), within="ios/")
+        self.assertEqual(self.said(group={"unit": "x\n", "ios": "built\n"}), "7 passed, 0 failed, 1 skipped, 0 unmeasured")
 
 if __name__ == "__main__":
     unittest.main()
