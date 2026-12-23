@@ -1015,6 +1015,14 @@ inputs a provisioning lane made. Older `../NAME-queue` checkouts move here by th
   with none, the device setup is refused naming the interpreter and that a retry cannot help
   (vocaro/queuekeeper#534). Which `PATH` the login shell had in a refused dispatch was not recorded; the
   intermittence is inferred to be a `PATH` that differs between shells.
+- **A lane `qk run` starts from a session's shell** takes its `PATH` from that shell, not the
+  interpreter `qk` runs under: from a Codex Desktop shell a direct gate met `/usr/bin/python3`, 3.9.6,
+  and exited 2 on a failed import (vocaro/queuekeeper#604). `cli.lane_path` puts the folder
+  `merge_queue.lane_python` gives a worker first on the `PATH` of a lane this Mac runs, only when the
+  `python3` found first is Apple's (`cli.APPLE_PYTHON`) and older than 3.14. It is narrower than the
+  worker's rule, which replaces any old `python3` outside an activated virtual environment: a direct
+  run leaves every other one, which someone installed or selected. It applies on whichever Mac runs
+  the lane, to the `PATH` the lane would get, its `toolchains` paths included, and not to `qk admit`.
 - **The copy the installed `qk` chose is no such setting.** `copies.explicit` tells it by
   `QUEUEKEEPER_COPY`, which names the same folder, and a worker started from one follows
   `origin/main` ([The copy `qk` runs](#the-copy-qk-runs)).

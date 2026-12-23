@@ -90,7 +90,11 @@ merging, to make `"direct-main"` work, unless the owner says to.
 - **macOS.** Queuekeeper reads macOS's load, memory-pressure and screen-lock state. It has not
   been ported to Linux or Windows.
 - **Python 3.14 or newer**, and no other Python packages. Apple's built-in `python3` is too old,
-  so install a current one, for example with Homebrew.
+  so install a current one, for example with Homebrew. A lane's bare `python3` comes from the `PATH`
+  of the shell that runs `qk run`. When that finds macOS's or Xcode's own first (`/usr/bin/python3`,
+  as in a Codex Desktop shell), and it is older than 3.14, the lane gets a supported `python3`
+  instead, and `qk run` says which. Any other `python3` on the `PATH`, such as a virtual environment's
+  or a version manager's, is the lane's as it is, and so is a Python that a command names by its path.
 - **Git**, and a repository that:
   - has a remote named `origin` you can push to without a prompt, and
   - lets Queuekeeper push to `main`, for its merge queue, unless the project keeps merging pull
