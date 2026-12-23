@@ -123,7 +123,7 @@ are evidence, not caches.
   keep the parser and schema consistent.
 - `src/python/queuekeeper/plugins.py`: plugin hooks. Keep platform behavior in its plugin;
   the core does not import plugins directly.
-- `src/python/queuekeeper/visibility/`: optional visibility features.
+- `src/python/queuekeeper/visibility/`: the switch that turns visibility features on and off; each feature is a plugin.
 - `plugins/visibility-dashboard/`: the dashboard. Its scripts only draw: judgments go in the core and
   wording in the dashboard's Python, never in a panel's JavaScript. See
   [Python decides, the page draws](doc/developer_guide.md#python-decides-the-page-draws).
