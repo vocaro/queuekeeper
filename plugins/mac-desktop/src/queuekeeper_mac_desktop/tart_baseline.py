@@ -21,6 +21,8 @@ from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tar
 
 
 FILES = ("config.json", "disk.img", "nvram.bin")
+# How long an attended runner stage waits for the operator to sign in to the guest, in seconds.
+DESKTOP_LOGIN_WAIT = 900
 SHA = re.compile(r"[0-9a-f]{64}")
 RESTORE_READER = '''import Foundation
 import Virtualization
@@ -1298,7 +1300,9 @@ else:
         desktop_status = None
         result = None
         try:
-            if plan.get("attendedDesktopStage"): self.show_desktop_password(name)
+            if plan.get("attendedDesktopStage"):
+                self.show_desktop_password(name)
+                self.announce("Queuekeeper: the V M is starting and needs you. Sign in as Q K test.")
             with self.running_guest(plan, name) as guest:
                 python = self.check_bootstrap(guest, plan, recipe)
                 installed = wire.call([installation["executable"], "exec", "-i", name, *python, "-c",
@@ -1386,26 +1390,37 @@ else:
             print(f"The qk-test password is in {tart_bootstrap.desktop_password_path(self.registry.path.parent, name)}",
                   file=sys.stderr)
 
+    def announce(self, message):
+        """Say a fixed sentence on this Mac, whose screen shows the guest. Nothing depends on it."""
+        try:
+            subprocess.run(["/usr/bin/say", message], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=15)
+        except (OSError, subprocess.SubprocessError): pass
+
     def attended_desktop_status(self, recipe, endpoint):
         # No login automation or permission prompts. Allow the operator a
         # bounded window in the guest, preserving unknown observations on
         # timeout. Every query is an independently authenticated challenge.
         # The service may not answer yet at the login window; a wrong answer
         # is still refused at once.
-        end = time.monotonic() + 300
+        started = time.monotonic()
+        remind = 120
         while True:
             if processes.requested():
                 raise GuestPrerequisiteUnavailable("attended desktop staging was canceled")
             try: status = tart_desktop_service.verify_guest(recipe, endpoint)
-            except tart_desktop_service.ServiceUnavailable:
-                if time.monotonic() >= end:
-                    raise GuestPrerequisiteUnavailable("protected desktop service did not answer during attended staging") from None
-                time.sleep(2)
-                continue
-            console = all(status.get(key) == "confirmed" for key in ("testConsole", "unlocked", "displayAwake"))
-            if (console and (recipe["desktop"]["mode"] != "books" or status.get("booksAccountMenu") in ("sign-in-shown", "sign-out-shown"))
-                    or time.monotonic() >= end):
-                return status
+            except tart_desktop_service.ServiceUnavailable: status = None
+            if status is not None:
+                console = all(status.get(key) == "confirmed" for key in ("testConsole", "unlocked", "displayAwake"))
+                if console and (recipe["desktop"]["mode"] != "books" or status.get("booksAccountMenu") in ("sign-in-shown", "sign-out-shown")):
+                    return status
+            waited = time.monotonic() - started
+            if waited >= DESKTOP_LOGIN_WAIT:
+                if status is not None: return status
+                raise GuestPrerequisiteUnavailable("nobody signed in to the guest in time, or its protected desktop service did not answer")
+            if waited >= remind:
+                remind += 300
+                self.announce("Queuekeeper: the V M is still waiting for you to sign in.")
             time.sleep(2)
 
     def qualify(self, plan, recipe, admission):

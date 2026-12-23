@@ -293,9 +293,11 @@ macOS 27 Swift developer tools, and the reviewed standalone Tart 2.43.0 layout.
 Queuekeeper compiles and ad-hoc signs a fixed native reader and boot helper with
 Apple's Virtualization entitlement. It uses the restored candidate's hardware
 model, machine identifier, NVRAM and raw disk and holds Tart's own configuration
-lock for the whole guest lifetime. It shares only the reviewed bootstrap
-materials read-only, with a disconnected link, no clipboard, no audio and no
-USB passthrough. The native first-boot API can provision the initial local
+lock for the whole guest lifetime. It shares the reviewed bootstrap
+materials read-only and one empty, private status folder that the guest can write,
+with a disconnected link, no clipboard, no audio and no USB passthrough.
+Queuekeeper reads only which of a few fixed file names appear in the status folder,
+never what they contain, and removes it after the boot. The native first-boot API can provision the initial local
 administrator only on the first boot after restore. New native setups automatically
 log into that initial administrator account. The standard test login stays attended,
 and SSH stays disabled. An attempted, changed or
@@ -308,11 +310,12 @@ requires prior installation and registration in the guest
 ([Service Management](https://developer.apple.com/documentation/servicemanagement/smappservice/register%28%29)),
 so it does not bootstrap itself from a pristine restore. A Virtualization view
 forwards input to the guest, but the framework does not expose the guest's
-logged-in account or focused Finder item to that view. The reviewed Finder
-launcher remains attended, followed by manual vendor licensing and consent.
-An unattended first-boot launcher would need a supported guest-side execution
-entry point with independent identity and starting-condition checks. Keep SSH
-disabled and the guest disconnected for this workflow.
+logged-in account or focused Finder item to that view. So the window opens the
+reviewed Finder launcher with keystrokes typed blind into the guest, and repeats
+them until the launcher answers through the status folder. The launcher and the
+installer make their own identity checks however they were opened. macOS permission
+prompts remain yours to answer. Keep SSH disabled and the guest disconnected for
+this workflow.
 
 Review the normal `--prepare-bootstrap CANDIDATE --plan` on the receiving Mac's
 console using `--host here`, then apply its exact plan ID. The plan identifies
@@ -324,8 +327,13 @@ Click **Reveal Password** to view the setup credential when needed, and
 the window loses focus, and can be revealed again until the guest shuts down.
 The reveal stays open while you click into the guest to enter it manually.
 New native setups use the disposable setup password `queuekeeper`. It is
-valid only during attended setup. Open the reviewed Finder launcher from
-**My Shared Files → bootstrap**. The installer turns automatic login off inside the
+valid only during attended setup. About a minute after the guest starts, the window
+opens the reviewed launcher by itself, and the launcher gives `sudo` the setup password.
+Leave the window in front and do not type in the guest meanwhile: the keystrokes stop
+while another window has the focus. The receiving Mac says aloud when it needs you: to
+click the window, to answer a permission prompt, or because the installer stopped. If it
+says that it could not open the installer, open **Install Queuekeeper CLI.command** from
+**My Shared Files → bootstrap** yourself. The installer turns automatic login off inside the
 guest and verifies the system status before proceeding. If it cannot verify Off,
 use guest System Settings → Users & Groups → Automatically log in as → Off and
 reopen the launcher. The installer also checks Off immediately before and after
@@ -351,7 +359,7 @@ Select the intended guest password field or Terminal prompt first. Use the U.S.
 or ABC keyboard layout in both the host and guest, with Caps Lock off and all
 modifiers released. Queuekeeper checks the host layout, the focused guest view,
 and the running VM during delivery. Virtualization does not identify the
-currently selected field inside the guest or confirm its received text. These
+currently selected field inside the guest or confirm its received text. These toolbar
 actions send only printable ASCII keystrokes to this guest view, never Return.
 For Type Password, wait for the completion status before pressing Return yourself.
 Terminal password prompts normally show no typed characters. Return and keypad Enter
@@ -426,8 +434,9 @@ It runs Xcode first launch, creates the separate standard `qk-test` account
 using the documented interactive password prompt with a generated secret,
 installs the reviewed RPC-only guest agent and daemon, and shuts down the guest
 on success. If macOS requests guest
-administration approval, review it personally. The installer reports a prompt,
-timeout, authentication or command failure without relaying the password dialogue.
+administration approval, review it personally. The installer waits up to 15 minutes
+for that answer and asks up to three times. It reports a prompt, timeout, authentication
+or command failure without relaying the password dialogue.
 
 New reviewed installers create private root-owned continuity checkpoints in the
 same disposable guest. If licensing or first launch was interrupted, double-click
@@ -440,16 +449,21 @@ before offering recovery. Select `1` and Return to continue, or `2` and Return
 to cancel. Completed licensing, extraction and Python installation are skipped
 after that checkpoint.
 
-If no standard account exists, choose whether to retry secure creation or cancel
+If creating the standard account was interrupted, reopen the launcher. The installer
+continues without a question: it creates the account if it is absent, or, if macOS had
+only partly created it, checks that it is the expected local standard account and sets its
+generated password. It does this only for an account that it recorded starting itself.
+
+Otherwise, if no standard account exists, choose whether to retry secure creation or cancel
 and create a separate **Standard** `qk-test` in guest **Users & Groups** with a
-known test-only password. If account creation partially succeeded, review that
+known test-only password. If a `qk-test` exists that the installer did not start, review that
 Standard account there and reset its guest-only password if necessary. Reopen the
 same launcher and choose to continue with the standard account; the installer
 checks its local UID, groups, identity and home and authenticates as that standard
 account before installing the RPC agent. A missing home is created only for the
 positively identified account. If macOS asks whether Terminal may administer users,
-review that guest-only permission prompt yourself; the automation waits up to five
-minutes, never grants consent and never retries automatically. A changed account,
+review that guest-only permission prompt yourself; the automation never grants
+consent. A changed account,
 conflicting RPC artifact, missing or mismatched checkpoint refuses. An interrupted
 installer interrupted before the completed archive-install checkpoint cannot prove
 its toolchain materials were installed; inspect it or restore a new candidate. A completed checkpoint asks the operator to
@@ -752,7 +766,7 @@ history binds the pair along with the approved Tart agent and other tools.
 
 For `provisioned-desktop`, apply the reviewed bootstrap plan on the receiver's
 desktop, there or [from another Mac](#starting-an-attended-step-from-another-mac). The same native guest window provisions the synthetic local
-administrator. Open **Install Queuekeeper CLI.command** in the guest's
+administrator and opens **Install Queuekeeper CLI.command** from the guest's
 read-only bootstrap share. Its desktop variant pins both service files in
 addition to the tools and installs the protected broker with the approved
 Python executable after authenticating the standard account. Queuekeeper
@@ -773,8 +787,9 @@ profile also uses the receiver's desktop, and can be
 with a visible window, the isolated data link and no host clipboard, audio,
 USB or shared folders. Log in to the dedicated `qk-test` with the
 password that the command shows in its Terminal window just before the guest starts.
+The receiving Mac says aloud when the guest starts, and again while it waits for you.
 For Books, open the system Books app within that synthetic login if
-requested for the read-only diagnostic. The protected broker waits up to five
+requested for the read-only diagnostic. Queuekeeper waits up to 15
 minutes for scoped console observations and, where available, the Books Account
 menu indicator. It reports `desktopStartingConditions` and sanitized
 `desktopDiagnostics` even if fresh-provisioning subsequently refuses. This

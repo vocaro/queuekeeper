@@ -88,6 +88,8 @@ private struct GuestKey: Equatable {
 private struct GuestEdge {
     // IOKit IOLLEvent.h: NX_DEVICELSHIFTKEYMASK identifies the left Shift key.
     static let leftShift = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | 0x00000002)
+    // NX_DEVICELCMDKEYMASK, likewise for the left Command key.
+    static let leftCommand = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x00000008)
     let type: NSEvent.EventType
     let code: UInt16
     let flags: NSEvent.ModifierFlags
@@ -102,10 +104,71 @@ private struct GuestEdge {
 
     var release: GuestEdge? {
         if type == .keyDown { return GuestEdge(type: .keyUp, code: code, flags: flags, text: text) }
-        if type == .flagsChanged && flags.contains(.shift) {
-            return GuestEdge(type: .flagsChanged, code: code, flags: [], text: "")
+        for (key, own) in [(UInt16(56), GuestEdge.leftShift), (UInt16(55), GuestEdge.leftCommand)]
+            where type == .flagsChanged && code == key && flags.contains(own) {
+            return GuestEdge(type: .flagsChanged, code: code, flags: flags.subtracting(own), text: "")
         }
         return nil
+    }
+}
+
+// How the window opens the reviewed launcher by itself. The framework reports
+// nothing about the guest's screen, so these are typed blind and repeated until
+// the launcher answers through the status folder. No step types a credential.
+private enum LaunchStep {
+    case keys([GuestEdge])
+    case pause(Int)
+
+    static let attempts = 20
+    static let launcher = "/Volumes/My Shared Files/bootstrap/Install Queuekeeper CLI.command"
+
+    static func press(_ code: UInt16, _ text: String, command: Bool = false, shift: Bool = false) -> LaunchStep {
+        var edges: [GuestEdge] = []
+        var flags: NSEvent.ModifierFlags = []
+        if command { flags.formUnion(GuestEdge.leftCommand); edges.append(GuestEdge(type: .flagsChanged, code: 55, flags: flags, text: "")) }
+        if shift { flags.formUnion(GuestEdge.leftShift); edges.append(GuestEdge(type: .flagsChanged, code: 56, flags: flags, text: "")) }
+        edges.append(GuestEdge(type: .keyDown, code: code, flags: flags, text: text))
+        edges.append(GuestEdge(type: .keyUp, code: code, flags: flags, text: text))
+        for edge in edges.reversed() where edge.type == .flagsChanged { if let release = edge.release { edges.append(release) } }
+        return .keys(edges)
+    }
+
+    static func type(_ text: String) -> LaunchStep { .keys((GuestKey.prepare(text) ?? []).flatMap(\.edges)) }
+
+    // Finder's Go to Folder first, as it needs no search index; then Spotlight
+    // and Terminal, for a guest whose Finder is not in front.
+    static func plan(_ attempt: Int) -> [LaunchStep] {
+        let escape = press(53, "\u{1b}"), enter = press(36, "\r")
+        if attempt.isMultiple(of: 2) {
+            return [escape, .pause(500), press(5, "g", command: true, shift: true), .pause(2000),
+                    type(launcher), .pause(1500), enter, .pause(2500), press(31, "o", command: true)]
+        }
+        return [escape, .pause(500), press(49, " ", command: true), .pause(2000), type("Terminal"), .pause(2500),
+                enter, .pause(6000), type("open \"" + launcher + "\""), .pause(500), enter]
+    }
+}
+
+// Facts the guest leaves in its status folder. Only these names and when they
+// were written count; nothing the guest wrote is read or shown.
+private struct SetupSignals {
+    enum Fact: String, CaseIterable { case launched, consent, working, refused, finished }
+    let directory: URL
+    private var seen: [Fact: timespec] = [:]
+
+    init(_ directory: URL) { self.directory = directory }
+
+    mutating func poll() -> [Fact] {
+        var fresh: [(Fact, timespec)] = []
+        for fact in Fact.allCases {
+            var info = stat()
+            guard lstat(directory.appendingPathComponent(fact.rawValue).path, &info) == 0,
+                  (info.st_mode & S_IFMT) == S_IFREG else { continue }
+            let written = info.st_mtimespec
+            if let last = seen[fact], last.tv_sec == written.tv_sec, last.tv_nsec == written.tv_nsec { continue }
+            seen[fact] = written
+            fresh.append((fact, written))
+        }
+        return fresh.sorted { ($0.1.tv_sec, $0.1.tv_nsec) < ($1.1.tv_sec, $1.1.tv_nsec) }.map(\.0)
     }
 }
 
@@ -532,6 +595,10 @@ private final class ConfigurationLock {
 private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate, VZVirtualMachineDelegate {
     private let directory: URL
     private let materials: URL
+    private var signals: SetupSignals
+    private var launcherAnswered = false
+    private var waitingForConsent: TimeInterval?
+    private var speech: Process?
     private var configurationLock: ConfigurationLock?
     private var networkPeer: FileHandle?
     private var machine: VZVirtualMachine?
@@ -541,13 +608,14 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var typingTask: Task<Void, Never>?
     private var copyTask: Task<Void, Never>?
     private var copyToken: UUID?
-    private var signals: [DispatchSourceSignal] = []
+    private var interruptions: [DispatchSourceSignal] = []
     private var startRequested = false
     private var interrupted = false
 
-    init(directory: URL, materials: URL) {
+    init(directory: URL, materials: URL, status: URL) {
         self.directory = directory
         self.materials = materials
+        signals = SetupSignals(status)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -556,7 +624,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler { [weak self] in self?.interruption() }
             source.resume()
-            signals.append(source)
+            interruptions.append(source)
         }
         Task { @MainActor in
             do { try await boot() }
@@ -630,7 +698,10 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         ethernet.attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: attachment)
         settings.networkDevices = [ethernet]
         let share = VZVirtioFileSystemDeviceConfiguration(tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag)
-        share.share = VZMultipleDirectoryShare(directories: ["bootstrap": VZSharedDirectory(url: materials, readOnly: true)])
+        // The status folder is empty, private to this boot and the guest's only
+        // writable share. The reviewed materials stay read-only.
+        share.share = VZMultipleDirectoryShare(directories: ["bootstrap": VZSharedDirectory(url: materials, readOnly: true),
+                                                             "status": VZSharedDirectory(url: signals.directory, readOnly: false)])
         settings.directorySharingDevices = [share]
         // No clipboard, USB passthrough, audio, connected networking or extra disks.
         try settings.validate()
@@ -685,12 +756,118 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         guestWindow.center()
         guestWindow.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        _ = guestWindow.makeFirstResponder(view)
         window = guestWindow
         guard !interrupted else { finish(2); return }
         let options = try initialGuestOptions(password: password)
         startRequested = true
         try await vm.start(options: options)
-        if interrupted { interruption() }
+        if interrupted { interruption(); return }
+        Task { @MainActor [weak self] in await self?.followGuest() }
+        Task { @MainActor [weak self] in await self?.openInstaller() }
+    }
+
+    // Fixed sentences only, on the Mac whose screen shows the guest.
+    private func announce(_ message: String) {
+        speech?.terminate()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        process.arguments = [message]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        speech = (try? process.run()) == nil ? nil : process
+    }
+
+    private func followGuest() async {
+        while !interrupted, !Task.isCancelled {
+            for fact in signals.poll() {
+                if fact == .launched && !launcherAnswered {
+                    launcherAnswered = true
+                    typingTask?.cancel()
+                }
+                waitingForConsent = fact == .consent ? ProcessInfo.processInfo.systemUptime + 20 : nil
+                switch fact {
+                case .launched, .working: typingStatus("The installer is running. Nothing to do for now.")
+                case .consent: typingStatus("Creating the test account. If macOS asks about Terminal, click Allow.")
+                case .refused:
+                    typingStatus("The installer stopped. Read its message in guest Terminal.")
+                    announce("Queuekeeper: the V M setup stopped and needs you.")
+                case .finished: typingStatus("Setup is finished. The guest is shutting down.")
+                }
+            }
+            // Account creation takes seconds unless macOS is asking something.
+            if let due = waitingForConsent, ProcessInfo.processInfo.systemUptime >= due {
+                waitingForConsent = ProcessInfo.processInfo.systemUptime + 180
+                announce("Queuekeeper: the V M setup is waiting for you. If the V M shows a permission question, click Allow.")
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private func openInstaller() async {
+        typingStatus("Starting the guest. The installer opens by itself; no typing is needed.")
+        try? await Task.sleep(for: .seconds(60))
+        var blocked = 0
+        var attempt = 0
+        while !launcherAnswered, !interrupted, attempt < LaunchStep.attempts {
+            guard typingTask == nil, copyTask == nil, let view = guestView, let window, let vm = machine,
+                  typingAllowed(view, window, vm) else {
+                blocked += 1
+                if blocked == 30 {
+                    typingStatus("Click the guest, use a US or ABC keyboard and release modifiers, so the installer can open.")
+                    announce("Queuekeeper: click the V M window so that setup can continue.")
+                }
+                try? await Task.sleep(for: .seconds(1))
+                continue
+            }
+            blocked = 0
+            typingStatus("Opening the installer (attempt \(attempt + 1)). Please do not type in the guest.")
+            let steps = LaunchStep.plan(attempt)
+            let task = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.typingTask = nil }
+                for step in steps {
+                    switch step {
+                    case .pause(let milliseconds):
+                        guard (try? await Task.sleep(for: .milliseconds(milliseconds))) != nil else { return }
+                    case .keys(let edges):
+                        guard await self.deliver(edges, to: view, in: window, of: vm, pace: 25) else { return }
+                    }
+                }
+            }
+            typingTask = task
+            await task.value
+            attempt += 1
+            // The launcher answers before it does anything else.
+            for _ in 0..<30 where !launcherAnswered && !interrupted { try? await Task.sleep(for: .seconds(1)) }
+        }
+        if !launcherAnswered && !interrupted {
+            typingStatus("Open My Shared Files, bootstrap, Install Queuekeeper CLI in the guest's Finder.")
+            announce("Queuekeeper: the V M setup could not open its installer. Please open it yourself.")
+        }
+    }
+
+    // Deliver to one live, focused guest view, and release whatever is still
+    // pressed there however it ends. Never send text to another VM or window.
+    private func deliver(_ edges: [GuestEdge], to view: AttendedGuestView, in window: GuestWindow,
+                         of vm: VZVirtualMachine, pace: Int) async -> Bool {
+        var pressed = GuestPressedKeys()
+        defer {
+            if guestView === view, machine === vm, self.window === window, view.window === window,
+               view.virtualMachine === vm, vm.state == .running {
+                for release in pressed.releases.reversed() {
+                    if let event = release.event(windowNumber: window.windowNumber) { view.deliver([event]) }
+                }
+            }
+        }
+        for edge in edges {
+            guard !Task.isCancelled, typingAllowed(view, window, vm),
+                  let event = edge.event(windowNumber: window.windowNumber) else { return false }
+            view.deliver([event])
+            pressed.delivered(edge)
+            guard (try? await Task.sleep(for: .milliseconds(pace))) != nil else { return false }
+        }
+        return true
     }
 
     private func supportedKeyboard() -> Bool {
@@ -741,30 +918,14 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
         typingStatus(passwordTyping ? "Typing password… wait before pressing Return." : "Typing into the focused guest view; check the destination.")
         typingTask = Task { @MainActor [weak self, weak view, weak window, weak vm] in
             guard let self else { return }
-            var pressed = GuestPressedKeys()
             defer {
-                // Even if host focus moved, release only in the original live
-                // guest view. Never send text to a different VM or window.
-                if let view, let window, let vm, self.guestView === view,
-                   self.machine === vm, self.window === window, view.window === window,
-                   view.virtualMachine === vm, vm.state == .running {
-                    for release in pressed.releases.reversed() {
-                        if let event = release.event(windowNumber: window.windowNumber) { view.deliver([event]) }
-                    }
-                }
                 view?.passwordTyping = false
                 self.typingTask = nil
             }
-            for edge in edges {
-                guard !Task.isCancelled, let view, let window, let vm,
-                      self.typingAllowed(view, window, vm), let event = edge.event(windowNumber: window.windowNumber) else {
-                    self.typingStatus("Typing stopped; inspect the guest field before continuing.")
-                    return
-                }
-                view.deliver([event])
-                pressed.delivered(edge)
-                do { try await Task.sleep(for: .milliseconds(passwordTyping ? 50 : 25)) }
-                catch { self.typingStatus("Typing stopped; inspect the guest field before continuing."); return }
+            guard let view, let window, let vm,
+                  await self.deliver(edges, to: view, in: window, of: vm, pace: passwordTyping ? 50 : 25) else {
+                self.typingStatus("Typing stopped; inspect the guest field before continuing.")
+                return
             }
             self.typingStatus(passwordTyping ? "Password keystrokes sent. Terminal may show nothing; press Return yourself now." : "Keystrokes sent; verify the guest field before submitting.")
         }
@@ -879,6 +1040,7 @@ private final class FirstBoot: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     private func finish(_ code: Int32, marker: String? = nil) {
         cancelTyping()
+        speech?.terminate()
         credentialControls?.clear()
         // Only fixed lifecycle facts, never secrets or framework errors, leave the helper.
         if let marker { print(marker) }
@@ -980,6 +1142,46 @@ MainActor.assumeIsolated {
         precondition(physical.map { $0.modifierFlags.rawValue } == [0x20002, 0x20002, 0x20002, 0])
     }
     precondition(GuestKey.prepare(password)!.allSatisfy { !$0.shifted })
+    precondition(GuestKey.prepare(LaunchStep.launcher) != nil)
+    for attempt in 0..<2 {
+        var typed = "", presses: [[UInt16]] = []
+        for case .keys(let edges) in LaunchStep.plan(attempt) {
+            precondition(!edges.isEmpty && edges.allSatisfy { $0.event(windowNumber: 0) != nil })
+            // Every way of stopping part way releases the keys still pressed.
+            var pressed = GuestPressedKeys()
+            for edge in edges {
+                pressed.delivered(edge)
+                var settled = pressed
+                for release in pressed.releases.reversed() { settled.delivered(release) }
+                precondition(settled.releases.isEmpty)
+            }
+            precondition(pressed.releases.isEmpty && edges.last!.flags.isEmpty)
+            typed += edges.filter { $0.type == .keyDown }.map(\.text).joined()
+            presses.append(edges.map(\.code))
+        }
+        precondition(typed.contains(LaunchStep.launcher) && !typed.contains(password))
+        precondition(presses.contains(attempt == 0 ? [55, 56, 5, 5, 56, 55] : [55, 49, 49, 55]))
+    }
+    if case .keys(let edges) = LaunchStep.press(5, "g", command: true, shift: true) {
+        precondition(edges.map { $0.flags.rawValue } == [0x100008, 0x12000a, 0x12000a, 0x12000a, 0x100008, 0])
+    }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var facts = SetupSignals(folder)
+    func write(_ name: String, at time: Double) {
+        let file = folder.appendingPathComponent(name)
+        try! Data("x".utf8).write(to: file)
+        try! FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: time)], ofItemAtPath: file.path)
+    }
+    precondition(facts.poll().isEmpty)
+    write("consent", at: 200); write("launched", at: 100); write("unknown", at: 50)
+    precondition(facts.poll() == [.launched, .consent] && facts.poll().isEmpty)
+    write("consent", at: 300)
+    precondition(facts.poll() == [.consent])
+    try! FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("refused"),
+                                                withDestinationURL: folder.appendingPathComponent("consent"))
+    precondition(facts.poll().isEmpty)
     precondition(GuestKey.prepare(installerCommand)!.filter { $0.character == "\"" }.allSatisfy { $0.shifted && $0.code == 39 })
 
     for (flags, expected) in [(NSEvent.ModifierFlags.command, true), ([], false), ([.command, .shift], false),
@@ -1141,11 +1343,12 @@ MainActor.assumeIsolated {
 }
 #else
 MainActor.assumeIsolated {
-    if #available(macOS 27.0, *), CommandLine.arguments.count == 3 {
+    if #available(macOS 27.0, *), CommandLine.arguments.count == 4 {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let delegate = FirstBoot(directory: URL(fileURLWithPath: CommandLine.arguments[1]),
-                                 materials: URL(fileURLWithPath: CommandLine.arguments[2]))
+                                 materials: URL(fileURLWithPath: CommandLine.arguments[2]),
+                                 status: URL(fileURLWithPath: CommandLine.arguments[3]))
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     } else {

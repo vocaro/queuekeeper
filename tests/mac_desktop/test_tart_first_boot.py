@@ -30,16 +30,21 @@ class FirstBoot(unittest.TestCase):
             installer.write_bytes(b"reviewed synthetic installer")
             launcher = media / tart_bootstrap.CLI_LAUNCHER
             receipt = directory / "sudo-arguments"
+            primed = directory / "sudo-input"
+            status = directory / "status"
+            status.mkdir()
             commands = {"id": 'if [[ $1 == -u ]]; then printf "%s\\n" "$QK_UID"; else printf "%s\\n" "$QK_USER"; fi',
                         "sysctl": 'printf "%s\\n" "$QK_MODEL"',
-                        "sudo": f'printf "%s\\n" "$@" > {shlex.quote(str(receipt))}'}
+                        "sudo": f'if [[ $1 == -S ]]; then cat > {shlex.quote(str(primed))}; exit "$QK_PRIMED"; fi\n'
+                                f'printf "%s\\n" "$@" > {shlex.quote(str(receipt))}'}
             script = tart_bootstrap.cli_launcher(hashlib.sha256(installer.read_bytes()).hexdigest()).decode()
             script = script.replace("'/Volumes/My Shared Files/bootstrap'", shlex.quote(str(media)))
+            script = script.replace("'/Volumes/My Shared Files/status'", shlex.quote(str(status)))
             for command, location in (("id", "/usr/bin/id"), ("sysctl", "/usr/sbin/sysctl"), ("sudo", "/usr/bin/sudo")):
                 stub = host_isolation.executable(directory / command, "#!/bin/bash\n" + commands[command] + "\n")
                 script = script.replace(location, shlex.quote(str(stub)))
             host_isolation.executable(launcher, script)
-            guest = {"QK_UID": "501", "QK_USER": "qk-admin", "QK_MODEL": "VirtualMac2,1"}
+            guest = {"QK_UID": "501", "QK_USER": "qk-admin", "QK_MODEL": "VirtualMac2,1", "QK_PRIMED": "0"}
             for changes in ({"QK_UID": "0"}, {"QK_USER": "other"}, {"QK_MODEL": "MacBookPro18,2"}):
                 with self.subTest(changes=changes):
                     result = subprocess.run(["/bin/bash", str(launcher)], env={**guest, **changes},
@@ -50,12 +55,24 @@ class FirstBoot(unittest.TestCase):
             result = subprocess.run(["/bin/bash", str(launcher)], env=guest, capture_output=True,
                                     timeout=host_isolation.stretched(10))
             self.assertNotEqual(result.returncode, 0)
-            self.assertFalse(receipt.exists())
+            self.assertFalse(receipt.exists() or primed.exists() or list(status.iterdir()))
             installer.write_bytes(b"reviewed synthetic installer")
+            # A setup password that no longer works leaves the ordinary question to sudo.
+            for works in ("0", "1"):
+                receipt.unlink(missing_ok=True)
+                result = subprocess.run(["/bin/bash", str(launcher)], env={**guest, "QK_PRIMED": works}, capture_output=True,
+                                        timeout=host_isolation.stretched(10))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(receipt.read_text().splitlines(), ["/bin/bash", str(installer)])
+            self.assertEqual(primed.read_text(), tart_bootstrap.SETUP_PASSWORD + "\n")
+            self.assertIn(f'setupPassword = "{tart_bootstrap.SETUP_PASSWORD}"', first_boot.SOURCE.read_text())
+            self.assertEqual([p.name for p in status.iterdir()], ["launched"])
+            status.joinpath("launched").unlink()
+            status.rmdir()
             result = subprocess.run(["/bin/bash", str(launcher)], env=guest, capture_output=True,
                                     timeout=host_isolation.stretched(10))
-            self.assertEqual(result.returncode, 0)
-            self.assertEqual(receipt.read_text().splitlines(), ["/bin/bash", str(installer)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(status.exists())
 
     def test_xip_progress_reports_real_exit_and_waits_on_interrupt(self):
         source = (first_boot.SOURCE.parent / "install-cli.sh").read_text()
@@ -103,14 +120,16 @@ class FirstBoot(unittest.TestCase):
             if "--entitlements" in argv:
                 value = plistlib.loads(Path(argv[-2]).read_bytes())
                 self.assertEqual(value, {"com.apple.security.virtualization": True})
-            if argv[-1] == "/private/materials":
+            if "/private/materials" in argv:
+                self.assertEqual(stat.S_IMODE(Path(argv[-1]).stat().st_mode), 0o700)
+                self.assertEqual(list(Path(argv[-1]).iterdir()), [])
                 options["log_path"].write_text("qk-first-boot-stopped-v1\n")
             return 0
 
         with patch.object(first_boot.processes, "run", side_effect=command):
             with first_boot.built(expected) as helper:
                 self.assertEqual(first_boot.run(helper, Path("/private/candidate"), Path("/private/materials")), 0)
-                self.assertEqual(commands[-1], [str(helper), "/private/candidate", "/private/materials"])
+                self.assertEqual(commands[-1], [str(helper), "/private/candidate", "/private/materials", str(helper.parent / "status")])
             self.assertFalse(helper.parent.exists())
         self.assertEqual(len(commands), 4)
         self.assertEqual(commands[2], ["/usr/bin/codesign", "--verify", "--strict", str(helper)])
@@ -151,6 +170,8 @@ class FirstBoot(unittest.TestCase):
         invoke = namespace["secure_prompt"]
         for prompt, echo, status, expected in ((b"Password: ", 0, 0, None),
                                                   (b"Password for new user: ", 0, 0, None),
+                                                  (b"Changing password for qk-test.\r\nNew password:", 0, 0, None),
+                                                  (b"\r\nRetype new password:", 0, 0, None),
                                                   (b"Administrator password: ", 0, 0, "no recognized"),
                                                   (b"Password: ", termios.ECHO, 0, "no recognized"),
                                                   (b"Password: ", 0, 256, "command failed")):
@@ -363,8 +384,10 @@ elif name == 'python3':
         sys.exit(subprocess.call([str(r/'stubs/xip'), '--expand', args[-1]]))
     if args[-1] == '-':
         sys.stdin.read()
-        if os.environ.get('FIXTURE_CREATE_ACCOUNT','yes') == 'yes': account.touch()
-        sys.exit(1)
+        step = os.environ['QK_ACCOUNT_STEP']
+        with (r/'account-steps').open('a') as out: out.write(step + '\n')
+        if step == 'create' and os.environ.get('FIXTURE_CREATE_ACCOUNT','yes') == 'yes': account.touch()
+        sys.exit(int(os.environ.get('FIXTURE_' + step.upper(), '1')))
 elif name == 'desktop-python':
     assert args[:2] == ['-I','-S'] and pathlib.Path(args[2]).name == 'install-desktop.py' and args[3]=='install'
     assert pathlib.Path(args[4]).name == 'desktop-service.json'
@@ -425,7 +448,11 @@ elif name == 'launchctl':
                 host_isolation.executable(stubs / name, fixture.replace('#!/usr/bin/env python3', '#!' + sys.executable, 1))
             for original, name in sorted(replacements.items(), key=lambda pair: -len(pair[0])):
                 script = script.replace(original, str(stubs / name))
+            status = root / 'status'
+            status.mkdir()
+            steps = root / 'account-steps'
             for original, substitute in (('/Volumes/My Shared Files/bootstrap', str(media)),
+                                          ('/Volumes/My Shared Files/status', str(status)),
                                           ('/var/db/queuekeeper-cli-bootstrap', str(journal)),
                                           ('/Applications/Xcode.app', str(xcode)), ('/Users/qk-test', str(home)),
                                           ('/Library/Application Support/Queuekeeper', str(agent.parent)),
@@ -477,9 +504,36 @@ elif name == 'launchctl':
             (journal / 'active').mkdir()
             self.assertNotEqual(run('--resume').returncode, 0)
             (journal / 'active').rmdir()
-            self.assertNotEqual(run(FIXTURE_CHOICE='2').returncode, 0)
-            retry = run(FIXTURE_CHOICE='1')
+            self.assertEqual({p.name for p in status.iterdir()}, {'consent', 'refused'})
+            # An unanswered permission prompt is asked again, a bounded number of times and without a traceback.
+            steps.unlink()
+            unanswered = run(FIXTURE_CREATE_ACCOUNT='no', FIXTURE_CREATE='3')
+            self.assertNotEqual(unanswered.returncode, 0)
+            self.assertEqual(steps.read_text().split(), ['create'] * 3)
+            self.assertIn('reopen this launcher to try again', unanswered.stderr)
+            # A run cut short after the record appeared sets its password, once its identity is checked.
+            steps.unlink()
+            retry = run(FIXTURE_CREATE='3')
             self.assertNotEqual(retry.returncode, 0, retry.stderr)
+            self.assertEqual(steps.read_text().split(), ['create', 'password'])
+            started = journal / 'account-started'
+            self.assertNotEqual(run(FIXTURE_GROUPS='staff admin', FIXTURE_PASSWORD='0').returncode, 0)
+            self.assertEqual(steps.read_text().split(), ['create', 'password'])
+            # With no question asked, the repaired account carries the setup to its next phase.
+            repaired = run(FIXTURE_PASSWORD='0', FIXTURE_ROTATION_COMPILE_FAIL='yes')
+            self.assertIn('could not compile', repaired.stderr)
+            self.assertEqual((journal / 'state').read_text().strip(), 'account-ready')
+            self.assertIn('working', {p.name for p in status.iterdir()})
+            # Put the synthetic checkpoint back for the operator's own route below.
+            (journal / 'state').write_text('tools-ready\n')
+            (journal / 'account').unlink()
+            home.rmdir()
+            steps.write_text('create password')
+            # Without this installer's own mark an existing account is never touched.
+            started.unlink()
+            self.assertNotEqual(run('--resume', FIXTURE_PASSWORD='0').returncode, 0)
+            self.assertEqual(steps.read_text().split(), ['create', 'password'])
+            self.assertFalse(started.exists())
             self.assertTrue(account.exists(), retry.stderr)
             self.assertFalse(home.exists())
             self.assertEqual((journal / 'state').read_text().strip(), 'tools-ready')

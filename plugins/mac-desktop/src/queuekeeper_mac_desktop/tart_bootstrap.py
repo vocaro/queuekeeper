@@ -195,9 +195,15 @@ def cli_installer(files, *, license_accepted=False):
             .replace("@@AUTO_LOGIN_STATUS@@", AUTO_LOGIN_STATUS).encode())
 
 
+# The initial guest administrator's password, also in guest_first_boot/main.swift.
+# It protects nothing: the installer replaces it before the guest is used.
+SETUP_PASSWORD = "queuekeeper"
+
+
 def cli_launcher(installer_sha256):
     """The Finder launcher checks the reviewed installer before invoking guest sudo."""
-    return CLI_LAUNCHER_SOURCE.read_text().replace("@@INSTALLER_SHA256@@", installer_sha256).encode()
+    return (CLI_LAUNCHER_SOURCE.read_text().replace("@@INSTALLER_SHA256@@", installer_sha256)
+            .replace("@@SETUP_PASSWORD@@", SETUP_PASSWORD).encode())
 
 
 def copy_materials(entry):

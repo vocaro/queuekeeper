@@ -14,4 +14,10 @@ cd "$media"
 /usr/bin/shasum -a 256 -c <<'CHECKSUM'
 @@INSTALLER_SHA256@@  install-cli.sh
 CHECKSUM
+# Tell the setup window, which opened this by typing blind, that it can stop.
+status='/Volumes/My Shared Files/status'
+if [[ -d $status && ! -L $status ]]; then printf '%s\n' "$$.$RANDOM" > "$status/launched" || true; fi
+# The setup password is disposable, public and replaced by the installer. If it
+# no longer works, sudo below asks as usual.
+printf '%s\n' '@@SETUP_PASSWORD@@' | /usr/bin/sudo -S -p '' -v 2>/dev/null || true
 exec /usr/bin/sudo /bin/bash "$installer"
