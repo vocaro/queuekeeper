@@ -86,7 +86,7 @@ ALTERNATIVES = {
     LOADER: "register through a plugins.py hook, or use an approved loader; a new trusted loader needs an ALLOWED "
             "entry with its reason",
 }
-LISTED = (*boundary_exceptions.ALLOWED, *boundary_exceptions.TEMPORARY)
+LISTED = boundary_exceptions.ALLOWED
 EXCEPTIONS = "tests/architecture/boundary_exceptions.py"
 
 
@@ -131,12 +131,10 @@ class Boundaries(unittest.TestCase):
         found = stale(self.edges, LISTED)
         self.assertEqual(found, [], "\n" + "\n".join(found))
 
-    def test_each_edge_is_listed_once_and_each_temporary_one_names_what_removes_it(self):
+    def test_each_edge_is_listed_once_with_its_reason(self):
         identities = [entry.identity for entry in LISTED]
         self.assertEqual(sorted({each for each in identities if identities.count(each) > 1}), [])
         self.assertEqual([entry for entry in LISTED if not entry.reason], [])
-        self.assertEqual([entry for entry in boundary_exceptions.ALLOWED if entry.until], [])
-        self.assertEqual([entry for entry in boundary_exceptions.TEMPORARY if not entry.until], [])
 
 
 class Packages(unittest.TestCase):
@@ -157,6 +155,21 @@ class Packages(unittest.TestCase):
                   "from queuekeeper import __version__, visibility, restartable\n")
         self.assertEqual(boundaries.core_reads(source, "queuekeeper_dashboard.panels.example"),
                          {"queuekeeper.health", "queuekeeper.merge_queue", "queuekeeper.farm", "queuekeeper.plugins.DEVICES"})
+
+    def test_the_view_rule_sees_the_core_through_what_a_view_or_an_alias_holds(self):
+        for source, read in (
+                ("from queuekeeper import views\nviews.health.forecast()\n", "queuekeeper.health"),
+                ("from queuekeeper import views as v\nheld = v\nheld.resources.heavy_slot\n", "queuekeeper.resources"),
+                ("from queuekeeper.views import health\n", "queuekeeper.health"),
+                ("import queuekeeper.views\nqueuekeeper.views.health.forecast()\n", "queuekeeper.health"),
+                ("from queuekeeper import plugins as core\ncore.DEVICES.observations()\n", "queuekeeper.plugins.DEVICES"),
+                ("from queuekeeper import visibility\nvisibility.plugins.DEVICES\n", "queuekeeper.plugins.DEVICES")):
+            with self.subTest(source=source):
+                self.assertEqual(boundaries.core_reads(source, "queuekeeper_dashboard.panels.example"), {read})
+        for source in ("from queuekeeper import views\nviews.about()\n",
+                       "from queuekeeper import plugins as core\ncore.COMMANDS.append(1)\n"):
+            with self.subTest(source=source):
+                self.assertEqual(boundaries.core_reads(source, "queuekeeper_dashboard.panels.example"), set())
 
     def test_test_modules_have_a_component_or_integration_owner(self):
         self.assertEqual(sorted(path.name for path in (ROOT / "tests").glob("test_*.py")), [])
@@ -431,7 +444,7 @@ class BoundaryControls(unittest.TestCase):
         self.assertEqual(edges("import importlib\nimportlib.import_module('json')"), [])
 
     def test_a_new_edge_fails_a_listed_one_passes_and_replacing_one_with_another_fails_both_ways(self):
-        entry = boundaries.Listed(PRIVATE, "queuekeeper_one.client", "queuekeeper.records._write", "why", "#1")
+        entry = boundaries.Listed(PRIVATE, "queuekeeper_one.client", "queuekeeper.records._write", "why")
         listed = edges("\n\nfrom queuekeeper.records import _write")   # moved lines do not matter
         self.assertEqual((forbidden(listed, [entry]), stale(listed, [entry])), ([], []))
         replaced = edges("from queuekeeper.records import Record\nRecord._lock")

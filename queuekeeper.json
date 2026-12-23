@@ -60,6 +60,18 @@
       "README.md": {
         "why": "only test_setup_examples (its iOS configuration and pane install, vocaro/queuekeeper#321 and vocaro/queuekeeper#608), test_plugin_lists (its Plugins section) and test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) read it",
         "lanes": ["setup-examples", "plugin-lists", "documented-modules"]},
+      "AGENTS.md": {
+        "why": "only test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) reads it",
+        "lanes": ["documented-modules"]},
+      "CONTRIBUTING.md": {
+        "why": "only test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) reads it",
+        "lanes": ["documented-modules"]},
+      "doc/isolation_qualification.md": {
+        "why": "only test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) reads it",
+        "lanes": ["documented-modules"]},
+      "doc/related_tools.md": {
+        "why": "only test_documented_modules (its `python3 -m` commands, vocaro/queuekeeper#606) reads it",
+        "lanes": ["documented-modules"]},
       "assets/": "README illustrations and screenshots checked by the docs lane (vocaro/queuekeeper#127)",
       "assets/overview.svg": {
         "why": "only test_plugin_lists reads it, for the platform plugin names (vocaro/queuekeeper#253)",

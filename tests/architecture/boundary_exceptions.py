@@ -1,9 +1,8 @@
 """The cross-component edges test_queuekeeper_imports.py lets stand (doc/developer_guide.md, "Dependency directions").
 
 An entry names a rule, a source module and what it depends on, never a line, so an unrelated edit leaves it standing.
-ALLOWED edges are how the design works and stay. TEMPORARY edges predate the check: each names what removes it, and
-goes in the change that does. An entry whose edge is gone fails the check, so delete it. Add no TEMPORARY entry for new
-code; use the supported alternative the failure names.
+Each is how the design works, with the reason. An entry whose edge is gone fails the check, so delete it. New code uses
+the supported alternative the failure names.
 """
 from test_support.boundaries import CLI, LOADER, PRIVATE, Listed
 
@@ -35,5 +34,3 @@ ALLOWED = (
     Listed(LOADER, "queuekeeper_mobile.platforms", "import_module in discover",
            "imports the adapters the platform plugins declare"),
 )
-
-TEMPORARY = ()
