@@ -3539,7 +3539,8 @@ cannot be the target. Do not run unrelated work or older pinned toolkits directl
 during this maintenance window.
 
 The apply pauses new farm offers and waits up to 30 minutes for existing work and reservations
-to drain. Use `--wait SECONDS` to change the wait. It takes the receiving host's actual slot,
+to drain. Pool simulators and emulators reserved on the sending Mac do not hold it back; physical
+devices do. Use `--wait SECONDS` to change the wait. It takes the receiving host's actual slot,
 model, admission, environment and device locks before recording a maintenance window. The
 attended window lasts three minutes. Wait until the command prints that the receiver is drained
 and fenced; then at its console choose Restart from the Apple menu, without forcing apps to quit.
