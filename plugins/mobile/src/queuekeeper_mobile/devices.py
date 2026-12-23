@@ -182,6 +182,33 @@ def unrecognized(key, entry, declared=False):
     return {**found, "text": f"{key} records the physical device {entry['device']}, but {found['why']}"}
 
 
+def holds_physical(entry):
+    """Whether entry records a physical device, whether or not its platform is switched on: by a platform on, by the
+    record's own mark, or, for an older entry without one, by a declared adapter's word. Ask it of anything that must
+    not mistake a device for none; what only the device's platform can do asks physical."""
+    return physical(entry.get("device")) or offload_host.physical_device_entry(entry) or \
+        platforms.unrecognized(entry.get("device")) is not None
+
+
+def inoperable(key, entry):
+    """Why no platform switched on here can operate key's physical device, and what to do about it, or None when one
+    can, or the entry records no physical device (vocaro/queuekeeper#658)."""
+    if platforms.known(entry.get("device")) or not holds_physical(entry): return None
+    found = platforms.unrecognized(entry.get("device"), held_physical=True)
+    if found is None: return None
+    way = ", or run this from a project that has it" if found["plugin"] else \
+        ". Run this from a project whose plugins include its platform's"
+    return f"{key} records the physical device {entry['device']}, but {found['why']}{way}"
+
+
+def stays_pending(key, entry):
+    """Why the owner's notifications that key's run silenced stay pending here, and the refusal's words for it, or
+    None when a platform switched on can put them back."""
+    why = inoperable(key, entry)
+    return why and (f"{why}. Its run silenced the owner's notifications, which are not yet put back, and they stay "
+                    "pending until then. Nothing was changed")
+
+
 def declared_in(value, key):
     return any(key in (value.get(name) or {}) for name in (reach.DECLARATIONS, reach.USE_KEY))
 
@@ -517,6 +544,8 @@ class Record(reservations.Record):
             entry = record["devices"].get(key) or {}
             if record.get(DEFERRED):
                 raise deferred_refusal(record[DEFERRED], key)
+            if why := inoperable(key, entry):
+                raise Refused(f"{why}. Nothing was changed")
             if not physical(entry.get("device")):
                 raise Refused(f"{key} records no physical device, so there is none to have the setup. "
                               "Nothing was changed")
@@ -577,30 +606,11 @@ class Record(reservations.Record):
             write()
             return declaration
 
-    def check_elsewhere(self, key, revision, unchecked, users):
-        """For a recovery of a physical device whose run went to another Mac: that host's check,
-        or a refusal while something there may still use the device. None for any other entry, and
-        for one that recovery refuses anyway, which it then does under the lock."""
-        current = self.entry(key)
-        run = (current or {}).get("run")
-        host = run.get("host") if isinstance(run, dict) else None
-        if not host or not physical(current.get("device")) or current.get("revision") != revision or \
-                condition(current) in ("released", "active") or running(current):
-            return None
-        if unchecked:
-            return {"host": host, "unchecked": unchecked}
-        if users is None:
-            from queuekeeper.remote import device_users as users
-        since = moment(run.get("startedAt"))
-        try:
-            still = users(host, canonical(current["device"]), since.timestamp() if since else None)
-        except RuntimeError as error:
-            raise Refused(f"{key}'s run went to {host}, which could not be checked: {error}. Recovery waits for it, "
-                          "or records why it cannot be checked (--offload-unchecked). Nothing was changed") from None
-        if still:
-            raise Refused(f"{key}'s run went to {host}, where these may still use its device; recovery waits for "
-                          "them. Nothing was changed:\n  " + "\n  ".join(still))
-        return {"host": host, "checkedAt": now()}
+    def holds_physical(self, entry):
+        return holds_physical(entry)
+
+    def cannot_restore(self, key, entry):
+        return stays_pending(key, entry)
 
     def defer(self, mac, *, replace=False):
         """Defer physical devices to mac's record, after which this record refuses to reserve one.
@@ -616,8 +626,7 @@ class Record(reservations.Record):
                 raise Refused(f"this record defers physical devices to {current}, not {mac}; which Mac's record holds "
                               "them is the owner's decision (`devices defer MAC --replace`). Nothing was changed")
             held = [key for key, entry in record["devices"].items()
-                    if (offload_host.physical_device_entry(entry) or physical(entry.get("device")))
-                    and condition(entry) != "released"]
+                    if holds_physical(entry) and condition(entry) != "released"]
             if mac is not None and held:
                 raise Refused(f"{', '.join(held)} holds a physical device in this record; release or recover it "
                               f"before deferring physical devices to {mac}. Nothing was changed")
@@ -663,7 +672,7 @@ class Record(reservations.Record):
                         counts["already present"] += 1
                         continue
                     counts["added" if current is None else "merged"] += 1
-                    if physical(merged.get("device")):
+                    if holds_physical(merged):
                         merged[offload_host.PHYSICAL_DEVICE] = True
                     record["devices"][key] = merged
                 imports.append({"path": str(path), "sha256": digest, "bytes": len(data),
@@ -1076,6 +1085,10 @@ def silence_notifications(record, key, *, owner, revision, said):
     entry = value["devices"].get(key)
     require_owner(key, entry, owner)
     notifications = entry.get("notifications") or {}
+    if notification_silence(notifications) not in SILENCED and not value.get(DEFERRED) and \
+            (why := inoperable(key, entry)):
+        said(f"devices: {key}'s notifications are not silenced: {why}")
+        return entry
     if not physical(entry.get("device")) or notification_silence(notifications) in SILENCED or value.get(DEFERRED):
         return entry
     return platforms.of(entry["device"]).silence(record, key, entry, value, owner=owner, revision=revision, said=said)
@@ -1094,9 +1107,12 @@ def restore_notifications(record, key, *, owner, revision, said):
 
 def restore_for_recovery(key, entry, said):
     """Put back the owner's notifications on entry's device when its run left a restore pending (Platform.restore);
-    what to record in its notifications, or None when nothing was pending."""
+    what to record in its notifications, or None when nothing was pending. With no platform switched on for the
+    device, it refuses, so that the restore stays pending rather than recorded as failed (vocaro/queuekeeper#658)."""
     if (entry.get("notifications") or {}).get("restore") != "pending":
         return None
+    if why := stays_pending(key, entry):
+        raise Refused(why)
     outcome = platforms.of(entry.get("device")).restore(key, entry, said)
     return {**outcome, "restoredAt": now()} if outcome is not None else None
 
@@ -1109,11 +1125,15 @@ def _notification_state(key, entry):
         return (f"notifications: not put back after the last run ({value.get('restoreDetail')}); Do Not Disturb may "
                 "still be on, tell the owner") if value.get("restore") in ("failed", "pending") else None
     silence = notification_silence(value)
+    lacking = inoperable(key, entry) is not None
+    if lacking and value.get("restore") == "pending":
+        return "notifications: not yet put back, and this project cannot put them back"
     failed = (f"; the last automatic restore failed ({value['lastRestoreFailure']})"
               if value.get("restore") == "pending" and value.get("lastRestoreFailure") else "")
     if silence == "requested": return f"notifications: {platform.silenced_words(value)}{failed}"
     if silence == "owner": return f"notifications: Do Not Disturb turned on by {value.get('by')} at {value.get('at')}"
     detail = (value.get("detail") or silence) if silence == value.get("silence") else silence
+    if lacking: return f"notifications: not silenced ({detail}); {platform.ask(key)}"
     return (f"notifications: not silenced ({detail}); "
             f"`devices notifications silence {shlex.quote(key)}`, or {platform.ask(key)}")
 
@@ -1121,10 +1141,13 @@ def _notification_state(key, entry):
 def _describe(key, entry, line=(), window=True):
     """reservations.describe, with what this record says of a physical device: an approval an earlier reservation
     recorded that has ended, the owner's notifications, and how to take it in turn."""
-    device = physical(entry.get("device"))
+    device = holds_physical(entry)
+    lacking = inoperable(key, entry)
     held = ["the approval an earlier reservation recorded has ended; work on the device is refused"] \
         if device and key != FOREGROUND and approval_ended(entry) else []
     notified = _notification_state(key, entry) if device else None
+    if lacking and condition(entry) != "released":
+        held.append(f"this project cannot operate it: {lacking}")
     if device and condition(entry) == "orphan":
         from .upkeep import unproven
         held.append(f"not recovered by itself: {unproven(key, entry) or 'its recovery is due'}")
@@ -1132,7 +1155,8 @@ def _describe(key, entry, line=(), window=True):
     if isinstance(recovered, dict):
         held.append(f"Queuekeeper recovered its last run at {recovered.get('at')}, since {recovered.get('proof')}")
     return reservations.describe(key, entry, line, window, held=held, notes=[notified] if notified else [],
-                                 hints=[f"take it in turn with `devices take {shlex.quote(key)}`"] if device else [])
+                                 hints=[f"take it in turn with `devices take {shlex.quote(key)}`"]
+                                 if device and not lacking else [])
 
 
 def overdue_silences(entries, at=None):
@@ -1144,13 +1168,18 @@ def overdue_silences(entries, at=None):
     at = at or datetime.now(timezone.utc)
     found = []
     for key, entry in entries.items():
-        if not physical(entry.get("device")) or condition(entry) == "released": continue
+        if not holds_physical(entry) or condition(entry) == "released": continue
         notifications = entry.get("notifications") or {}
         if notifications.get("restore") != "pending": continue
         deadline = moment(entry.get("expectedReleaseBy"))
         if deadline is None or deadline >= at: continue
         owner = entry.get("ownerChatID")
         restore = (f"`qk devices notifications restore {key} --owner {owner} --revision {entry.get('revision', 0)}`")
+        if why := inoperable(key, entry):
+            found.append(f"{key} is held by {owner} past its expected release, {entry.get('expectedReleaseBy')}, with "
+                         "the owner's notifications not yet put back: Do Not Disturb may still be on his device after "
+                         f"the time he agreed. This project cannot put them back: {why}, with {restore}. Tell the owner")
+            continue
         if notifications.get("lastRestoreFailure"):
             then = (f"Queuekeeper could not put them back by itself ({notifications['lastRestoreFailure']}) and tries "
                     "again every ten minutes; tell the owner")
@@ -1361,6 +1390,8 @@ def main(argv=None):
                 if entry.get("revision") != args.revision:
                     raise Stale(f"{args.key} is at revision {entry.get('revision')}, not {args.revision}; read it "
                                 "again. Nothing was changed")
+                if args.notifications == "silence" and (why := inoperable(args.key, entry)):
+                    raise Refused(f"{why}. Nothing was changed")
                 # Asked again, silence tries again unless it is done: a failed silencing is not a done one.
                 act = silence_notifications if args.notifications == "silence" else restore_notifications
                 entry = act(record, args.key, owner=args.owner, revision=args.revision, said=said)

@@ -1,5 +1,5 @@
 """A project that leaves a platform's plugin out says so of that platform's devices, rather than calling them offline
-or not physical (vocaro/queuekeeper#593). Each case runs in a process of its own, as a project's command does, so that
+or not physical (vocaro/queuekeeper#593), and recovery and release there keep failing safe (vocaro/queuekeeper#658). Each case runs in a process of its own, as a project's command does, so that
 only the plugins its queuekeeper.json lists are switched on, against a record and device listings of its own."""
 import json
 import os
@@ -22,21 +22,35 @@ SIMULATOR = "00000000-AAAA-BBBB-CCCC-000000000001"
 AVD = "avd:Pixel_Test_1"
 CONNECTED = f"List of devices attached\n{SERIAL} device usb:1-1 product:p model:Test_Phone device:d transport_id:1\n\n"
 GONE = "List of devices attached\n\n"
-# The command as a project runs it. Silencing is the base's, which does nothing: no case may reach a real adb.
+# A Mac no run reaches, which every case's stubbed check answers for.
+MAC = "nobody@absent.invalid"
+# The command as a project runs it. Silencing is the base's, which does nothing: no case may reach a real adb, iPhone
+# or Mac, or show the owner a banner. So restoring is stubbed too, and says done, and so is the check of another Mac,
+# which answers what STUB_USERS holds, {"lines": [...]} or {"error": WHY}, and notes what it was asked in STUB_ASKED.
 COMMAND = """
-import sys
-from queuekeeper import cli, plugins
+import json, os, sys
+from queuekeeper import cli, plugins, remote
+def users(host, udid, since):
+    with open(os.environ["STUB_ASKED"], "a") as asked: asked.write(json.dumps([host, udid]) + chr(10))
+    answer = json.loads(os.environ["STUB_USERS"])
+    if "error" in answer: raise RuntimeError(answer["error"])
+    return answer["lines"]
+remote.device_users = users
 load = plugins.load
 def loaded(*args, **kwargs):
     load(*args, **kwargs)
-    from queuekeeper_mobile import platforms
-    for platform in platforms.PLATFORMS: type(platform).silence = platforms.Platform.silence
+    try: from queuekeeper_mobile import platforms, upkeep
+    except ImportError: return
+    for platform in platforms.PLATFORMS:
+        type(platform).silence = platforms.Platform.silence
+        type(platform).restore = lambda self, key, entry, said: {"restore": "done", "restoreDetail": "stubbed"}
+    upkeep._tell = lambda title, body: "stubbed"
 plugins.load = loaded
 sys.exit(cli.main(sys.argv[1:]))
 """
 
 
-class MissingPlatform(unittest.TestCase):
+class MissingPlatformCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -44,6 +58,7 @@ class MissingPlatform(unittest.TestCase):
         self.record = self.base / "device-handoff.json"
         (self.base / "adb.txt").write_text(CONNECTED)
         (self.base / "apple.json").write_text(json.dumps({"result": {"devices": []}}))
+        self.users = {"lines": []}
 
     def write(self, entries, declarations=None, uses=None):
         value = {"vocaroDeviceHandoff": 1, "revision": 1, "devices": {
@@ -70,7 +85,8 @@ class MissingPlatform(unittest.TestCase):
                        "PYTHONPATH": os.pathsep.join(map(str, source_paths())),
                        "QUEUEKEEPER_DEVICE_RECORD": str(self.record),
                        "QUEUEKEEPER_ADB_LISTING": str(self.base / "adb.txt"),
-                       "QUEUEKEEPER_DEVICE_LISTING": str(self.base / "apple.json")}
+                       "QUEUEKEEPER_DEVICE_LISTING": str(self.base / "apple.json"),
+                       "STUB_USERS": json.dumps(self.users), "STUB_ASKED": str(self.base / "asked.jsonl")}
         return subprocess.run([sys.executable, "-c", code, *arguments], cwd=self.base, env=environment,
                               capture_output=True, text=True, stdin=subprocess.DEVNULL,
                               timeout=host_isolation.stretched(120))
@@ -102,6 +118,9 @@ class MissingPlatform(unittest.TestCase):
     def entry(self, key):
         return json.loads(self.record.read_text())["devices"][key]
 
+
+
+class MissingPlatform(MissingPlatformCase):
     def test_status_names_the_missing_plugin_instead_of_calling_the_device_offline(self):
         self.write({"AndroidPhone": SERIAL}, {"AndroidPhone": "offline"}, {"AndroidPhone": "ask"})
         self.long_missing(SERIAL)
@@ -231,6 +250,167 @@ print(json.dumps([asked, before, sorted(platform.name for platform in platforms.
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout.splitlines()[-1]),
                          [ANDROID, ["apple"], ["android", "apple"], None])
+
+class Recovery(MissingPlatformCase):
+    """A held device whose platform's plugin the project leaves out, each platform's (vocaro/queuekeeper#658)."""
+
+    # The device, the plugins the project lists without its platform's, and that plugin.
+    CASES = (("iPad", UDID, (ANDROID,), APPLE), ("AndroidPhone", SERIAL, (APPLE,), ANDROID))
+
+    def held(self, devices, *, host=None, pending=False, active=False, marked=True, release_by="2099-01-01"):
+        entries = {}
+        for key, device in devices.items():
+            entry = {"revision": 3, "device": device, "state": "reserved", "activeRun": active,
+                     "ownerChatID": "them", "purpose": "p", "reservedAt": "2026-12-01T00:00:00+00:00",
+                     "expectedReleaseBy": f"{release_by}T00:00:00+00:00"}
+            if marked: entry["physicalDevice"] = True
+            if host: entry["run"] = {"host": host, "startedAt": "2026-12-01T00:00:00+00:00"}
+            if pending: entry["notifications"] = {"silence": "requested", "restore": "pending"}
+            if active: entry.update(hostProcessIdentifier=2 ** 22 + 7, hostProcessStart="Mon Jan  1 00:00:00 2024")
+            entries[key] = entry
+        self.record.write_text(json.dumps({"vocaroDeviceHandoff": 1, "revision": 1, "devices": entries}))
+
+    def asked(self):
+        path = self.base / "asked.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def recover(self, plugins, key, *more):
+        return self.devices(plugins, "recover", key, "--by", "me", "--revision", "3", "--verified", "looked", *more)
+
+    def release(self, plugins, key):
+        return self.devices(plugins, "release", key, "--owner", "them", "--revision", "3", "--outcome", "o",
+                            "--restoration", "r")
+
+    def refused(self, done, before, *said):
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        for text in (*said, "Nothing was changed"): self.assertIn(text, done.stderr)
+        self.assertEqual(self.record.read_bytes(), before)
+
+    def released(self, done, key):
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.entry(key)["state"], "released")
+        return self.entry(key)
+
+    def test_recover_asks_the_mac_the_run_went_to_and_refuses_while_it_may_use_the_device(self):
+        for key, device, plugins, _plugin in self.CASES:
+            for users, said in (({"lines": ["PID 7 names it"]}, "PID 7 names it"),
+                                ({"error": "it sleeps"}, "could not be checked: it sleeps")):
+                with self.subTest(key=key, said=said):
+                    (self.base / "asked.jsonl").unlink(missing_ok=True)
+                    self.held({key: device}, host=MAC)
+                    before, self.users = self.record.read_bytes(), users
+                    self.refused(self.recover(plugins, key), before, MAC, said)
+                    self.assertEqual(self.asked(), [[MAC, device]])
+
+    def test_recover_goes_ahead_once_that_mac_uses_nothing_or_it_is_recorded_unchecked(self):
+        for key, device, plugins, _plugin in self.CASES:
+            with self.subTest(key=key, way="checked"):
+                self.held({key: device}, host=MAC)
+                self.users = {"lines": []}
+                entry = self.released(self.recover(plugins, key), key)
+                self.assertEqual(entry["recovery"]["offload"]["host"], MAC)
+                self.assertIn("checkedAt", entry["recovery"]["offload"])
+            with self.subTest(key=key, way="unchecked"):
+                self.held({key: device}, host=MAC)
+                self.users = {"lines": ["PID 7 names it"]}
+                entry = self.released(self.recover(plugins, key, "--offload-unchecked", "it is gone"), key)
+                self.assertEqual(entry["recovery"]["offload"], {"host": MAC, "unchecked": "it is gone"})
+
+    def test_a_pending_restore_stays_pending_and_nothing_releases_over_it(self):
+        for key, device, plugins, plugin in self.CASES:
+            self.held({key: device}, host=MAC, pending=True)
+            before = self.record.read_bytes()
+            for done in (self.release(plugins, key), self.recover(plugins, key),
+                         self.recover(plugins, key, "--offload-unchecked", "it is gone"),
+                         *(self.devices(plugins, "notifications", action, key, "--owner", "them", "--revision", "3")
+                           for action in ("restore", "silence"))):
+                with self.subTest(key=key, command=done.args[-8:]):
+                    self.refused(done, before, f"{plugin}, is missing from this project: add \"{plugin}\"",
+                                 "or run this from a project that has it")
+
+    def test_the_holder_releases_and_the_owner_of_the_way_out_restores_once_the_plugin_is_on(self):
+        for key, device, lacking, _plugin in self.CASES:
+            with self.subTest(key=key):
+                self.held({key: device})
+                self.released(self.release(lacking, key), key)
+                self.held({key: device}, pending=True)
+                entry = self.released(self.release((APPLE, ANDROID), key), key)
+                self.assertEqual(entry["notifications"]["restore"], "done")
+
+    def test_with_the_plugin_on_recovery_restores_and_checks_as_before(self):
+        for key, device, _lacking, _plugin in self.CASES:
+            with self.subTest(key=key):
+                self.held({key: device}, host=MAC, pending=True)
+                before, self.users = self.record.read_bytes(), {"lines": ["PID 7 names it"]}
+                self.refused(self.recover((APPLE, ANDROID), key), before, MAC, "PID 7 names it")
+                self.users = {"lines": []}
+                entry = self.released(self.recover((APPLE, ANDROID), key), key)
+                self.assertEqual(entry["notifications"]["restore"], "done")
+
+    def test_a_project_with_no_device_plugin_at_all_checks_and_keeps_the_restore_pending(self):
+        only = ("queuekeeper_mac_desktop",)
+        for key, device, _lacking, _plugin in self.CASES:
+            with self.subTest(key=key):
+                self.held({key: device}, host=MAC)
+                before, self.users = self.record.read_bytes(), {"lines": ["PID 7 names it"]}
+                self.refused(self.recover(only, key), before, MAC, "PID 7 names it")
+                self.held({key: device}, pending=True)
+                before = self.record.read_bytes()
+                for done in (self.release(only, key), self.recover(only, key)):
+                    self.refused(done, before, "no plugin that can put them back",
+                                 "run this from a project that has it")
+
+    def test_status_and_doctor_give_the_overdue_notice_without_promising_a_restore(self):
+        code = """
+import sys
+from queuekeeper import cli
+assert cli.main(["--project", sys.argv[1], "devices", "path"]) == 0
+from queuekeeper_mobile import doctor
+print(chr(10).join(doctor.overdue_silences(None, None)))
+"""
+        for key, device, plugins, plugin in self.CASES:
+            for active in (False, True):
+                with self.subTest(key=key, orphan=active):
+                    self.held({key: device}, pending=True, active=active, release_by="2026-12-02")
+                    before = self.record.read_bytes()
+                    status = self.devices(plugins, "status")
+                    doctor = self.run_python(code, self.project(*plugins))
+                    for done in (status, doctor):
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.assertIn("Do Not Disturb may still be on", done.stdout)
+                        self.assertIn(f"This project cannot put them back: {key} records", done.stdout)
+                        self.assertIn(plugin, done.stdout)
+                        self.assertNotIn("by itself at", done.stdout)
+                    self.assertNotIn(f"devices take {key}", status.stdout)
+                    self.assertNotIn("devices notifications silence", status.stdout)
+                    if active:
+                        self.assertIn("not recovered by itself:", status.stdout)
+                        self.assertNotIn("its recovery is due", status.stdout)
+                    self.assertEqual(self.record.read_bytes(), before)
+
+    def test_upkeep_over_two_devices_puts_right_only_the_one_whose_platform_is_on(self):
+        self.held({"iPad": UDID, "AndroidPhone": SERIAL}, pending=True, release_by="2026-12-02")
+        lacking = self.entry("AndroidPhone")
+        done = self.devices((APPLE,), "status")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.entry("iPad")["notifications"]["restore"], "done")
+        self.assertEqual(self.entry("AndroidPhone"), lacking)
+
+    def test_an_older_entry_without_the_mark_and_a_remote_command_naming_the_device(self):
+        code = """
+import json, sys
+from queuekeeper import cli
+assert cli.main(["--project", sys.argv[1], "devices", "path"]) == 0
+from queuekeeper_mobile import leases
+print(json.dumps(leases.named_devices(["adb", "-s", sys.argv[2], "shell"])))
+"""
+        self.held({"AndroidPhone": SERIAL}, host=MAC, marked=False)
+        done = self.run_python(code, self.project(APPLE), SERIAL)
+        self.assertEqual(json.loads(done.stdout.splitlines()[-1]), {"AndroidPhone": SERIAL}, done.stderr)
+        before, self.users = self.record.read_bytes(), {"lines": ["PID 7 names it"]}
+        self.refused(self.recover((APPLE,), "AndroidPhone"), before, MAC, "PID 7 names it")
+        done = self.devices((APPLE,), "defer", "bench")
+        self.refused(done, before, "AndroidPhone holds a physical device")
 
 
 if __name__ == "__main__":

@@ -101,6 +101,7 @@ def proof(entry):
 def unproven(key, entry):
     """Why an orphaned entry's run is left for attended recovery, or None when Queuekeeper may recover it."""
     if condition(entry) != "orphan": return f"{key} is {condition(entry)}, not orphaned"
+    if why := devices.inoperable(key, entry): return why
     if _run_of(entry).get("host"):
         return f"its run went to {_run_of(entry)['host']}, which only an attended recovery checks"
     if proof(entry) is None:
