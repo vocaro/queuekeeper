@@ -2861,7 +2861,8 @@ inventory fields. The receiver's dispatch compatibility check still protects a r
 project and its plugins are available.
 
 Use core and plugin packages from the same Queuekeeper revision when building and installing
-wheels. The checkout installation already loads both from one revision. The Apple plugin
+wheels ([which mixes pip refuses](#cutting-a-release)). The checkout installation already loads both
+from one revision. The Apple plugin
 registers its comparison when the core provides the inventory hook. An older core performs
 the comparison itself. A core with the hook needs a matching Apple plugin for doctor to
 report the Xcode and runtime differences. An older core, without `HOST_INVENTORY_READS`, still reports the
@@ -4506,13 +4507,14 @@ repository whose queue runs, and notify adds both hooks.
 name = "queuekeeper-visibility-watch"
 version = "2.0.0"
 requires-python = ">=3.14"
-dependencies = ["queuekeeper>=1.1,<3"]
+dependencies = ["queuekeeper==2.0.0"]
 
 [project.entry-points."queuekeeper.visibility"]
 watch = "queuekeeper_watch"
 ```
 
-The version is the core's, and the dependency a range: see [Cutting a release](#cutting-a-release).
+The version is the core's, and the dependency an exact pin on it: see
+[Cutting a release](#cutting-a-release).
 
 **3. The checkout's entry.** A checkout installs no distribution metadata, so its component in
 `queuekeeper-workspace.json` says the same:
@@ -5426,24 +5428,21 @@ such as a setting, command, exit code or plugin change. Put changes readers need
 
 A release is a tag on a commit of `main` and a GitHub release whose notes give install steps pinned
 to that tag. A release rewrites the `version` fields of the core's `pyproject.toml` and of each
-plugin's, and they must agree. Nothing else stores
+plugin's, and every pin between these packages, and they must all agree. Nothing else stores
 the number: `queuekeeper.__version__`, which `qk --version` and the dashboard's About panel show,
 reads the core's `pyproject.toml` beside its package, as a checkout installed by
 `tools/install-checkout.py` has it without package metadata, and falls back to the installed
-distribution's metadata. The MCP server reads the same field without importing the core. The
-packages here depend on each other by a compatible range, such as `queuekeeper>=1.1,<3`, which a
-release within the major number leaves as it is. `tests/core/test_release.py` fails when the fields
-disagree, when a plugin appears that `tools/release.py` would not rewrite, when a package here pins
-another exactly (`==`) or by a range that does not admit the version, or when Python source stores a
-version constant such as `__version__ = "1.1.0"`. `python3 tools/release.py check` lists the fields
-and any problem. It also names each module [the module inventory](#moving-a-module) does not list
-yet, and reports a listed name that is gone as a problem. A release takes three steps, in order:
+distribution's metadata. The MCP server reads the same field without importing the core.
+`tests/core/test_release.py` fails when the references disagree, when a plugin appears that
+`tools/release.py` would not rewrite, when a package here depends on another by anything but an exact
+pin, or when Python source stores a version constant such as `__version__ = "1.1.0"`.
+`python3 tools/release.py check` lists the references and any problem. It also names each module
+[the module inventory](#moving-a-module) does not list yet, and reports a listed name that is gone as a problem. A release takes three steps, in order:
 
 1. **Bump.** In a linked worktree at current `origin/main`, never the main checkout (the bump
    switches its checkout to a new branch), run `python3 tools/release.py bump X.Y.Z`. It refuses a dirty tree, a HEAD other than `origin/main`,
-   a version no greater than the current one, and one that a range between the packages does not
-   admit, such as 2.0.0 against `<2`: widen the ranges in a change of their own first. It rewrites
-   the 10 fields and moves the changelog's `Unreleased` entries to a dated X.Y.Z section,
+   and a version no greater than the current one. It rewrites the version fields and pins and moves
+   the changelog's `Unreleased` entries to a dated X.Y.Z section,
    leaving a fresh `Unreleased` heading. An empty `Unreleased` section stops the bump.
    It also reconciles [the module inventory](#moving-a-module): it refuses when a listed name is gone,
    and otherwise lists every module not yet listed in the same commit and prints their names. It never
@@ -5466,3 +5465,24 @@ a setting, command, exit code, `--json` field or importable module removed or ch
 or a newer Python required. Raise the minor number (1.1.0) for something new that existing projects
 can ignore, such as a command, setting, plugin or lane feature. Raise the patch number (1.0.1) for
 fixes alone. The core and every plugin share one number and release together.
+
+**Why the packages pin each other exactly.** Each plugin depends on the core, and on the plugins it
+builds on, by `==` the version they were released with. The packages import each other's internals
+and change them in any release, a patch release included, and no set of two releases is tested
+(vocaro/queuekeeper#646). A lower bound, such as `queuekeeper>=2.0.0`, would have a new plugin refuse
+an older core but let an older plugin meet a newer one, which fails just as well. The ranges used from
+1.2.0 to 2.0.0 spared a release rewriting these lines (vocaro/queuekeeper#350), which
+`tools/release.py` now does itself. A third party's plugin is not held to this: it declares whatever
+range it supports.
+
+The pins hold pip's resolver to one release among the packages it resolves together. They don't reach
+these:
+
+- A distribution already built from a release with ranges keeps them: 1.2.0 allows `>=1.1,<2`, and
+  2.0.0 `>=1.1,<3`, so pip still accepts a 2.0.0 Mobile or Unity plugin beside a newer core. 1.0.0
+  and 1.1.0 pinned exactly.
+- Every commit between two releases has the version of the earlier one, so to pip a set built from
+  two such commits matches.
+- pip refuses a conflict only among what one command resolves. Installing a newer core over an
+  installed set leaves the old plugins in place; pip reports the conflict and still exits 0. Name
+  every installed Queuekeeper package in the command that upgrades them, then run `pip check`.

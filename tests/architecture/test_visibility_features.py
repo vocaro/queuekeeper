@@ -62,7 +62,7 @@ COMPONENT = {"source": f"{FOLDER}/src", "tests": "tests/visibility", "requires":
              "distribution": "queuekeeper-visibility-synthetic"}
 CORE_PROJECT = '[project]\nname = "queuekeeper"\nversion = "1.0.0"\n'
 PROJECT = ('[project]\nname = "queuekeeper-visibility-synthetic"\nversion = "1.0.0"\n'
-           f'dependencies = ["queuekeeper>=1.0,<2"]\n\n[project.entry-points."{GROUP}"]\n{NAME} = "{PACKAGE}"\n')
+           f'dependencies = ["queuekeeper==1.0.0"]\n\n[project.entry-points."{GROUP}"]\n{NAME} = "{PACKAGE}"\n')
 SOURCE = ('"""Shows nothing, for a test."""\nfrom queuekeeper import plugins, views\n\n\ndef register():\n'
           f'    plugins.COMMANDS["{NAME}"] = ("nothing", lambda argv, project: 0)\n')
 
@@ -151,7 +151,8 @@ class NewFeature(SyntheticTree):
         spec.loader.exec_module(release)
         found, problems = release.survey(release.WorkingTree(self.root))
         self.assertEqual(problems, [])
-        self.assertCountEqual([reference.path for reference in found], boundaries.pyprojects(self.workspace))
+        self.assertCountEqual([reference.path for reference in found if reference.label == "version"],
+                              boundaries.pyprojects(self.workspace))
         write(self.root, f"{FOLDER}/pyproject.toml", PROJECT.replace('version = "1.0.0"', 'version = "1.0.1"'))
         self.assertEqual(release.survey(release.WorkingTree(self.root))[1],
                          [f"{FOLDER}/pyproject.toml:3: version reads 1.0.1, not 1.0.0"])
