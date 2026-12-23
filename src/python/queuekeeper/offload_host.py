@@ -2534,8 +2534,13 @@ class EnvironmentRegistry:
         environment_operator()
         return self._reserve(provider, profile, revision, contract)
 
+    def reserve_admitted(self, item, *, admitted_width, **reservation):
+        """Reserve the registration item for the host's admission code, which holds admitted_width slot locks."""
+        return self._reserve(item["provider"], item["profile"], item["revision"], item["contract"],
+                             admitted_width=admitted_width, **reservation)
+
     def _reserve(self, provider, profile, revision, contract, *, admitted_width=None, guest_gui=False, attempt=None, expected_provisioning=None):
-        """Only the host's admission code supplies admitted_width, with its slot locks already held."""
+        """Only reserve_admitted supplies admitted_width."""
         key = environment_key(provider, profile)
         with self._changing() as data:
             if maintenance_pending(): raise EnvironmentBusy("this Mac has a pending farm restart")
@@ -2594,7 +2599,7 @@ class EnvironmentRegistry:
         return next((item for item in self.read().get("attempts", {}).values()
                      if identifier in (item["id"], item["dispatch"])), None)
 
-    def _transition(self, previous, state, detail, **fields):
+    def transition_attempt(self, previous, state, detail, **fields):
         """Compare owner and revision under the registry lock. Never hold it over provider work."""
         with self._changing() as data:
             item = data.get("attempts", {}).get(previous["id"])
@@ -2628,7 +2633,7 @@ class EnvironmentRegistry:
         if previous["state"] == "released": return previous
         if previous["owner"] is not None and supervisor_alive(previous["owner"]) is not False:
             raise ValueError("environment supervisor is still live or cannot be confirmed gone")
-        return self._transition(previous, previous["state"], "recovery acquired ownership", owner=owner)
+        return self.transition_attempt(previous, previous["state"], "recovery acquired ownership", owner=owner)
 
     def finish(self, token, *, confirmed):
         """A pause never prevents draining. Without a confirmed end the reservation stays held."""
@@ -2767,6 +2772,15 @@ class BaselineJournal:
                 data.setdefault("baselineRecoveryBindings", {})[name] = recovery["binding"]
             data.setdefault("baselineRecoveries", {})[recovery["profile"]] = receipt
             del data["baselineSetups"][name]
+
+    def record_probe(self, item, reason, tool=None):
+        """Record the doctor's probe of the registration item, unless its generation changed during the probe."""
+        with self.registry.changing() as data:
+            current = self.registry.find(data, (item["provider"], item["profile"]))
+            if not current or current["revision"] != item["revision"] or current["baselineId"] != item["baselineId"]:
+                raise ValueError("registration changed during the probe; check its new generation")
+            current["doctorProbe"] = {"revision": item["revision"], "at": time.time(), "reason": reason,
+                                      "toolVersion": tool}
 
     def reserve_replacement(self, key, revision, *, recipe, cost, owner):
         """Fence the registration at `key` and charge for a replacement baseline, or take over the interrupted one

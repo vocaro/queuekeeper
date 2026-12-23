@@ -2867,7 +2867,7 @@ host program's `{"inventory": DEVELOPER_DIR}` request (`queuekeeper_apple/doctor
 `offload_host.toolchain` reports only the Mac's identity and its local diagnostics; the Apple plugin's inventory also
 carries the selected Xcode's version (`xcode`).
 
-The core runs none of `xcrun`, `simctl`, `xcodebuild`, `xcode-select`, `devicectl` or `adb`
+The core runs none of `xcrun`, `simctl`, `xcodebuild`, `xcode-select`, `devicectl`, `adb` or `emulator`
 (`tests/architecture/test_queuekeeper_imports.py`'s `test_core_runs_none_of_the_platform_tools` fails the build when
 a core module names one as a program to run). A plugin runs them, through these hooks, and an older core or plugin
 without a hook keeps working as before, each side registering or asking only what the other has:

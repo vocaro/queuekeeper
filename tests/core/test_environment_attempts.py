@@ -98,13 +98,13 @@ class Journal(AdmissionMac):
         for n, phase in enumerate(("reserved", "preparing", "identity", "ready", "running", "collecting", "disposing", "released")):
             with self.subTest(phase=phase):
                 attempt = self.open(f"journal-{n}")
-                transition = self.registry._transition
+                transition = self.registry.transition_attempt
                 def failing(previous, state, detail, **fields):
                     record = transition(previous, state, detail, **fields)
                     if state == phase or phase == "identity" and fields.get("identity"): raise Crash(phase)
                     return record
                 if phase != "reserved":
-                    with patch.object(self.registry, "_transition", side_effect=failing), self.assertRaises(Crash):
+                    with patch.object(self.registry, "transition_attempt", side_effect=failing), self.assertRaises(Crash):
                         attempt.prepare(60)
                         attempt.run(60)
                         attempt.dispose(60)
@@ -273,12 +273,12 @@ class Journal(AdmissionMac):
     def test_interrupted_quarantine_and_recovery_ownership_transfer_are_recoverable(self):
         attempt = self.open()
         attempt.begin()
-        transition = self.registry._transition
+        transition = self.registry.transition_attempt
         def crash_on_commit(previous, state, detail, **fields):
             record = transition(previous, state, detail, **fields)
             if state == "quarantined" or detail == "recovery acquired ownership": raise Crash(detail)
             return record
-        with patch.object(self.registry, "_transition", side_effect=crash_on_commit):
+        with patch.object(self.registry, "transition_attempt", side_effect=crash_on_commit):
             with self.assertRaises(Crash): attempt.abandon()
             self.assertEqual(self.registry.attempt(attempt.record["id"])["state"], "quarantined")
             with self.assertRaises(Crash): self.recover(attempt)

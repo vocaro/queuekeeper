@@ -10,7 +10,7 @@ HOST = "src/python/queuekeeper/offload_host.py"
 # EnvironmentRegistry's writers that are not its public interface.
 CONTEXT = "_changing"
 # A plugin also gets no writable view of the journal, and none of the core's own reservation and attempt writers.
-PROVIDER = frozenset({CONTEXT, "changing", "_reserve", "_finish", "_transition"})
+PROVIDER = frozenset({CONTEXT, "changing", "_reserve", "reserve_admitted", "_finish", "transition_attempt"})
 
 
 def violations(path, source):
@@ -45,7 +45,8 @@ class RegistryOwnership(unittest.TestCase):
         provider = "plugins/example/src/example/provider.py"
         for source in ("with registry._changing() as data: pass", "with self.registry.changing() as data: pass",
                        "with getattr(registry, '_changing')() as data: pass", "registry._reserve()",
-                       "self.registry._transition(record, state, detail)"):
+                       "self.registry.transition_attempt(record, state, detail)",
+                       "registry.reserve_admitted(item, admitted_width=1)"):
             with self.subTest(source=source):
                 [message] = violations(provider, source)
                 self.assertIn(provider + ":1", message)
@@ -53,7 +54,7 @@ class RegistryOwnership(unittest.TestCase):
         [message] = violations("src/python/queuekeeper/environment_doctor.py", "registry._changing()")
         self.assertIn("_changing", message)
         self.assertEqual(violations(provider, "self._reserve(name)\njournal.release(name)"), [])
-        self.assertEqual(violations("src/python/queuekeeper/resources.py", "self.registry._reserve()"), [])
+        self.assertEqual(violations("src/python/queuekeeper/resources.py", "self.registry.reserve_admitted(item)"), [])
 
 
 if __name__ == "__main__":

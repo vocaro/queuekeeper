@@ -1285,8 +1285,7 @@ class EnvironmentClaim:
         width = admission.maximum if admission.exclusive or admission.whole_host else len(admission.descriptors)
         slots = list(range(admission.maximum)) if admission.exclusive or admission.whole_host else [
             slot for slot, _fd in admission.descriptors]
-        self.token = self.registry._reserve(item["provider"], item["profile"], item["revision"], item["contract"],
-                                            admitted_width=width, guest_gui=self.guest_gui,
+        self.token = self.registry.reserve_admitted(item, admitted_width=width, guest_gui=self.guest_gui,
                                             expected_provisioning=item.get("provisioningId", item.get("baseline", {}).get("provisioningId") if item.get("baseline") else None),
                                             attempt={"id": self.attempt_id, "dispatch": self.dispatch,
                                                      "owner": offload_host.environment_supervisor(), "slots": slots,
@@ -2680,8 +2679,8 @@ def _reporting():
 # here are written out below.
 _REPORTED = frozenset({
     "BACKFILL_REFUSAL_WORDS", "BLOCKER_WORDS", "LANE_LABEL", "LABELS_SHOWN", "LEGACY_BLOCKERS",
-    "LEGACY_LOCAL_PATH_REASONS", "MOST_HEADROOM", "NOT_OFFERED", "SLICE_GAP", "UNENDED_SECONDS", "join_slices",
-    "occupancy", "placed", "shares", "spans", "wait_scope", "window_lines"})
+    "LEGACY_LOCAL_PATH_REASONS", "NOT_OFFERED", "SLICE_GAP", "UNENDED_SECONDS", "join_slices",
+    "occupancy", "shares", "spans", "wait_scope", "window_lines"})
 
 
 def __getattr__(name):
@@ -2692,7 +2691,7 @@ def __getattr__(name):
 def _capacity_rules():
     """What admission_reporting needs to say what a Mac's capacity reading means: placement's own decisions."""
     from queuekeeper import offload_host, remote
-    return _reporting().CapacityRules(remote.spare, remote.settings_reading, offload_host.KINDS, PRESSURE)
+    return _reporting().CapacityRules(remote.spare, remote.settings_reading, offload_host.KINDS, PRESSURE, _most_headroom())
 
 
 def duration(seconds):
@@ -2705,8 +2704,20 @@ def summarize(entries, since=None, until=None, *, wait_breakdown=False, peers=()
                                   wait_breakdown=wait_breakdown, peers=peers)
 
 
+def _most_headroom():
+    """The phrase placement writes of the Mac it chose, by which reporting knows it again. Imported here, as
+    placement imports from this module."""
+    from .placement import MOST_HEADROOM
+    return MOST_HEADROOM
+
+
+def placed(entry):
+    return _reporting().placed(entry, _most_headroom())
+
+
 def placement_lines(entries, since, until):
-    return _reporting().placement_lines(entries, since, until, now=datetime.now(timezone.utc))
+    return _reporting().placement_lines(entries, since, until, now=datetime.now(timezone.utc),
+                                        most_headroom=_most_headroom())
 
 
 def capacity_lines(readings):

@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401 - private host state
-from queuekeeper import admission_reporting, lane_timing, offload_host, remote, resources
+from queuekeeper import admission_reporting, lane_timing, offload_host, placement, remote, resources
 
 BASE = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 UNTIL = BASE + timedelta(minutes=180)
@@ -142,7 +142,7 @@ class Reports(unittest.TestCase):
         time.tzset()
         self.entries = [resources.read_entry(json.dumps(each)) for each in LOG]
         self.rules = admission_reporting.CapacityRules(remote.spare, remote.settings_reading, offload_host.KINDS,
-                                                       resources.PRESSURE)
+                                                       resources.PRESSURE, placement.MOST_HEADROOM)
 
     def summary(self, **options):
         with calculating():
