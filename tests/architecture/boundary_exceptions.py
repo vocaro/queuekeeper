@@ -31,6 +31,6 @@ ALLOWED = (
            "the optional AXVerify runner, named by a constant and refused unless its API version matches"),
     Listed(LOADER, "queuekeeper_mobile.platforms", "entry_points in available",
            "finds the installed platform adapters"),
-    Listed(LOADER, "queuekeeper_mobile.platforms", "import_module in discover",
-           "imports the adapters the platform plugins declare"),
+    Listed(LOADER, "queuekeeper_mobile.platforms", "import_module in adapters",
+           "imports the adapters the platform plugins declare, to switch them on or to name one a project lacks"),
 )

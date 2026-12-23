@@ -20,3 +20,7 @@ def register():
     doctor.register()
     lane.register()
     flakes.register()
+    # By hand, since a diagnosis may have imported the adapter before the plugin was switched on.
+    from . import apple_platform
+    from queuekeeper_mobile import platforms
+    platforms.register(apple_platform.PLATFORM)

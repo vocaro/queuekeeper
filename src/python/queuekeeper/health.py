@@ -237,6 +237,10 @@ def devices(record, state):
                     "Declared devices not judged")
     unknown = [device for device in declared if device.get("state") == "unknown" and device.get("absent") == "error"]
     if unknown: return sign("devices", UNKNOWN, "; ".join(device["text"] for device in unknown), named(unknown, "not yet reached"))
+    unrecognized = [device for device in declared if device.get("state") == "unrecognized"]
+    if unrecognized:
+        return sign("devices", WARNING, "; ".join(device["text"] for device in unrecognized),
+                    named(unrecognized, "not recognized"))
     offline = "".join(f"; {device['name']} offline since {device.get('since')}" for device in declared
                       if device.get("state") == "unreachable" and device.get("absent") == "offline")
     found = record.get("devices") or []

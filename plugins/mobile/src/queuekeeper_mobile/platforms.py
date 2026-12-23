@@ -138,6 +138,8 @@ class Together:
 
 
 PLATFORMS = []
+# Every platform registered in this process, those adapters() switched off again too.
+REGISTERED = []
 NONE = Platform()
 # The entry point group by which an installed distribution declares a platform adapter: NAME = the module that
 # registers it when imported. A checkout, which installs no distribution metadata, declares the same under
@@ -155,16 +157,54 @@ def available():
             if importlib.util.find_spec(module.partition(".")[0]) is not None}
 
 
+def unrecognized(identifier, *, held_physical=False):
+    """What to say of an identifier no platform switched on owns, as a project that leaves a platform's plugin out
+    finds its devices (vocaro/queuekeeper#593): {"platform", "plugin", "why"}, or None when a platform on owns it, when
+    a declared adapter says it is a simulator or emulator, or when nothing says it is a physical device. Each declared
+    adapter not switched on is asked, as data declares it (available), and none is switched on by the asking: the
+    answer only words a diagnosis, and every refusal stays. platform and plugin are None unless exactly one adapter
+    takes the identifier as a physical device's, and then only when held_physical, the record's own word, says it is
+    one."""
+    if not isinstance(identifier, str) or not identifier or known(identifier): return None
+    enabled, takes, virtual = {type(each) for each in PLATFORMS}, [], False
+    for adapter in adapters():
+        if type(adapter) in enabled: continue
+        if adapter.physical(identifier): takes.append((adapter.name, type(adapter).__module__.partition(".")[0]))
+        elif adapter.virtual(identifier): virtual = True
+    if not takes and (virtual or not held_physical): return None
+    if len(takes) != 1:
+        return {"platform": None, "plugin": None,
+                "why": "its platform is unknown: no platform switched on here recognizes it, and the platform plugins "
+                       "installed here do not identify one"}
+    (platform, plugin), = takes
+    return {"platform": platform, "plugin": plugin,
+            "why": f"the {platform} platform's plugin, {plugin}, is missing from this project: add \"{plugin}\" to "
+                   f"\"plugins\" in its queuekeeper.json"}
+
+
 def discover():
     """Switch on every declared platform, for a process that loads no project's plugins, such as `python3 -m
     queuekeeper_mobile.devices defer` that another Mac runs before a dispatch, so that the record still knows each
     platform's devices it holds. A process that loads a project must not call this: its plugins register the
     platforms it lists, and one it does not list stays off however it is installed."""
-    for module in available().values(): importlib.import_module(module)
+    for platform in adapters(): register(platform)
+
+
+def adapters():
+    """The platform of each declared adapter, in name order, after importing its module, which registers it once per
+    process. Importing switches nothing further on here: PLATFORMS is left as it was, and the platforms any import
+    ever registered are remembered in REGISTERED, so that one imported before can still be found."""
+    enabled, found = list(PLATFORMS), []
+    for module in available().values():
+        try: importlib.import_module(module)
+        finally: PLATFORMS[:] = enabled
+        found.extend(each for each in REGISTERED if type(each).__module__ == module)
+    return found
 
 
 def register(platform):
     """Switch platform on, once per type."""
+    if not any(type(each) is type(platform) for each in REGISTERED): REGISTERED.append(platform)
     if not any(type(each) is type(platform) for each in PLATFORMS): PLATFORMS.append(platform)
 
 

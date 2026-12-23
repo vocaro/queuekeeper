@@ -172,6 +172,20 @@ def paired():
     return platforms.paired()
 
 
+def unrecognized(key, entry, declared=False):
+    """What to say of key's device when the platform that owns it is not switched on (platforms.unrecognized), or
+    None. declared is that the owner declared something of it, which only a physical device takes."""
+    entry = entry or {}
+    found = platforms.unrecognized(entry.get("device"),
+                                   held_physical=declared or offload_host.physical_device_entry(entry))
+    if found is None: return None
+    return {**found, "text": f"{key} records the physical device {entry['device']}, but {found['why']}"}
+
+
+def declared_in(value, key):
+    return any(key in (value.get(name) or {}) for name in (reach.DECLARATIONS, reach.USE_KEY))
+
+
 def deferred_refusal(mac, key):
     return Refused(f"physical devices are reserved in {mac}'s device record, not this one: reserve {key} there and "
                    f"send the run here with `qk remote run|admit --device {key}`. Nothing was changed")
@@ -394,6 +408,9 @@ class Record(reservations.Record):
     both, the line a session waits in for a paired one, and the owner's notifications on it."""
 
     def check_device(self, device):
+        found = platforms.unrecognized(device)
+        if found:
+            raise ValueError(f"{device} is a physical device's identifier, but {found['why']}")
         if not platforms.known(device) or canonical(device) != device:
             raise ValueError(f"name the device by its canonical {platforms.identifier_names()}, as the platform's own "
                              "tools print it, never a name, 'booted' or a default")
@@ -424,6 +441,8 @@ class Record(reservations.Record):
             raise Refused(f"{key} records no physical device yet; its first reservation, `devices reserve "
                           f"{shlex.quote(key)} --device ID`, records the device. Nothing was changed")
         if not physical(entry["device"]):
+            found = unrecognized(key, entry, declared_in(value, key))
+            if found: raise Refused(f"{found['text']}. Nothing was changed")
             raise Refused(f"{key} does not name a physical device; take simulators and emulators from their pools. "
                           "Nothing was changed")
         return entry
@@ -546,6 +565,8 @@ class Record(reservations.Record):
                 uses.pop(key, None)
             else:
                 if not physical((record["devices"].get(key) or {}).get("device")):
+                    found = unrecognized(key, record["devices"].get(key), declared_in(record, key))
+                    if found: raise Refused(f"{found['text']}. Nothing was changed")
                     raise Refused(f"{key} records no physical device, so there is none to declare; its first "
                                   f"reservation, `devices reserve {key} --device ID`, records it. Nothing was changed")
                 if declaration is not None: declarations[key] = declaration
@@ -785,6 +806,8 @@ class BoundedRun:
                 raise Stale(f"{key} is at revision {entry.get('revision', 0)}, not {revision}: it changed after the "
                             "session verified it. Read it again. Nothing ran")
             if not physical(entry.get("device")):
+                found = unrecognized(key, entry)
+                if found: raise Refused(f"{found['text']}. Nothing ran")
                 raise Refused(f"{key} holds {entry.get('device') or 'no device'}, not a physical device; simulators "
                               "and emulators come from a project's pool. Nothing ran")
             try: require_window(key, entry)
