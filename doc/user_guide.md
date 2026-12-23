@@ -687,7 +687,8 @@ Once changes land on one Mac, you can add more:
    ```
 
 From then on each lane runs on whichever Mac has room. [Setting up a Mac](#setting-up-a-mac) has
-the full checklist, including Xcode, simulator runtimes, private sources and signing.
+the full checklist, including Xcode, simulator runtimes, private sources and signing. To use the new
+Mac from other networks too, see [A farm Mac on another network](#a-farm-mac-on-another-network).
 
 ### Keep the queue running
 
@@ -3573,6 +3574,125 @@ with no Mac that takes work runs every lane on this Mac.
 Messages and receipts name a farm Mac by its name in `qk farm list`. Older records may call
 another Mac the *build host*; they still count.
 
+### A farm Mac on another network
+
+A farm Mac can stay at home while the Mac that sends work travels. The setup in [Add another
+Mac](#add-another-mac) names it by its `.local` name, which resolves only on one network. To use it
+from elsewhere, join both Macs with a VPN and point its ssh alias at its VPN address. The commands
+below are for Tailscale, the VPN this was tried with.
+
+Set it all up and [test it](#test-it-before-you-leave) while you can still walk to the farm Mac.
+
+#### Give it a VPN address
+
+1. On the farm Mac, run a VPN service that starts at boot, not when someone logs in. Of
+   [Tailscale's macOS variants](https://tailscale.com/docs/concepts/macos-variants), only the
+   open-source `tailscaled` runs before login:
+
+   ```sh
+   brew install --formula tailscale
+   sudo brew services start tailscale
+   sudo tailscale up
+   tailscale ip -4
+   ```
+
+2. On the farm Mac's VPN entry, turn off [key
+   expiry](https://tailscale.com/docs/features/access-control/key-expiry). Otherwise its key expires,
+   after 180 days by default, and it is cut off until it signs in again.
+3. On the sending Mac, install the VPN and set it to launch at login. If the Tailscale app's sign-in
+   button does nothing, run `/Applications/Tailscale.app/Contents/MacOS/Tailscale login`, then
+   restart the app.
+4. In the sending Mac's `~/.ssh/config`, change the alias's `HostName` to the VPN address. Keep
+   `HostKeyAlias`, or add it with the old `.local` name, so that ssh still knows the host key:
+
+   ```
+   Host ALIAS
+       HostName VPN_ADDRESS
+       HostKeyAlias NAME.local
+       AddressFamily inet
+   ```
+
+   The alias stays the same, so there is nothing to add again with `qk farm`. If you added the Mac
+   by `NAME.local` itself, that is the `Host` line. The address also works while both Macs are at
+   home.
+5. Turn on two-factor sign-in for the account that manages the VPN, which can add machines to it.
+
+Queuekeeper passes its own `BatchMode`, `ConnectTimeout` (10 seconds), `ServerAliveInterval` (30
+seconds) and `ServerAliveCountMax` (4) to ssh, and these override your `~/.ssh/config`. Other
+settings there, such as `HostName`, `User` and `HostKeyAlias`, apply. It also gives the ssh port
+only 3 seconds to answer before it runs a lane [on this Mac
+instead](#unreachable-and-misconfigured-macs).
+
+Homebrew's service has costs. `sudo brew services` leaves parts of the formula's folder owned by
+root, so a later `brew upgrade` or reinstall needs you to remove them with `sudo rm`. The service
+also runs as root from a folder that other administrator accounts can write to. Tailscale's
+[`tailscaled install-system-daemon`](https://github.com/tailscale/tailscale/wiki/Tailscaled-on-macOS)
+copies the program out of Homebrew; it has not been tried with this setup. **Do not upgrade the VPN
+on the farm Mac from far away:** a failed upgrade can cut your only connection.
+
+#### Keep it running
+
+- **Sleep.** `sudo pmset -a sleep 0` keeps it from sleeping when idle. Keep it on power, and keep a
+  laptop's lid open: a closed lid can still put it to sleep.
+- **Power failures.** `sudo pmset -a autorestart 1` asks a Mac that supports it to start again when
+  power returns.
+- **Updates.** A macOS update installed automatically restarts the Mac while you are away. Decide
+  whether to allow that, given what follows.
+- **FileVault.** With it on, a restarted Mac waits with its disk locked, and the VPN on it has not
+  started, so you cannot reach it from another network. It also [rules out automatic
+  login](https://support.apple.com/en-us/102316). macOS 26 and later can unlock the disk over SSH
+  from the Mac's own network (`man apple_ssh_and_filevault`). Turning FileVault off gives up its
+  protection of the disk if the Mac is stolen; that choice is yours.
+
+#### After a restart
+
+With FileVault off, expect the VPN service and Remote Login to start with no one logged in. A
+desktop login is a separate thing:
+
+- Automatic login logs in one account. If it is not the account Queuekeeper connects as, that
+  account has no desktop until someone logs in to it, at the Mac or over Screen Sharing.
+- Lanes that take the foreground or need an [unlocked screen](#screen-lock) cannot run there until
+  then. Turn on Screen Sharing on the farm Mac so that you can log in from away.
+- Signing needs the [keychain unlocked](#keychains-on-another-mac) again.
+
+#### Test it before you leave
+
+Move the sending Mac to another network, such as a phone's hotspot, and check the following. The
+Tailscale app's command line, `tailscale` below, is at
+`/Applications/Tailscale.app/Contents/MacOS/Tailscale`.
+
+```sh
+ssh ALIAS true
+tailscale ping VPN_ADDRESS      # "via DERP" or "via peer-relay" means relayed
+qk admissions now
+qk remote run LANE --host NAME
+```
+
+A [relayed connection](https://tailscale.com/docs/reference/connection-types), as when a network
+blocks UDP, is slower. Then restart the farm Mac and, without touching it, run `ssh ALIAS true`
+again. Connect with Screen Sharing over the VPN, log in to whatever your lanes need, and check the
+same commands once more. Run `qk doctor --check-only` from far away: plain `qk doctor` may [copy
+simulator runtimes](#simulator-runtimes) of several gigabytes over that link.
+
+#### When you cannot reach it
+
+Lanes run on the sending Mac meanwhile. A run whose connection drops after it was sent is
+unmeasured, so run it again.
+
+- On the sending Mac, check that the VPN is connected, and `tailscale status` for the farm Mac.
+- If the farm Mac shows as offline or its key expired, someone has to look at it: it may be off,
+  asleep, waiting to be unlocked, or signed out of the VPN.
+- From its own network, `ssh ACCOUNT@NAME.local` reaches it without the VPN.
+- To stop offering it work, run `qk farm pause NAME --reason TEXT`.
+
+#### Devices
+
+`network` reach depends on the local network, so expect that a Mac does not reach a device on
+another network, VPN or not. A device that stays with the farm Mac is still reached by that Mac, and
+a lane that needs it can be sent there, with your reservation, by `qk remote run --device KEY --host
+NAME LANE`. A device you carry with you is out of the farm Mac's reach. [Declare](#declared-devices)
+it `--absent offline` if being reached by no Mac should not be an error.
+
 ### Restarting a farm Mac
 
 Run these commands as the operator from the sending Mac. First review the read-only receiver
@@ -4161,7 +4281,8 @@ The owner prepares each added Mac once:
 5. **Simulator runtimes**, for Apple projects: `qk remote setup --runtimes` (below).
 6. **Power.** Keep it on power and awake. A sleeping Mac leaves its run unmeasured, and its
    `.local` name resolves only while it is awake on this Mac's network
-   (`dscacheutil -q host -a name NAME.local` shows whether it does).
+   (`dscacheutil -q host -a name NAME.local` shows whether it does). For [a farm Mac on another
+   network](#a-farm-mac-on-another-network), use a VPN address instead.
 7. **A GitHub token**, if lanes fetch private sources (below).
 8. **Keychain**, if its runs sign: `qk keychain keep-unlocked --target MAC`
    ([Keychains on another Mac](#keychains-on-another-mac)).
