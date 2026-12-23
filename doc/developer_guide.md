@@ -2827,7 +2827,9 @@ checks the commit out detached with the toolkit beside it, and runs `qk run` or 
   Mac that runs it (`PYTHONPYCACHEPREFIX`), never in a `__pycache__` in the checkout, and a
   `PYTHONDONTWRITEBYTECODE` in the environment is cleared so that the cache is used. A cache the environment
   already names stands. Without it each `qk` the work starts compiled every module again, about 0.5 s each.
-  Its size is bounded by the checkout slots' fixed paths, and deleting it loses nothing.
+  Deleting it loses nothing. The checkout slots' fixed paths bound what the checkouts themselves add. Work that runs
+  Python from temporary folders adds each folder's bytecode for good, so `qk unittest` gives its tests a cache of
+  the run's own (`parallel.own_bytecode`).
 - **`QUEUEKEEPER_DISPATCHED_FROM`** is set to the sender's name. Code tests only that it is set.
 
 **Warm pushes.** A push learns what the receiver has only from advertised refs, so each repository

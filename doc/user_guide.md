@@ -2491,6 +2491,8 @@ it reports skipped XCTest tests as passed and prints no total to count.
   map](#test-classes-chosen-by-a-function-map)).
 - **Admission.** A standalone `qk unittest` checks its options before taking admission, which
   works as it does for `qk admit`. `--unadmitted` is only for testing a runner itself.
+- **Bytecode.** The run's processes, and any Python they start, keep their bytecode in a temporary cache that is
+  deleted when the run ends. `PYTHONDONTWRITEBYTECODE` and `PYTHONPYCACHEPREFIX` in the environment do not reach them.
 
 #### `qk xctest`
 

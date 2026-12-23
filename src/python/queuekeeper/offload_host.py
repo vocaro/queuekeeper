@@ -185,7 +185,8 @@ OWNER = "QUEUEKEEPER_DEVICE_OWNER"
 # Where the work's Python processes keep their bytecode, under the home of the Mac they run on: not in __pycache__
 # directories beside the source, which a project's .gitignore need not name and which would leave its checkout with
 # changes (claim). A cache of its own keeps each process from compiling every module again, as each qk the work
-# starts would (about 0.5 s of its 0.6 s); the checkout slots' fixed paths, which it mirrors, bound its size.
+# starts would (about 0.5 s of its 0.6 s). The checkout slots' fixed paths bound what they add to it; qk unittest keeps
+# its tests' temporary folders out of it (parallel.own_bytecode).
 BYTECODE_CACHE = "Library/Caches/queuekeeper/bytecode"
 
 
