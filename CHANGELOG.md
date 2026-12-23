@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- In a project that leaves out a device's platform plugin, `qk devices status`, `take`, `reserve` and `declare` now name the missing plugin (`queuekeeper_apple` or `queuekeeper_android`) instead of calling the device offline or not physical; the refusals stand. `status --json` marks such a device `unrecognized`, a lane naming it says why it was not run, and `qk doctor` and the Devices sign warn or fail by its declared `absent`. To act on it: add the named plugin to the project's `queuekeeper.json`. If you installed distributions, upgrade Mobile, Apple and Android together (vocaro/queuekeeper#593).
 - A plugin's `plugins.HOST_COMMAND` hook that raises an `Exception` no longer stops `qk run`, `admit`, `land` or the other host commands: the failure is said on standard error and the command goes on. A hook cannot refuse a command by raising; use `plugins.BEFORE_LANE` to refuse a lane or an admitted command (vocaro/queuekeeper#652).
 - The user guide installs the Codex pane from your checkout's own folder, since Codex records the folder behind the `current` link, which is removed in time, and says that v2.0.0 has no Codex pane (vocaro/queuekeeper#652).
 - The user guide, `AGENTS.md` and the MCP server's descriptions say when to stop following `nextCursor` in `qk queue logs --json`: read on while `hasMore` is true and `waitingForBytes` is false. Every successful read has a `nextCursor`, so a reader that waits for none never stops (vocaro/queuekeeper#636).

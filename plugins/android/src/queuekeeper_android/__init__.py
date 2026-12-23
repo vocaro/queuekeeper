@@ -8,7 +8,10 @@ REQUIRES = ("queuekeeper_mac_desktop", "queuekeeper_mobile")
 
 def register():
     """Add the plugin to the core (queuekeeper.plugins.load)."""
-    from . import disk, doctor, lane, settings
+    from . import android_platform, disk, doctor, lane, settings
+    from queuekeeper_mobile import platforms
+    # By hand, since a diagnosis may have imported the adapter before the plugin was switched on.
+    platforms.register(android_platform.PLATFORM)
     settings.register()
     doctor.register()
     lane.register()

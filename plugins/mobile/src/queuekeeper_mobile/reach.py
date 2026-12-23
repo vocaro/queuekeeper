@@ -204,11 +204,16 @@ def survey(value, found, macs=None):
     """What the record value and the Macs' readings found say of the devices: {"devices": one item for each entry
     of a physical device and each declaration, in the record's order, "unknown": each physical device a Mac lists
     that no entry records, "unread": each Mac not read}. Each item has its key, device, declaration (None when
-    undeclared), the declaration's problems and what each Mac saw of it. macs are the names a cable may name."""
+    undeclared), the declaration's problems and what each Mac saw of it. macs are the names a cable may name. A
+    device whose platform's plugin is not switched on (platforms.unrecognized) has "unrecognized", its platform,
+    plugin and text, and nothing seen: no reading here lists that platform's devices, so it is not missing."""
     entries = value.get("devices") or {}
     declarations = value.get(DECLARATIONS) if isinstance(value.get(DECLARATIONS), dict) else {}
-    keys = [key for key, entry in entries.items()
-            if isinstance(entry, dict) and platforms.physical(str(entry.get("device") or ""))]
+    from .devices import declared_in, unrecognized
+    lacking = {key: found_ for key, entry in entries.items() if isinstance(entry, dict)
+               if (found_ := unrecognized(key, entry, declared_in(value, key)))}
+    keys = [key for key, entry in entries.items() if isinstance(entry, dict)
+            and (key in lacking or platforms.physical(str(entry.get("device") or "")))]
     keys += [key for key in declarations if key not in keys]
     keys += [key for key in (value.get(USE_KEY) if isinstance(value.get(USE_KEY), dict) else {})
              if key not in keys and use_of(value, key)]
@@ -223,7 +228,10 @@ def survey(value, found, macs=None):
         recorded.add(udid)
         items.append({"key": key, "device": udid, "declaration": declaration, "problems": wrong,
                       "use": use_of(value, key),
-                      "seen": [seen_on(udid, reading, usable) for reading in found] if udid else []})
+                      "seen": [seen_on(udid, reading, usable) for reading in found]
+                      if udid and key not in lacking else []})
+        if key in lacking:
+            items[-1]["unrecognized"] = {name: lacking[key][name] for name in ("platform", "plugin", "text")}
     unknown = {}
     for reading in found:
         for udid, device in (reading.get("devices") or {}).items():
@@ -258,6 +266,8 @@ def lines(found, deferred=None):
             head = f"{item['key']}: declared{who}{when}: reach {ways_text(declaration)}; reached by no Mac means {means}"
         seen = seen_text(item["seen"])
         line = f"{head}. Read: {seen}" if seen else head
+        if item.get("unrecognized"):
+            line = f"{head}. {item['unrecognized']['text']}. Its reach was not read, so this does not say it is offline"
         if item.get("absence") and item["absence"]["state"] != "reached": line += f". {item['absence']['said']}"
         said.append(f"{line}. Use: {use_text(item['use'])}")
     for item in found["unknown"]:
@@ -304,7 +314,7 @@ def remember(path, found, now=None):
         value = _read_history(path)
         for item in found["devices"]:
             declaration = item["declaration"]
-            if declaration is None or item["problems"] or not item["device"]: continue
+            if declaration is None or item["problems"] or not item["device"] or item.get("unrecognized"): continue
             kept = value["devices"].setdefault(item["device"], {"reachedAt": None, "missingSince": None, "ways": {}})
             for seen in item["seen"]:
                 if seen["state"] == "unread": continue
@@ -377,7 +387,8 @@ def judged(value, record, found=None, macs=None, now=None, settle=SETTLE):
     if any(item["declaration"] is not None and not item["problems"] for item in answer["devices"]):
         kept = remember(history_path(record), answer, now)
         for item in answer["devices"]:
-            if item["declaration"] is not None and not item["problems"] and item["device"]:
+            if item["declaration"] is not None and not item["problems"] and item["device"] \
+                    and not item.get("unrecognized"):
                 item["absence"] = absence(item, kept.get(item["device"]), now, settle)
     return answer
 
@@ -402,6 +413,8 @@ def findings(record):
         if item["declaration"] is not None and item["problems"]:
             warnings.append(f"{item['key']}'s device declaration is wrong, so it is taken as undeclared: "
                             f"{'; '.join(item['problems'])}")
+        if item.get("unrecognized") and item["declaration"] is not None and not item["problems"]:
+            (errors if item["declaration"]["absent"] == "error" else warnings).append(item["unrecognized"]["text"])
         found = item.get("absence")
         if not found or found["absent"] != "error": continue
         if found["state"] == "unreachable": errors.append(found["text"])
@@ -438,11 +451,25 @@ def offline_gates(record, config):
 
 def health(record):
     """What the health sign reads of the declared devices in the record at path record: each one's name, state,
-    absent and text (absence), or none when the record declares none."""
+    absent and text (absence), or none when the record declares none. A declared device whose platform is not
+    switched on has the state unrecognized."""
     value = declared_value(record)
     if value is None: return []
-    return [{"name": item["key"], **{name: item["absence"][name] for name in ("state", "absent", "since", "text")}}
-            for item in judged(value, record)["devices"] if "absence" in item]
+    return declared_signs(judged(value, record))
+
+
+def declared_signs(answer):
+    """Each declared device of judged's answer as the health sign reads it: {"name", "state", "absent", "since",
+    "text"}, from its absence, or the state unrecognized when its platform is not switched on."""
+    found = []
+    for item in answer["devices"]:
+        if "absence" in item:
+            found.append({"name": item["key"],
+                          **{name: item["absence"][name] for name in ("state", "absent", "since", "text")}})
+        elif item.get("unrecognized") and item["declaration"] is not None and not item["problems"]:
+            found.append({"name": item["key"], "state": "unrecognized", "absent": item["declaration"]["absent"],
+                          "since": None, "text": item["unrecognized"]["text"]})
+    return found
 
 
 # Seconds between readings while a device run waits for a device, or for a way it prefers, to settle.
@@ -536,6 +563,13 @@ def placement(record, keys, name, *, away=False, on=None, among=None, read=None,
         value = declared_value(record)
         if value is None or not any(key in value[DECLARATIONS] for key in keys): return None
         answer = judged(value, record, read() if read is not None else None, settle=settle)
+        lacking = [item for item in answer["devices"] if item["key"] in keys and item.get("unrecognized")
+                   and item["declaration"] is not None and not item["problems"]]
+        if lacking:
+            # Held or not run as an unreached device is, since no reading could find it, but saying why.
+            status = "hold" if any(item["declaration"]["absent"] == "error" for item in lacking) else "not run"
+            why = "; ".join(item["unrecognized"]["text"] for item in lacking)
+            return {"status": status, "mac": None, "receipt": None, "lines": [f"queuekeeper: {name} not run: {why}"]}
         items = [item for item in answer["devices"] if item["key"] in keys and "absence" in item]
         if not items: return None
         found = place(items, _read_history(history_path(record))["devices"], mac_here(), settle=settle, away=away,

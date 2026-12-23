@@ -5543,6 +5543,17 @@ once, as "Doctor reports an error" with the device's words and how long it has b
 only if the device is reached and goes missing again. Without notify, the error shows only where someone
 looks: `qk doctor`, `qk devices status` and `qk queue health`.
 
+**A platform's plugin that the project leaves out.** A device is read and recognized by its platform's
+plugin, `queuekeeper_apple` or `queuekeeper_android`. In a project whose `plugins` omit the one a
+recorded device needs, `qk devices status` says that the plugin is missing and names it, and that the
+device's reach was not read, rather than calling it offline. `status --json` gives that device
+`unrecognized`, with `platform`, `plugin` and `text`, an empty `seen` and no `absence`. `take`,
+`reserve`, `declare` and `devices run` still refuse the device, naming the plugin, and reserve
+nothing. A lane that names it is not run as for an unreached device (exit 78 for `error`, 75 for
+`offline`), `qk doctor` reports it (an error for `error`, a warning for `offline`), and the Devices
+sign warns. If no installed plugin identifies the device, the platform is reported as unknown. Add the
+plugin to `queuekeeper.json`. Declarations, uses and reservations are unchanged.
+
 **Where a run on a declared device starts.** A lane whose `devices`, or device pass, names a declared
 device runs only on a Mac that reaches every such device by a declared way. Before it is admitted,
 `qk run` reads every Mac and prints the Mac and the way to each device. Its receipt keeps them as

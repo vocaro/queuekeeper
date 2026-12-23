@@ -160,8 +160,8 @@ class Devices:
     def observations(self):
         """Device information contributed to visibility, empty without a device provider. Its declared lists each
         device the owner declared, as {"name", "state", "absent", "since", "text"}: state is reached, settling,
-        unknown or unreachable, and absent says whether an unreachable one is an error or offline; declaredError says
-        why they could not be judged."""
+        unknown or unreachable, and absent says whether an unreachable one is an error or offline, or unrecognized when
+        the plugin that reads it is not switched on; declaredError says why they could not be judged."""
         return {"devices": [], "deferredTo": None, "error": None, "connectionError": None, "checkedAt": None,
                 "declared": [], "declaredError": None}
 

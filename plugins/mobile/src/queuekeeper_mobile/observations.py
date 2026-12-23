@@ -57,8 +57,7 @@ def read_devices(found=None):
                 answer = reach.judged(record, offload_host.record_path(), found)
                 items = {item["key"]: item for item in answer["devices"]}
                 checked = max(reading["readAt"] for reading in found) if found else None
-                declared = [{"name": item["key"], **{name: item["absence"][name] for name in ("state", "absent", "since", "text")}}
-                            for item in answer["devices"] if "absence" in item]
+                declared = reach.declared_signs(answer)
             except (OSError, ValueError, RuntimeError) as error:
                 connection_error = judged_error = str(error) or type(error).__name__
         read = not deferred and judged_error is None
@@ -71,7 +70,7 @@ def read_devices(found=None):
             held = state != "released"
             item = items.get(key) or {}
             udid = platforms.canonical(str(entry["device"]))
-            if read:
+            if read and not item.get("unrecognized"):
                 reached, transport, mac = connection(item.get("seen") or [])
                 kind, model = listed_as(udid, found)
             else:

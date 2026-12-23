@@ -593,6 +593,11 @@ separate:
   the record's upkeep call `platforms.discover()`, which imports every declared adapter module, in the order of
   the adapters' names. Importing the module registers its platform. Both call it only when nothing is registered.
 
+`platforms.adapters()` imports each declared adapter and puts `PLATFORMS` back as it was, so that
+`platforms.unrecognized()` can name the plugin a project lacks, for a device no platform switched on knows,
+without switching it on. A second import registers nothing, so the Apple and Android plugins' `register()`
+also registers its adapter's `PLATFORM`.
+
 A plugin declares its adapter in two places that must agree: `"mobile_platform": {"NAME": "PACKAGE.MODULE"}` in
 its entry in `queuekeeper-workspace.json`, for a checkout, and the same `NAME = "PACKAGE.MODULE"` under
 `[project.entry-points."queuekeeper.mobile_platforms"]` in its `pyproject.toml`, for an installed distribution. It
