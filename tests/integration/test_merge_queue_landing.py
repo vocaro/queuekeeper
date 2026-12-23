@@ -1195,6 +1195,228 @@ class CheckedWhenQueued(Fixture):
         self.assertEqual(len(mq.Queue(self.repo).all()), 1)
 
 
+class BuiltOnAnEntryAhead(Fixture):
+    """A branch that holds a queued entry's commits lands only the rest on top of it, and comes back with it
+    (vocaro/queuekeeper#644). The first piece edits a line and then the one beside it, so that its first commit, applied
+    again, conflicts."""
+    START = "one\ntwo\nthree\nfour\nfive\n"
+
+    def setUp(self):
+        super().setUp()
+        self.commit("lines", "start", self.START)
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        self.commit("lines", "one", self.START.replace("two", "2"))
+        self.edit(self.START.replace("two", "2").replace("three", "3"))
+        self.commit("more", "two", start="one")
+
+    def edit(self, content, name="lines"):
+        (self.repo / name).write_text(content)
+        run(self.repo, "git", "add", name)
+        run(self.repo, "git", "commit", "-qm", f"Edit {name}")
+
+    def land(self, branch, **options):
+        """(the new entry's ID or None, what qk land said, the refusal it raised or None), no worker started."""
+        said, error = io.StringIO(), None
+        with patch.object(mq.Queue, "start"), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            try: identifier = mq.add(self.repo, branch, **options)
+            except mq.Refused as refused: identifier, error = None, refused
+        return identifier, said.getvalue(), error
+
+    def queued(self, branch, **options):
+        identifier, said, error = self.land(branch, **options)
+        self.assertIsNone(error, said)
+        return identifier
+
+    def pieces(self):
+        return self.queued("one"), self.queued("two")
+
+    def worked(self):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(self.work(), 0)
+        return said.getvalue()
+
+    def states(self, *identifiers):
+        return [self.state(identifier)["state"] for identifier in identifiers]
+
+    def subjects(self):
+        run(self.repo, "git", "fetch", "-q", "origin")
+        return run(self.repo, "git", "log", "--reverse", "--format=%s", "origin/main").splitlines()[2:]
+
+    def assert_both_landed_once(self, first, second):
+        self.assertEqual(self.states(first, second), ["landed"] * 2)
+        self.assertEqual(self.subjects(), ["Add lines", "Edit lines", "Add more"])
+        self.assertEqual(run(self.repo, "git", "show", "origin/main:lines") + "\n",
+                         self.START.replace("two", "2").replace("three", "3"))
+
+    def test_applying_a_held_commit_again_would_conflict(self):
+        """The cause: the branch applies to main, and its first commit does not apply on top of the entry ahead."""
+        run(self.repo, "git", "checkout", "-q", "--detach", "one")
+        picked = mq.git(self.repo, "cherry-pick", "two~2")
+        self.assertNotEqual(picked.returncode, 0)
+        run(self.repo, "git", "cherry-pick", "--abort")
+
+    def test_it_is_queued_behind_the_entry_and_each_commit_lands_once(self):
+        first = self.queued("one")
+        second, said, error = self.land("two")
+        self.assertIsNone(error, said)
+        self.assertIn(f"after {first}, as a round would integrate it now", said)
+        self.assertIn(f"{second} holds commits of {first}", said)
+        self.assertEqual(list(self.state(second)["heldFrom"]), [first])
+        self.worked()
+        self.assert_both_landed_once(first, second)
+        self.assertEqual(self.gates(), 1)
+        self.assertEqual(self.state(second)["landedCommits"], 1)
+
+    def test_it_lands_after_the_entry_has_landed_under_new_hashes(self):
+        first = self.queued("one", front=True)
+        second = self.queued("two")
+        self.worked()
+        self.assert_both_landed_once(first, second)
+        self.assertEqual(self.gates(), 2)
+        self.assertNotEqual(self.state(first)["landedAs"], self.state(first)["tip"])
+
+    def test_it_holds_only_the_first_commit_of_the_entry(self):
+        run(self.repo, "git", "checkout", "-q", "-B", "partly", "one~1")
+        self.edit("x", "other")
+        first, second = self.queued("one"), self.queued("partly")
+        self.worked()
+        self.assertEqual(self.states(first, second), ["landed"] * 2)
+        self.assertEqual(self.subjects(), ["Add lines", "Edit lines", "Edit other"])
+
+    def assert_comes_back(self, second, words):
+        self.assertEqual(self.state(second)["state"], "conflict")
+        self.assertIn(words, self.state(second)["why"])
+        self.assertNotIn("more", self.main_files())
+        self.assertNotIn("Edit lines", self.subjects())
+        # The author's own word lands them.
+        again = self.queued("two")
+        self.assertNotIn("heldFrom", self.state(again))
+        self.worked()
+        self.assertEqual(self.states(again), ["landed"])
+        self.assertEqual(self.subjects(), ["Add lines", "Edit lines", "Add more"])
+
+    def test_it_comes_back_when_the_entry_is_withdrawn(self):
+        first, second = self.pieces()
+        with contextlib.redirect_stdout(io.StringIO()):
+            mq.remove(mq.Queue(self.repo), first)
+        self.worked()
+        self.assertEqual(self.gates(), 0)
+        self.assert_comes_back(second, f"of {first}, which was removed from the queue")
+
+    def test_it_comes_back_when_the_entry_is_replaced_by_a_rewritten_piece(self):
+        first, second = self.pieces()
+        run(self.repo, "git", "checkout", "-q", "one")
+        run(self.repo, "git", "commit", "-q", "--amend", "-m", "Edit lines again")
+        replacement = self.queued("one")
+        self.worked()
+        self.assertEqual(self.states(first, replacement), ["removed", "landed"])
+        self.assertEqual(self.state(second)["state"], "conflict")
+        self.assertIn(f"of {first}, which {replacement} replaced", self.state(second)["why"])
+        self.assertNotIn("more", self.main_files())
+        self.assertNotIn("Edit lines", self.subjects())
+
+    def test_a_piece_queued_again_with_a_fix_does_not_depend_on_the_later_piece(self):
+        first, second = self.pieces()
+        run(self.repo, "git", "checkout", "-q", "one")
+        self.edit("x", "fix")
+        replacement = self.queued("one")
+        self.assertNotIn("heldFrom", self.state(replacement))
+        self.worked()
+        self.assertEqual(self.states(first, second, replacement), ["removed", "conflict", "landed"])
+        self.assertIn("fix", self.main_files())
+        self.assertNotIn("more", self.main_files())
+
+    def test_it_comes_back_when_the_entry_fails_its_gate_and_is_bisected_out(self):
+        run(self.repo, "git", "checkout", "-q", "one")
+        self.edit("x", "bad")
+        run(self.repo, "git", "rebase", "-q", "--onto", "one", "one~1", "two")
+        first, second = self.pieces()
+        said = self.worked()
+        self.assertEqual(self.states(first, second), ["failed", "conflict"], said)
+        self.assertIn(f"of {first}, which failed and was sent back", self.state(second)["why"])
+        self.assertEqual(self.subjects(), [])
+
+    def test_it_alone_comes_back_when_its_own_commit_fails(self):
+        run(self.repo, "git", "checkout", "-q", "two")
+        self.edit("x", "bad")
+        first, second = self.pieces()
+        said = self.worked()
+        self.assertEqual(self.states(first, second), ["landed", "failed"], said)
+        self.assertEqual(self.subjects(), ["Add lines", "Edit lines"])
+
+    def test_it_holds_every_commit_of_an_entry_queued_after_it(self):
+        """The other order: the earlier piece, queued behind the later one, is not built on it."""
+        second, first = self.queued("two"), self.queued("one")
+        self.assertNotIn("heldFrom", self.state(first))
+        self.worked()
+        self.assertEqual(self.states(second, first), ["landed"] * 2)
+        self.assertEqual(self.subjects(), ["Add lines", "Edit lines", "Add more"])
+
+    def test_with_front_it_takes_the_commits_with_it(self):
+        first = self.queued("one")
+        second = self.queued("two", front=True)
+        self.worked()
+        self.assert_both_landed_once(first, second)
+
+    def refreshed(self):
+        """two with a merge of main, which the queue lands as its own commits replayed, under other IDs."""
+        run(self.repo, "git", "checkout", "-q", "-B", "moved", "origin/main")
+        self.edit("x", "elsewhere")
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        run(self.repo, "git", "checkout", "-q", "two")
+        run(self.repo, "git", "merge", "-q", "--no-edit", "moved")
+
+    def test_a_replayed_branch_is_still_known_to_hold_the_entrys_commits(self):
+        self.refreshed()
+        first, second = self.pieces()
+        self.assertEqual(list(self.state(second)["heldFrom"]), [first])
+        self.assertNotIn(self.state(first)["commits"][0], self.state(second)["commits"])
+        self.worked()
+        self.assertEqual(self.states(first, second), ["landed"] * 2)
+        self.assertEqual(self.subjects(), ["Edit elsewhere", "Add lines", "Edit lines", "Add more"])
+
+    def test_a_replayed_branch_comes_back_with_the_entry(self):
+        self.refreshed()
+        first, second = self.pieces()
+        with contextlib.redirect_stdout(io.StringIO()):
+            mq.remove(mq.Queue(self.repo), first)
+        self.worked()
+        self.assertEqual(self.states(second), ["conflict"])
+        self.assertNotIn("more", self.main_files())
+
+    def test_a_commit_that_only_looks_like_the_entrys_is_not_skipped(self):
+        run(self.repo, "git", "checkout", "-q", "-B", "alike", "origin/main")
+        run(self.repo, "git", "cherry-pick", "one~1", "one")
+        run(self.repo, "git", "commit", "-q", "--amend", "-m", "Edit lines, written again")
+        amend = "git commit -q --amend --reset-author --date=2001-01-01T00:00:00 --no-edit"
+        run(self.repo, "git", "rebase", "-q", "--force-rebase", "--exec", amend, "origin/main")
+        first = self.queued("one")
+        identifier, _, error = self.land("alike")
+        self.assertIsNone(identifier)
+        self.assertIn(f"conflicts with {first}, ahead of it, not with origin/main, in lines", str(error))
+
+    def test_a_real_conflict_with_another_entry_ahead_names_it_alone(self):
+        run(self.repo, "git", "checkout", "-q", "-B", "rival", "origin/main")
+        self.edit("x", "other")
+        self.edit("theirs", "more")
+        first, rival = self.queued("one"), self.queued("rival")
+        identifier, _, error = self.land("two")
+        self.assertIsNone(identifier)
+        self.assertIn(f"conflicts with {rival}, ahead of it, not with origin/main, in more: once it lands",
+                      str(error))
+
+    def test_it_is_refused_when_a_round_would_send_the_entry_back(self):
+        first = self.queued("one")
+        run(self.repo, "git", "checkout", "-q", "-B", "moved", "origin/main")
+        self.edit("elsewise\n", "lines")
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        run(self.repo, "git", "checkout", "-q", "-B", "after", "one")
+        self.edit("x", "more")
+        identifier, _, error = self.land("after")
+        self.assertIsNone(identifier)
+        self.assertIn(f"of {first}, which a round would send back", str(error))
+
+
 class LandWaitsForAhead(Fixture):
     """`qk land --wait` refused for entries ahead alone waits for them and checks again against the whole queue
     (historical issue 302), and `qk queue wait` takes several entries (#304). No worker starts by itself: each
@@ -1250,6 +1472,21 @@ class LandWaitsForAhead(Fixture):
         self.assertEqual(result, 0, said)
         self.assertIn("landed:", said)
         self.assertIn("release lanes on main: device-voiceover", said)
+
+    def test_it_does_not_land_the_commits_of_an_entry_that_left_while_it_waited(self):
+        """two is built on one and conflicts with rival. one is withdrawn while qk land --wait waits for rival, and
+        the check it then makes again still knows two was built on it (vocaro/queuekeeper#644)."""
+        self.commit("a", "one"); self.commit("same", "rival", "rival")
+        self.commit("same", "two", "two", start="one")
+        first, rival = self.add("one", "rival")
+        def leave():
+            with contextlib.redirect_stdout(io.StringIO()): mq.remove(mq.Queue(self.repo), first)
+            self.work()
+        status, said, given = self.land("two", waits={1: leave})
+        self.assertEqual(status, 1, said)
+        self.assertEqual(given, [[rival]])
+        self.assertIn(f"of {first}, which was removed from the queue", said)
+        self.assertNotIn("a", self.main_files())
 
     def test_behind_an_entry_in_its_gate_that_fails_it_is_queued_and_lands_without_a_second_command(self):
         self.commit("same", "one", "one"); self.commit("bad", "one", "bad", start="one")

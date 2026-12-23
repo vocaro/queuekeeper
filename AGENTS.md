@@ -74,10 +74,12 @@ background, following it to its result. Never push directly to `main`. Exit 0 me
 Pieces that build on each other ride one gate: give each a branch holding the ones before it, land
 them all in order without waiting, and follow them with `python3 scripts/qk queue wait ID ID --json`
 ([Changes that build on each other](doc/user_guide.md#changes-that-build-on-each-other)).
+A commit the entry ahead holds is applied once, so queue a stacked branch at once. If that entry is
+sent back, withdrawn or replaced, yours comes back too: rebase it, or land it again to include them.
 Submit a change as soon as it is reviewed: do not wait for the entries ahead to land, or hold finished
 pieces for a slow one, since another Mac can gate a stacked entry meanwhile. Confirm with
 `python3 scripts/qk queue status` that it is queued. If it is refused as conflicting with an entry ahead
-and not with `origin/main`, `land --wait` queues it again by itself (vocaro/queuekeeper#644).
+and not with `origin/main`, `land --wait` queues it again by itself.
 
 Name the issue a commit works on in its message so that GitHub acts on it when the commit lands.
 Write `Closes #N` on a line of its own when the commit meets everything the issue's "done when" asks,

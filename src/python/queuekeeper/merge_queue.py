@@ -665,12 +665,14 @@ class Refused(ValueError):
     (historical issue 302); it is empty for any other refusal. closed is the closure's record (Queue.closed) when
     the queue refused it as closed to new entries, and None for any other refusal. recovery, when given, is the
     structured recovery (recovery.advice) that `--json` reports for it in place of the generic one, as for a branch
-    behind origin/main's configuration (behind_main_config)."""
+    behind origin/main's configuration (behind_main_config). built_on holds the records of the queued entries the
+    refused one was built on (built_on), which `qk land --wait` gives add again."""
     def __init__(self, words, waits_for=(), closed=None, recovery=None):
         super().__init__(words)
         self.waits_for = list(waits_for)
         self.closed = closed
         self.recovery = recovery
+        self.built_on = []
 
 
 # How long a closure lasts without --for, and the most --for may ask (vocaro/queuekeeper#286). A closure with no end
@@ -2973,7 +2975,7 @@ def _land(root, args, directory=None, details=None):
         print(f"queuekeeper: warning: {unfiled}", file=sys.stderr)
         if details is not None: details["warnings"] = [*details.get("warnings", []), unfiled]
     deadline = time.monotonic() + args.limit
-    pull_request = None
+    pull_request, earlier = None, {}
     if getattr(args, "pr", None) is not None:
         if args.reference: raise ValueError("qk land --pr NUMBER names the pull request, so it takes no commit")
         from . import pull_requests
@@ -2991,7 +2993,8 @@ def _land(root, args, directory=None, details=None):
                              quiet_wait=args.wait, front=getattr(args, "front", False),
                              no_gate=getattr(args, "no_gate", False), why=getattr(args, "why", None),
                              alone=getattr(args, "alone", False), pull_request=pull_request,
-                             start_project=getattr(args, "start_project", None))
+                             start_project=getattr(args, "start_project", None),
+                             **({"earlier": list(earlier.values())} if earlier else {}))
             break
         except Refused as error:
             if details is not None:
@@ -2999,6 +3002,7 @@ def _land(root, args, directory=None, details=None):
                                recovery=error.recovery)
             print(f"queuekeeper: {error}", file=sys.stderr)
             if not args.wait or not error.waits_for: return 1
+            earlier.update((entry["id"], entry) for entry in error.built_on)
             # Refused for entries ahead alone: wait until one of them settles, then check again against the whole
             # queue, which may name an entry queued meanwhile. Waiting for the rest first
             # would only put off a conflict with origin/main, which that one's landing can leave and no wait ends
@@ -3195,7 +3199,7 @@ def check_reserved_paths(waiting, paths, branch, tip):
 
 
 def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False, why=None, *, alone=False,
-        pull_request=None, start_project=None):
+        pull_request=None, start_project=None, earlier=()):
     """Put the commits reference has and origin/main lacks in the queue, and return at once with the
     entry's ID, or None when there is nothing to queue. Whether it may be queued is what a round would
     find: origin/main's settings, and origin/main's lanes or, until it has any, the commit's, or the commit's
@@ -3277,7 +3281,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     # Commits that already landed, as a branch kept after its landing and given another commit holds, which replayed
     # can conflict with their own landed copies (#352).
     landed = already_landed(root, tip) if present else []
-    replays = None
+    replays, sources = None, {}
     if pull_request is not None and (merges or landed):
         # A pull request lands as one merge of its head (Worker.merge), so the merges in it, such as GitHub's Update
         # branch makes, land as they are: its entry names its own commits, which the paths and bisection read, and
@@ -3293,7 +3297,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
         # A branch refreshed by merging main, as the app's sync does, lands as its own commits replayed (#217), less
         # those origin/main holds as equal patches, which a rebase leaves out too (#352).
         conflicts = []
-        replayed = linear(queue, root, tip, conflicts)
+        replayed = linear(queue, root, tip, conflicts, sources)
         if replayed is None:
             if merges and conflicts and landing_proofs.own_merges(lambda *words: git(root, *words), MAIN, tip) == []:
                 raise conflict_refusal(tip, conflicts[0], reference)
@@ -3358,11 +3362,23 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     # qk unittest's own checks before a run, which a gate holding it would fail in seconds and bisect blind (#290).
     check_landing(root, gating, candidate if tip == submitted_tip else isolation_data(root, tip), lambda: changed)
     if mode != "hosted": checked_before_running(root, tip, gating)
+    identified = {"tip": tip, "commits": commits, **({"sources": sources} if sources else {})}
+    # The entries waiting when it came, whatever becomes of them during its checks, which take a while, and those
+    # earlier holds: what qk land --wait found it built on before it waited, so that one sent back meanwhile still
+    # counts (vocaro/queuekeeper#644).
+    ahead_then = [entry for entry in waiting if entry not in replaced]
+    ahead_then += [queue.read(entry["id"]) or entry for entry in earlier
+                   if entry["id"] not in {other["id"] for other in ahead_then}]
     # A landing that creates main has nothing to integrate onto, nor preflight lanes, which only main may name.
     if present:
-        check(root, queue, {"id": "new", "tip": tip, "commits": commits,
-                            **({"pullRequest": pull_request} if pull_request else {})},
-              [] if front or alone else round_order([entry for entry in waiting if entry not in replaced]), front)
+        holding = built_on(identified, ahead_then)
+        try:
+            check(root, queue, {**identified, "id": "new", **flags, "heldFrom": holding,
+                                **({"pullRequest": pull_request} if pull_request else {})},
+                  [] if front or alone else round_order([entry for entry in waiting if entry not in replaced]), front)
+        except Refused as error:
+            error.built_on = [entry for entry in ahead_then if entry["id"] in holding]
+            raise
         # Then the preflight lanes, on its commits replayed onto origin/main, which take seconds where a slip costs a
         # round.
         if mode != "hosted": preflight_before_queued(root, queue, tip, gating)
@@ -3375,7 +3391,7 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
     message = text(root, "log", "-z", "--format=%B", f"{base}..{tip}" if present else tip)
     entry = {"id": None, "tip": tip, "base": base, "commits": commits, "branch": branch or None, "note": note,
              "subject": subject, "state": QUEUED, "directory": str(root), **resources.coding_agent(),
-             **({"replays": replays} if replays else {}),
+             **({"replays": replays} if replays else {}), **({"sources": sources} if sources else {}),
              **({"pullRequest": {key: pull_request[key] for key in ("number", "title", "headRefName", "url", "label")}}
                 if pull_request else {}), **flags}
     if alone: entry["reservedPaths"] = sorted(changed)
@@ -3396,13 +3412,16 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
         entry.update(id=identifier, submitted=time.time())
         text(root, "update-ref", f"refs/queuekeeper/queue/{identifier}", tip)
         replace_ids = {older["id"] for older in replaced}
+        known = {older["id"] for older in ahead_then}
+        ahead_then += [older for older in current if older["id"] not in replace_ids | known]
+        if holding := built_on(entry, ahead_then): entry["heldFrom"] = holding
         try:
             for older in current:
                 if older["id"] not in replace_ids: continue
                 settled = dict(older)
                 owner = entry.get("agentSession")
                 confirmed = {"confirmed": time.time()} if owner and owner == older.get("agentSession") else {}
-                queue.settle_locked(settled, REMOVED, **confirmed)
+                queue.settle_locked(settled, REMOVED, replacedBy=identifier, **confirmed)
                 removed.append((older, settled))
             queue.save(entry)
         except OSError:
@@ -3421,6 +3440,9 @@ def add(root, reference, note=None, quiet_wait=False, front=False, no_gate=False
               f"land with the queue's merge of its head, {entry['subject']}")
     else: print(f"queued {identifier}: {len(commits)} commit(s), {entry['subject']}")
     if riding: print(f"queue: {identifier} {riding}")
+    if holding:
+        print(f"queue: {identifier} holds commits of {', '.join(holding)}: they are applied once, and it comes back if "
+              f"{'one of those' if len(holding) > 1 else 'that entry'} is sent back, withdrawn or replaced")
     for name in OPTIONS:
         if name in flags: print(f"queue: {identifier} {asked_for(name)}{because(flags)}")
     why = queue.held()
@@ -5986,16 +6008,62 @@ class Worker:
     def head(self):
         return text(self.checkout, "rev-parse", "HEAD")
 
+    def landed_here(self, other):
+        """Whether the queue landed other, an entry's record, and HEAD holds that landing."""
+        return bool(other and other["state"] == LANDED and other.get("landedAs")) and \
+            git(self.checkout, "merge-base", "--is-ancestor", other["landedAs"], "HEAD").returncode == 0
+
+    def own_commits(self, entry, ahead):
+        """entry's commits less those HEAD holds through another entry: one of ahead, applied before it, or one of
+        those it holds commits of (built_on) that has since landed (vocaro/queuekeeper#644). The same commit is the
+        same ID, or for a replayed entry the ID it was replayed from (commit_identities), never a commit that only
+        looks alike."""
+        holders, applied = list(ahead), {other["id"] for other in ahead}
+        for identifier in entry.get("heldFrom", {}):
+            if identifier in applied: continue
+            other = self.queue.read(identifier)
+            if self.landed_here(other): holders.append(other)
+        held = set().union(*map(held_by, holders))
+        return [commit for commit in entry["commits"] if not commit_identities(entry, commit) & held]
+
+    def lost(self, entry, ahead, left):
+        """Why entry cannot go on HEAD on account of an entry it holds commits of (built_on), or None. Its commits
+        would otherwise land them although that entry was sent back, withdrawn or replaced, so it comes back, for
+        its author to say again that they should land (vocaro/queuekeeper#644). ahead holds the entries applied
+        before it; left, {ID: state} of those this integration left out. While that entry waits and is not ahead,
+        entry goes on only when an option of qk land put it ahead, or has it checked without what waits."""
+        applied = {other["id"] for other in ahead}
+        for identifier, commits in entry.get("heldFrom", {}).items():
+            if identifier in applied or left.get(identifier) == LANDED: continue
+            other = self.queue.read(identifier)
+            state = other["state"] if other else None
+            if state == LANDED:
+                if self.landed_here(other): continue
+                gone = "which landed, but what it is put on does not hold that landing"
+            elif state == FAILED: gone = "which failed and was sent back"
+            elif state == CONFLICT: gone = "which was sent back as a conflict"
+            elif state not in WAITING:
+                gone = (f"which {other['replacedBy']} replaced" if other and other.get("replacedBy")
+                        else "which was removed from the queue")
+            elif identifier in left: gone = "which a round would send back"
+            elif any(entry.get(option) for option in OPTIONS): continue
+            else: gone = "which is not ahead of it"
+            named = ", ".join(commit[:12] for commit in commits)
+            return (f"{entry['tip'][:12]} holds {named} of {identifier}, {gone}, so nothing of it lands without your "
+                    "say: land it again if those commits should land, or rebase them off the branch first")
+        return None
+
     def pick(self, entry, ahead=(), add_only=None):
-        """Cherry-pick entry's commits onto HEAD. None when they apply, else why, with HEAD as it was. ahead
-        holds the entries applied before it, which a conflict names too, so that its author knows what to wait
-        for before rebasing (#130, conflict)."""
+        """Cherry-pick entry's commits onto HEAD, less those HEAD already holds through another entry (own_commits).
+        None when they apply, else why, with HEAD as it was. ahead holds the entries applied before it, which a
+        conflict names too, so that its author knows what to wait for before rebasing (#130, conflict)."""
         before = self.head()
         self.kept = []  # each conflict it settled, which integrate records on the entry
         if entry.get("pullRequest"): return self.merge(entry, before, ahead)
         if add_only is None:
             add_only = self.add_only_objects()
-        for commit in entry["commits"]:
+        commits = self.own_commits(entry, ahead)
+        for commit in commits:
             previous = self.head() if add_only else None
             picked = git(self.checkout, "cherry-pick", commit, hooks=False)
             if picked.returncode == 0:
@@ -6014,7 +6082,7 @@ class Worker:
                     # main already has this commit's change, as another route may have landed it.
                     git(self.checkout, "cherry-pick", "--skip", hooks=False, check=True)
                     continue
-                kept, dispute = self.keep_conflicts(conflicted, f"{entry['commits'][0]}^", before, commit, add_only)
+                kept, dispute = self.keep_conflicts(conflicted, f"{commits[0]}^", before, commit, add_only)
                 if kept:
                     if git(self.checkout, "diff", "--cached", "--quiet").returncode == 0:
                         # Both sides may have added the same JSON keys with the same values.
@@ -6032,7 +6100,8 @@ class Worker:
             self.hunks = hunks
             files = ", ".join(f"{path} ({dispute[1]})" if dispute and path == dispute[0] else path
                               for path in conflicted)
-            return self.conflict(commit, conflicted, files or picked.stderr.strip(), ahead)
+            whole = {other["id"] for other in ahead if holds_all(entry, other)}
+            return self.conflict(commit, conflicted, files or picked.stderr.strip(), ahead, whole)
         return None
 
     def merge(self, entry, before, ahead):
@@ -6049,17 +6118,18 @@ class Worker:
         self.conflicted, self.hunks = conflicted, []
         return self.conflict(entry["tip"], conflicted, ", ".join(conflicted) or merged.stderr.strip(), ahead)
 
-    def conflict(self, commit, conflicted, files, ahead):
+    def conflict(self, commit, conflicted, files, ahead, whole=frozenset()):
         """Why commit, of an entry behind ahead, did not apply in conflicted, files in words: what it conflicts with
         (historical issue 247). When no entry ahead changes a file in conflict, HEAD's files are origin/main's, so
         origin/main; when some do and origin/main holds those files as commit's parent did, those entries alone, by
-        ID; otherwise origin/main and every entry ahead. only_ahead holds those entries in the second case alone, the
-        ones `qk land --wait` waits for; maybe_ahead, in the last, what Trial needs to say
-        the second once it finds the entry applies to origin/main alone."""
+        ID; otherwise origin/main and every entry ahead. An entry of whole, all of whose commits the entry holds, is
+        part of what it was written on, so it is not named as in conflict with it. only_ahead holds those entries in
+        the second case alone, the ones `qk land --wait` waits for; maybe_ahead, in the last, what Trial needs to
+        say the second once it finds the entry applies to origin/main alone."""
         self.only_ahead, self.maybe_ahead = [], None
         if not ahead:
             return f"{commit[:12]} conflicts with origin/main, in {files}: rebase onto origin/main and add it again"
-        touching = [other["id"] for other in ahead if set(conflicted) & set(text(
+        touching = [other["id"] for other in ahead if other["id"] not in whole and set(conflicted) & set(text(
             self.checkout, "diff", "--name-only", "--no-renames", f"{other['commits'][0]}^", other["tip"]).splitlines())]
         if conflicted and not touching:
             return f"{commit[:12]} conflicts with origin/main, in {files}: rebase onto origin/main and add it again"
@@ -6200,18 +6270,24 @@ class Worker:
         self.gating = ()
         applied = []
         add_only = self.add_only_objects()
+        left = {}
         for entry in batch:
             if exact_pull_requests and entry.get("pullRequest"):
                 how = None  # The hosted queue must preserve original ancestry, even when patches already match.
             else:
                 how = contained(self.queue, self.checkout, base, entry["tip"])
             if how:
+                left[entry["id"]] = LANDED
                 self.left_out(entry, LANDED, landedAs=base, why=f"origin/main already holds it ({how})")
                 continue
-            why = self.pick(entry, [*below, *applied], add_only)
+            why = self.lost(entry, [*below, *applied], left)
+            # What an earlier entry's conflict left is not this one's.
+            if why: self.conflicted, self.hunks, self.only_ahead, self.maybe_ahead = [], [], [], None
+            else: why = self.pick(entry, [*below, *applied], add_only)
             if not why and self.kept: self.noted(entry, kept=self.kept)
             if why:
                 self.say(f"{entry['id']}: {why}")
+                left[entry["id"]] = CONFLICT
                 self.left_out(entry, CONFLICT, why=why)
                 continue
             applied.append(entry)
@@ -7106,7 +7182,7 @@ class Worker:
                      f"batch ran ({', '.join(ran)})")
         patch = text(self.checkout, "diff", base, head)
         self.reset(new_base)
-        if any(self.pick(entry) for entry in batch):
+        if any(self.pick(entry, batch[:index]) for index, entry in enumerate(batch)):
             self.say("the batch no longer applies to main: gating again")
             return None
         if text(self.checkout, "diff", new_base, "HEAD") != patch:
@@ -8162,8 +8238,8 @@ class Worker:
         tests = confirmed["tests"]
         self.reset(confirmed["base"])
         try:
-            for other in others:
-                why = self.pick(other)
+            for index, other in enumerate(others):
+                why = self.lost(other, others[:index], {}) or self.pick(other, others[:index])
                 if why:
                     self.say(f"{entry['id']} is blamed, but {other['id']} does not apply without it ({why}), so the "
                              "blame cannot be confirmed: bisecting")
@@ -11257,6 +11333,39 @@ def round_order(entries):
                                               entry["submitted"], entry["id"]))
 
 
+def commit_identities(entry, commit):
+    """The IDs that name entry's commit commit: its own, and for a replayed entry (add's replays) the commit of the
+    branch it was replayed from (sources), which a branch built on the same one still holds."""
+    return {commit, entry.get("sources", {}).get(commit, commit)}
+
+
+def held_by(entry):
+    """Every ID that names one of entry's commits."""
+    return set().union(*(commit_identities(entry, commit) for commit in entry["commits"]))
+
+
+def holds_all(entry, other):
+    """Whether entry holds every commit of other."""
+    held = held_by(entry)
+    return all(commit_identities(other, commit) & held for commit in other["commits"])
+
+
+def built_on(entry, waiting):
+    """{ID: entry's commits it holds of that entry} for each of waiting, the entries queued before it, that entry is
+    built on: it holds a commit that entry brought to the queue, and commits beyond what that entry holds. A commit an
+    entry itself took from one queued earlier still (its heldFrom) is not one it brought, so that a piece queued again
+    with a fix does not depend on the later pieces that still hold its old commits. lost says what follows."""
+    found = {}
+    for other in waiting:
+        theirs = held_by(other)
+        shared = [commit for commit in entry["commits"] if commit_identities(entry, commit) & theirs]
+        if not shared or len(shared) == len(entry["commits"]): continue
+        taken = set().union(*(commit_identities(other, commit)
+                              for commits in other.get("heldFrom", {}).values() for commit in commits))
+        if any(not commit_identities(entry, commit) & taken for commit in shared): found[other["id"]] = shared
+    return found
+
+
 def trial(queue, entry, ahead, base):
     """What a round would make of entry now: the worker's integrate (Trial) of ahead, the waiting entries ahead of it
     in round_order, and then entry, onto base, origin/main, in a scratch worktree of the repository outside every
@@ -11274,7 +11383,7 @@ def trial(queue, entry, ahead, base):
         touching = []
         if why:
             conflicted = set(getattr(worker, "conflicted", ()))
-            for other in against:
+            for other in (other for other in against if not holds_all(entry, other)):
                 changed = text(path, "diff", "--name-only", "--no-renames", f"{other['commits'][0]}^", other["tip"])
                 if conflicted & set(changed.splitlines()): touching.append(other["id"])
         waits = list(getattr(worker, "only_ahead", ())) if why else []
@@ -11283,7 +11392,7 @@ def trial(queue, entry, ahead, base):
         maybe = getattr(worker, "maybe_ahead", None) if why else None
         if maybe:
             alone = Trial(queue, path)
-            alone.integrate([entry], base)
+            alone.integrate([{**entry, "heldFrom": {}}], base)
             state, why_alone = alone.outcomes.get(entry["id"], (None, None))
             if state is None: why, waits = conflict_ahead(*maybe), maybe[1]
             elif state == CONFLICT: why, touching, worker.hunks = why_alone, [], getattr(alone, "hunks", ())
@@ -11374,7 +11483,7 @@ def reclaim(root, dry_run=False, as_json=False, out=print):
     return 1 if needs or older else 0
 
 
-def linear(queue, root, tip, conflicts=None):
+def linear(queue, root, tip, conflicts=None, sources=None):
     """The commit that tip's own commits, replayed in order onto origin/main, make, or None when they cannot be:
     a merge in origin/main..tip brings in work of its own (landing_proofs.own_merges), as a merge of another branch does, or a
     commit conflicts. The merges are refreshes of the branch from main, as the desktop app's sync makes, which a
@@ -11382,12 +11491,15 @@ def linear(queue, root, tip, conflicts=None):
     equal patch is left out before the replay, as `git rebase` leaves it out (already_landed, vocaro/queuekeeper#352),
     and one whose replay comes out empty is passed over, as a round's pick does. When
     conflicts is a list and a commit conflicts, it is given (commit, subject, files, hunks) for that commit, so that
-    a refusal can name what conflicts (vocaro/queuekeeper#466)."""
+    a refusal can name what conflicts (vocaro/queuekeeper#466). When sources is a dict, it is given {replayed commit:
+    the commit of tip it replays}, by which an entry's commits are still known (commit_identities)."""
     if landing_proofs.own_merges(lambda *words: git(root, *words), MAIN, tip) != []: return None
     own = text(root, "rev-list", "--reverse", "--no-merges", "--cherry-pick", "--right-only", f"{MAIN}...{tip}").split()
     with scratch(queue, text(root, "rev-parse", MAIN), "linear") as path:
         for commit in own:
-            if git(path, "cherry-pick", commit, hooks=False).returncode == 0: continue
+            if git(path, "cherry-pick", commit, hooks=False).returncode == 0:
+                if sources is not None: sources[text(path, "rev-parse", "HEAD")] = commit
+                continue
             files = text(path, "diff", "--name-only", "--diff-filter=U").split()
             if files or git(path, "status", "--porcelain").stdout.strip():
                 if conflicts is not None:

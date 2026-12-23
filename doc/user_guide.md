@@ -1633,8 +1633,31 @@ Queue dependent pieces together, in order, instead of landing and waiting for ea
    different names, since landing a branch again replaces its earlier entry.
 3. Follow them all with `qk queue wait ID ID ...`, which exits 0 when each has landed.
 
-They usually ride one gate. Each piece lands once, as its own commit. If an earlier piece comes
-back, the later pieces that hold its commits come back with it.
+They usually ride one gate, or a later piece gates stacked on the earlier one on another Mac. Each
+commit lands once: where an entry ahead already holds some of a branch's commits, `qk land` and the
+queue apply only the rest on top of it, so that a later commit of yours that edits the lines beside
+an earlier one is no conflict.
+
+A commit is held only when it is the same commit, by its ID, or when the queue itself replayed it
+from a branch refreshed by merging `main`. A commit you cherry-picked or rewrote is another commit,
+applied like any other.
+
+`qk land` records which queued entries a branch is built on and says so: `ID holds commits of ...`.
+**If one of those entries comes back, the later one comes back too**, and none of its commits land:
+
+- the earlier entry **fails or conflicts** and is sent back, on its own or out of a bisected batch;
+- it is **withdrawn** with `qk queue remove`, or a pull request's entry is taken out;
+- it is **replaced**, because its branch was landed again, even if the new tip still holds the
+  shared commits.
+
+The later entry's reason names the earlier one. To land it, say so again: rebase it onto what you
+mean to land, such as the replaced piece's new branch, or run `qk land` on it as it is, which lands
+every commit it holds. An entry is built on another only when it has commits beyond that one's. A
+piece queued again with a fix does not depend on the later pieces that still hold its old commits.
+The record covers entries waiting when you run `qk land`: a branch queued after an earlier piece
+came back lands whatever it holds. `qk land --wait`, waiting before it can queue a branch, keeps
+the record until it does. `qk land --front` takes the commits of the entries it goes ahead
+of with it, but still comes back if one of them does first.
 
 ### Changes main's copy judges
 
