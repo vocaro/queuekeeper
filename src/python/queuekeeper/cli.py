@@ -488,6 +488,29 @@ def lane_command(lane, extra=(), root=None):
     return plugins.lane_command(lane, [*command, *extra])
 
 
+# Where the python3 that macOS and Xcode provide is found on a PATH: a Python no one chose for a project.
+APPLE_PYTHON = re.compile(r"(/usr/bin/|/Library/Developer/CommandLineTools/|.*\.app/Contents/Developer/)")
+
+
+def lane_path(search):
+    """{"PATH": ...} for a lane this Mac runs, when the python3 that search finds first is Apple's and older than
+    Queuekeeper supports, else {}. A lane's bare python3 comes from the PATH of the shell that ran qk, not from the
+    interpreter qk runs under: from a Codex Desktop shell, a direct gate met /usr/bin/python3, 3.9.6, and exited 2
+    with a failed import (vocaro/queuekeeper#604). The PATH then gets the same supported python3 first as a queue
+    worker's does (merge_queue.lane_python). Any other python3, such as a virtual environment's, a version
+    manager's or Homebrew's, is a choice and stands, as does a Python that a command names by its path."""
+    first = shutil.which("python3", path=search)
+    if not first or not APPLE_PYTHON.match(first): return {}
+    folder, why = merge_queue.lane_python(search)
+    if why: print(f"queuekeeper: the lane keeps {first} as its python3: {why}", file=sys.stderr, flush=True)
+    if not folder: return {}
+    print(f"queuekeeper: {first} is macOS's own python3, older than Python "
+          f"{'.'.join(map(str, merge_queue.SUPPORTED_PYTHON))}, so the lane's python3 is "
+          f"{os.path.realpath(os.path.join(folder, 'python3'))}; to run it on {first}, name that path in its command",
+          file=sys.stderr, flush=True)
+    return {"PATH": os.pathsep.join([folder, search])}
+
+
 def retire_test_count(root, args):
     """Retire a lane's, or a group member's, inflated count baseline on one Mac by an audit record (qk test-count
     retire), saying which run is held as its baseline after it."""
@@ -2854,7 +2877,8 @@ def perform(argv, report, *, start_project=None):
                 watch = sandbox.Refusals(directory, limit) if group is not None and any(
                     sandbox.settings(name, config["lanes"][name]) for name in group) else None
                 try:
-                    with resources.child_requests(), plugins.around_run(commands, tree), sandbox.watching(watch):
+                    with patch_environment(lane_path(os.environ.get("PATH") or os.defpath)), \
+                            resources.child_requests(), plugins.around_run(commands, tree), sandbox.watching(watch):
                         reusable = (whole and receipt["project"].get("workingChangesSHA256") == remote.CLEAN
                                     and receipt["toolkit"].get("workingChangesSHA256") == remote.CLEAN
                                     and not (receipt.get("siblings") or receipt.get("policy")
