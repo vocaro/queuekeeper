@@ -115,12 +115,15 @@ class DocumentedModules(unittest.TestCase):
 
     def test_a_docs_only_change_to_a_document_runs_this_module(self):
         # A docs-only landing skips the gate; a changed command must still be checked (vocaro/queuekeeper#147).
-        # A document queue.unread.paths does not name runs the gate, which runs this module.
+        # One with no command yet is named too: the change that adds its first must be checked. A new document is
+        # held to this once it gives one. A document queue.unread does not take runs the gate, which runs this module.
         project = config.load(ROOT)
         given = [name for name in documents(ROOT)
                  if config.unread(project, name) and invocations((ROOT / name).read_text())]
         self.assertIn("doc/isolation_operator_guide.md", given)
-        for name in {"README.md", "doc/user_guide.md", "doc/developer_guide.md", *given}:
+        named = {"README.md", "AGENTS.md", "CONTRIBUTING.md", "doc/user_guide.md", "doc/developer_guide.md",
+                 "doc/isolation_qualification.md", "doc/related_tools.md"}
+        for name in named | set(given):
             with self.subTest(name=name):
                 self.assertIn(LANE, config.unread_named(project, [name]))
         self.assertIn(__name__.rpartition(".")[2], " ".join(project["lanes"][LANE]["command"]))

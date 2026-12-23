@@ -2263,6 +2263,8 @@ class DefaultDocsOnly(Fixture):
             "doc/isolation_operator_guide.md": ["setup-examples", "package-guides", "documented-modules"],
             "doc/developer_guide.md": ["plugin-lists", "package-guides", "documented-modules"],
             "README.md": ["setup-examples", "plugin-lists", "documented-modules"],
+            **dict.fromkeys(("AGENTS.md", "CONTRIBUTING.md", "doc/isolation_qualification.md", "doc/related_tools.md"),
+                            ["documented-modules"]),
             "assets/overview.svg": ["plugin-lists"],
             "tools/dashboard-screenshots.py": ["dashboard-screenshots"],
         }
@@ -2272,7 +2274,7 @@ class DefaultDocsOnly(Fixture):
                 self.assertEqual(mq.docs_lanes(own, [path]), ["docs", *lanes])
                 self.assertFalse(mq.carried_over(path, own, set()))
         self.assertEqual(run(ROOT, "git", "ls-files", "--", "guides"), "")
-        for path in ("doc/related_tools.md", "assets/dashboard-farm.png"):
+        for path in ("assets/dashboard-farm.png",):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
                 self.assertEqual(mq.docs_lanes(own, [path]), ["docs"])
@@ -2283,11 +2285,9 @@ class DefaultDocsOnly(Fixture):
             with self.subTest(path=path):
                 self.assertIsNone(mq.docs_lanes(own, [path]))
                 self.assertFalse(mq.carried_over(path, own, set()))
-        # No lane of Queuekeeper's reads its agent instructions, which its implicit docs lane checks (#255).
-        for path in ("AGENTS.md", "CLAUDE.md"):
-            with self.subTest(path=path):
-                self.assertEqual(mq.docs_lanes(own, [path]), ["docs"])
-                self.assertTrue(mq.carried_over(path, own, set()))
+        # Its implicit docs lane checks agent instructions that no other lane reads (#255).
+        self.assertEqual(mq.docs_lanes(own, ["CLAUDE.md"]), ["docs"])
+        self.assertTrue(mq.carried_over("CLAUDE.md", own, set()))
 
     def test_a_default_docs_file_moved_into_source_keeps_code_gate(self):
         self.commit("README.md", "guide", "# Guide\n")

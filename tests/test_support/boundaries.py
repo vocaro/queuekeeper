@@ -6,7 +6,7 @@ function map") reaches a test class through the files that class opens, so each 
 import ast
 import functools
 import importlib.util
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 USES = ()
@@ -356,21 +356,41 @@ RUNNING = frozenset({"queuekeeper.restartable"})
 REGISTERING = frozenset({"COMMANDS", "AFTER_EVENT", "HOST_COMMAND"})
 
 
-def core_reads(source, module, package=False):
-    """The core modules, and plugin hooks other than REGISTERING, that a UI module reads other than through a view."""
-    found = set()
-    for _line, name in imports(source, module, package):
+def lent():
+    """{name: core module} of each core module that an OPEN module imported for itself, and so holds under a name of its
+    own, such as queuekeeper.views.health. It is no view."""
+    root = Path(__file__).resolve().parents[2] / "src/python"
+    found = {}
+    for name in ("queuekeeper.views", "queuekeeper.visibility"):
+        folder = root.joinpath(*name.split("."))
+        package = folder.is_dir()
+        path = folder / "__init__.py" if package else folder.with_suffix(".py")
+        for word, target in Names(Module(name, path, package, path.read_text())).imported.items():
+            place = root.joinpath(*target.split("."))
+            if target.startswith("queuekeeper.") and (place.with_suffix(".py").is_file() or place.is_dir()):
+                found[f"{name}.{word}"] = target
+    return found
+
+
+def core_reads(source, module, package=False, held=None):
+    """The core modules, and plugin hooks other than REGISTERING, that a UI module reads other than through a view,
+    under whatever name it has them. held is lent's answer, when the caller has it."""
+    found, held = set(), lent() if held is None else held
+    names = Names(Module(module, module, package, source))
+    # A lower-case attribute of plugins is no hook, so it is no read.
+    reached = [names.of(node) for node in names.nodes if isinstance(node, ast.Attribute)]
+    reached = [name for name in reached if name and (not name.startswith("queuekeeper.plugins.")
+                                                     or name.split(".")[2].isupper())]
+    for name in [name for _line, name in names.imports] + reached:
         if not isinstance(name, str) or name.split(".")[0] != "queuekeeper": continue
         parts = name.split(".")
+        borrowed = held.get(".".join(parts[:3]))
+        if borrowed: parts = [*borrowed.split("."), *parts[3:]]
         top = ".".join(parts[:2])
         if top == "queuekeeper.plugins":
             if len(parts) > 2 and parts[2] not in REGISTERING: found.add(".".join(parts[:3]))
         elif top not in OPEN | RUNNING:
             found.add(top)
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "plugins" \
-                and node.attr.isupper() and node.attr not in REGISTERING:
-            found.add(f"queuekeeper.plugins.{node.attr}")
     return found
 
 
@@ -380,10 +400,10 @@ def ui_reads(root, workspace):
 
     The UIs read the core through queuekeeper.views alone (src/python/queuekeeper/views.py; the developer guide's
     "Python decides, the page draws"): a UI that judges the core's data itself can disagree with `qk`."""
-    found = {}
+    found, held = {}, lent()
     for owner in uis(workspace):
         for name, module in modules({owner: root / workspace[owner]["source"]}).items():
-            reads = core_reads(module.source, name, module.package)
+            reads = core_reads(module.source, name, module.package, held)
             if reads: found[name] = sorted(reads)
     return found
 
@@ -405,12 +425,11 @@ def defined(node):
 
 
 class Listed(NamedTuple):
-    """One edge an architecture check lets stand: permanent with no until, else temporary until the change it names."""
+    """One edge an architecture check lets stand, and why the design needs it."""
     rule: str
     source: str
     dependency: str
     reason: str
-    until: str = ""
 
     @property
     def identity(self):

@@ -4842,10 +4842,8 @@ on one another:
 `tests/architecture/test_queuekeeper_imports.py` checks these by reading the source
 (`tests/test_support/boundaries.py`), and runs in the gate. Its failure names the file and line, the dependency
 and what to use instead. The edges it lets stand are in
-[boundary_exceptions.py](../tests/architecture/boundary_exceptions.py), one entry each:
-
-- `ALLOWED` holds the edges the design needs, such as registration, forwarding and process entry points.
-- `TEMPORARY` holds edges that predate the check, each with a reason and the change that removes it.
+[boundary_exceptions.py](../tests/architecture/boundary_exceptions.py), one `ALLOWED` entry each: the edges the design
+needs, such as registration, forwarding and process entry points.
 
 An entry is a rule, a source module and a dependency. It holds no line number or count, so an unrelated edit
 leaves it standing, while a different edge fails even as another is removed. A loader's dependency names how it
@@ -4855,7 +4853,7 @@ edge deletes its entry, or the check fails and says to.
 To change what components may use of one another on purpose, in one change: give the owner a public name or
 operation and document it where the owner is documented; update the workspace's `requires` if a plugin now needs
 another; and, only for an edge the design needs, add an `ALLOWED` entry with its reason and update this section.
-Add no `TEMPORARY` entry for new code.
+There is no list of edges to remove later: such an edge is removed first.
 
 Reading the source cannot see every dependency, so give these a test of the behavior instead:
 
