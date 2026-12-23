@@ -11,7 +11,7 @@ It offers the same JSON commands as Model Context Protocol tools over stdio:
 | `queue_wait` | `qk queue wait ID... --limit=SECONDS --json` | Each progress line becomes an MCP progress notification |
 | `queue_result` | `qk queue result ID --json` | Exit status 0 means the lookup succeeded; read `state` and `terminal` |
 | `queue_status` | `qk queue status --json` | |
-| `queue_logs` | `qk queue logs ID --json [--cursor=CURSOR]` | Pass `nextCursor` back unchanged while `hasMore` is true |
+| `queue_logs` | `qk queue logs ID --json [--cursor=CURSOR]` | Pass `nextCursor` back unchanged while `hasMore` is true and `waitingForBytes` is false |
 
 Each tool returns the command's JSON as both text and `structuredContent`, with the command's
 `exitStatus` added when the result lacks one. Exit statuses mean what they do on the command line:
