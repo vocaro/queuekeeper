@@ -180,6 +180,23 @@ def main_checkout(root):
     return common.parent if common.name == ".git" else None
 
 
+def under_way(root):
+    """Whether a cherry-pick, a revert or a merge may be under way in the checkout at root: whether its own Git directory
+    holds what those keep there, read without running Git. True when that directory cannot be told."""
+    private = Path(root) / ".git"
+    try:
+        if not private.is_dir():
+            line = private.read_text().strip()
+            if not line.startswith("gitdir:"): return True
+            private = Path(root) / line.removeprefix("gitdir:").strip()
+        kept = set(os.listdir(private))
+        # Refs kept as a reftable hold CHERRY_PICK_HEAD and REVERT_HEAD in it, not as files.
+        return "HEAD" not in kept or "reftable" in kept or \
+            not kept.isdisjoint(("CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_HEAD", "MERGE_AUTOSTASH", "sequencer"))
+    except (OSError, UnicodeError):
+        return True
+
+
 def project_name(root, config):
     """The project's name, as lane labels and timing history know it: queuekeeper.json's, else the directory name of
     its main checkout, since a linked worktree's directory is named for its session; else root's own, as given."""

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import landing_proofs, merge_queue
+from queuekeeper import git_state, landing_proofs, merge_queue
 
 
 class Fixture(unittest.TestCase):
@@ -314,6 +314,64 @@ class KeptContainedTests(Fixture):
         self.assertEqual(merge_queue.CONTAINED, {})
         self.counted(base, tip)
         self.assertEqual(len(merge_queue.CONTAINED), 1)
+
+
+class KeptConfigurationTests(Fixture):
+    """The configuration at a commit ID is read of Git once in a process; at a name, whenever it is asked."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch.dict(merge_queue.CONFIG_SOURCES, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_commit_is_read_once_and_a_name_each_time_as_it_moves(self):
+        old = self.commit(self.main, "queuekeeper.json", "old\n")
+        with patch.object(merge_queue, "git", wraps=merge_queue.git) as git:
+            for _ in range(2):
+                self.assertEqual(merge_queue.config_source(self.main, old), "old\n")
+            self.assertEqual(git.call_count, 1)
+            self.assertEqual(merge_queue.config_source(self.main, "main"), "old\n")
+            new = self.commit(self.main, "queuekeeper.json", "new\n")
+            self.assertEqual(merge_queue.config_source(self.main, "main"), "new\n")
+            self.assertEqual(merge_queue.config_source(self.main, new), "new\n")
+            self.assertEqual(merge_queue.config_source(self.main, old), "old\n")
+
+    def test_a_commit_that_could_not_be_read_is_asked_again(self):
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "has no queuekeeper.json"):
+                merge_queue.config_source(self.main, "0" * 40)
+        self.assertEqual(merge_queue.CONFIG_SOURCES, {})
+
+
+class UnderWayTests(Fixture):
+    """What Worker.reset asks before it aborts: whether Git has a cherry-pick, a revert or a merge under way."""
+
+    def test_each_operation_a_conflict_stops_is_seen_in_a_main_checkout_and_a_linked_one_until_aborted(self):
+        self.commit(self.main, "text.txt", "base\n")
+        self.git(self.main, "checkout", "-q", "-b", "work")
+        tip = self.commit(self.main, "text.txt", "work\n")
+        self.git(self.main, "checkout", "-q", "main")
+        self.commit(self.main, "text.txt", "first\n")
+        first = self.git(self.main, "rev-parse", "HEAD")
+        self.commit(self.main, "text.txt", "second\n")
+        linked = self.root / "linked"
+        self.git(self.main, "worktree", "add", "-q", "--detach", str(linked), "main")
+        for checkout in (self.main, linked):
+            self.assertFalse(git_state.under_way(checkout))
+            for words in (("cherry-pick", tip), ("cherry-pick", f"{tip}~1..{tip}", first), ("merge", tip), ("revert", first)):
+                with self.subTest(checkout=checkout.name, words=words[0]):
+                    with self.assertRaises(subprocess.CalledProcessError): self.git(checkout, *words)
+                    self.assertTrue(git_state.under_way(checkout))
+                    self.git(checkout, words[0], "--abort")
+                    self.assertFalse(git_state.under_way(checkout))
+
+    def test_a_checkout_whose_git_directory_cannot_be_told_may_have_one(self):
+        self.assertTrue(git_state.under_way(self.root / "missing"))
+        folder = self.root / "folder"
+        folder.mkdir()
+        (folder / ".git").write_text("not a git file\n")
+        self.assertTrue(git_state.under_way(folder))
 
 
 if __name__ == "__main__":

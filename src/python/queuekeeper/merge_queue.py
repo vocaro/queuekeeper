@@ -992,10 +992,21 @@ def docs_also(config, changed, named):
     return [lane for lane in docs_lanes(config, docs) or [] if lane not in held]
 
 
+# The configuration text by checkout and commit ID: each round reads the same commits' many times over, and a commit
+# never changes (vocaro/queuekeeper#588).
+CONFIG_SOURCES = {}
+CONFIG_SOURCES_LIMIT = 256
+
+
 def config_source(root, commit):
     """The configuration text at commit. A checkout's working tree can lag behind it."""
+    key = (str(root), commit) if COMMIT_ID.fullmatch(commit) else None
+    if key in CONFIG_SOURCES: return CONFIG_SOURCES[key]
     shown = git(root, "show", f"{commit}:queuekeeper.json")
     if shown.returncode: raise ValueError(f"{commit} has no queuekeeper.json: {shown.stderr.strip() or 'no output'}")
+    if key:
+        if len(CONFIG_SOURCES) >= CONFIG_SOURCES_LIMIT: CONFIG_SOURCES.clear()
+        CONFIG_SOURCES[key] = shown.stdout
     return shown.stdout
 
 
@@ -5792,9 +5803,13 @@ class Worker:
 
     def toolkits_own(self):
         """Whether this is the toolkit's own queue: the toolkit running the worker is a checkout of its repository."""
-        common = git(TOOLKIT_ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        return common.returncode == 0 and common.stdout.strip() == \
-            text(self.queue.main_checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        # Asked at every round and landing, and neither checkout becomes another repository's while the worker runs.
+        asked = (TOOLKIT_ROOT, self.queue.main_checkout)
+        if getattr(self, "own_toolkit", (None, None))[0] != asked:
+            common = git(TOOLKIT_ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            self.own_toolkit = asked, common.returncode == 0 and common.stdout.strip() == \
+                text(self.queue.main_checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        return self.own_toolkit[1]
 
     def follows(self):
         """Whether this queue fast-forwards its main checkout after a landing: the toolkit's own, which every
@@ -6001,8 +6016,10 @@ class Worker:
 
     def reset(self, commit):
         """Exactly commit's tracked files. Ignored inputs a lane provisioned stay for the next round."""
-        git(self.checkout, "cherry-pick", "--abort", hooks=False)
-        git(self.checkout, "merge", "--abort", hooks=False)
+        # Most resets find neither under way, and each asked Git to abort both (vocaro/queuekeeper#588).
+        if git_state.under_way(self.checkout):
+            git(self.checkout, "cherry-pick", "--abort", hooks=False)
+            git(self.checkout, "merge", "--abort", hooks=False)
         git(self.checkout, "checkout", "--force", "--detach", commit, hooks=False, check=True)
         git(self.checkout, "clean", "-fdq", hooks=False, check=True)
 
