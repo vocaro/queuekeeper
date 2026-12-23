@@ -187,6 +187,16 @@ class FakeAlone(HostedProject):
                 self.assertFalse(hosted_batches.active(inputs))
         self.assertEqual(self.github.merges, [])
 
+    def test_a_resumed_batch_with_a_missing_record_is_retired_and_requeues_the_rest(self):
+        self.verdict = "cancelled"
+        inputs = self.round(7, 8)
+        with self.assertRaises(mq.Hold): self.drive(inputs)
+        del self.operations.records["e7"]
+        requeued = self.drive(inputs)
+        self.assertIsInstance(requeued, hosted_batches.Requeue)
+        self.assertEqual([entry["id"] for entry in requeued.entries], ["e8"])
+        self.assertFalse(hosted_batches.active(inputs))
+
     def test_each_combined_local_outcome(self):
         gate = hosted_batches.LocalGate
         for number, local, expected in (
