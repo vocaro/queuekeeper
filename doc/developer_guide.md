@@ -1875,7 +1875,12 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   which display is main. The lane receipt keeps this reading under `displays`.
 - **Stall observation.** With the default policy or an explicit `stall`, the supervisor samples the lane's log metadata and its owned
   processes' cumulative CPU once a second, checking each PID's start identity and leaving out nested
-  admission owners. A changed process set or log counts as progress; an unreadable sample or a gap
+  admission owners. A runner whose tests run outside its lane's log, on something that uses CPU whether
+  or not they run, registers them while they do (`processes.reporting`, as `qk emulator-tests` does):
+  writing the file it names is then progress, and the CPU of the processes it names by PID and start,
+  and of their descendants, is not (`processes.registered_tests`, vocaro/queuekeeper#655). The registration
+  names the runner by PID and start too, so it counts only while the runner runs.
+  A changed process set or log counts as progress; an unreadable sample or a gap
   over three sampling intervals (such as sleep) resets the quiet interval. Each default monitor writes
   `run.progress.json` beside the lane log (a group's `lanes/NAME.progress.json`), and the receipt
   keeps it under `stall` for copy-back. An explicit `stall` still writes `results/progress.json`.

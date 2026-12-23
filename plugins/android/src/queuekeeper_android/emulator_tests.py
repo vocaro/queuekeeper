@@ -38,6 +38,7 @@ import time
 
 from queuekeeper import lane_results, processes
 from queuekeeper.parallel import RESULTS_VARIABLE, combined, outcome
+from queuekeeper.resources import process_start
 from queuekeeper_mobile import devices as device_record, shards
 from queuekeeper_mobile.results import Tested, case_line, counted as counts_of, elapsed, replay, totals_line, write_kept
 from queuekeeper_mobile.runner import RunBase
@@ -144,14 +145,19 @@ class Run(RunBase):
         tested = [match.group("package") for match in found if match.group("package").endswith(".test")]
         return tested[0] if len(tested) == 1 else None
 
-    def instrument(self, kind, serial, package, runner, *, tests=(), log, extra=None):
-        """Run the instrumentation, keeping its output in log as it streams; the run (instrumentation.Run) and the
-        exit status of adb, or None when it passed its limit."""
+    def instrument(self, kind, serial, package, runner, *, tests=(), log, extra=None, idle=()):
+        """Run the instrumentation on serial, keeping its output in log as it streams; the run
+        (instrumentation.Run) and the exit status of adb, or None when it passed its limit.
+
+        While it runs, the lane's stall monitor watches log, and leaves out the CPU of the processes of idle, the
+        emulator's (emulator_processes), which runs on whether or not a test does (processes.reporting)."""
         words = instrumentation.command(package, runner, tests=tests, arguments={**self.args.arguments, **(extra or {})})
         command = [sdk.tool("adb"), "-s", serial, "shell", *words]
         run = instrumentation.Run()
-        with log.open("w") as stream, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                                       text=True, errors="replace", env=sdk.environment()) as process:
+        # A line at a time, so that each test's report reaches the file, and the monitor, as it arrives.
+        with log.open("w", buffering=1) as stream, processes.reporting(log, idle), \
+                subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                 errors="replace", env=sdk.environment()) as process:
             expired = threading.Event()
             def stop():
                 expired.set()
@@ -214,7 +220,8 @@ class Run(RunBase):
             log = self.logs / f"{kind}.log"
             self.say(f"TEST {kind} on {lease.key} ({lease.serial}); log: {log}")
             started = time.monotonic()
-            run, status = self.instrument(kind, lease.serial, package, runner, tests=selection, log=log)
+            run, status = self.instrument(kind, lease.serial, package, runner, tests=selection, log=log,
+                                          idle=emulator_processes(lease))
             self.result(kind, run, status, log, elapsed(started))
         finally:
             pool.release(lease, outcome=f"Tested {kind}")
@@ -244,6 +251,7 @@ class Run(RunBase):
                     cleared = False
                 part = self.logs / f"{kind}-{index:04d}.log"
                 run, status = self.instrument(kind, serial, package, runner, tests=[test], log=part,
+                                              idle=emulator_processes(lease),
                                               extra={"coverage": "true", "coverageFile": f"/data/data/{target}/{remote}"})
                 stream.write(part.read_text(errors="replace"))
                 merged.tests += run.tests
@@ -306,6 +314,17 @@ class Run(RunBase):
         except OSError as error:
             self.say(f"queuekeeper emulator-tests: {kind}'s results were not kept in {folder}: {error}")
             return None
+
+
+def emulator_processes(lease):
+    """{PID: start} of the emulator this run started for lease; what it starts is taken with it. Empty for one
+    it did not start, which is not among the lane's processes, and for one whose start cannot be read, whose CPU then
+    counts as any other's."""
+    process = getattr(lease, "process", None)
+    if process is None or process.poll() is not None: return {}
+    try: start = process_start(process.pid)
+    except OSError: return {}
+    return {process.pid: start} if start else {}
 
 
 def tested(run, stopped, artifacts):
