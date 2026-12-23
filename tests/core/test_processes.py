@@ -200,15 +200,17 @@ class ProcessTests(unittest.TestCase):
     # supervise takes its kill_after when it is defined, so a test passes the grace it needs:
     # patching KILL_AFTER changes nothing, and with 10 s a loaded host failed these tests (#81).
     def outlive_the_root(self, directory, *descendants, root=ROOT, timeout=None, kill_after=processes.KILL_AFTER,
-                         late=0, awaits=None, progress=None, bystanders=(), jumps=(), **limits):
+                         late=0, awaits=None, progress=None, bystanders=(), jumps=(), hold=False, **limits):
         """Supervise ROOT with these descendants; return its result or timeout, stderr and their start identities.
 
         late delays the first sample after the root is reaped by that many seconds, as a busy host
         can. With awaits, each sample after the stop's report waits for that file in directory, so
         that a descendant's SIGTERM handler runs however long the host takes to schedule it.
         The supervisor's clock moves on by each of jumps, in seconds, at one sample after another from the first
-        without the root, so that a timeout or a grace long enough for any host is not waited out."""
+        without the root, so that a timeout or a grace long enough for any host is not waited out. With hold, that
+        clock stands still until every descendant is adopted and ready, so that a timeout counts none of their startup."""
         ahead, left = [0], list(jumps)
+        began, held = time.monotonic(), []
         roots, children, births = [], [], {}
         here = Path(directory)
         # ROOT publishes every child before it can leave them to launchd. Read only their
@@ -249,6 +251,11 @@ class ProcessTests(unittest.TestCase):
                 (here / "adopted").touch()
             if births and root_pid not in current and left: ahead[0] += left.pop(0)
             return current
+        def now():
+            if hold and not held:
+                if not (births and all((here / f"ready-{pid}").exists() for pid in children)): return began + ahead[0]
+                held.append(time.monotonic() - began)
+            return time.monotonic() - sum(held) + ahead[0]
         def cleanup():
             if settled or not births: return
             current = self.process_rows(births, timeout=stall)
@@ -259,7 +266,7 @@ class ProcessTests(unittest.TestCase):
         with patch.object(processes, "snapshot", observed), contextlib.redirect_stderr(StringIO()) as error, \
              patch.object(processes.subprocess, "run", run), patch.dict(processes.__dict__, limits), \
              patch.object(processes, "time", wraps=time) as clock:
-            clock.monotonic.side_effect = lambda: time.monotonic() + ahead[0]
+            clock.monotonic.side_effect = now
             try: result = processes.supervise([sys.executable, "-c", root, directory, *descendants], cwd=directory,
                                                 timeout=timeout, on_start=roots.append, kill_after=kill_after,
                                                 **({"progress": progress} if progress else {}))
@@ -711,13 +718,19 @@ class ProcessTests(unittest.TestCase):
                     ticks[0] += 1
                     root, descendant, *_ = map(int, (here / "children").read_text().split())
                     seen.append((root, set(identities)))
+                    # Only samples at least one INTERVAL apart add to this, so a command none of whose CPU
+                    # counted has stalled before it reads 2.
+                    if monitor.observed_seconds >= 2: (here / "observed").touch()
                     active = root if working == "primary" else descendant
                     return {pid: (start, ticks[0] if pid == active else 0) for pid, start in identities.items()}
                 should_stop = primary and working == "primary"
-                root = STAYS if should_stop else ROOT.replace("raise SystemExit(3)", "time.sleep(3)")
+                # A root that is to pass stays until the monitor has gone on observing past its 1 s quiet interval, and
+                # says so, rather than for a set time that its startup shares with the run's timeout (#587).
+                root = STAYS if should_stop else ROOT.replace(
+                    "raise SystemExit(3)", "while not (here / 'observed').exists(): time.sleep(0.01)")
                 with patch.object(progress, "cpu", side_effect=readings):
                     result, error, births = self.outlive_the_root(directory, HANDLES_TERM, HANDLES_TERM,
-                        root=root, progress=monitor, timeout=stretched(5), kill_after=0.5,
+                        root=root, progress=monitor, timeout=stretched(60), kill_after=0.5,
                         # Progress is observed only until the root exits: the grace after it decides nothing here.
                         LINGER=0.2, awaits="terminated" if should_stop else None)
                 self.assertEqual(len(births), 2)
@@ -727,6 +740,7 @@ class ProcessTests(unittest.TestCase):
                     self.assertIsInstance(result, processes.Stalled, error)
                 else:
                     self.assertEqual(result, 0, error)
+                    self.assertGreaterEqual(monitor.observed_seconds, 2)
 
     def test_an_explicit_controller_without_workers_is_unobservable_not_stalled(self):
         from queuekeeper import progress
@@ -745,14 +759,14 @@ class ProcessTests(unittest.TestCase):
 
     def test_a_timeout_stops_descendants_with_sigterm_then_sigkill_and_raises_timed_out_once_they_end(self):
         with tempfile.TemporaryDirectory() as directory:
-            # The root stays until the timeout ends it; one descendant handles SIGTERM, one ignores it. The timeout
-            # stretches by load, so that the descendant has set its handler before it comes.
-            limit = round(stretched(2))
+            # The root stays until the timeout ends it; one descendant handles SIGTERM, one ignores it. The
+            # supervisor's clock stands still until both have set their handlers and been adopted, so that the
+            # timeout, the behavior under test, counts none of their startup (#587).
             result, error, _births = self.outlive_the_root(directory, IGNORES_TERM, HANDLES_TERM, root=STAYS,
-                                                           timeout=limit, kill_after=0.5)
+                                                           timeout=1, hold=True, kill_after=0.5)
             self.assertIsInstance(result, processes.TimedOut)
             self.assertTrue((Path(directory) / "terminated").exists())
-            self.assertIn(f"timed out after {limit}s; sending SIGTERM", error)
+            self.assertIn("timed out after 1s; sending SIGTERM", error)
 
     def test_a_cancel_ends_the_command_as_a_timeout_does_and_says_it_was_canceled(self):
         """The merge queue throws away a gate stacked on a batch that did not land: a set
