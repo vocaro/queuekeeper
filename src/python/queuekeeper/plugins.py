@@ -33,7 +33,8 @@ HOST_BUILD_CACHE = "host-build-cache"
 COMMAND_ENVIRONMENT = []
 # Each (environment, root) -> environment: wrappers for the command, in registration order.
 COMMAND_WRAPPERS = []
-# Each (): called before a command that reaches the hosts starts (run, admit, remote, land, queue, disk).
+# Each (): called before a command that reaches the hosts starts (run, admit, remote, land, queue, disk). An
+# Exception one raises is said on standard error and the command goes on: a hook cannot refuse it (BEFORE_LANE can).
 HOST_COMMAND = []
 # Each (lane) -> why the lane cannot run in a sandbox, or None: a lane whose "sandbox" one refuses is refused when the
 # configuration is read (sandbox.check). The Apple plugin refuses lanes that run Xcode or SwiftPM.

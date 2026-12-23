@@ -2425,7 +2425,14 @@ def perform(argv, report, *, start_project=None):
         window = plugins.DEVICES.take_window()
         diagnosing_queue = args.action == "queue" and args.operation == "doctor"
         if args.action in HOST_COMMANDS and not diagnosing_queue:
-            for started in plugins.HOST_COMMAND: started()
+            for started in plugins.HOST_COMMAND:
+                # A hook only rides on the command, so its fault is said and never stops it. SystemExit and
+                # KeyboardInterrupt are no Exception, and still end the command.
+                try: started()
+                except Exception as error:  # noqa: BLE001
+                    print(f"queuekeeper: {getattr(started, '__module__', None) or started!s}'s hook before this "
+                          f"command failed, and the command goes on without it: {type(error).__name__}: {error}",
+                          file=sys.stderr, flush=True)
         # What a run that died left changed on this Mac, the next repairing command puts back.
         if not (check_only or diagnosing_queue or args.action == "test-count"): plugins.recover()
         return window
