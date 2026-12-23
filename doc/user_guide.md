@@ -5591,7 +5591,7 @@ them side by side. A project's own runner takes members itself:
 udid=$(qk admit --here -- qk simulator-pool take --device iPhone-17-Pro --runtime iOS-27-2)
 qk simulator-pool extend UDID [--hold MINUTES]
 qk simulator-pool release UDID
-qk simulator-pool release --mine     # your members and unfinished reservations from takes that ended
+qk simulator-pool release --mine     # your members and unfinished reservations that ended
 qk simulator-pool check [--held] UDID
 qk simulator-pool list
 ```
@@ -5608,6 +5608,10 @@ qk simulator-pool list
   was interrupted during template warming or member creation, this command also checks its unfinished
   reservations and releases them once it confirms the holder has ended and the simulator is shut down
   or absent.
+- **A creation simctl refuses**, as for a runtime that is not installed, releases its reservation at once.
+  One whose outcome is unknown, such as a creation that reached its time limit or was ended by a signal,
+  stays reserved, since the simulator may still appear. Once the take or run that asked for it has ended,
+  `release --mine` checks it the same way.
 - **`check UDID`** exits 1 for anything but a pool member, so a script that takes a UDID from its caller
   fails loudly rather than filling a default simulator with apps. `check --held` also requires that you
   hold it. `qk doctor` and `qk disk --delete` delete Xcode's default simulators when they are shut down
