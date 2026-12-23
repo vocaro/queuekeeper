@@ -751,6 +751,31 @@ log, which is why the incomplete record is written first. A record of another ru
 producer on stand-ins. `tests/core/test_lane_record.py` runs it against a synthetic one, and
 `tests/apple/test_run_results.py` and `tests/android/test_emulator_tests.py` against the mobile runners.
 
+### What tests print
+
+A test prints what it likes into the log, a sample of a runner's line among it, and a log reader
+cannot tell that from the runner's own. `qk unittest` therefore takes each process's result from a
+report its runner writes from unittest's result object (`parallel.REPORTING`), and prints the
+process's output between a pair of lines (`lane_results.marked`):
+
+```text
+queuekeeper: printed by tests: begin MARK
+...
+queuekeeper: printed by tests: end MARK {"ran":3,"skipped":1,"failed":0,"failures":[],"unmeasured":[...]}
+```
+
+`MARK` is new for each pair and no test process is given it. Every reader of counts, failed tests and
+unmeasured tests (`lane_results`, `lane_report`) takes the JSON of the end line in place of what lies
+between. It does the same with what discovery prints and with the reasons quoted after the summary,
+which state nothing. The rest of the log is read as usual, so another runner in the same lane still
+counts. A log with no whole pair, from an older toolkit or cut off, is read whole, and so is the output
+of a process that was stopped or crashed before writing its report.
+
+This is not a [lane-result record](#the-lane-result-record): a Queuekeeper from before this change would
+add a record's counts to the same tests read from the log, and a queue worker can run `qk run` from
+such a version on a batch whose `qk unittest` is newer. It ignores these lines and reads the log as it
+did.
+
 ## The merge queue
 
 How the worker in `merge_queue.py` runs a round, settles a failure, pushes and recovers. The user
@@ -1753,8 +1778,9 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
 - **Counting.** An XCTest log counts each bundle's top-level `All tests` (or `Selected tests`)
   total, since `swift test` and `xcodebuild` run each bundle under its own top suite. A wrapper's
   own `Executed N tests` line counts only when the log holds no XCTest totals it would repeat.
-  Inside a `qk unittest` process's output, only unittest's own total counts, since Queuekeeper's
-  tests print lines that imitate other runners. Swift Testing's per-test skip lines are subtracted. Swift Testing prints a canceled case of a
+  What a `qk unittest` process printed is read only as that run states it
+  ([what tests print](#what-tests-print)). Where a log holds no such statement, only unittest's own total
+  counts inside a `qk unittest` process's output. Swift Testing's per-test skip lines are subtracted. Swift Testing prints a canceled case of a
   parameterized test as passed, so `qk xctest` adds a skip line for each test with one, from the
   process's event stream (`xctest_shards.canceled_cases`, vocaro/queuekeeper#312).
   A run short of its floor because a test was left unmeasured is unmeasured, not failed.

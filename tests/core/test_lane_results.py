@@ -316,5 +316,31 @@ class LaneResultTests(unittest.TestCase):
         self.assertEqual(lane_results.unmeasured_tests("\n".join(measured)), [])
 
 
+class PrintedByTests(unittest.TestCase):
+    """What qk unittest marks as printed by its tests (vocaro/queuekeeper#645)."""
+
+    LEAK = "test_a (m.T.test_a) ... skipped 'Unmeasured: no model'"
+    OTHER = "x.py:1: -[M.T test] : Test skipped - Unmeasured: real"
+
+    def test_a_marked_stretch_is_read_only_from_what_it_states(self):
+        stated = {"ran": 3, "skipped": 1, "unmeasured": [["test_b (m.T.test_b)", "Unmeasured:  a\nlock"]]}
+        log = "\n".join(["Ran 2 tests in 1s", *lane_results.marked([self.LEAK, "Ran 9 tests in 1s"], stated),
+                         self.OTHER]) + "\n"
+        self.assertEqual(lane_results.counted(log), (5, 1))
+        self.assertEqual(lane_results.unmeasured_tests(log),
+                         ["test_b (m.T.test_b) ... skipped 'Unmeasured: a lock'", self.OTHER])
+        # A test of qk unittest's own prints a marked stretch inside one.
+        within = "\n".join(lane_results.marked(lane_results.marked([self.LEAK], stated), {"ran": 1, "skipped": 0}))
+        self.assertEqual((lane_results.counted(within), lane_results.unmeasured_tests(within)), ((1, 0), []))
+
+    def test_a_log_without_both_lines_is_read_whole(self):
+        begin, body, end = lane_results.marked([self.LEAK], {"ran": 1, "skipped": 0})
+        other = lane_results.marked([], {})[1]
+        # An older runner's log, one cut off before the second line or within it, and one with another pair's.
+        for lines in ([body], [begin, body], [begin, body, end[:-4]], [body, end], [begin, body, other]):
+            with self.subTest(lines=lines):
+                self.assertEqual(lane_results.unmeasured_tests("\n".join(lines)), [self.LEAK])
+
+
 if __name__ == "__main__":
     unittest.main()

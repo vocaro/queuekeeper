@@ -2005,7 +2005,11 @@ without naming a test ends its summary with the last lines its command printed.
 
 Queuekeeper reads executed and skipped test counts from XCTest, Swift Testing, unittest, pytest,
 `cargo test` and `qk unittest` output in the lane's own log. Skipped tests ran nothing and never
-count toward a floor. For `cargo test`, each test binary's `test result:` line counts,
+count toward a floor. What a test prints under `qk unittest` counts nothing and marks nothing failed or
+unmeasured: `qk unittest` puts it between two `queuekeeper: printed by tests:` lines, and
+states there what unittest itself reported, so a test's skip whose reason begins `Unmeasured:` leaves the
+run unmeasured with or without `-v`. Under another runner, such as a bare `python3 -m unittest` or
+pytest, a printed line is read as that runner's own. For `cargo test`, each test binary's `test result:` line counts,
 documentation tests among them: its passed and failed tests are executed, its ignored tests are
 skipped, and tests a name filter left out count for neither. `cargo nextest` output is not read.
 A test runner that writes [lane-result records](developer_guide.md#the-lane-result-record) is read

@@ -1,8 +1,11 @@
 """What a lane's run reports: its exit statuses, and the tests its log counts as run, skipped and unmeasured.
 
 It reads unittest, pytest, cargo test, XCTest and Swift Testing logs. A runner that writes lane-result records
-(lane_record) is read from them; its log is read for the rest."""
+(lane_record) is read from them; its log is read for the rest. What qk unittest marks as printed by its tests is
+read from what it states of them instead (marked)."""
+import json
 import re
+import uuid
 
 
 # XCTest prints each suite's total on the line after its result, its skips within it. swift test
@@ -60,6 +63,61 @@ CARGO_TEST_RESULT = re.compile(r"^[ \t]*test result: (?:ok|FAILED)\. (\d+) passe
 UNITTEST_PROCESS = re.compile(r"^== \S[^\n]* \(\d+ tests, [\d.]+s\)\n.*?(?=^== |^queuekeeper unittest: )", re.M | re.S)
 
 
+# A traceback's frame.
+FRAME = re.compile(r'^\s*File "([^"\n]+)", line (\d+)', re.M)
+# A test prints what it likes into the log, such as the line another runner or unittest itself would give for an
+# unmeasured test, and on 2026-12-22 one such line left a gate that passed all 5,778 tests unmeasured
+# (vocaro/queuekeeper#645). qk unittest therefore puts what its test processes printed between two lines that share a
+# mark no test can know, and states on the second, as JSON, what unittest's own result held of them: ran, skipped and
+# failed, the failures as [name, FILE:LINE or null] and the unmeasured skips as [test, reason]. Nothing between them is
+# read as a result. A log alone says it, so a run on another Mac, a nested lane and a group's lane are read alike, a
+# reader from before this reads the whole log as it did, and so is one with no such pair of lines: an older runner's,
+# or one cut off before the second.
+PRINTED = "queuekeeper: printed by tests: "
+PRINTED_BEGIN = re.compile("^" + PRINTED + r"begin ([0-9a-f]{32})$", re.M)
+
+
+def marked(lines, said=None):
+    """lines, which tests printed, between the two lines that keep them from being read as results, the second stating
+    said, what is known of those tests."""
+    mark = uuid.uuid4().hex
+    return [f"{PRINTED}begin {mark}", *lines, f"{PRINTED}end {mark} {json.dumps(said or {}, separators=(',', ':'))}"]
+
+
+def replaced(text, instead):
+    """text with each marked stretch, its two lines among it, replaced by instead(begin line, end line, said)."""
+    kept, done = [], 0
+    for begin in PRINTED_BEGIN.finditer(text):
+        # One marked inside another is what a test printed, as a test of qk unittest's own does.
+        if begin.start() < done: continue
+        start = text.find(f"\n{PRINTED}end {begin.group(1)} ", begin.end())
+        if start < 0: continue
+        start += 1
+        stop = text.find("\n", start)
+        stop = len(text) if stop < 0 else stop
+        end = text[start:stop]
+        try: said = json.loads(end.split(begin.group(1), 1)[1])
+        except ValueError: continue
+        if not isinstance(said, dict): continue
+        kept += [text[done:begin.start()], instead(begin.group(0), end, said)]
+        done = stop + 1
+    return "".join([*kept, text[done:]]) if kept else text
+
+
+def collapsed(text):
+    """text without what tests printed, keeping the lines that mark it, so that what they state is still read."""
+    return replaced(text, lambda begin, end, said: f"{begin}\n{end}\n")
+
+
+def set_apart(text):
+    """(text without what tests printed or the lines that mark it, what each pair of those lines states)."""
+    stated = []
+    def take(begin, end, said):
+        stated.append(said)
+        return ""
+    return replaced(text, take), stated
+
+
 def pytest_counts(text):
     """(ran, skipped) for each pytest run whose summary line the log holds."""
     for match in PYTEST_SUMMARY.finditer(text):
@@ -98,7 +156,9 @@ def counted(text):
     skipped or canceled test a line. A wrapper's line names its skips within its count or beside it
     (EXECUTED). pytest names each outcome apart, its skips among them, and cargo test's libtest names its
     ignored tests apart from those that passed or failed. Within a qk unittest
-    process's output only unittest's own total counts (outside_unittest)."""
+    process's output only unittest's own total counts (outside_unittest). What tests printed into a qk unittest
+    run counts nothing, and what that run states of them counts instead (marked)."""
+    text, stated = set_apart(text)
     whole = text
     text = outside_unittest(unquoted(SERIES_RUN_RECAP.sub("", text)))
     suites = list(SUITE_TOTAL.finditer(text))
@@ -115,6 +175,7 @@ def counted(text):
         counts.append((int(match.group(1)), int(skipped.group(1)) if skipped else 0))
     counts.extend(pytest_counts(text))
     counts.extend(cargo_test_counts(text))
+    counts.extend((said["ran"], said["skipped"]) for said in stated if "ran" in said)
     if not counts: return None
     return sum(ran for ran, _ in counts), sum(skipped for _, skipped in counts)
 
@@ -265,7 +326,7 @@ def repeats_asked(arguments):
 def series_reported(text):
     """How many repeats a log's series says were asked for, from qk simulator-tests' summary, or None when the log
     reports no series: a command that ignored --repeat ran it once at most, whatever its status says."""
-    found = SERIES.findall(text)
+    found = SERIES.findall(set_apart(text)[0])
     return int(found[-1]) if found else None
 
 
@@ -276,5 +337,10 @@ def unmeasured_reasons(text):
 
 def unmeasured_tests(text):
     """The distinct lines in which a log reports a test unmeasured, in order. A wrapper that
-    repeats them in a summary adds none."""
+    repeats them in a summary adds none. Of a qk unittest run's tests, only what it states of them counts, each in the
+    words of unittest's verbose line."""
+    def lines(begin, end, said):
+        return "".join(" ".join(f"{test} ... skipped 'Unmeasured: {reason.removeprefix('Unmeasured:')}'".split()) + "\n"
+                       for test, reason in said.get("unmeasured", ()))
+    text = replaced(text, lines)
     return list(dict.fromkeys(match.group(0).strip() for match in UNMEASURED_TEST.finditer(text)))

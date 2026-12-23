@@ -1063,14 +1063,14 @@ STOP_POLL = 0.2
 STOPPED_KILL_AFTER = 2
 
 
-def bounded(command, *, cwd=None, timeout, pass_fds=(), kill_after=KILL_AFTER, stop=None):
+def bounded(command, *, cwd=None, timeout, pass_fds=(), kill_after=KILL_AFTER, stop=None, env=None):
     """Run command in a session of its own, its output in a file, and return (status, output): status
     is None once it ran past timeout seconds, or once stop(), when given, became true, after which it was
     stopped (end_tree). For many short commands side by side, such as test processes, where supervise's
     sampling would cost too much: the processes are listed only once the timeout has expired, so a
     descendant that left the root's tree before then, as a daemon does, is not followed."""
     with tempfile.TemporaryFile("w+", errors="replace") as output:
-        child = subprocess.Popen(command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
+        child = subprocess.Popen(command, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
                                  start_new_session=True, pass_fds=pass_fds)
         status = _bounded_wait(child, timeout, kill_after, stop)
         output.seek(0)

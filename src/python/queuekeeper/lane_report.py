@@ -59,10 +59,10 @@ DEVICE_FAILED = re.compile(r"Executed \d+ tests(?:, \d+ skipped)?, (\d+) failed\
 # every device whether or not the lane script echoed xcodebuild's own totals.
 KEPT_XCODE_TOTAL = re.compile(r"^\S[^\n]*: (\d+) passed, (\d+) failed, (\d+) skipped, "
                               r"(\d+) expected failure, (\d+) unmeasured \(xcodebuild status \-?\d+\)$", re.M)
-# unittest's heading for a failure or error, what ends its traceback, and a traceback's frame.
+# unittest's heading for a failure or error, what ends its traceback, and a traceback's frame (lane_results.FRAME).
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^()\n]*)\)", re.M)
 UNITTEST_END = re.compile(r"^={70}$|^-{70}\nRan \d", re.M)
-FRAME = re.compile(r'^\s*File "([^"\n]+)", line (\d+)', re.M)
+FRAME = lane_results.FRAME
 # pytest's short summary line, the heading of a failure's report, and the location in that report.
 PYTEST_FAILED = re.compile(r"^[ \t]*(?:FAILED|ERROR) (\S+\.py(?:::\S+)?)(?: - .*)?$", re.M)
 PYTEST_HEADING = re.compile(r"^([ \t]*)_{3,} (?:ERROR [a-z ]*at [a-z]+ of )?(.+?) _{3,}$", re.M)
@@ -115,7 +115,8 @@ def failed_tests(text):
     counts apart from its tests). Within a qk unittest process's output only unittest's own totals count, as for the
     tests that ran (lane_results.outside_unittest), and a device's log that qk simulator-tests quotes counts nothing
     beside the device's own line (lane_results.unquoted)."""
-    total, errors = 0, 0
+    text, stated = lane_results.set_apart(text)
+    total, errors = sum(said.get("failed", 0) for said in stated), 0
     for match in lane_results.RAN.finditer(text):
         total += sum(int(n) for n in re.findall(r"\b(?:failures|errors)=(\d+)", match.group(2) or ""))
     text = lane_results.outside_unittest(lane_results.unquoted(text))
@@ -142,7 +143,7 @@ def counts(text):
     """A log's {passed, failed, skipped, unmeasured}, passed and failed None when it cannot tell them apart, or None
     when it counts no test. An unmeasured test is reported as a skip, so it comes out of the skipped."""
     # The keep totals already count the xcodebuild runs a script may also have echoed.
-    kept = KEPT_XCODE_TOTAL.findall(lane_results.outside_unittest(lane_results.unquoted(text)))
+    kept = KEPT_XCODE_TOTAL.findall(lane_results.outside_unittest(lane_results.unquoted(lane_results.set_apart(text)[0])))
     if kept:
         passed, failed, skipped, expected, unmeasured = map(sum, zip(*(map(int, total) for total in kept)))
         return {"passed": passed + expected, "failed": failed, "skipped": skipped, "unmeasured": unmeasured,
@@ -186,6 +187,7 @@ def outcome_lines(text):
                 lane_results.RAN, lane_results.PYTEST_SUMMARY, lane_results.CARGO_TEST_RESULT,
                 lane_results.UNMEASURED_TEST, KEPT_XCODE_TOTAL, XCTEST_FAILED, SWIFT_TESTING_FAILED, UNITTEST_FAILED,
                 PYTEST_FAILED)
+    text = lane_results.set_apart(text)[0]
     return [line for line in text.splitlines() if any(pattern.search(line) for pattern in patterns)]
 
 
@@ -218,6 +220,7 @@ def pytest_failing(text):
 def failing(text):
     """Each failing test a log names, once, as (name, FILE:LINE or None), the device logs qk simulator-tests quotes
     among them (lane_results.unquoted)."""
+    text, stated = lane_results.set_apart(text)
     found, text = {}, lane_results.unquoted(text, keep=True)
     places = {name: f"{path}:{line}" for path, line, name in reversed(XCTEST_ISSUE.findall(text))}
     for name in XCTEST_FAILED.findall(text):
@@ -228,6 +231,8 @@ def failing(text):
         end = UNITTEST_END.search(text, match.end())
         frames = FRAME.findall(text, match.end(), end.start() if end else len(text))
         found.setdefault(match.group(2) or match.group(1), ":".join(frames[-1]) if frames else None)
+    for said in stated:
+        for name, place in said.get("failures", ()): found.setdefault(name, place)
     for name, place in pytest_failing(text): found.setdefault(name, place)
     return list(found.items())
 
@@ -253,7 +258,8 @@ def own_output(text, unmeasured=False):
     whose script refused its arguments left its one line, the whole answer, only in its dispatch's run.log
     (vocaro/queuekeeper#137)."""
     said = lane_results.unmeasured_reasons(text) if unmeasured else []
-    said = said or [line.rstrip() for line in text.splitlines() if line.strip() and not line.startswith("queuekeeper:")]
+    said = said or [line.rstrip() for line in text.splitlines()
+                    if line.strip() and not line.startswith(("queuekeeper:", lane_results.PRINTED))]
     return [line[:QUOTED] for line in said[-OUTPUT_SHOWN:]]
 
 

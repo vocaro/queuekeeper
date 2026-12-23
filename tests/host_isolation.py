@@ -528,6 +528,8 @@ INHERITED = {
                          "children only, never for a run's, so no suite inherits it",
     cli.parallel.SHARD_VARIABLE: "qk unittest's mark on the test processes it starts, which this module reads above to "
                                  "know the run is accounted for; a suite a test starts gets the mark from its own qk unittest",
+    cli.parallel.REPORT_VARIABLE: "where a test process of qk unittest writes what unittest's result held; qk unittest "
+                                  "sets it for that process alone, which removes it before a test module loads",
     **dict.fromkeys(("QUEUEKEEPER_FUNCTION_MAP", "QUEUEKEEPER_FUNCTION_MAP_ROOT", "QUEUEKEEPER_FUNCTION_MAP_CLASS",
                      "QUEUEKEEPER_FUNCTION_RECORDER"),
                     "a run of qk unittest --record-map sets them so that its test processes, and every Python process "

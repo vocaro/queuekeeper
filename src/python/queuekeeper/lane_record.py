@@ -369,6 +369,8 @@ def measure(text, results=None):
     # Only the lane's own record speaks for its whole log.
     if any(record.get("wholeLane") for record in own): rest = ""
     elif records or superseded:
-        rest = without(lane_results.unquoted(lane_results.SERIES_RUN_RECAP.sub("", text)), [*records, *superseded])
+        # What tests printed goes first, so that no line of theirs stands in for one a producer echoed.
+        rest = without(lane_results.unquoted(lane_results.SERIES_RUN_RECAP.sub("", lane_results.collapsed(text))),
+                       [*records, *superseded])
     else: rest = text
     return Measured(text, records, superseded, problems, rest, own, own_problems)
