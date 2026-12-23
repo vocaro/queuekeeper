@@ -200,12 +200,15 @@ class ProcessTests(unittest.TestCase):
     # supervise takes its kill_after when it is defined, so a test passes the grace it needs:
     # patching KILL_AFTER changes nothing, and with 10 s a loaded host failed these tests (#81).
     def outlive_the_root(self, directory, *descendants, root=ROOT, timeout=None, kill_after=processes.KILL_AFTER,
-                         late=0, awaits=None, progress=None, bystanders=(), **limits):
+                         late=0, awaits=None, progress=None, bystanders=(), jumps=(), **limits):
         """Supervise ROOT with these descendants; return its result or timeout, stderr and their start identities.
 
         late delays the first sample after the root is reaped by that many seconds, as a busy host
         can. With awaits, each sample after the stop's report waits for that file in directory, so
-        that a descendant's SIGTERM handler runs however long the host takes to schedule it."""
+        that a descendant's SIGTERM handler runs however long the host takes to schedule it.
+        The supervisor's clock moves on by each of jumps, in seconds, at one sample after another from the first
+        without the root, so that a timeout or a grace long enough for any host is not waited out."""
+        ahead, left = [0], list(jumps)
         roots, children, births = [], [], {}
         here = Path(directory)
         # ROOT publishes every child before it can leave them to launchd. Read only their
@@ -244,6 +247,7 @@ class ProcessTests(unittest.TestCase):
                 if not births: cue["at"] = time.monotonic()
                 births.update({pid: current[pid][2] for pid in children})
                 (here / "adopted").touch()
+            if births and root_pid not in current and left: ahead[0] += left.pop(0)
             return current
         def cleanup():
             if settled or not births: return
@@ -253,7 +257,9 @@ class ProcessTests(unittest.TestCase):
                     with contextlib.suppress(ProcessLookupError): os.kill(pid, signal.SIGKILL)
         self.addCleanup(cleanup)
         with patch.object(processes, "snapshot", observed), contextlib.redirect_stderr(StringIO()) as error, \
-             patch.object(processes.subprocess, "run", run), patch.dict(processes.__dict__, limits):
+             patch.object(processes.subprocess, "run", run), patch.dict(processes.__dict__, limits), \
+             patch.object(processes, "time", wraps=time) as clock:
+            clock.monotonic.side_effect = lambda: time.monotonic() + ahead[0]
             try: result = processes.supervise([sys.executable, "-c", root, directory, *descendants], cwd=directory,
                                                 timeout=timeout, on_start=roots.append, kill_after=kill_after,
                                                 **({"progress": progress} if progress else {}))
@@ -373,8 +379,8 @@ class ProcessTests(unittest.TestCase):
                 "ready = [here / f'ready-{pid}' for pid in helpers]\n"
                 "while not all(path.exists() and path.read_text() for path in ready): time.sleep(0.01)\n"
                 "(here / 'listing').write_text(' '.join(path.read_text() for path in ready))\n"
-                "(here / 'listing').replace(here / 'descendants')\n"
-                f"print('started', flush=True)\ntime.sleep({stretched(120)})")
+                "print('started', flush=True)\n(here / 'listing').replace(here / 'descendants')\n"
+                f"time.sleep({stretched(120)})")
         with tempfile.TemporaryDirectory() as directory:
             here = Path(directory)
             # The negative control: a process of this test's own, beside the run in the listing, that is no
@@ -403,10 +409,13 @@ class ProcessTests(unittest.TestCase):
                     if self.started(pid) == start:
                         with contextlib.suppress(ProcessLookupError): os.kill(pid, signal.SIGKILL)
             self.addCleanup(cleanup)
-            # Stretched: the root and its helpers must be ready before it expires; that it expires is what is tested.
-            with patch.object(processes, "snapshot", snapshot):
-                status, output = processes.bounded([sys.executable, "-c", root, directory], timeout=stretched(10),
-                                                   kill_after=1)
+            # The timeout expires as soon as the root and its helpers are ready; that it expires is what is tested.
+            # A stop that never comes makes the wait read the clock, as the test processes' own waits do.
+            timeout = stretched(60)
+            with patch.object(processes, "snapshot", snapshot), patch.object(processes, "time", wraps=time) as clock:
+                clock.monotonic.side_effect = lambda: time.monotonic() + (timeout if (here / "descendants").exists() else 0)
+                status, output = processes.bounded([sys.executable, "-c", root, directory], timeout=timeout,
+                                                   kill_after=1, stop=lambda: False)
                 # Listed by the test too, so that a run that never listed them still leaves none to the cleanup.
                 snapshot()
             self.assertIsNone(status)
@@ -495,11 +504,12 @@ class ProcessTests(unittest.TestCase):
 
     def test_a_root_that_exits_in_time_keeps_its_status_when_its_timeout_expires_during_the_grace(self):
         with tempfile.TemporaryDirectory() as directory:
-            # The root exits at once; its timeout expires before the grace stops the descendant. The
-            # root starts two interpreters first, which on a busy host took more than 2 s. Both stretch by
-            # load, keeping the timeout inside the grace.
-            result, error, _births = self.outlive_the_root(directory, IGNORES_TERM, timeout=stretched(8),
-                                                           LINGER=stretched(10), kill_after=0.5)
+            # The root exits at once; its timeout expires before the grace stops the descendant. The root starts
+            # two interpreters first, which on a busy host took more than 2 s, so both limits are long, and the
+            # clock passes the timeout at the second sample without the root and the end of the grace at the third.
+            timeout, grace = stretched(100), stretched(150)
+            result, error, _births = self.outlive_the_root(directory, IGNORES_TERM, timeout=timeout, LINGER=grace,
+                                                           jumps=(0, timeout + 1, grace - timeout), kill_after=0.5)
             self.assertEqual(result, 3)
             self.assertIn("stopping 1 process(es)", error)
 
@@ -708,7 +718,8 @@ class ProcessTests(unittest.TestCase):
                 with patch.object(progress, "cpu", side_effect=readings):
                     result, error, births = self.outlive_the_root(directory, HANDLES_TERM, HANDLES_TERM,
                         root=root, progress=monitor, timeout=stretched(5), kill_after=0.5,
-                        awaits="terminated" if should_stop else None)
+                        # Progress is observed only until the root exits: the grace after it decides nothing here.
+                        LINGER=0.2, awaits="terminated" if should_stop else None)
                 self.assertEqual(len(births), 2)
                 self.assertTrue(seen)
                 self.assertTrue(all((root not in work) == primary for root, work in seen))
