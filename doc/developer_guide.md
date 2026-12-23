@@ -436,7 +436,8 @@ and the path and words of the separate processes that run guest setup, the resta
 check (`child_path`, `tart_baseline_command`, `keychain_check_command`). `offload_host.py` stands alone and checks provider names itself.
 
 Nothing a project controls chooses what runs. A checkout takes the folder its workspace manifest names,
-and an installed Queuekeeper only a package installed in the same folder as the core. An adapter that
+and an installed Queuekeeper only a package installed in the same folder as the core. Only a checkout has
+lifecycle adapters: `adapter` gives an installed Queuekeeper none, so it runs no isolated lane. An adapter that
 must be imported as a member of the package is refused when the import path gives another file. A
 separate process gets a `PYTHONPATH` of the toolkit's folders and `/` as its working folder, since
 Python puts that folder first for `-m` and `-c`, and the standalone setup program gets no
