@@ -746,6 +746,15 @@ class Baseline(PrivateMac):
               patch.object(tart_runner, "diagnostic", return_value=diagnostic),
               patch.object(tart_runner, "read_fresh", side_effect=ValueError("unverified fresh baseline")),
               patch.object(tart_runner, "refusal_details", return_value={})):
+            # A failure after the runner is installed is reported as itself, and frees the Mac.
+            with patch.object(self.baselines, "attended_desktop_status", side_effect=ValueError("wrong answer")), \
+                    self.assertRaisesRegex(ValueError, "wrong answer"):
+                self.apply(template=candidate, stage=True)
+            self.assertEqual(self.registry.read().get("baselineSetups", {}), {})
+            self.assertEqual(host.environment_reservations(4), (set(), False))
+            with patch.object(self.baselines, "attended_desktop_status",
+                              side_effect=baseline.GuestPrerequisiteUnavailable("did not answer")):
+                self.assertEqual(self.apply(template=candidate, stage=True)["reason"], "did not answer")
             refused = self.apply(template=candidate, stage=True)
         self.assertNotIn("diagnostics", refused)
         self.assertEqual(refused["desktopStartingConditions"], status["startingConditions"])
@@ -788,6 +797,24 @@ class Baseline(PrivateMac):
         with patch.object(tart_desktop_service, "verify_guest", return_value=unseen), \
                 patch.object(baseline.time, "monotonic", side_effect=[0, 301]), patch.object(baseline.time, "sleep"):
             self.assertEqual(self.baselines.attended_desktop_status(recipe, Mock()), unseen)
+
+    def test_attended_desktop_status_waits_for_a_service_that_does_not_answer_yet(self):
+        from queuekeeper_mac_desktop import tart_desktop_service
+        recipe = profile("books")
+        silent = tart_desktop_service.ServiceUnavailable("protected desktop service unavailable")
+        ready = {"testConsole": "confirmed", "unlocked": "confirmed", "displayAwake": "confirmed",
+                 "booksAccountMenu": "sign-in-shown"}
+        with patch.object(tart_desktop_service, "verify_guest", side_effect=[silent, silent, ready]), \
+                patch.object(baseline.time, "monotonic", side_effect=[0, 1, 2]), patch.object(baseline.time, "sleep"):
+            self.assertEqual(self.baselines.attended_desktop_status(recipe, Mock()), ready)
+        with patch.object(tart_desktop_service, "verify_guest", side_effect=silent), \
+                patch.object(baseline.time, "monotonic", side_effect=[0, 301]), patch.object(baseline.time, "sleep"):
+            with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "did not answer"):
+                self.baselines.attended_desktop_status(recipe, Mock())
+        with patch.object(tart_desktop_service, "verify_guest", side_effect=ValueError("wrong answer")) as verify, \
+                patch.object(baseline.time, "sleep"), self.assertRaisesRegex(ValueError, "wrong answer"):
+            self.baselines.attended_desktop_status(recipe, Mock())
+        verify.assert_called_once()
 
     def test_strict_import_refuses_reserved_native_admin_without_provenance(self):
         self.baselines.check_strict_import_admin(lambda *args: "absent")
@@ -962,7 +989,20 @@ class Baseline(PrivateMac):
         resources.append_log(dict(entry, event="recovered", byHand=True, unproven="unknown"))
         with self.assertRaisesRegex(ValueError, "no matching confirmed admission recovery"):
             farm_restart.recovered_setup(journal[candidate])
-        resources.append_log(dict(entry, event="recovered"))
+        # A later request that needed the slots frees them itself, and logs that instead of a census.
+        time_now = resources.read_log([host.admission_directory() / resources.LOG])[0][-1]["time"]
+        freed = dict(entry, event="reclaimed", process="ended", signaled=[], survived=[], replaced=[])
+        for unproven in ({"process": "unknown"}, {"survived": [7]}, {"replaced": ["slot0"]}, {"unsignaled": "ps failed"},
+                         {"identity": "c" * 32}):
+            with self.subTest(unproven=unproven):
+                resources.append_log(dict(freed, **unproven))
+                with self.assertRaisesRegex(ValueError, "no matching confirmed admission recovery"):
+                    farm_restart.recovered_setup(journal[candidate])
+        for proven in (freed, dict(entry, event="recovered")):
+            with self.subTest(proven=proven["event"]), patch.object(resources, "read_log", return_value=(
+                    [dict(line, time=time_now) for line in (dict(entry, event="admitted"), proven)], 0)):
+                farm_restart.recovered_setup(journal[candidate])
+        resources.append_log(freed)
         def inventory(installation, *words, **kwargs):
             if words[0] == "list":
                 return json.dumps([{"Source": "local", "Name": path.name} for path in self.baselines.vms.iterdir()])

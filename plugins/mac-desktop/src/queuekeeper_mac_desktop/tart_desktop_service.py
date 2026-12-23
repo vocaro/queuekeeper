@@ -118,14 +118,23 @@ def scoped_diagnostics(status):
             if isinstance(status.get(name), str) and status[name] in values}
 
 
+class ServiceUnavailable(ValueError):
+    """The guest service gave no answer, as before it listens. A wrong answer is never this."""
+
+
 def verify_guest(recipe, endpoint):
     service = approval(recipe["desktopService"])
     challenge = os.urandom(16).hex()
     request = guest_desktop.signed_request(recipe, {"operation": "status", "challenge": challenge})
-    result = endpoint([recipe["runnerPath"], "desktop-v1"], data=desktop_service.canonical(request),
-                      timeout=30, interactive=True, restoring=False)
-    if result.returncode or len(result.stdout) > desktop_service.LIMIT:
-        raise ValueError("protected desktop service unavailable")
+    try:
+        result = endpoint([recipe["runnerPath"], "desktop-v1"], data=desktop_service.canonical(request),
+                          timeout=30, interactive=True, restoring=False)
+    except TimeoutError:
+        raise ServiceUnavailable("protected desktop service unavailable") from None
+    if result.returncode:
+        raise ServiceUnavailable("protected desktop service unavailable")
+    if len(result.stdout) > desktop_service.LIMIT:
+        raise ValueError("protected desktop service answer exceeds its limit")
     reply = guest_desktop.signed_reply(recipe, json.loads(result.stdout))
     guest_desktop.require(reply, challenge=challenge, protected=True, runnerSha256=recipe["runnerSha256"],
                           serviceSha256=service["serviceSha256"], bootstrapSha256=service["bootstrapSha256"],
