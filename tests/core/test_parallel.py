@@ -82,16 +82,45 @@ class UnittestRunnerTests(unittest.TestCase):
             (root / f"{name}.py").write_text(source)
         return root
 
-    def run_suite(self, root, *arguments, limit=None, cwd=None):
+    def run_suite(self, root, *arguments, limit=None, cwd=None, **variables):
         # A meeting's limit stretches by load where the modules should meet; a negative control's 1 s stays
         # fixed, since load only makes a module that cannot meet the other fail surer.
         limit = stretched(60) if limit is None else limit
         # In the suite's own directory by default, where a failing run's kept output goes with the suite.
         finished = subprocess.run([sys.executable, str(ENG), "unittest", "--unadmitted", "-s", str(root), *arguments],
                                   capture_output=True, text=True, cwd=root if cwd is None else cwd,
-                                  env={"MEET_LIMIT": str(limit), "PATH": "/usr/bin:/bin"})
+                                  env={"MEET_LIMIT": str(limit), "PATH": "/usr/bin:/bin", **variables})
         # Standard error first: queuekeeper's line about a toolkit copy behind origin/main is not what a run prints last.
         return finished.returncode, finished.stderr + finished.stdout
+
+    def test_the_run_keeps_its_bytecode_in_a_cache_of_its_own_whatever_the_environment_says_and_deletes_it(self):
+        # What each test process, and a Python it starts from a copy, says of its cache.
+        source = """
+            import json, subprocess
+            class Cache(unittest.TestCase):
+                def test_cache(self):
+                    copy = HERE / "copy"
+                    copy.mkdir(exist_ok=True)
+                    (copy / "copied.py").write_text("")
+                    subprocess.run([sys.executable, "-c", "import copied"], cwd=copy, check=True)
+                    prefix = pathlib.Path(sys.pycache_prefix)
+                    kept = [str(path) for path in prefix.rglob("copied.*.pyc")]
+                    (HERE / f"{pathlib.Path(__file__).stem}.json").write_text(
+                        json.dumps([str(prefix), sys.dont_write_bytecode, len(kept)]))
+        """
+        for variables in ({}, {"PYTHONDONTWRITEBYTECODE": "1"}, {"PYTHONPYCACHEPREFIX": "outlasting"}):
+            with self.subTest(variables=variables):
+                root = self.suite(module("test_one", source), module("test_two", source))
+                outlasting = root / "outlasting"
+                variables = {name: str(outlasting) if value == "outlasting" else value for name, value in variables.items()}
+                status, output = self.run_suite(root, **variables)
+                self.assertEqual(status, 0, output)
+                one, two = (json.loads((root / f"{name}.json").read_text()) for name in ("test_one", "test_two"))
+                self.assertEqual(one, two)      # one cache for all the run's processes
+                self.assertEqual(one[1:], [False, 1])
+                self.assertFalse(Path(one[0]).exists())
+                self.assertEqual(list(outlasting.rglob("copied.*")), [])
+                self.assertFalse((root / "copy/__pycache__").exists())
 
     def version_suite(self, root):
         (root / ".gitignore").write_text(".build/\n__pycache__/\nignored/\n")

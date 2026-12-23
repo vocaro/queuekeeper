@@ -780,11 +780,33 @@ def unittest_main(argv):
     progress = run_progress.tracker(["qk", "unittest", *argv])
     status = None
     try:
-        status = discover_and_run(args, progress)
+        with own_bytecode(): status = discover_and_run(args, progress)
         return status
     finally:
         if progress is not None:
             with contextlib.suppress(OSError): progress.end(status, getattr(progress, "summary", None))
+
+
+@contextlib.contextmanager
+def own_bytecode():
+    """Give the run's processes, and what they start, a bytecode cache of the run's own, deleted when it ends. Under a
+    PYTHONDONTWRITEBYTECODE, which a session's environment can hold and the merge queue's worker then hands to its gates,
+    every process compiled again each module whose cache was missing or out of date. In a cache that outlasts the run, as
+    a dispatch names (offload_host.BYTECODE_CACHE), each temporary checkout a test made left its own copy for good: 86 GB
+    in two weeks on one Mac (vocaro/queuekeeper#588). This process keeps a cache it can write, for discovery."""
+    names = ("PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE")
+    kept, here = {name: os.environ.get(name) for name in names}, (sys.pycache_prefix, sys.dont_write_bytecode)
+    with tempfile.TemporaryDirectory(prefix="qk-bytecode-", ignore_cleanup_errors=True) as folder:
+        os.environ["PYTHONPYCACHEPREFIX"] = folder
+        os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+        if sys.dont_write_bytecode: sys.pycache_prefix, sys.dont_write_bytecode = folder, False
+        try:
+            yield folder
+        finally:
+            sys.pycache_prefix, sys.dont_write_bytecode = here
+            for name, value in kept.items():
+                if value is None: os.environ.pop(name, None)
+                else: os.environ[name] = value
 
 
 def checkout_files(root):
