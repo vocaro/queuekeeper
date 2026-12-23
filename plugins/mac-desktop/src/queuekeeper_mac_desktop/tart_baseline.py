@@ -535,6 +535,9 @@ class Baselines:
                     return dict(plan, action="pending", reason="insufficient disk space for offline bootstrap artifacts")
                 reason = ("native first boot starts immediately on this Mac after apply; Command-V host text is enabled for this setup window and can be turned off in its toolbar; initial qk-admin login is automatic; open the reviewed CLI installer using the disposable setup password; verified automatic-login disablement and password rotation are required before qualification"
                           if "firstBoot" in plan else "attended guest setup on this Mac; shut down the candidate when finished")
+                if "firstBoot" in plan:
+                    plan["xcodeLicense"] = ("accepted by the owner for this Xcode archive" if artifacts["xcode"].get("licenseAccepted")
+                                            else f"the installer will ask; accept it once with: qk farm vm license {profile} --host MAC")
                 if tart_bootstrap.COPY_KEY in artifacts:
                     copy = artifacts[tart_bootstrap.COPY_KEY]
                     plan["copyCompanion"] = {"sourceSha256": copy["sourceSha256"], "sha256": copy["sha256"]}
@@ -1052,6 +1055,9 @@ class Baselines:
                 if not origin or origin.get("setupCredentialPolicy") != tart_bootstrap.AUTO_LOGIN_POLICY:
                     raise ValueError("native credential policy could not be recorded")
             tart_bootstrap.stage(artifacts, path, cli=native, desktop=desktop, generation=plan["baselineId"])
+            if desktop:
+                password = tart_bootstrap.desktop_password(self.registry.path.parent, name, create=True)
+                tart_bootstrap.write_private(path / tart_bootstrap.DESKTOP_PASSWORD, password + "\n")
             if native:
                 names = {tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER,
                          tart_bootstrap.ROTATION_SOURCE, tart_bootstrap.ROTATION_GENERATION,
@@ -1266,6 +1272,7 @@ else:
         desktop_status = None
         result = None
         try:
+            if plan.get("attendedDesktopStage"): self.show_desktop_password(name)
             with self.running_guest(plan, name) as guest:
                 python = self.check_bootstrap(guest, plan, recipe)
                 installed = wire.call([installation["executable"], "exec", "-i", name, *python, "-c",
@@ -1341,6 +1348,17 @@ else:
             result["desktopStartingConditions"] = desktop_status["startingConditions"]
             result["desktopDiagnostics"] = tart_desktop_service.scoped_diagnostics(desktop_status)
         return result
+
+    def show_desktop_password(self, name):
+        """Show the qk-test password on the operator's own terminal, past any redirect of this command's output."""
+        password = tart_bootstrap.desktop_password(self.registry.path.parent, name)
+        if password is None: return
+        try:
+            with open("/dev/tty", "w") as terminal:
+                terminal.write(f"\nWhen the VM shows its login window, sign in as qk-test with this password: {password}\n\n")
+        except OSError:
+            print(f"The qk-test password is in {tart_bootstrap.desktop_password_path(self.registry.path.parent, name)}",
+                  file=sys.stderr)
 
     def attended_desktop_status(self, recipe, endpoint):
         # No login automation or permission prompts. Allow the operator a
@@ -1574,6 +1592,12 @@ if __name__ == "__main__":
             registry = host.EnvironmentRegistry(request["parentId"])
             home = Path(pwd.getpwuid(os.getuid()).pw_dir)
             answer = Baselines(registry, home).recovery_plan({"profile": request["restartProof"]}, before_restart=True)
+        elif "xcodeLicense" in request:
+            host.environment_operator()
+            _, profile = host.environment_key("tart", request["xcodeLicense"])
+            directory = host.EnvironmentRegistry(host.hardware_id()).path.parent
+            answer = dict(tart_bootstrap.xcode_license(directory, profile, recipe_at(directory, profile)["xcodeBuild"],
+                                                       request.get("record")), action="license")
         elif request.get("bootstrap") and request.get("planId"):
             with processes.forwarding_signals(), processes.self_stopping():
                 answer = setup(request)

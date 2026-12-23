@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
 import stat
+import tempfile
+import time
 
 from . import tart_host as tart, tart_guest_copy
 
@@ -14,6 +17,12 @@ DAEMON_NAME = "org.queuekeeper.tart-guest-rpc.plist"
 FILES = {"agent": "tart-guest-agent", "python": "python.pkg", "xcode": "Xcode.xip"}
 DESKTOP_FIRST_BOOT = "qk-desktop-first-boot-v1"
 DESKTOP_FIRST_BOOT_BYTES = b"qk-desktop-first-boot-v1\n"
+# The generated qk-test password goes in through the private bootstrap share, which is removed after the boot, and is
+# kept on the parent Mac beside the candidate's record. No plan, receipt or log holds it.
+DESKTOP_PASSWORD = "qk-test-password"
+DESKTOP_PASSWORD_SUFFIX = ".desktop-password"
+DESKTOP_PASSWORD_PATTERN = "[a-z]{4}(-[a-z]{4}){3}"
+LICENSES = "xcode-licenses.json"
 DESKTOP_FILES = {"desktop-service": "desktop-service.json", "desktop-installer": "install-desktop.py"}
 ALL_FILES = FILES | DESKTOP_FILES
 CLI_INSTALLER = "install-cli.sh"
@@ -87,9 +96,76 @@ def approved(directory, profile):
                     raise ValueError("copy companion source differs from the reviewed toolkit")
                 tart_guest_copy.verify_executable(source)
             result[key] = dict(entry, size=before.st_size)
+        if "xcode" in result and result["xcode"]["sha256"] in accepted_licenses(directory):
+            result["xcode"]["licenseAccepted"] = True
         return result
     except (OSError, ValueError):
         raise ValueError("approve private local bootstrap artifacts and their SHA-256 digests") from None
+
+
+def private_text(path):
+    """What an operator-owned private file says, or None when there is none."""
+    try: descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError: return None
+    with os.fdopen(descriptor) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError(f"{path.name} is not a private file of this account")
+        return stream.read(1024 * 1024)
+
+
+def write_private(path, text):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".private-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def accepted_licenses(directory):
+    """The Xcode archives, by SHA-256, whose license the owner accepted with `qk farm vm license`."""
+    text = private_text(directory / "tart-baselines" / LICENSES)
+    if text is None: return {}
+    try: value = json.loads(text)
+    except ValueError: value = None
+    if not isinstance(value, dict) or not all(re.fullmatch("[0-9a-f]{64}", key) for key in value):
+        raise ValueError("the record of accepted Xcode licenses is unreadable")
+    return value
+
+
+def xcode_license(directory, profile, build, record=None):
+    """Which Xcode archive the profile's VMs get and whether its license is accepted, accepting it when record names it."""
+    entry = approved(directory, profile).get("xcode")
+    if entry is None: raise ValueError("the profile has no approved Xcode archive")
+    if record is not None:
+        if record != entry["sha256"]: raise ValueError("the approved Xcode archive changed; review its license again")
+        accepted = accepted_licenses(directory)
+        accepted.setdefault(record, {"xcodeBuild": build, "acceptedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        write_private(directory / "tart-baselines" / LICENSES, json.dumps(accepted, indent=2) + "\n")
+    return {"xcodeBuild": build, "xcodeSha256": entry["sha256"], "accepted": entry["sha256"] in accepted_licenses(directory)}
+
+
+def desktop_password_path(directory, name):
+    return directory / "tart-baselines" / (name + DESKTOP_PASSWORD_SUFFIX)
+
+
+def desktop_password(directory, name, *, create=False):
+    """The candidate's own qk-test password, which its owner types at the guest's login window; None without one."""
+    path = desktop_password_path(directory, name)
+    text = private_text(path)
+    if text is None:
+        if not create: return None
+        # Lowercase groups, easy to type at a login window: 16 letters of 23, about 72 bits.
+        letters = "abcdefghjkmnpqrstuvwxyz"
+        text = "-".join("".join(secrets.choice(letters) for _ in range(4)) for _ in range(4)) + "\n"
+        write_private(path, text)
+    if not re.fullmatch(DESKTOP_PASSWORD_PATTERN, text.strip()):
+        raise ValueError("the candidate's recorded desktop password is unreadable")
+    return text.strip()
 
 
 def private_artifact(info):
@@ -101,7 +177,7 @@ def identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def cli_installer(files):
+def cli_installer(files, *, license_accepted=False):
     """Bind the guest-side command to the exact reviewed offline artifacts."""
     desktop = DESKTOP_FIRST_BOOT in files
     names = (*FILES.values(), DAEMON_NAME, ROTATION_SOURCE, ROTATION_GENERATION)
@@ -114,6 +190,7 @@ def cli_installer(files):
     checksums = "\n".join(f"{files[name]['sha256']}  {name}" for name in names)
     return (CLI_SOURCE.read_text().replace("@@CHECKSUMS@@", checksums)
             .replace("@@DESKTOP_SETUP@@", "1" if desktop else "0")
+            .replace("@@LICENSE_ACCEPTED@@", "1" if license_accepted else "0")
             .replace("@@AUTO_LOGIN@@", "1" if AUTO_LOGIN_MARKER in files else "0")
             .replace("@@AUTO_LOGIN_STATUS@@", AUTO_LOGIN_STATUS).encode())
 
@@ -157,7 +234,7 @@ def public(artifacts, *, cli=False, desktop=False, generation=None):
         if desktop:
             files[DESKTOP_FIRST_BOOT] = {"sha256": hashlib.sha256(DESKTOP_FIRST_BOOT_BYTES).hexdigest(),
                                          "size": len(DESKTOP_FIRST_BOOT_BYTES)}
-        installer = cli_installer(files)
+        installer = cli_installer(files, license_accepted=artifacts["xcode"].get("licenseAccepted", False))
         files[CLI_INSTALLER] = {"sha256": hashlib.sha256(installer).hexdigest(), "size": len(installer)}
         launcher = cli_launcher(files[CLI_INSTALLER]["sha256"])
         files[CLI_LAUNCHER] = {"sha256": hashlib.sha256(launcher).hexdigest(), "size": len(launcher)}
@@ -236,7 +313,7 @@ def stage(artifacts, directory, *, cli=False, desktop=False, generation=None):
         (directory / AUTO_LOGIN_MARKER).write_bytes(AUTO_LOGIN_BYTES)
         if desktop:
             (directory / DESKTOP_FIRST_BOOT).write_bytes(DESKTOP_FIRST_BOOT_BYTES)
-        installer = cli_installer(reviewed)
+        installer = cli_installer(reviewed, license_accepted=artifacts["xcode"].get("licenseAccepted", False))
         with (directory / CLI_INSTALLER).open("xb") as stream:
             stream.write(installer)
         launcher = directory / CLI_LAUNCHER

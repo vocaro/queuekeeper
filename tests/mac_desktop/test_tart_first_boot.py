@@ -270,24 +270,26 @@ class FirstBoot(unittest.TestCase):
         host_isolation.executable(python, '#!/bin/sh\nexit 0\n')
         return root, python
 
-    def test_desktop_password_requires_matching_noecho_guest_input(self):
-        import getpass
-        import warnings
+    def test_desktop_password_comes_from_the_private_share_and_is_never_quoted(self):
         source = (first_boot.SOURCE.parent / "install-cli.sh").read_text().split("<<'PY'\n", 1)[1].split("# Begin account creation", 1)[0]
-        namespace = {}
-        exec(compile(source, "<synthetic guest account>", "exec"), namespace)
-        read = namespace["desktop_password"]
-        with patch.object(getpass, "getpass", side_effect=["fixture-only", "fixture-only"]):
-            self.assertEqual(read(), b"fixture-only")
-        for values in (["fixture-only", "different"], ["short", "short"], ["bad\tsecret", "bad\tsecret"]):
-            with self.subTest(values=values), patch.object(getpass, "getpass", side_effect=values):
-                with self.assertRaises(RuntimeError):
-                    read()
-        with patch.object(getpass, "getpass", side_effect=lambda *_: warnings.warn("echo", getpass.GetPassWarning)):
-            with self.assertRaises(getpass.GetPassWarning):
-                read()
+        with tempfile.TemporaryDirectory() as temporary:
+            shared = Path(temporary) / tart_bootstrap.DESKTOP_PASSWORD
+            self.assertIn("/Volumes/My Shared Files/bootstrap/" + shared.name, source)
+            namespace = {}
+            exec(compile(source.replace("/Volumes/My Shared Files/bootstrap", temporary), "<synthetic guest account>", "exec"), namespace)
+            read = namespace["desktop_password"]
+            with self.assertRaisesRegex(RuntimeError, "unavailable"): read()
+            shared.write_text("abcd-efgh-jkmn-pqrs\n")
+            self.assertEqual(read(), b"abcd-efgh-jkmn-pqrs")
+            for value in ("short\n", "abcd-efgh-jkmn-pqrs", "abcd-efgh-jkmn-pqrs\nmore\n"):
+                shared.write_text(value)
+                with self.subTest(value=value), self.assertRaises(RuntimeError) as refused: read()
+                self.assertNotIn(value.strip(), str(refused.exception))
 
-    def offline_recovery(self, desktop):
+    def test_owner_accepted_license_is_applied_without_asking(self):
+        self.offline_recovery(True, accepted=True)
+
+    def offline_recovery(self, desktop, accepted=False):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             media = root / 'media'
@@ -309,7 +311,7 @@ class FirstBoot(unittest.TestCase):
                 for name in tart_bootstrap.DESKTOP_FILES.values():
                     (media / name).write_text('synthetic protected artifact')
             files = {p.name: {'sha256': hashlib.sha256(p.read_bytes()).hexdigest(), 'size': p.stat().st_size} for p in media.iterdir()}
-            script = tart_bootstrap.cli_installer(files).decode()
+            script = tart_bootstrap.cli_installer(files, license_accepted=accepted).decode()
             installer = media / tart_bootstrap.CLI_INSTALLER
             # Every account, privilege, system installation and shutdown operation
             # is replaced with a checked executable in this private fixture.
@@ -368,7 +370,7 @@ elif name == 'desktop-python':
     assert pathlib.Path(args[4]).name == 'desktop-service.json'
     if os.environ.get('FIXTURE_DESKTOP_FAIL') == 'yes': sys.exit(2)
 elif name == 'xcodebuild':
-    if args == ['-license'] and os.environ.get('FIXTURE_LICENSE_FAIL') == 'yes': sys.exit(2)
+    if args[0] == '-license' and os.environ.get('FIXTURE_LICENSE_FAIL') == 'yes': sys.exit(2)
     if args == ['-runFirstLaunch'] and os.environ.get('FIXTURE_FIRST_LAUNCH_FAIL') == 'yes': sys.exit(2)
     if args == ['-checkFirstLaunchStatus'] and os.environ.get('FIXTURE_FIRST_LAUNCH_UNCONFIRMED') == 'yes': sys.exit(2)
 elif name == 'codesign':
@@ -457,6 +459,10 @@ elif name == 'launchctl':
             self.assertFalse(account.exists())
             self.assertNotEqual(run(FIXTURE_CHOICE='2').returncode, 0)
             self.assertNotEqual(run('--resume-standard-account').returncode, 0)
+            if not accepted:
+                # A declined license is offered again, a bounded number of times, instead of ending the setup.
+                self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_LICENSE_FAIL='yes').returncode, 0)
+                self.assertEqual(log.read_text().count('xcodebuild -license'), 4)
             self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_XCODE_SIGNATURE_FAIL='yes').returncode, 0)
             self.assertNotEqual(run(FIXTURE_CHOICE='1', FIXTURE_FIRST_LAUNCH_FAIL='yes').returncode, 0)
             self.assertEqual((journal / 'state').read_text().strip(), 'license-ready')
@@ -547,7 +553,8 @@ elif name == 'launchctl':
             self.assertEqual((journal / 'state').read_text().strip(), 'completed')
             operations = log.read_text()
             self.assertEqual(operations.count('xip --expand'), 1)
-            self.assertEqual(operations.count('xcodebuild -license'), 4)
+            self.assertEqual(operations.count('xcodebuild -license'), 4 if accepted else 7)
+            self.assertEqual(operations.count('xcodebuild -license accept'), 4 if accepted else 0)
             self.assertEqual(operations.count('xcodebuild -runFirstLaunch'), 3)
             self.assertEqual(operations.count('shutdown -h now'), 1)
             self.assertLess(operations.index('sysadminctl -autologin off'), operations.index('xip --expand'))

@@ -1,9 +1,15 @@
 """The operator's farm VM setup command. No project or project plugin participates."""
 import argparse
+import contextlib
+import io
 import json
 import os
+from pathlib import Path
+import shlex
 import subprocess
 import sys
+import tempfile
+import time
 
 # checkout stays bound here for the callers that patch farm_vm.checkout.
 from . import checkout, offload_host, processes, providers, remote
@@ -28,9 +34,17 @@ def arguments(actions):
     source.add_argument("--recover-setup", action="store_true", help="reconcile a provably stopped interrupted setup")
     setup.add_argument("--quarantine-interrupted", action="store_true", help="preserve an interrupted legacy candidate and staging unqualified after a proved restart")
     setup.add_argument("--parent-id", help=argparse.SUPPRESS)
+    setup.add_argument("--on-desktop", action="store_true", help=argparse.SUPPRESS)
     phase = setup.add_mutually_exclusive_group(required=True)
     phase.add_argument("--plan", action="store_true", help="read discovery and the plan without installing anything")
     phase.add_argument("--apply", metavar="PLAN_ID", help="apply the exact plan previously reviewed")
+    accept = actions.add_parser("license", help="accept the license of a profile's approved Xcode once, for every VM made with it")
+    accept.add_argument("profile")
+    accept.add_argument("--host", required=True, help="a farm Mac or here")
+    accept.add_argument("--parent-id", help=argparse.SUPPRESS)
+    record = accept.add_mutually_exclusive_group()
+    record.add_argument("--show", action="store_true", help="only say which Xcode it is and whether its license is accepted")
+    record.add_argument("--record", metavar="SHA256", help=argparse.SUPPRESS)
 
 
 def setup(mac, args):
@@ -78,6 +92,63 @@ def setup(mac, args):
     return 0 if found["action"] == "use-existing" or args.apply is None else 2
 
 
+XCODE_LICENSE = "https://www.apple.com/legal/sla/docs/xcode.pdf"
+
+
+def license_facts(mac, args, record=None):
+    """The profile's approved Xcode and whether its license is accepted, as the Mac that holds it says."""
+    if mac["ssh"]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            remote.toolkit_qk(mac["ssh"], ["farm", "vm", "license", args.profile, "--host", "here", "--parent-id", mac["id"],
+                                           *(["--record", record] if record else ["--show"])], timeout=600)
+        said = output.getvalue()
+    else:
+        try:
+            paths = providers.child_path()
+        except ModuleNotFoundError as error:
+            raise ValueError(f"guest setup needs Queuekeeper's Mac desktop provider: {error}") from None
+        said = subprocess.run(providers.tart_baseline_command({"xcodeLicense": args.profile, "record": record}), cwd="/",
+                              env={**os.environ, "PYTHONPATH": paths}, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=600).stdout
+    # A login shell may print words of its own first.
+    try: found = json.loads(said[said.index("{"):])
+    except ValueError: found = None
+    if isinstance(found, dict) and found.get("error"): raise ValueError(f"{mac['name']}: {found['error']}")
+    if (not isinstance(found, dict) or not isinstance(found.get("accepted"), bool)
+            or not all(isinstance(found.get(key), str) for key in ("xcodeBuild", "xcodeSha256"))):
+        raise ValueError(f"{mac['name']} did not say which Xcode the profile uses")
+    return found
+
+
+def license(mac, args):
+    """The owner accepts one Xcode archive's license, at a terminal, for every VM later made from that archive."""
+    offload_host.environment_operator()
+    if not mac.get("id"): raise ValueError(f"cannot confirm {mac['name']}'s hardware UUID")
+    if args.parent_id is not None and args.parent_id != mac["id"]:
+        raise ValueError("the receiving Mac did not confirm the requested hardware UUID")
+    if args.show or args.record:
+        print(json.dumps(license_facts(mac, args, args.record)))
+        return 0
+    found = license_facts(mac, args)
+    if found["accepted"]:
+        print(f"The license of Xcode build {found['xcodeBuild']} is already accepted for VMs on {mac['name']}.")
+        return 0
+    if not sys.stdin.isatty(): raise ValueError("accept the Xcode license yourself, at a terminal")
+    print(f"Xcode build {found['xcodeBuild']}, archive SHA-256 {found['xcodeSha256']}\nIts license: {XCODE_LICENSE}\n"
+          f"If you agree to it, Queuekeeper accepts it for you in each VM it makes from this archive on {mac['name']}.\n"
+          "Another Xcode release asks again.")
+    try: answer = input("Type agree to accept the license, or press Return to cancel: ")
+    except EOFError: answer = ""
+    if answer.strip().lower() != "agree":
+        print("Not accepted; nothing changed.")
+        return 1
+    if not license_facts(mac, args, found["xcodeSha256"])["accepted"]:
+        raise ValueError(f"{mac['name']} did not record the acceptance")
+    print("Accepted.")
+    return 0
+
+
 def baseline_setup(mac, args):
     """Guest setup runs with the target's own admission and registry, never the sender's."""
     confirm = getattr(args, "confirm_identity", None)
@@ -85,9 +156,11 @@ def baseline_setup(mac, args):
                                        args.from_template, confirm) if name is not None), None)
     if template is not None and not offload_host.environment_label(template):
         raise ValueError("give a local Tart template name")
+    attended = bool(args.apply) and (args.prepare_bootstrap is not None or args.prepare_runner is not None)
+    if getattr(args, "on_desktop", False):
+        if mac["ssh"] or not attended: raise ValueError("--on-desktop is only for an attended step on this Mac")
+        return on_desktop(mac, args)
     if mac["ssh"]:
-        if args.prepare_bootstrap and args.apply:
-            raise ValueError("apply attended bootstrap on the receiving Mac with --host here and its local console")
         if args.recover_setup:
             source = ["--recover-setup"]
             if getattr(args, "quarantine_interrupted", False): source.append("--quarantine-interrupted")
@@ -105,8 +178,12 @@ def baseline_setup(mac, args):
             source = ["--from-template", template]
         if args.network is not None: source += ["--network", args.network]
         phase = ["--apply", args.apply] if args.apply else ["--plan"]
+        if attended:
+            print(f"Starting in Terminal on {mac['name']}'s desktop. If this connection ends, the setup goes on there.",
+                  file=sys.stderr, flush=True)
         return remote.toolkit_qk(mac["ssh"], ["farm", "vm", "setup", args.profile, "--host", "here",
-                                              "--parent-id", mac["id"], *source, *phase], timeout=10800)
+                                              "--parent-id", mac["id"], *source, *phase,
+                                              *(["--on-desktop"] if attended else [])], timeout=10800)
     try:
         paths = providers.child_path()
     except ModuleNotFoundError as error:
@@ -129,3 +206,50 @@ def baseline_setup(mac, args):
                                        kill_after=processes.FOREGROUND_KILL_AFTER)
     result = subprocess.run(command, cwd="/", env=environment, stdin=subprocess.DEVNULL)
     return result.returncode
+
+
+DESKTOP_WAIT, DESKTOP_POLL = 10700, 2
+
+
+def on_desktop(mac, args):
+    """Run an attended step in Terminal on this Mac's own desktop, for an operator at another Mac, and follow it.
+    The step is the ordinary --host here command, with every check it makes at the console. Terminal owns it, not
+    the connection that asked: a lost connection leaves it running, where stopping it could strand the guest."""
+    from . import farm_restart
+    seen = farm_restart.console()
+    if seen["state"] != "unlocked" or seen["uid"] != os.getuid():
+        if args.prepare_runner is not None:
+            # Only a desktop profile's stage needs the console, and that one refuses without it.
+            args.on_desktop = False
+            return baseline_setup(mac, args)
+        raise ValueError(f"log into {mac['name']} as this account and unlock its screen, then repeat the command")
+    step = (["--prepare-bootstrap", args.prepare_bootstrap] if args.prepare_bootstrap is not None
+            else ["--prepare-runner", args.prepare_runner])
+    if args.network is not None: step += ["--network", args.network]
+    launcher = Path(__file__).resolve().parents[3] / "bin" / "qk"
+    command = shlex.join([sys.executable, str(launcher), "farm", "vm", "setup", args.profile, "--host", "here",
+                          "--parent-id", mac["id"], *step, "--apply", args.apply])
+    # Kept afterwards: it holds the step's output, which a lost connection would otherwise lose.
+    folder = Path(tempfile.mkdtemp(prefix="qk-vm-setup-"))
+    log, status, script = folder / "output.log", folder / "status", folder / "Queuekeeper VM setup.command"
+    script.write_text(f"""#!/bin/bash
+cd /
+{command} 2>&1 | /usr/bin/tee {shlex.quote(str(log))}
+code=${{PIPESTATUS[0]}}
+echo "$code" > {shlex.quote(str(status) + ".new")}
+/bin/mv {shlex.quote(str(status) + ".new")} {shlex.quote(str(status))}
+echo "Queuekeeper VM setup ended with exit status $code. You can close this window."
+""")
+    script.chmod(0o700)
+    # In the background: a foreground run that is still measuring keeps the screen until this step is admitted.
+    subprocess.run(["/usr/bin/open", "-g", "-a", "Terminal", str(script)], check=True, timeout=30,
+                   stdin=subprocess.DEVNULL, capture_output=True)
+    deadline = time.monotonic() + DESKTOP_WAIT
+    while not status.exists():
+        if time.monotonic() >= deadline:
+            print(f"The setup has not ended yet. It goes on in Terminal on {mac['name']}; its output is in {log}", file=sys.stderr)
+            return 75
+        time.sleep(DESKTOP_POLL)
+    print(log.read_text(errors="replace"), end="")
+    code = status.read_text().strip()
+    return int(code) if code.isdecimal() else 1

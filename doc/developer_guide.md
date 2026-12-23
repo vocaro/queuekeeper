@@ -2049,7 +2049,15 @@ reviewed read-only bootstrap artifacts. `tart_provisioning` binds that first
 boot to the untouched restored generation and refuses additional first boots.
 The guest installer requires the dedicated virtual guest administrator, verifies
 its materials, and uses an interactive no-echo password prompt for the standard
-account. Xcode license review remains attended. The host supervises the first
+account. `provisioned-desktop` generates that account's password on the parent Mac
+(`tart_bootstrap.desktop_password`), hands it over in the private bootstrap share and
+keeps it beside the candidate's record; the plan does not hold it. `qk farm vm license`
+records the owner's acceptance by Xcode archive digest in `xcode-licenses.json`, and the
+generated installer, whose digest the plan pins, applies or asks for the license
+accordingly. Only a typed `agree` at a terminal records it. Applying an attended step to
+another Mac runs the ordinary `--host here` command in Terminal there
+(`farm_vm.on_desktop`), so every console check still applies and a lost SSH connection
+does not stop the guest. The host supervises the first
 boot and records an attended transition only after the native guest's explicit
 stop marker and confirmed command exit. Cancellation before boot or after a
 confirmed shutdown does not qualify the candidate; a lost marker retains its
