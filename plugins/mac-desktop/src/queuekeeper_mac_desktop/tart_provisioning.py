@@ -94,7 +94,8 @@ def verify(origin, parent, recipe, installation, identity, *, staged=False):
                 materials = event["materials"]
                 tart_desktop_service.verify_materials(recipe, materials)
                 ready = False
-            elif phase in ("stage-check", "staged"):
+            # stage-interrupted is a stage that never reported, recorded by its recovery. It approves nothing.
+            elif phase in ("stage-check", "stage-interrupted", "staged"):
                 if not materials:
                     raise ValueError()
                 if phase == "staged":

@@ -2047,7 +2047,7 @@ caller checks the operator markers and takes admission first.
 
 | Operation | Inputs | Durable effect | Refuses, keeping what was there |
 |---|---|---|---|
-| `reserve` | resource name, profile, reviewed registration revision, cost, admitted slots and model, storage, network, image, recipe ID, `existing`, `staging` | one setup record charging the Mac, owned by this process, and the `baseline-setups` marker | an unsettled setup, a changed or leased registration, a pending replacement, an existing resource that is a ready baseline, or a budget that no longer fits or has changed |
+| `reserve` | resource name, profile, reviewed registration revision, cost, admitted slots and model, storage, network, image, recipe ID, `existing`, `staging`, `staged_from` | one setup record charging the Mac, owned by this process, and the `baseline-setups` marker | an unsettled setup, a changed or leased registration, a pending replacement, an existing resource that is a ready baseline, or a budget that no longer fits or has changed |
 | `bind_resource`, `bind_staging` | name, observed `[device, inode]` | the identity in that setup | no setup of that name |
 | `release` | name | removes the setup and its charge | no setup of that name |
 | `publish_pending` | name, profile, revision, capacity, contract | registers the managed candidate as pending and releases the charge; a registration that changed, or is verified or leased, is left alone | no setup of that name |
@@ -2061,6 +2061,11 @@ caller checks the operator markers and takes admission first.
 leaves the last good file. `reserve` writes its marker before that file, so a reservation
 interrupted on a Mac whose journal has never held a setup makes later reads fail closed.
 A provider that dies or cannot confirm a stop calls nothing, so the charge and the evidence stay.
+A runner stage reserves with `staged_from`, the fingerprint it starts from. When that is where the
+candidate's history ends, recovery adds a `stage-interrupted` event for the boot that never reported.
+It approves nothing: a later `staged` event with all its observations is still needed. Any change made
+to the disk between the interruption and the recovery is accepted with it, which the event's name records.
+An interrupted first boot gets no event, since it may have left a half-installed guest.
 `architecture.test_registry_ownership` fails when a plugin uses a journal writer of
 `EnvironmentRegistry`, or core code outside the host program uses its private context manager.
 The plan and reattach programs sent over SSH leave this class out.
