@@ -115,6 +115,14 @@ def destinations():
     return tuple(mac["ssh"] for mac in active())
 
 
+def resting():
+    """The paused Macs by SSH destination, each with what a message says of its pause. Work that already waits reads
+    it before each offer, as its list of Macs is from when its wait began. A farm file that cannot be read rests no
+    Mac: whatever starts next stops on it and says what is wrong."""
+    try: return {mac["ssh"]: f"{mac['name']} is paused ({described(pause_record(mac))})" for mac in paused()}
+    except (OSError, ValueError): return {}
+
+
 def find(name, macs=None):
     """The Mac of that name, whatever its case."""
     macs = read() if macs is None else macs

@@ -5328,6 +5328,96 @@ class OfferAgainTests(unittest.TestCase):
         self.assertTrue(holds and holds[-1] == frozenset(), held)
         self.assertEqual(sent, ["fake"])
 
+    def paused_offer(self, *hosts, **options):
+        """An offer to hosts, made while each took work, and the hosts it is sent to."""
+        sent = []
+        def send(host, kept):
+            sent.append(host)
+            return 0
+        return remote.Offer("gate", "`qk run --here gate`", send, hosts=hosts, **options), sent
+
+    def test_a_mac_paused_during_the_wait_is_passed_over_and_the_work_goes_to_another(self):
+        offered, sent = self.paused_offer("resting", "fake")
+        offered.busy = "every checkout is in use"
+        with farm_fixture.only("resting", "fake"), patch.object(remote, "reachable") as reached, \
+                patch.object(remote, "capacity_there", return_value=self.FREE):
+            farm.pause("resting", "going away")
+            self.assertEqual(offered.again(), 0)
+        self.assertEqual(sent, ["fake"])
+        reached.assert_called_once_with("fake")
+
+    def test_work_whose_only_farm_mac_is_paused_waits_for_this_mac_and_is_offered_there_again_once_resumed(self):
+        offered, sent = self.paused_offer("fake")
+        offered.busy, offered.choosing = "every checkout is in use", True
+        full = {"slots": 1, "slotsMax": 1, "busy": [0], "busyLimit": 75}
+        with farm_fixture.only("fake"), patch.object(remote, "reachable"), \
+                patch.object(remote, "capacity_there", return_value=self.FREE), \
+                patch.object(offload_host, "capacity", return_value=full):
+            farm.pause("fake", "going away")
+            self.assertIsNone(offered.again())
+            self.assertEqual(sent, [])
+            self.assertIn("fake is paused (going away", offered.busy)
+            farm.resume("fake")
+            self.assertEqual(offered.again(), 0)
+        self.assertEqual(sent, ["fake"])
+
+    def test_work_no_other_mac_can_run_comes_back_when_its_mac_is_paused(self):
+        # It never runs on this Mac, and its one Mac is paused.
+        offered, sent = self.paused_offer("fake")
+        with farm_fixture.only("fake"), patch.object(remote, "reachable"):
+            farm.pause("fake", "going away")
+            with self.assertRaisesRegex(remote.Paused, "no other Mac can take it: fake is paused"): offered.attempt()
+        # Another Mac takes work, but not this kind, by its settings: the refusal names both Macs.
+        offered, more = self.paused_offer("resting", "fake", labels=("vm",))
+        with farm_fixture.only("resting", "fake"), patch.object(remote, "reachable"), \
+                patch.object(remote, "capacity_there", return_value=self.FREE), \
+                patch.object(remote, "spare", return_value=remote.Unfit("fake lacks vm")):
+            farm.pause("resting", "going away")
+            with self.assertRaisesRegex(remote.Misconfigured, "resting is paused .*fake lacks vm"): offered.attempt()
+        self.assertEqual((sent, more), ([], []))
+
+    def test_a_mac_paused_while_the_macs_are_read_is_sent_nothing(self):
+        offered, sent = self.paused_offer("fake")
+        with farm_fixture.only("fake"), \
+                patch.object(remote, "reachable", side_effect=lambda host: farm.pause("fake", "going away")), \
+                self.assertRaises(remote.Paused):
+            offered.attempt()
+        self.assertEqual(sent, [])
+
+    def test_a_place_on_a_paused_mac_is_given_up_while_the_others_are_kept(self):
+        renewed, dropped = [], []
+        places = remote.Places("gate", "0" * 32, "gate", time.time(), ("resting", "fake"), every=0.01)
+        places._renew = renewed.append
+        def drop(host, why):
+            dropped.append((host, why))
+            places.ended.set()
+        places._drop = drop
+        with farm_fixture.only("resting", "fake"):
+            farm.pause("resting", "going away")
+            places._keep()
+        self.assertEqual(renewed, ["fake"])
+        self.assertEqual(dropped[0][0], "resting")
+        self.assertIn("resting is paused (going away", dropped[0][1])
+
+    def test_a_lane_taken_back_from_a_paused_mac_goes_to_the_next_that_can_run_it_or_comes_back(self):
+        asked = []
+        def execute(root, config, host, work, **options):
+            asked.append(host)
+            if host == "resting":
+                farm.pause("resting", "going away")
+                raise remote.Paused("resting is paused (going away)")
+            return 0
+        lanes = {"lanes": {"gate": {}}}
+        with patch.object(remote, "execute", side_effect=execute), patch.object(remote, "reachable"), \
+                patch.object(remote, "capacity_there", return_value=self.FREE), \
+                patch("sys.stderr", new_callable=StringIO) as error:
+            with farm_fixture.only("resting", "fake"):
+                self.assertEqual(remote.there_lane(".", lanes, "gate", [], None, "a label", hosts=("resting", "fake")), 0)
+            self.assertEqual(asked, ["resting", "fake"])
+            self.assertIn("gate looks for another Mac: resting is paused", error.getvalue())
+            with farm_fixture.only("resting"), self.assertRaisesRegex(remote.Paused, "a label.*resting is paused"):
+                remote.there_lane(".", lanes, "gate", [], None, "a label", hosts=("resting",))
+
     def test_work_that_names_a_path_of_this_macs_alone_is_never_offered_again(self):
         """The negative control: a request that cannot run elsewhere has no offer to repeat."""
         offered = remote.Offer("the command", "`qk admit --here`", lambda host, kept: 0, "it names /private/tmp/x, "

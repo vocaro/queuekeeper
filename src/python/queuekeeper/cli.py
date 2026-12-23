@@ -3306,6 +3306,10 @@ def perform(argv, report, *, start_project=None):
     except (isolation.Unavailable, remote.ToolchainMisconfigured) as error:
         print(f"queuekeeper: {error}", file=sys.stderr)
         return remote.MISCONFIGURED
+    except remote.Paused as error:
+        # The Mac it waited on was paused and no other can run it: nothing ran, and it can be sent again.
+        print(f"queuekeeper: not run: {error}", file=sys.stderr)
+        return BUSY
     except (remote.Lost, plugins.Unavailable) as error:
         print(f"queuekeeper: {error}", file=sys.stderr)
         report.explain(error)

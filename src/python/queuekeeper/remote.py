@@ -265,6 +265,11 @@ class Loaded(Busy):
     it has capacity before this Mac admits it."""
 
 
+class Paused(Busy):
+    """The Mac the work was to run on was paused (`qk farm pause`) before the work started there, and nothing of it
+    ran. It goes to another Mac that can run it, or back to whoever sent it."""
+
+
 class Misconfigured(Unavailable):
     """Another Mac's configuration kept the work from running there: the owner's to fix, and
     no reason to run it on this Mac without the owner's decision.
@@ -2034,6 +2039,56 @@ def ask_withdrawal(host, journal, receipt_only, source=None, control_only=False)
         return None, error
 
 
+# Seconds between looks at whether the Mac a dispatch waits on has been paused.
+PAUSE_LOOK = 10
+
+
+class PauseWatch:
+    """Takes a dispatch that still waits in a Mac's queue back out of it once that Mac is paused (`qk farm pause`).
+
+    The receiving Mac decides under its admission lock, as for `qk admissions withdraw`, so work it has admitted is
+    left alone and work it withdraws never starts there. Work whose log or output has begun is running, and is not
+    asked about again: a lane between two of its admissions must not lose the second."""
+
+    def __init__(self, host, journal, frames, source):
+        self.host, self.journal, self.frames, self.source = host, journal, frames, source
+        self.why, self.asked, self.receipt, self.ended = None, False, None, threading.Event()
+        self.thread = threading.Thread(target=self._watch, daemon=True)
+        self.thread.start()
+
+    def _started(self):
+        return self.frames.result is not None or any(self.frames.held[kind] for kind in ("log", "output"))
+
+    def _watch(self):
+        # Nothing here may stop the work: a failure leaves it waiting where it is.
+        with contextlib.suppress(Exception):
+            while not self.ended.wait(PAUSE_LOOK):
+                if self._started(): return
+                why = farm.resting().get(self.host)
+                if why is None: continue
+                self.why, self.asked = why, True
+                answer, _done = ask_withdrawal(self.host, self.journal, False, self.source)
+                state = answer.get("withdraw") if isinstance(answer, dict) else None
+                if state == "withdrawn": self.receipt = answer
+                # none is a run that has not reached the queue yet, and a lost answer may be asked for again.
+                if state in ("withdrawn", "admitted", "ended", "gone"): return
+                if state in ("unsupported", "refused"):
+                    print(f"remote: {why}, and its queue keeps this work: {answer.get('message') or state}",
+                          file=sys.stderr, flush=True)
+                    return
+
+    def took_back(self, result):
+        """Why the work was taken out of that Mac's queue before it started, or None when it was not. Only that Mac's
+        own receipt says so: an exit of BUSY alone may be the work's."""
+        self.ended.set()
+        if not self.asked or result is None or result.get("exitStatus") != BUSY: return None
+        receipt = self.receipt
+        if receipt is None: receipt, _done = ask_withdrawal(self.host, self.journal, True, self.source)
+        if (isinstance(receipt, dict) and receipt.get("withdraw") == "withdrawn"
+                and receipt.get("dispatch") == self.journal): return self.why
+        return None
+
+
 def withdraw_dispatch(journal, out=print):
     """Withdraw the request a dispatch of this session waits with in another Mac's queue, by the id `qk remote`
     printed for it, and return what `qk admissions withdraw` exits with: 0 for a request withdrawn there before it was
@@ -2848,6 +2903,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     with (staging / "run.log").open("wb") as log, (staging / "output.log").open("wb") as output:
         frames = Frames(staging, log, output, returns, host, progress)
 
+        # Work sent to wait there, which no offer asks about again. A leased run's devices are reached through this Mac.
+        watch = PauseWatch(host, journal, frames, source) \
+            if detached is not None and not decline and not strict_offer and host not in farm.resting() else None
+
         def stop_wanted():
             """Note a stop that has been asked for, once, and whether one has."""
             nonlocal stopping
@@ -2927,6 +2986,8 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
         lost_at, reconnections = time.time(), None
         if frames.result is None and frames.journaled: reconnections = collect()
         frames.close()
+        rested = watch.took_back(frames.result) if watch is not None and stopping is None else None
+        if watch is not None: watch.ended.set()
     result, framed, returned = frames.result, frames.framed, frames.returned
     # Only a receiver's explicit pre-start refusal of this offer lets the bisect try another Mac.
     if strict_offer and result is not None and result.get("refused") and result.get("notStarted") != journal:
@@ -2987,6 +3048,12 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
     if slot is not None:
         receipt["checkoutSlot"] = {"requested": slot, "assigned": result.get("slot"), "path": result.get("checkout"),
                                    "waitSeconds": wait}
+    if rested is not None:
+        receipt["pausedThere"] = rested
+        own = file_results(base, name, dispatch, staging, receipt, latest=False, preserve=preserve)
+        print(f"remote: {name} left {farm.named(host)}'s queue before it started; record in {own}", file=sys.stderr,
+              flush=True)
+        raise Paused(rested)
     if (withdraw_offer or control_only) and result.get("withdrawn") == journal and result.get("exitStatus") == BUSY:
         own = file_results(base, name, dispatch, staging, receipt, latest=False, preserve=preserve)
         print(f"remote: {name} withdrawn on {host}; no further offer or local admission; record in {own}",
@@ -3307,7 +3374,17 @@ def foreground_lane(root, config, lane, arguments, expect, *, exclude=None, queu
     does, where queuekeeper waits for its foreground and holds it for the run (foreground.slot): for a lane started
     on a Mac that takes none by its own settings, a workstation, whose foreground needs its owner's window first
     and then `qk run --here`. It never falls back to that Mac: a Mac of the farm that is not configured or cannot
-    be reached stops the lane."""
+    be reached stops the lane. One paused while the lane waits in its heavy queue gives the lane back, for another
+    Mac that takes foreground work."""
+    while True:
+        try:
+            return _foreground_lane(root, config, lane, arguments, expect, exclude=exclude, queue_gate=queue_gate)
+        except Paused as paused:
+            print(f"queuekeeper: {lane} looks for another Mac: {paused}", file=sys.stderr, flush=True)
+            if not foreground_hosts(exclude=exclude): raise
+
+
+def _foreground_lane(root, config, lane, arguments, expect, *, exclude, queue_gate):
     if "isolation" in config.get("lanes", {}).get(lane, {}):
         print(f"queuekeeper: {lane} requires isolation. No isolation executor is available. Nothing ran",
               file=sys.stderr, flush=True)
@@ -3467,17 +3544,31 @@ def waiting_host(hosts, lane=None, labels=()):
 def there_lane(root, config, lane, arguments, expect, why, hosts=None, *, queue_gate=False):
     """Run a lane that must run on another Mac of the farm there, as `qk remote run` does, where it waits for its
     admission: on one of hosts, the Macs that may run it, else the farm's first (waiting_host). It never falls back
-    to this Mac: a Mac that cannot be reached stops the lane."""
+    to this Mac: a Mac that cannot be reached stops the lane. Paused while the lane still waits there, that Mac gives
+    it back, and it goes to another of hosts that can run it; with none left, Paused or Declined says why."""
     hosts = tuple(filter(None, [configured()])) if hosts is None else hosts
     if not hosts: raise ValueError(f"{lane} runs only on another Mac of the farm ({why}), and {NO_MAC}")
-    try: host = waiting_host(hosts, config.get("lanes", {}).get(lane, {}), needed_labels(config.get("lanes", {}), lane))
-    except Declined as error: raise Declined(f"it runs only on another Mac of the farm ({why}), and {error}") from None
-    print(f"queuekeeper: {lane} runs only on {' or '.join(dict.fromkeys(map(called, hosts)))} ({why})", file=sys.stderr,
-          flush=True)
     work = ["run", "--here", *(["--expect", str(expect)] if expect else []), lane,
             *(["--", *arguments] if arguments else [])]
-    with processes.forwarding_signals():
-        return execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect, queue_gate=queue_gate)
+    while True:
+        resting = farm.resting()
+        said = "; ".join(resting[host] for host in hosts if host in resting)
+        usable = tuple(host for host in hosts if host not in resting)
+        if not usable: raise Paused(f"it runs only on another Mac of the farm ({why}), and {said}")
+        try:
+            host = waiting_host(usable, config.get("lanes", {}).get(lane, {}),
+                                needed_labels(config.get("lanes", {}), lane))
+        except Declined as error:
+            raise Declined(f"it runs only on another Mac of the farm ({why}), and {'; '.join(filter(None, [str(error), said]))}"
+                           ) from None
+        print(f"queuekeeper: {lane} runs only on {' or '.join(dict.fromkeys(map(called, usable)))} ({why})",
+              file=sys.stderr, flush=True)
+        try:
+            with processes.forwarding_signals():
+                return execute(root, config, host, work, lane=lane, arguments=arguments, expect=expect,
+                               queue_gate=queue_gate)
+        except Paused as paused:
+            print(f"queuekeeper: {lane} looks for another Mac: {paused}", file=sys.stderr, flush=True)
 
 
 def offering_here(here, send):
@@ -4274,6 +4365,8 @@ class Offer:
         return farm.named(host)
 
     def offer(self, host):
+        # Paused while the Macs were read: reading several takes seconds.
+        if host in (resting := farm.resting()): raise Paused(resting[host])
         self.host = host
         return self.send(host, self.sents.setdefault(host, {}))
 
@@ -4312,7 +4405,13 @@ class Offer:
             # The Macs by what each reading says of the work (placement.Ranking).
             ranking = placement.Ranking()
             roomy, full, said = ranking.roomy, ranking.full, ranking.said
+            # A Mac paused since this wait began is offered nothing, and is asked again once it is resumed.
+            resting = farm.resting()
             for order, host in enumerate(self.hosts):
+                if host in resting:
+                    said.append(resting[host])
+                    self.missed.pop(host, None)
+                    continue
                 try:
                     # A Mac that cannot be reached costs seconds here, and nothing is sent to it.
                     try:
@@ -4358,6 +4457,8 @@ class Offer:
                     failure = self.toolchain_check(None)
                     if failure: here = Unfit(failure)
                 ranking.here(here, reading, len(self.hosts), HERE)
+            if self.hosts and not self.choosing and all(host in resting for host in self.hosts):
+                raise Paused(f"no other Mac can take it: {'; '.join(said)}")
             if not (roomy or full or failures):
                 # Every Mac asked declines the work by its settings. This Mac's queue takes it when this Mac may
                 # run it; otherwise no Mac will, and it stops for whoever sets what the Macs take.
@@ -4639,8 +4740,11 @@ class Places:
             while self.unplaced() is True:
                 with self.lock:
                     if self.ended.is_set(): return
+                    # A paused Mac's slots are kept for nothing; its place is taken again once it is resumed.
+                    resting = farm.resting()
                     for host in self.hosts:
-                        if host not in self.skipped: self._renew(host)
+                        if host in resting: self._drop(host, f"while {resting[host]}, and takes it again once resumed")
+                        elif host not in self.skipped: self._renew(host)
                 if self.ended.wait(self.every): return
         self._release()
 
@@ -4670,13 +4774,13 @@ class Places:
         self.holders[host] = holder
         threading.Thread(target=self._answered, args=(host, holder), daemon=True).start()
 
-    def _drop(self, host):
-        """Give up the place on host, a Mac a probe missed, if one is held. The caller holds the lock."""
+    def _drop(self, host, why="while a probe cannot reach that Mac, and takes it again once one does"):
+        """Give up the place on host, a Mac a probe missed or one that is paused, if one is held. The caller holds
+        the lock."""
         holder = self.holders.pop(host, None)
         if holder is None: return
         self._close(holder)
-        self._say(host, f"gives up its place in {called(host)}'s queue while a probe cannot reach that Mac, and "
-                        "takes it again once one does")
+        self._say(host, f"gives up its place in {called(host)}'s queue {why}")
         threading.Thread(target=self._reap, args=(holder,), daemon=True).start()
 
     @staticmethod
@@ -4804,6 +4908,9 @@ def wait_on_farm(root, config, lane, arguments, expect, hosts, label, timeout=OV
                 with offered.place.kept(lambda: False, every=0), \
                         (places.offering() if places else contextlib.nullcontext()):
                     return offered.attempt(skip_busy=places is not None)
+            except Paused:
+                # No Mac is left that could take it: it goes back to whoever sent it.
+                raise
             except Busy as error:
                 left = deadline - time.monotonic()
                 if left <= 0: raise
@@ -4842,6 +4949,11 @@ def wait_beside(offered, admit, timeout, companion, release):
         while not aborted.is_file() and time.monotonic() < deadline:
             if processes.requested() is not None:
                 raise processes.Interrupted(processes.requested(), "while waiting for a bisect gate")
+            resting = farm.resting()
+            if hosts and not home and all(host in resting for host in hosts):
+                print(f"queuekeeper: {offered.name} not run: no other Mac can take it: "
+                      f"{'; '.join(resting[host] for host in hosts)}", file=sys.stderr, flush=True)
+                return BUSY
             blocked = None if release.is_file() else companion
             offered.hosts = tuple(host for host in hosts if host != blocked)
             offered.choosing = home and blocked != HERE

@@ -3548,6 +3548,14 @@ with no Mac that takes work runs every lane on this Mac.
   UUID tells Macs apart, so this Mac, or a Mac already listed under another name, is refused.
 - A Mac's history follows its hardware, not its name, so renaming it is safe.
 - A paused Mac stays listed, is offered nothing, and finishes what it is running.
+- Work that already waits for a Mac when it is paused does not start there. It moves to another Mac that can
+  run it, this one included, or keeps waiting for one that is busy. A lane sent to wait in the paused Mac's own
+  queue is taken out of it within about 10 seconds of the Mac's answer, unless that Mac has admitted it by then.
+  When no other Mac can run the work, it ends without running and says which Mac is paused: exit 75, or exit 78
+  when the other Macs' settings decline it, which a merge queue holds for. `qk remote run` and `qk remote admit`
+  come back with exit 75 instead of moving. Three kinds of work are left where they are: a run that carries
+  device reservations, foreground work still waiting for the screen, and work sent by name to a Mac that was
+  already paused.
 - A pause stops every project's work there, so say why with `--reason`. `qk farm pause` records the
   reason, the time and the session that paused the Mac (`QUEUEKEEPER_DEVICE_OWNER`, else the agent's
   session, as `qk devices` does); a command in your own terminal records no session.
