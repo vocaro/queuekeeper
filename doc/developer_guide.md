@@ -4471,7 +4471,7 @@ other core registry:
 |---|---|
 | `plugins.COMMANDS` | `NAME: (help, main)`, a `qk` command that exists only while the feature is on |
 | `plugins.AFTER_EVENT` | `hook(directory, event)`, called after the queue writes a journal event, by the process that wrote it. It must return at once. What it raises is dropped |
-| `plugins.HOST_COMMAND` | `hook()`, called before a command that reaches the hosts (`run`, `admit`, `remote`, `land`, `queue`, `disk`). It must return at once and raise nothing, since nothing catches what it raises |
+| `plugins.HOST_COMMAND` | `hook()`, called before a command that reaches the hosts (`run`, `admit`, `remote`, `land`, `queue`, `disk`). It must return at once. An `Exception` it raises is said on standard error and the command goes on, so it cannot refuse the command; `SystemExit` and `KeyboardInterrupt` still end it |
 
 Watch registers only a command. The dashboard also adds an `AFTER_EVENT` hook, which lists each
 repository whose queue runs, and notify adds both hooks.

@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A plugin's `plugins.HOST_COMMAND` hook that raises an `Exception` no longer stops `qk run`, `admit`, `land` or the other host commands: the failure is said on standard error and the command goes on. A hook cannot refuse a command by raising; use `plugins.BEFORE_LANE` to refuse a lane or an admitted command (vocaro/queuekeeper#652).
 - The user guide, `AGENTS.md` and the MCP server's descriptions say when to stop following `nextCursor` in `qk queue logs --json`: read on while `hasMore` is true and `waitingForBytes` is false. Every successful read has a `nextCursor`, so a reader that waits for none never stops (vocaro/queuekeeper#636).
 - When a program Queuekeeper sends another Mac to answer a question, `offload_host.py` or a plugin's own, starts there and fails, the message names the program and gives its last line of output, where it told you to give that Mac's login shell a working `python3`. A Mac with no usable `python3` is still told that (vocaro/queuekeeper#650).
 - A simulator creation that simctl refuses, as for a runtime that is not installed, no longer leaves the pool's member reserved when an earlier member had the same name. A creation whose outcome is unknown, one that reached its time limit or was ended by a signal, now stays reserved instead of being released; once its take or run has ended, `qk simulator-pool release --mine` releases it after confirming the simulator is absent or shut down (vocaro/queuekeeper#595).
