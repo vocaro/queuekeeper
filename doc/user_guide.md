@@ -6921,15 +6921,19 @@ conversation.
 
 ### The Codex pane
 
-Codex Desktop can open Queuekeeper as a tab beside the chat. With the dashboard feature enabled
-and the current `qk` installed locally, add and install the plugin:
+Codex Desktop can open Queuekeeper as a tab beside the chat. The pane is in Queuekeeper's `main` and
+in releases newer than v2.0.0, not in v2.0.0. With the dashboard feature enabled and `qk` installed
+locally, add and install the plugin from your Queuekeeper checkout:
 
 ```sh
-codex plugin marketplace add ~/Development/queuekeeper-pins/queuekeeper/current/plugins/visibility-dashboard/codex-pane
+codex plugin marketplace add ~/Development/queuekeeper/plugins/visibility-dashboard/codex-pane
 codex plugin add queuekeeper-pane@queuekeeper
 ```
 
-For a checkout at a release tag, use that checkout's `plugins/visibility-dashboard/codex-pane` folder.
+Use the checkout's own folder, not the `current` link of the pinned copies: Codex records the folder
+a link points to, and Queuekeeper removes a pinned copy it no longer uses. Codex keeps its own copy of
+the plugin, which runs the installed `qk`, so the pane follows the release or commit `qk` runs. If you
+added the marketplace from another folder, first run `codex plugin marketplace remove queuekeeper`.
 In a local Codex chat, open the right-hand panel's **+** menu and choose **Queuekeeper**. The pane
 shows the selected queue's verdict, why it reports a problem, and the current round's gates.
 **This session** shows only your chat's entries, with their place in line and landing estimate when

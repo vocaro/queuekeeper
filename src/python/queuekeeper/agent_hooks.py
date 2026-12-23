@@ -10,7 +10,9 @@ nothing and exits 0.
   line when the project's `qk agents` rule block is intact but is not the rule this Queuekeeper writes.
 - pre-tool-use refuses a Bash command that would land on main by hand, `git push` to main, `git merge` or `git pull`
   on main other than a fast-forward to the remote's main, moving main with `git update-ref` or `git branch -f`, and
-  `gh pr merge`; in a pull-request-queue project, adding the queue's label too (labeling, vocaro/queuekeeper#391).
+  `gh pr merge`; in a pull-request-queue project, adding the queue's label too (labeling, vocaro/queuekeeper#391),
+  unless the project's validation is hosted or combined, where agents may add it (hosted_queue,
+  vocaro/queuekeeper#605).
   It gives next steps from the target checkout's integration mode (vocaro/queuekeeper#374, #437). It also refuses a
   `while` or `until` loop that sleeps while it polls for a Queuekeeper run or a background command's output file
   (polling): such a loop outlives its run when its test matches something else, such as another session's run. And
