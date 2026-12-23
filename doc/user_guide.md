@@ -863,7 +863,9 @@ back later. `--front` and `--no-gate` skip none of these checks.
     (land again), and 75 while the queue is held.
   - A conflict with `origin/main` is refused at once, since only a rebase ends it.
   - Lines several branches each add below one heading of a `CHANGELOG.md` are not a conflict: the
-    worker keeps both, the new lines first.
+    worker keeps both, the new lines first. A blank line one branch leaves between its list entries
+    and the next stays with them. Changes to existing lines, and paragraphs set off by blank lines,
+    are still conflicts.
 - **Commit messages that close an issue by mistake**, such as "This does not fix #43", which
   GitHub reads as closing issue 43. The refusal names the line and what to write instead.
 - **Tests that cannot run**, such as a test module that does not parse, in any queue lane that

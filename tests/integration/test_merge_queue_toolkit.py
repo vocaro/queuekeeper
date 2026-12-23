@@ -1183,6 +1183,55 @@ class Changelogs(Fixture):
         self.assertEqual(run(self.repo, "git", "log", "-1", "--format=%an|%B", "origin/main"),
                          "Other|Say b\n\n# Not a comment\n\nCloses #1.")
 
+    def noted_start(self):
+        """main's notes with a second list under its own heading, as this repository's changelog has."""
+        start = self.START.replace("- old\n", "- old\n\n### Changes\n\n- change\n", 1)
+        self.commit("CHANGELOG.md", "sections", start)
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        return start
+
+    def test_notes_at_the_top_of_a_list_settle_with_and_without_blank_lines(self):
+        """Two entries ahead add under another heading and one, with a blank line after it, at the top of the list;
+        the entry behind adds there without one, and the reverse (vocaro/queuekeeper#633)."""
+        start = self.noted_start()
+        top = lambda added: start.replace("- old\n", added + "- old\n", 1)
+        under = lambda added: start.replace("- change\n", added + "- change\n", 1)
+        # A blank line both add after their notes is kept once; one only a side adds stays with it.
+        for ahead, behind, kept in (("- a\n\n", "- b\n", "- b\n- a\n\n"), ("- a\n", "- b\n\n", "- b\n\n- a\n"),
+                                    ("- a\n\n", "- b\n\n", "- b\n- a\n\n"), ("- a\n", "- b\n", "- b\n- a\n")):
+            with self.subTest(ahead=ahead, behind=behind):
+                run(self.repo, "git", "push", "-qf", "origin", "sections:main")
+                shutil.rmtree(mq.Queue(self.repo).directory, ignore_errors=True)
+                states = self.outcome(under("- c\n"), top(ahead), under("- d\n"), top(behind))
+                self.assertEqual(states, ["landed"] * 4)
+                self.assertEqual(self.changelog(), start.replace("- old\n", kept + "- old\n", 1)
+                                 .replace("- change\n", "- d\n- c\n- change\n", 1))
+
+    def test_qk_land_queues_a_note_without_a_blank_line_behind_one_with_it(self):
+        start = self.noted_start()
+        for name, added in (("b0", "- a\n\n"), ("b1", "- b\n"), ("b2", "- c\n")):
+            self.commit("CHANGELOG.md", name, start.replace("- old\n", added + "- old\n", 1))
+        ids = self.add("b0", "b1", "b2")
+        self.work()
+        self.assertEqual([self.state(i)["state"] for i in ids], ["landed"] * 3)
+        self.assertEqual(self.changelog(), start.replace("- old\n", "- c\n- b\n- a\n\n- old\n", 1))
+
+    def test_a_reworded_line_beside_a_note_with_a_blank_line_comes_back(self):
+        start = self.noted_start()
+        states = self.outcome(start.replace("- old\n", "- a\n\n- old\n", 1), start.replace("- old\n", "- older\n", 1))
+        self.assertEqual(states, ["landed", "conflict"])
+
+    def test_paragraphs_set_off_by_a_blank_line_come_back(self):
+        """Keeping both would run one paragraph into the other."""
+        start = self.noted_start()
+        for behind in ("Another paragraph.\n", "- b\n"):
+            with self.subTest(behind=behind):
+                run(self.repo, "git", "push", "-qf", "origin", "sections:main")
+                shutil.rmtree(mq.Queue(self.repo).directory, ignore_errors=True)
+                states = self.outcome(start.replace("- old\n", "A paragraph.\n\n- old\n", 1),
+                                      start.replace("- old\n", behind + "- old\n", 1))
+                self.assertEqual(states, ["landed", "conflict"])
+
     def test_a_branch_of_two_commits_settles_each(self):
         self.commit("CHANGELOG.md", "b0", self.top("- a"))
         self.commit("CHANGELOG.md", "b1", self.top("- b"))
