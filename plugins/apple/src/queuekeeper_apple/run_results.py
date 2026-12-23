@@ -32,6 +32,7 @@ import sys
 
 from queuekeeper import lane_results, remote
 from queuekeeper.parallel import RESULTS_VARIABLE
+from queuekeeper_mobile.results import case_line, replay, totals_line
 from . import flakes
 from .simulators import matrix
 
@@ -41,12 +42,6 @@ OUTCOMES = ("passed", "failed", "skipped", "expected failure", "unmeasured")
 
 # The value of a kept record's keptBy that report prints.
 KEPT_BY = "qk results keep"
-
-
-def case_line(name, case):
-    seconds = "no time" if case["seconds"] is None else f"{case['seconds']:.3f}s"
-    reason = f" ({case['reason']})" if case.get("reason") else ""
-    return f"{name}: {case['outcome']} {seconds} {case['test']}{reason}"
 
 
 def activity_timings(bundle, title_pattern, test_id):
@@ -72,7 +67,6 @@ def lines(record):
     if record.get("bundleUnread"):
         return [f"UNMEASURED {name}: no test's outcome is known, whatever xcodebuild's status {status} says: "
                 f"{record['bundleUnread']}"]
-    totals = Counter(case["outcome"] for case in record["tests"])
     found = []
     for case in record["tests"]:
         found.append(case_line(name, case))
@@ -82,24 +76,14 @@ def lines(record):
             found.append(f"{prefix} activity timings could not be read")
         else:
             found.extend(f"{prefix} {activity['title']}" for activity in activities)
-    found.append(f"{name}: " + ", ".join(f"{totals[outcome]} {outcome}" for outcome in OUTCOMES)
-                 + f" (xcodebuild status {status})")
+    found.append(f"{name}: {totals_line(record['tests'], OUTCOMES)} (xcodebuild status {status})")
     return found
 
 
 def report(results, out=print):
     """Print the records `keep` left under a lane's results/, a group's lanes' among them; never one another
     command kept."""
-    for path in sorted(Path(results).rglob(f"{matrix.KEPT}/*.json")):
-        try:
-            record = json.loads(path.read_text())
-            if record.get("keptBy") != KEPT_BY: continue
-            found = lines(record)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            out(f"queuekeeper: {path} could not be read: {error!r}")
-            continue
-        out(f"queuekeeper: per-test results in {path}:")
-        for line in found: out(line)
+    replay(results, matrix.KEPT, KEPT_BY, lines, out)
 
 
 def keep(log, bundle, name, status, results=None, out=print, *, activity_prefixes=()):

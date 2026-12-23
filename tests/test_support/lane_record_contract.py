@@ -7,8 +7,11 @@ lane-result record"), for its own suite to run:
 
 produce gives the producer each part and test of the scenario, with os.environ naming the results folder and the run
 as a lane does, and passes every line the producer prints to say. A part in scenario.unfinished stops after its listed
-tests, as a killed or stopped run does: the producer gets no end of it.
+tests, as a killed or stopped run does: the producer gets no end of it. A part in scenario.cleanup runs all its
+tests, and then what the producer does to clean up after it fails: each outcome still counts once.
 """
+import contextlib
+from io import StringIO
 import os
 from pathlib import Path
 import tempfile
@@ -25,6 +28,7 @@ class Scenario(NamedTuple):
     parts: dict                  # part (a device, a shard) -> [(test, outcome)], outcome of lane_record.OUTCOMES
     unfinished: tuple = ()       # parts that are stopped after their listed tests
     repeats: int = 1             # the runs of a --repeat series, each running every part's tests
+    cleanup: tuple = ()          # parts whose cleanup fails after their tests
 
     @property
     def status(self):
@@ -47,6 +51,7 @@ SCENARIOS = (
                            "two": [("Suite/testA", "passed"), ("Suite/testB", "failed")]}),
     Scenario("one part of two interrupted", {"one": [("Suite/testA", "passed")], "two": [("Suite/testA", "passed")]},
              ("two",)),
+    Scenario("cleanup failed", {"one": [("Suite/testA", "passed"), ("Suite/testB", "passed")]}, cleanup=("one",)),
 )
 
 
@@ -118,6 +123,9 @@ class ProducerContract:
                 self.assertEqual(len(named), scenario.expected("failed"), named)
 
     def test_an_unfinished_or_unmeasured_part_never_passes(self):
+        # judge prints the unmeasured tests it finds, and the gate that runs this reads its own log for such lines.
+        self.enterContext(contextlib.redirect_stdout(StringIO()))
+        self.enterContext(contextlib.redirect_stderr(StringIO()))
         for scenario in SCENARIOS:
             with self.subTest(scenario.name):
                 results, printed, _ = self.produced(scenario)

@@ -4,17 +4,22 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import cli, lane_results, parallel, remote
+from queuekeeper import cli, lane_record, lane_report, lane_results, parallel, processes, remote
 from queuekeeper_apple import run_results
 from queuekeeper_apple.simulators import matrix
+from queuekeeper_mobile import results as mobile_results, runner
+from test_support import lane_record_contract
 import host_isolation
 
 ENG = Path(__file__).resolve().parents[2] / "scripts/qk"
@@ -55,6 +60,153 @@ def skip(text):
 CASES = [case("testOpens", "Passed", 1.25), case("testBroken", "Failed", 0.5), case("testOptional", "Skipped", 0, skip("Test skipped - planted")),
          case("testKnown", "Expected Failure", 0.1), case("testBusy", "Skipped", 0, skip("/p/T.swift:5: Test skipped - Unmeasured: the host was busy")),
          case("testLost", "Passed"), case("testOdd", "Mystery", 0.2)]
+
+
+def simulator_tests(root, scenario, *, shards=None, unreadable=(), stopped_by=None, crashed=(), unbooted=()):
+    """Run `qk simulator-tests`' main() over stand-ins for the pool, the build, the boots and xcodebuild, which
+    leaves each part of scenario the result bundle its tests give. Returns its status, or None for a stopped run.
+    A part in unreadable ends with status 65, leaves no bundle and counts nothing in its log; one in crashed ends with
+    status 65 and a bundle that names no failed test; a shard in unbooted does not boot."""
+    bundles = {}
+
+    class Pool:
+        def __init__(self, *arguments, **options): self.taken = 0
+        def take(self, *arguments, **options):
+            self.taken += 1
+            return SimpleNamespace(udid=f"UDID-{self.taken}", key=f"member {self.taken}", kept=False, reset=True,
+                                   cloned=False, created=False, spotlight=None)
+        def run(self, *arguments, **options): pass
+        def release(self, lease, **options): return True
+
+    def xcodebuild(command, *, cwd, log_path, **options):
+        label = re.sub(r"-run\d+$", "", Path(log_path).stem)
+        kind = label.rsplit("-", 1)[0] if shards else label
+        tests = scenario.parts[kind]
+        if shards: tests = [tests[int(label.rsplit("-", 1)[1]) - 1]]
+        if kind in scenario.unfinished: raise stopped_by or processes.Interrupted(signal.SIGTERM, "stand-in")
+        nodes, said = [], []
+        for name, outcome in tests:
+            suite, method = name.split("/")
+            found = {"passed": "Passed", "failed": "Failed"}.get(outcome, "Skipped")
+            node = {"nodeType": "Test Case", "name": f"{method}()", "nodeIdentifier": f"{name}()", "result": found,
+                    "durationInSeconds": 1.0, "children": []}
+            if outcome == "unmeasured":
+                node["children"].append(skip("Test skipped - Unmeasured: the host was busy"))
+            if outcome == "failed":
+                node["children"].append({"nodeType": "Failure Message", "name": "XCTAssert failed",
+                                         "sourceLocation": {"filePath": "/src/T.swift", "lineNumber": 7}})
+            nodes.append(node)
+            said.append(f"Test Case '-[{suite} {method}]' {found.lower()} (1.000 seconds).")
+        failed = sum(outcome == "failed" for _, outcome in tests)
+        skipped = sum(outcome in ("skipped", "unmeasured") for _, outcome in tests)
+        Path(log_path).write_text("\n".join(said) + "\n")
+        if kind in unreadable: return 65
+        summary = {"totalTestCount": len(tests), "skippedTests": skipped, "failedTests": failed}
+        bundles[command[command.index("-resultBundlePath") + 1]] = (
+            summary, {"testNodes": [{"nodeType": "Test Suite", "name": "Suite", "children": nodes}]})
+        if kind in scenario.cleanup: raise processes.Unconfirmed("stand-in left a process")
+        return 65 if failed or kind in crashed else 0
+
+    def boot(run, label, *arguments):
+        if label not in unbooted: return True
+        run.finish(label, lane_results.UNMEASURED, "the boot exceeded its limit, so no test ran")
+        return False
+
+    def listed(run, device, xctestrun):
+        names = [name for name, _ in next(iter(scenario.parts.values()))]
+        run.shares = [[f"-only-testing:{name}"] for name in names]
+        run.listing = names, set()
+        return run.listing
+
+    argv = ["--scheme", "App", "--runtime", "iOS-27-0", "--pool", "P", "--derived-data", str(root / "derived"),
+            "--logs", str(root / "logs")]
+    for kind in scenario.parts: argv += ["--device", kind]
+    if scenario.repeats > 1: argv += ["--repeat", str(scenario.repeats)]
+    if shards: argv += ["--shards", str(shards)]
+    with patch.object(matrix.simulator_pool, "Pool", Pool), patch.object(matrix.processes, "run", xcodebuild), \
+            patch.object(matrix, "bundle_record", lambda bundle: bundles.get(str(bundle))), \
+            patch.object(matrix.Run, "boot", boot), \
+            patch.object(matrix.Run, "listed", listed), \
+            patch.object(matrix.Run, "build", lambda *arguments: root / "App.xctestrun"):
+        try: return matrix.main(argv, root)
+        except processes.Interrupted: return None
+
+
+class SimulatorRecords(lane_record_contract.ProducerContract, unittest.TestCase):
+    def produce(self, scenario, results, say):
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(StringIO()) as said, \
+                contextlib.redirect_stderr(said):
+            simulator_tests(Path(root).resolve(), scenario)
+        say(*said.getvalue().splitlines())
+
+    def ran(self, scenario, **options):
+        """(status, what it printed, the records it left)."""
+        with tempfile.TemporaryDirectory() as temporary:
+            results = Path(temporary).resolve() / "results"
+            with contextlib.redirect_stdout(StringIO()) as said, contextlib.redirect_stderr(said), \
+                    patch.dict(os.environ, {parallel.RESULTS_VARIABLE: str(results),
+                                            lane_record.RUN_VARIABLE: "now"}):
+                status = simulator_tests(results.parent, scenario, **options)
+            measured = lane_record.measure(said.getvalue(), results)
+            kept = {path.stem: json.loads(path.read_text()) for path in results.glob(f"{matrix.KEPT}/*.json")}
+        return status, said.getvalue(), measured, kept
+
+    def scenario(self, name):
+        return next(found for found in lane_record_contract.SCENARIOS if found.name == name)
+
+    def test_a_cleanup_that_was_not_confirmed_fails_the_run_whatever_its_record_counts(self):
+        status, _, measured, _ = self.ran(self.scenario("cleanup failed"))
+        self.assertEqual((status, measured.counted, measured.gaps), (1, (2, 0), []))
+
+    def test_shards_are_shares_of_their_devices_one_record(self):
+        status, said, measured, _ = self.ran(self.scenario("failing"), shards=2)
+        record, = measured.records
+        self.assertEqual((status, record["part"], record["complete"], measured.counted), (1, "one", True, (2, 0)))
+        self.assertEqual(record["failures"], [{"name": "Suite/testB()", "location": "/src/T.swift:7"}])
+        self.assertEqual([found["path"] for found in record["artifacts"] if found["kind"] == "tests"],
+                         ["simulator-tests/one-1.json", "simulator-tests/one-2.json"])
+        self.assertIsNone(lane_results.counted(measured.residual), said)
+
+    def test_a_run_that_counts_nothing_or_is_stopped_at_its_limit_is_incomplete(self):
+        _, _, measured, _ = self.ran(self.scenario("passing"), unreadable=("one",))
+        self.assertEqual([(found["complete"], found["counts"], found["incompleteBecause"])
+                          for found in measured.records], [(False, None, "no test counts could be read")])
+        stopped = lane_record_contract.Scenario("stopped", {"one": [("Suite/testA", "passed")]}, ("one",))
+        status, _, measured, _ = self.ran(stopped, stopped_by=processes.TimedOut("stand-in"))
+        self.assertEqual(status, lane_results.UNMEASURED)
+        self.assertEqual(measured.records[0]["incompleteBecause"], f"the tests exceeded {processes.DEFAULT_LIMIT}s")
+
+    def test_a_failed_run_that_names_no_failed_test_leaves_its_record_incomplete(self):
+        status, _, measured, _ = self.ran(self.scenario("passing"), crashed=("one",))
+        self.assertEqual((status, [(found["complete"], found["counts"]["passed"], found["incompleteBecause"])
+                                   for found in measured.records]),
+                         (1, [(False, 2, "the tests failed with status 65 and name no failed test")]))
+
+    def test_a_shard_that_gave_no_outcomes_leaves_its_devices_record_incomplete(self):
+        status, _, measured, _ = self.ran(self.scenario("passing"), shards=2, unbooted=("one-2",))
+        record, = measured.records
+        self.assertEqual((status, record["complete"], record["counts"]["passed"], record["incompleteBecause"]),
+                         (lane_results.UNMEASURED, False, 1, "one-2 gave no test outcomes"))
+
+    def test_the_bundles_diagnostics_stay_in_the_platforms_own_files(self):
+        _, _, _, kept = self.ran(self.scenario("failing"))
+        record = kept["one"]
+        self.assertEqual(list(record), ["run", "keptBy", "status", "seconds", "log", "resultLines", "summary",
+                                        "suiteSeconds", "tests", "bundleUnread"])
+        self.assertEqual(record["tests"][1]["issues"][0]["message"], "XCTAssert failed")
+
+    def test_new_wording_changes_no_count_or_verdict_of_a_record(self):
+        def outcomes():
+            status, said, measured, _ = self.ran(self.scenario("two parts"))
+            return (status, measured.counted, measured.totals,
+                    [failure for found in measured.records for failure in found["failures"]],
+                    measured.unmeasured), said
+        before, said = outcomes()
+        with patch.object(runner, "outcome", lambda status: "GOOD" if status == 0 else "BAD"), \
+                patch.object(mobile_results, "case_line", lambda name, case: "reworded"):
+            after, reworded = outcomes()
+        self.assertEqual(before, after)
+        self.assertIn("BAD two:", reworded)
 
 
 class KeepTests(unittest.TestCase):
@@ -335,6 +487,39 @@ class KeepTests(unittest.TestCase):
         self.assertIn("Smoke/testLost(): activity timings could not be read", output)
         self.assertNotIn("still loading", output)
         self.assertNotIn("after retry", output)
+
+    def in_lane(self, *runs, then="", status=0):
+        """Keep each of runs, (name, cases, xcodebuild's status), in a lane's own results, and judge that lane, whose
+        command exited status after printing then: (its status and unmeasured tests, its summary's lines)."""
+        lane = self.root / "lane"
+        results, said = lane / "results", []
+        results.mkdir(parents=True)
+        with patch.dict(os.environ, {parallel.RESULTS_VARIABLE: str(results)}):
+            for name, cases, ran in runs:
+                shutil.rmtree(self.bundle, ignore_errors=True)
+                self.fixture(cases)
+                run_results.keep(self.log, self.bundle, name, ran, out=said.append)
+        log = "".join(f"{line}\n" for line in said) + then
+        (lane / "run.log").write_text(log)
+        self.assertEqual(lane_record.read(results), ([], []), "keep writes no lane-result record")
+        with contextlib.redirect_stderr(StringIO()):
+            judged = cli.judge({}, status, log, results=results)
+        report = lane_report.Report()
+        report.begin(lane, "smoke")
+        report.ran_here(lane)
+        return judged, report.lines(judged[0], None)
+
+    def test_a_retry_kept_under_another_name_leaves_its_lane_passed(self):
+        judged, _ = self.in_lane(("first", [case("testOpens", "Failed", 1)], 65),
+                                 ("retry", [case("testOpens", "Passed", 1)], 0))
+        self.assertEqual(judged, (0, []))
+
+    def test_another_runners_failing_test_beside_a_kept_result_is_named(self):
+        pytest = ("FAILED tests/test_x.py::test_boom - assert 0\n"
+                  "============ 1 failed, 29 passed in 1.00s ============\n")
+        judged, summary = self.in_lane(("kept", [case("testOpens", "Passed", 1)], 0), then=pytest, status=1)
+        self.assertEqual(judged[0], 1)
+        self.assertIn("  failed: tests/test_x.py::test_boom", summary)
 
     def test_a_run_with_no_readable_results_says_so_and_is_not_success(self):
         unreadable = self.root / "unreadable.xcresult"

@@ -88,6 +88,7 @@ import uuid
 from queuekeeper import count_history, lane_report, lane_results, plugins, processes, resources
 from queuekeeper.parallel import LANE_VARIABLE, RESULTS_VARIABLE, TAIL, combined, outcome
 from queuekeeper_mobile import shards
+from queuekeeper_mobile.results import Tested, counted as counts_of, elapsed, together, write_kept
 from queuekeeper_mobile.runner import RunBase
 from .. import map_recorder, stale_modules
 from . import pool as simulator_pool, recording, spotlight, voiceover_capture, voiceover_log
@@ -738,6 +739,33 @@ def result_lines(text):
             yield line
 
 
+def place_of(issue):
+    """(file, line) a test's issue gives, or None."""
+    location = issue.get("sourceLocation")
+    if not isinstance(location, dict): return None
+    file, line = location.get("filePath"), location.get("lineNumber")
+    return (file, line) if isinstance(file, str) and file and type(line) is int else None
+
+
+def failed_cases(cases, text):
+    """The failed tests of a run as its part's record names them: the bundle's, or else the console's."""
+    found = []
+    for case in cases or ():
+        if case["outcome"] != "failed": continue
+        place = next(filter(None, (place_of(issue) for issue in case.get("issues", ()) if not issue.get("expected"))),
+                     None)
+        found.append((case["test"], f"{place[0]}:{place[1]}" if place else None))
+    return tuple({"name": name, **({"location": place} if place else {})}
+                 for name, place in found or lane_report.failing(text))
+
+
+def kept_artifacts(kind, folder):
+    """The files kept of a run, as its part's record names them; none outside a lane."""
+    if folder is None: return ()
+    return tuple({"kind": what, "path": f"{KEPT}/{kind}.{suffix}"} for what, suffix in (("tests", "json"), ("log", "log"))
+                 if (folder / f"{kind}.{suffix}").is_file())
+
+
 def keep_failures(kind, results, tests, text):
     """Write failure evidence the lane summary can read even when the parent log has only shard totals."""
     failed = []
@@ -748,14 +776,12 @@ def keep_failures(kind, results, tests, text):
         lines.append(case["test"])
         for issue in case.get("issues", ()):
             if issue.get("expected"): continue
-            location = issue.get("sourceLocation")
             failure = {"message": issue["message"]}
             where = ""
-            if isinstance(location, dict):
-                file, line = location.get("filePath"), location.get("lineNumber")
-                if isinstance(file, str) and file and type(line) is int:
-                    failure.update(file=file, line=line)
-                    where = f"{file}:{line}: "
+            if place := place_of(issue):
+                file, line = place
+                failure.update(file=file, line=line)
+                where = f"{file}:{line}: "
             failures.append(failure)
             lines.extend(f"  {part}" for part in (where + issue["message"]).splitlines())
         evidence = {"test": case["test"], "failures": failures}
@@ -827,13 +853,10 @@ def kept(kind, log, record, status, seconds, results=None, unread=None, by="qk s
         if text is not None:
             lines = list(result_lines(text))
             (folder / f"{kind}.log").write_text("".join(f"{line}\n" for line in lines))
-        (folder / f"{kind}.json").write_text(json.dumps({
-            "run": kind, "keptBy": by, "status": status, "seconds": seconds, "log": log.name if lines is not None else None,
-            "resultLines": None if lines is None else len(lines),
-            "summary": record[0] if record is not None else None,
-            "suiteSeconds": timings,
-            "tests": tests, "bundleUnread": unread or (UNREAD if tests is None else None if tests else NO_CASES)},
-            indent=1) + "\n")
+        write_kept(folder, kind, by, status, seconds, log=log.name if lines is not None else None,
+                   resultLines=None if lines is None else len(lines),
+                   summary=record[0] if record is not None else None, suiteSeconds=timings, tests=tests,
+                   bundleUnread=unread or (UNREAD if tests is None else None if tests else NO_CASES))
         if unfinished: keep_unfinished(kind, Path(results), unfinished)
         if status != 0: keep_failures(kind, Path(results), tests, (text or "") if console_failures else "")
     except OSError as error:
@@ -879,6 +902,7 @@ def isolated_outcome(record, selector, status):
 
 class Run(RunBase):
     tail = TAIL
+    producer = "qk simulator-tests"
 
     def __init__(self, args):
         super().__init__(args.logs.resolve())
@@ -953,7 +977,7 @@ class Run(RunBase):
                                  f"(its limit {limit}s)", log)
             return False
         device.spotlight.booted()
-        self.say(f"BOOTED {kind} ({device.udid}) in {round(time.monotonic() - started)}s")
+        self.say(f"BOOTED {kind} ({device.udid}) in {elapsed(started)}s")
         if vot is not None:
             try: vot.start()
             except OSError as error:
@@ -1130,13 +1154,18 @@ class Run(RunBase):
                 status = processes.run(command, cwd=Path.cwd(), log_path=log, timeout=args.test_timeout,
                                        env={**os.environ, **added})
         except processes.TimedOut:
-            kept(kind, log, self.read_bundle(bundle, shard), None, None)
+            record = self.read_bundle(bundle, shard)
+            cases = test_cases(record) if record is not None else None
+            folder = kept(kind, log, record, None, None, cases=cases)
+            self.tested[kind] = Tested(counts_of(cases) if cases else None, failed_cases(cases, "") if cases else (),
+                                       artifacts=kept_artifacts(kind, folder),
+                                       incomplete=f"the tests exceeded {args.test_timeout}s")
             if selection is not None: return lane_results.UNMEASURED, 0, 0, [], f"{kind}'s tests exceeded {args.test_timeout}s"
             return self.finish(kind, lane_results.UNMEASURED, f"the tests exceeded {args.test_timeout}s", log)
         except processes.Unconfirmed as error:
             cleanup = error
             status = 1
-        seconds = round(time.monotonic() - started)
+        seconds = elapsed(started)
         text = log.read_text(errors="replace") if log.is_file() else ""
         # Tests that skipped ran nothing, so they are reported beside the count, not in it. The result
         # bundle's record counts them; the console, with no bundle to read, is the fallback.
@@ -1144,9 +1173,10 @@ class Run(RunBase):
         never_ready = runner_never_ready(record, text) if status == 65 else None
         if never_ready:
             detail = f"{never_ready} (xcodebuild status {status})"
-            kept(kind, log, record, lane_results.UNMEASURED, seconds, unread=never_ready,
-                 cases=[], console_failures=False)
+            folder = kept(kind, log, record, lane_results.UNMEASURED, seconds, unread=never_ready,
+                          cases=[], console_failures=False)
             self.tallies[kind] = tally(0, 0, 0, 0, 0)
+            self.tested[kind] = Tested(counts_of(()), artifacts=kept_artifacts(kind, folder), incomplete=detail)
             if selection is not None:
                 self.say(f"SHARD {kind}: status {status}, ran 0 tests in {seconds}s; log: {log}")
                 return lane_results.UNMEASURED, 0, 0, [], f"{kind}: {detail}"
@@ -1169,6 +1199,7 @@ class Run(RunBase):
         if (cleanup is None and status and failed and recorded is not None and executed >= failed and not args.workers
                 and not (capture is not None and voiceover_capture.heard(capture))):
             interruption = daemon_interruption(bundle, device.udid, record, failed, text)
+        uncounted = executed is None
         executed = max(executed or 0, failed)
         kept_status = None if cleanup is not None else status
         if interruption:
@@ -1176,7 +1207,8 @@ class Run(RunBase):
             executed, skipped, failed = executed - failed, skipped + failed, 0
             kept_status = lane_results.UNMEASURED
             unmeasured.extend(f"{kind}: -[{test}] : {UNMEASURED_SKIP} {TESTMANAGERD_CRASH}" for test in tests)
-        kept(kind, log, record, kept_status, seconds, cases=cases, console_failures=interruption is None)
+        if cases is None and record is not None: cases = test_cases(record)
+        folder = kept(kind, log, record, kept_status, seconds, cases=cases, console_failures=interruption is None)
         if self.isolated_selector and not unmeasured:
             self.isolated[kind] = isolated_outcome(record, self.isolated_selector, kept_status)
         # The failed tests are counted in this line, which is all a lane reads of the device's run: the device's own
@@ -1184,6 +1216,17 @@ class Run(RunBase):
         counted = f"Executed {executed} tests" + (f", {skipped} skipped" if skipped else "") + \
             (f", {failed} failed" if failed else "")
         self.tallies[kind] = tally(0 if interruption else status, executed, skipped, len(unmeasured), failed)
+        # A run whose cleanup was not confirmed keeps what it read; its status says it failed.
+        incomplete = ("cleanup was not confirmed" if cleanup is not None and (unknown or cleanup.timed_out) else
+                      "no test counts could be read" if uncounted else
+                      f"the tests failed with status {status} and name no failed test"
+                      if cleanup is None and status and not failed and not interruption else None)
+        self.tested[kind] = Tested(
+            None if uncounted else outcomes_of(executed, skipped, len(unmeasured), failed),
+            failed_cases(cases, text) if failed else (),
+            tuple({"name": case["test"], "reason": case.get("reason")}
+                  for case in cases or () if case["outcome"] == "unmeasured"),
+            kept_artifacts(kind, folder), incomplete)
         if cleanup is not None:
             detail = "cleanup was not confirmed" + (" and test counts are unavailable" if unknown else "")
             if selection is not None:
@@ -1205,7 +1248,7 @@ class Run(RunBase):
             return (1 if detail else 0), executed, skipped, unmeasured, detail
         if interruption:
             self.finish(kind, lane_results.UNMEASURED, f"{TESTMANAGERD_CRASH}, {counted}", log, seconds)
-            self.say(*unmeasured)
+            self.say_part(kind, *unmeasured)
             return
         if status != 0:
             why = f"the tests failed with status {status}, {counted}"
@@ -1222,7 +1265,7 @@ class Run(RunBase):
             return
         # The wrapper's "Executed N tests" is what a lane counts: the device's own totals are in its log.
         self.finish(kind, lane_results.UNMEASURED if unmeasured else 0, counted, log, seconds)
-        if unmeasured: self.say(*unmeasured)
+        if unmeasured: self.say_part(kind, *unmeasured)
 
     def listed(self, device, xctestrun):
         """(enabled test ids, partial units) for the run's selection, listed once, on the first member to ask.
@@ -1373,11 +1416,15 @@ class Run(RunBase):
             (f", {failed} failed" if failed else "") + f" in {self.args.shards} shards"
         status = combined([r[0] for r in results])
         if status == 0 and unmeasured: status = lane_results.UNMEASURED
+        self.tested[kind] = together(
+            [self.tested[label] for label in labels if label in self.tested],
+            next((f"{label} gave no test outcomes" for label, result in zip(labels, results)
+                  if result[0] and label not in self.tested), None))
         self.finish(kind, status, counted + (f"; {'; '.join(problems)}" if problems else ""))
         if self.listing_problem and status == lane_results.UNMEASURED:
             # The line a lane's summary quotes as the project's own reason (lane_results.unmeasured_reasons).
             self.say(f"Unmeasured: {self.listing_problem}")
-        if unmeasured: self.say(*unmeasured)
+        if unmeasured: self.say_part(kind, *unmeasured)
 
     def device(self, kind, device, built):
         # A file of that name is this run's alone: one an earlier run left would pass for this run's.
@@ -1428,8 +1475,11 @@ class Run(RunBase):
                      for index in range(len(units)))
         detail = f"Executed {executed} tests, {skipped} skipped, {failed} failed in {len(units)} recorded units"
         self.tallies[kind] = tally(status, executed, skipped, len(unmeasured), failed)
+        self.tested[kind] = together(self.tested[label] for label in
+                                     (f"{kind}-record-{index:04d}" for index in range(len(units)))
+                                     if label in self.tested)
         self.finish(kind, status, detail + (f"; {'; '.join(problems)}" if problems else ""))
-        if unmeasured: self.say(*unmeasured)
+        if unmeasured: self.say_part(kind, *unmeasured)
 
     def stream_ended(self, kind, stream):
         """End a member's VoiceOver log however its run ended, before the member goes back, and say what it kept.
@@ -1577,6 +1627,11 @@ def tally(status, executed, skipped, unmeasured, failed):
     nothing. Skipped excludes the unmeasured, which are skips of their own; an unmeasured test not among the skips
     came out of the executed count."""
     if status != 0 and failed == 0: return None
+    return outcomes_of(executed, skipped, unmeasured, failed)
+
+
+def outcomes_of(executed, skipped, unmeasured, failed):
+    """The counts a part's line states, each test in one outcome."""
     among_skipped = min(unmeasured, skipped)
     return {"passed": max(0, executed - failed - (unmeasured - among_skipped)), "failed": failed,
             "skipped": skipped - among_skipped, "unmeasured": unmeasured}
@@ -1660,6 +1715,8 @@ def series(run, pool, args, kinds):
     plan = {number: list(shards.parts(kinds, repeat=number)) for number in range(1, args.repeat + 1)}
     asked = [(number, kind, label) for number, parts in plan.items() for kind, label, _ in parts]
     members, built = {}, None
+    # Every run's part, so that a series stopped early leaves those it did not reach unfinished.
+    run.begin([label for _, _, label in asked], repeats=args.repeat)
     def take_and_test(number):
         nonlocal built
         with contextlib.ExitStack() as stack:
@@ -1683,6 +1740,8 @@ def series(run, pool, args, kinds):
         runs = []
         for number, kind, label in asked:
             lease, status = members.get(label), run.results.get(label)
+            if status is None or label not in run.tested:
+                run.say_part(label, why=run.details.get(label) or "this run did not happen")
             tests = run.tallies.get(label)
             result = {"run": number, "device": kind, "label": label, "member": lease.key if lease else None,
                       "udid": lease.udid if lease else None, "reset": reset_of(lease) if lease else None,
@@ -1776,7 +1835,7 @@ def main(argv, project=None):
                 if args.set_aside_shards:
                     run.say(f"SERIES: --shards {args.set_aside_shards} set aside: each run is one test process")
                 status = series(run, pool, args, kinds)
-                print(f"Simulator tests (wall-clock {round(time.monotonic() - started)}s), series of "
+                print(f"Simulator tests (wall-clock {elapsed(started)}s), series of "
                       f"{args.repeat}: {outcome(status)}", flush=True)
                 return status
             def take(kind):
@@ -1788,9 +1847,10 @@ def main(argv, project=None):
                 # The member names the destination alone: nothing boots, installs or runs on it.
                 xctestrun = run.build(f"platform=iOS Simulator,id={take(kinds[0]).udid}")
                 run.results[kinds[0]] = 0 if xctestrun is not None else 1
-                print(f"Simulator build (wall-clock {round(time.monotonic() - started)}s): "
+                print(f"Simulator build (wall-clock {elapsed(started)}s): "
                       f"{'BUILT' if xctestrun is not None else 'FAIL'}, no test run", flush=True)
                 return run.results[kinds[0]]
+            run.begin(kinds)
             if args.shards:
                 built, futures = run.run_shards(kinds, take, builder)
                 for kind in kinds: run.shards_finished(kind)
@@ -1814,7 +1874,7 @@ def main(argv, project=None):
     status = combined([run.results.get(kind, 1) for kind in kinds])
     if status == 0 and args.record_map and run.recorded:
         (args.record_map / recording.MANIFEST).write_text(json.dumps(run.recorded) + "\n")
-    print(f"Simulator tests (wall-clock {round(time.monotonic() - started)}s, "
+    print(f"Simulator tests (wall-clock {elapsed(started)}s, "
           f"{args.jobs or len(kinds)} at a time): " + ", ".join(f"{kind} {outcome(run.results.get(kind, 1))}"
                                                                  for kind in kinds), flush=True)
     return status
