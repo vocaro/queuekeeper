@@ -1928,7 +1928,13 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   of the latest one.
   Other destinations can still receive the observation, and the failure does not reset its quiet interval.
   Stopping rechecks output and CPU, uses the supervisor's TERM and KILL, and reports `Stalled` as
-  unmeasured only after the owned tree has ended.
+  unmeasured only after the owned tree has ended. That recheck follows the monitor's own inspection
+  of the observation that reached the bound, for blockers and with a census, so it does not count the
+  time between them as a sampling gap: the stop stands if the processes, their starts and CPU, the
+  log and the report files all read the same, and is called off if anything differs or cannot be
+  read, the host slept or a clock went backwards. A supervisor's polling share then covers at most
+  `SUPERVISOR_WINDOW` seconds, so a long inspection cannot hide work of its own. Blockers are
+  inspected once for each state: a lane unchanged since the last inspection keeps what it found.
 - **Holder activity.** A holder with no lane monitor, such as a bare admitted command, publishes no observation. Its guard
   entry names where it runs instead (`resources.work_place`): `directory`, the working directory
   at admission, and `progressRun`, the progress folder of a runner admitted for a bare command

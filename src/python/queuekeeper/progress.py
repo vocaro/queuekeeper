@@ -18,6 +18,9 @@ CENSUS_SLOWEST = 5
 # several times what a poll takes, and well below what work of its own takes. A poll took 0.9% of a core in the hang
 # of vocaro/queuekeeper#654 and 3.9% where that was reproduced; it grows with the number of processes on the Mac.
 SUPERVISOR_SHARE, SUPERVISOR_CEILING = 0.15, 0.50
+# The longest window that share of a supervisor's covers when the monitor's own inspection kept it from looking: over a
+# longer one, the share would add up to enough to hide work of the supervisor's own.
+SUPERVISOR_WINDOW = 10 * INTERVAL
 # How many processes the record of the last progress names.
 PROGRESS_NAMED = 5
 
@@ -148,9 +151,14 @@ class Quiet:
         self.previous, self.since, self.wall, self.monotonic = None, None, None, None
         self.gap = False
 
-    def sample(self, now, wall, state):
-        self.gap = self.wall is not None and (wall - self.wall > 3 * INTERVAL or now - self.monotonic > 3 * INTERVAL
-                                              or wall < self.wall or now < self.monotonic)
+    def sample(self, now, wall, state, *, inspected=False):
+        """inspected says that the time since the last sample went on the monitor's own inspection of it, so that its
+        length alone is no gap. A clock that went backwards is one still, as is a host that slept, which moves the wall
+        clock on without the monotonic one."""
+        if self.wall is None: self.gap = False
+        elif wall < self.wall or now < self.monotonic: self.gap = True
+        elif inspected: self.gap = abs((wall - self.wall) - (now - self.monotonic)) > 3 * INTERVAL
+        else: self.gap = wall - self.wall > 3 * INTERVAL or now - self.monotonic > 3 * INTERVAL
         if state is None or self.gap:
             self.previous, self.since = None, None
         elif state != self.previous:
@@ -184,6 +192,9 @@ class Monitor:
         self.previously_observable = False
         self.observed_wall = None
         self.root, self.wait = None, None
+        # The state whose blockers were inspected last and what was found, so that a lane that has not changed since
+        # is not inspected again; and whether the last observation asked for a stop, which the next one rechecks.
+        self.inspection, self.reached = None, False
         # Each supervisor's CPU reading that last counted, and the reading and time its next use is measured from.
         self.supervising = {}
         self.names, self.last_progress = {}, None
@@ -193,9 +204,9 @@ class Monitor:
         # the evidence may have caused it, so no more is saved and the next bound stops the command.
         self.evidence_spent = False
 
-    def counted(self, readings, supervisors, now):
+    def counted(self, readings, supervisors, now, longest=None):
         """readings, with each supervisor's CPU held at the value that last counted: it moves only once the process
-        has used more than its polling takes (SUPERVISOR_SHARE) over at least one INTERVAL."""
+        has used more than its polling takes (SUPERVISOR_SHARE) over at least one INTERVAL, and at most longest seconds."""
         result = dict(readings)
         for pid, supervised in supervisors.items():
             if pid not in readings: continue
@@ -207,7 +218,9 @@ class Monitor:
             share = min(SUPERVISOR_SHARE * max(supervised, 1), SUPERVISOR_CEILING)
             # A window never shorter than one interval, so that the recheck just before a stop, moments after the
             # last sample, does not count one tick of ps's reading as work.
-            if seconds - from_seconds > share * max(now - since, INTERVAL):
+            window = max(now - since, INTERVAL)
+            if longest is not None: window = min(window, longest)
+            if seconds - from_seconds > share * window:
                 counted, from_seconds, since = seconds, seconds, now
             elif now - since >= INTERVAL:
                 from_seconds, since = seconds, now
@@ -307,12 +320,18 @@ class Monitor:
         self.publish()
         return True
 
-    def observe(self, identities, excluded=(), force=False, supervisors=None, idle=(), outputs=()):
+    def observe(self, identities, excluded=(), force=False, supervisors=None, idle=(), outputs=(), recheck=False):
         """Sample the processes of identities but those excluded, and the log. supervisors, {PID: how many commands
         it supervises}, names those whose polling does not count (counted). idle names those whose CPU does not count
-        while the tests that report to the files of outputs run (processes.registered_tests)."""
+        while the tests that report to the files of outputs run (processes.registered_tests).
+
+        recheck is the look just before a stop. When it follows the observation that reached the bound, the time between
+        them went on inspecting that observation (waiting_on here, and the caller's own census), so that time is no
+        gap: the stop stands if nothing differs, and is called off as at any other observation if something does, or
+        cannot be read, or the host slept or a clock went backwards."""
         now, wall = time.monotonic(), time.time()
-        if not force and now < self.next: return None
+        if not force and not recheck and now < self.next: return None
+        inspected, self.reached = recheck and self.reached, False
         self.next = now + INTERVAL
         work = {pid: " ".join(start.split()) for pid, start in identities.items()
                 if pid not in excluded and pid not in idle}
@@ -322,7 +341,7 @@ class Monitor:
         supervisors = supervisors or {}
         if readings is not None:
             for pid, (start, _seconds) in readings.items(): self.name(pid, start)
-            readings = self.counted(readings, supervisors, now)
+            readings = self.counted(readings, supervisors, now, SUPERVISOR_WINDOW if inspected else None)
             elapsed = max(0.0, time.monotonic() - query_began)
             self.cpu_query_timing["samples"] += 1
             self.cpu_query_timing["totalSeconds"] += elapsed
@@ -330,7 +349,7 @@ class Monitor:
         output = self.output(wall, outputs)
         state = (readings, output) if readings is not None and output is not None else None
         previous = self.quiet.previous
-        quiet = self.quiet.sample(now, wall, state)
+        quiet = self.quiet.sample(now, wall, state, inspected=inspected)
         if previous is not None and state is not None and not self.quiet.gap and state != previous:
             self.record_progress(previous, state, wall, either_idle)
         if self.quiet.gap:
@@ -351,8 +370,10 @@ class Monitor:
         stalled = quiet is not None and quiet >= threshold
         if not stalled: self.wait = None
         elif self.wait is None and self.root is not None:
-            from .progress_wait import waiting_on
-            self.wait = waiting_on(identities, self.root)
+            if self.inspection is None or self.inspection[0] != self.quiet.previous:
+                from .progress_wait import waiting_on
+                self.inspection = (self.quiet.previous, waiting_on(identities, self.root))
+            self.wait = self.inspection[1]
         self.last = {"run": self.run, "host": socket.gethostname(), "phase": "running", "observedAt": wall,
                      "startedAt": self.began,
                      "quietSeconds": quiet, "thresholdSeconds": threshold, "action": self.settings.get("action", "report"),
@@ -394,7 +415,8 @@ class Monitor:
             import sys
             print(f"supervise: quiet lane: {detail}; action {self.last['action']}", file=sys.stderr, flush=True)
             self.warned = True
-        return detail if self.last["action"] == "stop" else None
+        self.reached = self.last["action"] == "stop"
+        return detail if self.reached else None
 
     def record_cpu_gone(self, missing, reused):
         """Identities that left the tree before the query: bounded counts, not a reason to drop the sample."""
