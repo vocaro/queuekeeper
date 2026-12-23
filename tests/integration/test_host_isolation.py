@@ -381,20 +381,6 @@ class HostIsolationTests(unittest.TestCase):
 
 
 TOOLKIT = TESTS.parent
-# A variable of the toolkit's, as its code names it.
-class GitHubReachTests(unittest.TestCase):
-    """No test reaches GitHub as the owner (vocaro/queuekeeper#405): an unstubbed gh fails and names the test."""
-
-    def test_an_unstubbed_gh_fails_and_names_the_test_that_ran_it(self):
-        ran = subprocess.run(["gh", "pr", "view", "7"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=stretched(30))
-        self.assertEqual(ran.returncode, 1)
-        self.assertIn(self.id(), ran.stderr)
-        self.assertIn("(pr view 7)", ran.stderr)
-        self.assertEqual(shutil.which("gh"), str(host_isolation.STAND_INS / "gh"))
-
-    def test_no_token_reaches_a_gh_a_test_starts(self):
-        for variable in ("GH_TOKEN", "GITHUB_TOKEN"): self.assertNotIn(variable, os.environ)
 
 
 class GitHubReachTests(unittest.TestCase):
@@ -451,6 +437,7 @@ class FarmReachTests(unittest.TestCase):
                 self.assertTrue(socket.getaddrinfo(name, 80 if name else "http", type=socket.SOCK_STREAM))
 
 
+# A variable of the toolkit's, as its code names it.
 VARIABLE = re.compile(rf"\b(?:{'|'.join(host_isolation.PREFIXES)})[A-Z0-9_]*[A-Z0-9]\b")
 # Prints the variables, with their values, that a process importing host_isolation is left with: the toolkit's, and
 # those named in the JSON list that is its third argument. Its first two arguments are the package's folder and tests/,
