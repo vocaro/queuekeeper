@@ -1159,6 +1159,195 @@ class ProcessTests(unittest.TestCase):
             self.assertEqual(len(told), 1)
 
 
+# Supervises its one command as a lane's runner does, and says nothing while it waits.
+RUNNER = f"""
+import os, sys
+from pathlib import Path
+sys.path.insert(0, {str(SOURCE)!r})
+from queuekeeper import processes
+here = Path(sys.argv[1])
+(here / "runner").write_text(str(os.getpid()))
+raise SystemExit(processes.run([sys.executable, "-c", sys.argv[2], str(here)], cwd=here, log_path=here / "inner.log"))
+"""
+# A command that stops before it does anything, as the test process of vocaro/queuekeeper#654 was left.
+SUSPENDED = READY + ("import signal\n(here / 'work.tmp').write_text(str(os.getpid()))\n"
+                     "(here / 'work.tmp').replace(here / 'work')\nos.kill(os.getpid(), signal.SIGSTOP)\n")
+# A command that works for a while and prints nothing. Its CPU readings are the test's.
+SILENT = READY + ("(here / 'work.tmp').write_text(str(os.getpid()))\n(here / 'work.tmp').replace(here / 'work')\n"
+                  "while not (here / 'worked').exists(): time.sleep(0.05)\n")
+
+
+class SupervisedStallTests(unittest.TestCase):
+    """vocaro/queuekeeper#654: a runner under a lane polls the command it supervises, which is not that command's
+    progress. Real processes and registration; CPU readings are the test's, a runner's 1% of a core and its
+    command's none or all of one."""
+
+    def supervised(self, here, work, *, settings, computing=False, on_sample=None):
+        """Run RUNNER with work under a stall monitor; (result or error, the monitor's last record)."""
+        from queuekeeper import progress
+        began, seen = time.monotonic(), []
+        def readings(identities, *, unavailable=None, **_options):
+            if not (here / "work").exists(): return None
+            elapsed, pid = time.monotonic() - began, int((here / "work").read_text())
+            seen.append(None)
+            # Past the bound of quiet samples, so that a monitor that counted none would have stopped it.
+            if len(seen) > 6: (here / "worked").touch()
+            runner = int((here / "runner").read_text())
+            return {each: (start, round(.01 * elapsed, 2) if each == runner else
+                           elapsed if computing and each == pid else 0) for each, start in identities.items()}
+        with patch.object(progress, "cpu", side_effect=readings), contextlib.redirect_stderr(StringIO()):
+            try:
+                result = processes.run([sys.executable, "-c", RUNNER, str(here), work], cwd=here,
+                                       log_path=here / "run.log", progress_path=here / "progress.json",
+                                       stall=settings, timeout=stretched(60), kill_after=0.5)
+            except (processes.Stalled, processes.TimedOut) as error:
+                result = error
+        return result, json.loads((here / "progress.json").read_text())
+
+    def test_a_suspended_command_under_a_polling_runner_is_stopped_at_its_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            here = Path(directory).resolve()
+            result, recorded = self.supervised(here, SUSPENDED, settings={"seconds": 3, "action": "stop"})
+            self.assertIsInstance(result, processes.Stalled, result)
+            self.assertGreaterEqual(recorded["quietSeconds"], 3)
+            runner = int((here / "runner").read_text())
+            self.assertEqual([each.get("supervising") for each in recorded["processes"] if each["pid"] == runner], [1])
+            self.assertEqual(processes.supervisors({runner: "Mon Jan  1 00:00:00 2000"}, os.environ), {})
+
+    def test_a_command_that_computes_silently_under_the_same_runner_is_not_stopped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            here = Path(directory).resolve()
+            result, recorded = self.supervised(here, SILENT, settings={"seconds": 3, "action": "stop"}, computing=True)
+            self.assertEqual(result, 0)
+            self.assertLess(recorded["maximumQuietSeconds"], 3)
+            work = int((here / "work").read_text())
+            self.assertIn(work, [each["pid"] for each in recorded["lastProgress"]["processes"]])
+
+    def test_a_registration_lasts_as_long_as_the_supervision_and_counts_each_command(self):
+        identities = {os.getpid(): resources.process_start(os.getpid())}
+        before = processes.supervisors(identities, os.environ).get(os.getpid(), 0)
+        processes._supervising(1)
+        processes._supervising(1)
+        try:
+            self.assertEqual(processes.supervisors(identities, os.environ), {os.getpid(): before + 2})
+        finally:
+            processes._supervising(-1)
+            processes._supervising(-1)
+        self.assertEqual(processes.supervisors(identities, os.environ).get(os.getpid(), 0), before)
+
+    def test_the_last_registration_to_end_leaves_no_folder_and_an_earlier_one_leaves_the_others(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(processes, "_supervised", 0), \
+                patch.object(processes, "supervisor_directory", return_value=Path(directory) / "supervising"):
+            folder = Path(directory) / "supervising"
+            processes._supervising(1)
+            other = folder / str(os.getppid())
+            other.write_text(" ".join(resources.process_start(os.getppid()).split()) + "\n1")
+            processes._supervising(-1)
+            self.assertEqual(list(folder.iterdir()), [other])
+            other.unlink()
+            processes._supervising(1)
+            processes._supervising(-1)
+            self.assertFalse(folder.exists())
+
+
+class StallEvidenceTests(unittest.TestCase):
+    """What a plugin saves before a stall stop is bounded and never stops the stop (vocaro/queuekeeper#654)."""
+
+    def stalled(self, here, provider):
+        from queuekeeper import plugins, progress
+        with patch.object(plugins, "STALL_EVIDENCE", [provider]), \
+                patch.object(progress, "cpu", side_effect=lambda ids, **_: {p: (s, 0) for p, s in ids.items()}), \
+                contextlib.redirect_stderr(StringIO()):
+            with self.assertRaises(processes.Stalled):
+                processes.run([sys.executable, "-c", "import time; time.sleep(120)"], cwd=here,
+                              log_path=here / "run.log", stall={"seconds": 1, "action": "stop"},
+                              timeout=stretched(60), kill_after=0.5)
+        return (here / "run.log").read_text()
+
+    def test_the_evidence_is_saved_while_the_processes_still_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            here = Path(directory).resolve()
+            def provider(named, folder, name):
+                pid = next(iter(named))
+                path = folder / f"{name}.alive"
+                return [([sys.executable, "-c", "import os, sys; os.kill(int(sys.argv[1]), 0); "
+                          "open(sys.argv[2], 'w').write('alive')", str(pid), str(path)], path)]
+            with patch.dict(os.environ):
+                os.environ.pop("QUEUEKEEPER_RESULTS_DIR", None)
+                log = self.stalled(here, provider)
+            self.assertEqual((here / "run.alive").read_text(), "alive")
+            self.assertLess(log.index("saving evidence of the stall"), log.index("supervise: stalled:"))
+
+    def test_a_command_that_hangs_is_killed_at_the_bound_and_a_broken_provider_is_said(self):
+        def hangs(named, folder, name):
+            return [([sys.executable, "-c", "import time; time.sleep(120)"], folder / "never")]
+        def broken(named, folder, name): raise KeyError("broken provider")
+        for provider, said in ((hangs, "saving evidence, is killed unfinished"), (broken, "broken provider"),
+                               (lambda *_: [(["/no/such/program"], "x")], "evidence of the stall was not saved")):
+            with self.subTest(said=said), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(processes, "EVIDENCE_WAIT", 0.3):
+                self.assertIn(said, self.stalled(Path(directory).resolve(), provider))
+
+
+    def during_evidence(self, here, command, cpu_seconds):
+        """Run command under a 1 s stall bound with evidence that marks its start in here/evidence and, when command
+        then prints, ends only once that is in the log. cpu_seconds(reading) is each process's CPU at that reading
+        since the evidence started, 0 before. Returns (result or error, the log, the monitor's record, how often
+        evidence was saved)."""
+        from queuekeeper import plugins, progress
+        readings, saved = [], []
+        def cpu(identities, **_options):
+            if (here / "evidence").exists(): readings.append(None)
+            return {pid: (start, cpu_seconds(len(readings))) for pid, start in identities.items()}
+        def provider(named, folder, name):
+            saved.append(None)
+            code = ("import sys, time\nfrom pathlib import Path\nhere = Path(sys.argv[1])\n(here / 'evidence').touch()\n"
+                    "while sys.argv[2] == 'prints' and b'working' not in (here / 'run.log').read_bytes(): time.sleep(0.02)")
+            return [([sys.executable, "-c", code, str(here), "prints" if "working" in command else "silent"],
+                     folder / "evidence")]
+        with patch.object(plugins, "STALL_EVIDENCE", [provider]), patch.object(progress, "cpu", side_effect=cpu), \
+                patch.object(processes, "EVIDENCE_WAIT", stretched(30)), contextlib.redirect_stderr(StringIO()):
+            try:
+                result = processes.run([sys.executable, "-c", command, str(here)], cwd=here,
+                                       log_path=here / "run.log", progress_path=here / "progress.json",
+                                       stall={"seconds": 1, "action": "stop"}, timeout=stretched(60), kill_after=0.5)
+            except (processes.Stalled, processes.TimedOut) as error:
+                result = error
+        return result, (here / "run.log").read_text(), json.loads((here / "progress.json").read_text()), len(saved)
+
+    def test_a_command_that_prints_while_the_evidence_is_saved_is_not_stopped(self):
+        # It ends once the monitor records that its line counted, so it never waits out another bound.
+        command = READY + ("import json\nwhile not (here / 'evidence').exists(): time.sleep(0.02)\n"
+                           "print('working', flush=True)\n"
+                           "while not (json.loads((here / 'progress.json').read_text()).get('lastProgress') or {})"
+                           ".get('log'): time.sleep(0.02)\n")
+        with tempfile.TemporaryDirectory() as directory:
+            here = Path(directory).resolve()
+            result, log, recorded, saved = self.during_evidence(here, command, lambda _reading: 0)
+            self.assertEqual(result, 0, log)
+            self.assertIn("the stall stop is called off", log)
+            self.assertEqual(recorded["lastProgress"]["log"], str(here / "run.log"))
+            self.assertEqual(saved, 1)
+
+    def test_a_hung_command_is_stopped_though_saving_the_evidence_costs_it_cpu(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, log, recorded, saved = self.during_evidence(
+                Path(directory).resolve(), "import time; time.sleep(120)", lambda reading: 1 if reading else 0)
+            self.assertIsInstance(result, processes.Stalled, log)
+            self.assertNotIn("called off", log)
+            self.assertEqual(saved, 1)
+
+    def test_cpu_after_the_evidence_calls_off_one_stop_and_the_evidence_is_not_saved_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # The second reading since the evidence started is above the first, and no later one moves.
+            result, log, recorded, saved = self.during_evidence(
+                Path(directory).resolve(), "import time; time.sleep(120)", lambda reading: min(reading, 2))
+            self.assertIsInstance(result, processes.Stalled, log)
+            self.assertLess(log.index("the stall stop is called off"), log.index("supervise: stalled:"))
+            self.assertEqual(recorded["lastProgress"]["processes"][0]["change"], "cpu")
+            self.assertEqual(saved, 1)
+
+
 class SnapshotTests(unittest.TestCase):
     """vocaro/queuekeeper#257: supervision's samples read the kernel's process table, which ps reads, rather than
     start ps for each; recorded identities are compared with ps's text, so the rows must be its own."""

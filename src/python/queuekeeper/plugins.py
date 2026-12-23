@@ -461,6 +461,12 @@ class LaneKey:
         return None
 
 
+# Each ({PID: program name or None}, folder, log name) -> [(argv, file it writes)]: what to run, side by side and for at
+# most processes.EVIDENCE_WAIT seconds, before a stall stops these processes, to save what they were doing
+# (processes.stall_evidence). The Apple plugin samples xcodebuild (vocaro/queuekeeper#654).
+STALL_EVIDENCE = []
+
+
 # key -> LaneKey: the keys plugins add to a lane.
 LANE_KEYS = {}
 

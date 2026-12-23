@@ -2746,13 +2746,28 @@ To do this on another Mac from this Mac, run the project's launcher with those `
 arguments through `qk remote admit --host HOST --`.
 
 **Quiet lanes.** An admitted leaf lane with at least five comparable released holds on its Mac
-stops by default when it has made no progress (no log output, no CPU, no new process) for
+stops by default when it has made no progress (no log output, no CPU, no new or ended process) for
 1.5 times the longest of its latest twenty holds. A member with too little history of its own
 can use its group's holds: each member's quiet interval fits inside the whole group hold.
 With fewer holds, or unreadable history, it
 reports only, after fifteen minutes (or its `unmovedMinutes`). A self lane's polling wrapper has
 no default monitor; the admitted lanes doing its work are watched instead. This applies to
 `qk run`, a pre-push hook's lanes and the merge queue, on the Mac that runs the lane.
+
+Queuekeeper's own supervision is not the lane's progress. A runner below the lane that is waiting on a
+command and polling it, such as `qk simulator-tests`, counts only when it uses more than 15% of a core
+for each command it is waiting on, at most 50% in all; polling takes less, and work of its own, such as
+reading a large result, takes more. Every other process counts however little CPU it uses, and so does
+a runner that cannot register that it is supervising, so these stalls are missed rather than work
+stopped. A test that runs in a simulator or on a device is not one of the lane's processes: while it
+prints nothing and `xcodebuild` waits on it, the lane is quiet, so set a lane's bound above its longest
+silent test.
+
+The progress record's `lastProgress` says what last counted: when, the log if it changed, and the
+processes that used CPU, began or ended. Before a stall stops a lane, the Apple plugin saves a `sample`
+of each `xcodebuild` in the lane, as `NAME.xcodebuild-PID.sample.txt` in the lane's results folder. The
+stop waits at most 15 seconds for it, then looks again: output, a process that began or ended, or CPU
+used after the sample calls the stop off and starts a new quiet interval.
 
 The current and longest quiet interval go beside the log in `run.progress.json` (a group's
 `lanes/NAME.progress.json`), and the lane receipt keeps them under `stall`, so they also come back

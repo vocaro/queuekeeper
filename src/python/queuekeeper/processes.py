@@ -407,6 +407,73 @@ def self_stoppers(identities, environment):
     return found
 
 
+def supervisor_directory(environment):
+    """Where the processes that are supervising a command are registered, beside the environment's admission guard."""
+    from queuekeeper.resources import guard_path
+    return Path(f"{guard_path(environment)}.supervising")
+
+
+# How many commands this process is supervising, each on a thread of its own, and the lock over the count and its file.
+_supervised, _supervised_lock = 0, threading.Lock()
+
+
+def _supervising(change):
+    """Say, to every supervise above this process, how many commands this process is supervising, so that its polling
+    is not counted as the progress of the work (progress.Monitor.counted, vocaro/queuekeeper#654). change is 1 as a
+    supervision begins and -1 as it ends. The registration is a file named by PID that holds the process's start and
+    the count. One that cannot be written leaves this process's CPU counted as any other's, so that a stall of its
+    command may be missed; it never stops work."""
+    global _supervised
+    from queuekeeper.resources import process_start
+    directory = supervisor_directory(os.environ)
+    with _supervised_lock:
+        _supervised = max(_supervised + change, 0)
+        path = directory / str(os.getpid())
+        try:
+            if not _supervised:
+                path.unlink(missing_ok=True)
+                # The last to end leaves nothing beside the guard; one that others still use is not empty.
+                with contextlib.suppress(OSError): directory.rmdir()
+                return
+            directory.mkdir(parents=True, exist_ok=True)
+            if change > 0 and _supervised == 1:
+                # What a killed process left.
+                for left in directory.iterdir():
+                    if left.name.isdecimal() and " ".join((process_start(int(left.name)) or "").split()) \
+                            != left.read_text().partition("\n")[0]:
+                        left.unlink(missing_ok=True)
+            part = directory / f".{os.getpid()}.part"
+            words = " ".join(process_start(os.getpid()).split()) + f"\n{_supervised}"
+            try: part.write_text(words)
+            except FileNotFoundError:
+                # The last of the others removed the folder since it was made.
+                directory.mkdir(parents=True, exist_ok=True)
+                part.write_text(words)
+            part.replace(path)
+        except (OSError, AttributeError, ValueError):
+            # Also another process removing a stale entry at the same moment.
+            pass
+        except BaseException:
+            # The caller takes a supervision that did not begin as one it need not end.
+            if change > 0: _supervised -= 1
+            raise
+
+
+def supervisors(identities, environment):
+    """{PID: how many commands it supervises} for those of these {PID: start} processes that registered that they are
+    supervising (_supervising)."""
+    directory = supervisor_directory(environment)
+    try: names = {entry.name for entry in os.scandir(directory)}
+    except OSError: return {}
+    found = {}
+    for pid, start in identities.items():
+        if str(pid) not in names: continue
+        with contextlib.suppress(OSError, ValueError):
+            recorded, _, count = (directory / str(pid)).read_text().partition("\n")
+            if recorded == " ".join(start.split()): found[pid] = int(count)
+    return found
+
+
 def held_locks(environment):
     """The descriptors of the admission locks that the environment's token names and this process
     holds, for the command to inherit: each open on the lock file its entry names, which names the
@@ -781,7 +848,30 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                   "and end", file=sys.stderr, flush=True)
         return bool(found)
 
+    def tree(identities):
+        """These processes that still run, and what they have started, listed now."""
+        try: latest = timed_snapshot(census_timing)
+        except (OSError, subprocess.TimeoutExpired): latest = {}
+        fresh = {pid: start for pid, start in identities.items() if latest.get(pid, (None, None, None))[2] == start}
+        fresh.update({pid: row[2] for pid, row in descendants(latest, fresh).items()})
+        return fresh
+
+    def hurried():
+        """Whether something other than a stall now ends the command."""
+        return (requested() is not None or (cancel is not None and cancel.is_set()) or child.poll() is not None
+                or (timeout is not None and time.monotonic() - started >= timeout))
+
+    def paused(seconds):
+        until = time.monotonic() + seconds
+        while not hurried():
+            if time.monotonic() >= until: return False
+            time.sleep(0.05)
+        return True
+
+    registered = False
     try:
+        _supervising(1)
+        registered = True
         if on_start is not None:
             failure = released(on_start, child.pid, environment, go, told)
             if failure:
@@ -857,19 +947,30 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             if progress is not None and root_active and expired is None and stopped is None:
                 # A nested admission's polling is control work, not evidence its command progresses.
                 observation = progress.last
-                detail = progress.observe(identities, progress_controls(identities))
+                detail = progress.observe(identities, progress_controls(identities),
+                                          supervisors=supervisors(identities, environment))
                 if progress.last is not observation: note(progress=progress.last)
                 if detail and child.poll() is None:
                     # Recheck CPU/output immediately before committing to the stop. A completed
                     # command keeps its real verdict, and a new observation can invalidate the interval.
                     # Blocker inspection can take time. Include work born since that observation,
                     # and discard exited/reused identities, rather than checking the old tree again.
-                    try: latest = timed_snapshot(census_timing)
-                    except (OSError, subprocess.TimeoutExpired): latest = {}
-                    fresh = {pid: start for pid, start in identities.items()
-                             if latest.get(pid, (None, None, None))[2] == start}
-                    fresh.update({pid: row[2] for pid, row in descendants(latest, fresh).items()})
-                    detail = progress.observe(fresh, progress_controls(fresh), force=True)
+                    fresh = tree(identities)
+                    detail = progress.observe(fresh, progress_controls(fresh), force=True,
+                                              supervisors=supervisors(fresh, environment))
+                    if detail and child.poll() is None and not progress.evidence_spent:
+                        said = stall_evidence(fresh, progress, environment, hurried)
+                        # Saving it took time, in which the work may have gone on: look again before the stop.
+                        def look():
+                            now = tree(fresh)
+                            return now, progress_controls(now), supervisors(now, environment)
+                        if said and not hurried() and progress.resumed(look, paused):
+                            detail = None
+                            said.append("supervise: the lane made progress, or could not be observed, while the "
+                                        "evidence was saved; the stall stop is called off")
+                            note(progress=progress.last)
+                        # Only now: a line in the log before that look would be taken for the command's output.
+                        for line in said: logged(stdout, line)
                     if detail and child.poll() is None:
                         expired, stalled = time.monotonic(), detail
                         logged(stdout, f"supervise: stalled: {detail}; sending SIGTERM to the command (PID {child.pid}) "
@@ -1023,7 +1124,48 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             time.sleep(0.05)
     finally:
         _doing[0] = ""
-        stop(child)
+        try: stop(child)
+        finally:
+            if registered: _supervising(-1)
+
+
+# Seconds the plugins' commands that save evidence of a stall may take together, before the stop goes on without them.
+EVIDENCE_WAIT = 15
+
+
+def stall_evidence(identities, monitor, environment, hurry):
+    """Run what the plugins ask to run before a stall stops these {PID: start} processes, such as a stack sample of a
+    hung build tool (plugins.STALL_EVIDENCE), for at most EVIDENCE_WAIT seconds and no longer than hurry() is false.
+    Its files go to the run's results folder, or beside its log. Nothing here may stop or fail the stop: a command
+    that cannot start is said and left out, and one still running is killed and not waited for. The lines to say of
+    it are returned, none when no plugin asked for anything."""
+    started, said = [], []
+    try:
+        from queuekeeper import plugins, progress as observations
+        from queuekeeper.lane_record import RESULTS_VARIABLE
+        if not plugins.STALL_EVIDENCE or hurry(): return said
+        folder = Path(environment.get(RESULTS_VARIABLE) or monitor.log.parent)
+        folder.mkdir(parents=True, exist_ok=True)
+        named = {pid: observations.process_name(pid) for pid in identities}
+        for provider in plugins.STALL_EVIDENCE:
+            try:
+                for command, path in provider(named, folder, monitor.log.stem):
+                    said.append(f"supervise: saving evidence of the stall before the stop: {path}")
+                    started.append(subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                    stderr=subprocess.DEVNULL))
+            except Exception as error:
+                said.append(f"supervise: evidence of the stall was not saved: {error}")
+        deadline = time.monotonic() + EVIDENCE_WAIT
+        while any(process.poll() is None for process in started) and time.monotonic() < deadline and not hurry():
+            time.sleep(0.05)
+    except Exception as error:
+        said.append(f"supervise: evidence of the stall was not saved: {error}")
+    finally:
+        for process in started:
+            if process.poll() is None:
+                said.append(f"supervise: PID {process.pid}, saving evidence, is killed unfinished")
+                with contextlib.suppress(OSError): process.kill()
+    return said
 
 
 def stop(process):
