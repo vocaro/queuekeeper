@@ -2740,6 +2740,22 @@ class FunctionMapGates(Fixture):
         self.assertEqual(entry["state"], "landed")
         self.assertNotIn("partialGate", entry)
 
+    def test_an_entry_s_record_and_result_say_why_its_gate_ran_whole(self):
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        def narrow(worker, base, head, lanes, changed):
+            worker.ran_whole = {"gate": "the changes reach every class, most of them by a.py"}
+            return {}
+        with patch.object(mq.Worker, "narrow", narrow): self.work()
+        entry = self.state(identifier)
+        self.assertEqual(entry["state"], "landed", entry.get("why"))
+        said = {"gate": "the changes reach every class, most of them by a.py"}
+        self.assertEqual(agent_results.entry_result(mq.Queue(self.repo), entry)["wholeGate"], said)
+        said_as_text = io.StringIO()
+        with contextlib.redirect_stdout(said_as_text): agent_results.result(self.repo, identifier)
+        self.assertIn("gate ran whole, not by a function map: the changes reach every class", said_as_text.getvalue())
+        self.assertNotIn("ran whole", mq.describe(entry))  # qk queue status keeps its lines short
+
     def test_a_lane_that_does_not_set_testMap_is_never_narrowed(self):
         self.commit("a", "a")
         [identifier] = self.add("a")

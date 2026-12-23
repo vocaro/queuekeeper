@@ -1108,7 +1108,9 @@ map](user_guide.md#test-classes-chosen-by-a-function-map) is what a project sees
   to its function by `ast` on the old side (a deleted or changed line) and the new side (an added line), by the
   qualified name `co_qualname` gives, and takes the classes that entered it. A line outside any function
   body is module-level: it takes the classes whose process loaded the file. Any path it cannot attribute
-  raises `Whole`, which `Worker.narrow` turns into a log line and a whole lane.
+  raises `Whole`, which `Worker.narrow` turns into a log line, a whole lane and `wholeGate` on each entry's
+  record. For changes that reach every class its message names the causes that reached the most
+  (`Reach.most`).
 - **`Worker.narrow` and `Worker.gate`.** The round asks `narrow` for each lane of main's settings that sets
   `testMap`, never a bisect's, and passes the names to `gate` as `narrowed`, which runs `qk run LANE -- NAME...`
   as a lane group's members do, so `whole` is false for that run and nothing a narrowed run does counts as

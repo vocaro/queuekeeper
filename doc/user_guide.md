@@ -1473,7 +1473,9 @@ and only `main`'s setting counts, so a batch cannot narrow its own gate.
     new folder, the nearest folder above it that was there;
   - a whole test module that is new, changed at its top level or gained a class, and every class whose
     record is incomplete (a child process that could not be traced).
-- **Any doubt runs the whole lane**, and the worker's log says why: no map yet, a map more than
+- **Any doubt runs the whole lane**, and the worker's log, `qk queue result` and `wholeGate` in
+  `qk queue result --json` say why. For changes that reach every class, they name the files and top-level
+  lines that reached the most. The causes of doubt: no map yet, a map more than
   `maxCommits` commits behind (40 by default), a changed path that no class was seen to read, a changed
   `queuekeeper.json`, a file that does not parse, a class the map names that the module no longer
   defines, and a change that reaches no class or all of them. A path `queue.unread` takes is no test's.
