@@ -4430,6 +4430,13 @@ makes the Macs hold the same runtimes of this Mac's Xcode:
 - It exits 0 only when the runtimes match. Five runtimes move about 40 GB, so run it in the
   background; its last line is the outcome.
 
+`qk doctor` starts these copies, downloads and deletions without asking, printing each runtime and
+its size as it reaches it. A copy that is interrupted starts over the next time. On a slow or
+metered link between the Macs, such as a phone hotspot or hotel Wi-Fi, run `qk doctor --check-only`
+instead: it moves and deletes no runtime, and it also [skips doctor's other
+repairs](#checking-a-projects-setup). `qk remote setup --runtimes --check` lists what would be
+copied, downloaded or deleted, with sizes, and changes nothing.
+
 #### Private sources
 
 Project commits reach another Mac over SSH with no GitHub credential. Fetching private toolkit
@@ -7123,8 +7130,21 @@ recovery](developer_guide.md#state-and-recovery) for how the worker handles each
 `qk doctor` checks a project's lanes and every Mac's setup. It also notes recent Python crash
 reports on each Mac and reports this Mac's system-wide wired memory as `wiredBytes`, when readable.
 Wired memory is a separate measurement from the resident memory reported for individual processes.
-Neither observation changes the verdict. Run `qk doctor --check-only` to report setup
-findings without repairing Git hook configuration, device records or the farm's toolkits and simulators.
+Neither observation changes the verdict.
+
+Plain `qk doctor` also repairs what it can. Run `qk doctor --check-only` to report findings and make
+no repair. It skips all of these:
+
+- putting back what a run that died left changed on this Mac
+- repairing Git hook configuration
+- putting the device record right, such as an overdue notification silencing
+- with the Apple plugin, [evening out simulator runtimes](#simulator-runtimes) between the Macs,
+  shutting down stale pool simulators on them and deleting Xcode's default simulators on this Mac
+- fast-forwarding each farm Mac's own Queuekeeper checkout, and checking that it has the
+  [folders the project's plugins load from](#plugin-folders-beside-a-project)
+- running toolchain verification commands; it reports the last evidence instead
+- any plugin check that has not declared that it can run without repairing
+
 Publication and gate send-backs that include diagnostics keep this report as `setup-doctor-log` and the
 queue report as `queue-doctor-log` in `qk queue result --json`. Read either with `qk queue logs ID --artifact KIND`.
 
