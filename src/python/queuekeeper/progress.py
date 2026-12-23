@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 
 # A cadence, not a stopping bound. Three missed cadences invalidate the quiet interval; no
@@ -12,6 +13,13 @@ INTERVAL = 1.0
 DIAGNOSTIC_LIMIT = 1024
 # How many of the slowest process censuses a retained receipt keeps.
 CENSUS_SLOWEST = 5
+# A process of Queuekeeper's that is supervising a command (processes.supervisors) polls it, which is not the command's
+# progress. Its CPU counts only above this share of one core for each command it supervises, up to SUPERVISOR_CEILING:
+# several times what a poll takes, and well below what work of its own takes. A poll took 0.9% of a core in the hang
+# of vocaro/queuekeeper#654 and 3.9% where that was reproduced; it grows with the number of processes on the Mac.
+SUPERVISOR_SHARE, SUPERVISOR_CEILING = 0.15, 0.50
+# How many processes the record of the last progress names.
+PROGRESS_NAMED = 5
 
 
 def policy(lane, label=None, group=None):
@@ -122,6 +130,18 @@ def cpu(identities, *, unavailable=None, gone=None):
     return found
 
 
+def process_name(pid):
+    """The name of pid's program as the kernel holds it, without starting a process, or None where it cannot be read."""
+    if sys.platform != "darwin": return None
+    try:
+        import ctypes
+        found = ctypes.create_string_buffer(256)
+        length = ctypes.CDLL(None).proc_name(pid, found, len(found))
+    except (OSError, AttributeError, ValueError, ctypes.ArgumentError):
+        return None
+    return found.value.decode(errors="replace") if length > 0 else None
+
+
 class Quiet:
     """Consecutive, observable quiet samples. A new process or changed output counts as progress."""
     def __init__(self):
@@ -164,28 +184,134 @@ class Monitor:
         self.previously_observable = False
         self.observed_wall = None
         self.root, self.wait = None, None
+        # Each supervisor's CPU reading that last counted, and the reading and time its next use is measured from.
+        self.supervising = {}
+        self.names, self.last_progress = {}, None
+        # Set once a stop was called off with nothing but CPU, or nothing readable, to show for it: what saved
+        # the evidence may have caused it, so no more is saved and the next bound stops the command.
+        self.evidence_spent = False
 
-    def observe(self, identities, excluded=(), force=False):
+    def counted(self, readings, supervisors, now):
+        """readings, with each supervisor's CPU held at the value that last counted: it moves only once the process
+        has used more than its polling takes (SUPERVISOR_SHARE) over at least one INTERVAL."""
+        result = dict(readings)
+        for pid, supervised in supervisors.items():
+            if pid not in readings: continue
+            start, seconds = readings[pid]
+            held = self.supervising.get(pid)
+            if held is None or held[0] != start:
+                held = (start, seconds, seconds, now)
+            _start, counted, from_seconds, since = held
+            share = min(SUPERVISOR_SHARE * max(supervised, 1), SUPERVISOR_CEILING)
+            # A window never shorter than one interval, so that the recheck just before a stop, moments after the
+            # last sample, does not count one tick of ps's reading as work.
+            if seconds - from_seconds > share * max(now - since, INTERVAL):
+                counted, from_seconds, since = seconds, seconds, now
+            elif now - since >= INTERVAL:
+                from_seconds, since = seconds, now
+            self.supervising[pid] = (start, counted, from_seconds, since)
+            result[pid] = (start, counted)
+        return result
+
+    def name(self, pid, start):
+        """pid's program name, read once for each process, so that one that has ended is still named."""
+        if (pid, start) not in self.names: self.names[(pid, start)] = process_name(pid)
+        return self.names[(pid, start)]
+
+    def record_progress(self, previous, state, wall):
+        """Keep what moved between two samples that could be compared: the log, and each process that used CPU,
+        began or ended."""
+        (before, output_before), (after, output_after) = previous, state
+        moved = []
+        for pid in sorted(before.keys() | after.keys()):
+            old, new = before.get(pid), after.get(pid)
+            if old == new: continue
+            start = (new or old)[0]
+            change = "ended" if new is None else "new" if old is None or old[0] != new[0] else "cpu"
+            moved.append({"pid": pid, "start": start, "name": self.name(pid, start), "change": change})
+        log = str(self.log) if output_before != output_after else None
+        self.last_progress = {"observedAt": wall, "log": log, "processes": moved[:PROGRESS_NAMED],
+                              "processCount": len(moved)}
+
+    def output(self, wall):
+        """What tells one state of the log from another, or None when it cannot be read."""
+        try:
+            stat = self.log.stat()
+        except OSError as error:
+            reason = "missing-log" if isinstance(error, FileNotFoundError) else "log-stat-failed"
+            self.log_unavailable_samples[reason] = self.log_unavailable_samples.get(reason, 0) + 1
+            self.last_log_unavailable = {"reason": reason, "observedAt": wall, "error": diagnostic_text(str(error))}
+            return None
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+    def resumed(self, look, pause):
+        """Whether the stop that the last observation asked for is to be called off, after time was spent saving
+        evidence. look() gives the lane's processes now, as (identities, excluded, supervisors). pause(seconds) waits
+        and is true when something else now ends the run, which leaves the stop as it was.
+
+        The log, and which processes there are, are compared with that last observation. CPU is compared only between
+        two readings pause(INTERVAL) apart, both taken after what saved the evidence has ended: `sample` can cost its
+        target CPU. A stop called off starts a new quiet interval. So does one that cannot be checked, since an
+        observation that cannot be made stops nothing."""
+        before, output_before = self.quiet.previous
+
+        def read():
+            identities, excluded, supervisors = look()
+            return cpu({pid: " ".join(start.split()) for pid, start in identities.items() if pid not in excluded},
+                       unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone), supervisors
+
+        baseline, _supervisors = read()
+        began = time.monotonic()
+        if pause(INTERVAL): return False
+        later, supervisors = read()
+        elapsed = max(time.monotonic() - began, INTERVAL)
+        wall = time.time()
+        output = self.output(wall)
+        observed = baseline is not None and later is not None and output is not None
+        if observed:
+            reference, current = dict(before), dict(later)
+            for pid, (start, seconds) in baseline.items():
+                if pid in reference and reference[pid][0] == start: reference[pid] = (start, seconds)
+            for pid, supervised in supervisors.items():
+                if pid not in current or pid not in reference or current[pid][0] != reference[pid][0]: continue
+                share = min(SUPERVISOR_SHARE * max(supervised, 1), SUPERVISOR_CEILING)
+                if current[pid][1] - reference[pid][1] <= share * elapsed: current[pid] = reference[pid]
+            if (current, output) == (reference, output_before): return False
+            self.record_progress((reference, output_before), (current, output), wall)
+        started = lambda readings: {(pid, start) for pid, (start, _seconds) in readings.items()}
+        if not observed or (output == output_before and started(later) == started(before)):
+            self.evidence_spent = True
+        self.quiet, self.supervising, self.next = Quiet(), {}, 0
+        self.previously_observable, self.warned, self.wait = False, False, None
+        self.last.update(observedAt=wall, state="observing" if observed else "unobservable",
+                         quietSeconds=0 if observed else None, lastProgressAt=wall if observed else None,
+                         **({"lastProgress": self.last_progress} if observed else {}))
+        self.publish()
+        return True
+
+    def observe(self, identities, excluded=(), force=False, supervisors=None):
+        """Sample the processes of identities but those excluded, and the log. supervisors, {PID: how many commands
+        it supervises}, names those whose polling does not count (counted)."""
         now, wall = time.monotonic(), time.time()
         if not force and now < self.next: return None
         self.next = now + INTERVAL
         work = {pid: " ".join(start.split()) for pid, start in identities.items() if pid not in excluded}
         query_began = time.monotonic()
         readings = cpu(work, unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone)
+        supervisors = supervisors or {}
         if readings is not None:
+            for pid, (start, _seconds) in readings.items(): self.name(pid, start)
+            readings = self.counted(readings, supervisors, now)
             elapsed = max(0.0, time.monotonic() - query_began)
             self.cpu_query_timing["samples"] += 1
             self.cpu_query_timing["totalSeconds"] += elapsed
             self.cpu_query_timing["maximumSeconds"] = max(self.cpu_query_timing["maximumSeconds"], elapsed)
-        try:
-            stat = self.log.stat()
-            output = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-        except OSError as error:
-            reason = "missing-log" if isinstance(error, FileNotFoundError) else "log-stat-failed"
-            self.log_unavailable_samples[reason] = self.log_unavailable_samples.get(reason, 0) + 1
-            self.last_log_unavailable = {"reason": reason, "observedAt": wall, "error": diagnostic_text(str(error))}
-            output = None
-        quiet = self.quiet.sample(now, wall, (readings, output) if readings is not None and output is not None else None)
+        output = self.output(wall)
+        state = (readings, output) if readings is not None and output is not None else None
+        previous = self.quiet.previous
+        quiet = self.quiet.sample(now, wall, state)
+        if previous is not None and state is not None and not self.quiet.gap and state != previous:
+            self.record_progress(previous, state, wall)
         if self.quiet.gap:
             self.sampling_gaps += 1
         added_coverage = 0
@@ -213,7 +339,10 @@ class Monitor:
                      "maximumQuietSeconds": self.maximum, "samples": self.samples,
                      "unobservableSamples": self.unobservable, "reason": self.settings.get("reason"),
                      "lastProgressAt": None if quiet is None else wall - quiet,
-                     "processes": [{"pid": pid, "start": start} for pid, start in sorted(work.items())],
+                     "processes": [{"pid": pid, "start": start,
+                                    **({"supervising": supervisors[pid]} if pid in supervisors else {})}
+                                   for pid, start in sorted(work.items())],
+                     **({"lastProgress": self.last_progress} if self.last_progress is not None else {}),
                      "wait": self.wait or "unknown", "reporter": os.getpid(), "reporterStart": self.reporter_start,
                      "lane": self.log.stem if self.log.name != "run.log" else self.log.parent.name,
                      "observedSeconds": self.observed_seconds, "maximumObservationGapSeconds": self.maximum_gap}

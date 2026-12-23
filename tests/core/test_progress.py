@@ -290,6 +290,67 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(json.loads(status.read_text())["phase"], "ended")
             self.assertFalse(list(Path(directory).glob("*.tmp-*")))
 
+    def samples(self, monitor, moments, used, supervisors):
+        """The details observe gives at these moments, with used(moment) as each process's CPU seconds."""
+        found = []
+        with patch.object(progress, "cpu", side_effect=lambda ids, **_: {
+                pid: (start, used(moment)[pid]) for pid, start in ids.items()}), \
+                patch.object(progress, "process_name", side_effect=lambda pid: f"program-{pid}"), \
+                contextlib.redirect_stderr(StringIO()):
+            for moment in moments:
+                with patch.object(progress.time, "monotonic", return_value=moment), \
+                        patch.object(progress.time, "time", return_value=moment):
+                    found.append(monitor.observe({1: "runner", 2: "work"}, supervisors=supervisors,
+                                                 force=moment % 1 != 0))
+        return found
+
+    def test_a_supervisors_polling_is_not_progress_and_work_of_its_own_or_of_its_child_is(self):
+        # CPU seconds per second of the runner (PID 1) and of its child (2), and the commands the runner supervises.
+        for what, runner, work, supervised, stops in (
+                ("polls, child suspended", .01, 0, 1, True),
+                ("polls with four shards, child suspended", .12, 0, 4, True),
+                ("polls, child computes", .01, 1, 1, False),
+                ("works itself while it supervises", .5, 0, 1, False),
+                ("supervises nothing, so any use counts", .01, 0, None, False)):
+            with self.subTest(what), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / "run.log"
+                log.touch()
+                monitor = progress.Monitor({"seconds": 30, "action": "stop"}, log, None)
+                found = self.samples(monitor, range(61), lambda moment: {1: moment * runner, 2: moment * work},
+                                     {1: supervised} if supervised else {})
+                self.assertEqual(any(found), stops, monitor.last["quietSeconds"])
+                if stops: self.assertEqual(found.index(next(filter(None, found))), 30)
+
+    def test_the_recheck_just_before_a_stop_does_not_count_one_tick_of_a_poll(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "run.log"
+            log.touch()
+            monitor = progress.Monitor({"seconds": 3, "action": "stop"}, log, None)
+            found = self.samples(monitor, [0, 1, 2, 3, 3.001],
+                                 lambda moment: {1: .01 if moment > 3 else 0, 2: 0}, {1: 1})
+            self.assertTrue(found[-2])
+            self.assertTrue(found[-1])
+
+    def test_the_progress_record_names_what_last_counted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "run.log"
+            log.touch()
+            status = Path(directory) / "progress.json"
+            monitor = progress.Monitor({"seconds": 30, "action": "report"}, log, status)
+            used = lambda moment: {1: moment * .01, 2: min(moment, 2)}
+            self.samples(monitor, range(2), used, {1: 1})
+            self.samples(monitor, range(2, 6), used, {1: 1})
+            recorded = json.loads(status.read_text())
+            self.assertEqual(recorded["lastProgress"], {
+                "observedAt": 2, "log": None, "processCount": 1,
+                "processes": [{"pid": 2, "start": "work", "name": "program-2", "change": "cpu"}]})
+            self.assertEqual(recorded["processes"], [{"pid": 1, "start": "runner", "supervising": 1},
+                                                     {"pid": 2, "start": "work"}])
+            log.write_text("a line")
+            self.samples(monitor, [6], used, {1: 1})
+            last = json.loads(status.read_text())["lastProgress"]
+            self.assertEqual((last["observedAt"], last["log"], last["processes"]), (6, str(log), []))
+
     def test_a_missing_log_cannot_trigger_a_stop_and_is_recorded_privately(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "missing.log"
