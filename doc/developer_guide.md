@@ -206,8 +206,9 @@ know the other's state or recovery order (vocaro/queuekeeper#626):
 
 - `Round` holds the inputs: the chosen entries, the base and main's settings there, the folders.
 - `Operations` is all the round may ask of the queue: read an entry; integrate, stage and gate the exact
-  candidate; take out entries whose original pull request or checks no longer qualify, by the queue's own
-  rules; and record or drop the candidate's evidence. `HostedOperations` in `merge_queue.py` answers it on a
+  candidate; take out entries whose original pull request or checks no longer qualify; and record or drop the
+  candidate's evidence. A pull request qualifies by the round's own `original_lapse`, the checks by the queue's
+  rules, and the queue settles what either refuses. `HostedOperations` in `merge_queue.py` answers it on a
   `Worker`.
 - The outcome says what is left to do. `Idle`: nothing was. `Continued`: the entries are already moved.
   `Requeue`: they go back to the queue. `Rejected`: the queue bisects them, or sends a lone one back.
@@ -215,9 +216,10 @@ know the other's state or recovery order (vocaro/queuekeeper#626):
   then calls `retire`, which journals the batch settled and retires its branch and journal.
 
 Only `Worker.hosted_round` acts on an outcome, counting the bisect and moving or settling entries. A round
-returns `Requeue` and `Rejected` after it has retired its candidate, and `Merged` writes nothing first, so a
-worker that dies at any point finds the journal and goes on from it. `tests/integration/test_hosted_write_order.py`
-spells out each path's order of writes, and `tests/architecture/test_hosted_boundary.py` keeps the boundary.
+returns `Requeue` and `Rejected` after it has retired its candidate, and writes nothing between proving a merge
+and returning `Merged`. So until a candidate is retired, a worker that dies leaves its journal for the next to
+go on from; after that, its entries are still waiting and are taken again.
+`tests/integration/test_hosted_write_order.py` spells out each path's order of writes, and `tests/architecture/test_hosted_boundary.py` keeps the boundary.
 
 ## How it fits together
 

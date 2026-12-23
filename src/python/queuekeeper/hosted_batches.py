@@ -53,8 +53,8 @@ class Candidate:
 
 
 class Operations(Protocol):
-    """All that a hosted round may ask of the merge queue. None of these settles an entry as this module says:
-    the two checks take out entries by the queue's own rules, and integrate by what conflicts."""
+    """All that a hosted round may ask of the merge queue. None lets the round choose an entry's state: the queue
+    settles what original_lapse or the original checks refuse, and what integrate cannot put on the base."""
 
     def say(self, words): """A line in the worker's log."""
     def prepare(self): """Make the worker's own checkout, when it has none."""
@@ -73,7 +73,8 @@ class Operations(Protocol):
     def begin(self, entries, head, base):
         """Mark entries testing and start the round's account of head on base."""
     def gate(self, head):
-        """A LocalGate: the project's lanes, and its pre-push hook when they do not cover it, on exactly head."""
+        """A LocalGate: the project's lanes, and its pre-push hook when they do not cover it, on exactly head.
+        stage and begin come first: stage resolves the isolation it verifies, begin names the round it gates."""
     def record_evidence(self, entries, checks, number, log, status):
         """Record the candidate's checks, its batch pull request and the log of them on each waiting entry."""
     def forget_evidence(self, entries):

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 -- first, as every test module
-from queuekeeper import hosted_batches, hosted_validation, merge_queue as mq, pull_requests
+from queuekeeper import hosted_batches, hosted_validation, merge_queue as mq, pre_push, pull_requests
 from test_support.hosted_batches import HostedProject
 from test_support.queue import run
 
@@ -185,6 +185,89 @@ class HostedBatches(HostedProject):
         self.assertEqual(self.gates(), 1)
         self.assertEqual(self.state(entry)["state"], "landed")
         self.assertEqual(self.github.merges, self.github.created)
+
+    def pre_push_hook(self, status, covered=False):
+        """A combined batch of one, queued, then a hook that exits with status when the queue runs it, and marks
+        that it ran."""
+        self.hosted("combined")
+        if covered:
+            config = self.config()
+            config["queue"] = {**config.get("queue", {}), "hookCoveredBy": {"gate": "all the hook runs"}}
+            self.publish(config, "The gate covers the hook")
+        entry = self.queue(self.pull(7, "one.txt"))
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text(f'#!/bin/sh\n[ -n "${pre_push.QUEUE_VARIABLE}" ] || exit 0\n'
+                        f'touch "{self.base}/hook-ran"\nexit {status}\n')
+        host_isolation.executable(hook)
+        return entry
+
+    def test_a_combined_batch_that_fails_the_pre_push_hook_is_sent_back_unpublished(self):
+        entry = self.pre_push_hook(1)
+        with contextlib.redirect_stdout(io.StringIO()): self.work()
+        self.assertEqual(self.state(entry)["state"], "failed")
+        self.assertEqual(self.github.created, [])
+        self.assertTrue(self.state(entry)["log"].endswith("-pre-push.log"))
+
+    def test_a_pre_push_hook_with_no_verdict_holds_and_says_it_was_the_hook(self):
+        entry = self.pre_push_hook(mq.resources.BUSY)
+        with patch.object(mq, "CLEARING_WAITS", ()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 1)
+        self.assertEqual(self.state(entry)["state"], "queued")
+        self.assertIn("combined local pre-push hook gave no verdict", mq.Queue(self.repo).held())
+        self.assertEqual(self.github.created, [])
+
+    def test_a_pre_push_hook_the_gate_covers_is_not_run(self):
+        entry = self.pre_push_hook(1, covered=True)
+        with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(entry)["state"], "landed")
+        self.assertFalse((self.base / "hook-ran").exists())
+
+    def test_a_resumed_merge_is_settled_from_a_checkout_at_the_candidate(self):
+        self.hosted()
+        entry = self.queue(self.pull(7, "one.txt"))
+        base = run(self.repo, "git", "rev-parse", "origin/main")
+        self.github.lost_reply = True
+        with patch.object(mq, "CLEARING_WAITS", ()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 1)
+        queue = mq.Queue(self.repo)
+        run(queue.checkout, "git", "checkout", "-q", "--detach", base)
+        queue.hold_file.unlink()
+        heads, settle = [], mq.Worker.settle_pushed
+
+        def settled(worker, *args, **kwargs):
+            heads.append(worker.head())
+            return settle(worker, *args, **kwargs)
+        with patch.object(mq.Worker, "settle_pushed", settled), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 0)
+        self.assertEqual(self.state(entry)["state"], "landed")
+        self.assertEqual(heads, self.github.merges)
+
+    def test_a_lone_hosted_failure_ends_the_bisect_for_the_entries_behind_it(self):
+        self.hosted()
+        entries = [self.queue(self.pull(number, f"{number}.txt")) for number in (7, 8, 9)]
+        self.verdict = lambda head: "failure" if "7.txt" in run(
+            self.repo, "git", "ls-tree", "--name-only", head).split() else "success"
+        with contextlib.redirect_stdout(io.StringIO()): self.work()
+        self.assertEqual([self.state(entry)["state"] for entry in entries], ["failed", "landed", "landed"])
+        # All three, then 7 alone, then 8 and 9 together.
+        self.assertEqual(len(self.github.created), 3)
+
+    def test_a_resumed_batch_counts_by_its_own_journal_whether_it_was_alone(self):
+        self.hosted()
+        entry = self.queue(self.pull(7, "one.txt"))
+        self.verdict = "cancelled"
+        with patch.object(mq, "CLEARING_WAITS", ()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.work(), 1)
+        mq.Queue(self.repo).hold_file.unlink()
+        self.verdict = "success"
+        worker = mq.Worker(mq.Queue(self.repo))
+        # What choose leaves when a later entry qk land --front put first: alone, during a bisect.
+        worker.limit, worker.suspects, worker.alone = 1, 3, True
+        base = run(self.repo, "git", "rev-parse", "origin/main")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(worker.hosted_round([], base, mq.config_at(self.repo, base)))
+        self.assertEqual(self.state(entry)["state"], "landed")
+        self.assertEqual((worker.alone, worker.limit, worker.suspects), (False, 2, 2))
 
 
 class Protection(unittest.TestCase):
