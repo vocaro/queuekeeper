@@ -733,6 +733,34 @@ class RestartTests(FarmCase):
             self.assertEqual(farm.main(["restart", "Studio", "--verify"]), 0)
         self.assertEqual(farm.pause_record(farm.find("Studio")), original)
 
+    def test_a_restart_waits_for_shared_devices_and_not_for_this_macs_simulators(self):
+        self.add("studio.local")
+        holder = {"pid": 7, "start": "then"}
+        simulator = {"state": "reserved", "activeRun": False, "device": "F2AD39EE-E8CF-445E-ABC4-5E59E515CA20",
+                     offload_host.HOLDER: holder, offload_host.ALONE: True}
+        phone = {"state": "reserved", "activeRun": False, "device": "00008122-001D48AE118A801C"}
+        record = {"devices": {"Pool iPhone 1": simulator}}
+        with patch.object(farm_restart, "identity", return_value="HERE-0"), \
+                patch.object(farm_restart, "call", side_effect=[{"status": "drained"}, {"status": "requested"},
+                                                              {"status": "complete"}]) as call, \
+                patch.object(remote, "running_on", return_value=[]), \
+                patch.object(offload_host, "device_record_whole", side_effect=lambda: record):
+            self.assertEqual(farm.main(["restart", "Studio", "--apply"]), 75)
+            self.assertEqual(call.call_count, 2)
+            for name, held in (("a device", phone), ("a marked device", {**simulator, offload_host.PHYSICAL_DEVICE: True}),
+                               ("a legacy device with a holder", {**phone, offload_host.HOLDER: holder}),
+                               ("the foreground", {"state": "reserved", "activeRun": True}), ("an unreadable entry", None)):
+                with self.subTest(held=name):
+                    record = {"devices": {"Pool iPhone 1": simulator, "other": held}}
+                    self.assertEqual(farm.main(["restart", "Studio", "--verify"]), 75)
+                    self.assertEqual(call.call_count, 2)
+            record = {"devices": {"Pool iPhone 1": simulator}, "queues": {"iPad": [{"pid": 8}]}}
+            self.assertEqual(farm.main(["restart", "Studio", "--verify"]), 75)
+            record = {"devices": {"Pool iPhone 1": simulator}, "queues": {"iPad": []}}
+            self.assertEqual(farm.main(["restart", "Studio", "--verify"]), 0)
+        self.assertEqual(farm.find("Studio")["state"], farm.ACTIVE)
+        self.assertTrue(farm_restart.devices_held(record))  # the restarting Mac's own simulators still count there
+
     def test_relogin_needs_same_boot_and_different_login(self):
         old = {"logout": True, "boot": "first", "login": 5}
         self.assertFalse(farm_restart.changed(old, "first", {"login": 5}))
