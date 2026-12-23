@@ -571,6 +571,13 @@ def no_toolkit(host, status, detail):
                          "installs, or the system's, which Xcode's command line tools provide")
 
 
+def host_crashed(host, program, status, detail):
+    """A host program that started on another Mac and gave no answer: its own failure, not that Mac's Python."""
+    how = "crashed" if status else "gave no answer"
+    return Misconfigured(f"{program} {how} on {host} (exit {status}): {detail or 'no output'}",
+                         f"correct what that line names on {host}, or the fault in {program}")
+
+
 def configured():
     """The Mac that `qk run` and `qk admit` send work to, as its SSH destination, or None for this Mac only: the
     first of the farm's Macs that takes work now (farm.destinations)."""
@@ -859,11 +866,20 @@ def host_program(extended=False):
     return source[:last] + "\n\n" + "\n\n".join(added) + "\n" + source[last:]
 
 
-def host_command(source, request):
+# The line a question's host program's Python writes on standard error before it runs it, by which ask tells a program
+# that failed from a Mac with no Python to run it.
+HOST_STARTED = "queuekeeper: host program started"
+
+
+def host_command(source, request, *, announce=False):
     """Compress the self-contained host program before the login shell's second quoting layer.
-    The request remains the next argument, and standard input remains the dispatch control channel."""
+    The request remains the next argument, and standard input remains the dispatch control channel. With announce,
+    a Python new enough for a host program, 3.9, writes HOST_STARTED before it runs it."""
     packed = base64.b64encode(zlib.compress(source.encode("utf-8"), level=9)).decode("ascii")
     program = f"exec(__import__('zlib').decompress(__import__('base64').b64decode({packed!r})).decode('utf-8'))"
+    if announce:
+        program = (f"__import__('sys').version_info >= (3, 9) and print({HOST_STARTED!r}, file=__import__('sys').stderr, "
+                   f"flush=True); {program}")
     return shlex.join(["python3", "-c", program, request])
 
 
@@ -4956,7 +4972,8 @@ def ask(host, request, timeout=SURVEY_TIMEOUT, unsent=False, program=None):
     and prints its answer as a last line of JSON, such as the Apple plugin's runtime images
     (queuekeeper_apple/simulators/runtime_host.py). It is sent whole with each request, so another Mac's own
     toolkit and plugins need not match."""
-    request = host_command(Path(program or offload_host.__file__).read_text(), json.dumps(request))
+    source = Path(program or offload_host.__file__)
+    request = host_command(source.read_text(), json.dumps(request), announce=True)
     attempt = asleep()
     failed = lambda said, *context: ssh_failure(host, said, *context) if unsent else unreachable(host, said, *context)
     try:
@@ -4965,11 +4982,15 @@ def ask(host, request, timeout=SURVEY_TIMEOUT, unsent=False, program=None):
         raise failed(f"it did not answer in {timeout}s", attempt) from None
     except OSError as error:
         raise failed(str(error)) from None
-    if found.returncode == 255: raise failed(found.stderr, attempt)
+    lines = found.stderr.splitlines()
+    said = "\n".join(line for line in lines if line != HOST_STARTED)
+    if found.returncode == 255: raise failed(said, attempt)
     try:
         return json.loads(last_line(found.stdout))
     except (TypeError, ValueError):
-        raise no_toolkit(host, found.returncode, last_line(found.stderr)) from None
+        if HOST_STARTED not in lines: raise no_toolkit(host, found.returncode, last_line(said)) from None
+        detail = last_line(said) or last_line(found.stdout)
+        raise host_crashed(host, source.name, found.returncode, detail) from None
 
 
 def survey(host, developer, *, timing_project=None):
