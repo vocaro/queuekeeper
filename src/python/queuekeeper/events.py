@@ -45,7 +45,7 @@ KINDS = {
     "gate.ended": "{lane} exited {status}{where}",
     "gate.stuck": "{lane} is {why}",
     "gate.screen-locked": "{lane} ended unmeasured behind a locked screen ({reading})",
-    "gate.system-crash": "{lane} at {commit} failed only because {process} crashed on the simulator {simulator}",
+    "gate.system-crash": "{lane} at {commit} failed only because {process} crashed on the {deviceKind} {device}",
     "batch.passed": "passed at {head}: {entries}",
     "batch.pushed": "pushed {head}: {entries}",
     "test.flaky": "flaky: {test} at {commit}",
@@ -166,6 +166,8 @@ def words(event):
     if event["kind"] == "entry.estimated":
         shown["estimate"] = f"in {event.get('low')}s to {event.get('high')}s, after {event.get('rounds')} rounds" \
             if "unknown" not in event else f"at an unknown time: {event['unknown']}"
+    # A journal written before vocaro/queuekeeper#648 names the device as a simulator alone.
+    if event["kind"] == "gate.system-crash": shown = plugins.with_device(shown) or shown
     said = KINDS.get(event["kind"], event["kind"]).format_map(Missing(shown))
     moment = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(event.get("time") or 0))
     return f"{moment} {said}"

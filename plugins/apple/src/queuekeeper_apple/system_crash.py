@@ -183,10 +183,16 @@ def other_report(process, udid, began, ended):
     return latest
 
 
+def device_keys(udid):
+    """The keys of a system crash that name the simulator udid."""
+    return {"device": udid, "deviceKind": "simulator", "simulator": udid}
+
+
 def crash(results, log, began, ended, read=None):
     """What corroborates that the failed run whose results folder is results, whose log is log and which ran from
     began to ended, epoch times, failed only for a simulator's system process that crashed, or None
-    (queuekeeper.plugins.SYSTEM_CRASHES): {"words", "process", "simulator", "report", "captured", "tests"}."""
+    (queuekeeper.plugins.SYSTEM_CRASHES): {"words", "process", "device", "deviceKind", "simulator", "report",
+    "captured", "tests"}, "simulator" repeating "device" for readers from before vocaro/queuekeeper#648."""
     failed = crashes_only(results, log)
     if not failed: return None
     reports, elsewhere = {}, {}
@@ -206,11 +212,11 @@ def crash(results, log, began, ended, read=None):
                  f"of another simulator {other}, whose crash report {path} from inside the run corroborates, while "
                  f"this simulator's {process} ran once since boot: that is the Mac's fault, not the commits' "
                  f"({ISSUE}, vocaro/queuekeeper#552)")
-        return {"words": words, "process": process, "simulator": udid, "report": str(path), "captured": at,
+        return {"words": words, "process": process, **device_keys(udid), "report": str(path), "captured": at,
                 "tests": tests, "otherSimulator": other}
     if elsewhere: reports.update({key_: (path, at) for key_, (path, at, _) in elsewhere.items()})
     (process, udid), (path, at) = min(reports.items(), key=lambda item: item[1][1])
     words = (f"{', '.join(tests)} failed only because the simulator {udid}'s {process} crashed, which its crash "
              f"report {path} from inside the run corroborates: that is the Mac's fault, not the commits' ({ISSUE})")
-    return {"words": words, "process": process, "simulator": udid, "report": str(path), "captured": at,
+    return {"words": words, "process": process, **device_keys(udid), "report": str(path), "captured": at,
             "tests": tests}

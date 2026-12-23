@@ -5,6 +5,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 import host_isolation  # noqa: F401 (keeps the tests off the real hosts)
 from host_isolation import stretched
-from queuekeeper import cli, lane_results, lane_report, merge_queue
+from queuekeeper import cli, lane_results, lane_report, merge_queue, plugins
 from queuekeeper.waiting import wait_until
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
@@ -186,19 +187,16 @@ class Parsing(unittest.TestCase):
                 "PASS iPhone-17-Pro: Executed 3 tests, 1 skipped in 40s\n")
         self.assert_counts(text, 3, 2, 1)
 
-    def test_the_kept_totals_count_both_devices_even_when_only_one_xctest_total_is_echoed(self):
-        iphone = "iPhone: 14 passed, 0 failed, 0 skipped, 0 expected failure, 0 unmeasured (xcodebuild status 0)"
-        ipad = "iPad: 13 passed, 1 failed, 0 skipped, 0 expected failure, 0 unmeasured (xcodebuild status 65)"
-        for raw in ("", "Test Suite 'All tests' passed at noon.\nExecuted 14 tests, with 0 failures\n",
-                    "PASS iPad: Executed 16 tests\n"):
-            with self.subTest(raw=raw):
-                counts = lane_report.counts(f"{raw}{iphone}\n{ipad}\n")
-                self.assertEqual((counts["passed"], counts["failed"], counts["ran"]), (27, 1, 28))
-        counts = lane_report.counts(
-            "iPad: 7 passed, 1 failed, 0 skipped, 0 expected failure, 0 unmeasured (xcodebuild status 65)\n"
-            "iPhone: 7 passed, 1 failed, 0 skipped, 0 expected failure, 0 unmeasured (xcodebuild status 65)\n"
-        )
-        self.assertEqual((counts["passed"], counts["failed"]), (14, 2))
+    def test_the_totals_lines_a_plugin_reads_stand_for_the_logs_count(self):
+        # The core knows no runner's totals line: a plugin gives its pattern (vocaro/queuekeeper#648).
+        total = (re.compile(r"^total (\d+)$", re.M),
+                 lambda match: {"passed": int(match[1]), "failed": 0, "skipped": 0, "unmeasured": 0})
+        log = "Executed 4 tests, with 0 failures (0 unexpected) in 0.1 (0.2) seconds\ntotal 5\ntotal 6\n"
+        with patch.object(plugins, "LOG_TOTALS", [total]):
+            self.assertEqual(lane_report.counts(log)["passed"], 11)
+            self.assertIn("total 5", lane_report.outcome_lines(log))
+        with patch.object(plugins, "LOG_TOTALS", []):
+            self.assertEqual(lane_report.counts(log)["passed"], 4)
 
     def test_a_shard_without_cleanup_or_counts_does_not_make_its_devices_zero_failures_known(self):
         log = ("FAIL iPad: Executed 8 tests in 2 shards; iPad-2's cleanup was not confirmed and "
@@ -557,29 +555,27 @@ class Summary(unittest.TestCase):
                                       "  failed: Pages/testTurn() at /P.swift:9",
                                       f"  details: {self.lane_dir / 'results/failures/one/failures.txt'}"])
 
-    def lines_of(self, log, status, records=None):
+    def lines_of(self, log, status, readers=()):
         directory = self.root / "dispatch"
-        (directory / "results").mkdir(parents=True)
+        (directory / "results").mkdir(parents=True, exist_ok=True)
         (directory / "run.log").write_text(log)
-        for name, tests in (records or {}).items():
-            kept = directory / "results/simulator-tests"
-            kept.mkdir(exist_ok=True)
-            (kept / f"{name}.json").write_text(json.dumps({"run": name, "tests": tests}))
         report = lane_report.Report()
         report.root, report.lane = self.root, "ui-tests"
-        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "worker")):
+        with patch.object(lane_report.remote, "dispatch", return_value=(directory, "worker")), \
+                patch.object(plugins, "KEPT_COUNTS", list(readers)):
             return report.lines(status, None)
 
-    def test_a_failed_ui_lane_whose_log_is_the_real_tail_counts_both_devices(self):
-        device = [{"test": f"T/test{n}()", "outcome": "failed" if n < 2 else "skipped" if n == 2 else "passed"}
-                  for n in range(10)]
-        lines = self.lines_of(REAL_TAIL, 1, {"iPhone-17-Pro": device, "iPad-Air-13-inch-M4": device})
-        self.assertEqual(lines[1], "  tests: 14 passed, 4 failed, 2 skipped, 0 unmeasured")
-
-    def test_a_passing_ui_lane_with_no_device_totals_in_its_log_counts_from_its_devices_results(self):
-        device = [{"test": f"T/test{n}()", "outcome": "passed"} for n in range(10)]
-        lines = self.lines_of("built\n", 0, {"iPhone-17-Pro": device, "iPad-Air": device})
-        self.assertEqual(lines[1], "  tests: 20 passed, 0 failed, 0 skipped, 0 unmeasured")
+    def test_a_lane_counts_what_its_plugins_read_in_its_kept_results(self):
+        # The core knows no kept file's layout: each plugin's reader counts its own (vocaro/queuekeeper#648).
+        def reader(**counts):
+            return lambda results: {"passed": 0, "failed": 0, "skipped": 0, "unmeasured": 0, **counts}
+        def broken(results): raise ValueError("unread")
+        for readers, said in (((reader(passed=14, failed=4, skipped=2),), "14 passed, 4 failed, 2 skipped, 0 unmeasured"),
+                              ((reader(passed=3), broken, lambda results: None, reader(unmeasured=1, passed=2)),
+                               "5 passed, 0 failed, 0 skipped, 1 unmeasured"),
+                              ((), "no test counts in its log")):
+            with self.subTest(said):
+                self.assertEqual(self.lines_of("built\n", 0, readers)[1], f"  tests: {said}")
 
     def test_a_failed_lane_does_not_say_0_failed_beside_the_tests_it_names(self):
         log = "Test Case '-[EPUBUITests.ReaderControlsTests testB]' failed (3.0 seconds).\nRan 3 tests in 0.1s\n\nOK\n"

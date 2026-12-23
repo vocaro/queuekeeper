@@ -1110,6 +1110,30 @@ sys.exit(65)
 """
 
 
+EMULATOR_CRASH = """from queuekeeper import plugins
+
+
+def crash(results, log, began, ended):
+    if "systemui died" not in log: return None
+    return {"words": "systemui crashed", "process": "systemui", "device": "emulator-5554", "deviceKind": "emulator",
+            "report": "tombstone", "captured": began, "tests": []}
+
+
+def register():
+    plugins.SYSTEM_CRASHES.append(crash)
+"""
+
+
+EMULATOR_LANE = """import os, sys
+from pathlib import Path
+base = Path(os.environ["QUEUEKEEPER_FIXTURE_BASE"])
+with (base / "gates").open("a") as counter: counter.write("x")
+if len((base / "gates").read_text()) == 1:
+    print("systemui died")
+    sys.exit(1)
+"""
+
+
 class SystemProcessCrash(Fixture):
     """The owner's decision on vocaro/queuekeeper#12: a gate lane whose only failures are a simulator's SpringBoard
     crash, corroborated by its crash report, gives no verdict and gates again once; a second such crash at the same
@@ -1143,6 +1167,7 @@ class SystemProcessCrash(Fixture):
         self.assertEqual((crash["lane"], crash["process"], crash["simulator"]),
                          ("gate", "SpringBoard", "6A1B2C3D-0000-4000-8000-00000000ABCD"))
         self.assertEqual(crash["report"], str(self.base / "reports" / "SpringBoard-1.ips"))
+        self.assertEqual((crash["device"], crash["deviceKind"]), ("6A1B2C3D-0000-4000-8000-00000000ABCD", "simulator"))
         self.assertIn("gates again once the Mac settles", said)
         self.assertEqual(len(self.crashes()), 1)
         self.assertEqual(agent_results.entry_result(mq.Queue(self.repo), entry)["systemCrashes"], [crash])
@@ -1158,7 +1183,55 @@ class SystemProcessCrash(Fixture):
         self.assertTrue(held.startswith("for a session, not the owner: gate failed at "), held)
         self.assertIn("a second time for that lane and commit", held)
         for report in ("SpringBoard-1.ips", "SpringBoard-2.ips"): self.assertIn(report, held)
+        with contextlib.redirect_stdout(io.StringIO()) as doctor:
+            self.assertEqual(mq.doctor(self.repo), 1)
+        self.assertIn("only because a simulator's system process crashed", doctor.getvalue())
         self.assertEqual(len(self.crashes()), 2)
+
+    def test_a_crash_from_another_platform_is_reported_and_counted(self):
+        # The crash of an emulator's process, as a plugin of another platform than Apple's would report it
+        # (vocaro/queuekeeper#648): the lane writes no result the Apple plugin keeps.
+        kit = self.base / "kit"
+        kit.mkdir()
+        (kit / "emulator_crash.py").write_text(EMULATOR_CRASH)
+        config = self.config()
+        config["plugins"] = [{"module": "emulator_crash", "path": str(kit)}]
+        config["lanes"]["gate"]["command"] = ["python3", "-c", EMULATOR_LANE]
+        self.publish(config)
+        self.commit("a", "a")
+        [identifier] = self.add("a")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.work()
+        entry = self.state(identifier)
+        self.assertEqual((self.gates(), entry["state"]), (2, "landed"), said.getvalue())
+        [crash] = entry["systemCrashes"]
+        self.assertEqual((crash["process"], crash["deviceKind"], crash["device"]),
+                         ("systemui", "emulator", "emulator-5554"))
+        self.assertNotIn("simulator", crash)
+        self.assertIn("because the emulator emulator-5554's systemui crashed", said.getvalue())
+        self.assertIn("systemui crashed on the emulator emulator-5554", mq.describe(entry))
+        [event] = self.crashes()
+        self.assertIn("crashed on the emulator emulator-5554", events.words(event))
+
+    def test_a_crash_kept_before_the_device_was_named_is_still_read(self):
+        # A receipt, a queue entry and a journal line from before vocaro/queuekeeper#648 name a simulator alone.
+        older = {"lane": "gate", "commit": "a" * 40, "process": "SpringBoard", "simulator": "OLD", "mac": "m",
+                 "report": "r.ips"}
+        receipt = {"systemCrash": older}
+        with patch.object(mq, "gate_fault_receipt", return_value=receipt):
+            found = mq.gate_system_crash(None, None, None, None)
+        self.assertEqual((found["device"], found["deviceKind"], found["simulator"]), ("OLD", "simulator", "OLD"))
+        self.assertIn("crashed on the simulator OLD", events.words({**older, "kind": "gate.system-crash", "time": 0}))
+        entry = {"id": "e", "state": "queued", "subject": "s", "systemCrashes": [older]}
+        self.assertIn("SpringBoard crashed on the simulator OLD on m", mq.describe(entry))
+
+    def test_a_crash_on_another_kind_of_device_is_read_and_one_that_names_none_is_not(self):
+        crash = {"process": "systemui", "device": "emulator-5554", "deviceKind": "emulator"}
+        for receipt, found in (({"systemCrash": crash}, crash), ({"systemCrash": {"process": "systemui"}}, None)):
+            with patch.object(mq, "gate_fault_receipt", return_value=receipt):
+                self.assertEqual(mq.gate_system_crash(None, None, None, None), found)
+        self.assertIn("crashed on the emulator emulator-5554",
+                      events.words({**crash, "kind": "gate.system-crash", "time": 0}))
 
     def test_a_crash_message_with_no_crash_report_stays_failed(self):
         identifier, said = self.gated("uncorroborated", "pass")
