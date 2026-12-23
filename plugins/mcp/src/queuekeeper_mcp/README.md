@@ -96,4 +96,5 @@ entry independently. Call `queue_wait` with the same ID to follow it again.
 
 ## Install it as a package
 
-`pip install plugins/mcp` installs a `queuekeeper-mcp` command that runs the same server.
+From the root of a Queuekeeper checkout, `pip install . plugins/mcp` installs a `queuekeeper-mcp`
+command that runs the same server. Name both: the package pins the core of its own release.

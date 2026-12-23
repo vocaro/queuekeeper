@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Cut a Queuekeeper release in two steps (vocaro/queuekeeper#348; the developer guide's "Cutting a release").
 
-    python3 tools/release.py check                 list the version fields and unlisted modules; exit 1 on any problem
-    python3 tools/release.py bump X.Y.Z            rewrite the version fields and cut the changelog on release-X.Y.Z
+    python3 tools/release.py check                 list the version references and unlisted modules; exit 1 on any problem
+    python3 tools/release.py bump X.Y.Z            rewrite the references and cut the changelog on release-X.Y.Z
     python3 tools/release.py publish X.Y.Z         draft the notes and print the tag and release commands
     python3 tools/release.py publish X.Y.Z --yes   ... and run them
 
 `bump` refuses a tree with any change or untracked file, a HEAD other than origin/main once origin is fetched, and a
-version no greater than the current one or one that a range between this repository's packages does not admit.
+version no greater than the current one.
 It also requires changes under Unreleased in CHANGELOG.md, and refuses a module inventory
 (tests/architecture/module_names.json) that holds a name the tree does not. In one commit on a new branch it moves the
 changelog's entries to a dated release section and lists each module the inventory lacks. It prints the names it listed,
 any name the previous release had that is gone, and the `qk land` command that lands the branch;
-it does not land by itself. `publish` runs only after that landing: it refuses unless every field at origin/main
+it does not land by itself. `publish` runs only after that landing: it refuses unless every reference at origin/main
 reads X.Y.Z, the changelog on origin/main has a nonempty section for that version, and tag vX.Y.Z does not exist.
 It drafts the release notes from that section, the install section of
 v1.0.0's notes with the new tag and the subjects of the commits since the previous tag other than the release's own bump
@@ -20,12 +20,13 @@ commit, to --notes (by default a file in the temporary folder), and keeps a note
 edit made after a dry run is what --yes publishes. Without --yes it runs nothing and prints the commands it would run;
 with --yes it refuses notes that still hold the placeholder summary (vocaro/queuekeeper#354).
 
-The references are the `version` fields of the core's pyproject.toml and of each plugins/*/pyproject.toml, which is
-all the version fields a release rewrites (vocaro/queuekeeper#350). `queuekeeper.__version__` and the MCP server read the core's field
-rather than storing a copy, and the packages here depend on each other by a compatible range such as
-`queuekeeper>=1.1,<3`, which a release within the major number leaves as it is. tests/core/test_release.py fails when
-the fields disagree, when a plugin appears that this script would not rewrite, when a package here pins another
-exactly or by a range that does not admit the version, or when Python source stores a version constant
+The references are the `version` fields of the core's pyproject.toml and of each plugins/*/pyproject.toml
+(vocaro/queuekeeper#350), and every dependency there on one of this repository's packages, which is an exact pin such as
+`queuekeeper==2.0.0` wherever it is listed: dependencies, optional dependencies or build requirements. The packages are
+released together and import each other's internals, so pip must refuse a set of two releases
+(vocaro/queuekeeper#646). `queuekeeper.__version__` and the MCP server read the core's field rather than storing a copy.
+tests/core/test_release.py fails when the references disagree, when a plugin appears that this script would not rewrite,
+when a package here depends on another by anything but an exact pin, or when Python source stores a version constant
 (`__version__ = "..."` or `VERSION = "..."`).
 """
 import argparse
@@ -48,8 +49,9 @@ CHANGELOG = "CHANGELOG.md"
 # Python sources searched for a stored version constant, which would be one more reference to rewrite.
 SOURCES = ("src/python", "plugins")
 CONSTANT = re.compile(r"""^(__version__|VERSION)\s*=\s*["']""", re.M)
-DEPENDENCY = re.compile(r"(queuekeeper[A-Za-z0-9_.-]*)\s*(.*)")
-CLAUSE = re.compile(r"\s*(>=|<=|!=|>|<)\s*(\d+(?:\.\d+)*)\s*")
+# A requirement on one of this repository's packages, and the one form of it: an exact pin, with extras or a marker.
+DEPENDENCY = re.compile(r"\s*(queuekeeper(?:[-_.][A-Za-z0-9_.-]*)?)(?![A-Za-z0-9])(.*)", re.I | re.S)
+PIN = re.compile(r"\s*(?:\[[^\]]*\]\s*)?==\s*(\d+\.\d+\.\d+)\s*(?:;.*)?", re.S)
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 TEMPLATE = "v1.0.0"  # The release whose notes hold the install section every release repeats.
 ISSUE = 348
@@ -133,28 +135,57 @@ def at(text, offset):
     return text.count("\n", 0, offset) + 1
 
 
-def numbers(version):
-    """A version as a tuple of numbers, padded with zeros to X.Y.Z so that 1.1 and 1.1.0 compare equal."""
-    parts = tuple(int(part) for part in version.split("."))
-    return parts + (0,) * (3 - len(parts))
+def canonical(name):
+    """A distribution's name as pip compares it."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def admits(clauses, version):
-    """Whether every (operator, bound) clause of a range admits version."""
-    wanted = numbers(version)
-    tests = {">=": wanted.__ge__, ">": wanted.__gt__, "<=": wanted.__le__, "<": wanted.__lt__, "!=": wanted.__ne__}
-    return all(tests[operator](numbers(bound)) for operator, bound in clauses)
+def requirements(data):
+    """Every requirement a parsed pyproject.toml lists: what it depends on, optionally or not, and builds with."""
+    project = data.get("project", {})
+    lists = [project.get("dependencies", []), *project.get("optional-dependencies", {}).values(),
+             data.get("build-system", {}).get("requires", [])]
+    return [entry for entries in lists for entry in entries]
 
 
-def pyproject(path, text, problems, ranges):
-    """The version reference in one pyproject.toml, checked against what tomllib reads there. Each dependency on a
-    queuekeeper package goes to ranges as (path, line, dependency, name, clauses), or to problems when it is exact or
-    a range this script cannot read."""
+def pins(path, text, data, problems):
+    """A version reference for each requirement on a queuekeeper package in one pyproject.toml, and the name each
+    names, as (reference, name); one that is not an exact pin, or whose text cannot be found, goes to problems."""
+    for key in ("dependencies", "optional-dependencies"):
+        if key in data.get("project", {}).get("dynamic", []):
+            problems.append(f"{path}: {key} is dynamic, so a release cannot rewrite the pins in it")
+    entries = [entry for entry in requirements(data) if DEPENDENCY.fullmatch(entry)]
+    found = []
+    for entry in dict.fromkeys(entries):
+        name, rest = DEPENDENCY.fullmatch(entry).groups()
+        name, pin = canonical(name), PIN.fullmatch(rest)
+        spans = [match.start(2) for match in re.finditer(rf"""(["'])({re.escape(entry)})\1""", text)]
+        line = at(text, spans[0]) if spans else "?"
+        if pin is None:
+            core = data.get("project", {}).get("version", "X.Y.Z")
+            problems.append(f"{path}:{line}: {entry!r} is not an exact pin; write it as {name}=={core}, which a release "
+                            "rewrites")
+            found.append((None, name, line))
+        elif len(spans) != entries.count(entry):
+            problems.append(f"{path}: cannot locate {entry!r} to rewrite; write it once, as a plain quoted string, for "
+                            "each list that holds it")
+        else:
+            for span in spans:
+                start = span + len(entry) - len(rest) + pin.start(1)
+                reference = Reference(path, at(text, start), f"pin {name}", pin.group(1), start, start + len(pin.group(1)))
+                found.append((reference, name, reference.line))
+    return found
+
+
+def pyproject(path, text, problems, named):
+    """The version references in one pyproject.toml, checked against what tomllib reads there: its version field and
+    its pins on queuekeeper packages. Each package it requires goes to named as (path, line, name)."""
     try:
-        project = tomllib.loads(text).get("project", {})
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         problems.append(f"{path} does not parse: {error}")
         return []
+    project = data.get("project", {})
     found = []
     version = re.search(r'^version\s*=\s*"([^"]*)"', text, re.M)
     if "version" not in project or version is None:
@@ -163,33 +194,23 @@ def pyproject(path, text, problems, ranges):
         problems.append(f"{path}: the version line does not hold the project version {project['version']}")
     else:
         found.append(Reference(path, at(text, version.start(1)), "version", version.group(1), version.start(1), version.end(1)))
-    dependencies = [d for d in project.get("dependencies", []) if DEPENDENCY.fullmatch(d)]
-    for dependency in dependencies:
-        name, spec = DEPENDENCY.fullmatch(dependency).groups()
-        offset = text.find(f'"{dependency}"')
-        line = at(text, offset) if offset >= 0 else "?"
-        clauses = [CLAUSE.fullmatch(part) for part in spec.split(",")] if spec.strip() else []
-        if "==" in spec:
-            problems.append(f"{path}:{line}: {dependency!r} pins {name} exactly; depend on it by a range such as "
-                            f"{name}>=X.Y,<X+1, which a release within the major number leaves as it is")
-        elif not all(clauses):
-            problems.append(f"{path}:{line}: {dependency!r} is not a range of >=, >, <=, < and != on numbered "
-                            "versions, which tools/release.py checks")
-        else:
-            ranges.append((path, line, dependency, name, [clause.groups() for clause in clauses]))
-    if path != CORE and not any(DEPENDENCY.fullmatch(d).group(1) == "queuekeeper" for d in dependencies):
+    for reference, name, line in pins(path, text, data, problems):
+        named.append((path, line, name))
+        if reference: found.append(reference)
+    core = (DEPENDENCY.fullmatch(entry) for entry in project.get("dependencies", []))
+    if path != CORE and not any(match and canonical(match.group(1)) == "queuekeeper" for match in core):
         problems.append(f"{path} does not depend on the core (queuekeeper)")
     return found
 
 
-def survey(tree, release=None):
+def survey(tree):
     """Every version reference in tree, and each problem that keeps them from being one release: a disagreement, a
-    plugin with no version to rewrite, a dependency between the packages here that is exact or does not admit release
-    (by default the core's version), or a stored version constant."""
-    problems, found, ranges = [], [], []
+    plugin with no version to rewrite, a dependency between the packages here that is not an exact pin, or a stored
+    version constant."""
+    problems, found, named = [], [], []
     text = tree.read(CORE)
     if text is None: problems.append(f"{CORE} is missing")
-    else: found += pyproject(CORE, text, problems, ranges)
+    else: found += pyproject(CORE, text, problems, named)
     names = {"queuekeeper"}
     for plugin in tree.plugins():
         path = f"plugins/{plugin}/pyproject.toml"
@@ -197,16 +218,13 @@ def survey(tree, release=None):
         if text is None:
             problems.append(f"plugins/{plugin} has no pyproject.toml, so its version is not covered")
             continue
-        found += pyproject(path, text, problems, ranges)
-        try: names.add(tomllib.loads(text).get("project", {}).get("name", ""))
+        found += pyproject(path, text, problems, named)
+        try: names.add(canonical(tomllib.loads(text).get("project", {}).get("name", "")))
         except tomllib.TOMLDecodeError: pass
     core = next((r.value for r in found if r.path == CORE and r.label == "version"), None)
-    release = release or core
-    for path, line, dependency, name, clauses in ranges:
+    for path, line, name in named:
         if name not in names:
             problems.append(f"{path}:{line}: depends on {name}, which is no package here")
-        elif release is not None and VERSION.fullmatch(release) and not admits(clauses, release):
-            problems.append(f"{path}:{line}: {dependency!r} does not admit {release}")
     for path in tree.python():
         text = tree.read(path) or ""
         for match in CONSTANT.finditer(text):
@@ -301,10 +319,6 @@ def bump(root, version, out=sys.stdout):
     old, references = current(WorkingTree(root))
     if wanted <= parse(old):
         raise Refused(f"{version} is not greater than the current version {old}")
-    _, narrow = survey(WorkingTree(root), version)
-    if narrow:
-        raise Refused(f"a dependency between the packages here does not admit {version}; widen it first:\n"
-                      + "\n".join(f"  {p}" for p in narrow))
     present, names = inventory(WorkingTree(root))
     gone = module_inventory.differences(present, names["modules"], names["forwarded"])
     if gone:
@@ -330,7 +344,7 @@ def bump(root, version, out=sys.stdout):
     now, _ = current(WorkingTree(root))
     assert now == version, now
     git(root, "commit", "-q", "-a", "-m", f"{BUMP.format(version=version)}\n\nRefs #{ISSUE}")
-    print(f"Rewrote {len(references)} version fields from {old} to {version} and updated the changelog on {branch}.", file=out)
+    print(f"Rewrote {len(references)} version references from {old} to {version} and updated the changelog on {branch}.", file=out)
     if added:
         print(f"Listed {len(added)} new module names in {module_inventory.NAMES}, which releases them:", file=out)
         for name in added: print(f"  {name}", file=out)
@@ -444,8 +458,8 @@ def check(root, out=sys.stdout):
 def main(argv=None, root=ROOT, out=sys.stdout):
     parser = argparse.ArgumentParser(prog="tools/release.py", description=__doc__.split("\n\n")[0])
     steps = parser.add_subparsers(dest="step", required=True)
-    steps.add_parser("check", help="list every version field and each problem")
-    step = steps.add_parser("bump", help="cut the changelog and commit the version fields on release-X.Y.Z")
+    steps.add_parser("check", help="list every version reference and each problem")
+    step = steps.add_parser("bump", help="cut the changelog and commit the version references on release-X.Y.Z")
     step.add_argument("version")
     step = steps.add_parser("publish", help="tag the landed bump and create its GitHub release")
     step.add_argument("version")

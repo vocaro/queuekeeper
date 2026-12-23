@@ -6,7 +6,7 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -59,10 +59,12 @@ def write(root, path, text):
     file.write_text(text)
 
 
-def pyproject(name, version, *pins):
-    dependencies = ", ".join(f'"{pin}"' for pin in pins)
-    return (f'[build-system]\nrequires = ["setuptools>=68"]\nbuild-backend = "setuptools.build_meta"\n\n[project]\nname = "{name}"\nversion = "{version}"\n'
-            f'requires-python = ">=3.14"\ndependencies = [{dependencies}]\n')
+def pyproject(name, version, *pins, optional=(), build=()):
+    def listed(entries):
+        return ", ".join(f'"{entry}"' for entry in entries)
+    return (f'[build-system]\nrequires = [{listed(["setuptools>=68", *build])}]\nbuild-backend = "setuptools.build_meta"\n\n'
+            f'[project]\nname = "{name}"\nversion = "{version}"\nrequires-python = ">=3.14"\ndependencies = [{listed(pins)}]\n'
+            + (f'\n[project.optional-dependencies]\nextra = [{listed(optional)}]\n' if optional else ""))
 
 
 NAMES = "tests/architecture/module_names.json"
@@ -73,16 +75,18 @@ def names(*modules):
 
 
 def tree(root, version="1.0.0"):
-    """A checkout with each kind of reference the real one has, all reading version, and the ranges between its
-    packages, which admit it."""
+    """A checkout with each kind of reference a release rewrites, all reading version: the version fields, and the
+    exact pins between its packages among dependencies, optional dependencies and build requirements."""
     write(root, "pyproject.toml", pyproject("queuekeeper", version))
     write(root, "src/python/queuekeeper/__init__.py", '"""Queuekeeper."""\n\n__version__ = _version()\n')
     write(root, "plugins/mcp/src/queuekeeper_mcp/server.py",
           'NAME = "queuekeeper"\nVERSION = core_version()\nPROTOCOL_VERSIONS = ("2025-06-18",)\n')
-    write(root, "plugins/mcp/pyproject.toml", pyproject("queuekeeper-mcp", version, "queuekeeper>=1.0,<2"))
-    write(root, "plugins/mobile/pyproject.toml", pyproject("queuekeeper-mobile", version, "queuekeeper >= 1.0, < 2"))
-    write(root, "plugins/apple/pyproject.toml", pyproject("queuekeeper-apple", version, "queuekeeper>=1.0,<2",
-                                                          "queuekeeper-mobile>=1.0,<2"))
+    write(root, "plugins/mcp/pyproject.toml", pyproject("queuekeeper-mcp", version, f"queuekeeper=={version}",
+                                                        optional=[f"queuekeeper-apple=={version}"]))
+    write(root, "plugins/mobile/pyproject.toml", pyproject("queuekeeper-mobile", version, f"queuekeeper == {version}"))
+    write(root, "plugins/apple/pyproject.toml", pyproject("queuekeeper-apple", version, f"queuekeeper=={version}",
+                                                          f"queuekeeper-mobile=={version}",
+                                                          build=[f"queuekeeper=={version}"]))
     write(root, "plugins/apple/src/queuekeeper_apple/shards.py", 'EVENT_STREAM_VERSION = "0"\n')
     write(root, "queuekeeper-workspace.json", json.dumps({"queuekeeper_apple": {"source": "plugins/apple/src"},
                                                           "queuekeeper_mcp": {"source": "plugins/mcp/src"}}))
@@ -93,13 +97,15 @@ class VersionsAgree(unittest.TestCase):
     def test_every_version_reference_in_this_checkout_agrees(self):
         found, problems = release.survey(release.WorkingTree(ROOT))
         self.assertEqual(problems, [])
-        # The references are the version fields alone: the core's and one for each plugin.
         components = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
-        self.assertCountEqual([(r.path, r.label) for r in found],
-                              [(path, "version") for path in boundaries.pyprojects(components)])
+        self.assertCountEqual([r.path for r in found if r.label == "version"], boundaries.pyprojects(components))
+        # Each plugin pins the core and every plugin its component requires, so a release rewrites those too.
+        pinned = [(f"{PurePosixPath(item['source']).parent}/pyproject.toml", f"pin {name.replace('_', '-')}")
+                  for item in components.values() for name in ["queuekeeper", *item["requires"]]]
+        self.assertCountEqual([(r.path, r.label) for r in found if r.label != "version"], pinned)
         # The core's version is what its pyproject.toml says, read without package metadata.
         import queuekeeper
-        self.assertEqual(found[0].value, queuekeeper.__version__)
+        self.assertEqual({r.value for r in found}, {queuekeeper.__version__})
         with open(ROOT / "pyproject.toml", "rb") as file:
             self.assertEqual(tomllib.load(file)["project"]["version"], queuekeeper.__version__)
 
@@ -109,30 +115,48 @@ class VersionsAgree(unittest.TestCase):
             tree(root)
             self.assertEqual(release.survey(release.WorkingTree(root))[1], [])
             write(root, "plugins/mobile/pyproject.toml",
-                  pyproject("queuekeeper-mobile", "1.0.1", "queuekeeper>=1.0,<2"))
+                  pyproject("queuekeeper-mobile", "1.0.1", "queuekeeper==1.0.0"))
             write(root, "plugins/apple/pyproject.toml",
-                  pyproject("queuekeeper-apple", "1.0.0", "queuekeeper==1.0.0", "queuekeeper-mobile>=1.1,<2"))
+                  pyproject("queuekeeper-apple", "1.0.0", "queuekeeper>=1.0,<2", "queuekeeper-mobile==0.9.0"))
             write(root, "plugins/mcp/src/queuekeeper_mcp/server.py", 'VERSION = "1.0.0"\n')
             write(root, "plugins/stray/README.md", "No pyproject.\n")
+            # A plugin added later is held to the same, whatever the list and however the name is written.
             write(root, "plugins/loose/pyproject.toml",
-                  pyproject("queuekeeper-loose", "1.0.0", "queuekeeper-gone>=1.0,<2", "queuekeeper-mobile~=1.0"))
+                  pyproject("queuekeeper-loose", "1.0.0", "queuekeeper-gone==1.0.0", "Queuekeeper_Mobile~=1.0",
+                            optional=["queuekeeper-mcp>=1.0"], build=["queuekeeper"]))
             write(root, "plugins/loose/src/queuekeeper_loose/__init__.py", '__version__ = "1.0.0"\n')
             found, problems = release.survey(release.WorkingTree(root))
+            exact = "is not an exact pin; write it as {}==1.0.0, which a release rewrites"
             self.assertEqual(problems, [
-                "plugins/apple/pyproject.toml:9: 'queuekeeper==1.0.0' pins queuekeeper exactly; depend on it by a "
-                "range such as queuekeeper>=X.Y,<X+1, which a release within the major number leaves as it is",
-                "plugins/loose/pyproject.toml:9: 'queuekeeper-mobile~=1.0' is not a range of >=, >, <=, < and != on "
-                "numbered versions, which tools/release.py checks",
+                "plugins/apple/pyproject.toml:9: 'queuekeeper>=1.0,<2' " + exact.format("queuekeeper"),
+                "plugins/loose/pyproject.toml:9: 'Queuekeeper_Mobile~=1.0' " + exact.format("queuekeeper-mobile"),
+                "plugins/loose/pyproject.toml:12: 'queuekeeper-mcp>=1.0' " + exact.format("queuekeeper-mcp"),
+                "plugins/loose/pyproject.toml:2: 'queuekeeper' " + exact.format("queuekeeper"),
                 "plugins/loose/pyproject.toml does not depend on the core (queuekeeper)",
                 "plugins/stray has no pyproject.toml, so its version is not covered",
-                "plugins/apple/pyproject.toml:9: 'queuekeeper-mobile>=1.1,<2' does not admit 1.0.0",
                 "plugins/loose/pyproject.toml:9: depends on queuekeeper-gone, which is no package here",
                 "plugins/loose/src/queuekeeper_loose/__init__.py:1: __version__ stores a version that a release would "
                 "have to rewrite; read queuekeeper.__version__, which the core's pyproject.toml gives",
                 "plugins/mcp/src/queuekeeper_mcp/server.py:1: VERSION stores a version that a release would have to "
                 "rewrite; read queuekeeper.__version__, which the core's pyproject.toml gives",
+                "plugins/apple/pyproject.toml:9: pin queuekeeper-mobile reads 0.9.0, not 1.0.0",
                 "plugins/mobile/pyproject.toml:7: version reads 1.0.1, not 1.0.0"])
-            self.assertEqual(len(found), 5)
+
+    def test_dependencies_a_release_could_not_read_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree(root)
+            text = pyproject("queuekeeper-mobile", "1.0.0", "queuekeeper==1.0.0")
+            write(root, "plugins/mobile/pyproject.toml",
+                  text.replace('requires-python', 'dynamic = ["optional-dependencies"]\nrequires-python'))
+            self.assertEqual(release.survey(release.WorkingTree(root))[1], [
+                "plugins/mobile/pyproject.toml: optional-dependencies is dynamic, so a release cannot rewrite the pins "
+                "in it"])
+            # A pin written so that its text cannot be found is not silently left behind.
+            write(root, "plugins/mobile/pyproject.toml", text.replace('"queuekeeper==', '"queue\\u006beeper=='))
+            self.assertEqual(release.survey(release.WorkingTree(root))[1], [
+                "plugins/mobile/pyproject.toml: cannot locate 'queuekeeper==1.0.0' to rewrite; write it once, as a "
+                "plain quoted string, for each list that holds it"])
 
     def test_the_core_stores_no_version_of_its_own(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -306,14 +330,17 @@ class Bump(Repository):
         found, problems = release.survey(release.WorkingTree(self.repo))
         self.assertEqual(problems, [])
         self.assertEqual({r.value for r in found}, {"1.1.0"})
-        self.assertEqual(len(found), 4)
+        self.assertEqual(len(found), 10)
         changelog = (self.repo / "CHANGELOG.md").read_text()
         self.assertRegex(changelog, r"## Unreleased\n\n## 1\.1\.0 - \d{4}-\d{2}-\d{2}\n")
         self.assertEqual(changelog.split("\n", 5)[5], CHANGELOG.split("\n", 3)[3])
         self.assertEqual(self.git(self.repo, "diff", "--stat", "HEAD~1", "HEAD", "--", "src", "plugins/mcp/src"), "")
-        # The ranges between the packages stay as they were.
-        self.assertIn('"queuekeeper>=1.0,<2", "queuekeeper-mobile>=1.0,<2"',
-                      (self.repo / "plugins/apple/pyproject.toml").read_text())
+        # The pins between the packages move with the version, wherever they are, and nothing else does.
+        apple = (self.repo / "plugins/apple/pyproject.toml").read_text()
+        self.assertEqual(apple, pyproject("queuekeeper-apple", "1.1.0", "queuekeeper==1.1.0", "queuekeeper-mobile==1.1.0",
+                                          build=["queuekeeper==1.1.0"]))
+        self.assertIn('extra = ["queuekeeper-apple==1.1.0"]', (self.repo / "plugins/mcp/pyproject.toml").read_text())
+        self.assertIn('"queuekeeper == 1.1.0"', (self.repo / "plugins/mobile/pyproject.toml").read_text())
         self.assertIn('EVENT_STREAM_VERSION = "0"', (self.repo / "plugins/apple/src/queuekeeper_apple/shards.py").read_text())
         self.assertIn("python3 scripts/qk land --wait --json", out)
         # It lands nothing by itself.
@@ -354,17 +381,16 @@ class Bump(Repository):
         self.assertEqual(self.git(self.repo, "branch", "--list", "release-*"), "")
 
     def test_it_refuses_references_that_already_disagree(self):
-        write(self.repo, "plugins/mobile/pyproject.toml", pyproject("queuekeeper-mobile", "1.0.0", "queuekeeper==1.0.0"))
-        self.git(self.repo, "commit", "-qam", "Stray pin")
+        write(self.repo, "plugins/mobile/pyproject.toml", pyproject("queuekeeper-mobile", "1.0.0", "queuekeeper>=1.0,<2"))
+        self.git(self.repo, "commit", "-qam", "Stray range")
         self.git(self.repo, "push", "-q", "origin", "HEAD:main")
         err = self.refused("the version references disagree", "bump", "1.1.0")
-        self.assertIn("plugins/mobile/pyproject.toml:9: 'queuekeeper==1.0.0' pins queuekeeper exactly", err)
+        self.assertIn("plugins/mobile/pyproject.toml:9: 'queuekeeper>=1.0,<2' is not an exact pin", err)
 
-    def test_it_refuses_a_version_a_range_between_the_packages_does_not_admit(self):
-        err = self.refused("does not admit 2.0.0; widen it first", "bump", "2.0.0")
-        self.assertIn("plugins/apple/pyproject.toml:9: 'queuekeeper-mobile>=1.0,<2' does not admit 2.0.0", err)
-        self.assertEqual(self.git(self.repo, "branch", "--list", "release-*"), "")
-        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+    def test_a_new_major_version_needs_no_change_first(self):
+        status, _, err = self.step("bump", "2.0.0")
+        self.assertEqual(status, 0, err)
+        self.assertEqual({r.value for r in release.survey(release.WorkingTree(self.repo))[0]}, {"2.0.0"})
 
     def test_it_refuses_a_release_branch_that_exists(self):
         self.git(self.repo, "branch", "release-1.1.0")
@@ -481,6 +507,16 @@ Follow the [guide](https://github.com/vocaro/queuekeeper/blob/v1.1.0/README.md#g
         self.git(other, "tag", "-a", "v1.1.0", "-m", "Elsewhere")
         self.git(other, "push", "-q", "origin", "v1.1.0")
         self.refused("tag v1.1.0 already exists", "publish", "1.1.0", "--notes", str(self.notes))
+
+    def test_it_refuses_a_landed_pin_that_the_bump_missed(self):
+        self.land()
+        write(self.repo, "plugins/late/pyproject.toml", pyproject("queuekeeper-late", "1.1.0", "queuekeeper==1.0.0"))
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "-qm", "Add a plugin")
+        self.git(self.repo, "push", "-q", "origin", "HEAD:main")
+        err = self.refused("does not hold the bump to 1.1.0", "publish", "1.1.0", "--notes", str(self.notes))
+        self.assertIn("plugins/late/pyproject.toml:9: pin queuekeeper reads 1.0.0, not 1.1.0", err)
+        self.assertFalse(self.notes.exists())
 
     def test_it_refuses_a_version_other_than_the_landed_one_or_not_x_y_z(self):
         self.land()
