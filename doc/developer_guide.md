@@ -62,7 +62,8 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/worktree_ownership.py` | Records of who made each scratch worktree, and recovery of one its maker left |
 | `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac, and the commands that read its logs and print them |
 | `src/python/queuekeeper/admission_reporting.py` | What the admission log and capacity readings say: the text of `qk admissions` and `qk admissions usage` ([reporting](#reporting-on-the-admission-log)) |
-| `src/python/queuekeeper/remote.py` | The sending side of work on another Mac: placement and dispatch |
+| `src/python/queuekeeper/remote.py` | The sending side of work on another Mac: surveys, offers and dispatch |
+| `src/python/queuekeeper/placement.py` | Which Macs may take work and in what order, [from readings alone](#what-decides-and-what-reaches-the-macs) |
 | `src/python/queuekeeper/offload_host.py` | The standalone receiver of that work, run by the other Mac's system Python before any checkout: it imports nothing from the toolkit ([the build farm inside](#the-build-farm-inside)) |
 | `src/python/queuekeeper/isolated_execution.py`, `isolated_transport.py`, `isolated_wire.py` | Isolated work: dispatch to the trusted receiver on the physical Mac, and the guest bootstrap ([execution](#isolated-workload-execution)) |
 | `src/python/queuekeeper/environment_attempts.py` | The host-owned lifecycle of each isolated attempt ([recovery](#environment-attempt-recovery)) |
@@ -2616,6 +2617,28 @@ same test.
 A reading spans about 15 seconds and a gate's load dips between phases, so several placements can
 pick the same quiet Mac. That, and work leaving a warm checkout for a little more headroom, are
 accepted costs of placing by headroom.
+
+### What decides and what reaches the Macs
+
+`placement.py` decides; `remote.py` collects and acts. `placement` is given each Mac's reading (the
+`offload_host.capacity` dict above, or why it could not be taken), the farm's records and what the
+work needs. It answers whether each Mac takes the work (`unfit`), has room now (`spare`) and how the
+Macs with room rank (`most_headroom`). `remote` keeps the surveys, reachability probes, toolchain
+checks, registry reads, offers, retries, reservations, transfer and dispatch, and `Offer` surveys
+afresh for each offer, so a decision is never a reservation: the chosen Mac's admission decides.
+
+| | Ordinary: `Ranking`, `retry_choice`, `waiting_choice` | Isolated: `isolated` |
+|---|---|---|
+| Judged by | `spare` | the registered environment (`remote.environment_candidate`, passed in), then `spare` |
+| A Mac with no room | still offered the work when none has room | only waited for |
+| A Mac that cannot be read | a failure the offer reports, never ranked | waited for |
+| Across Macs | each judged alone | conflicting verified contracts refuse every Mac |
+
+Both rank the Macs with room by one rule, in the farm's order between equals, with this Mac after
+the farm's. `remote.spare`, `remote.unfit` and the other names that moved stay in `remote`; change the
+rules in `placement`. To review a ranking change, give its functions saved readings, as
+`tests/core/test_placement.py` does. `tests/architecture/test_placement.py` lists all that
+`placement` may import, so that it cannot reach SSH, a transfer, a slot or a probe.
 
 ### Offers and waits
 
