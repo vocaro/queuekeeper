@@ -97,8 +97,8 @@ class PartRecord:
     """The lane-result record of one part, written incomplete as soon as it is made and again with each thing the
     part says. Outside a lane, or with a toolkit that has no records, it writes nothing. A write that fails is said
     and changes nothing else: an unfinished record left behind keeps the run from passing."""
-    def __init__(self, producer, part, say, *, repeats=None):
-        self.producer, self.part, self.say, self.repeats = producer, part, say, repeats
+    def __init__(self, producer, part, say, *, repeats=None, apart=False):
+        self.producer, self.part, self.say, self.repeats, self.apart = producer, part, say, repeats, apart
         self.tested, self.why, self.echoed = None, None, []
         self.write()
 
@@ -122,7 +122,9 @@ class PartRecord:
                 unmeasured_tests=tested.unmeasured, artifacts=tested.artifacts,
                 # A line is taken out of the log only when the record counts what it says.
                 echoed=self.echoed if tested.counts is not None else (),
-                repeats=self.repeats, incomplete_because=why)
+                repeats=self.repeats, incomplete_because=why,
+                # An older toolkit has no such field.
+                **({"counted_apart": True} if self.apart else {}))
         except (OSError, ValueError) as error:
             self.say(f"queuekeeper: {self.part}'s lane result record was not written: {error}")
 

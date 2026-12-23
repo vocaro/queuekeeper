@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import lane_report, lane_results, waiting
+from queuekeeper import count_history, lane_record, lane_report, lane_results, waiting
 from queuekeeper_mobile import devices
 from queuekeeper_apple.simulators import matrix
 import host_isolation
@@ -2468,6 +2468,226 @@ class SimulatorMatrixTests(unittest.TestCase):
         # A selector naming a suite or a bundle is well formed: only the listing says how many tests it holds.
         status, output = self.run_matrix("--shards", "2", "--", "-only-testing:T/A", FAKE_TESTS=json.dumps(self.SHARDED))
         self.assertNotIn("cannot count the tests", output)
+
+    OWN = ["T/A/testA()", "T/A/testB()", "T/B/testC()", "T/C/testD()", "T/D/testE()"]
+    IPAD_TYPE = "iPad-Air-13-inch-M4"
+
+    def selections(self, enumerating=False):
+        """{device type: [the -only-testing and -skip-testing arguments of each of its test runs]}, or of its listings."""
+        found, types = {}, self.devices_by_udid()
+        for call in self.calls():
+            if call[0] == "test-without-building" and ("-enumerate-tests" in call) == enumerating:
+                kind = types[call[call.index("-destination") + 1].split("id=")[1]]
+                found.setdefault(kind, []).append([word for word in call if selecting_argument(word)])
+        return found
+
+    def own(self, *arguments):
+        return [word for argument in arguments for word in ("--device-test-arg", f"{self.IPAD_TYPE}={argument}")]
+
+    def test_a_device_skips_or_selects_tests_of_its_own_in_the_same_run_of_one_build(self):
+        cases = ((["-skip-testing:T/A"], ["-skip-testing:T/D"], 4, 2, ["-skip-testing:T/D", "-skip-testing:T/A"]),
+                 # Its own -only-testing takes the place of the shared one, so that it can narrow it as well as add to it.
+                 (["-only-testing:T/A"], ["-only-testing:T/A", "-only-testing:T/B", "-skip-testing:T/D"], 3, 2,
+                  ["-skip-testing:T/D", "-only-testing:T/A"]),
+                 (["-only-testing:T/C"], ["-only-testing:T/B"], 1, 1, ["-only-testing:T/C"]),
+                 # A skip wins over a selection, whichever of the two gives it.
+                 (["-only-testing:T/A", "-only-testing:T/D"], ["-skip-testing:T/D"], 4, 2,
+                  ["-skip-testing:T/D", "-only-testing:T/A", "-only-testing:T/D"]))
+        for own, shared, iphone, ipad, expected in cases:
+            with self.subTest(own=own, shared=shared):
+                status, output = self.run_matrix(*self.own(*own), "--", *shared, FAKE_TESTS=json.dumps(self.OWN))
+                self.assertEqual(status, 0, output)
+                self.assertEqual(len(self.build_calls()), 1)
+                self.assertEqual(self.selections(), {"iPhone-17-Pro": [shared], self.IPAD_TYPE: [expected]})
+                self.assertIn(f"PASS iPhone-17-Pro: Executed {iphone} tests", output)
+                self.assertIn(f"PASS {self.IPAD_TYPE}: Executed {ipad} tests", output)
+                self.assertIn(f"RAN iPhone-17-Pro, by the shared selection: {iphone} passed", output)
+                self.assertIn(f"RAN {self.IPAD_TYPE}, by its own selection: {ipad} passed", output)
+                # Said again for a reader, and still counted once.
+                self.assertEqual(lane_results.executed_tests(output), iphone + ipad, output)
+                self.assert_every_device_returned()
+                (self.state / "xcodebuild.log").unlink()
+
+    def test_without_a_selection_of_its_own_no_device_and_no_record_changes(self):
+        results = self.root / "lane-results"
+        status, output = self.run_matrix("--", "-skip-testing:T/D", FAKE_TESTS=json.dumps(self.OWN),
+                                         QUEUEKEEPER_RESULTS_DIR=str(results))
+        self.assertEqual(status, 0, output)
+        self.assertNotIn("SELECTION", output)
+        self.assertNotIn("RAN ", output)
+        for path in results.rglob("*.json"):
+            self.assertNotIn("countedApart", path.read_text())
+            self.assertNotIn("deviceTestArguments", path.read_text())
+        measured = lane_record.measure(output, results)
+        self.assertEqual(count_history.measured(measured), {"executed": 8, "skipped": 0})
+
+    def test_the_records_say_what_each_device_ran_and_ask_for_a_count_of_its_own(self):
+        results = self.root / "lane-results"
+        status, output = self.run_matrix(*self.own("-skip-testing:T/A"), FAKE_TESTS=json.dumps(self.OWN),
+                                         QUEUEKEEPER_RESULTS_DIR=str(results))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(count_history.measured(lane_record.measure(output, results)),
+                         {"executed": 8, "skipped": 0, "parts": {"iPhone-17-Pro": {"executed": 5, "skipped": 0},
+                                                                 self.IPAD_TYPE: {"executed": 3, "skipped": 0}}})
+        kept = {path.stem: json.loads(path.read_text()) for path in (results / "simulator-tests").glob("*.json")}
+        self.assertEqual(kept[self.IPAD_TYPE]["deviceTestArguments"], ["-skip-testing:T/A"])
+        self.assertNotIn("deviceTestArguments", kept["iPhone-17-Pro"])
+
+    def test_a_list_of_well_over_a_hundred_skips_is_taken_whole_and_said_as_a_number(self):
+        tests = [f"T/Suite{number}/test()" for number in range(160)]
+        skips = [f"-skip-testing:T/Suite{number}" for number in range(150)]
+        status, output = self.run_matrix("--shards", "2", *self.own(*skips), FAKE_TESTS=json.dumps(tests))
+        self.assertEqual(status, 0, output)
+        self.assertIn(f"PASS {self.IPAD_TYPE}: Executed 10 tests in 2 shards", output)
+        self.assertIn("PASS iPhone-17-Pro: Executed 160 tests in 2 shards", output)
+        self.assertIn(f"SELECTION {self.IPAD_TYPE}: 0 -only-testing and 150 -skip-testing arguments of its own", output)
+        self.assertNotIn("T/Suite7", output)
+
+    def test_shards_list_and_pack_each_devices_own_selection(self):
+        status, output = self.run_matrix("--shards", "2", *self.own("-skip-testing:T/A", "-skip-testing:T/B"),
+                                         "--", "-skip-testing:T/none", FAKE_TESTS=json.dumps(self.OWN))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(len(self.build_calls()), 1)
+        self.assertEqual(self.selections(enumerating=True), {
+            "iPhone-17-Pro": [["-skip-testing:T/none"]],
+            self.IPAD_TYPE: [["-skip-testing:T/none", "-skip-testing:T/A", "-skip-testing:T/B"]]})
+        shares = {kind: sorted(word for run in runs for word in run if word.startswith("-only-testing"))
+                  for kind, runs in self.selections().items()}
+        self.assertEqual(shares, {"iPhone-17-Pro": [f"-only-testing:T/{name}" for name in "ABCD"],
+                                  self.IPAD_TYPE: ["-only-testing:T/C", "-only-testing:T/D"]})
+        for run in self.selections()[self.IPAD_TYPE]: self.assertIn("-skip-testing:T/A", run)
+        for run in self.selections()["iPhone-17-Pro"]: self.assertNotIn("-skip-testing:T/A", run)
+        self.assertIn("LISTED 5 tests to share among 2 members of iPhone-17-Pro;", output)
+        self.assertIn(f"LISTED 2 tests to share among 2 members of {self.IPAD_TYPE};", output)
+        self.assertIn("PASS iPhone-17-Pro: Executed 5 tests in 2 shards", output)
+        self.assertIn(f"PASS {self.IPAD_TYPE}: Executed 2 tests in 2 shards", output)
+        logs = self.root / ".build/simulator-tests/logs"
+        self.assertEqual(sorted(json.loads(path.read_text())["count"] for path in (logs / "shard-listings").glob("*.json")),
+                         [2, 5])
+        self.assertFalse(list(logs.glob("enumerate*.derived")) + list(logs.glob("enumerate*.xcresult")))
+        self.assert_every_device_returned()
+
+    def test_one_devices_short_or_empty_listing_leaves_the_others_to_run_and_never_passes(self):
+        # vocaro/queuekeeper#504 and #508, for one device's own selection.
+        for own, expected, line in (
+                (["-only-testing:T/B"], lane_results.UNMEASURED, "the listing holds 1 tests, fewer than the 2 shards"),
+                (["-only-testing:T/A"], lane_results.UNMEASURED, "had no tests to run"),
+                (["-only-testing:T/Gone"], 1, "no tests were listed")):
+            with self.subTest(own=own):
+                status, output = self.run_matrix("--shards", "2", *self.own(*own), FAKE_TESTS=json.dumps(self.OWN))
+                self.assertEqual(status, expected, output)
+                self.assertIn(line, output)
+                self.assertIn("PASS iPhone-17-Pro: Executed 5 tests in 2 shards", output)
+                self.assertNotIn(f"PASS {self.IPAD_TYPE}", output)
+                self.assertFalse(list((self.root / ".build/simulator-tests/logs/shard-listings").glob("*.json")))
+                self.assert_every_device_returned()
+
+    def test_a_listing_that_shrank_is_held_to_the_same_selections_reference(self):
+        tests = [f"T/Suite{number}/test()" for number in range(12)]
+        own = self.own("-skip-testing:T/Suite0")
+        status, output = self.run_matrix("--shards", "2", *own, FAKE_TESTS=json.dumps(tests))
+        self.assertEqual(status, 0, output)
+        status, output = self.run_matrix("--shards", "2", *own, FAKE_TESTS=json.dumps(tests[:4]))
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertIn("the listing holds 4 tests, less than half of the 12 listed", output)
+        self.assertIn("the listing holds 3 tests, less than half of the 11 listed", output)
+
+    def test_a_partly_run_units_seconds_do_not_replace_the_whole_units(self):
+        run = matrix.Run(SimpleNamespace(logs=self.root, own={self.IPAD_TYPE: ["-skip-testing:T/A/testA()"]}, passed=[]))
+        whole, part = (matrix.Listing([kind], [], "") for kind in ("iPhone-17-Pro", self.IPAD_TYPE))
+        whole.found, part.found = ([], set()), ([], {"T/A"})
+        for order in ((whole, part), (part, whole)):
+            run.seconds.clear()
+            for listing in order: run.timed(listing, {"T/A": 9.0 if listing is whole else 1.0})
+            self.assertEqual(run.seconds, {"T/A": 9.0})
+
+    def test_a_device_whose_own_selection_matches_no_test_fails_the_run(self):
+        status, output = self.run_matrix(*self.own("-only-testing:T/Gone"), FAKE_TESTS=json.dumps(self.OWN))
+        self.assertEqual(status, 1, output)
+        self.assertIn(f"FAIL {self.IPAD_TYPE}: no tests ran", output)
+        self.assertIn("PASS iPhone-17-Pro: Executed 5 tests", output)
+
+    def test_a_selection_this_run_cannot_use_is_refused_before_any_device_or_build(self):
+        for arguments, why in (
+                (["--device-test-arg", "iPad-mini=-skip-testing:T/A"], "names iPad-mini, which is no --device of this run"),
+                (["--", "--device-test-arg", "iPad-mini=-skip-testing:T/A"], "names iPad-mini"),
+                (["--build-only", "--device-test-arg", "iPad-mini=-skip-testing:T/A"], "names iPad-mini"),
+                (["--device-test-arg=-skip-testing:T/A"], "takes TYPE=-only-testing:TEST"),
+                (self.own("-test-timeouts-enabled"), "takes TYPE=-only-testing:TEST"),
+                (self.own("-skip-testing"), "takes TYPE=-only-testing:TEST"),
+                (self.own("-skip-testing:"), "the selector is empty"),
+                (self.own("-only-testing:T//testA"), "an empty part"),
+                ([*self.own("-skip-testing:T/A"), "--record-map", "map"], "not with --device-test-arg"),
+                ([*self.own("-only-testing:T/A"), "--device-test-arg", "iPhone-17-Pro=-only-testing:T/A",
+                  "--repeat", "1", "--only", "T/B"], "no device runs T/B")):
+            with self.subTest(arguments=arguments):
+                status, output = self.run_matrix(*arguments)
+                self.assertEqual(status, 2, output)
+                self.assertIn(why, output)
+                self.assertFalse((self.state / "xcodebuild.log").exists())
+                self.assertFalse((self.state / "simctl.log").exists())
+
+    def test_a_device_type_is_known_by_its_whole_identifier_and_the_option_can_follow_the_separator(self):
+        status, output = self.run_matrix("--", "--device-test-arg", f"{IPAD}=-skip-testing:T/A", "-skip-testing:T/D",
+                                         "--skip-class", "T/C", FAKE_TESTS=json.dumps(self.OWN))
+        self.assertEqual(status, 0, output)
+        shared = ["-skip-testing:T/D", "-skip-testing:T/C"]
+        self.assertEqual(self.selections(), {"iPhone-17-Pro": [shared],
+                                             self.IPAD_TYPE: [[*shared, "-skip-testing:T/A"]]})
+
+    def test_parallel_workers_and_a_build_alone_take_a_devices_own_selection(self):
+        status, output = self.run_matrix("--workers", "2", *self.own("-skip-testing:T/A"), FAKE_BUNDLE="1")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.selections(), {"iPhone-17-Pro": [[]], self.IPAD_TYPE: [["-skip-testing:T/A"]]})
+        (self.state / "xcodebuild.log").unlink()
+        status, output = self.run_matrix("--build-only", *self.own("-skip-testing:T/A"))
+        self.assertEqual(status, 0, output)
+        self.assertIn("--device-test-arg changes nothing here", output)
+        self.assertEqual(self.selections(), {})
+
+    def test_a_series_runs_each_devices_own_selection_every_time(self):
+        status, output = self.run_matrix("--shards", "2", *self.own("-skip-testing:T/A"), "--", "--repeat", "2",
+                                         FAKE_TESTS=json.dumps(self.OWN))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.selections(), {"iPhone-17-Pro": [[], []], self.IPAD_TYPE: [["-skip-testing:T/A"]] * 2})
+        self.assertIn("tests: 16 passed", output)
+        self.assertEqual(self.series_record()["deviceTestArguments"], {self.IPAD_TYPE: ["-skip-testing:T/A"]})
+
+    def test_a_series_of_only_runs_on_the_devices_whose_own_selection_has_the_test(self):
+        # As the merge queue reruns a failed test alone (queuekeeper_apple.flakes).
+        identity = "test://com.apple.xcode/App/AppTests/Smoke/testOpens()"
+        # A run number that never comes leaves the case in every run's bundle.
+        env = {"FAKE_ISOLATED_BUNDLE": identity, "FAKE_MISSING_CASE_RUN": "99"}
+        status, output = self.run_matrix(*self.own("-skip-testing:T/A"), "--", "-skip-testing:T/B", "--repeat", "1",
+                                         "--erase", "--exact", "--only", "AppTests/Smoke/testOpens()",
+                                         **env)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.selections(), {kind: [["-only-testing:AppTests/Smoke/testOpens()"]]
+                                             for kind in ("iPhone-17-Pro", self.IPAD_TYPE)})
+        (self.state / "xcodebuild.log").unlink()
+        status, output = self.run_matrix(*self.own("-skip-testing:AppTests/Smoke"), "--", "--repeat", "1", "--erase",
+                                         "--exact", "--only", "AppTests/Smoke/testOpens()", **env)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.selections(), {"iPhone-17-Pro": [["-only-testing:AppTests/Smoke/testOpens()"]]})
+        self.assertIn(f"SELECTION {self.IPAD_TYPE}: its own test arguments leave out AppTests/Smoke/testOpens()", output)
+        self.assertEqual(self.series_record()["devices"], ["iPhone-17-Pro"])
+
+    def test_what_only_names_is_cut_to_a_devices_own_selection(self):
+        for asked, own, expected in (
+                (["T/A"], ["-skip-testing:T/B"], ["-only-testing:T/A"]),
+                (["T/A"], ["-skip-testing:T/A/testA()"], ["-only-testing:T/A", "-skip-testing:T/A/testA()"]),
+                (["T/A/testA"], ["-skip-testing:T/A/testA()"], []),
+                (["T/A", "T/B"], ["-only-testing:T/B"], ["-only-testing:T/B"]),
+                (["T"], ["-only-testing:T/B", "-skip-testing:T/B/testC()"],
+                 ["-only-testing:T/B", "-skip-testing:T/B/testC()"]),
+                (["T/AB"], ["-only-testing:T/A"], []), (["T/B"], ["-only-testing:T/B", "-skip-testing:T"], [])):
+            with self.subTest(asked=asked, own=own): self.assertEqual(matrix.within(asked, own), expected)
+
+    def test_voiceover_runs_the_tests_each_devices_own_selection_names(self):
+        other = "Package-Tests/Probe/testOther"
+        status, output = self.run_matrix("--voiceover", *self.own(f"-only-testing:{other}"), "--", ONLY, FAKE_VOICEOVER="1")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.selections(), {"iPhone-17-Pro": [[ONLY]], self.IPAD_TYPE: [[f"-only-testing:{other}"]]})
 
     def test_shards_and_workers_cannot_be_asked_for_together(self):
         status, output = self.run_matrix("--shards", "2", "--workers", "2")

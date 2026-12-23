@@ -1542,8 +1542,8 @@ that sets `testMap` records by the Apple plugin, with the same keep, limit, fall
 - **Simulator lanes:** `qk simulator-tests` records an ordinary whole run on its first device, with Xcode code
   coverage enabled and one invocation per enumerated test class or suite. Other devices still run their tests
   whole. A narrowed run adds `--skip-class Target/Class`, which applies `-skip-testing` on all devices.
-  A missing profile or unreadable coverage makes its unit opaque. Lanes using shards, repeat, VoiceOver, or
-  explicit test filters run whole.
+  A missing profile or unreadable coverage makes its unit opaque. Lanes using shards, repeat, VoiceOver,
+  explicit test filters or `--device-test-arg` run whole.
   How much a lane saves once its build is counted is for the project to measure, since narrowing skips tests, not
   the build, and a recording build is a profiled one.
 
@@ -2067,6 +2067,15 @@ With no number in `queuekeeper.json`:
   remove test definitions (Python `def test`, Swift `func test`, Kotlin `fun test`, Java `void test` or
   `@Test`) and no entry of the batch does; add `Tests-Removed: LANE` to a commit, as the message says.
   Otherwise, or on any doubt, the entry that removes tests is sent back, or the batch bisected, as before.
+- **Devices with selections of their own are each held to their own count.** Where a lane uses
+  `qk simulator-tests --device-test-arg`, the total and each device's count are compared with the
+  same earlier run, so a test that stops running on one device is caught even if another device
+  gained one. The message names the device, as in `ios-tests on iPhone-17-Pro executed 99 tests`.
+  A `Tests-Removed: LANE` trailer covers every device, so moving a test from one device to another
+  needs one. A device taken out of the lane counts as having executed none. Three cases compare the
+  total alone: the first run after a lane adopts the option, a run after it drops the option, and a
+  lane with `"exactTests": true`, which is held to its typed number and not to history. Adopting the option
+  to run fewer tests in all lowers the total, so that commit needs the trailer.
 - **A whole lane group checks each member's count independently.** Each member reads its counts
   from passing whole runs of that group on `main`. The same checks apply with `--serial` and
   when an outer gate invokes the group. The group's whole, passing parallel runs supply baselines.
@@ -2541,6 +2550,8 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   its command with `--`, so `qk run LANE -- -only-testing:T/C` lands there.
   If a filter omits the parentheses of an unambiguous Swift Testing method and matches nothing,
   the failed run uses Xcode's test listing to print the shell-quoted selector to retry.
+- `--device-test-arg TYPE=ARGUMENT` selects tests for one device
+  ([A selection for one device](#a-selection-for-one-device)).
 - `-C DIRECTORY`, `--xcode-project` or `--workspace` say where the scheme is. `--setting NAME=VALUE`
   adds a build setting. `--build-only` builds and tests nothing, to warm a build a later run reuses.
 - Repeat `--xcodebuild-arg=ARG` to pass options and their values to Xcode before `build-for-testing`.
@@ -2598,6 +2609,58 @@ qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
   ([Time limits](#time-limits-and-the-gates-budget)).
 - Two simulators at once can hold memory pressure at warning for the whole run, which stops
   admission from opening extra slots, so keep memory-ceiling measurements out of such a run.
+
+##### A selection for one device
+
+`--device-test-arg TYPE=ARGUMENT` gives one device type a `-only-testing:TEST` or
+`-skip-testing:TEST` of its own, so devices can run different tests from one build and in one run.
+Repeat it for each argument:
+
+```sh
+qk simulator-tests --scheme SCHEME --runtime iOS-27-0 \
+  --device iPhone-17-Pro --device iPad-Air-13-inch-M4 \
+  --device-test-arg iPad-Air-13-inch-M4=-skip-testing:TARGET/PhoneLayoutTests \
+  --device-test-arg iPad-Air-13-inch-M4=-skip-testing:TARGET/ModelTests \
+  -- -skip-testing:TARGET/SlowTests
+```
+
+Here the iPhone skips `SlowTests`, and the iPad skips all three classes. TYPE is spelled as in
+`--device`. In a lane the option can also follow the `--`, and there is no limit on how many a lane
+gives but the system's limit on a command line.
+
+A device's own arguments combine with the shared ones after `--` like this:
+
+| The device has its own | What it runs |
+|---|---|
+| `-skip-testing` only | The shared selection, less the shared skips and its own |
+| `-only-testing`, with or without `-skip-testing` | Its own `-only-testing` tests in place of the shared ones, less the shared skips and its own |
+| nothing | The shared selection, as without the option |
+
+A skip wins over a selection, whichever of the two is shared. A device's own `-only-testing`
+replaces the shared ones because `xcodebuild` runs every test that any of them names: added to
+them, it could never narrow what the device runs.
+
+A type that is no `--device` of the run, an argument other than those two and a malformed test name
+are refused with exit 2 before any build. A device whose selection matches no test fails, whatever
+the others do.
+
+| With | What happens |
+|---|---|
+| `--shards N` | Each distinct selection is listed, checked and packed by itself, so a device's own selection needs enough classes, suites or named methods for its shards |
+| `--workers`, `--voiceover` | Each device runs its own selection |
+| `--skip-class` | Leaves the unit out on every device, beside each device's own arguments |
+| `--repeat N` | Each run of the series uses each device's own selection |
+| `--repeat N --only TEST`, with or without `--exact` | Replaces the shared selection. A device with a selection of its own runs the part of `TEST` that selection has; one that has none of it leaves the series, which says so. The command is refused when no device is left |
+| `--build-only` | The arguments are checked, and the run says that they change nothing in a build |
+| `--record-map` | Refused, since a map records one selection. A lane with the option does not record a `testMap` and its gates run whole |
+
+The run prints a `SELECTION` line for each device with arguments of its own and a `RAN` line with
+each device's counts, and `qk run`'s summary adds a `by part:` line. Each device's JSON in
+`simulator-tests/` lists its own arguments as `deviceTestArguments` beside the tests it ran, and the
+receipt's `tests` holds each device's counts under `parts`. The
+[test-count check](#test-counts) holds each device to its own count.
+
+##### Results and measurements
 
 Each run keeps per-test outcomes, seconds and issue messages in `simulator-tests/` of the lane's
 results. The per-device or per-shard JSON records messages in each test's `issues` list, including

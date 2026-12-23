@@ -131,7 +131,8 @@ class SimulatorRecorder(plugins.Recorder):
     def records(self, lane):
         command = lane.get("command") if isinstance(lane, dict) else None
         return config.queuekeeper_at(command, "simulator-tests") is not None and not any(
-            word.partition("=")[0] in {"--record-map", "--skip-class", "--shards", "--repeat", "--build-only", "--voiceover"}
+            word.partition("=")[0] in {"--record-map", "--skip-class", "--device-test-arg", "--shards", "--repeat",
+                                        "--build-only", "--voiceover"}
             or word.startswith(("-only-testing", "-skip-testing")) for word in command)
 
     def arguments(self, lane, results):

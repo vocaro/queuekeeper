@@ -34,6 +34,9 @@ class TwoIdiomLanes(unittest.TestCase):
             "one idiom": ({"ios": {"command": [*QK, *PHONE, "--device", "iPhone-17", "--"]}}, {}),
             "a lane for each idiom": ({"phone": {"command": [*QK, *PHONE, "--"]}, "pad": {"command": [*QK, *PAD, "--"]},
                                        "gate": {"parallel": ["phone", "pad"]}}, {}),
+            # Each has tests of its own, which is what the warning asks for.
+            "a selection for each idiom": ({"ios": {"command": [
+                *QK, *PHONE, *PAD, "--device-test-arg", "iPad-Air-13-inch-M4=-only-testing:ExampleTests/Pad", "--"]}}, {}),
             "no device": ({"ios": {"command": ["bash", "scripts/test-ios.sh", "smoke"]}}, {}),
             # The control for platform divergence runs every class on every simulator.
             "a release lane": ({"all": both}, {"release": {"lanes": ["all"]}}),
