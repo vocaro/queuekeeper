@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper import lane_results, offload_host, resources
 from queuekeeper_mobile import devices
 import host_isolation
-from queuekeeper_apple.simulators import pool as simulator_pool, reap_host
+from queuekeeper_apple.simulators import lifecycle, pool as simulator_pool, reap_host
 
 IPHONE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
@@ -427,6 +427,79 @@ class PoolTests(unittest.TestCase):
         # An error with a message keeps it.
         self.assertEqual((entry["state"], entry["run"]), ("released", "Not created: simctl create Project Duo 3 "
                                                                        "failed with status 1: no such runtime"))
+
+    def ended(self, key):
+        """Leave key's reservation as a process that has ended would."""
+        self.edit_entry(key, holderProcess={"pid": 2 ** 22 + 7, "start": "Thu Jan  1 00:00:00 1970"})
+
+    def test_a_rejected_creation_releases_a_number_an_earlier_member_used(self):
+        # The record carries the earlier member's UDID onto the new reservation (vocaro/queuekeeper#595).
+        self.release_entry("Project Duo 1", str(uuid.uuid4()).upper(), 1)
+        self.hold("Project Duo 2", str(uuid.uuid4()).upper())
+        self.simctl.fail["create"] = lambda rest: (145, "", "Invalid runtime")
+        with self.assertRaisesRegex(RuntimeError, "status 145: Invalid runtime"):
+            self.pool.take(DUO, RUNTIME, purpose="Tests", label="Duo")
+        entry = devices.Record(self.path).entry("Project Duo 1")
+        self.assertEqual((entry["state"], entry["run"]), ("released", "Not created: simctl create Project Duo 1 "
+                                                                      "failed with status 145: Invalid runtime"))
+        other = devices.Record(self.path).entry("Project Duo 2")
+        self.assertEqual((devices.condition(other), other["ownerChatID"]), ("held", "another session"))
+
+    def test_a_creation_of_unknown_outcome_stays_held_until_release_mine_confirms_its_absence(self):
+        self.simctl.add("Unrelated")  # A listing of no device at all shows nothing absent.
+        self.release_entry("Project Duo 1", str(uuid.uuid4()).upper(), 1)
+
+        def deadline(*arguments, timeout=600):
+            if arguments[0] == "create": return lifecycle.SimctlTimeout(arguments, timeout)
+            return self.simctl(*arguments, timeout=timeout)
+
+        def signalled(rest): return -9, "", ""
+
+        def interrupted(rest): raise KeyboardInterrupt
+
+        # A run's pool, whose reservations carry no take's marker; the first name was used before, the others not.
+        for number, (run, fail, error) in enumerate(((deadline, None, "status 124: timed out"),
+                                                     (self.simctl, signalled, "status -9"),
+                                                     (deadline, None, "status 124")), 1):
+            key = f"Project Duo {number}"
+            pool = simulator_pool.Pool("Project", owner="me", record=devices.Record(self.path), run=run,
+                                       log=self.log.append, warm=None, alone=True)
+            self.simctl.fail = {"create": fail} if fail else {}
+            with self.assertRaisesRegex(RuntimeError, error):
+                pool.create(DUO, RUNTIME, purpose="Tests", label="Duo")
+            self.assertEqual(devices.condition(devices.Record(self.path).entry(key)), "held")
+        # A stop during the creation of a name used before keeps it too.
+        self.release_entry("Project Duo 4", str(uuid.uuid4()).upper(), 1)
+        self.simctl.fail = {"create": interrupted}
+        with self.assertRaises(KeyboardInterrupt):
+            self.pool.create(DUO, RUNTIME, purpose="Tests", label="Duo")
+        keys = [f"Project Duo {number}" for number in (1, 2, 3, 4)]
+        released, kept = self.pool.release_mine()
+        self.assertEqual((released, [key for key, _, _ in kept]), ([], keys))  # Their holder, this test, runs.
+        for key in keys: self.ended(key)
+        self.assertEqual(self.make("another session").release_mine(), ([], []))
+        # A device that did appear, booted, keeps its reservation.
+        late = self.simctl.add("Project Duo 2", state="Booted")
+        self.simctl.fail = {"shutdown": lambda rest: (1, "", "busy")}
+        released, kept = self.pool.release_mine()
+        self.assertEqual([key for key, _, _ in released], [keys[0], keys[2], keys[3]])
+        self.assertEqual([key for key, _, _ in kept], [keys[1]])
+        self.assertEqual(self.simctl.devices[late]["state"], "Booted")
+
+    def test_a_template_creation_is_released_when_rejected_and_kept_when_its_outcome_is_unknown(self):
+        self.simctl.add("Unrelated")
+        template = f"Project iPhone Duo template ({RUNTIME.rsplit('.', 1)[-1]})"
+        pool = simulator_pool.Pool("Project", owner="me", record=devices.Record(self.path), run=self.simctl,
+                                   log=self.log.append, warm=self.warm, alone=True)
+        self.simctl.fail["create"] = lambda rest: (145, "", "Invalid runtime")
+        self.assertIsNone(pool.template(DUO, RUNTIME, "iPhone Duo", "Tests")[0])
+        self.assertEqual(devices.Record(self.path).entry(template)["state"], "released")
+        self.simctl.fail["create"] = lambda rest: (-9, "", "")
+        self.assertIsNone(pool.template(DUO, RUNTIME, "iPhone Duo", "Tests")[0])
+        self.assertEqual(devices.condition(devices.Record(self.path).entry(template)), "held")
+        self.ended(template)
+        released, kept = pool.release_mine()
+        self.assertEqual(([key for key, _, _ in released], kept), ([template], []))
 
     def test_a_release_keeps_a_changed_reservation_or_an_unconfirmed_shutdown(self):
         udid = self.simctl.add("Project Duo 1")

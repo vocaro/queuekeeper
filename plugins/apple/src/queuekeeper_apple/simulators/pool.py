@@ -99,6 +99,9 @@ HOLD = timedelta(hours=8)
 # What `release` records of a member it releases by UDID, and `release --mine` of each, unless --outcome says.
 RELEASED, CLOSEOUT = "Released", "Released at the session's closeout"
 TEMPLATE_FOR_TAKE = "templateForPoolTake"
+# Names the pool on a reservation kept because its creation could not be shown to have made nothing, so that
+# `release --mine` finds it once its holder has ended.
+UNCONFIRMED = "creationUnconfirmed"
 # Seconds a take or a creation waits for the kind's template while another session holds it, as for its
 # own copy or clone of a few seconds, polling every TEMPLATE_POLL, before it erases or creates instead.
 TEMPLATE_WAIT, TEMPLATE_POLL = 60, 2
@@ -141,6 +144,16 @@ def simctl(*arguments, timeout=600):
         return subprocess.run(["xcrun", "simctl", *arguments], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return lifecycle.SimctlTimeout(arguments, timeout)
+
+
+def rejected(result):
+    """Whether simctl itself refused a command: a failure status it returned, not a deadline or a signal that
+    stopped it, after which CoreSimulator may still finish what it was asked."""
+    return result.returncode > 0 and not isinstance(result, lifecycle.SimctlTimeout)
+
+
+class CreationUnconfirmed(RuntimeError):
+    """A creation that lists no device and may still make one; its reservation is kept."""
 
 
 default_owner = device_record.default_owner
@@ -792,10 +805,13 @@ class Pool(Holds):
                 stored = [entry["udid"].upper() for entries in self.listing().get("devices", {}).values()
                           for entry in entries if entry.get("name") == key]
                 if len(stored) != 1:
-                    if not stored:
+                    if not stored and rejected(created):
                         self.record.release(key, owner=self.owner, revision=lease.revision,
                                             outcome="Not warmed: the template was not created",
                                             restoration="Nothing was created")
+                    else:
+                        lease.revision = self.record.update(key, owner=self.owner, revision=lease.revision,
+                                                            **{UNCONFIRMED: self.name})["revision"]
                     raise device_record.Unprepared(f"simctl create {key} failed with status {created.returncode}: "
                                                    f"{created.stderr.strip()}")
                 udid = stored[0]
@@ -880,6 +896,9 @@ class Pool(Holds):
                                             outcome=f"Not warmed: {str(error) or type(error).__name__}",
                                             restoration="Nothing was created")
                     else:
+                        if held.get("revision") == lease.revision:
+                            self.record.update(key, owner=self.owner, revision=lease.revision,
+                                               **{UNCONFIRMED: self.name})
                         self.log(f"{key}: stopped with a device of its name stored but not recorded; its reservation "
                                  "is kept for recovery")
                 except (OSError, ValueError, RuntimeError, TimeoutError) as cleanup:
@@ -1080,14 +1099,19 @@ class Pool(Holds):
 
         def abandon(key, revision, error):
             # A stop or failure after the reservation and before a UDID was recorded: release the
-            # name unless a device of that name now exists, which keeps it for recovery.
+            # name unless a device of that name now exists or may yet, which keeps it for recovery.
+            # A UDID still on this revision is an earlier holder's, which the record carries over.
             current = self.record.entry(key) or {}
-            if current.get("revision") != revision or current.get("device"): return
+            if current.get("revision") != revision: return
             try:
-                if not self._named(key):
+                if not (isinstance(error, CreationUnconfirmed) or current.get("device") or self._named(key)):
                     self.record.release(key, owner=self.owner, revision=revision,
                                         outcome=f"Not created: {str(error) or type(error).__name__}",
                                         restoration="Nothing was created")
+                else:
+                    self.record.update(key, owner=self.owner, revision=revision, **{UNCONFIRMED: self.name})
+                    self.log(f"{key}: reservation kept; once this process has ended, "
+                             "`qk simulator-pool release --mine` releases it if it can confirm what remains")
             except (OSError, ValueError, RuntimeError, TimeoutError) as cleanup:
                 if not isinstance(error, Stopped): raise
                 self.log(f"{key}: reservation kept for recovery: {cleanup}")
@@ -1123,6 +1147,7 @@ class Pool(Holds):
                 # Cloning reads the shut-down template and changes nothing in it.
                 self.release(source, outcome=f"Cloned {key} for {purpose}", shutdown=False)
             how = "simctl clone"
+        unsettled = source is not None and created.returncode != 0 and not rejected(created)
         if source is None or created.returncode != 0 and not self._named(key):
             if source is not None:
                 self.log(f"simctl clone {source.key} {key} failed with status {created.returncode}: "
@@ -1137,8 +1162,14 @@ class Pool(Holds):
             if len(found) > 1:
                 raise RuntimeError(f"{len(found)} simulators are named {key}; its reservation is kept for recovery")
             if not found:
-                raise RuntimeError(f"{how} {key} failed with status {created.returncode}: "
-                                   f"{created.stderr.strip()}")
+                why = f"{how} {key} failed with status {created.returncode}: {created.stderr.strip()}"
+                if unsettled or not rejected(created):
+                    raise CreationUnconfirmed(why)
+                # Released here: `abandon` cannot tell a UDID carried over from an earlier holder's use of the
+                # name from one this creation recorded.
+                self.record.release(key, owner=self.owner, revision=revision, outcome=f"Not created: {why}",
+                                    restoration="Nothing was created")
+                raise RuntimeError(why)
             udid = found[0]
         changes = {"device": udid, "createdAt": self.clock().isoformat()}
         if erase: changes["erasedBecause"] = ERASE_ASKED
@@ -1274,7 +1305,8 @@ class Pool(Holds):
 
     def release_mine(self, outcome=CLOSEOUT):
         """Shut down and release every member this owner holds from a take: (released, kept), each a list
-        of (key, udid, why). Also recover an ended take's unfinished template or member creation. A take's holder
+        of (key, udid, why). Also recover an ended take's unfinished template or member creation, and an ended
+        take's or run's creation that could not be confirmed either way (UNCONFIRMED). A take's holder
         is the `take` command, which has ended once the session has the
         UDID; a reservation whose holder still runs is a run's own, in progress, and stays with it. One that
         is orphaned or uncertain stays for its recovery, and one whose shutdown is not confirmed is kept, as
@@ -1287,8 +1319,9 @@ class Pool(Holds):
             if not isinstance(entry, dict) or entry.get("ownerChatID") != self.owner: continue
             udid = str(entry.get("device") or "").upper()
             template_take = entry.get(TEMPLATE_FOR_TAKE) == self.name
-            unlisted_take = udid not in udids and entry.get(offload_host.TAKEN) == self.name
-            if udid not in udids and not (template_take or unlisted_take): continue
+            # An ended take's or unconfirmed creation's reservation of a simulator this pool does not list.
+            unlisted = udid not in udids and self.name in (entry.get(offload_host.TAKEN), entry.get(UNCONFIRMED))
+            if udid not in udids and not (template_take or unlisted): continue
             shown = udid or "no UDID"
             state = device_record.condition(entry)
             if state == "released": continue
@@ -1305,7 +1338,7 @@ class Pool(Holds):
                 if running:
                     kept.append((key, shown, f"its holder process {holder['pid']} still runs"))
                     continue
-            elif template_take or unlisted_take:
+            elif template_take or unlisted:
                 kept.append((key, shown, "its take recorded no holder process to check"))
                 continue
             if udid in udids or (key, udid) in template_keys:
