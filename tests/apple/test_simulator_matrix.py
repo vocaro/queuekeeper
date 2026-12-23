@@ -42,10 +42,12 @@ class Followed:
         self.reader.start()
 
     def read(self):
-        for line in self.process.stdout:
-            with self.changed:
-                self.lines.append(line)
-                self.changed.notify_all()
+        # Closed here, by its only reader: Popen closes a pipe only in communicate.
+        with self.process.stdout as output:
+            for line in output:
+                with self.changed:
+                    self.lines.append(line)
+                    self.changed.notify_all()
         with self.changed:
             self.lines.append(None)
             self.changed.notify_all()
