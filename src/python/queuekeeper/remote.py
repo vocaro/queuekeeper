@@ -2221,6 +2221,22 @@ def hang_up(channel):
     except BrokenPipeError: pass
 
 
+def disconnect(channel, reader):
+    """End channel, a connection whose output the thread reader reads, and close its pipes. The output is reader's
+    to close once it has read to its end, since closing it under a read can block or crash: this closes it only for
+    a reader that never started, and leaves one still reading, as of a child of ssh's that holds the pipe."""
+    # Running only when what carried it raised.
+    if channel.poll() is None:
+        channel.terminate()
+        try: channel.wait(offload_host.DRAIN_SECONDS)
+        except subprocess.TimeoutExpired:
+            channel.kill()
+            channel.wait()
+    if reader.ident is None: channel.stdout.close()
+    else: reader.join(offload_host.DRAIN_SECONDS)
+    hang_up(channel)
+
+
 class Frames:
     """What one dispatch has heard from another Mac, in order, across every connection that carried it: the
     lane's log and the output, kept in log and output, and what came back in staging, the files in returned.
@@ -2921,37 +2937,45 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
                     print(f"remote: stop requested; asking {host} to stop the run", file=sys.stderr, flush=True)
             return stopping is not None
 
-        def carry(channel):
-            """Take what channel brings, until its end, saying a stop to another Mac when one comes."""
+        def carry(channel, begun=None):
+            """Take what channel brings, until its end, saying a stop to another Mac when one comes. begun is called
+            before any of it is read. The connection ends and its pipes close however this returns."""
             lines, told = queue.Queue(), False
             def relay():
-                for line in iter(channel.stdout.readline, b""): lines.put(line)
-                lines.put(None)
-            threading.Thread(target=relay, daemon=True).start()
-            while True:
-                if stop_wanted() and not told:
-                    told = True
-                    tell(channel, b"stop")
-                if stopping is not None and time.monotonic() - stopping > STOP_WAIT and channel.poll() is None:
-                    print(f"remote: {host} did not finish stopping in {STOP_WAIT}s; closing the connection",
-                          file=sys.stderr, flush=True)
-                    channel.terminate()
                 try:
-                    line = lines.get(timeout=0.1)
-                except queue.Empty:
-                    if progress is not None and stopping is None: progress.beat()
-                    continue
-                if line is None: break
-                kind = frames.take(line)
-                if kind == b"J ": tell(channel, b"attached")
-                if kind in (b"J ", b"C "):
-                    if not frames.said_withdraw and record is not None and (not decline or withdraw_offer):
-                        frames.said_withdraw = True
-                        print(f"remote: while it waits in {host}'s queue, `qk admissions withdraw {journal}` withdraws "
-                              "it", file=sys.stderr, flush=True)
-                elif kind == b"R ": tell(channel, b"received")
-            channel.wait()
-            hang_up(channel)
+                    with channel.stdout:
+                        for line in iter(channel.stdout.readline, b""): lines.put(line)
+                finally:
+                    lines.put(None)
+            reader = threading.Thread(target=relay, daemon=True)
+            try:
+                if begun is not None: begun()
+                reader.start()
+                while True:
+                    if stop_wanted() and not told:
+                        told = True
+                        tell(channel, b"stop")
+                    if stopping is not None and time.monotonic() - stopping > STOP_WAIT and channel.poll() is None:
+                        print(f"remote: {host} did not finish stopping in {STOP_WAIT}s; closing the connection",
+                              file=sys.stderr, flush=True)
+                        channel.terminate()
+                    try:
+                        line = lines.get(timeout=0.1)
+                    except queue.Empty:
+                        if progress is not None and stopping is None: progress.beat()
+                        continue
+                    if line is None: break
+                    kind = frames.take(line)
+                    if kind == b"J ": tell(channel, b"attached")
+                    if kind in (b"J ", b"C "):
+                        if not frames.said_withdraw and record is not None and (not decline or withdraw_offer):
+                            frames.said_withdraw = True
+                            print(f"remote: while it waits in {host}'s queue, `qk admissions withdraw {journal}` withdraws "
+                                  "it", file=sys.stderr, flush=True)
+                    elif kind == b"R ": tell(channel, b"received")
+                channel.wait()
+            finally:
+                disconnect(channel, reader)
 
         def collect():
             """Reconnect, as often as it takes, until a connection brings the run's result or says it has gone. This
@@ -2979,9 +3003,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
 
         channel = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    env=environment())
-        if lease is not None: lease.connected(channel.pid)
-        threading.Thread(target=heartbeat, args=(channel, HEARTBEAT_SECONDS), daemon=True).start()
-        carry(channel)
+        def connected():
+            if lease is not None: lease.connected(channel.pid)
+            threading.Thread(target=heartbeat, args=(channel, HEARTBEAT_SECONDS), daemon=True).start()
+        carry(channel, connected)
         ended, said = channel.returncode, frames.stray
         lost_at, reconnections = time.time(), None
         if frames.result is None and frames.journaled: reconnections = collect()

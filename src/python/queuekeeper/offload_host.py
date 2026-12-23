@@ -6027,8 +6027,11 @@ def defer_devices(kit, mac, command=(), toolkit=None):
 
 
 def relay(stream, kind=b"O"):
-    for line in iter(stream.readline, b""):
-        emit(kind, line)
+    """Send each line of stream, a command's output, until its end, then close it. Only this thread reads it, so only
+    it closes it: a process that outlives the command may hold the pipe open past when step returns."""
+    with stream:
+        for line in iter(stream.readline, b""):
+            emit(kind, line)
 
 
 def follow(path, done):

@@ -518,6 +518,109 @@ class RemoteRecoveryTests(RemoteCase):
         thread.join()
         self.assertEqual(status, -signal.SIGKILL)
 
+    def stepped(self, child):
+        """Run the Python program child as a step of offload_host.py's, and return its status and its process."""
+        started, popen = [], subprocess.Popen
+        class Recorded(popen):
+            def __init__(self, *arguments, **options):
+                super().__init__(*arguments, **options)
+                started.append(self)
+        directory = Path(self.temp.name)
+        lock = os.open(directory / "slot.lock", os.O_CREAT | os.O_RDWR)
+        self.addCleanup(os.close, lock)
+        with patch.object(offload_host, "emit"), patch.object(offload_host.subprocess, "Popen", Recorded):
+            status = offload_host.step([sys.executable, "-c", child], directory, dict(os.environ), lock, None)
+        return status, started[0]
+
+    @without_toolkit
+    def test_a_step_closes_its_commands_pipes_once_its_relays_end(self):
+        status, child = self.stepped("print('done')")
+        self.assertEqual((status, child.stdout.closed, child.stderr.closed), (0, True, True))
+
+    @without_toolkit
+    def test_a_step_does_not_wait_for_a_survivor_that_holds_its_commands_pipes(self):
+        release = Path(self.temp.name) / "release"
+        survivor = (f"import pathlib, time; deadline = time.monotonic() + {stretched(120)}\n"
+                    f"while not pathlib.Path({str(release)!r}).exists() and time.monotonic() < deadline: time.sleep(0.02)")
+        try:
+            with patch.object(offload_host, "DRAIN_SECONDS", 0.1):
+                status, child = self.stepped(
+                    f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {survivor!r}])")
+            # Returned while the survivor holds both pipes, which are still being read, so neither is closed yet.
+            self.assertEqual((status, child.stdout.closed, child.stderr.closed), (0, False, False))
+        finally:
+            release.touch()
+        self.assertTrue(waiting.wait_until(lambda: child.stdout.closed and child.stderr.closed,
+                                           stall=stretched(30), interval=0.02))
+
+    @contextlib.contextmanager
+    def connections_carried(self):
+        """Each connection to another Mac that a dispatch starts to carry a run, its standard error in its output."""
+        carried, popen = [], subprocess.Popen
+        class Recorded(popen):
+            def __init__(self, command, *arguments, **options):
+                super().__init__(command, *arguments, **options)
+                if options.get("stderr") == subprocess.STDOUT and list(command[:len(remote.SSH)]) == list(remote.SSH):
+                    carried.append(self)
+        with patch.object(remote.subprocess, "Popen", Recorded):
+            yield carried
+
+    def assert_closed(self, carried, at_least=1):
+        self.assertGreaterEqual(len(carried), at_least)
+        for channel in carried:
+            self.assertEqual((channel.returncode is not None, channel.stdin.closed, channel.stdout.closed),
+                             (True, True, True), channel.args[:2])
+
+    def test_a_dispatch_closes_its_connections_pipes(self):
+        with self.connections_carried() as carried:
+            status, output, error = self.qk("remote", "run", "check")
+        self.assertEqual(status, 0, output + error)
+        self.assert_closed(carried)
+
+    def test_a_dispatch_closes_the_pipes_of_a_lost_connection_and_of_its_reconnection(self):
+        with self.connections_carried() as carried:
+            status, output, error, _ = self.outlasting("outlast")
+        self.assertEqual(status, 0, output + error)
+        self.assert_closed(carried, at_least=2)
+
+    def test_a_stopped_dispatch_closes_its_connections_pipes(self):
+        running = self.checkout(0) / ".build/slow.pid"
+        asked = lambda: signal.SIGTERM if running.exists() else None
+        with self.connections_carried() as carried, patch.object(remote.processes, "requested", asked):
+            status, output, error = self.qk("remote", "run", "slow")
+        self.assertNotEqual(status, 0, output + error)
+        self.assertIn("stop requested", error)
+        self.assert_closed(carried)
+
+    def test_a_dispatch_that_raises_ends_its_connection_and_closes_its_pipes(self):
+        take = remote.Frames.take
+        def fail(frames, line):
+            # At the run's result, so that nothing is left running on the other Mac.
+            if take(frames, line) == b"R ": raise RuntimeError("the log could not be kept")
+        with self.connections_carried() as carried, patch.object(remote.Frames, "take", fail):
+            with contextlib.suppress(RuntimeError): self.qk("remote", "run", "check")
+        self.assert_closed(carried)
+
+    @without_toolkit
+    def test_a_connections_output_still_being_read_is_not_closed_under_its_reader(self):
+        # ssh can leave a child of its own holding the pipe, as a ProxyCommand does.
+        channel = subprocess.Popen(["/bin/sh", "-c", "sleep 300 & echo $!; wait"], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+        holder = int(channel.stdout.readline())
+        def read():
+            with channel.stdout:
+                for _ in iter(channel.stdout.readline, b""): pass
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            with patch.object(offload_host, "DRAIN_SECONDS", 0.1): remote.disconnect(channel, reader)
+            self.assertEqual((channel.returncode is not None, channel.stdin.closed, channel.stdout.closed),
+                             (True, True, False))
+        finally:
+            os.kill(holder, signal.SIGKILL)
+        reader.join(stretched(30))
+        self.assertTrue(channel.stdout.closed)
+
     def assert_stopped_and_slot_free(self, lane, slot=0):
         """The lane has ended, and another Mac holds neither its checkout's slot nor its admission for it."""
         # The run ending is the stop's last step, so each is waited for.
