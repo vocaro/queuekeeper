@@ -4013,8 +4013,9 @@ does not refuse a path that a restart empties.
 
 `tests/mac_desktop/test_reservations.py` also holds the record's own behavior and command line, and
 `tests/mobile/test_device_record.py` what it and its bounded runs do for any mobile platform's devices, over
-the platform in `test_support/fake_platform.py`. `test_portable_device_tests` keeps both free of the Apple and
-Android plugins, whose tests keep what is their own.
+the platform in `test_support/fake_platform.py`. Neither imports the Apple or Android plugin, whose tests keep
+what is their own: [test ownership](#who-owns-a-test-or-a-helper) refuses the import, and
+`test_portable_device_tests` refuses it in a program one of them starts.
 
 ### Bounded runs and device identities
 
