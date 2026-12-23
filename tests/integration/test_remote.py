@@ -27,7 +27,7 @@ import time
 import unittest
 import uuid
 import zlib
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
 from queuekeeper.checkout import source_paths
@@ -1233,10 +1233,14 @@ class RemoteTests(RemoteCase):
             capacities["second"] = roomy
 
         settings = {"lanes": {"suites": {"wholeHost": True}}}
+        # Only the dispatcher's own pause frees the second Mac. remote.time is the time module itself, so patching its
+        # sleep patched it for the whole process, and a sleep elsewhere, before the first offer, freed that Mac early
+        # (vocaro/queuekeeper#591).
+        clock = Mock(wraps=time, sleep=Mock(side_effect=release))
         with farm_fixture.only(*hosts), patch.object(remote, "reachable"), \
                 patch.object(remote, "capacity_there", side_effect=lambda host, **kw: capacities[host]) as capacity, \
                 patch.object(remote, "execute", side_effect=execute) as sent, \
-                patch.object(remote, "Places") as places, patch.object(remote.time, "sleep", side_effect=release), \
+                patch.object(remote, "Places") as places, patch.object(remote, "time", clock), \
                 patch.object(offload_host, "capacity", side_effect=AssertionError("tried here")):
             result = cli.offload_wait(self.project, settings, "suites", [], None, "older-half", None)
 
