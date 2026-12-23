@@ -27,14 +27,23 @@ Run focused tests with:
 python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landing
 ```
 
-Replace the example with the relevant module, class or test. Before landing, run the focused tests
-that cover the change. The queue runs `python3 scripts/qk run gate` on the batch. Run the full gate
-by hand when asked, to reproduce a failure the queue reported, or after a broad change whose failures
-are cheaper to find first than by a bisect of the queue's batch. A manual gate holds a whole Mac
-while it runs and can delay landings. Every test or build must take admission, even a single test:
-use `python3 scripts/qk admit -- COMMAND` for other build commands. Do not run bare
-`python3 -m unittest`, `swift test` or `xcodebuild`. Use `--unadmitted` only when testing a runner
-itself, as described in [the user guide's admission section](doc/user_guide.md#admission).
+Replace the example with the relevant module, class or test. For more than a class or two, add
+`--split class --batch-size 4 --jobs 4` before `-s`, or everything runs in one process. Add `</dev/null`
+in an agent's shell, whose standard input can fail a few remote placement tests. Put the whole command in
+a subagent's brief.
+
+Until vocaro/queuekeeper#645 is fixed, search a focused run's log before landing with
+`grep -nE "\.\.\. skipped ['\"]Unmeasured" LOG`. If the line is a test's sample output, capture that output
+in the test: in the gate it would leave a passing run without a verdict.
+
+Before landing, run the focused tests that cover the change. The queue runs
+`python3 scripts/qk run gate` on the batch. Run the full gate by hand when asked, to reproduce a failure the queue reported,
+or after a broad change whose failures are cheaper to find first than by a bisect of the queue's
+batch. A manual gate holds a whole Mac while it runs and can delay landings. Every test or build must
+take admission, even a single test: use `python3 scripts/qk admit -- COMMAND` for other build
+commands. Do not run bare `python3 -m unittest`, `swift test` or `xcodebuild`. Use `--unadmitted` only
+when testing a runner itself, as described in
+[the user guide's admission section](doc/user_guide.md#admission).
 When a change affects how the dashboard looks, retake the README's screenshots by running
 `python3 tools/dashboard-screenshots.py` directly. The script uses local Chrome and writes to this
 checkout. See [the screenshot instructions](doc/developer_guide.md#the-readmes-screenshots).
@@ -65,6 +74,10 @@ background, following it to its result. Never push directly to `main`. Exit 0 me
 Pieces that build on each other ride one gate: give each a branch holding the ones before it, land
 them all in order without waiting, and follow them with `python3 scripts/qk queue wait ID ID --json`
 ([Changes that build on each other](doc/user_guide.md#changes-that-build-on-each-other)).
+Submit a change as soon as it is reviewed: do not wait for the entries ahead to land, or hold finished
+pieces for a slow one, since another Mac can gate a stacked entry meanwhile. Confirm with
+`python3 scripts/qk queue status` that it is queued. If it is refused as conflicting with an entry ahead
+and not with `origin/main`, `land --wait` queues it again by itself (vocaro/queuekeeper#644).
 
 Name the issue a commit works on in its message so that GitHub acts on it when the commit lands.
 Write `Closes #N` on a line of its own when the commit meets everything the issue's "done when" asks,
