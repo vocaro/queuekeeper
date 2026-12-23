@@ -225,8 +225,12 @@ class ProcessTests(unittest.TestCase):
         run = partial(processes.subprocess.run, timeout=stall)
         def observed():
             # Bound a stall here, from the latest cue: the start, the root's listing of its
-            # descendants, their adoption. A timeout bounds only the root, so a lingering
-            # descendant must not hold the run until the test is stopped.
+            # descendants, their adoption, each sample its progress monitor takes. A timeout bounds only
+            # the root, so a lingering descendant must not hold the run until the test is stopped.
+            if progress and timeout and progress.samples != cue.get("samples", 0) and time.monotonic() - began < timeout:
+                # Under load samples come too far apart to count as quiet, for longer than the bound (#587). They
+                # count only until the run's timeout, so that a supervisor that goes on sampling past it is caught.
+                cue.update(samples=progress.samples, at=time.monotonic())
             if time.monotonic() - cue["at"] > grace + stall:
                 self.fail("supervision stalled for 30 s past its grace, stretched by load")
             if awaits is not None and "stopping" in error.getvalue():
