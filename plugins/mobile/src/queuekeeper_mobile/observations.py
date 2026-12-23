@@ -7,6 +7,7 @@ device its own way, as the Farm tab once took an idle cable-attached iPad's clos
 from queuekeeper import offload_host
 from queuekeeper_mac_desktop.reservations import condition
 from . import platforms, reach
+from .devices import holds_physical
 
 # The kinds the dashboard draws an icon of; any other is other.
 KINDS = {"iphone": "iphone", "ipad": "ipad"}
@@ -63,8 +64,7 @@ def read_devices(found=None):
         read = not deferred and judged_error is None
         rows = []
         for key, entry in record["devices"].items():
-            if not isinstance(entry, dict) or not (
-                    offload_host.physical_device_entry(entry) or platforms.physical(entry.get("device"))):
+            if not isinstance(entry, dict) or not holds_physical(entry):
                 continue
             state = condition(entry)
             held = state != "released"

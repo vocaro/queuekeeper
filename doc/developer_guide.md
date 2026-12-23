@@ -4026,8 +4026,15 @@ cannot be read and every ownership or state refusal; a lock that stays held for 
 
 `condition(entry)`, `identity(entry)` and `running(entry)` read an entry, and `held_by(entry, owner)`
 says whether a session holds it. A subclass for entries of its own kinds overrides `check_device`,
-`check_placement`, `check_elsewhere` (called before the lock) and `classify` (the entry each change
-writes).
+`check_placement`, `holds_physical` (whether an entry is a physical device's, which makes `recover` check the
+Mac its run went to, before the lock), `cannot_restore` (why a pending notification restore cannot be put back
+here, which makes `release` and `recover` refuse) and `classify` (the entry each change writes).
+
+Whether an entry *is* a physical device and whether this project can *operate* it are different questions.
+A project that leaves out a platform's plugin has no platform that knows that platform's devices, so
+`platforms.physical()` is false for them (vocaro/queuekeeper#658). Anything that guards the device asks
+`devices.holds_physical(entry)`, which also reads the record's `physicalDevice` mark and asks the adapters
+switched off. What needs the platform's own code asks `platforms.physical()` or `devices.inoperable(key, entry)`.
 
 The lock and the replacement are the host program's `offload_host.record_lock(path=None,
 timeout=None, busy=None)` and `replace_record(record, path=None)`, which `Record` calls with its own

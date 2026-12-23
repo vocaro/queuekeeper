@@ -581,9 +581,10 @@ class Record:
                 raise Refused(f"{key} records launched apps {', '.join(theirs)}: quit them on the "
                               "device and say how (--apps-quit). Nothing was changed")
             if (current.get("notifications") or {}).get("restore") == "pending":
-                raise Refused(f"{key}'s run silenced the owner's notifications, which are not yet put back: "
-                              f"`devices release` runs the restoring shortcut first, as `devices notifications "
-                              f"restore {key}` does. Nothing was changed")
+                raise Refused(self.cannot_restore(key, current) or (
+                    f"{key}'s run silenced the owner's notifications, which are not yet put back: "
+                    f"`devices release` runs the restoring shortcut first, as `devices notifications "
+                    f"restore {key}` does. Nothing was changed"))
             entry = {name: value for name, value in current.items() if name not in ("uncertain", "uncertainReason")}
             entry.update({"state": "released", "activeRun": False, "ownerChatID": None,
                           "lastOwnerChatID": owner, "releasedAt": now(), "run": outcome,
@@ -598,7 +599,7 @@ class Record:
     def recover(self, key, *, by, revision, verified, unchecked=None, users=None, notifications=None):
         """Attended recovery of an entry whose owner cannot release it, once its work has stopped.
 
-        A plugin's record may make an entry wait for a check elsewhere too (check_elsewhere), which
+        A physical device whose run went to another Mac waits for a check there too (check_elsewhere), which
         unchecked and users are for. notifications, what was done to put the owner's notifications back, joins
         the entry's notifications."""
         if not by or not verified:
@@ -616,6 +617,9 @@ class Record:
             if alive:
                 raise Refused(f"{key}'s own processes {', '.join(str(item['pid']) for item in alive)} are still "
                               "running; recovery waits for them. Nothing was changed")
+            if (current.get("notifications") or {}).get("restore") == "pending" and \
+                    (why := self.cannot_restore(key, current)):
+                raise Refused(why)
             entry = {name: value for name, value in current.items() if name not in ("uncertain", "uncertainReason")}
             entry.update({"state": "released", "activeRun": False, "ownerChatID": None,
                           "lastOwnerChatID": current.get("ownerChatID"), "releasedAt": now(),
@@ -661,9 +665,43 @@ class Record:
         none."""
 
     def check_elsewhere(self, key, revision, unchecked, users):
-        """What a recovery of key checked on another Mac first, before the lock, for its entry's recovery to record,
-        or None."""
-        return None
+        """For a recovery of a physical device whose run went to another Mac: that host's check, made before the lock
+        for the entry's recovery to record, or a refusal while something there may still use the device. None for any
+        other entry, and for one that recovery refuses anyway, which it then does under the lock.
+
+        Whether the entry holds a physical device is the record's own word (holds_physical), so a project that leaves
+        out the device's platform plugin checks too (vocaro/queuekeeper#658)."""
+        current = self.entry(key)
+        run = (current or {}).get("run")
+        host = run.get("host") if isinstance(run, dict) else None
+        if not host or not self.holds_physical(current) or current.get("revision") != revision or \
+                condition(current) in ("released", "active") or running(current):
+            return None
+        if unchecked:
+            return {"host": host, "unchecked": unchecked}
+        if users is None:
+            from queuekeeper.remote import device_users as users
+        since = moment(run.get("startedAt"))
+        try:
+            still = users(host, current["device"], since.timestamp() if since else None)
+        except RuntimeError as error:
+            raise Refused(f"{key}'s run went to {host}, which could not be checked: {error}. Recovery waits for it, "
+                          "or records why it cannot be checked (--offload-unchecked). Nothing was changed") from None
+        if still:
+            raise Refused(f"{key}'s run went to {host}, where these may still use its device; recovery waits for "
+                          "them. Nothing was changed:\n  " + "\n  ".join(still))
+        return {"host": host, "checkedAt": now()}
+
+    def holds_physical(self, entry):
+        """Whether entry records a physical device, whether or not anything here can operate it."""
+        return offload_host.physical_device_entry(entry)
+
+    def cannot_restore(self, key, entry):
+        """Why nothing in this project can put back the owner's notifications that key's run silenced, or None when
+        something can. This record, which operates no devices, cannot."""
+        return (f"{key}'s run silenced the owner's notifications, which are not yet put back, and this project has no "
+                "plugin that can put them back: add the device's platform plugin to \"plugins\" in its "
+                "queuekeeper.json, or run this from a project that has it. Nothing was changed")
 
     def classify(self, current, entry):
         """entry as every change writes it, after current, the entry it replaces or None."""

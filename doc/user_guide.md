@@ -5328,6 +5328,12 @@ A project's own launcher can do the same from Python with `devices.BoundedRun`.
   Recovery refuses while the recorded process still runs. For a run sent to another Mac, it first asks
   that Mac and refuses while any process there names the device's UDID or was left over from the run.
   An unreachable Mac keeps the device until the owner recovers it with `--offload-unchecked REASON`.
+- **A project without the device's platform plugin** recovers and releases a physical device with the
+  same checks, the other Mac's among them. It cannot put the owner's notifications back, so while a
+  restore is pending `release`, `recover` and `notifications restore` refuse, name the missing plugin
+  and change nothing; `notifications silence` refuses too. Add the plugin to the project's
+  `queuekeeper.json`, or run the command from a project that has it
+  (`qk --project PATH devices …`).
 
 #### Devices and another Mac
 
@@ -5446,6 +5452,10 @@ owner is told of the first failure. `doctor`, `status`, a waiting `take` and the
 reaching the hosts start each do this when it is due. `QUEUEKEEPER_DEVICE_RESTORE_GRACE` sets the grace
 in seconds for a check that cannot wait fifteen minutes.
 
+In a project that leaves out the device's platform plugin, `doctor` and `status` still give this notice.
+They say that this project cannot put the notifications back, name the plugin and promise no restore
+of their own.
+
 #### The device pass
 
 A project's physical-device checks run as one release lane whose command is `qk device-pass`. It runs
@@ -5554,7 +5564,10 @@ device's reach was not read, rather than calling it offline. `status --json` giv
 nothing. A lane that names it is not run as for an unreached device (exit 78 for `error`, 75 for
 `offline`), `qk doctor` reports it (an error for `error`, a warning for `offline`), and the Devices
 sign warns. If no installed plugin identifies the device, the platform is reported as unknown. Add the
-plugin to `queuekeeper.json`. Declarations, uses and reservations are unchanged.
+plugin to `queuekeeper.json`. Declarations, uses and reservations are unchanged. Releasing and recovering
+such a device still works, except over a pending notification restore
+([Restoring, releasing and recovering](#restoring-releasing-and-recovering)). Queuekeeper does not end
+its orphaned run by itself there.
 
 **Where a run on a declared device starts.** A lane whose `devices`, or device pass, names a declared
 device runs only on a Mac that reaches every such device by a declared way. Before it is admitted,

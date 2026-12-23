@@ -83,7 +83,7 @@ def named_devices(words, record=None):
     entries = (record or devices.Record()).load()["devices"]
     return {key: identifier for key, entry in entries.items()
             for identifier in [devices.canonical(str(entry.get("device") or ""))]
-            if devices.physical(identifier) and identifier.upper() in named}
+            if devices.holds_physical(entry) and identifier.upper() in named}
 
 
 def lease(keys, owner, words, record=None, root=None, *, budget=None, commits=()):
