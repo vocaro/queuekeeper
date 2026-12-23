@@ -2833,8 +2833,18 @@ stopped. A test that runs in a simulator or on a device is not one of the lane's
 prints nothing and `xcodebuild` waits on it, the lane is quiet, so set a lane's bound above its longest
 silent test.
 
-The progress record's `lastProgress` says what last counted: when, the log if it changed, and the
-processes that used CPU, began or ended. Before a stall stops a lane, the Apple plugin saves a `sample`
+The same holds in an emulator, although the emulator is one of the lane's processes. While
+`qk emulator-tests` runs a lane's tests, what the instrumentation reports, in `KIND.log`, is the lane's
+progress, and the CPU of the emulator that runs them, and of everything it started, is not: an emulator
+uses CPU whether or not a test is stuck. A test that reports nothing for longer than the lane's bound is
+stopped, since the instrumentation reports only as each test starts and ends. Booting an emulator,
+installing and building count as they did. With several emulators in one lane, the lane is quiet only
+when every process still counted is, and no running kind or shard has reported.
+
+The progress record's `lastProgress` says what last counted: when, the log if it changed (a test
+report file, such as an emulator's `KIND.log`, as well as the lane's own), the processes that used CPU,
+began or ended, and `testsEnded`, the report files that stopped being watched. While tests run that way,
+the record names those files as `testReports` and the processes left out as `idleProcesses`. Before a stall stops a lane, the Apple plugin saves a `sample`
 of each `xcodebuild` in the lane, as `NAME.xcodebuild-PID.sample.txt` in the lane's results folder. The
 stop waits at most 15 seconds for it, then looks again: output, a process that began or ended, or CPU
 used after the sample calls the stop off and starts a new quiet interval.

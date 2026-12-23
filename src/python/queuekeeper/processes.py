@@ -474,6 +474,78 @@ def supervisors(identities, environment):
     return found
 
 
+def testing_directory(environment):
+    """Where the tests that report to a file of their own are registered, beside the environment's admission guard."""
+    from queuekeeper.resources import guard_path
+    return Path(f"{guard_path(environment)}.testing")
+
+
+@contextlib.contextmanager
+def reporting(output, idle=()):
+    """Say, to every supervise above this process, that while this is held, tests that run outside this lane's own log
+    report to the file output, and that the processes of idle, {PID: start}, run on whether or not those tests do, as
+    an emulator does. Writing output is then the lane's progress, and the CPU of those processes, and of everything
+    they started, is not (progress.Monitor, vocaro/queuekeeper#655). Create output first, and flush what is written
+    to it: the monitor sees the file, not a buffer.
+
+    The registration is a file of its own that names this process by PID and start, so it counts only while this
+    process runs, and names each idle process the same way, so that a PID used again is left alone. One that cannot be
+    written leaves every process's CPU counted and output unwatched, and says so: it never stops work."""
+    from queuekeeper.resources import process_start
+    directory = testing_directory(os.environ)
+    path = directory / f"{os.getpid()}-{uuid.uuid4().hex}"
+    part = directory / f".{path.name}.part"
+    try:
+        words = json.dumps({"pid": os.getpid(), "start": " ".join(process_start(os.getpid()).split()),
+                            "output": os.path.abspath(output),
+                            "idle": {str(pid): " ".join(start.split()) for pid, start in dict(idle).items() if start}})
+        directory.mkdir(parents=True, exist_ok=True)
+        # What a killed process left.
+        for left in directory.iterdir():
+            pid = left.name.partition("-")[0]
+            if pid.isdecimal() and left.name != path.name:
+                with contextlib.suppress(OSError, ValueError):
+                    if " ".join((process_start(int(pid)) or "").split()) != json.loads(left.read_text())["start"]:
+                        left.unlink(missing_ok=True)
+        try: part.write_text(words)
+        except FileNotFoundError:
+            # The last of the others removed the folder since it was made.
+            directory.mkdir(parents=True, exist_ok=True)
+            part.write_text(words)
+        part.replace(path)
+    except (OSError, AttributeError, ValueError) as error:
+        print(f"supervise: the tests PID {os.getpid()} runs are not registered, so a stall of them may be missed: "
+              f"{error}", file=sys.stderr, flush=True)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+            # One that others still use is not empty.
+            directory.rmdir()
+
+
+def registered_tests(identities, current, environment):
+    """(idle, outputs) of the registrations (reporting) made by those of these {PID: start} processes that registered:
+    idle, those of identities that a registration names as idle and everything below them in the snapshot current,
+    and outputs, the sorted files their tests report to."""
+    directory = testing_directory(environment)
+    try: names = [entry.name for entry in os.scandir(directory) if not entry.name.startswith(".")]
+    except OSError: return set(), ()
+    named, outputs = set(), set()
+    for name in names:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            entry = json.loads((directory / name).read_text())
+            pid = entry["pid"]
+            if pid not in identities or " ".join(identities[pid].split()) != entry["start"]: continue
+            outputs.add(str(entry["output"]))
+            for other, start in entry["idle"].items():
+                other = int(other)
+                if other in identities and " ".join(identities[other].split()) == start: named.add(other)
+    below = set(descendants(current, named)) & identities.keys()
+    return named | below, tuple(sorted(outputs))
+
+
 def held_locks(environment):
     """The descriptors of the admission locks that the environment's token names and this process
     holds, for the command to inherit: each open on the lock file its entry names, which names the
@@ -854,7 +926,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
         except (OSError, subprocess.TimeoutExpired): latest = {}
         fresh = {pid: start for pid, start in identities.items() if latest.get(pid, (None, None, None))[2] == start}
         fresh.update({pid: row[2] for pid, row in descendants(latest, fresh).items()})
-        return fresh
+        return fresh, latest
 
     def hurried():
         """Whether something other than a stall now ends the command."""
@@ -947,23 +1019,26 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             if progress is not None and root_active and expired is None and stopped is None:
                 # A nested admission's polling is control work, not evidence its command progresses.
                 observation = progress.last
+                idle, outputs = registered_tests(identities, current, environment)
                 detail = progress.observe(identities, progress_controls(identities),
-                                          supervisors=supervisors(identities, environment))
+                                          supervisors=supervisors(identities, environment), idle=idle, outputs=outputs)
                 if progress.last is not observation: note(progress=progress.last)
                 if detail and child.poll() is None:
                     # Recheck CPU/output immediately before committing to the stop. A completed
                     # command keeps its real verdict, and a new observation can invalidate the interval.
                     # Blocker inspection can take time. Include work born since that observation,
                     # and discard exited/reused identities, rather than checking the old tree again.
-                    fresh = tree(identities)
+                    fresh, listing = tree(identities)
+                    idle, outputs = registered_tests(fresh, listing, environment)
                     detail = progress.observe(fresh, progress_controls(fresh), force=True,
-                                              supervisors=supervisors(fresh, environment))
+                                              supervisors=supervisors(fresh, environment), idle=idle, outputs=outputs)
                     if detail and child.poll() is None and not progress.evidence_spent:
                         said = stall_evidence(fresh, progress, environment, hurried)
                         # Saving it took time, in which the work may have gone on: look again before the stop.
                         def look():
-                            now = tree(fresh)
-                            return now, progress_controls(now), supervisors(now, environment)
+                            now, listed = tree(fresh)
+                            idle, outputs = registered_tests(now, listed, environment)
+                            return now, progress_controls(now), supervisors(now, environment), idle, outputs
                         if said and not hurried() and progress.resumed(look, paused):
                             detail = None
                             said.append("supervise: the lane made progress, or could not be observed, while the "

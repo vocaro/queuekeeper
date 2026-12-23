@@ -187,6 +187,8 @@ class Monitor:
         # Each supervisor's CPU reading that last counted, and the reading and time its next use is measured from.
         self.supervising = {}
         self.names, self.last_progress = {}, None
+        # The processes the last observation left out as idle whether or not their tests run (processes.reporting).
+        self.idle = set()
         # Set once a stop was called off with nothing but CPU, or nothing readable, to show for it: what saved
         # the evidence may have caused it, so no more is saved and the next bound stops the command.
         self.evidence_spent = False
@@ -218,23 +220,34 @@ class Monitor:
         if (pid, start) not in self.names: self.names[(pid, start)] = process_name(pid)
         return self.names[(pid, start)]
 
-    def record_progress(self, previous, state, wall):
-        """Keep what moved between two samples that could be compared: the log, and each process that used CPU,
-        began or ended."""
-        (before, output_before), (after, output_after) = previous, state
+    def record_progress(self, previous, state, wall, idle=()):
+        """Keep what moved between two samples that could be compared: the log or a file tests report to, and each
+        process that used CPU, began or ended. One of idle, whose CPU is not counted, is not named; a file that tests
+        stopped reporting to is, as ended."""
+        (before, (log_before, reports_before)), (after, (log_after, reports_after)) = previous, state
         moved = []
         for pid in sorted(before.keys() | after.keys()):
             old, new = before.get(pid), after.get(pid)
-            if old == new: continue
+            if old == new or pid in idle: continue
             start = (new or old)[0]
             change = "ended" if new is None else "new" if old is None or old[0] != new[0] else "cpu"
             moved.append({"pid": pid, "start": start, "name": self.name(pid, start), "change": change})
-        log = str(self.log) if output_before != output_after else None
+        reports_before, reports_after = dict(reports_before), dict(reports_after)
+        written = sorted(path for path, stat in reports_after.items()
+                         if path not in reports_before or reports_before[path] != stat)
+        log = str(self.log) if log_before != log_after else written[0] if written else None
+        ended = sorted(reports_before.keys() - reports_after.keys())
         self.last_progress = {"observedAt": wall, "log": log, "processes": moved[:PROGRESS_NAMED],
-                              "processCount": len(moved)}
+                              "processCount": len(moved), **({"testsEnded": ended} if ended else {})}
 
-    def output(self, wall):
-        """What tells one state of the log from another, or None when it cannot be read."""
+    def output(self, wall, reports=()):
+        """What tells one state of the log, and of the files of reports that tests report to, from another, or None
+        when the log cannot be read."""
+        found = []
+        for path in reports:
+            try: stat = os.stat(path)
+            except OSError: found.append((path, None))
+            else: found.append((path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)))
         try:
             stat = self.log.stat()
         except OSError as error:
@@ -242,11 +255,12 @@ class Monitor:
             self.log_unavailable_samples[reason] = self.log_unavailable_samples.get(reason, 0) + 1
             self.last_log_unavailable = {"reason": reason, "observedAt": wall, "error": diagnostic_text(str(error))}
             return None
-        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns), tuple(found)
 
     def resumed(self, look, pause):
         """Whether the stop that the last observation asked for is to be called off, after time was spent saving
-        evidence. look() gives the lane's processes now, as (identities, excluded, supervisors). pause(seconds) waits
+        evidence. look() gives the lane's processes now, as (identities, excluded, supervisors, idle, outputs), the
+        last two as observe takes them and optional. pause(seconds) waits
         and is true when something else now ends the run, which leaves the stop as it was.
 
         The log, and which processes there are, are compared with that last observation. CPU is compared only between
@@ -256,20 +270,24 @@ class Monitor:
         before, output_before = self.quiet.previous
 
         def read():
-            identities, excluded, supervisors = look()
-            return cpu({pid: " ".join(start.split()) for pid, start in identities.items() if pid not in excluded},
-                       unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone), supervisors
+            identities, excluded, supervisors, *testing = look()
+            idle, outputs = testing or (set(), ())
+            return cpu({pid: " ".join(start.split()) for pid, start in identities.items()
+                        if pid not in excluded and pid not in idle},
+                       unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone), supervisors, idle, outputs
 
-        baseline, _supervisors = read()
+        baseline = read()[0]
         began = time.monotonic()
         if pause(INTERVAL): return False
-        later, supervisors = read()
+        later, supervisors, idle, outputs = read()
         elapsed = max(time.monotonic() - began, INTERVAL)
         wall = time.time()
-        output = self.output(wall)
+        output = self.output(wall, outputs)
         observed = baseline is not None and later is not None and output is not None
         if observed:
-            reference, current = dict(before), dict(later)
+            # What has become idle since is not among the processes that may be seen to move.
+            reference = {pid: reading for pid, reading in before.items() if pid not in idle}
+            current = dict(later)
             for pid, (start, seconds) in baseline.items():
                 if pid in reference and reference[pid][0] == start: reference[pid] = (start, seconds)
             for pid, supervised in supervisors.items():
@@ -277,7 +295,7 @@ class Monitor:
                 share = min(SUPERVISOR_SHARE * max(supervised, 1), SUPERVISOR_CEILING)
                 if current[pid][1] - reference[pid][1] <= share * elapsed: current[pid] = reference[pid]
             if (current, output) == (reference, output_before): return False
-            self.record_progress((reference, output_before), (current, output), wall)
+            self.record_progress((reference, output_before), (current, output), wall, self.idle | set(idle))
         started = lambda readings: {(pid, start) for pid, (start, _seconds) in readings.items()}
         if not observed or (output == output_before and started(later) == started(before)):
             self.evidence_spent = True
@@ -289,13 +307,16 @@ class Monitor:
         self.publish()
         return True
 
-    def observe(self, identities, excluded=(), force=False, supervisors=None):
+    def observe(self, identities, excluded=(), force=False, supervisors=None, idle=(), outputs=()):
         """Sample the processes of identities but those excluded, and the log. supervisors, {PID: how many commands
-        it supervises}, names those whose polling does not count (counted)."""
+        it supervises}, names those whose polling does not count (counted). idle names those whose CPU does not count
+        while the tests that report to the files of outputs run (processes.registered_tests)."""
         now, wall = time.monotonic(), time.time()
         if not force and now < self.next: return None
         self.next = now + INTERVAL
-        work = {pid: " ".join(start.split()) for pid, start in identities.items() if pid not in excluded}
+        work = {pid: " ".join(start.split()) for pid, start in identities.items()
+                if pid not in excluded and pid not in idle}
+        either_idle, self.idle = self.idle | set(idle), set(idle)
         query_began = time.monotonic()
         readings = cpu(work, unavailable=self.record_cpu_unavailable, gone=self.record_cpu_gone)
         supervisors = supervisors or {}
@@ -306,12 +327,12 @@ class Monitor:
             self.cpu_query_timing["samples"] += 1
             self.cpu_query_timing["totalSeconds"] += elapsed
             self.cpu_query_timing["maximumSeconds"] = max(self.cpu_query_timing["maximumSeconds"], elapsed)
-        output = self.output(wall)
+        output = self.output(wall, outputs)
         state = (readings, output) if readings is not None and output is not None else None
         previous = self.quiet.previous
         quiet = self.quiet.sample(now, wall, state)
         if previous is not None and state is not None and not self.quiet.gap and state != previous:
-            self.record_progress(previous, state, wall)
+            self.record_progress(previous, state, wall, either_idle)
         if self.quiet.gap:
             self.sampling_gaps += 1
         added_coverage = 0
@@ -343,6 +364,7 @@ class Monitor:
                                     **({"supervising": supervisors[pid]} if pid in supervisors else {})}
                                    for pid, start in sorted(work.items())],
                      **({"lastProgress": self.last_progress} if self.last_progress is not None else {}),
+                     **({"testReports": list(outputs), "idleProcesses": sorted(self.idle)} if outputs else {}),
                      "wait": self.wait or "unknown", "reporter": os.getpid(), "reporterStart": self.reporter_start,
                      "lane": self.log.stem if self.log.name != "run.log" else self.log.parent.name,
                      "observedSeconds": self.observed_seconds, "maximumObservationGapSeconds": self.maximum_gap}
@@ -362,7 +384,9 @@ class Monitor:
         if not stalled:
             self.warned = False
             return None
-        detail = (f"no observed CPU or log progress for {quiet:.1f}s (bound {threshold:g}s; "
+        reports = (f"no test reported to {', '.join(outputs)}, and the CPU of PIDs "
+                   f"{', '.join(map(str, sorted(self.idle))) or 'none'} is not counted while tests run; ") if outputs else ""
+        detail = (f"no observed CPU or log progress for {quiet:.1f}s (bound {threshold:g}s; {reports}"
                   f"{self.settings.get('reason') or 'project stall setting'}); "
                   f"host {self.last['host']}; owned work PIDs {', '.join(map(str, sorted(work)))}; wait {self.last['wait']}; "
                   f"observations: {self.status}")

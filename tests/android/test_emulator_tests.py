@@ -95,7 +95,7 @@ def emulator_run(root, scenario, *, crashed=(), timed_out=()):
         def take(self, image, kind, **options): return SimpleNamespace(key=f"member {kind}", serial=f"emulator-{kind}")
         def release(self, lease, **options): return not scenario.cleanup
 
-    def instrument(run, kind, serial, package, instrumentation_runner, *, tests=(), log, extra=None):
+    def instrument(run, kind, serial, package, instrumentation_runner, *, tests=(), log, extra=None, idle=()):
         part = serial.removeprefix("emulator-")
         found = scenario.parts[part]
         if part in scenario.unfinished: raise processes.Interrupted(signal.SIGTERM, "stand-in")
