@@ -118,6 +118,7 @@ class Clones(AdmissionMac):
         self.enterContext(patch.dict(os.environ, {'TART_HOME': str(self.storage)}))
         self.backend = tart_attempt.TartAttempts(self.registry, self.base)
         self.enterContext(patch.object(tart_baseline, "apfs_volume", return_value=True))
+        self.disk = self.enterContext(patch.object(tart_baseline, "volume_identity", return_value={"uuid": "fixture-volume"}))
         self.template = self.vm(DEFINITION['source'])
         self.unrelated = self.vm('unrelated')
         self.mode('ok')
@@ -136,7 +137,7 @@ class Clones(AdmissionMac):
         (recipe_dir / (VM[1] + '.json')).write_text(json.dumps(recipe))
         with self.registry._changing() as data:
             item = self.registry.find(data, VM)
-            item.update(baselineId=tart_baseline.fingerprint(self.template), baseline={'recipeId': tart_host.plan_id(recipe)})
+            item.update(baselineId=tart_baseline.fingerprint(tart_baseline.vm_files(self.template), 'fixture-volume'), baseline={'recipeId': tart_host.plan_id(recipe)})
         self.registration = self.registry.find(self.registry.read(), VM)
         self.workload = execution.Workload(execution.Tree('a' * 40, b''), execution.Tree('b' * 40, b''), (),
                                            'install', isolation.Requirement('clean-vm', VM[1]), (), 1)
@@ -184,6 +185,19 @@ class Clones(AdmissionMac):
             claim.confirm_end()
         self.check_originals()
         return attempt.record
+
+    def test_a_clone_is_still_owned_after_a_restart_renumbers_its_volume(self):
+        path = self.vm('clone')
+        now = tart_attempt.incarnation(path)
+        earlier = [[device + 1, inode] for device, inode in now]
+        record = {'incarnation': earlier, 'volume': 'fixture-volume'}
+        self.assertEqual(self.backend.recorded(record, path), earlier)
+        for changed in (dict(record, volume=None), dict(record, volume='another-volume'),
+                        dict(record, incarnation=[*earlier[:-1], [earlier[-1][0], earlier[-1][1] + 1]]),
+                        dict(record, incarnation=[*earlier[:-1], [earlier[-1][0] + 1, earlier[-1][1]]]),
+                        {'incarnation': earlier}):
+            with self.subTest(changed):
+                self.assertEqual(self.backend.recorded(changed, path), now)
 
     def packaged_project(self, **options):
         project = self.base / 'project'

@@ -3617,6 +3617,25 @@ candidate cannot be qualified, registered for execution, used as an imported tem
 or automatically removed. Prepare a separately approved new candidate before proceeding
 with qualification. Keep the old artifacts for operator review.
 
+#### Confirming a VM after a restart
+
+Managed candidates, qualified baselines and attempt clones are recorded with the UUID of their
+APFS volume, so a new device number alone does not change them. A managed candidate prepared
+before Queuekeeper kept that UUID is refused once a restart changes the number, and its plan
+names this command:
+
+```sh
+qk farm vm setup PROFILE --host NAME --confirm-identity CANDIDATE --plan
+qk farm vm setup PROFILE --host NAME --confirm-identity CANDIDATE --apply PLAN_ID
+```
+
+The plan reads the whole VM. It offers the change only for a stopped, unreserved candidate whose
+directory and files reproduce the fingerprint kept when it was last prepared. Applying it adds
+the volume to the candidate's private record. It does not start the VM, change its files or
+qualify it. A candidate that differs, or that is quarantined, stays refused. You can also run it
+before a restart. It does not cover an imported template qualified earlier: after its device
+number changes, prepare and qualify a new one.
+
 ### Registering environments
 
 **Registrations are optional.** They describe where a [clean user or VM](#requiring-a-clean-user-or-vm)

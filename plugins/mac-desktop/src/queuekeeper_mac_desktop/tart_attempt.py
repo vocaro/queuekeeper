@@ -25,7 +25,7 @@ def available():
 
 
 def incarnation(path):
-    """Bind the directory and three independent VM files, including their device IDs."""
+    """Bind the directory and three independent VM files, including their current device IDs."""
     result = []
     for entry in (path, *(path / name for name in baseline.FILES)):
         info = entry.lstat()
@@ -260,7 +260,7 @@ class TartAttempts:
                     raise ValueError('Tart clone destination changed before allocation')
                 record = {'marker': attempt['marker'], 'storage': str(self.base.storage), 'source': source,
                           'baseline': attempt['baselineId'], 'installation': install, 'recipe': recipe,
-                          'state': 'creating', 'incarnation': None}
+                          'state': 'creating', 'incarnation': None, 'volume': self.base.volume(self.base.vms)}
                 if materials:
                     record['bootstrapArtifacts'] = materials
                 self.save(attempt, record)
@@ -299,9 +299,18 @@ class TartAttempts:
             self.boot(attempt, record, deadline)
             return tart.plan_id(facts)
 
+    def recorded(self, record, path):
+        """The clone's incarnation, as recorded if a restart changed nothing but its volume's device number."""
+        facts, earlier = incarnation(path), record['incarnation']
+        if (earlier and record.get('volume') and record['volume'] == self.base.volume(path)
+                and len({device for device, _ in facts}) == len({device for device, _ in earlier}) == 1
+                and [inode for _, inode in facts] == [inode for _, inode in earlier]):
+            return earlier
+        return facts
+
     def owned(self, attempt, record):
         path = self.base.vm(attempt['name'])
-        facts = incarnation(path)
+        facts = self.recorded(record, path)
         identity = tart.plan_id(facts)
         marker = path / OWNER_FILE
         info = marker.lstat()
@@ -332,8 +341,8 @@ class TartAttempts:
                 raise ValueError('Tart still lists the attempt clone')
             if record and record['incarnation']:
                 for entry in self.base.vms.iterdir():
-                    info = entry.lstat()
-                    if [info.st_dev, info.st_ino] == record['incarnation'][0]:
+                    # Its device number may differ after a restart. The inode alone is reason enough to refuse.
+                    if entry.lstat().st_ino == record['incarnation'][0][1]:
                         raise ValueError('owned Tart clone was renamed')
             if record and record['state'] == 'owned':
                 # Only the provider's completed remove can confirm absence. An external

@@ -2112,7 +2112,12 @@ format, stale or mismatched replies, limits, cancellation predicates, compiled
 companion refusal and offscreen layout without accessing a real clipboard.
 
 `Baselines.inspect` fingerprints the three private files of a standalone baseline
-and requires a stopped VM. The disposable qualification obtains exclusive physical
+and requires a stopped VM. The fingerprint names their volume by its APFS UUID, never by
+the current device number, which a restart can change. A managed candidate's record keeps
+that UUID in `volume`. An older record has none, and its history was fingerprinted with
+the device number in `directory`: `write_origin` or a reviewed `--confirm-identity` adds
+`volume` and keeps that number in `device`, so `Baselines.identify` still reproduces the
+history. An inode match alone is never accepted as proof for such a record. The disposable qualification obtains exclusive physical
 host admission and checks the environment budget again. A pending baseline cannot
 take an ordinary environment lease, so setup records its own generated resource
 and physical charge with `BaselineJournal.reserve` before
