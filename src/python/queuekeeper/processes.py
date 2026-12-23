@@ -1026,11 +1026,11 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
                 if detail and child.poll() is None:
                     # Recheck CPU/output immediately before committing to the stop. A completed
                     # command keeps its real verdict, and a new observation can invalidate the interval.
-                    # Blocker inspection can take time. Include work born since that observation,
-                    # and discard exited/reused identities, rather than checking the old tree again.
+                    # Blocker inspection can take time, which the recheck does not count as a gap. Include work born
+                    # since that observation, and discard exited/reused identities, rather than checking the old tree again.
                     fresh, listing = tree(identities)
                     idle, outputs = registered_tests(fresh, listing, environment)
-                    detail = progress.observe(fresh, progress_controls(fresh), force=True,
+                    detail = progress.observe(fresh, progress_controls(fresh), recheck=True,
                                               supervisors=supervisors(fresh, environment), idle=idle, outputs=outputs)
                     if detail and child.poll() is None and not progress.evidence_spent:
                         said = stall_evidence(fresh, progress, environment, hurried)

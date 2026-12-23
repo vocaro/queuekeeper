@@ -554,6 +554,113 @@ class CensusTimingTests(unittest.TestCase):
             self.assertLessEqual(len(census["slowest"]), progress.CENSUS_SLOWEST)
 
 
+class RecheckTests(unittest.TestCase):
+    """The look just before a stop follows the monitor's own inspection, which is not a gap in observation."""
+
+    def reach(self, directory, change=None, *, took=20, supervisors=None, used=0.0, wall=None):
+        """What the recheck says when it comes `took` seconds after the observation that reached a 3 s bound, with
+        change(state) made in between. used is the CPU the first process used in between, and wall the seconds the
+        wall clock moved, where that differs from took."""
+        log, report = Path(directory) / "run.log", Path(directory) / "tests.log"
+        log.touch()
+        report.touch()
+        monitor = progress.Monitor({"seconds": 3, "action": "stop"}, log, None)
+        monitor.live_paths = []
+        state = {"readings": {1: ("born", 0.0), 2: ("born", 0.0)}, "log": log, "report": report}
+        with patch.object(progress, "cpu", side_effect=lambda ids, **_: state["readings"]), \
+                patch.object(progress, "process_name", return_value="work"), contextlib.redirect_stderr(StringIO()):
+            def look(moment, clock, **options):
+                with patch.object(progress.time, "monotonic", return_value=moment), \
+                        patch.object(progress.time, "time", return_value=clock):
+                    return monitor.observe({1: "born", 2: "born"}, supervisors=supervisors,
+                                           outputs=(str(report),), **options)
+            self.assertEqual([bool(look(moment, 1000 + moment)) for moment in range(4)], [False, False, False, True])
+            state["readings"] = {**state["readings"], 1: ("born", used)}
+            if change: change(state)
+            said = look(3 + took, 1003 + (took if wall is None else wall), recheck=True)
+        return said, monitor
+
+    def test_an_unchanged_lane_is_stopped_however_long_the_inspection_took(self):
+        with tempfile.TemporaryDirectory() as directory:
+            said, monitor = self.reach(directory)
+            self.assertIsNotNone(said)
+            self.assertEqual(monitor.sampling_gaps, 0)
+
+    def test_any_difference_after_the_inspection_calls_the_stop_off(self):
+        def gone(state): state["readings"] = {1: ("born", 0.0)}
+        def born(state): state["readings"] = {**state["readings"], 3: ("born", 0.0)}
+        def reused(state): state["readings"] = {**state["readings"], 2: ("later", 0.0)}
+        def worked(state): state["readings"] = {**state["readings"], 2: ("born", 0.01)}
+        def logged(state): state["log"].write_text("output")
+        def reported(state): state["report"].write_text("a test result")
+        def unreadable(state): state["readings"] = None
+        def unlogged(state): state["log"].unlink()
+        for change in (gone, born, reused, worked, logged, reported, unreadable, unlogged):
+            with self.subTest(change.__name__), tempfile.TemporaryDirectory() as directory:
+                self.assertIsNone(self.reach(directory, change)[0])
+
+    def test_sleep_and_a_clock_set_back_call_the_stop_off(self):
+        for what, wall in (("the Mac slept", 600), ("the wall clock was set back", -5),
+                           ("the wall clock was set back less than the inspection took", 10)):
+            with self.subTest(what), tempfile.TemporaryDirectory() as directory:
+                said, monitor = self.reach(directory, wall=wall)
+                self.assertIsNone(said)
+                self.assertEqual(monitor.sampling_gaps, 1)
+
+    def test_a_supervisors_work_is_not_hidden_in_a_long_inspection(self):
+        # 15% of a core for at most 10 s is let past as polling: a 1% poll over 20 s is, 2 s of work over 100 s is not.
+        for took, used, stops in ((20, .2, True), (100, 1.4, True), (100, 2.0, False)):
+            with self.subTest(took=took, used=used), tempfile.TemporaryDirectory() as directory:
+                said, _monitor = self.reach(directory, took=took, used=used, supervisors={1: 1})
+                self.assertEqual(said is not None, stops)
+
+    def test_a_recheck_that_follows_no_reached_bound_still_counts_a_late_sample_as_a_gap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "run.log"
+            log.touch()
+            monitor = progress.Monitor({"seconds": 30, "action": "stop"}, log, None)
+            with patch.object(progress, "cpu", return_value={1: ("born", 0)}):
+                for moment in (0, 10):
+                    with patch.object(progress.time, "monotonic", return_value=moment), \
+                            patch.object(progress.time, "time", return_value=moment):
+                        monitor.observe({1: "born"}, recheck=True)
+            self.assertEqual(monitor.sampling_gaps, 1)
+
+    def test_blockers_are_inspected_once_for_a_lane_that_has_not_changed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "run.log"
+            log.touch()
+            monitor = progress.Monitor({"seconds": 2, "action": "report"}, log, None)
+            monitor.root = 1
+            with patch("queuekeeper.progress_wait.waiting_on", return_value="unknown") as inspect, \
+                    patch.object(progress, "cpu", return_value={1: ("born", 0)}), contextlib.redirect_stderr(StringIO()):
+                for moment in (0, 1, 2, 9, 10, 11, 12):
+                    with patch.object(progress.time, "monotonic", return_value=moment), \
+                            patch.object(progress.time, "time", return_value=moment):
+                        monitor.observe({1: "born"})
+                self.assertEqual(inspect.call_count, 1)
+                log.write_text("output")
+                for moment in (13, 14, 15):
+                    with patch.object(progress.time, "monotonic", return_value=moment), \
+                            patch.object(progress.time, "time", return_value=moment):
+                        monitor.observe({1: "born"})
+                self.assertEqual(inspect.call_count, 2)
+
+    def test_a_slow_blocker_inspection_does_not_keep_a_hung_command_running(self):
+        def slow(_identities, _root):
+            time.sleep(3.5)  # past the three intervals a late sample is allowed
+            return "unknown"
+        readings = lambda ids, **_: {pid: (start, 0) for pid, start in ids.items()} if ids else None
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("queuekeeper.progress_wait.waiting_on", side_effect=slow) as inspect, \
+                patch.object(progress, "cpu", side_effect=readings), contextlib.redirect_stderr(StringIO()), \
+                self.assertRaises(processes.Stalled):
+            processes.run([sys.executable, "-c", "import time; time.sleep(600)"], cwd=folder,
+                          log_path=Path(folder) / "run.log", timeout=stretched(20),
+                          stall={"seconds": 1, "action": "stop", "reason": "fixture's deliberate idle sleep"})
+        inspect.assert_called_once()
+
+
 class LaneTests(unittest.TestCase):
     def test_a_worker_born_during_blocker_inspection_withdraws_the_default_stop(self):
         worker = ("import pathlib, sys, time\nhere = pathlib.Path(sys.argv[1])\n"
