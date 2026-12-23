@@ -5340,6 +5340,7 @@ class Worker:
         self.parallel_prefix = set()  # a split whose older entries still need to settle before splitting again
         self.reused_gates = {}
         self.narrowed = {}  # the gate lanes that ran only the test classes a function map chose, by lane (narrow)
+        self.ran_whole = {}  # why the function map did not narrow a gate lane it might have, by lane (narrow)
         self.gating = ()  # the IDs of the entries integrate last put on top, which the gate tests (Removal)
         self.withdrawn = []  # those of them that left the queue, which stopped the last gate (gate)
         self.stopped_note = ""  # what the last gate said of a lane stopped in this checkout, for a rejection (gate)
@@ -6244,6 +6245,7 @@ class Worker:
         try: main = config_at(self.queue.main_checkout, base)
         except ValueError: return {}
         found = {}
+        self.ran_whole = {}
         required = Worker.isolation_for(self, isolation.working_tree(self.checkout), lanes)
         for lane in lanes:
             if lane in required: continue
@@ -6260,6 +6262,7 @@ class Worker:
                     else function_map.choose_recorded(self.checkout, lane, head, recorder, unread, limit)
             except (function_map.Whole, OSError, ValueError, subprocess.SubprocessError, KeyError, IndexError) as error:
                 self.say(f"{lane}: runs whole, not by a function map: {error}")
+                self.ran_whole[lane] = str(error)
                 continue
             found[lane] = choice
         return found
@@ -8663,6 +8666,7 @@ class Worker:
         self.gate_executions = {}
         self.reused_gates = {}
         self.narrowed = {}
+        self.ran_whole = {}
         passed = [entry for entry in batch if entry["state"] == PASSED] if not self.stacked else []
         present = fetch_main(queue.main_checkout, self.say)
         self.protected = isolation_data(queue.main_checkout, MAIN) if present else {}
@@ -8762,6 +8766,11 @@ class Worker:
         only = {"members": chosen} if chosen else {}
         narrowed = self.narrow(base, head, lanes, changed) if lanes and not beside and not self.limit else {}
         if narrowed: only["narrowed"] = narrowed
+        # Each entry's record keeps why its gate ran whole, and loses what an earlier round said.
+        for entry in applied:
+            if not self.ran_whole and not entry.get("wholeGate"): continue
+            entry["wholeGate"] = dict(self.ran_whole) or None
+            queue.record(entry, wholeGate=entry["wholeGate"])
         self.role = "older half" if beside else "batch"
         # The preflight lanes and the docs check run unadmitted first, whatever the batch changes (#169).
         self.checks = quick_lanes(config, code=not docs)

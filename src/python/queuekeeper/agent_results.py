@@ -174,6 +174,8 @@ def entry_result(queue, entry):
             "partialGate": entry.get("partialGate"),
             # How many test classes a lane's function map chose, and why the others were left out (function_map).
             "testSelection": (entry.get("partialGate") or {}).get("tests"),
+            # Why a lane's function map did not narrow its gate, by lane (function_map.Whole).
+            **({"wholeGate": entry["wholeGate"]} if entry.get("wholeGate") else {}),
             "reusedGates": entry.get("reusedGates"),
             "replaced": entry.get("replaced") or [], "replacedRefs": entry.get("replacedRefs"),
             "publication": publication(queue, entry) if pending else None,
@@ -239,6 +241,8 @@ def result(root, identifier, as_json=False):
         for lane, source in (found["reusedGates"] or {}).items():
             print(f"{lane}: reused the passing local run at {source['commit'][:12]}")
         if found["removedWhy"]: print(f"removed: {found['removedWhy']}")
+        for lane, why in found.get("wholeGate", {}).items():
+            print(f"{lane} ran whole, not by a function map: {why}")
         if found["failure"]:
             print(found["failure"]["message"] or found["failure"]["category"])
             for test in found["failure"]["tests"]:

@@ -369,6 +369,8 @@ class Reach:
         self.paths, self.functions = found["paths"], [tuple(item) for item in found["functions"]]
         self.classes = found["classes"]
         self.chosen, self.whole = {}, {}
+        # What reached the classes, for a run that runs whole to name: {why: classes}, {path: changed top-level lines}.
+        self.reached, self.top_lines = {}, {}
         self.index = {}
         # What a plugin's recorder gave of the files that are not Python: the lines each function spans, by file, and the
         # classes that entered anything in the file. A map from before ranges, or a function with none, gives no range.
@@ -389,7 +391,24 @@ class Reach:
             for number in entry["dirs"]: self.listers.setdefault(self.paths[number], set()).add(name)
 
     def take(self, names, why):
+        if names: self.reached.setdefault(why, set()).update(names)
         for name in names: self.chosen.setdefault(name, why)
+
+    def most(self, count=3):
+        """The changes that reached the most classes, as a clause of the reason a lane runs whole."""
+        said = []
+        for why, names in sorted(self.reached.items(), key=lambda item: (-len(item[1]), item[0]))[:count]:
+            kind, _, what = why.partition(" ")
+            if kind == "imported":
+                lines = self.top_lines.get(what, [])
+                first = f", line {lines[0][0]} `{lines[0][1][:60]}`" if lines else ""
+                more = f" and {len(lines) - 1} more" if len(lines) > 1 else ""
+                what = f"{what} changed at its top level{first}{more}"
+            elif kind == "entered": what = f"a change where classes entered {what}"
+            elif kind == "read": what = f"{what} changed, which classes read"
+            elif kind == "listed": what = f"a file added to or removed from {what}, which classes listed"
+            said.append(f"{what}: {len(names)} of {len(self.classes)} classes")
+        return "; ".join(said)
 
     def run(self, changed):
         """Take the classes each of changed, [(status, path)], reaches, or raise Whole."""
@@ -445,6 +464,8 @@ class Reach:
         # decorated, calls something in a default, or is a method, which may override one a class entered.
         header = next((each for each in functions if each["start"] <= line < each["body"]), None)
         if header is not None and header["quiet"] and not header["method"] and header["name"] not in others: return
+        said = self.top_lines.setdefault(path, [])
+        if (line, rows[line - 1].strip()) not in said: said.append((line, rows[line - 1].strip()))
         self.take(self.importers.get(path, ()), f"imported {path}")
         if path in self.test_files: self.whole.setdefault(self.test_files[path], f"{path} changed at its top level")
 
@@ -597,7 +618,7 @@ def choose(root, lane, head, suite, unread, limit=MAX_COMMITS, found=None):
     new = sum(1 for module in reach.whole if module not in live.values())
     total = len(live) + new
     picked = sum(1 for name in live if live[name] in reach.whole or name in why) + new
-    if picked >= total: raise Whole("the changes reach every class")
+    if picked >= total: raise Whole(f"the changes reach every class, most of them by {reach.most()}")
     left = ("none of the other classes entered a function the batch changes, imported a module it changes at its top "
             "level, or read a file it changes")
     return {"names": names, "selected": picked, "total": total, "map": old[:12], "behind": behind,
@@ -620,7 +641,7 @@ def choose_recorded(root, lane, head, recorder, unread, limit=MAX_COMMITS, found
     run = sorted(name for name in reach.chosen if name in classes)
     if not reach.chosen or not run: raise Whole("no class entered or read anything the batch changes")
     skip = sorted(set(classes) - set(run))
-    if not skip: raise Whole("the changes reach every class")
+    if not skip: raise Whole(f"the changes reach every class, most of them by {reach.most()}")
     left = "none of the other classes entered a function the batch changes or read a file it changes"
     return {"names": run, "arguments": list(recorder.selection(lane, run, skip)), "selected": len(run),
             "total": len(classes), "map": old[:12], "behind": behind,

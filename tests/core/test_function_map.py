@@ -272,6 +272,16 @@ class Choosing(Repository):
         with self.assertRaisesRegex(function_map.Whole, "every class"):
             self.choose(commit)
 
+    def test_the_reason_names_the_files_and_top_level_lines_that_reached_the_most_classes(self):
+        commit = self.commit(**{"tests/host_isolation.py": body("tests/host_isolation.py") + "x = 1\ny = 2\n",
+                                "data/b.json": '{"b": 1, "c": 2}'})
+        with self.assertRaises(function_map.Whole) as raised:
+            self.choose(commit)
+        self.assertEqual(str(raised.exception),
+                         "the changes reach every class, most of them by tests/host_isolation.py changed at its top "
+                         "level, line 4 `x = 1` and 1 more: 5 of 5 classes; data/b.json changed, which classes read: "
+                         "1 of 5 classes")
+
 
 class Keeping(unittest.TestCase):
     def test_a_map_is_kept_by_lane_and_commit_and_found_within_the_limit(self):
