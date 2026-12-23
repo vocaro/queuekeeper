@@ -53,6 +53,8 @@ LANE_VARIABLE = "QUEUEKEEPER_LANE"
 # Set in each test process qk unittest starts, so that a suite's shared setup can tell that run from a bare `python3 -m
 # unittest`, which takes no slot (tests/host_isolation.py, vocaro/queuekeeper#36).
 SHARD_VARIABLE = "QUEUEKEEPER_UNITTEST_PROCESS"
+# Where such a process writes what unittest's result held (REPORTING); it unsets it before a test module loads.
+REPORT_VARIABLE = "QUEUEKEEPER_UNITTEST_REPORT"
 # What qk unittest repeats after its summary, so that output cut by `tail` still says why each test failed
 # (historical issue 264): at most this many failures, each name and reason at most this many characters. Together
 # they stay well under the TAIL lines a failed lane shows, and that lane's summary stays among them.
@@ -493,6 +495,26 @@ CHAINED = ("During handling of the above exception, another exception occurred:"
 # and SIGQUIT back to Python's defaults, which a background job's shell ignores, so that a test run
 # behaves the same however queuekeeper was started; qk admit and qk run still pass on their caller's
 # (the owner's decision, 2026-11-11, historical issue 385). It sets SHARD_VARIABLE before any test module loads.
+# Run by SHARD: unittest.main with a runner of its own, which writes what the result held where REPORT_VARIABLE says,
+# since the output alone does not tell what unittest said from what a test printed (lane_results.marked). Without the
+# variable, or when it cannot write, the process's output is read as it is.
+REPORTING = f"""
+def _main(report):
+    class Reporting(unittest.TextTestRunner):
+        def run(self, test):
+            result = super().run(test)
+            try:
+                with open(report, "w") as written:
+                    json.dump({{"ran": result.testsRun, "unexpected": len(result.unexpectedSuccesses),
+                               "skips": [[str(test), str(why)] for test, why in result.skipped],
+                               "failures": [[str(test), why] for test, why in result.failures + result.errors]}},
+                              written)
+            except Exception:
+                pass
+            return result
+    unittest.main(module=None, testRunner=Reporting if report else None)
+_main(os.environ.pop({REPORT_VARIABLE!r}, None))
+"""
 SHARD = f"import json, os, signal, sys, unittest; os.environ[{SHARD_VARIABLE!r}] = '1'; " \
     "signal.signal(signal.SIGINT, signal.default_int_handler); " \
     "signal.signal(signal.SIGQUIT, signal.SIG_DFL); " \
@@ -500,7 +522,7 @@ SHARD = f"import json, os, signal, sys, unittest; os.environ[{SHARD_VARIABLE!r}]
     f"exec(compile(open(_r).read(), _r, 'exec'), {{'__name__': '__qk_function_recorder__'}}) " \
     f"if _r and os.environ.get({function_recorder.VARIABLE!r}) else None; sys.path.insert(0, sys.argv.pop(1)); " \
     "unittest.defaultTestLoader.testNamePatterns = json.loads(sys.argv.pop(1)); " \
-    "sys.argv[0] = 'python -m unittest'; unittest.main(module=None)"
+    "sys.argv[0] = 'python -m unittest'" + REPORTING
 
 
 def own_result(output):
@@ -518,6 +540,37 @@ def own_count(output):
     found = None
     for found in RAN.finditer(output): pass
     return int(found.group(1)) if found else 0
+
+
+def stated(path):
+    """What a test process's unittest result held, as the line that ends its marked output states it
+    (lane_results.marked), from the report it wrote at path; None when it wrote none, as one that was stopped."""
+    try:
+        report = json.loads(Path(path).read_text())
+        failures = []
+        for test, why in report["failures"]:
+            heading = re.match(r"(\S+) \(([^()\n]*)\)", test)
+            frames = lane_results.FRAME.findall(why)
+            failures.append([heading.group(2) or heading.group(1) if heading else test,
+                             ":".join(frames[-1]) if frames else None])
+        return {"ran": report["ran"], "skipped": len(report["skips"]),
+                "failed": len(report["failures"]) + report["unexpected"], "failures": failures,
+                "unmeasured": [[test, why] for test, why in report["skips"] if why.startswith("Unmeasured:")]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+@contextlib.contextmanager
+def marking():
+    """Keep what is printed meanwhile, such as by the test modules that discovery imports here, from being read as a
+    result (lane_results.marked)."""
+    begin, end = lane_results.marked([])
+    print(begin, flush=True)
+    try:
+        yield
+    finally:
+        sys.stderr.flush()
+        print(end, flush=True)
 
 
 def selection(patterns):
@@ -550,10 +603,14 @@ def run_shard(name, tests, top, verbose, descriptors=(), timeout=PROCESS_LIMIT, 
     stopping = lambda: stop_requested() or halted()
     # A stop can come between the pool taking this shard and this process seeing it: then it never starts.
     if stopping(): return None
-    status, output = processes.bounded(command, timeout=timeout, pass_fds=descriptors, stop=stopping)
+    with tempfile.TemporaryDirectory(prefix="qk-unittest-") as folder:
+        report = os.path.join(folder, "report.json")
+        status, output = processes.bounded(command, timeout=timeout, pass_fds=descriptors, stop=stopping,
+                                           env={**os.environ, REPORT_VARIABLE: report})
+        said = stated(report)
     summary = own_result(output)
-    return {"name": name, "tests": list(tests), "status": status, "output": output,
-            "ran": own_count(output),
+    return {"name": name, "tests": list(tests), "status": status, "output": output, "said": said,
+            "ran": said["ran"] if said else own_count(output),
             "result": stopped_result() if status is None and stop_requested()
                       else HALTED if status is None and halted()
                       else f"timed out after {timeout:g}s" if status is None
@@ -799,7 +856,7 @@ def discover_and_run(args, progress):
     # Discovery imports every module here, as unittest's own would, and each shard imports its own
     # again: from the top-level directory, then the directory queuekeeper runs in (#74). It sees the tree under
     # test's own copy of a package a plugin loaded from elsewhere, as each shard does (tree_imports).
-    with tree_imports((os.getcwd(), top, start)):
+    with tree_imports((os.getcwd(), top, start)), marking():
         discovered = discover(args, start, top)
     if isinstance(discovered, int):
         if checkout is not None and checkout_failure(checkout, before): return 1
@@ -966,6 +1023,7 @@ def run_shards(args, top, tests, found, members, chosen, progress=None, checkout
         # Each shard's own output, whole and in discovery order, under one line that names it.
         shown = [f"== {result['name']}: {result['result']} ({result['ran']} tests, {result['seconds']:.1f}s)",
                  result["output"].rstrip("\n"), *([result["again"]] if result.get("again") else [])]
+        if result.get("said"): shown = lane_results.marked(shown, result["said"])
         report.extend(shown)
         print(*shown, sep="\n", flush=True)
 
@@ -1024,14 +1082,17 @@ def run_shards(args, top, tests, found, members, chosen, progress=None, checkout
     if checkout is not None and (failure := checkout_failure(checkout, before)):
         failed.append(failure)
     total = sum(result["ran"] for result in results)
-    skipped = sum(lane_results.skipped_tests(result["output"]) for result in results)
+    skipped = sum(result["said"]["skipped"] if result.get("said") else lane_results.skipped_tests(result["output"])
+                  for result in results)
     # Not "Ran N tests": the shards' own lines already count every test once.
     summary = (f"queuekeeper unittest: {total} tests ({skipped} skipped) in {len(results)} processes, {args.jobs} at a time, "
                f"{time.monotonic() - began:.1f}s: " + verdict(failed, unmeasured, left if stopped == HALTED else None))
     print(summary, flush=True)
     if progress is not None: progress.summary = summary
     if failed:
-        for line in reason_lines(reasons, saved_output(report + [summary], reasons)): print(line, flush=True)
+        # They quote what the failed tests printed.
+        for line in lane_results.marked(reason_lines(reasons, saved_output(report + [summary], reasons))):
+            print(line, flush=True)
     if unfinished:
         unreached = list(dict.fromkeys(identity for name in unfinished for identity in members[name]))
         for line in unreached_lines(args, tests, unreached, stopped): print(line, flush=True)

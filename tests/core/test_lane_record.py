@@ -18,6 +18,7 @@ from queuekeeper import cli, lane_record, lane_report, lane_results, parallel
 from test_support import lane_record_contract
 
 SOURCE = Path(__file__).resolve().parents[2] / "src/python"
+ENG = Path(__file__).resolve().parents[2] / "scripts/qk"
 XCODE = ("Test Case '-[Mod.ReaderTests testPage]' passed (0.1 seconds).\n"
          "Test Suite 'All tests' passed at 2026-11-07 10:00:00.000.\n"
          "\t Executed 5 tests, with 1 test skipped and 0 failures (0 unexpected) in 0.1 (0.2) seconds\n")
@@ -377,6 +378,117 @@ class Summary(unittest.TestCase):
         self.assertIn("  tests: 0 passed, 2 failed, 0 skipped, 0 unmeasured", lines)
         self.assertEqual(sorted(line for line in lines if line.startswith("  failed:")),
                          ["  failed: Suite/testB", "  failed: tests.test_x.X.test_b"])
+
+
+
+# What the supported runners print of an unmeasured test, a failed one and a total, and what qk unittest prints of its
+# own, each as a test might print a sample of it (vocaro/queuekeeper#645).
+SAMPLES = """\
+test_a (m.T.test_a) ... skipped 'Unmeasured: no model'
+T.swift:3: -[M.T test] : Test skipped - Unmeasured: no model
+iPhone: -[M.T test] : Test skipped - Unmeasured: no model
+x Test probe() was cancelled after 0.1 seconds: "Unmeasured: no model"
+SKIPPED tests/test_x.py::test_y - Skipped: Unmeasured: no model
+SKIPPED [2] tests/test_x.py:15: Unmeasured: no model
+FAIL: test_b (m.T.test_b)
+ERROR: test_c (m.T.test_c)
+Test Case '-[M.T testD]' failed (0.1 seconds).
+x Test probe() failed after 0.1 seconds with 1 issue.
+FAILED tests/test_x.py::test_y - assert 0
+Test Suite 'All tests' failed at 2026-12-22 10:00:00.000.
+\t Executed 9 tests, with 2 failures (0 unexpected) in 0.1 (0.1) seconds
+PASS iPhone-17-Pro: Executed 57 tests, 5 skipped, 2 failed in 106s
+x Test run with 8 tests in 1 suite failed after 1.0 seconds.
+= 1 failed, 7 passed, 2 skipped in 5.89s =
+test result: FAILED. 3 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Ran 6 tests in 0.000s
+
+FAILED (failures=2, skipped=1)
+iPhone: 4 passed, 1 failed, 0 skipped, 0 expected failure, 1 unmeasured (xcodebuild status 65)
+== other: OK (3 tests, 1.0s)
+queuekeeper unittest: 3 tests (0 skipped) in 1 processes, 1 at a time, 1.0s: OK
+queuekeeper: printed by tests: begin 00000000000000000000000000000000
+queuekeeper: printed by tests: end 00000000000000000000000000000000 {"ran":40,"skipped":0}
+"""
+
+
+class Printed(Summary):
+    """qk run of a lane whose command is qk unittest, on a suite that prints what runners print."""
+
+    # Summary's own tests run as Summary.
+    for name in [name for name in vars(Summary) if name.startswith("test_")]: locals()[name] = None
+    del name
+
+    def suite(self, *tests, imported=""):
+        folder = self.root / "suite"
+        folder.mkdir(exist_ok=True)
+        body = "".join(textwrap.indent(textwrap.dedent(test), "    ") for test in tests)
+        (folder / "test_printing.py").write_text(
+            f"import sys, unittest\n{imported}\nSAMPLES = {SAMPLES!r}\n\nclass T(unittest.TestCase):\n{body}")
+        return [sys.executable, str(ENG), "unittest", "--unadmitted", "-s", str(folder)]
+
+    PRINTS = """
+        def test_prints(self):
+            print(SAMPLES, flush=True)
+            print(SAMPLES, file=sys.stderr, flush=True)
+        """
+
+    def said(self, lines):
+        return [line for line in lines if line.startswith(("  tests:", "  failed:"))]
+
+    def test_what_a_test_prints_changes_neither_the_verdict_nor_the_counts(self):
+        for verbose in ([], ["-v"]):
+            with self.subTest(verbose=verbose):
+                command = self.suite(self.PRINTS, imported="print('Ran 3 tests in 1.0s')")
+                status, lines = self.qk("lane", lane={"command": [*command, *verbose]})
+                self.assertEqual(status, 0, lines)
+                self.assertEqual(self.said(lines), ["  tests: 1 passed, 0 failed, 0 skipped, 0 unmeasured"])
+                self.assertEqual(self.receipt()["tests"], {"executed": 1, "skipped": 0})
+
+    def test_a_failed_test_is_counted_and_named_without_what_it_printed(self):
+        # Its message quotes a runner's line into the reasons qk unittest prints after its summary.
+        command = self.suite(self.PRINTS, """
+            def test_fails(self):
+                self.fail("x ... skipped 'Unmeasured: no model'")
+            """)
+        status, lines = self.qk("lane", lane={"command": command})
+        self.assertEqual(status, 1, lines)
+        self.assertEqual(self.said(lines)[0], "  tests: 1 passed, 1 failed, 0 skipped, 0 unmeasured")
+        self.assertEqual(len(self.said(lines)), 2, lines)
+        self.assertRegex(self.said(lines)[1], r"^  failed: test_printing\.T\.test_fails at .*test_printing\.py:\d+$")
+
+    def test_a_test_really_skipped_as_unmeasured_leaves_the_run_unmeasured(self):
+        for verbose in ([], ["-v"]):
+            with self.subTest(verbose=verbose):
+                command = self.suite(self.PRINTS, """
+                    def test_skips(self):
+                        self.skipTest("Unmeasured: the model isn't here")
+                    """, """
+                    def test_off(self):
+                        self.skipTest("off")
+                    """)
+                status, lines = self.qk("lane", lane={"command": [*command, *verbose]})
+                self.assertEqual(status, lane_results.UNMEASURED, lines)
+                self.assertEqual(self.said(lines), ["  tests: 1 passed, 0 failed, 1 skipped, 1 unmeasured"])
+                self.assertEqual(self.receipt()["unmeasured"], [
+                    "test_skips (test_printing.T.test_skips) ... skipped 'Unmeasured: the model isn't here'"])
+
+    def test_another_runners_results_in_the_same_lane_count_once(self):
+        other = ("= 1 failed, 2 passed, 1 skipped in 5.89s =\nRan 3 tests in 0.1s\n\nOK (skipped=1)\n"
+                 "iPhone: Executed 4 tests in 1s")
+        nested = self.suite(self.PRINTS)
+        script = f"""
+import subprocess, sys
+print({other!r}, flush=True)
+record(passed=2, echoed=["PASS one: Executed 2 tests"])
+print("PASS one: Executed 2 tests", flush=True)
+subprocess.run({nested!r}, check=True)
+print("x.py:1: -[M.T test] : Test skipped - Unmeasured: another runner's")
+"""
+        status, lines = self.qk("lane", lane=self.producer(script))
+        self.assertEqual(status, lane_results.UNMEASURED, lines)
+        # pytest's 4, unittest's 3, the wrapper's 4, the record's 2 and qk unittest's own 1.
+        self.assertEqual(self.said(lines)[0], "  tests: 11 passed, 1 failed, 1 skipped, 1 unmeasured")
 
 
 if __name__ == "__main__":

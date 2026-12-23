@@ -32,10 +32,6 @@ Replace the example with the relevant module, class or test. For more than a cla
 in an agent's shell, whose standard input can fail a few remote placement tests. Put the whole command in
 a subagent's brief.
 
-Until vocaro/queuekeeper#645 is fixed, search a focused run's log before landing with
-`grep -nE "\.\.\. skipped ['\"]Unmeasured" LOG`. If the line is a test's sample output, capture that output
-in the test: in the gate it would leave a passing run without a verdict.
-
 Before landing, run the focused tests that cover the change. The queue runs
 `python3 scripts/qk run gate` on the batch. Run the full gate by hand when asked, to reproduce a failure the queue reported,
 or after a broad change whose failures are cheaper to find first than by a bisect of the queue's

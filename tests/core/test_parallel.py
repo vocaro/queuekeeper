@@ -306,8 +306,9 @@ class UnittestRunnerTests(unittest.TestCase):
         self.assertEqual(len(lane_results.unmeasured_tests(output)), 1, output)
 
     def after_summary(self, output):
-        """The lines qk unittest prints after its summary, which comes once."""
-        lines = output.splitlines()
+        """The lines qk unittest prints after its summary, which comes once, without those that mark what tests printed
+        (lane_results.marked)."""
+        lines = [line for line in output.splitlines() if not line.startswith(lane_results.PRINTED)]
         summaries = [number for number, line in enumerate(lines) if line.startswith("queuekeeper unittest: ")]
         self.assertEqual(len(summaries), 1, output)
         return lines[summaries[0] + 1:]
