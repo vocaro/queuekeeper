@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import lane_results, remote
+from queuekeeper import lane_results, offload_host, remote
 from queuekeeper import plugins
 import host_isolation
 from test_support import apple_host
@@ -319,6 +319,59 @@ class RemoteUnreachableTests(RemoteCase):
                                       "qk remote setup"]),
                 ("provisioning", provisioning, ["fake could not provision its checkout: the provision lane exited 4",
                                                 "what provisioning needs"])]
+
+    def host_program(self, name, text):
+        """A host program in a file of its own, as ask sends one: offload_host.py's stand-in, or a plugin's."""
+        path = Path(self.temp.name) / "programs" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+        return str(path)
+
+    def asked(self, name, text):
+        """The problem and fix remote.ask raises of a host program that reads text, sent to the other Mac as
+        offload_host.py, the program of a question that names none, or as a plugin's own."""
+        path = self.host_program(name, text)
+        own = name == "offload_host.py"
+        with patch.object(offload_host, "__file__", path) if own else contextlib.nullcontext():
+            with self.assertRaises(remote.Misconfigured) as raised:
+                remote.ask("fake", {}, program=None if own else path)
+        return raised.exception.problem, raised.exception.fix
+
+    @without_toolkit
+    def test_a_host_program_that_fails_on_another_mac_is_named_with_its_last_line(self):
+        crash = "import sys\nprint('a first line', file=sys.stderr)\nraise RuntimeError('the census broke')\n"
+        for name in ("offload_host.py", "readiness.py"):
+            for text, problem in [
+                    (crash, f"{name} crashed on fake (exit 1): RuntimeError: the census broke"),
+                    ("print('half an answer')\nraise SystemExit(3)\n", f"{name} crashed on fake (exit 3): half an answer"),
+                    ("raise SystemExit(4)\n", f"{name} crashed on fake (exit 4): no output"),
+                    ("print('not JSON')\n", f"{name} gave no answer on fake (exit 0): not JSON")]:
+                with self.subTest(name, problem=problem):
+                    said, fix = self.asked(name, text)
+                    self.assertEqual(said, problem)
+                    self.assertNotIn("python", fix.lower())
+            # The positive control: the same program, answering, is heard past what it says on standard error.
+            with self.subTest(name, problem="answers"):
+                path = self.host_program(name, "import sys\nprint('noise', file=sys.stderr)\nprint('{\"ran\": 1}')\n")
+                self.assertEqual(remote.ask("fake", {}, program=path), {"ran": 1})
+
+    @without_toolkit
+    def test_a_connection_lost_after_a_host_program_started_does_not_give_the_start_as_the_reason(self):
+        # ssh exits 255 when the connection drops, here with nothing said after the program started.
+        said, _ = self.asked("offload_host.py", "raise SystemExit(255)\n")
+        self.assertEqual(said, "fake cannot be reached: ssh exited 255")
+
+    @without_toolkit
+    def test_a_mac_with_no_python_for_a_host_program_is_told_to_give_its_login_shell_one(self):
+        python = self.tools / "python3"
+        python.unlink()
+        python.write_text('#!/bin/sh\necho "zsh:1: command not found: python3" >&2\nexit 127\n')
+        host_isolation.executable(python)
+        for name in ("offload_host.py", "readiness.py"):
+            with self.subTest(name):
+                said, fix = self.asked(name, "print('{}')\n")
+                self.assertEqual(said, "fake could not run the toolkit (exit 127): zsh:1: command not found: python3")
+                self.assertIn("give fake's login shell a python3", fix)
 
     def test_a_misconfigured_farm_mac_stops_the_lane_until_here_runs_it_on_this_mac(self):
         local = self.project / ".build/queuekeeper/gate"
