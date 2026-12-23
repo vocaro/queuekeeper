@@ -598,6 +598,25 @@ its entry in `queuekeeper-workspace.json`, for a checkout, and the same `NAME = 
 requires `queuekeeper_mobile`, and Mobile neither depends on it nor names it: `tests/architecture/test_mobile_adapters.py`
 checks both.
 
+#### Mobile test results
+
+`qk simulator-tests` and `qk emulator-tests` share `queuekeeper_mobile.results` and `RunBase`, and
+`qk results keep` shares its formatting and replay. Neither platform imports the other. The line between them:
+
+| A platform | The Mobile plugin |
+|---|---|
+| Reads its native results (a result bundle, an instrumentation's output) into cases `{test, outcome, seconds, reason?}` and a `Tested` per part: counts, failed and unmeasured tests, raw files, and why the part is incomplete | Words the per-test and totals lines and replays kept files |
+| Keeps its own fields and files beside the common `run`, `keptBy`, `status` and `seconds`, and its failure records | Writes those common fields (`write_kept`) |
+| Decides each part's status, and its provisioning, reset, cleanup and instrumentation | Writes each part's [lane-result record](#the-lane-result-record) |
+
+A part is a device kind, or one of its `--repeat` runs, and on Android each of its shards; an iOS device's
+shards and recorded units are shares of its one record (`results.together`). Every part of a run is written
+incomplete before any work starts, so a run stopped early is not passed. A line that states a part's count or
+outcome goes through `RunBase.finish` or `say_part`, which keep it in the record's `echoed`. An Android shard
+with no class to run leaves no record. `qk results keep` writes no record: its script runs xcodebuild itself and
+can retry it, or run other tests beside it, so its lane is read from its log. With a toolkit from before the
+records, the runners write none.
+
 The [MCP server](../plugins/mcp/src/queuekeeper_mcp/README.md) is packaged the same way but is no
 plugin: a project does not list it, and it imports nothing from Queuekeeper. It runs the
 project's launcher, or for a project without one its own Queuekeeper's command with `--project`,
@@ -722,13 +741,14 @@ A test the log itself reports unmeasured leaves the run unmeasured, record or no
 **Partial evidence.** A run whose command ended 0 is unmeasured (exit 3), never passed, when a
 record of the lane's own is incomplete, counts or names an unmeasured or a failed test, or cannot be
 read (malformed, over 4 MiB, or another schema version). A failed command stays failed. Each reason
-is printed as an `Unmeasured:` line, and the summary says `incomplete evidence:`. An unreadable
+is printed as an `Unmeasured:` line (a test the log already names as `[NAME]` is not said twice), and the summary says `incomplete evidence:`. An unreadable
 record counts nothing, and the log is counted beside it. A missing record says nothing: the lane is read from its
 log, which is why the incomplete record is written first. A record of another run is as if absent.
 
 **Testing a producer.** `tests/test_support/lane_record_contract.py` holds the contract: mix
 `ProducerContract` into a `TestCase` and give `produce(scenario, results, say)`, which drives the
-producer on stand-ins. `tests/core/test_lane_record.py` runs it against a synthetic one.
+producer on stand-ins. `tests/core/test_lane_record.py` runs it against a synthetic one, and
+`tests/apple/test_run_results.py` and `tests/android/test_emulator_tests.py` against the mobile runners.
 
 ## The merge queue
 

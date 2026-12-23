@@ -4,15 +4,18 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import signal
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import host_isolation  # noqa: F401
-from queuekeeper import lane_results
+from queuekeeper import lane_record, lane_results, processes
 from queuekeeper.parallel import RESULTS_VARIABLE
 from queuekeeper_android import emulator_tests, instrumentation
+from queuekeeper_mobile import results as mobile_results, runner
+from test_support import lane_record_contract
 
 
 def run_of(*outcomes, crashed=None, expected=None):
@@ -82,6 +85,137 @@ class Judging(unittest.TestCase):
         emulator_tests.report(root, lines.append)
         self.assertIn("pixel_8: no test outcomes recorded", lines)
         self.assertIn("pixel_8: 0 passed, 0 failed, 0 skipped, 0 unmeasured (adb exit status unavailable)", lines)
+
+
+def emulator_run(root, scenario, *, crashed=(), timed_out=()):
+    """Run `qk emulator-tests`' main() over stand-ins for the pool, the build and each emulator, which streams
+    `am instrument -r` output for its part of scenario. Returns its status, or None for a stopped run."""
+    class Pool:
+        def __init__(self, *arguments, **options): pass
+        def take(self, image, kind, **options): return SimpleNamespace(key=f"member {kind}", serial=f"emulator-{kind}")
+        def release(self, lease, **options): return not scenario.cleanup
+
+    def instrument(run, kind, serial, package, instrumentation_runner, *, tests=(), log, extra=None):
+        part = serial.removeprefix("emulator-")
+        found = scenario.parts[part]
+        if part in scenario.unfinished: raise processes.Interrupted(signal.SIGTERM, "stand-in")
+        streamed = instrumentation.Run()
+        def status(test, code):
+            suite, method = test.split("/")
+            for line in (f"class=a.{suite}", f"test={method}", f"numtests={len(found) + (part in crashed)}"):
+                streamed.feed(f"INSTRUMENTATION_STATUS: {line}", at=1.0)
+            streamed.feed(f"INSTRUMENTATION_STATUS_CODE: {code}", at=1.0)
+        for test, outcome in found:
+            status(test, 1)
+            # One that started and never ended is unmeasured.
+            if outcome != "unmeasured": status(test, {"passed": 0, "failed": -2, "skipped": -3}[outcome])
+        streamed.feed("INSTRUMENTATION_FAILED: Process crashed." if part in crashed else "INSTRUMENTATION_CODE: -1")
+        streamed.close(at=2.0)
+        log.write_text("raw\n")
+        return streamed, None if part in timed_out else 0
+
+    argv = ["--pool", "Example", "--owner", "Test", "--logs", str(root / "logs")]
+    for part in scenario.parts: argv += ["--device", part]
+    if scenario.repeats > 1: argv += ["--repeat", str(scenario.repeats)]
+    with patch.object(emulator_tests.emulator_pool, "Pool", Pool), \
+            patch.object(emulator_tests.Run, "build", return_value=("app.apk", "tests.apk")), \
+            patch.object(emulator_tests.Run, "prepare", return_value=("package", "runner")), \
+            patch.object(emulator_tests.Run, "instrument", instrument):
+        try: return emulator_tests.main(argv, root)
+        except processes.Interrupted: return None
+
+
+class EmulatorRecords(lane_record_contract.ProducerContract, unittest.TestCase):
+    def produce(self, scenario, results, say):
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(StringIO()) as said:
+            emulator_run(Path(root).resolve(), scenario)
+        say(*said.getvalue().splitlines())
+
+    def ran(self, scenario, **options):
+        """(status, what it printed, what its records and log give, its kept files)."""
+        with tempfile.TemporaryDirectory() as temporary:
+            results = Path(temporary).resolve() / "results"
+            with contextlib.redirect_stdout(StringIO()) as said, \
+                    patch.dict(os.environ, {RESULTS_VARIABLE: str(results), lane_record.RUN_VARIABLE: "now"}):
+                status = emulator_run(results.parent, scenario, **options)
+            measured = lane_record.measure(said.getvalue(), results)
+            kept = {path.stem: json.loads(path.read_text())
+                    for path in results.glob(f"{emulator_tests.KEPT}/*.json")}
+        return status, said.getvalue(), measured, kept
+
+    def scenario(self, name):
+        return next(found for found in lane_record_contract.SCENARIOS if found.name == name)
+
+    def test_a_crash_or_a_timeout_leaves_the_record_incomplete_and_keeps_its_diagnostic(self):
+        for options, why in (({"crashed": ("one",)}, "Process crashed."),
+                             ({"timed_out": ("one",)}, f"the tests exceeded {emulator_tests.TEST_TIMEOUT}s")):
+            with self.subTest(why=why):
+                status, _, measured, kept = self.ran(self.scenario("passing"), **options)
+                self.assertEqual(status, lane_results.UNMEASURED)
+                self.assertEqual([(found["complete"], found["incompleteBecause"], found["counts"]["passed"])
+                                  for found in measured.records], [(False, why, 2)])
+                self.assertEqual(kept["one"]["crashed"], "Process crashed." if "crashed" in options else None)
+                self.assertEqual(list(kept["one"]), ["run", "keptBy", "status", "seconds", "crashed", "tests"])
+
+    def test_a_release_that_is_not_confirmed_changes_no_outcome(self):
+        status, _, measured, _ = self.ran(self.scenario("cleanup failed"))
+        self.assertEqual((status, measured.counted, measured.gaps), (0, (2, 0), []))
+
+    def test_a_shard_with_no_class_to_run_leaves_no_record(self):
+        with patch.object(emulator_tests.Run, "listed", return_value=[]), tempfile.TemporaryDirectory() as temporary:
+            results = Path(temporary).resolve() / "results"
+            class Pool:
+                def __init__(self, *arguments, **options): pass
+                def take(self, *arguments, **options): return SimpleNamespace(key="member", serial="emulator-1")
+                def release(self, *arguments, **options): return True
+            with contextlib.redirect_stdout(StringIO()) as said, \
+                    patch.dict(os.environ, {RESULTS_VARIABLE: str(results)}), \
+                    patch.object(emulator_tests.emulator_pool, "Pool", Pool), \
+                    patch.object(emulator_tests.Run, "build", return_value=("app.apk", "tests.apk")), \
+                    patch.object(emulator_tests.Run, "prepare", return_value=("package", "runner")):
+                status = emulator_tests.main(["--pool", "Example", "--owner", "Test", "--shards", "2",
+                                              "--logs", temporary], Path(temporary))
+            # A run whose map left every class out counts nothing, as before, not no tests.
+            self.assertEqual((status, lane_record.read(results).records), (0, []))
+            self.assertIsNone(lane_record.measure(said.getvalue(), results).counted)
+
+    def test_without_the_record_api_the_run_is_read_from_its_log(self):
+        with patch.object(mobile_results, "lane_record", None):
+            status, said, measured, kept = self.ran(self.scenario("two parts"))
+        self.assertEqual((status, measured.records, measured.counted), (1, [], (4, 0)))
+        self.assertEqual(sorted(kept), ["one", "two"])
+
+    def test_new_wording_changes_no_count_or_verdict_of_a_record(self):
+        def outcomes():
+            status, said, measured, _ = self.ran(self.scenario("two parts"))
+            return (status, measured.counted, measured.totals,
+                    [failure for found in measured.records for failure in found["failures"]],
+                    measured.unmeasured), said
+        before, _ = outcomes()
+        with patch.object(runner, "outcome", lambda status: "GOOD" if status == 0 else "BAD"):
+            after, reworded = outcomes()
+        self.assertEqual(before, after)
+        self.assertIn("BAD two:", reworded)
+
+    def test_another_runners_counts_in_the_same_log_are_counted_once_beside_the_records(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            results = Path(temporary).resolve() / "results"
+            with contextlib.redirect_stdout(StringIO()) as said, \
+                    patch.dict(os.environ, {RESULTS_VARIABLE: str(results)}):
+                emulator_run(results.parent, self.scenario("passing"))
+            self.assertEqual(lane_record.measure(said.getvalue() + "Executed 5 tests\n", results).counted, (7, 0))
+
+    def test_a_record_kept_before_lane_records_is_still_reported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / emulator_tests.KEPT
+            folder.mkdir()
+            (folder / "old.json").write_text(json.dumps({
+                "run": "old", "keptBy": "qk emulator-tests", "status": 0, "seconds": 3, "crashed": None,
+                "tests": [{"test": "a.B#t", "outcome": "passed", "seconds": 1.0}]}))
+            lines = []
+            emulator_tests.report(temporary, lines.append)
+        self.assertEqual(lines[1:], ["old: passed 1.000s a.B#t",
+                                     "old: 1 passed, 0 failed, 0 skipped, 0 unmeasured (adb exit status 0)"])
 
 
 class Recording(unittest.TestCase):

@@ -111,6 +111,12 @@ class Records(unittest.TestCase):
         # The reason reads as a project's own, which the merge queue quotes in a hold.
         self.assertEqual(lane_results.unmeasured_reasons("\n".join(unmeasured)), unmeasured)
 
+    def test_a_test_the_log_names_is_not_said_unmeasured_again_from_its_record(self):
+        self.write(passed=0, unmeasured=2, unmeasured_tests=[{"name": "S/a()"}, {"name": "S/b()"}])
+        line = "one: -[S/a()] : Test skipped - Unmeasured: busy"
+        self.assertEqual(lane_record.measure(f"{line}\n", self.results).unmeasured,
+                         [line, "Unmeasured: one: S/b(): no reason given"])
+
     def test_a_record_and_its_echoed_totals_count_once_beside_another_runners(self):
         for line in ("one: Executed 2 tests", "PASS one: Executed 2 tests in 3s", "Ran 2 tests in 0.1s"):
             with self.subTest(line=line):

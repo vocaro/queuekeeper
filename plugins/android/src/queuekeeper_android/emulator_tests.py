@@ -26,7 +26,6 @@ the log. A lane reports the per-test outcomes, their totals and the adb exit sta
 its results back from another Mac.
 """
 import argparse
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -40,6 +39,7 @@ import time
 from queuekeeper import lane_results, processes
 from queuekeeper.parallel import RESULTS_VARIABLE, combined, outcome
 from queuekeeper_mobile import devices as device_record, shards
+from queuekeeper_mobile.results import Tested, case_line, counted as counts_of, elapsed, replay, totals_line, write_kept
 from queuekeeper_mobile.runner import RunBase
 from . import adb, android_platform, coverage, instrumentation, sdk, settings  # noqa: F401 -- switches the platform on
 from .emulators import pool as emulator_pool
@@ -54,6 +54,8 @@ INSTRUMENTATION = re.compile(r"instrumentation:(?P<package>[\w.]+)/(?P<runner>[\
 
 
 class Run(RunBase):
+    producer = KEPT_BY
+
     def __init__(self, args, root):
         super().__init__(args.logs.resolve())
         self.args, self.root = args, root
@@ -205,12 +207,15 @@ class Run(RunBase):
                 classes = self.listed(lease.serial, package, runner)
                 timings = self.read_timings(TIMINGS)
                 selection = shards.packed(classes, timings, args.shards)[shard]
-                if not selection: return self.finish(kind, 0, "its share of the classes is empty")
+                if not selection:
+                    # No tests are this part's: it leaves no record, and counts none.
+                    if kind in self.records: self.records.pop(kind).drop()
+                    return self.finish(kind, 0, "its share of the classes is empty")
             log = self.logs / f"{kind}.log"
             self.say(f"TEST {kind} on {lease.key} ({lease.serial}); log: {log}")
             started = time.monotonic()
             run, status = self.instrument(kind, lease.serial, package, runner, tests=selection, log=log)
-            self.result(kind, run, status, log, round(time.monotonic() - started))
+            self.result(kind, run, status, log, elapsed(started))
         finally:
             pool.release(lease, outcome=f"Tested {kind}")
 
@@ -261,13 +266,15 @@ class Run(RunBase):
                 else:
                     self.say(f"RECORD {test}: no JaCoCo execution data was written")
         status = None if any(each is None for each in statuses) else next((each for each in statuses if each), 0)
-        self.result(kind, merged, status, log, round(time.monotonic() - started))
+        self.result(kind, merged, status, log, elapsed(started))
         if self.statuses.get(kind) == 0:
             self.recorded = {"version": 1, "root": str(self.root), "classes": {test: files.get(test) for test in classes},
                              "classfiles": [str(path) for path in coverage.classfile_folders(self.root, args.android)]}
 
     def result(self, kind, run, status, log, seconds):
-        self.keep(kind, run, status, seconds)
+        kept = self.keep(kind, run, status, seconds)
+        self.tested[kind] = tested(run, f"the tests exceeded {self.args.test_timeout}s" if status is None else None,
+                                   [] if kept is None else [{"kind": "tests", "path": f"{KEPT}/{kind}.json"}])
         with self.lock:
             for case in run.tests:
                 if case["seconds"] is not None:
@@ -281,7 +288,7 @@ class Run(RunBase):
         if failed:
             names = [case["test"] for case in run.tests if case["outcome"] == "failed"]
             self.finish(kind, 1, counted, log, seconds)
-            return self.say(*(f"    FAILED {name}" for name in names[:50]))
+            return self.say_part(kind, *(f"    FAILED {name}" for name in names[:50]))
         if run.crashed or unmeasured or not run.complete:
             why = run.crashed or "the instrumentation did not report every test it announced"
             return self.finish(kind, lane_results.UNMEASURED, f"{counted}; {why}", log, seconds)
@@ -290,16 +297,26 @@ class Run(RunBase):
         self.finish(kind, 0, counted, log, seconds)
 
     def keep(self, kind, run, status, seconds):
+        """Keep the part's tests in the lane's results/; the file, or None when nothing was kept."""
         results = os.environ.get(RESULTS_VARIABLE)
-        if not results: return
+        if not results: return None
         folder = Path(results) / KEPT
         try:
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / f"{kind}.json").write_text(json.dumps({
-                "run": kind, "keptBy": KEPT_BY, "status": status, "seconds": seconds,
-                "crashed": run.crashed, "tests": run.tests}, indent=1) + "\n")
+            return write_kept(folder, kind, KEPT_BY, status, seconds, crashed=run.crashed, tests=run.tests)
         except OSError as error:
             self.say(f"queuekeeper emulator-tests: {kind}'s results were not kept in {folder}: {error}")
+            return None
+
+
+def tested(run, stopped, artifacts):
+    """What an instrumentation run came to, as a part's record counts it (queuekeeper_mobile.results.Tested).
+    stopped says why the run was stopped, if it was."""
+    why = stopped or run.crashed or (None if run.complete else
+                                     "the instrumentation did not report every test it announced")
+    failed = tuple({"name": case["test"]} for case in run.tests if case["outcome"] == "failed")
+    unmeasured = tuple({"name": case["test"], "reason": case.get("reason")}
+                       for case in run.tests if case["outcome"] == "unmeasured")
+    return Tested(counts_of(run.tests), failed, unmeasured, tuple(artifacts), why)
 
 
 def coverage_script():
@@ -316,34 +333,19 @@ def coverage_script():
             "}\n")
 
 
-def case_line(kind, case):
-    seconds = "no time" if case["seconds"] is None else f"{case['seconds']:.3f}s"
-    reason = f" ({case['reason']})" if case.get("reason") else ""
-    return f"{kind}: {case['outcome']} {seconds} {case['test']}{reason}"
-
-
 def report(results, out=print):
     """Print emulator-test records from this lane's returned results, including a group's members."""
-    for path in sorted(Path(results).rglob(f"{KEPT}/*.json")):
-        try:
-            record = json.loads(path.read_text())
-            if not isinstance(record, dict): raise ValueError("expected a result record")
-            if record.get("keptBy") != KEPT_BY: continue
-            kind = record["run"]
-            tests = record["tests"]
-            lines = [case_line(kind, case) for case in tests]
-            totals = Counter(case["outcome"] for case in tests)
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            out(f"queuekeeper: {path} could not be read: {error!r}")
-            continue
-        out(f"queuekeeper: per-test results in {path}:")
-        for line in lines: out(line)
-        if not lines: out(f"{kind}: no test outcomes recorded")
-        if crashed := record.get("crashed"): out(f"{kind}: {crashed}")
-        counts = ", ".join(f"{totals[result]} {result}" for result in ("passed", "failed", "skipped", "unmeasured"))
-        status = record.get("status")
-        adb_status = f"adb exit status {status}" if type(status) is int else "adb exit status unavailable"
-        out(f"{kind}: {counts} ({adb_status})")
+    replay(results, KEPT, KEPT_BY, report_lines, out)
+
+
+def report_lines(record):
+    """What to print of one kept record: a line per test case and the totals, under its part."""
+    kind, tests = record["run"], record["tests"]
+    lines = [case_line(kind, case) for case in tests] or [f"{kind}: no test outcomes recorded"]
+    if crashed := record.get("crashed"): lines.append(f"{kind}: {crashed}")
+    status = record.get("status")
+    adb_status = f"adb exit status {status}" if type(status) is int else "adb exit status unavailable"
+    return [*lines, f"{kind}: {totals_line(tests)} ({adb_status})"]
 
 
 def parse(argv, project):
@@ -400,13 +402,19 @@ def main(argv, project=None):
     args.logs.mkdir(parents=True, exist_ok=True)
     profiles = args.device or [emulator_pool.DEVICE]
     statuses = []
+    rounds = [list(shards.parts(profiles, repeat=repeat + 1 if args.repeat > 1 else None,
+                                shard_count=args.shards if args.shards > 1 else None))
+              for repeat in range(args.repeat)]
     with ThreadPoolExecutor(max_workers=1) as builder:
         run = Run(args, root)
+        # Every round's parts, so that a series stopped early leaves those it did not reach unfinished.
+        run.begin([label for parts in rounds for _, label, _ in parts],
+                  repeats=args.repeat if args.repeat > 1 else None)
+        records = run.records
         built = builder.submit(run.build)
-        for repeat in range(args.repeat):
+        for repeat, parts in enumerate(rounds):
             run = Run(args, root) if repeat else run
-            parts = list(shards.parts(profiles, repeat=repeat + 1 if args.repeat > 1 else None,
-                                      shard_count=args.shards if args.shards > 1 else None))
+            run.records = records
             args.kinds = {label: profile for profile, label, _ in parts}
             with ThreadPoolExecutor(max_workers=len(parts)) as workers:
                 for done in [workers.submit(run.part, label, built, shard) for _, label, shard in parts]: done.result()

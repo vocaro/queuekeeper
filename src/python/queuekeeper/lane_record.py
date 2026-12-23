@@ -333,13 +333,15 @@ class Measured(NamedTuple):
     @property
     def unmeasured(self):
         """Why the run is unmeasured, a line each, empty when nothing says so: the log's lines for unmeasured tests,
-        whoever printed them, the tests the lane's own records hold as unmeasured, and their gaps."""
+        whoever printed them, the tests the lane's own records hold as unmeasured, and their gaps. A test the log
+        names as [NAME] is not said again from its record."""
         found = lane_results.unmeasured_tests(self.text)
+        logged = "\n".join(found)
         for record in self.own:
             tests = record.get("unmeasuredTests") or []
             part = record["part"]
             found += [" ".join(f"Unmeasured: {part}: {test['name']}: {test.get('reason') or 'no reason given'}".split())
-                      for test in tests]
+                      for test in tests if f"[{test['name']}]" not in logged]
             others = (record["counts"] or {}).get("unmeasured", 0) - len(tests)
             if others > 0:
                 found.append(" ".join(f"Unmeasured: {part}: {others} test(s) its record counts as unmeasured".split()))
