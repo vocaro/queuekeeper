@@ -55,6 +55,9 @@ class Records(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.results = Path(temporary.name).resolve()
+        # judge prints the unmeasured tests it finds, and the gate that runs this module reads its own log for such lines.
+        self.enterContext(contextlib.redirect_stderr(StringIO()))
+        self.enterContext(contextlib.redirect_stdout(StringIO()))
 
     def write(self, part="one", passed=2, failed=0, skipped=0, unmeasured=0, results=None, token=None, **fields):
         environment = {} if token is None else {lane_record.RUN_VARIABLE: token}
