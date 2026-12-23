@@ -316,6 +316,7 @@ class RemoteRecoveryTests(RemoteCase):
         placed = f"example at {self.commit[:12]}"
         self.assertEqual((results / "output.log").read_text().count(placed), 1)
         self.assertEqual(error.count(placed), 1, error)
+        self.assertNotIn(remote.HOST_STARTED, output + error + log + (results / "output.log").read_text())
         receipt = json.loads((results / "source.json").read_text())
         self.assertEqual((receipt["result"]["exitStatus"], receipt["result"]["stopped"]), (0, False))
         self.assertEqual(receipt["result"]["receipt"]["project"]["revision"], self.commit)
