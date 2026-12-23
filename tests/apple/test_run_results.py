@@ -112,11 +112,12 @@ def simulator_tests(root, scenario, *, shards=None, unreadable=(), stopped_by=No
         run.finish(label, lane_results.UNMEASURED, "the boot exceeded its limit, so no test ran")
         return False
 
-    def listed(run, device, xctestrun):
+    def listed(run, label, device, xctestrun):
         names = [name for name, _ in next(iter(scenario.parts.values()))]
-        run.shares = [[f"-only-testing:{name}"] for name in names]
-        run.listing = names, set()
-        return run.listing
+        listing = run.listing_of(label)
+        listing.shares = [[f"-only-testing:{name}"] for name in names]
+        listing.found = names, set()
+        return listing
 
     argv = ["--scheme", "App", "--runtime", "iOS-27-0", "--pool", "P", "--derived-data", str(root / "derived"),
             "--logs", str(root / "logs")]

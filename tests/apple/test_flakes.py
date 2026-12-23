@@ -98,6 +98,9 @@ class Naming(unittest.TestCase):
         self.assertEqual(sharded.rerun[-7:], ["--", "--repeat", "1", "--erase", "--exact", "--only", "{test}"])
         self.assertIn("iPhone-17-Pro-1 kept no record", sharded.failed(self.results)[1])
         self.assertIsNotNone(flakes.reruns({"command": [*LANE["command"], "-skip-testing:AppTests/Slow"]}))
+        # A device type's own selection stays in the rerun, which leaves out a device that does not run the test.
+        own = [*LANE["command"], "--device-test-arg", "iPhone-17-Pro=-skip-testing:AppTests/Pad"]
+        self.assertEqual(flakes.reruns({"command": own}).rerun[:len(own)], own)
 
     def test_a_lane_whose_tests_cannot_run_one_alone_gives_none(self):
         for command in (["qk", "unittest", "-s", "tests"], ["./scripts/test.sh"], "qk simulator-tests",

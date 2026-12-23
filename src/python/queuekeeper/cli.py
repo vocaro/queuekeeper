@@ -3033,9 +3033,9 @@ def perform(argv, report, *, start_project=None):
                             results = directory / "results" / name
                             status, _ = judge(member, status, log, results=results)
                             if status == 0 and not extra:
-                                found = lane_record.measure(log, results).counted
+                                found = lane_record.measure(log, results)
                                 held_to_history(root, name, member,
-                                                {**receipt, "tests": count_history.counts(found)},
+                                                {**receipt, "tests": count_history.measured(found)},
                                                 group=args.lane)
                             return status
                         return parallel.lanes(tree, wrapped, directory / "lanes", jobs, judged, receipt, on_stop,
@@ -3243,7 +3243,7 @@ def perform(argv, report, *, start_project=None):
             log = (directory / "run.log").read_text(errors="replace")
             # A build that failed ran no test, whatever its output counts.
             tests = None if compile_failed(receipt) else \
-                count_history.counts(lane_record.measure(log, directory / "results").counted)
+                count_history.measured(lane_record.measure(log, directory / "results"))
             if tests is not None: receipt["tests"] = tests
             try:
                 status, unmeasured = judge(lane, result, log, extra, args.expect, directory / "results")

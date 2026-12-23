@@ -76,6 +76,19 @@ class Records(unittest.TestCase):
         self.assertEqual((record["schema"], record["schemaVersion"], record["complete"], problems),
                          ("queuekeeper.lane-result", 1, True, []))
 
+    def test_a_part_counts_apart_only_when_its_record_asks(self):
+        self.write("phone", passed=3, skipped=1, unmeasured=1, counted_apart=True)
+        self.write("pad", passed=2)
+        found = lane_record.measure("", self.results)
+        self.assertEqual((found.counted, found.apart), ((7, 2), {"phone": (5, 2)}))
+        records, _ = lane_record.read(self.results)
+        self.assertEqual({record["part"]: record.get("countedApart") for record in records}, {"phone": True, "pad": None})
+        # A record without counts, as of an interrupted part, counts nothing.
+        lane_record.write("synthetic", "phone", complete=False, counted_apart=True, results=self.results, environment={})
+        self.assertEqual(lane_record.measure("", self.results).apart, {})
+        with self.assertRaisesRegex(ValueError, "countedApart"):
+            lane_record.validate({**records[0], "countedApart": "yes"})
+
     def test_no_results_folder_writes_nothing(self):
         self.assertIsNone(lane_record.write("synthetic", "one", complete=False, environment={}))
 
@@ -328,6 +341,24 @@ class Summary(unittest.TestCase):
             self.assertEqual(self.receipt()["tests"], {"executed": 2, "skipped": 1})
         self.assertEqual(said, [["  tests: 1 passed, 1 failed, 1 skipped, 0 unmeasured",
                                  "  failed: Suite/testB at T.swift:3"]] * 3)
+
+    def test_parts_with_selections_of_their_own_are_reported_and_kept_one_by_one(self):
+        body = "record('phone', passed=3, counted_apart=True)\nrecord('pad', passed=1, skipped=2, counted_apart=True)"
+        line = "phone 3 executed, 0 skipped; pad 1 executed, 2 skipped"
+        parts = {"phone": {"executed": 3, "skipped": 0}, "pad": {"executed": 1, "skipped": 2}}
+        # The records are read in the order of their file names.
+        def shown(lines, start):
+            (found,) = [said.removeprefix(start) for said in lines if said.startswith(start)]
+            return sorted(found.split("; "))
+        status, lines = self.qk("lane", lane=self.producer(body))
+        self.assertEqual((status, shown(lines, "  by part: ")), (0, sorted(line.split("; "))))
+        self.assertEqual(self.receipt()["tests"], {"executed": 4, "skipped": 2, "parts": parts})
+        status, lines = self.qk("group", group={"parallel": ["own", "plain"], "jobs": 1}, own=self.producer(body),
+                                plain=self.producer("record()"))
+        self.assertEqual((status, shown(lines, "  by part of own: ")), (0, sorted(line.split("; "))))
+        self.assertFalse(any("by part of plain" in said for said in lines))
+        receipts = self.receipt("group")["lanes"]
+        self.assertEqual((receipts["own"]["testsByPart"], "testsByPart" in receipts["plain"]), (parts, False))
 
     def test_a_nested_lane_hands_up_retries_and_selections_apart(self):
         for statuses, ran in (((0, 0), 4), ((1, 0), 2), ((0, 1), 4), ((1, 1), 2)):

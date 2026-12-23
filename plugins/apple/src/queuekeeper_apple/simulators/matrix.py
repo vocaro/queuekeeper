@@ -44,6 +44,14 @@ booting it, only to name the build's destination, and returns it once the build 
 build while its earlier stages run, and the full run that follows finds the build up to date
 (historical issue 958).
 
+With --device-test-arg TYPE=ARGUMENT, repeatable, one device type gets -only-testing and -skip-testing arguments of its
+own, from the same build and in the same run (vocaro/queuekeeper#663). Its own -skip-testing arguments add to the shared
+ones after the --. Its own -only-testing arguments replace the shared ones for that device, since xcodebuild runs all
+that any -only-testing names, so that added to them they could never narrow what the device runs. A skip wins over a
+selection, whichever of the two gives it. Every other device runs the shared arguments alone. With --shards each distinct
+selection is listed and packed by itself. The run says what each device ran, and each device's count is held to its own
+history beside the lane's total (queuekeeper.lane_record's countedApart).
+
 Under a lane, whose command finds its results/ in QUEUEKEEPER_RESULTS_DIR, each test run, a shard or a device,
 also keeps there, in simulator-tests/, the lines of its log that give each test's and suite's outcome and
 seconds, KIND.log, and its result bundle's summary, timings and per-test issue messages, KIND.json. They
@@ -62,7 +70,8 @@ and end, printed one line each, added up on the "Repeat series:" line and kept i
 the series, and a run that did not happen is unmeasured, never passed. With one --only TARGET/SUITE/METHOD and --erase
 or --template, series.json's isolatedTest keeps each run whose fresh bundle shows that exact test alone; --exact, which
 may also follow the --, leaves every other run unmeasured, so that the series passes or fails only on runs that show
-it, as the merge queue's rerun of a failed test needs (queuekeeper_apple.flakes, vocaro/queuekeeper#2).
+it, as the merge queue's rerun of a failed test needs (queuekeeper_apple.flakes, vocaro/queuekeeper#2). A device whose own
+selection leaves out what --only names runs none of it: it has no part in the series, which says so.
 """
 import argparse
 import contextlib
@@ -196,6 +205,11 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
     parser.add_argument("--record-map", type=Path, help="record each test unit's coverage in this folder")
     parser.add_argument("--skip-class", action="append", default=[], metavar="TARGET/UNIT",
                         help="leave out a test class or suite, repeatable; for a narrowed function-map gate")
+    parser.add_argument("--device-test-arg", action="append", default=[], metavar="TYPE=ARGUMENT",
+                        help="a -only-testing:TEST or -skip-testing:TEST for one --device type alone, repeatable, such as "
+                        "iPad-Air-13-inch-M4=-skip-testing:Target/Class. Its skips add to the shared arguments after "
+                        "--; its -only-testing arguments replace the shared ones for that device; a skip wins. It may also "
+                        "follow --. Not with --record-map")
     parser.add_argument("--build-only", action="store_true", help="build the tests for the first device and "
                         "test nothing, so that a later run with the same options finds the build up to date; the "
                         "member is taken without erasing or booting it, only to name the build's destination")
@@ -227,18 +241,22 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
     args.passed = argv[split + 1:]
     series_options(args, parser_factory)
     # qk run appends recorder and selection arguments, including after a lane's own --.
-    if any(word.partition("=")[0] in ("--record-map", "--skip-class") for word in args.passed):
+    if any(word.partition("=")[0] in ("--record-map", "--skip-class", "--device-test-arg") for word in args.passed):
         map_options = parser_factory(prog="qk simulator-tests", add_help=False, allow_abbrev=False)
         map_options.add_argument("--record-map", type=Path)
         map_options.add_argument("--skip-class", action="append", default=[])
+        map_options.add_argument("--device-test-arg", action="append", default=[])
         asked, args.passed = map_options.parse_known_args(args.passed)
         if args.record_map and asked.record_map: parser.error("give --record-map once")
         args.record_map = args.record_map or asked.record_map
         args.skip_class.extend(asked.skip_class)
+        args.device_test_arg.extend(asked.device_test_arg)
     args.passed.extend(f"-skip-testing:{name}" for name in args.skip_class)
     if args.record_map and (args.shards or args.repeat or args.build_only or args.voiceover
                             or any(selecting(word) for word in args.passed)):
         parser.error("--record-map requires an ordinary whole simulator run, without shards, repeat or VoiceOver")
+    if args.record_map and args.device_test_arg:
+        parser.error("--record-map records one selection, which every device runs: not with --device-test-arg")
     for name in ("jobs", "build_jobs", "workers", "shards", "boot_timeout", "test_timeout", "test_allowance", "repeat"):
         if getattr(args, name) is not None and getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} needs at least 1")
@@ -255,6 +273,8 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
             if argument.startswith("-only-testing:") and (why := malformed_selector(argument.split(":", 1)[1])):
                 parser.error(f"--shards cannot count the tests of {argument}: {why}; no build was run")
     if len(set(args.device)) != len(args.device): parser.error("name each device type once")
+    try: device_selections(args)
+    except ValueError as error: parser.error(str(error))
     if args.xcodegen is not None and not args.xcode_project:
         parser.error("--xcodegen generates an Xcode project: name it with --xcode-project")
     if not all(args.forward_env): parser.error("--forward-env needs a prefix: an empty one would forward everything")
@@ -264,6 +284,74 @@ def parse(argv, *, parser_factory=argparse.ArgumentParser):
         # A clone or a shard's member would speak unmuted; a build plays nothing.
         parser.error("--voiceover runs one test process on each member: not with --workers, --shards or --build-only")
     return args
+
+
+def device_selections(args):
+    """Read the --device-test-arg words onto args: own, {device type: its own arguments}; device_passed, {device type: all
+    the test arguments its tests get} (tests_of); and left_out, the device types a series of --only has no test for,
+    which leave args.device. Raises ValueError for a word that is not one, so that no build is run for it."""
+    args.own, args.device_passed, args.left_out = {}, {}, []
+    types = {qualified(DEVICE_TYPE, kind): kind for kind in args.device}
+    for word in args.device_test_arg:
+        named, _, argument = word.partition("=")
+        option, colon, test = argument.partition(":")
+        if not named or not colon or option not in SELECTING:
+            raise ValueError(f"--device-test-arg takes TYPE=-only-testing:TEST or TYPE=-skip-testing:TEST, not {word!r}: "
+                             "any other test argument goes to every device, after --")
+        if why := malformed_selector(test): raise ValueError(f"--device-test-arg {word}: {why}; no build was run")
+        kind = types.get(qualified(DEVICE_TYPE, named))
+        if kind is None:
+            raise ValueError(f"--device-test-arg names {named}, which is no --device of this run "
+                             f"({', '.join(args.device)}); no build was run")
+        args.own.setdefault(kind, []).append(argument)
+    for kind, own in args.own.items():
+        if args.only:
+            own = within(args.only, own)
+            if not own:
+                args.left_out.append(kind)
+                continue
+            shared = [word for word in args.passed if not selecting(word)]
+        else:
+            shared = without_only(args.passed) if any(word.startswith("-only-testing:") for word in own) else args.passed
+        args.device_passed[kind] = [*shared, *own]
+    if args.left_out:
+        args.device = [kind for kind in args.device if kind not in args.left_out]
+        if not args.device:
+            raise ValueError(f"no device runs {', '.join(args.only)}: each one's own --device-test-arg selection leaves "
+                             "it out; no build was run")
+
+
+def without_only(passed):
+    """Test arguments without their -only-testing ones, in either form xcodebuild takes."""
+    kept, value = [], False
+    for word in passed:
+        if value: value = False
+        elif word == "-only-testing": value = True
+        elif not word.startswith("-only-testing"): kept.append(word)
+    return kept
+
+
+def within(asked, own):
+    """The arguments that run, of the tests asked for, those a device's own -only-testing and -skip-testing arguments
+    leave it; [] when they leave none."""
+    def covers(scope, test):
+        scope, test = scope.removesuffix("()"), test.removesuffix("()")
+        return test == scope or test.startswith(scope + "/")
+    named = {option: [word.split(":", 1)[1] for word in own if word.startswith(option + ":")] for option in SELECTING}
+    only, skip = (named[option] for option in SELECTING)
+    tests = [] if only else list(asked)
+    for test in asked if only else ():
+        if any(covers(scope, test) for scope in only): tests.append(test)
+        else: tests.extend(scope for scope in only if covers(test, scope))
+    tests = [test for test in dict.fromkeys(tests) if not any(covers(scope, test) for scope in skip)]
+    if not tests: return []
+    return [*(f"-only-testing:{test}" for test in tests),
+            *(f"-skip-testing:{scope}" for scope in skip if any(covers(test, scope) for test in tests))]
+
+
+def tests_of(args, kind):
+    """The test arguments a device type's tests get: the shared ones, unless it has a selection of its own."""
+    return (getattr(args, "device_passed", None) or {}).get(kind, args.passed)
 
 
 def series_options(args, parser_factory):
@@ -422,12 +510,12 @@ def named_tests(arguments, tests):
 class ListingHistory:
     """The last listing followed by passing shards of this selection in the same logs folder."""
 
-    def __init__(self, logs, args):
+    def __init__(self, logs, args, passed):
         self.root = Path.cwd()
         self.lane = os.environ.get(LANE_VARIABLE)
         spec = str(args.xcodegen) if args.xcodegen is not None else None
         selection = [str(self.root), self.lane, args.scheme, args.xcode_project, args.workspace, spec,
-                     args.runtime, args.device, args.setting, args.xcodebuild_arg, args.passed]
+                     args.runtime, args.device, args.setting, args.xcodebuild_arg, passed]
         key = hashlib.sha256(json.dumps(selection).encode()).hexdigest()
         self.path = logs / "shard-listings" / f"{key}.json"
         self.revision = count_history.git(self.root, "rev-parse", "--verify", "HEAD")
@@ -459,6 +547,21 @@ class ListingHistory:
             temporary.replace(self.path)
         except OSError as error:
             say(f"LISTING: could not keep the passing listing count in {self.path}: {error}")
+
+
+class Listing:
+    """The tests one selection lists, for every device that has that selection, and how they are shared among a device's
+    shards. suffix names its files: none for the shared selection's, -KIND for the first device to ask with its own."""
+
+    def __init__(self, kinds, passed, suffix):
+        self.kinds, self.passed, self.suffix = kinds, passed, suffix
+        # Held while the tests are listed. say() takes the run's own lock, so this is another.
+        self.lock = threading.Lock()
+        # (enabled test ids, partial units) once listed, and the thread its xcodebuild ends in.
+        self.found, self.thread = None, None
+        self.history = self.problem = None
+        self.verified = False
+        self.shares, self.named_methods = [], None
 
 
 def case_seconds(node):
@@ -827,7 +930,7 @@ def keep_transcript(kind, transcript):
 
 
 def kept(kind, log, record, status, seconds, results=None, unread=None, by="qk simulator-tests", *,
-         cases=None, console_failures=True):
+         cases=None, console_failures=True, own=()):
     """Keep what a reader cites of one test run in its lane's results/, KEPT/KIND.log and KIND.json, and
     return that folder, or None outside a lane (no RESULTS_VARIABLE): the log's lines that give each test's
     and suite's outcome and seconds, including Swift Testing issue comments (result_lines), and the result
@@ -836,6 +939,7 @@ def kept(kind, log, record, status, seconds, results=None, unread=None, by="qk s
     when given, as it does for a bundle with no test case; a log that is missing keeps no lines, and its JSON
     says so. status is None for a run that was stopped, at its limit or by a signal, and then a test only the stop
     ended is unmeasured, not failed (cut_off). by names the command that kept it.
+    own is the device's own test arguments (--device-test-arg), recorded as deviceTestArguments when it has any.
     A caller can supply cases already read, including any selected activity timings. With console_failures off,
     only the test cases supply failures, as when a daemon crash has already reclassified them."""
     results = results if results is not None else os.environ.get(RESULTS_VARIABLE)
@@ -856,7 +960,8 @@ def kept(kind, log, record, status, seconds, results=None, unread=None, by="qk s
         write_kept(folder, kind, by, status, seconds, log=log.name if lines is not None else None,
                    resultLines=None if lines is None else len(lines),
                    summary=record[0] if record is not None else None, suiteSeconds=timings, tests=tests,
-                   bundleUnread=unread or (UNREAD if tests is None else None if tests else NO_CASES))
+                   bundleUnread=unread or (UNREAD if tests is None else None if tests else NO_CASES),
+                   **({"deviceTestArguments": list(own)} if own else {}))
         if unfinished: keep_unfinished(kind, Path(results), unfinished)
         if status != 0: keep_failures(kind, Path(results), tests, (text or "") if console_failures else "")
     except OSError as error:
@@ -908,10 +1013,8 @@ class Run(RunBase):
         super().__init__(args.logs.resolve())
         self.args = args
         self.shards = {}
-        self.listing_history = self.listing_problem = None
-        self.listing_verified = False
-        self.shares = []
-        self.named_methods = None
+        # Each part's device type, by label, where the label is not the type itself; and each selection's Listing.
+        self.kinds, self.listings, self.listings_lock = {}, {}, threading.Lock()
         # A shard can boot and list during later takes, but a failed take must leave every shard untested.
         self.takes_done, self.take_failed = threading.Event(), threading.Event()
         self.release_unconfirmed = False
@@ -925,6 +1028,44 @@ class Run(RunBase):
         self.isolated = {}
         self.isolated_selector = None
         self.recorded = {}
+
+    def passed(self, label):
+        """The test arguments of a device, shard or series run, by its label."""
+        return tests_of(self.args, self.kinds.get(label, label))
+
+    def own(self, label):
+        """The arguments that only its device type has."""
+        return (getattr(self.args, "own", None) or {}).get(self.kinds.get(label, label), ())
+
+    def listing_of(self, label):
+        """The Listing of the selection that a part's device type has, which other types can share."""
+        passed, kind = self.passed(label), self.kinds.get(label, label)
+        with self.listings_lock:
+            if tuple(passed) not in self.listings:
+                kinds = [each for each in getattr(self.args, "device", [kind]) if tests_of(self.args, each) == passed]
+                self.listings[tuple(passed)] = Listing(kinds, passed, f"-{kind}" if passed != self.args.passed else "")
+            return self.listings[tuple(passed)]
+
+    def say_selections(self):
+        """Say which devices have arguments of their own: how many, since a list can be long. Each one's kept record
+        names them all."""
+        for kind, own in self.args.own.items():
+            if kind in self.args.left_out:
+                self.say(f"SELECTION {kind}: its own test arguments leave out {', '.join(self.args.only)}, so it runs none of it")
+                continue
+            only = sum(word.startswith("-only-testing:") for word in own)
+            self.say(f"SELECTION {kind}: {only} -only-testing and {len(own) - only} -skip-testing arguments of its own, "
+                     + ("in place of the shared -only-testing arguments and beside the shared -skip-testing ones"
+                        if only else "beside the shared test arguments"))
+
+    def say_ran(self, kinds):
+        """Say what each device ran, when their selections differ. Not in words a lane counts: each device's own line,
+        and its record, is counted already."""
+        for kind in kinds if self.args.own else ():
+            tested = self.tested.get(kind)
+            counts = tested.counts if tested is not None else None
+            said = "no test counts" if counts is None else ", ".join(f"{counts[name]} {name}" for name in SERIES_OUTCOMES)
+            self.say(f"RAN {kind}, by {'its own' if kind in self.args.own else 'the shared'} selection: {said}")
 
     def shut_down_together(self, pool):
         """Ask every member this run holds to shut down at once, before any is released one by one. A stopped run is
@@ -1012,7 +1153,7 @@ class Run(RunBase):
         said after its result, so that a run whose result is its output carries the transcript."""
         found = voiceover_capture.watched(
             self.runner, device.udid, command, self.logs, deadline=self.args.test_timeout, kind=kind,
-            tests=voiceover_capture.selected(self.args.passed), environment=environment,
+            tests=voiceover_capture.selected(self.passed(kind)), environment=environment,
             header=[f"DEVICE {kind} ({device.udid})"], bundle=bundle)
         capture = found.capture
         if capture.started:
@@ -1023,7 +1164,7 @@ class Run(RunBase):
         copied = keep_transcript(kind, capture.transcript)
         if copied: self.say(f"  Transcript copy, which comes back from another Mac: {copied}")
         if capture.outcome == "canceled":
-            kept(kind, log, self.read_bundle(bundle), None, None)
+            kept(kind, log, self.read_bundle(bundle), None, None, own=self.own(kind))
             raise processes.Interrupted(found.stopped or signal.SIGTERM, "while the VoiceOver capture ran its probe")
         if not capture.started:
             self.finish(kind, 1, "; ".join(capture.reasons), log)
@@ -1129,9 +1270,10 @@ class Run(RunBase):
             if args.workers and not (selection is not None and getattr(args, "record_map", None)) else ["-parallel-testing-enabled", "NO"]
         # The run's -skip-testing arguments stay beside a shard's -only-testing ones, so that a unit above the
         # class level, or a listing that is wrong, still leaves out what the run leaves out (vocaro/queuekeeper#504).
-        passed = args.passed if selection is None else [*[a for a in args.passed if not selecting(a)],
-                                                        *[a for a in args.passed if a.startswith("-skip-testing")],
-                                                        *selection]
+        passed = self.passed(kind)
+        if selection is not None:
+            passed = [*[a for a in passed if not selecting(a)], *[a for a in passed if a.startswith("-skip-testing")],
+                      *selection]
         # A hung test fails by itself, named, and the rest still run, well before the run's own backstop.
         allowance = [] if "-test-timeouts-enabled" in args.passed else \
             ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", str(args.test_allowance)]
@@ -1156,7 +1298,7 @@ class Run(RunBase):
         except processes.TimedOut:
             record = self.read_bundle(bundle, shard)
             cases = test_cases(record) if record is not None else None
-            folder = kept(kind, log, record, None, None, cases=cases)
+            folder = kept(kind, log, record, None, None, cases=cases, own=self.own(kind))
             self.tested[kind] = Tested(counts_of(cases) if cases else None, failed_cases(cases, "") if cases else (),
                                        artifacts=kept_artifacts(kind, folder),
                                        incomplete=f"the tests exceeded {args.test_timeout}s")
@@ -1174,7 +1316,7 @@ class Run(RunBase):
         if never_ready:
             detail = f"{never_ready} (xcodebuild status {status})"
             folder = kept(kind, log, record, lane_results.UNMEASURED, seconds, unread=never_ready,
-                          cases=[], console_failures=False)
+                          cases=[], console_failures=False, own=self.own(kind))
             self.tallies[kind] = tally(0, 0, 0, 0, 0)
             self.tested[kind] = Tested(counts_of(()), artifacts=kept_artifacts(kind, folder), incomplete=detail)
             if selection is not None:
@@ -1193,7 +1335,7 @@ class Run(RunBase):
         if capture is not None and capture.status == lane_results.UNMEASURED and not unmeasured:
             # The runner's host-imposed wait, when the bundle and the console show no skip to read it from.
             unmeasured = [f"{kind}: -[{test}] : {UNMEASURED_SKIP} {reason}" for test, reason in
-                          voiceover_capture.host_waits(capture, voiceover_capture.selected(args.passed))]
+                          voiceover_capture.host_waits(capture, voiceover_capture.selected(self.passed(kind)))]
         cases, interruption = None, None
         # Parallel XCTest workers use clones, so their destination is not one simulator.
         if (cleanup is None and status and failed and recorded is not None and executed >= failed and not args.workers
@@ -1208,7 +1350,8 @@ class Run(RunBase):
             kept_status = lane_results.UNMEASURED
             unmeasured.extend(f"{kind}: -[{test}] : {UNMEASURED_SKIP} {TESTMANAGERD_CRASH}" for test in tests)
         if cases is None and record is not None: cases = test_cases(record)
-        folder = kept(kind, log, record, kept_status, seconds, cases=cases, console_failures=interruption is None)
+        folder = kept(kind, log, record, kept_status, seconds, cases=cases, console_failures=interruption is None,
+                      own=self.own(kind))
         if self.isolated_selector and not unmeasured:
             self.isolated[kind] = isolated_outcome(record, self.isolated_selector, kept_status)
         # The failed tests are counted in this line, which is all a lane reads of the device's run: the device's own
@@ -1236,8 +1379,8 @@ class Run(RunBase):
             raise cleanup
         if selection is not None:
             # A shard running only named methods cannot supply a whole suite's time.
-            if not self.named_methods:
-                with self.lock: self.seconds.update(suite_seconds(bundle, record))
+            listing = self.listing_of(kind)
+            if not listing.named_methods: self.timed(listing, suite_seconds(bundle, record))
             # Not "Executed N tests", which a lane would count beside the device's own total.
             self.say(f"SHARD {kind}: status {status}, ran {executed} tests" + (f", {skipped} skipped" if skipped else "")
                      + f" in {seconds}s; log: {log}")
@@ -1261,31 +1404,42 @@ class Run(RunBase):
             # A filter that selects nothing, or only ordinary skips, passes xcodebuild and establishes nothing.
             self.finish(kind, 1, f"no tests ran ({counted})", log, seconds)
             if not skipped and any(METHOD_SELECTOR.fullmatch(argument) for argument in passed):
-                self.listed(device, xctestrun)
+                self.listed(kind, device, xctestrun)
             return
         # The wrapper's "Executed N tests" is what a lane counts: the device's own totals are in its log.
         self.finish(kind, lane_results.UNMEASURED if unmeasured else 0, counted, log, seconds)
         if unmeasured: self.say_part(kind, *unmeasured)
 
-    def listed(self, device, xctestrun):
-        """(enabled test ids, partial units) for the run's selection, listed once, on the first member to ask.
+    def timed(self, listing, seconds):
+        """Take the seconds of a shard's units for the next run's packing. A device's own selection can run part of a
+        unit that another device runs whole, whose time then stands."""
+        partial = listing.found[1] if listing.found and getattr(self.args, "own", None) else ()
+        with self.lock:
+            for name, found in seconds.items():
+                if name in partial: self.seconds.setdefault(name, found)
+                else: self.seconds[name] = found
+
+    def listed(self, label, device, xctestrun):
+        """The Listing of a part's selection, listed once, on the first member to ask.
 
         Shards use the listing to assign tests. An ordinary run uses it only to diagnose an empty result.
         The shards start as soon as the listing is written: the xcodebuild that wrote it can outlive it by
         a minute and a half while its leftover programs are stopped (ExampleLibrary, 2026-11-05, 95 s), and is
         waited for at the run's end (listing_done). It has a derived data folder and result bundle of its
         own, removed then, as each test run has."""
-        with self.listing_lock:
-            if self.listing is not None: return self.listing
-            path, log = self.logs / "enumerated.json", self.logs / "enumerate.log"
-            scratch, bundle = self.logs / "enumerate.derived", self.logs / "enumerate.xcresult"
+        listing = self.listing_of(label)
+        with listing.lock:
+            if listing.found is not None: return listing
+            suffix = listing.suffix
+            path, log = self.logs / f"enumerated{suffix}.json", self.logs / f"enumerate{suffix}.log"
+            scratch, bundle = self.logs / f"enumerate{suffix}.derived", self.logs / f"enumerate{suffix}.xcresult"
             for stale in (scratch, bundle): shutil.rmtree(stale, ignore_errors=True)
             path.unlink(missing_ok=True)
             command = ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun),
                        "-destination", f"platform=iOS Simulator,id={device.udid}", "-destination-timeout", "600",
                        "-enumerate-tests", "-test-enumeration-style", "flat", "-test-enumeration-format", "json",
                        "-test-enumeration-output-path", str(path), "-derivedDataPath", str(scratch),
-                       "-resultBundlePath", str(bundle), *[a for a in self.args.passed if selecting(a)]]
+                       "-resultBundlePath", str(bundle), *[a for a in listing.passed if selecting(a)]]
             ended = []
             def enumerate_tests():
                 timeout = self.args.test_timeout if self.args.shards else min(self.args.test_timeout, 60)
@@ -1295,10 +1449,10 @@ class Run(RunBase):
                 except Exception as error: ended.append(error)
                 finally:
                     for folder in (scratch, bundle): shutil.rmtree(folder, ignore_errors=True)
-            self.listing_thread = threading.Thread(target=enumerate_tests, daemon=True)
-            self.listing_thread.start()
+            listing.thread = threading.Thread(target=enumerate_tests, daemon=True)
+            listing.thread.start()
             while True:
-                running = self.listing_thread.is_alive()
+                running = listing.thread.is_alive()
                 try:
                     data = json.loads(path.read_text()) if running or ended == [0] else {}
                     enabled, disabled = enumerated(data)
@@ -1309,46 +1463,47 @@ class Run(RunBase):
                         break
                     time.sleep(0.5)
             partial = {unit(test) for test in disabled}
-            self.listing = enabled, partial
+            listing.found = enabled, partial
             if self.args.shards:
-                self.say(f"LISTED {len(enabled)} tests to share among {self.args.shards} members of each device; "
-                         f"log: {log}")
+                self.say(f"LISTED {len(enabled)} tests to share among {self.args.shards} members of "
+                         f"{', '.join(listing.kinds) if getattr(self.args, 'own', None) else 'each device'}; log: {log}")
                 if enabled:
-                    self.named_methods = named_tests(self.args.passed, enabled)
-                    problem = implausible_listing(enabled, self.args.shards, self.named_methods)
-                    self.listing_problem = problem or self.listing_history.shortfall(len(enabled))
-                    if not self.listing_problem:
-                        self.shares = packed(enabled, partial, self.read_timings(SHARD_TIMINGS),
-                                             self.args.shards, explicit=bool(self.named_methods))
-                        if len(self.shares) < self.args.shards:
+                    listing.named_methods = named_tests(listing.passed, enabled)
+                    problem = implausible_listing(enabled, self.args.shards, listing.named_methods)
+                    listing.problem = problem or listing.history.shortfall(len(enabled))
+                    if not listing.problem:
+                        listing.shares = packed(enabled, partial, self.read_timings(SHARD_TIMINGS),
+                                                self.args.shards, explicit=bool(listing.named_methods))
+                        if len(listing.shares) < self.args.shards:
                             self.say(f"LISTED {len(enabled)} tests, as many as the filter names: "
-                                     f"sharing them among {len(self.shares)} of the {self.args.shards} members")
+                                     f"sharing them among {len(listing.shares)} of the {self.args.shards} members")
                 elif isinstance(data.get("values"), list) and not data.get("errors"):
-                    if why := self.listing_history.shortfall(0):
+                    if why := listing.history.shortfall(0):
                         # Nothing can start on this listing. Wait for Xcode to distinguish a successful
                         # empty enumeration from a failed command that left an empty result behind.
-                        self.listing_thread.join()
+                        listing.thread.join()
                         if ended == [0]:
-                            self.listing_problem = why
+                            listing.problem = why
             if not enabled and not data.get("errors"):
                 hints = [f"NO TESTS SELECTED: try the Swift Testing selector {selector}"
-                         for selector in selector_corrections(self.args.passed, disabled)]
+                         for selector in selector_corrections(listing.passed, disabled)]
                 if hints:
                     self.say(*hints)
             if not self.args.shards:
                 # The diagnostic can be displayed while xcodebuild exits, but still owns this destination.
-                self.listing_done()
-                self.listing_verified = ended == [0] and not data.get("errors")
+                self.listing_done(listing)
+                listing.verified = ended == [0] and not data.get("errors")
                 if ended and isinstance(ended[0], (processes.Interrupted, processes.Unconfirmed)):
                     raise ended[0]
-            return self.listing
+            return listing
 
-    def listing_done(self):
-        """Wait for the listing's xcodebuild, which the shards did not wait for, before the members go back."""
-        thread = getattr(self, "listing_thread", None)
-        if thread is not None:
+    def listing_done(self, *listings):
+        """Wait for the xcodebuild of each listing, by default every one, which the shards did not wait for, before the
+        members go back."""
+        threads = [each.thread for each in listings or list(self.listings.values()) if each.thread is not None]
+        if threads:
             started = time.monotonic()
-            thread.join()
+            for thread in threads: thread.join()
             if self.args.shards:
                 self.say(f"TIMING enumeration final wait {time.monotonic() - started:.1f}s")
 
@@ -1361,6 +1516,7 @@ class Run(RunBase):
             with ThreadPoolExecutor(max_workers=(self.args.jobs or len(kinds)) * self.args.shards) as testers:
                 try:
                     for kind, label, number in shards.parts(kinds, shard_count=self.args.shards):
+                        self.kinds[label] = kind
                         device = take(kind)
                         if built is None:
                             built = builder.submit(self.build, f"platform=iOS Simulator,id={device.udid}")
@@ -1386,24 +1542,24 @@ class Run(RunBase):
         if xctestrun is None: return record((1, 0, 0, [], "not tested: the build failed"))
         if self.take_failed.is_set(): return
         listing = time.monotonic()
-        tests, _ = self.listed(device, xctestrun)
+        found = self.listed(label, device, xctestrun)
         listed = time.monotonic()
         self.takes_done.wait()
         if self.take_failed.is_set(): return
         self.say(f"TIMING {label} boot at {booting - started:.1f}s, ready at {ready - started:.1f}s, "
                  f"waited {listing - ready:.1f}s for build, {listed - listing:.1f}s for listing, "
                  f"{time.monotonic() - listed:.1f}s for remaining reservations")
-        if why := self.listing_problem:
+        if why := found.problem:
             self.say(f"LISTING {label}: {why}; the run is unmeasured, not packed")
             return record((lane_results.UNMEASURED, 0, 0, [], f"{label}: {why}"))
-        if not tests: return record((1, 0, 0, [], "no tests were listed"))
-        if number >= len(self.shares):
+        if not found.found[0]: return record((1, 0, 0, [], "no tests were listed"))
+        if number >= len(found.shares):
             self.say(f"SHARD {label}: the filter names no test for it; it runs none")
             return record((0, 0, 0, [], None))
-        if not self.shares[number]:
+        if not found.shares[number]:
             self.say(f"SHARD {label}: no tests to run; the shard is unmeasured")
             return record((lane_results.UNMEASURED, 0, 0, [], f"{label} had no tests to run"))
-        record(self.test(label, device, xctestrun, self.shares[number]))
+        record(self.test(label, device, xctestrun, found.shares[number]))
 
     def shards_finished(self, kind):
         labels = [label for _, label, _ in shards.parts([kind], shard_count=self.args.shards)]
@@ -1421,9 +1577,10 @@ class Run(RunBase):
             next((f"{label} gave no test outcomes" for label, result in zip(labels, results)
                   if result[0] and label not in self.tested), None))
         self.finish(kind, status, counted + (f"; {'; '.join(problems)}" if problems else ""))
-        if self.listing_problem and status == lane_results.UNMEASURED:
+        problem = self.listing_of(kind).problem
+        if problem and status == lane_results.UNMEASURED:
             # The line a lane's summary quotes as the project's own reason (lane_results.unmeasured_reasons).
-            self.say(f"Unmeasured: {self.listing_problem}")
+            self.say(f"Unmeasured: {problem}")
         if unmeasured: self.say_part(kind, *unmeasured)
 
     def device(self, kind, device, built):
@@ -1446,8 +1603,9 @@ class Run(RunBase):
 
     def record_device(self, kind, device, xctestrun):
         """Run each enumerated class or suite in its own Xcode invocation on the first device."""
-        tests, partial = self.listed(device, xctestrun)
-        if not self.listing_verified or not tests or any("/" not in test for test in tests):
+        listing = self.listed(kind, device, xctestrun)
+        tests, partial = listing.found
+        if not listing.verified or not tests or any("/" not in test for test in tests):
             self.say("RECORD: no reliable test listing; running the whole device without a map")
             self.test(kind, device, xctestrun)
             return
@@ -1704,7 +1862,7 @@ def series(run, pool, args, kinds):
     member, or that the series stopped before, counts unmeasured, and a failed build ends the series there. Returns
     the series' status, and reports it however the series ended."""
     if ((len(kinds) == 1 or args.exact) and len(args.only) == 1 and not args.workers and (args.erase or args.template)
-            and args.passed == [f"-only-testing:{args.only[0]}"] and ISOLATED_SELECTOR.fullmatch(args.only[0])):
+            and all(tests_of(args, kind) == [f"-only-testing:{args.only[0]}"] for kind in kinds) and ISOLATED_SELECTOR.fullmatch(args.only[0])):
         run.isolated_selector = args.only[0]
     if args.exact and not run.isolated_selector:
         # No run could show the one test alone, so none could pass or fail it.
@@ -1714,6 +1872,7 @@ def series(run, pool, args, kinds):
     purpose = f"qk simulator-tests {args.scheme}, repeat series"
     plan = {number: list(shards.parts(kinds, repeat=number)) for number in range(1, args.repeat + 1)}
     asked = [(number, kind, label) for number, parts in plan.items() for kind, label, _ in parts]
+    run.kinds.update((label, kind) for _, kind, label in asked)
     members, built = {}, None
     # Every run's part, so that a series stopped early leaves those it did not reach unfinished.
     run.begin([label for _, _, label in asked], repeats=args.repeat)
@@ -1762,6 +1921,7 @@ def series(run, pool, args, kinds):
                     + (f"; {result['detail']}" if result["detail"] else ""))
         summary = series_summary(args, kinds, runs)
         record = {**summary, "host": os.uname().nodename, "scheme": args.scheme, "testArguments": args.passed,
+                  **({"deviceTestArguments": args.device_passed} if args.own else {}),
                   "eachRun": runs}
         if run.isolated_selector:
             observations = []
@@ -1806,7 +1966,7 @@ def main(argv, project=None):
         (args.record_map / recording.MANIFEST).unlink(missing_ok=True)
     if args.voiceover:
         # Before any member is taken: a run that cannot capture would hold them, boot them and build for nothing.
-        try: run.runner = voiceover_capture.chosen(args.passed)
+        try: run.runner = [voiceover_capture.chosen(tests_of(args, kind)) for kind in args.device][0]
         except voiceover_capture.Unavailable as error:
             print(f"queuekeeper simulator-tests: {error}", file=sys.stderr)
             return 2
@@ -1816,6 +1976,9 @@ def main(argv, project=None):
         names = sorted(forwarded(args.forward_env, os.environ))
         run.say(f"FORWARD {', '.join(args.forward_env)}: {', '.join(names) if names else 'nothing to forward'}")
     kinds = args.device[:1] if args.build_only else args.device
+    if args.own and args.build_only:
+        run.say("SELECTION: a build runs no tests, so --device-test-arg changes nothing here; the run that tests needs it")
+    else: run.say_selections()
     started = time.monotonic()
     pool = simulator_pool.Pool(name, owner=simulator_pool.default_owner() or f"simulator-tests-{uuid.uuid4()}",
                                log=run.say, alone=True)
@@ -1830,7 +1993,9 @@ def main(argv, project=None):
             ThreadPoolExecutor(max_workers=1) as builder,
         ):
             if args.shards and not args.build_only:
-                run.listing_history = ListingHistory(run.logs, args)
+                for kind in kinds:
+                    listing = run.listing_of(kind)
+                    listing.history = listing.history or ListingHistory(run.logs, args, listing.passed)
             if args.repeat is not None:
                 if args.set_aside_shards:
                     run.say(f"SERIES: --shards {args.set_aside_shards} set aside: each run is one test process")
@@ -1850,7 +2015,7 @@ def main(argv, project=None):
                 print(f"Simulator build (wall-clock {elapsed(started)}s): "
                       f"{'BUILT' if xctestrun is not None else 'FAIL'}, no test run", flush=True)
                 return run.results[kinds[0]]
-            run.begin(kinds)
+            run.begin(kinds, apart=bool(args.own))
             if args.shards:
                 built, futures = run.run_shards(kinds, take, builder)
                 for kind in kinds: run.shards_finished(kind)
@@ -1867,13 +2032,14 @@ def main(argv, project=None):
             if args.shards and all(run.results.get(kind) == 0 for kind in kinds):
                 stack.close()  # Release all members while the run still holds the logs folder.
                 if not run.release_unconfirmed:
-                    run.listing_history.keep(len(run.listing[0]), run.say)
+                    for listing in run.listings.values(): listing.history.keep(len(listing.found[0]), run.say)
     except (OSError, ValueError, RuntimeError, TimeoutError) as error:
         print(f"queuekeeper simulator-tests: {error}", file=sys.stderr)
         return 1
     status = combined([run.results.get(kind, 1) for kind in kinds])
     if status == 0 and args.record_map and run.recorded:
         (args.record_map / recording.MANIFEST).write_text(json.dumps(run.recorded) + "\n")
+    run.say_ran(kinds)
     print(f"Simulator tests (wall-clock {elapsed(started)}s, "
           f"{args.jobs or len(kinds)} at a time): " + ", ".join(f"{kind} {outcome(run.results.get(kind, 1))}"
                                                                  for kind in kinds), flush=True)

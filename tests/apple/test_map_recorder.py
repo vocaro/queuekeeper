@@ -178,7 +178,8 @@ class SimulatorRecorder(unittest.TestCase):
             self.assertTrue(recorder.records(lane))
             self.assertEqual(recorder.arguments(lane, "/r"), ["--record-map", "/r/function-map"])
             self.assertEqual(recorder.selection("gate", ["Tests/A"], ["Tests/B"]), ["--skip-class", "Tests/B"])
-        for option in ("--shards=4", "--voiceover", "--repeat", "--build-only", "-only-testing:Tests/A"):
+        for option in ("--shards=4", "--voiceover", "--repeat", "--build-only", "-only-testing:Tests/A",
+                       "--device-test-arg=iPhone-17-Pro=-skip-testing:Tests/A"):
             self.assertFalse(recorder.records({"command": ["qk", "simulator-tests", option]}))
 
     def test_recorded_swift_change_selects_the_unit_that_entered_it(self):

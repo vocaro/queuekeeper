@@ -731,6 +731,12 @@ class Report:
             absent = [name for name, part in parts.items() if part is None] if present and self.group else ()
             unmeasured = sum(found.totals["unmeasured"] + unmeasured_count(found.residual) for found in measures.values())
             lines.append(f"  tests: {said_tests(found, unmeasured, absent)}")
+            # What each part with a selection of its own ran, which the total cannot show (vocaro/queuekeeper#663).
+            for name, measured in measures.items():
+                if measured.apart:
+                    lines.append(f"  by part{f' of {name}' if self.group is not None else ''}: " + "; ".join(
+                        f"{part} {ran - skipped} executed, {skipped} skipped"
+                        for part, (ran, skipped) in measured.apart.items()))
         else:
             lines.append("  tests: no counts, as the run did not finish and its log is incomplete")
         outcomes = self.lane_outcomes(directory) if self.group is not None else None

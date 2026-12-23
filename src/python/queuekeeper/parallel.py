@@ -30,8 +30,8 @@ import threading
 import time
 import unittest
 
-from . import function_map, function_recorder, git_state, lane_record, lane_results, lane_timing, plugins, processes, \
-    resources, progress, run_progress, shims
+from . import count_history, function_map, function_recorder, git_state, lane_record, lane_results, lane_timing, \
+    plugins, processes, resources, progress, run_progress, shims
 
 # Lines of a failed lane's log printed under its result.
 TAIL = 40
@@ -227,10 +227,12 @@ def lanes(root, members, directory, jobs, judge, receipt, on_stop=None, results_
         its log counts, so that its counts read from its files wherever they are copied."""
         seconds = round(time.monotonic() - began)
         output = log.read_text(errors="replace") if log.exists() else ""
-        found = lane_record.measure(output, None if results_directory is None else results_directory / name).counted
+        measured = lane_record.measure(output, None if results_directory is None else results_directory / name)
+        found, by_part = measured.counted, count_history.by_part(measured.apart)
         result = {"status": status, "outcome": verdict, "seconds": seconds, "log": str(log),
                   "executedTests": None if found is None else found[0] - found[1],
-                  "skippedTests": None if found is None else found[1], **({"error": detail} if detail else {}),
+                  "skippedTests": None if found is None else found[1], **({"testsByPart": by_part} if by_part else {}),
+                  **({"error": detail} if detail else {}),
                   **({"timing": timing} if timing else {})}
         if screen_after is not None: result["screenAfter"] = screen_after
         if verdict != NOT_SELECTED and (observation := progress.recorded(log.with_suffix(".progress.json"))):

@@ -683,6 +683,7 @@ lane's own `lane-results/` with another run's token, or another group member's, 
 | `echoed` | The lines the producer printed that state a count or an outcome the record holds |
 | `wholeLane` | True when every count in the lane's log repeats the records |
 | `repeats` | The runs of a `--repeat` series the record covers |
+| `countedApart` | True when the part selects tests of its own, so that its count is also held to its own history. Absent otherwise |
 | `superseded`, `passed` | Set by the core on a nested lane's records, as below |
 
 Counts are per test execution: a test run three times counts three times, so a record of a series
@@ -1842,6 +1843,9 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   back in an enclosing dispatch's results so the sender can check their counts and keep eligible
   passes. A serial reference is checked but does not set the baseline. A `Tests-Removed:`
   trailer names the member and counts only in a commit after the run compared with.
+  A receipt's `tests.parts` (a group member's `testsByPart`) holds the counts of the parts whose records say
+  `countedApart`. `dropped` holds the total first, and then each of the baseline's parts, by the same rules
+  and against the same baseline run (vocaro/queuekeeper#663).
   A run short of its Mac's own baseline is excused when `later_pass` finds a passing whole run on
   another Mac, at a commit of `main` after the baseline and at or below the run's base, with both
   counts, from a Mac that `selects_alike` (its newest pass at or below the baseline has the baseline's

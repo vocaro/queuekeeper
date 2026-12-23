@@ -168,6 +168,7 @@ def finish(root, path, record, public, evidence, definition, *, whole):
         tests = source.get('tests')
         record['tests'] = {key: tests[key] for key in ('executed', 'skipped', 'failed', 'unmeasured')
                            if isinstance(tests, dict) and type(tests.get(key)) is int and tests[key] >= 0}
+        if parts := count_history.part_tests(tests): record['tests']['parts'] = parts
         record['outcome'] = 'passed' if status == 0 else 'failed' if status != 3 else 'no-verdict'
         receipt = {'project': {'revision': record['workload']['project'], 'workingChangesSHA256': remote.CLEAN},
                    'toolkit': {'revision': record['workload']['toolkit'], 'workingChangesSHA256': remote.CLEAN},

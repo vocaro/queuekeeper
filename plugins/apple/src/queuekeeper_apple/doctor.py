@@ -158,12 +158,14 @@ def idiom_warnings(config):
     lane's own words are read. A project's script that picks its devices itself is not seen, and one lane for each
     idiom is the project's split, not this. A lane of release.lanes, or of a group there, runs every class on
     every simulator as the control for platform divergence, and a lane whose "idioms" says why its whole
-    selection depends on the idiom has said so."""
+    selection depends on the idiom has said so. So has one that gives a device type a selection of its own, with
+    qk simulator-tests --device-test-arg (vocaro/queuekeeper#663)."""
     lanes = config.get("lanes", {})
     release = {member for name in config.get("release", {}).get("lanes", [])
                for member in [name, *lanes.get(name, {}).get("parallel", [])]}
     found = sorted(name for name, lane in lanes.items() if "command" in lane and name not in release
-                   and "idioms" not in lane and len(idioms(lane["command"])) > 1)
+                   and "idioms" not in lane and len(idioms(lane["command"])) > 1
+                   and not any(word.partition("=")[0] == "--device-test-arg" for word in lane["command"]))
     if not found: return []
     return [f"{len(found)} lane(s) run one selection on an iPhone and an iPad simulator, so each test whose result "
             f"does not depend on the idiom runs twice: {', '.join(found)}; run those tests once, on the Mac where "

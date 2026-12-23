@@ -220,6 +220,11 @@ class Reading(Project):
         run = ("python3", "scripts/qk", "simulator-tests", "--scheme", "P", "--device", "iPhone-17-Pro", "--")
         self.assertEqual(self.selected(*run, "-only-testing:AUITests/Flow")["result"], EVERY_TEST_HAS_A_LANE)
         self.assertEqual(self.selected(*run, "-only-testing:AUITests/Elsewhere")["result"], TESTS_WITHOUT_A_LANE)
+        # A device type's own selection adds or narrows, and is not read as every device's (vocaro/queuekeeper#663).
+        own = self.selected(*run[:-1], "--device-test-arg", "iPhone-17-Pro=-skip-testing:AUITests/Flow", "--",
+                            "-only-testing:AUITests/Flow")
+        self.assertEqual(own["result"], COULD_NOT_TELL)
+        self.assertIn("--device-test-arg", own["unreadLanes"]["lane"])
         # Negative controls: what a scheme holds, a whole target and a skip are not spelled out class by class.
         for words in ((), ("-only-testing:AUITests",), ("-skip-testing:AUITests/Flow",)):
             with self.subTest(words):

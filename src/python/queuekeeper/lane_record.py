@@ -73,6 +73,7 @@ def validate(record):
     echoed = record.get("echoed", [])
     need(isinstance(echoed, list) and all(isinstance(line, str) for line in echoed), "echoed is not a list of lines")
     need(type(record.get("wholeLane", False)) is bool, "wholeLane is not true or false")
+    need(type(record.get("countedApart", False)) is bool, "countedApart is not true or false")
     need(type(record.get("superseded", False)) is bool, "superseded is not true or false")
     need(type(record.get("passed", False)) is bool, "passed is not true or false")
     need(record.get("repeats") is None or count(record["repeats"]), "repeats is not a count")
@@ -88,7 +89,7 @@ def path_of(results, producer, part):
 
 
 def write(producer, part, *, complete, counts=None, failures=(), unmeasured_tests=(), artifacts=(), echoed=(),
-          whole_lane=False, repeats=None, incomplete_because=None, results=None, environment=None):
+          whole_lane=False, repeats=None, incomplete_because=None, counted_apart=False, results=None, environment=None):
     """Write the record of one part, replacing an earlier one of the same producer and part, and return its path;
     None, writing nothing, when no lane gave a results folder.
 
@@ -99,7 +100,8 @@ def write(producer, part, *, complete, counts=None, failures=(), unmeasured_test
     to the lane's output that states a count or an outcome this record holds, as printed, so that it is counted once;
     whole_lane says that every count in the lane's log repeats the records, as when a script printed the whole output
     of the tool they were read from; repeats is how many runs of a `--repeat` series the record covers, whose tests
-    counts holds for every run.
+    counts holds for every run; counted_apart says that the part's tests are a selection of its own, so that its count is
+    held to its own history beside the lane's total (Measured.apart).
 
     Raises ValueError for a record the schema refuses and OSError when it cannot be written."""
     environment = os.environ if environment is None else environment
@@ -112,7 +114,8 @@ def write(producer, part, *, complete, counts=None, failures=(), unmeasured_test
               "artifacts": [dict(item) for item in artifacts],
               # One entry for each line printed, since each is taken out of the log once.
               "echoed": [line for said in echoed for line in str(said).splitlines() if line.strip()],
-              "wholeLane": whole_lane, "repeats": repeats, "incompleteBecause": incomplete_because}
+              "wholeLane": whole_lane, "repeats": repeats, "incompleteBecause": incomplete_because,
+              **({"countedApart": True} if counted_apart else {})}
     validate(record)
     path = path_of(results, producer, part)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -314,6 +317,19 @@ class Measured(NamedTuple):
         totals = self.totals
         ran, skipped = sum(totals.values()), totals["skipped"] + totals["unmeasured"]
         return (ran + rest[0], skipped + rest[1]) if rest else (ran, skipped)
+
+    @property
+    def apart(self):
+        """{part: (ran, skipped)} of the parts whose records ask for a count of their own (countedApart), counted as
+        counted does, records of one part together."""
+        found = {}
+        for record in self.records:
+            if not record.get("countedApart") or record["counts"] is None: continue
+            ran, skipped = found.get(record["part"], (0, 0))
+            counts = record["counts"]
+            found[record["part"]] = (ran + sum(counts[outcome] for outcome in OUTCOMES),
+                                     skipped + counts["skipped"] + counts["unmeasured"])
+        return found
 
     @property
     def own_failed(self):

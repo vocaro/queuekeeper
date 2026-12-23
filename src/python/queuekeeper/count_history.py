@@ -21,6 +21,11 @@ commit. Nothing else explains a fall away: without such a run the failure names 
 baseline, in the words the queue reads (MAIN_MOVED) to hold with no entry blamed when the sources show main removed
 tests and no entry did.
 
+A run whose parts, such as devices, select tests of their own (lane_record's countedApart, as qk simulator-tests
+--device-test-arg asks) records each part's counts too, under `parts`, and each is held the same way to the same
+baseline's count of that part, so that a test lost on one device is not hidden by one gained on another
+(vocaro/queuekeeper#663). A baseline that recorded no parts holds the total alone.
+
 A pass whose count the owner has shown to be inflated, such as a run that executed a whole bundle its lane's selection
 leaves out (vocaro/queuekeeper#504), is retired by an audit record (retirement_plan, `qk test-count retire`): it is no
 baseline, nor evidence for one, and the history lookup passes over it to the run below. The kept run is not changed.
@@ -58,6 +63,18 @@ def counts(log_counts):
     if log_counts is None: return None
     ran, skipped = log_counts
     return {"executed": ran - skipped, "skipped": skipped}
+
+
+def by_part(apart):
+    """{part: its counts} for lane_record.Measured.apart."""
+    return {part: counts(found) for part, found in apart.items()}
+
+
+def measured(found):
+    """A receipt's `tests` for a run's log and records read together (lane_record.Measured), with the counts of the
+    parts that are counted apart under `parts`, when there are any."""
+    tests, parts = counts(found.counted), by_part(found.apart)
+    return {**tests, "parts": parts} if tests is not None and parts else tests
 
 
 def lane_receipt(kept):
@@ -105,10 +122,16 @@ def below(root, commit):
 class Baseline:
     """A passing whole run a run is held to: its commit, the tests it executed and skipped, the Mac it ran on and the
     file that keeps it. own says it ran on the Mac of the run held to it."""
-    def __init__(self, commit, executed, skipped, mac, path, own=True, correction=None):
+    def __init__(self, commit, executed, skipped, mac, path, own=True, correction=None, parts=None):
         self.commit, self.executed, self.skipped, self.mac, self.path, self.own = \
             commit, executed, skipped, mac, path, own
-        self.correction = correction
+        self.correction, self.parts = correction, parts or {}
+
+    def of(self, part):
+        """This baseline as it counts one of its parts, or the whole lane for None."""
+        if part is None: return self
+        executed, skipped = pair(self.parts, part)
+        return Baseline(self.commit, executed, skipped, self.mac, self.path, self.own, self.correction)
 
 
 def count(value):
@@ -116,9 +139,31 @@ def count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def part_tests(tests):
+    """{part: {"executed", "skipped"}} of a receipt's `tests` whose parts are counted apart, leaving out a part with no
+    whole pair of counts."""
+    parts = tests.get("parts") if isinstance(tests, dict) else None
+    return {part: {"executed": found["executed"], "skipped": found["skipped"]}
+            for part, found in (parts.items() if isinstance(parts, dict) else ())
+            if isinstance(found, dict) and None not in (count(found.get("executed")), count(found.get("skipped")))}
+
+
+def pair(parts, part):
+    """(executed, skipped) of part among part_tests, or (None, None) when it has none there."""
+    found = parts.get(part, {})
+    return found.get("executed"), found.get("skipped")
+
+
+def selected(tests, part):
+    """(executed, skipped) a receipt's `tests` counts for part, or for the whole lane for None, each None if absent."""
+    return pair(part_tests(tests), part) if part is not None else \
+        (count(tests.get("executed")), count(tests.get("skipped")))
+
+
 def member_tests(member):
     """Read a member's tests in the same shape as a standalone lane's counts."""
-    return {"executed": member.get("executedTests"), "skipped": member.get("skippedTests")}
+    return {"executed": member.get("executedTests"), "skipped": member.get("skippedTests"),
+            **({"parts": member["testsByPart"]} if member.get("testsByPart") else {})}
 
 
 def correction_path(store, group, lane, original):
@@ -128,16 +173,17 @@ def correction_path(store, group, lane, original):
 
 
 def corrected(store, group, lane, original, mac, tests):
+    """(the member's tests as an audit record corrects them, its path), or (tests, None) when none does."""
     path = correction_path(store, group, lane, original)
     try:
         record = json.loads(path.read_bytes())
         replacement = record["after"]
         if record["schemaVersion"] == 1 and record["mac"] == mac and record["before"] == tests \
                 and same_selection(tests, replacement):
-            return replacement["executed"], replacement["skipped"], path
+            return replacement, path
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
-    return tests["executed"], tests["skipped"], None
+    return tests, None
 
 
 def same_selection(before, after):
@@ -413,12 +459,13 @@ def baseline(root, store, lane, mac, commit, here, group=None, passing_over=(), 
         for path, original, inner, tests in matching_runs(store, older, lane, here, group, passing_over, environment):
             executed, skipped = count(tests.get("executed")), count(tests.get("skipped"))
             if execution_key(inner) == (execution_key({"isolation": environment}) if environment else mac):
-                if group is not None:
-                    executed, skipped, correction = corrected(store, group, lane, original, mac, tests)
-                    return Baseline(older, executed, skipped, mac, path, correction=correction)
-                return Baseline(older, executed, skipped, mac, path)
+                correction = None
+                if group is not None: tests, correction = corrected(store, group, lane, original, mac, tests)
+                return Baseline(older, count(tests.get("executed")), count(tests.get("skipped")), mac, path,
+                                correction=correction, parts=part_tests(tests))
             if other is None and skipped is not None:
-                other = Baseline(older, executed, skipped, inner.get("mac") or "another Mac", path, own=False)
+                other = Baseline(older, executed, skipped, inner.get("mac") or "another Mac", path, own=False,
+                                 parts=part_tests(tests))
     return other
 
 
@@ -429,35 +476,35 @@ def main_since(root, found, commit):
     return history[:history.index(found.commit)] if found.commit in history else []
 
 
-def selects_alike(root, store, lane, found, mac, commit, here, group=None):
+def selects_alike(root, store, lane, found, mac, commit, here, group=None, part=None):
     """Whether the Mac named mac has a passing whole run at or below the baseline found, newest first, that recorded its
     skipped count and whose executed plus skipped equals the baseline's, so that it selects the tests the baseline's
     Mac does. Without that pair a Mac that selects fewer, such as one simulator or no bundle, would excuse a Mac that
-    lost tests."""
+    lost tests. With part, found is the baseline's count of that part, and so are the counts compared."""
     if found.skipped is None: return False
     history = below(root, commit)
     for older in history[history.index(found.commit):] if found.commit in history else []:
         run = read_run(store, older, lane, here, group)
         if run is None or run[2].get("isolation") or run[2].get("mac") != mac: continue
-        executed, skipped = count(run[3].get("executed")), count(run[3].get("skipped"))
+        executed, skipped = selected(run[3], part)
         return skipped is not None and executed + skipped == found.executed + found.skipped
     return False
 
 
-def later_pass(root, since, store, lane, found, mac, commit, here, group=None):
+def later_pass(root, since, store, lane, found, mac, commit, here, group=None, part=None):
     """The newest passing whole run of the lane at one of the commits of main in since (main_since), on another Mac
     than mac, that recorded its executed and skipped counts and that selects the tests the baseline found does
     (selects_alike), as a Baseline that is not its own; or None. It is the evidence that main's count fell since the
-    baseline: a run that passed at that commit."""
+    baseline: a run that passed at that commit. With part, both are the counts of that part."""
     alike = {}
     for newer in since:
         run = read_run(store, newer, lane, here, group)
         if run is None: continue
         path, _, inner, tests = run
-        executed, skipped = count(tests.get("executed")), count(tests.get("skipped"))
+        executed, skipped = selected(tests, part)
         other = inner.get("mac") or "another Mac"
         if inner.get("isolation") or other == mac or skipped is None: continue
-        if other not in alike: alike[other] = selects_alike(root, store, lane, found, other, commit, here, group)
+        if other not in alike: alike[other] = selects_alike(root, store, lane, found, other, commit, here, group, part)
         if alike[other]: return Baseline(newer, executed, skipped, other, path, own=False)
     return None
 
@@ -501,19 +548,31 @@ def dropped(root, store, lane, receipt, here, say=None, group=None):
     passing whole run on main on the same Mac, or None when it did not, or no run on main recorded a count. A Mac with
     no such run is held to the newest on any Mac: the tests that run selected, executed and skipped together, less
     those this run skipped, are the tests it should have executed. A run whose log reports no count at all is held as
-    one that executed none. say, if given, is told of a fall a commit's trailer acknowledged."""
+    one that executed none. say, if given, is told of a fall a commit's trailer acknowledged. A run that counts parts
+    apart is also held, part by part, to those the same baseline counted: one it no longer has executed none there."""
     tests = receipt.get("tests") if isinstance(receipt.get("tests"), dict) else {}
-    executed = count(tests.get("executed")) or 0
-    skipped = count(tests.get("skipped")) or 0
     commit = (receipt.get("project") or {}).get("revision")
     environment = receipt.get("isolation")
     found = baseline(root, store, lane, receipt.get("mac"), commit, here, group=group, environment=environment)
     if found is None: return None
+    why = fallen(root, store, lane, receipt, tests, here, found, say, group)
+    if why is not None or not part_tests(tests): return why
+    return " Also, ".join(filter(None, (
+        fallen(root, store, lane, receipt, tests, here, found.of(part), say, group, part) for part in found.parts))) or None
+
+
+def fallen(root, store, lane, receipt, tests, here, found, say, group, part=None):
+    """dropped's reason for one count: the whole lane's, or that of part, one of those counted apart, for which found is
+    the baseline's count of it."""
+    executed, skipped = (value or 0 for value in selected(tests, part))
+    commit = (receipt.get("project") or {}).get("revision")
+    environment = receipt.get("isolation")
+    what = lane if part is None else f"{lane} on {part}"
     # Another Mac's tests may skip apart from this one's: what it selected is what this Mac should select.
     expected = found.executed if found.own else max(found.executed + found.skipped - skipped, 0)
     if executed >= expected: return None
     fewer = expected - executed
-    words = (f"{lane} executed {executed} tests, {fewer} fewer than the {expected} its last passing whole run on "
+    words = (f"{what} executed {executed} tests, {fewer} fewer than the {expected} its last passing whole run on "
              + (f"{found.mac} executed at {found.commit[:12]} ({found.path})" if found.own else
                 f"main on any Mac selected, less the {skipped} this run skipped: {receipt.get('mac')} has no passing "
                 f"whole run on main with a count, so it is held to {found.mac}'s at {found.commit[:12]}, which "
@@ -521,7 +580,8 @@ def dropped(root, store, lane, receipt, here, say=None, group=None):
     if found.correction is not None:
         words += f", as corrected in {found.correction}"
     since = main_since(root, found, commit)
-    later = None if environment else later_pass(root, since, store, lane, found, receipt.get("mac"), commit, here, group=group)
+    later = None if environment else later_pass(root, since, store, lane, found, receipt.get("mac"), commit, here,
+                                             group=group, part=part)
     if later is not None and executed >= max(later.executed + later.skipped - skipped, 0):
         # Main itself selected no more than this run does at a commit after the baseline, on a Mac that passed there.
         if say:

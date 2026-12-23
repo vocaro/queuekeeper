@@ -101,6 +101,111 @@ class CountHistoryTests(unittest.TestCase):
         self.assertEqual(self.run_at(head, 120), (None, []))
         self.assertEqual(self.run_at(head, 500), (None, []))
 
+    def parted(self, devices, skipped=0):
+        """A receipt's `tests` for devices that count apart: {device: executed}."""
+        return {"executed": sum(devices.values()), "skipped": skipped * len(devices),
+                "parts": {device: {"executed": ran, "skipped": skipped} for device, ran in devices.items()}}
+
+    def keep_parted(self, commit, devices, mac="mac-a", skipped=0, group=None):
+        self.keep(commit, 1, mac=mac, lane=group or "gate")
+        path = self.store / commit / f"{group or 'gate'}.json"
+        kept = json.loads(path.read_text())
+        tests = self.parted(devices, skipped)
+        if group is None: kept["result"]["receipt"]["tests"] = tests
+        else:
+            del kept["result"]["receipt"]["tests"]
+            kept["result"]["receipt"]["lanes"] = {"gate": {
+                "status": 0, "outcome": "passed", "executedTests": tests["executed"], "skippedTests": tests["skipped"],
+                "testsByPart": tests["parts"]}}
+        path.write_text(json.dumps(kept))
+
+    def run_parted(self, commit, devices, mac="mac-a", skipped=0, tests=None, group=None):
+        receipt = {"mac": mac, "project": {"revision": commit}, "tests": tests or self.parted(devices, skipped)}
+        said = []
+        return count_history.dropped(self.root, self.store, "gate", receipt, HERE, say=said.append, group=group), said
+
+    def test_a_test_lost_on_one_device_is_not_hidden_by_one_gained_on_another(self):
+        """vocaro/queuekeeper#663: devices with selections of their own share a lane's total."""
+        first = self.commit()
+        self.keep_parted(first, {"phone": 100, "pad": 40})
+        head = self.commit()
+        self.assertEqual(self.run_parted(head, {"phone": 100, "pad": 40}), (None, []))
+        self.assertEqual(self.run_parted(head, {"phone": 101, "pad": 40}), (None, []))
+        # The totals are equal, and then higher, and each device's loss is found all the same.
+        for devices, what in (({"phone": 99, "pad": 41}, "gate on phone executed 99 tests, 1 fewer than the 100"),
+                              ({"phone": 150, "pad": 38}, "gate on pad executed 38 tests, 2 fewer than the 40"),
+                              ({"phone": 140}, "gate on pad executed 0 tests, 40 fewer than the 40")):
+            with self.subTest(devices):
+                why, _ = self.run_parted(head, devices)
+                self.assertIn(what, why)
+                self.assertIn("add the trailer `Tests-Removed: gate`", why)
+                self.assertTrue(merge_queue.COUNT_SHORT.search(why), why)
+        # A lower total is told once, of the lane.
+        self.assertIn("gate executed 139 tests, 1 fewer than the 140", self.run_parted(head, {"phone": 99, "pad": 40})[0])
+        # A new device beside them is no loss.
+        self.assertIsNone(self.run_parted(head, {"phone": 100, "pad": 40, "mini": 3})[0])
+
+    def test_every_device_that_lost_tests_is_named(self):
+        self.keep_parted(self.commit(), {"phone": 100, "pad": 40, "mini": 10})
+        why, _ = self.run_parted(self.commit(), {"phone": 99, "pad": 39, "mini": 20})
+        self.assertIn("gate on phone executed 99", why)
+        self.assertIn("gate on pad executed 39", why)
+        self.assertNotIn("on mini", why)
+
+    def test_a_trailer_acknowledges_a_loss_on_one_device(self):
+        self.keep_parted(self.commit(), {"phone": 100, "pad": 40})
+        head = self.commit("Drop a phone test\n\nTests-Removed: gate")
+        why, said = self.run_parted(head, {"phone": 99, "pad": 41})
+        self.assertIsNone(why)
+        self.assertIn("gate on phone executed 99 tests", said[0])
+
+    def test_a_mac_with_no_pass_of_its_own_is_held_to_each_devices_selection_on_another(self):
+        self.keep_parted(self.commit(), {"phone": 100, "pad": 40}, mac="mac-b", skipped=2)
+        head = self.commit()
+        # Each device selected 102 and 42 there: a skip here in place of a run there is no loss.
+        self.assertIsNone(self.run_parted(head, {"phone": 99, "pad": 39}, skipped=3)[0])
+        self.assertIn("gate on pad executed 38 tests, 1 fewer than the 39",
+                      self.run_parted(head, {"phone": 100, "pad": 38}, skipped=3)[0])
+
+    def test_a_later_pass_on_another_mac_explains_a_loss_on_the_device_it_shows_and_no_other(self):
+        # mac-b's pass below mac-a's shows that both Macs select the same tests.
+        self.keep_parted(self.commit(), {"phone": 100, "pad": 40}, mac="mac-b")
+        self.keep_parted(self.commit(), {"phone": 100, "pad": 40})
+        self.keep_parted(self.commit("Move a test"), {"phone": 98, "pad": 42}, mac="mac-b")
+        head = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "update-ref", "refs/remotes/origin/main", head)
+        why, said = self.run_parted(head, {"phone": 98, "pad": 42})
+        self.assertIsNone(why)
+        self.assertIn("gate on phone executed 98 tests", said[0])
+        self.assertIn("gate on phone executed 97 tests, 3 fewer than the 100",
+                      self.run_parted(head, {"phone": 97, "pad": 43})[0])
+
+    def test_a_run_that_counts_no_parts_or_follows_one_that_did_not_is_held_to_the_total(self):
+        self.keep(self.commit(), 140)
+        head = self.commit()
+        self.assertIsNone(self.run_parted(head, {"phone": 99, "pad": 41})[0])
+        self.assertIn("gate executed 139 tests, 1 fewer than the 140", self.run_parted(head, {"phone": 99, "pad": 40})[0])
+        self.keep_parted(head, {"phone": 100, "pad": 40})
+        after = self.commit()
+        self.assertIsNone(self.run_at(after, 140)[0])
+        self.assertIsNotNone(self.run_at(after, 139)[0])
+        # A part with no whole pair of counts is no evidence of one.
+        self.assertEqual(count_history.part_tests({"parts": {"a": {"executed": 3}, "b": 4, "c": {"executed": 1, "skipped": 0}}}),
+                         {"c": {"executed": 1, "skipped": 0}})
+        self.assertEqual([count_history.part_tests(found) for found in (None, {}, {"parts": 3})], [{}, {}, {}])
+
+    def test_a_groups_member_is_held_device_by_device_too(self):
+        self.keep_parted(self.commit(), {"phone": 100, "pad": 40}, group="all")
+        head = self.commit()
+        self.assertIsNone(self.run_parted(head, {"phone": 100, "pad": 40}, group="all")[0])
+        self.assertIn("gate on phone executed 99 tests", self.run_parted(head, {"phone": 99, "pad": 41}, group="all")[0])
+        member = {"status": 0, "outcome": "passed", "executedTests": 140, "skippedTests": 0,
+                  "testsByPart": self.parted({"phone": 99, "pad": 41})["parts"]}
+        inner = {"mac": "mac-a", "lanes": {"gate": member}}
+        config = {"lanes": {"all": {"parallel": ["gate"]}, "gate": {}}}
+        self.assertEqual(remote.group_held_to_history(self.root, config, self.store, "all", inner, head), ["gate"])
+        self.assertIn("gate on phone executed 99 tests", inner["error"])
+
     def test_a_log_that_reports_no_count_after_one_that_did_executed_none(self):
         first = self.commit()
         self.keep(first, 3)

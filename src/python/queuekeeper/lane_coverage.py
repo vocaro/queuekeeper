@@ -261,7 +261,10 @@ def eng_command(root, words):
     action, rest = words[0], words[1:]
     if action in ("docs", "run", "preflight"): return NOTHING
     if action == "xctest": return swift_package(root, rest)
-    if action == "simulator-tests": return only_testing(rest)
+    if action == "simulator-tests":
+        if any(word.partition("=")[0] == "--device-test-arg" for word in rest):
+            raise Unread("it gives a device type a selection of its own with --device-test-arg, which this does not read")
+        return only_testing(rest)
     if action == "unittest": return unittest_discovery(root, rest, False)
     raise Unread(f"it runs queuekeeper {action}, whose selection this does not read")
 

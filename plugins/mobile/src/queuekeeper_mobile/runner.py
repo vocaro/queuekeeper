@@ -33,11 +33,12 @@ class RunBase:
     def say(self, *lines):
         with self.lock: print(*lines, sep="\n", flush=True)
 
-    def begin(self, parts, *, repeats=None):
+    def begin(self, parts, *, repeats=None, apart=False):
         """Write each part's record as unfinished, before any of its work: a run stopped from here on leaves them so,
-        and is not passed. repeats is how many runs the series they are of has."""
+        and is not passed. repeats is how many runs the series they are of has. apart says that the parts'
+        selections differ, so that each part's count is held to its own history beside the lane's total."""
         for part in parts:
-            self.records[part] = results.PartRecord(self.producer, part, self.say, repeats=repeats)
+            self.records[part] = results.PartRecord(self.producer, part, self.say, repeats=repeats, apart=apart)
 
     def say_part(self, part, *lines, why=None):
         """Say lines about a part, and keep them and self.tested[part] in its record, so that what they count is
