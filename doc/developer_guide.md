@@ -1900,6 +1900,16 @@ The user guide's [Receipts and outcomes](user_guide.md#receipts-and-outcomes) an
   query is omitted, not a failure while another identity is readable: `cpuGoneIdentities` counts those
   samples, identities and reused PIDs, with the latest bounded PID list, and the changed reading set counts
   as progress. Only a sample with no readable identity is `missing-identity` or `changed-identity`.
+  On macOS in a C or US English time locale each process is asked of the kernel by itself
+  (`progress.native_readings`): `proc_pid_rusage` for its time, to the nearest hundredth of a second, between two `KERN_PROC_PID` readings of its start. A zombie has no time, as in
+  `ps`. `ps` counts with `task_info`, which only root may call for most processes, and can print one
+  hundredth more for the same process; a reading is only ever compared with another from the same
+  source, and a change of source counts as progress. Only for a process the kernel refuses, such as one running as another user, is `ps -p` run,
+  for that PID alone. No table of every process is read, so a sample waits only for a process of its
+  own that is starting another program. A kernel call cannot be given a time limit, so it runs on a
+  thread of its own that the supervisor waits one interval for (`process-read-timeout`); a reading
+  that has not returned is not started again for that PID. Elsewhere, or where the kernel cannot be
+  asked, one `ps -p` lists them all, which reads every process when it names more than one.
   `cpuQueryTiming` keeps the count, total elapsed seconds,
   and longest elapsed time for CPU queries that returned every requested identity. This measures
   the query and identity checks within a sample separately from the interval between samples.

@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 # A cadence, not a stopping bound. Three missed cadences invalidate the quiet interval; no
@@ -68,16 +69,131 @@ def recorded(path):
     except (OSError, ValueError): return None
 
 
+# <sys/sysctl.h>'s kinfo_proc as KERN_PROC_PID gives it: p_starttime's seconds, p_stat and p_pid, and SZOMB.
+_STARTED, _STATE, _PID, _ZOMBIE = 0, 36, 40, 5
+
+
+class NativeUnavailable(Exception):
+    """This Mac's kernel cannot be asked about one process as this module asks it: ps is."""
+
+
+def native_libraries():
+    """(libc, libproc, nanoseconds in one tick of the times proc_pid_rusage gives), or NativeUnavailable."""
+    try:
+        import ctypes
+        from .lane_width import timebase
+        libc, proc = ctypes.CDLL(None, use_errno=True), ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        libc.sysctl, proc.proc_pid_rusage
+        return libc, proc, timebase()
+    except (OSError, AttributeError) as error:
+        raise NativeUnavailable(str(error))
+
+
+def kernel_process(libc, pid):
+    """(start as ps prints it, whether it is a zombie) of the process pid names now, or None when none does."""
+    import ctypes
+    mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+    found = ctypes.create_string_buffer(1024)
+    size = ctypes.c_size_t(len(found))
+    if libc.sysctl(mib, 4, found, ctypes.byref(size), None, 0) != 0: raise NativeUnavailable("sysctl refused")
+    if size.value == 0: return None
+    raw = found.raw
+    if int.from_bytes(raw[_PID:_PID + 4], sys.byteorder, signed=True) != pid:
+        raise NativeUnavailable("sysctl described another process")
+    started = int.from_bytes(raw[_STARTED:_STARTED + 8], sys.byteorder, signed=True)
+    return " ".join(time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(started)).split()), raw[_STATE] == _ZOMBIE
+
+
+def cpu_seconds(nanoseconds):
+    """The CPU time to the nearest hundredth of a second, as ps prints it, and read as cpu reads ps's words. ps adds
+    up what only root may ask for most processes, and can print one hundredth more for the same process."""
+    hundredths = (int(nanoseconds) // 1000 + 5000) // 10000
+    minutes, rest = divmod(hundredths, 6000)
+    return minutes * 60 + float(f"{rest // 100}.{rest % 100:02d}")
+
+
+def read_process(libraries, pid):
+    """One process: None when none runs as pid, else (start, seconds), with seconds None where only ps may read them,
+    as for one that runs as another user. The start is read on both sides of the time, so that a PID used again
+    between them is not given the other's time."""
+    import ctypes, errno
+    libc, proc, tick = libraries
+    for _attempt in range(3):
+        before = kernel_process(libc, pid)
+        if before is None: return None
+        start, zombie = before
+        # ps gives a zombie no time, whatever the kernel still holds for it.
+        if zombie: return start, 0.0
+        usage = ctypes.create_string_buffer(512)  # rusage_info_v0, whose user and system times follow a 16-byte UUID
+        refused = proc.proc_pid_rusage(pid, 0, usage) != 0
+        error = ctypes.get_errno() if refused else 0
+        after = kernel_process(libc, pid)
+        if after is None: return None
+        # It ended, or another took its PID, or it became a zombie meanwhile: read it again.
+        if after != before: continue
+        if error == errno.EPERM: return start, None
+        if refused: raise NativeUnavailable(f"proc_pid_rusage: errno {error}")
+        ticks = sum(int.from_bytes(usage.raw[at:at + 8], sys.byteorder) for at in (16, 24))
+        return start, cpu_seconds(ticks * tick)
+    raise NativeUnavailable("the process changed at every reading")
+
+
+class NativeRead:
+    """One reading of some processes, on a thread of its own: a kernel call cannot be given a time limit, and one can
+    wait for as long as its process is starting another program, so the supervisor waits for the thread instead."""
+    def __init__(self, pids):
+        self.pids, self.pid, self.found, self.error = pids, None, {}, None
+        self.done = threading.Event()
+
+    def run(self):
+        try:
+            libraries = native_libraries()
+            for pid in self.pids:
+                self.pid = pid
+                self.found[pid] = read_process(libraries, pid)
+        except BaseException as error:
+            self.error = error
+        finally:
+            self.done.set()
+
+
+# The readings that outlived their wait and have not returned, and the lock over them.
+_stuck, _stuck_lock = [], threading.Lock()
+
+
+def native_readings(pids, timeout):
+    """{PID: read_process's answer} from the kernel, or None where it cannot be asked and ps is to be. Raises
+    TimeoutExpired once timeout has passed, without waiting for the call, and at once for a PID whose earlier reading
+    has not returned yet, so that one process leaves at most one thread behind."""
+    from .processes import kernel_locale
+    # The starts that identify processes are in ps's words for the C locale only.
+    if not kernel_locale(): return None
+    with _stuck_lock:
+        _stuck[:] = [job for job in _stuck if not job.done.is_set()]
+        if any(job.pid in pids for job in _stuck): raise subprocess.TimeoutExpired("proc_pid_rusage", timeout)
+    job = NativeRead(pids)
+    try: threading.Thread(target=job.run, daemon=True, name="stall cpu").start()
+    except RuntimeError: return None
+    if not job.done.wait(timeout):
+        with _stuck_lock: _stuck.append(job)
+        raise subprocess.TimeoutExpired("proc_pid_rusage", timeout)
+    return None if job.error is not None else job.found
+
+
 def cpu(identities, *, unavailable=None, gone=None):
     """Cumulative CPU readings for these exact PID/start identities; None if none is readable.
+
+    On macOS each is asked of the kernel by itself (native_readings), which reads no table of every process, and ps is
+    asked about one it refuses. Elsewhere, and where the kernel cannot be asked, one ps lists them all.
 
     A process that exited, or whose PID was reused, between the census that named it and this
     query is not evidence about the others: the tree of a gate churns short-lived children, and
     requiring every identity dropped most samples as unobservable. Its readings are omitted
     and `gone` is told which PIDs went. The caller sees the changed set of readings as progress,
-    never as quiet; when no identity at all can be read the sample stays unavailable.
+    never as quiet; when no identity at all can be read the sample stays unavailable. A process that runs and cannot be
+    read in time leaves the whole sample unavailable: left out, its work would go unseen.
     """
-    began = time.monotonic() if unavailable is not None else None
+    began = time.monotonic()
 
     def failed(reason, **evidence):
         if unavailable is not None:
@@ -87,30 +203,68 @@ def cpu(identities, *, unavailable=None, gone=None):
         return None
 
     if not identities: return failed("no-identities")
+    found, reused = {}, {}
+    native = None
+    if sys.platform == "darwin":
+        try: native = native_readings(sorted(identities), INTERVAL)
+        except subprocess.TimeoutExpired: return failed("process-read-timeout")
+    if native is None:
+        failure = listed_cpu(identities, sorted(identities), found, reused, INTERVAL, ("stall-cpu",))
+        if failure: return failed(failure[0], **failure[1])
+    else:
+        refused = []
+        for pid, answer in native.items():
+            if answer is None: continue
+            start, seconds = answer
+            if start != identities[pid]: reused[pid] = diagnostic_text(start)
+            elif seconds is None: refused.append(pid)
+            else: found[pid] = (start, seconds)
+        # One ps for each, which asks the kernel for that process alone, all within the sample's one interval. A stuck
+        # one is kept by its PID, so that it holds up no sample without that process.
+        for pid in refused:
+            left = began + INTERVAL - time.monotonic()
+            if left <= 0: return failed("process-list-timeout")
+            failure = listed_cpu(identities, [pid], found, reused, left, ("stall-cpu", pid))
+            # ps lists no such process: it ended after the kernel was asked.
+            if failure and failure[0] != "missing-identity": return failed(failure[0], **failure[1])
+    missing = sorted(identities.keys() - found.keys())
+    if not found:
+        if reused:
+            pid = min(reused)
+            return failed("changed-identity", pid=pid, observedStart=reused[pid], missingPids=missing)
+        return failed("missing-identity", missingPids=missing)
+    if missing and gone is not None: gone(missing, sorted(reused))
+    return found
+
+
+def listed_cpu(identities, pids, found, reused, timeout, reap_key):
+    """Read these PIDs of identities with one ps, adding to found {PID: (start, seconds)} and to reused {PID: the
+    start seen instead}. Returns None, or (reason, evidence) when the listing answers nothing."""
     from . import offload_host
     try:
-        listed = offload_host.listing_output(["ps", "-o", "pid=,lstart=,time=", "-p", ",".join(map(str, sorted(identities)))],
-                                            INTERVAL, result=True, reap_key=("stall-cpu",))
+        listed = offload_host.listing_output(["ps", "-o", "pid=,lstart=,time=", "-p", ",".join(map(str, pids))],
+                                            timeout, result=True, reap_key=reap_key)
     except subprocess.TimeoutExpired as error:
-        return failed("process-list-timeout", stdout=diagnostic_text(error.stdout), stderr=diagnostic_text(error.stderr))
+        return "process-list-timeout", {"stdout": diagnostic_text(error.stdout), "stderr": diagnostic_text(error.stderr)}
     except OSError as error:
-        return failed("process-list-failed", error=diagnostic_text(str(error)))
+        return "process-list-failed", {"error": diagnostic_text(str(error))}
     except ValueError as error:
-        return failed("malformed-output", error=diagnostic_text(str(error)))
+        return "malformed-output", {"error": diagnostic_text(str(error))}
     if listed.returncode:
         # On macOS a valid selection with no live PIDs exits 1 without output on either stream.
         reason = ("missing-identity" if listed.returncode == 1 and not listed.stdout and not listed.stderr
                   else "process-list-failed")
-        return failed(reason, returncode=listed.returncode, stdout=diagnostic_text(listed.stdout),
-                      stderr=diagnostic_text(listed.stderr))
-    found, reused = {}, {}
+        evidence = {"returncode": listed.returncode, "stdout": diagnostic_text(listed.stdout),
+                    "stderr": diagnostic_text(listed.stderr)}
+        if reason == "missing-identity": evidence["missingPids"] = sorted(identities.keys() - found.keys())
+        return reason, evidence
     for line in listed.stdout.splitlines():
         parts = line.split()
-        if len(parts) != 7: return failed("malformed-output", row=diagnostic_text(line))
+        if len(parts) != 7: return "malformed-output", {"row": diagnostic_text(line)}
         try:
             pid = int(parts[0])
             start = " ".join(parts[1:6])
-            if pid not in identities: return failed("malformed-output", row=diagnostic_text(line))
+            if pid not in pids: return "malformed-output", {"row": diagnostic_text(line)}
             if identities[pid] != start:
                 reused[pid] = diagnostic_text(start)
                 continue
@@ -122,15 +276,8 @@ def cpu(identities, *, unavailable=None, gone=None):
             if separator: seconds += float(days) * 86400
             found[pid] = (start, seconds)
         except ValueError:
-            return failed("malformed-output", row=diagnostic_text(line))
-    missing = sorted(identities.keys() - found.keys())
-    if not found:
-        if reused:
-            pid = min(reused)
-            return failed("changed-identity", pid=pid, observedStart=reused[pid], missingPids=missing)
-        return failed("missing-identity", missingPids=missing)
-    if missing and gone is not None: gone(missing, sorted(reused))
-    return found
+            return "malformed-output", {"row": diagnostic_text(line)}
+    return None
 
 
 def process_name(pid):

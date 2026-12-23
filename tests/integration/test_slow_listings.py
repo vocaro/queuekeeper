@@ -143,7 +143,8 @@ class SlowListings(unittest.TestCase):
             unavailable.append((reason, detail))
 
         try:
-            with mock.patch.object(offload_host.subprocess, "Popen", return_value=process) as launch:
+            with mock.patch.object(offload_host.subprocess, "Popen", return_value=process) as launch, \
+                    mock.patch.object(progress, "native_readings", return_value=None):
                 began = time.monotonic()
                 self.assertIsNone(progress.cpu({123: birth}, unavailable=record))
                 self.assertLess(time.monotonic() - began, 2)

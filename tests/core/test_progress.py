@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -94,6 +95,13 @@ class QuietTests(unittest.TestCase):
 
 
 class CpuTests(unittest.TestCase):
+    """What ps is read to say: the path for other systems, and for a Mac whose kernel cannot be asked."""
+    def setUp(self):
+        if not self._testMethodName.startswith("test_real_"):
+            patcher = patch.object(progress, "native_readings", return_value=None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_owned_trees_keep_separate_cpu_readings_when_a_child_pid_is_reused(self):
         first = "Tue Nov 10 12:30:00 2026"
         later = "Tue Nov 10 12:30:01 2026"
@@ -213,6 +221,102 @@ class CpuTests(unittest.TestCase):
         found = progress.cpu({os.getpid(): " ".join(birth.split())})
         self.assertIsNotNone(found, "the host's real ps CPU observation must work")
         self.assertGreaterEqual(found[os.getpid()][1], 0)
+
+
+@unittest.skipUnless(sys.platform == "darwin" and processes.kernel_locale(), "asks the macOS kernel")
+class NativeCpuTests(unittest.TestCase):
+    """One process at a time, asked of the kernel, reads as ps reads it, to the hundredth ps prints: ps counts with a
+    call only root may make for most processes, and can print one hundredth more for the same process."""
+    def child(self, program, **options):
+        process = subprocess.Popen([sys.executable, "-I", "-S", "-c", program], **options)
+        self.addCleanup(lambda: (process.kill(), process.wait()))
+        return process
+
+    def identity(self, pid):
+        return " ".join(processes.snapshot()[pid][2].split())
+
+    def by_ps(self, identities):
+        with patch.object(progress, "native_readings", return_value=None):
+            return progress.cpu(identities)
+
+    def test_a_process_that_worked_and_one_that_is_idle_read_as_ps_reads_them(self):
+        worked = self.child("import sys, time\nwhile time.process_time() < .3: pass\nprint(flush=True)\n"
+                            "sys.stdin.read()", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        idle = self.child("import sys\nprint(flush=True)\nsys.stdin.read()", stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE)
+        for process in (worked, idle): process.stdout.readline()
+        identities = {process.pid: self.identity(process.pid) for process in (worked, idle)}
+        with patch.object(offload_host, "listing_output", side_effect=AssertionError("no listing is needed")):
+            found = progress.cpu(identities)
+        listed = self.by_ps(identities)
+        for pid, (start, seconds) in found.items():
+            self.assertEqual(listed[pid][0], start)
+            self.assertAlmostEqual(listed[pid][1], seconds, delta=.0101)
+        self.assertGreaterEqual(found[worked.pid][1], .29)
+        for process in (worked, idle): process.stdin.close(), process.stdout.close()
+
+    def test_a_zombie_has_no_time_as_in_ps(self):
+        zombie = self.child("import time\nwhile time.process_time() < .3: pass")
+        identities = {zombie.pid: self.identity(zombie.pid)}
+        deadline = time.monotonic() + stretched(30)
+        while progress.kernel_process(progress.native_libraries()[0], zombie.pid)[1] is False:
+            self.assertLess(time.monotonic(), deadline, "the child did not end")
+            time.sleep(.01)
+        self.assertEqual(progress.cpu(identities), {zombie.pid: (identities[zombie.pid], 0.0)})
+        self.assertEqual(self.by_ps(identities), {zombie.pid: (identities[zombie.pid], 0.0)})
+
+    def test_a_setuid_process_is_listed_by_itself(self):
+        # /bin/ps runs as root, whose time the kernel gives no other user; blocked on its full pipe, it stays.
+        root = subprocess.Popen(["/bin/ps", "-axww", "-o", "pid=,args=,args=,args=,args="], stdout=subprocess.PIPE)
+        self.addCleanup(lambda: root.communicate())
+        own = os.getpid()
+        identities = {pid: self.identity(pid) for pid in (root.pid, own)}
+        self.assertEqual(progress.read_process(progress.native_libraries(), root.pid), (identities[root.pid], None))
+        real, asked = offload_host.listing_output, []
+        def listed(command, *args, **options):
+            asked.append(command[-1])
+            return real(command, *args, **options)
+        with patch.object(offload_host, "listing_output", side_effect=listed):
+            found = progress.cpu(identities)
+        self.assertEqual(set(found), {root.pid, own})
+        self.assertEqual(asked, [str(root.pid)])
+
+    def test_a_process_that_ended_or_whose_pid_names_another_is_gone(self):
+        ended = subprocess.Popen([sys.executable, "-I", "-S", "-c", "pass"])
+        ended.wait()
+        own, parent = os.getpid(), os.getppid()
+        identities = {own: self.identity(own), ended.pid: "Tue Nov 10 12:30:00 2026",
+                      parent: "Tue Nov 10 12:30:00 2026"}
+        gone = []
+        self.assertEqual(set(progress.cpu(identities, gone=lambda *found: gone.append(found))), {own})
+        self.assertEqual(gone, [(sorted([ended.pid, parent]), [parent])])
+
+    def test_a_reading_that_does_not_return_is_not_waited_for_and_is_not_started_again(self):
+        release, reasons = threading.Event(), []
+        own = os.getpid()
+        identities = {own: self.identity(own)}
+        def held(libraries, pid):
+            release.wait()
+            return None
+        with patch.object(progress, "read_process", side_effect=held) as read, \
+                patch.object(progress, "INTERVAL", .05), patch.object(progress, "_stuck", []):
+            began = time.monotonic()
+            for _attempt in range(3):
+                self.assertIsNone(progress.cpu(identities, unavailable=lambda reason, _: reasons.append(reason)))
+            self.assertLess(time.monotonic() - began, stretched(5))
+            self.assertEqual(read.call_count, 1)
+            release.set()
+            progress._stuck[0].done.wait(stretched(30))
+        self.assertEqual(reasons, ["process-read-timeout"] * 3)
+        self.assertEqual(set(progress.cpu(identities)), {own})
+
+    def test_a_kernel_that_cannot_be_asked_leaves_ps_to_list_them_all(self):
+        own, parent = os.getpid(), os.getppid()
+        identities = {own: self.identity(own), parent: self.identity(parent)}
+        with patch.object(progress, "native_libraries", side_effect=progress.NativeUnavailable("none")), \
+                patch.object(offload_host, "listing_output", side_effect=subprocess.TimeoutExpired("ps", 1)) as listed:
+            self.assertIsNone(progress.cpu(identities))
+        self.assertEqual(listed.call_args.args[0][-1], ",".join(map(str, sorted(identities))))
 
 
 class MonitorTests(unittest.TestCase):
@@ -388,6 +492,7 @@ class MonitorTests(unittest.TestCase):
             monitor = progress.Monitor({"seconds": 100, "action": "stop"}, log, None)
             monitor.live_paths = [live]
             with patch.object(offload_host, "listing_output", side_effect=query), \
+                    patch.object(progress, "native_readings", return_value=None), \
                     patch.object(progress.time, "monotonic", side_effect=lambda: clock[0]), \
                     patch.object(lane_progress, "publish") as publish:
                 for moment in range(4):
