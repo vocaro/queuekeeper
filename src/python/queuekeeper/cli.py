@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -1211,6 +1212,16 @@ def matching_directory(root):
         return Path(".")
 
 
+def ended_socket(descriptor):
+    """Whether a socket has ended with nothing left to read, which supplies the EOF that /dev/null does. An open one with
+    nothing to read may still be sent input, as when a program that started this one writes to it later."""
+    try:
+        with socket.socket(fileno=os.dup(descriptor)) as stream:
+            return stream.type == socket.SOCK_STREAM and not stream.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+    except OSError:  # Nothing to read yet, or nothing that can be peeked at.
+        return False
+
+
 def redirected_stdin():
     """Whether the command would lose this Mac's redirected input if it ran on another Mac."""
     try:
@@ -1218,6 +1229,7 @@ def redirected_stdin():
     except OSError as error:
         if error.errno == errno.EBADF: return False  # Closed stdin carries no input.
         raise
+    if stat.S_ISSOCK(source.st_mode): return not ended_socket(0)
     if not stat.S_ISCHR(source.st_mode): return True
     # A terminal keeps existing placement; /dev/null supplies the same EOF on either Mac.
     return not os.isatty(0) and source.st_rdev != os.stat(os.devnull).st_rdev
@@ -1415,6 +1427,10 @@ def admit_placed(root, args, config=None, *, device_window=None, json_result=Non
     # The built-in runners consume their arguments, so an inherited stream does not pin their admission.
     if reason is None and RUN_AGAIN is None and redirected_stdin():
         reason = "its standard input is redirected"
+        # A socket is rarely a redirection the caller wrote: a program that runs commands, such as an agent's
+        # shell, may leave one open and never write to it.
+        if stat.S_ISSOCK(os.fstat(0).st_mode):
+            reason = "its standard input is a socket that may carry input; </dev/null lets another Mac run it"
         print(f"queuekeeper: keeping the command on {this_mac()}: {reason}", file=sys.stderr, flush=True)
     # What this Mac's own settings decline of exclusive work and model runs (remote.here_unfit, vocaro/queuekeeper#211):
     # such a command runs only on another Mac, if one can start it now. Nested work runs inside its admission, a

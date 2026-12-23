@@ -4574,9 +4574,13 @@ qk remote passed LANE [--commit REV]     # exit 0 if the whole lane passed at ex
   not read, or a runner option that narrows the selection beyond what is read, leaves the placement as
   it was. A command that no lane selects still needs `qk admit --here` or `--label`.
 - **Redirected standard input.** `qk admit` keeps commands fed by a pipe, a here-document or an
-  input file on this Mac and passes that input to the command. Closed input and `/dev/null` still
-  allow offloading. A command explicitly sent with `qk remote admit` gets no caller input. To use
-  a file on the other Mac, include it in the checkout and redirect from it inside the command.
+  input file on this Mac and passes that input to the command. So it does for a socket that has
+  input or is still open, since its sender may yet write to it: some programs, agents' shells among
+  them, give the commands they start such a socket and never write. Add `</dev/null` to let another
+  Mac run a command that reads no input. Closed input, `/dev/null` and a socket that ended with
+  nothing sent allow offloading. A command explicitly sent with `qk remote admit` gets no caller
+  input. To use a file on the other Mac, include it in the checkout and redirect from it inside the
+  command.
   For an example that copies files to an SDK outside the checkout, see
   [Copy accepted SDK licenses to a build Mac](../plugins/android/src/queuekeeper_android/README.md#copy-accepted-sdk-licenses-to-a-build-mac).
 - **A named checkout.** `qk remote run LANE --checkout-slot N` (0 to 3) runs in that checkout and

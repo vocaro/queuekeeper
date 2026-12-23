@@ -28,9 +28,8 @@ python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landin
 ```
 
 Replace the example with the relevant module, class or test. For more than a class or two, add
-`--split class --batch-size 4 --jobs 4` before `-s`, or everything runs in one process. Add `</dev/null`
-in an agent's shell, whose standard input can fail a few remote placement tests. Put the whole command in
-a subagent's brief.
+`--split class --batch-size 4 --jobs 4` before `-s`, or everything runs in one process. Put the whole
+command in a subagent's brief.
 
 Before landing, run the focused tests that cover the change. The queue runs
 `python3 scripts/qk run gate` on the batch. Run the full gate by hand when asked, to reproduce a failure the queue reported,
