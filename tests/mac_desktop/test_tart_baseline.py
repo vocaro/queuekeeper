@@ -20,6 +20,7 @@ from test_support.environments import BUDGET, CONTRACT, DEFINITION, PrivateMac, 
 
 REAL_RESTORE = baseline.restore_image
 REAL_APFS = baseline.apfs_volume
+VOLUME = {"uuid": "12345678-1234-1234-1234-123456789abc", "internal": True, "mount": "/System/Volumes/Data"}
 
 
 class Baseline(PrivateMac):
@@ -51,6 +52,7 @@ class Baseline(PrivateMac):
         self.enterContext(patch.object(host, "environment_space", return_value=(200, 100)))
         self.enterContext(patch.object(host, "memory_level", return_value=1))
         self.enterContext(patch.object(baseline, "apfs_volume", return_value=True))
+        self.disk = self.enterContext(patch.object(baseline, "volume_identity", return_value=VOLUME))
         self.enterContext(patch.object(baseline.shutil, "disk_usage", return_value=SimpleNamespace(free=100 << 30)))
         self.enterContext(patch.object(host, "environment_supervisor", return_value={"pid": 1, "token": "f" * 32,
                                                                                      "boot": "fixture-boot", "start": "1"}))
@@ -1020,7 +1022,8 @@ class Baseline(PrivateMac):
             item["bootstrapDirectory"][0] = earlier_device
         origin = json.loads(origin_path.read_text())
         origin["directory"][0] = earlier_device
-        self.baselines.write_origin(candidate, origin)
+        del origin["volume"]  # A record made before volumes were kept.
+        self.baselines.replace_origin(candidate, origin)
         original = self.registry.read()["baselineSetups"][candidate]
         journal_id = tart.plan_id(original)
         farm_restart.record({"id": "a" * 32, "state": "requested", "sender": "OTHER", "parent": self.registry.parent,
@@ -1075,7 +1078,8 @@ class Baseline(PrivateMac):
             item["bootstrapDirectory"][0] = earlier_device
         origin = json.loads(origin_path.read_text())
         origin["directory"][0] = earlier_device
-        self.baselines.write_origin(candidate, origin)
+        del origin["volume"]  # A record made before volumes were kept.
+        self.baselines.replace_origin(candidate, origin)
         item = self.registry.read()["baselineSetups"][candidate]
         volume = {"uuid": "12345678-1234-1234-1234-123456789abc", "internal": True, "mount": "/System/Volumes/Data"}
         with patch.object(baseline, "volume_identity", return_value=volume) as identity:
@@ -1099,6 +1103,140 @@ class Baseline(PrivateMac):
             self.assertEqual(self.baselines.managed_origin(candidate, VM[1]), origin)
             self.assertFalse(stage.exists())
             self.assertTrue(path.is_dir())
+
+    def restart(self, *, volume=VOLUME):
+        """Another command after a restart that gave every file here a new device number."""
+        self.renumbered = getattr(self, "renumbered", 0) + 1
+        self.disk.return_value = volume
+        self.baselines.volumes.clear()
+        if self.renumbered > 1: return
+        real_stat, real_lstat = Path.stat, Path.lstat
+        def moved(found):
+            if not str(found[0]).startswith(str(self.baselines.storage)): return found[1]
+            fields = {name: getattr(found[1], name) for name in dir(found[1]) if name.startswith("st_")}
+            return SimpleNamespace(**{**fields, "st_dev": found[1].st_dev + self.renumbered})
+        self.enterContext(patch.object(Path, "stat", lambda path, **kwargs: moved((path, real_stat(path, **kwargs)))))
+        self.enterContext(patch.object(Path, "lstat", lambda path: moved((path, real_lstat(path)))))
+
+    def older_record(self, candidate):
+        """The record and history an earlier Queuekeeper would have made of this restored candidate."""
+        origin = self.baselines.read_origin(candidate)
+        del origin["volume"]
+        files = baseline.vm_files(self.baselines.vm(candidate))
+        origin["freshProvisioning"]["events"][0]["after"] = baseline.fingerprint(files, origin["directory"][0])
+        self.baselines.replace_origin(candidate, origin)
+        return origin
+
+    def test_a_recorded_candidate_keeps_its_generation_across_restarts(self):
+        candidate, before = self.provisioned_candidate()
+        self.assertEqual(self.baselines.read_origin(candidate)["volume"], VOLUME["uuid"])
+        for _ in range(2):
+            self.restart()
+            after = self.plan(template=candidate, bootstrap=True)
+            self.assertEqual((after["action"], after["baselineId"]), ("bootstrap", before["baselineId"]))
+        self.restart(volume=dict(VOLUME, uuid="00000000-0000-0000-0000-000000000000"))
+        self.assertIsNone(self.baselines.managed_origin(candidate, VM[1]))
+        self.assertEqual(self.plan(template=candidate, bootstrap=True)["action"], "pending")
+
+    def test_an_unreadable_volume_does_not_confirm_a_recorded_candidate(self):
+        candidate, _ = self.provisioned_candidate()
+        self.baselines.volumes.clear()
+        self.disk.side_effect = ValueError("cannot establish the APFS volume identity")
+        self.assertIsNone(self.baselines.managed_origin(candidate, VM[1]))
+
+    def test_an_imported_template_stays_qualified_across_a_restart(self):
+        self.assertEqual(self.apply()["action"], "ready")
+        self.assertEqual(self.plan()["action"], "ready")
+        self.restart()
+        self.assertEqual(self.plan()["action"], "ready")
+        (self.template / "disk.img").write_text("changed")
+        self.assertIn("baseline drift", self.plan()["reason"])
+
+    def test_an_earlier_qualification_of_an_imported_template_stays_valid_until_a_restart(self):
+        self.apply()
+        files = baseline.vm_files(self.template)
+        with self.registry._changing() as data:
+            self.registry.find(data, VM)["baselineId"] = baseline.fingerprint(files, files[0][1])
+        self.assertEqual(self.plan()["action"], "ready")
+        self.restart()
+        self.assertIn("baseline drift", self.plan()["reason"])
+
+    def test_an_older_record_refuses_a_new_device_number_until_its_identity_is_confirmed(self):
+        candidate, _ = self.provisioned_candidate()
+        origin = self.older_record(candidate)
+        generation = origin["freshProvisioning"]["events"][0]["after"]
+        self.assertEqual(self.plan(template=candidate, bootstrap=True)["baselineId"], generation)
+        self.restart()
+        refused = self.plan(template=candidate, bootstrap=True)
+        self.assertEqual(refused["action"], "pending")
+        self.assertIn("--confirm-identity " + candidate, refused["reason"])
+
+        request = {"profile": VM[1], "template": candidate, "planId": None}
+        plan = self.baselines.confirm_identity(request)
+        self.assertEqual((plan["action"], plan["baselineId"]), ("confirm", generation))
+        self.assertEqual(self.baselines.read_origin(candidate), origin)  # Reviewing changes nothing.
+        with self.assertRaisesRegex(ValueError, "plan changed"):
+            self.baselines.confirm_identity(dict(request, planId="a" * 64))
+        self.assertEqual(self.baselines.confirm_identity(dict(request, planId=tart.plan_id(plan)))["action"], "ready")
+        self.assertEqual(self.baselines.read_origin(candidate),
+                         {**origin, "volume": VOLUME["uuid"], "device": origin["directory"][0]})
+        self.restart()
+        after = self.plan(template=candidate, bootstrap=True)
+        self.assertEqual((after["action"], after["baselineId"]), ("bootstrap", generation))
+        self.assertEqual(self.baselines.confirm_identity(request)["action"], "ready")
+
+    def test_identity_confirmation_refuses_anything_but_the_recorded_files(self):
+        candidate, _ = self.provisioned_candidate()
+        origin = self.older_record(candidate)
+        self.restart()
+        request = {"profile": VM[1], "template": candidate, "planId": None}
+        def refused(reason):
+            found = self.baselines.confirm_identity(request)
+            self.assertEqual(found["action"], "pending")
+            self.assertIn(reason, found["reason"])
+        disk = self.baselines.vm(candidate) / "disk.img"
+        kept = disk.read_text()
+        disk.write_text("x" * len(kept))
+        refused("differs from its record")
+        disk.write_text(kept)
+        self.baselines.replace_origin(candidate, dict(origin, directory=[origin["directory"][0], origin["directory"][1] + 1]))
+        refused("differs from its record")
+        self.baselines.replace_origin(candidate, {key: value for key, value in origin.items() if key != "freshProvisioning"})
+        refused("no fingerprint")
+        self.baselines.replace_origin(candidate, origin)
+        self.baselines.volumes.clear()
+        self.disk.side_effect = ValueError("cannot establish the APFS volume identity")
+        refused("cannot establish")
+        self.disk.side_effect = None
+        self.baselines.volumes.clear()
+        reviewed = self.baselines.confirm_identity(request)
+        self.assertEqual(reviewed["action"], "confirm")
+        disk.write_text("changed after review")
+        with self.assertRaisesRegex(ValueError, "plan changed"):
+            self.baselines.confirm_identity(dict(request, planId=tart.plan_id(reviewed)))
+        self.assertEqual(self.baselines.read_origin(candidate), origin)
+
+    def test_ordinary_preparation_records_the_volume_of_an_older_record(self):
+        candidate, _ = self.provisioned_candidate()
+        origin = self.older_record(candidate)
+        self.baselines.write_origin(candidate, origin)
+        self.assertEqual(self.baselines.read_origin(candidate),
+                         {**origin, "volume": VOLUME["uuid"], "device": origin["directory"][0]})
+        self.assertEqual(self.plan(template=candidate, bootstrap=True)["action"], "bootstrap")
+
+    def test_identity_confirmation_reaches_the_receiving_mac_as_its_own_request(self):
+        words = ["vm", "setup", VM[1], "--host", "here", "--confirm-identity", "qk-base-candidate", "--plan"]
+        for ssh in (None, "worker"):
+            mac = {"name": "here", "id": self.registry.parent, "ssh": ssh}
+            with patch.object(farm, "environment_parent", return_value=mac), \
+                    patch.object(remote, "toolkit_qk", return_value=0) as sent, \
+                    patch.object(farm_vm.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as launch:
+                self.assertEqual(farm.main(words), 0)
+            if ssh: self.assertEqual(sent.call_args.args[1][-3:], ["--confirm-identity", "qk-base-candidate", "--plan"])
+            else:
+                request = json.loads(launch.call_args.args[0][-1])
+                self.assertTrue(request["confirm"])
+                self.assertEqual(request["template"], "qk-base-candidate")
 
     def test_local_attended_apply_supervises_provider_instead_of_killing_it_on_interrupt(self):
         mac = {"name": "here", "id": self.registry.parent, "ssh": None}

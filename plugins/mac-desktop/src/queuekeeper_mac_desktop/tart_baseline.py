@@ -170,7 +170,7 @@ def restore_image(selection, recipe):
     return found
 
 
-def fingerprint(path, *, deadline=None):
+def vm_files(path, *, deadline=None):
     """Only independently writable standalone disks. Never follow a link into another guest."""
     if path.is_symlink() or not path.is_dir(): raise ValueError("baseline must be a local VM directory")
     facts = []
@@ -187,7 +187,15 @@ def fingerprint(path, *, deadline=None):
         facts.append([name, before.st_dev, before.st_ino, before.st_size, digest])
     if any((path / name).exists() for name in ("state.vzvmsave", "overlay.asif")):
         raise ValueError("baseline must be stopped and use a standalone disk")
-    return tart.plan_id(facts)
+    if len({fact[1] for fact in facts} | {path.stat().st_dev}) != 1:
+        raise ValueError("baseline files must share one volume")
+    return facts
+
+
+def fingerprint(facts, disk):
+    """One generation of a VM's files. `disk` names their volume: its UUID, or the device number under which an
+    earlier record was made. The current device number can change at any restart."""
+    return tart.plan_id([[name, disk, *rest] for name, _, *rest in facts])
 
 
 def apfs_volume(path):
@@ -270,6 +278,16 @@ class Baselines:
             raise ValueError("Tart storage must be a local absolute directory")
         self.vms = self.storage / "vms"
         if self.vms.is_symlink(): raise ValueError("Tart VM storage must not be a symlink")
+        self.volumes = {}
+
+    def volume(self, path):
+        """The UUID of the APFS volume holding `path`, or None when it cannot be established. A device number
+        names one volume until the next restart, so one command reads each volume once."""
+        device = path.stat().st_dev
+        if device not in self.volumes:
+            try: self.volumes[device] = volume_identity(path)["uuid"]
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError): self.volumes[device] = None
+        return self.volumes[device]
 
     def clone_storage(self, source=None):
         """A fresh local copy uses Tart's temporary and VM directories on the same APFS volume."""
@@ -315,11 +333,26 @@ class Baselines:
     def inspect(self, installation, name, *, timeout=300):
         deadline = time.monotonic() + timeout
         self.info(installation, name, timeout=min(60, timeout))
-        identity = fingerprint(self.vm(name), deadline=deadline)
+        identity = self.identify(name, vm_files(self.vm(name), deadline=deadline))
         remaining = deadline - time.monotonic()
         if remaining <= 0: raise TimeoutError("Tart baseline inspection timed out")
         self.info(installation, name, timeout=min(60, remaining))
         return identity
+
+    def identify(self, name, facts):
+        """The generation of these files, under the name for their volume that this VM's records use."""
+        origin = self.read_origin(name)
+        if origin and self.managed_origin(name, origin.get("profile")):
+            # A record that gained its volume later keeps the device number its history was made with.
+            return fingerprint(facts, origin.get("device", origin["volume"]) if "volume" in origin
+                               else origin["directory"][0])
+        current = fingerprint(facts, facts[0][1])
+        # An imported template qualified before volumes were recorded stays valid until its device number changes.
+        if any(item["provider"] == "tart" and item["source"] == name and item["baselineId"] == current
+               for item in self.registry.read()["registrations"]):
+            return current
+        volume = self.volume(self.vm(name))
+        return fingerprint(facts, volume) if volume else current
 
     def plan(self, request):
         profile, selection, source = request["profile"], request["ipsw"], request["template"]
@@ -559,6 +592,9 @@ class Baselines:
         self.clone_storage(name)
         origin = self.managed_origin(name, profile)
         if not origin:
+            if self.renumbered(name, profile):
+                raise ValueError("this Mac's disk was renumbered by a restart after the candidate was recorded; "
+                                 "review --confirm-identity " + name + " --plan")
             raise ValueError("fresh-provisioning requires a locally restored managed candidate")
         info = self.origin_path(name).lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -568,16 +604,99 @@ class Baselines:
     def origin_path(self, name):
         return self.registry.path.parent / "tart-baselines" / (name + ".json")
 
+    def read_origin(self, name):
+        """The private record of a managed candidate as written, which proves nothing about the VM there now."""
+        try: origin = json.loads(self.origin_path(name).read_text())
+        except (OSError, ValueError): return None
+        if not isinstance(origin, dict): return None
+        directory = origin.get("directory")
+        if not isinstance(directory, list) or len(directory) != 2 or any(type(part) is not int for part in directory):
+            return None
+        return origin
+
+    def renumbered(self, name, profile):
+        """Whether a record without a volume differs from the VM there now by its device number alone."""
+        origin, path = self.read_origin(name), self.vm(name)
+        if (not origin or origin.get("profile") != profile or "volume" in origin or path.is_symlink()
+                or not path.is_dir() or name in self.registry.read().get("baselineQuarantines", {})):
+            return False
+        now = path.stat()
+        return origin["directory"][1] == now.st_ino and origin["directory"][0] != now.st_dev
+
+    def identity_plan(self, request):
+        """Give a record made before volumes were recorded its volume. The matching inode is not the proof: the
+        VM's files must reproduce, under the recorded device number, the fingerprint kept when it was last prepared."""
+        profile, name = request["profile"], request["template"]
+        data = self.registry.read()
+        item = self.registry.find(data, ("tart", profile))
+        plan = {"parentId": self.registry.parent, "profile": profile, "operation": "confirm-identity",
+                "template": name, "registrationRevision": item["revision"] if item else None}
+        def pending(reason): return dict(plan, action="pending", reason=reason)
+        if name in data.get("baselineQuarantines", {}):
+            return pending("the interrupted candidate is quarantined and its identity cannot be confirmed")
+        if data.get("baselineSetups"): return pending("an interrupted baseline setup needs operator recovery")
+        if any(entry["leases"] or entry.get("doctorReplacement") for entry in data["registrations"]
+               if entry["provider"] == "tart" and entry["source"] == name):
+            return pending("the candidate has active reservations or a pending replacement")
+        path, record = self.vm(name), self.origin_path(name)
+        if not name.startswith("qk-base-") or path.is_symlink() or not path.is_dir():
+            return pending("no managed candidate has this name")
+        try: info = record.lstat()
+        except OSError: return pending("the managed candidate has no provenance record")
+        origin = self.read_origin(name)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or not origin or origin.get("profile") != profile):
+            return pending("managed candidate provenance is unreadable, not private or for another profile")
+        if "volume" in origin:
+            if self.managed_origin(name, profile): return dict(plan, action="ready", reason="the volume is already recorded")
+            return pending("the candidate is not the one recorded on that volume")
+        try:
+            kept = (origin["freshProvisioning"]["events"][-1]["after"] if "freshProvisioning" in origin
+                    else item["baselineId"] if item and item["source"] == name else None)
+        except (KeyError, IndexError, TypeError):
+            return pending("managed candidate provenance is incomplete")
+        if not kept: return pending("no fingerprint of this candidate was kept; prepare a new one")
+        volume = self.volume(path)
+        if not volume: return pending("cannot establish the APFS volume identity")
+        tool = self.tool.plan({"parentId": self.registry.parent, "profile": profile, "network": "none", "install": False})
+        if tool["action"] != "use-existing": return pending(tool["reason"])
+        self.info(tool["installation"], name)
+        now = path.stat()
+        if (origin["directory"][1] != now.st_ino
+                or fingerprint(vm_files(path, deadline=time.monotonic() + 1800), origin["directory"][0]) != kept):
+            return pending("the candidate differs from its record; prepare a new one")
+        self.info(tool["installation"], name)
+        return dict(plan, action="confirm", baselineId=kept, recordSha256=tart.digest(record), volume=volume,
+                    recordedDevice=origin["directory"][0], currentDevice=now.st_dev,
+                    reason="every file matches the record; only this Mac's name for the disk may have changed")
+
+    def confirm_identity(self, request):
+        plan = self.identity_plan(request)
+        if not request["planId"]: return plan
+        if tart.plan_id(plan) != request["planId"]: raise ValueError("baseline identity plan changed; review a fresh --plan")
+        if plan["action"] != "confirm": return plan
+        if reason := remote.here_unfit(exclusive=True): raise ValueError(reason)
+        with resources.Admission("Tart baseline " + plan["profile"], exclusive=True), self.tool.locked():
+            if tart.plan_id(self.identity_plan(request)) != request["planId"]:
+                raise ValueError("baseline identity plan changed before application")
+            name = plan["template"]
+            self.replace_origin(name, {**self.read_origin(name), "volume": plan["volume"], "device": plan["recordedDevice"]})
+            if not self.managed_origin(name, plan["profile"]): raise ValueError("the recorded identity could not be confirmed")
+        return dict(plan, action="ready", reason="the volume is recorded; a new device number no longer matters")
+
     def managed_origin(self, name, profile):
         if name in self.registry.read().get("baselineQuarantines", {}): return None
         path = self.vm(name)
         if (not name.startswith("qk-base-") or path.is_symlink() or not path.is_dir()
                 or self.origin_path(name).is_symlink() or not self.origin_path(name).is_file()): return None
-        try: origin = json.loads(self.origin_path(name).read_text())
-        except (OSError, ValueError): return None
+        origin = self.read_origin(name)
         identity = path.stat()
-        if (isinstance(origin, dict) and origin.get("profile") == profile
+        if (origin and origin.get("profile") == profile
                 and (isinstance(origin.get("image"), dict) or isinstance(origin.get("sourceTemplate"), dict))):
+            if "volume" in origin:
+                # The device number is only an observation once the volume itself is recorded.
+                return origin if (origin["volume"] and origin["volume"] == self.volume(path)
+                                  and origin["directory"][1] == identity.st_ino) else None
             if origin.get("directory") == [identity.st_dev, identity.st_ino]:
                 return origin
             binding = self.registry.read().get("baselineRecoveryBindings", {}).get(name)
@@ -820,6 +939,7 @@ class Baselines:
         identity = self.vm(name).stat()
         origin = {"profile": plan["profile"], "image": image, "recipeId": plan["recipeId"],
                   "directory": [identity.st_dev, identity.st_ino]}
+        if volume := self.volume(self.vm(name)): origin["volume"] = volume
         if plan.get("mode") == host.FRESH_MODE:
             origin["freshProvisioning"] = tart_provisioning.restored(plan, self.inspect(plan["installation"], name))
         with os.fdopen(os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
@@ -848,21 +968,26 @@ class Baselines:
         if self.inspect(installation, source) != plan["baselineId"]:
             raise ValueError("source changed during candidate copy")
         identity = path.stat()
+        origin = {"profile": plan["profile"], "sourceTemplate": plan["sourceTemplate"],
+                  "recipeId": plan["recipeId"], "directory": [identity.st_dev, identity.st_ino]}
+        if volume := self.volume(path): origin["volume"] = volume
         with os.fdopen(os.open(record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
-            json.dump({"profile": plan["profile"], "sourceTemplate": plan["sourceTemplate"],
-                       "recipeId": plan["recipeId"], "directory": [identity.st_dev, identity.st_ino]}, stream)
+            json.dump(origin, stream)
             stream.flush()
             os.fsync(stream.fileno())
         self.clear(name, plan, pending=True)
         return dict(plan, action="attended")
 
     def write_origin(self, name, origin):
-        # A stable restart binding proves the old device number described this same managed object.
-        # Carry the current local device number forward when an ordinary preparation writes new evidence.
-        binding = self.registry.read().get("baselineRecoveryBindings", {}).get(name)
-        if binding and self.managed_origin(name, origin["profile"]):
-            current = self.vm(name).stat()
-            origin = {**origin, "directory": [current.st_dev, current.st_ino]}
+        # The record there now, or a restart binding, proves this is the same managed object. Record its volume,
+        # and keep the device number that its earlier fingerprints were made with.
+        found = self.managed_origin(name, origin["profile"])
+        if found and "volume" not in origin and origin["directory"] == found["directory"]:
+            if volume := self.volume(self.vm(name)):
+                origin = {**origin, "volume": volume, "device": origin["directory"][0]}
+        self.replace_origin(name, origin)
+
+    def replace_origin(self, name, origin):
         destination = self.origin_path(name)
         with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, prefix=".origin-", delete=False) as stream:
             temporary = Path(stream.name)
@@ -1409,12 +1534,12 @@ else:
 def setup(request):
     host.environment_operator()
     fields = {"parentId", "profile", "ipsw", "template", "network", "recover", "planId"}
-    if (not isinstance(request, dict) or not fields <= set(request) <= fields | {"prepare", "stage", "bootstrap", "quarantine"} or
+    if (not isinstance(request, dict) or not fields <= set(request) <= fields | {"prepare", "stage", "bootstrap", "quarantine", "confirm"} or
             type(request.get("quarantine", False)) is not bool or (request.get("quarantine") and not request["recover"]) or
             type(request.get("prepare", False)) is not bool or type(request.get("stage", False)) is not bool or
-            type(request.get("bootstrap", False)) is not bool or
-            sum(request.get(key, False) for key in ("prepare", "stage", "bootstrap")) > 1 or
-            (any(request.get(key) for key in ("prepare", "stage", "bootstrap")) and
+            type(request.get("bootstrap", False)) is not bool or type(request.get("confirm", False)) is not bool or
+            sum(request.get(key, False) for key in ("prepare", "stage", "bootstrap", "confirm")) > 1 or
+            (any(request.get(key) for key in ("prepare", "stage", "bootstrap", "confirm")) and
              (request["recover"] or request["ipsw"] is not None)) or
             not request["parentId"] or request["network"] not in (None, "none", "outbound") or
             type(request["recover"]) is not bool or
@@ -1428,6 +1553,7 @@ def setup(request):
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
     base = Baselines(registry, home)
     if request["recover"]: result = base.recover(request)
+    elif request.get("confirm"): result = base.confirm_identity(request)
     else: result = base.apply(request, request["planId"]) if request["planId"] else base.plan(request)
     return dict(result, planId=tart.plan_id(result))
 
