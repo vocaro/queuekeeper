@@ -90,7 +90,10 @@ and artifact locations, since a terminal's last lines may omit them. To keep wai
 existing entry. Omit `--json` for text output. A successful `queue result` exit confirms the lookup.
 Check `state` and `terminal` in the result before submitting replacement work.
 For complete log output, use `python3 scripts/qk queue logs ID --json` and continue with its
-`nextCursor` through `--cursor CURSOR`. Retain each chunk; a terminal tail is not the full log.
+`nextCursor` through `--cursor CURSOR` while `hasMore` is true and `waitingForBytes` is false, then
+stop: `nextCursor` is there even at the end. Retain each chunk; a terminal tail is not the full log.
+While `terminal` is false, keep the cursor for a later read, not one at once
+([Reading logs](doc/user_guide.md#reading-logs-without-losing-earlier-output)).
 Use `queue status` and `queue doctor` to investigate holds; fix and resume a session's hold yourself,
 and involve the owner when the hold says it requires the owner.
 

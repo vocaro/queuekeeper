@@ -88,7 +88,8 @@ TOOLS = [
     {"name": "queue_logs",
      "description": "Read a bounded piece of an entry's exact log (`qk queue logs ID --json`). Start without a "
                     "cursor, keep each chunk's `content`, and pass `nextCursor` back unchanged while `hasMore` is "
-                    "true. A stale cursor exits 1 with `log-cursor-stale`: start over.",
+                    "true and `waitingForBytes` is false. Then stop: `nextCursor` is there at the log's end too. While "
+                    "`terminal` is false, keep it for a later read instead of reading again at once. A stale cursor exits 1 with `log-cursor-stale`: start over.",
      "inputSchema": {"type": "object", "properties": {
          "id": ENTRY,
          "cursor": {"type": "string", "description": "nextCursor from the previous read"},
@@ -254,7 +255,8 @@ class Server:
                 "instructions": "Land commits through Queuekeeper's merge queue and follow them to their results. "
                                 "Submit with land, then follow the returned id with queue_wait until its result is "
                                 "terminal; on exit status 75, call queue_wait again. Read failures with "
-                                "queue_result and full logs with queue_logs, passing nextCursor back unchanged."})
+                                "queue_result and full logs with queue_logs, passing nextCursor back unchanged while hasMore is "
+                                "true and waitingForBytes is false."})
         elif method == "ping":
             self.reply(identifier, {})
         elif method == "tools/list":

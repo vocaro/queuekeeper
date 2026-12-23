@@ -6511,13 +6511,42 @@ qk queue logs ID --json --limit 16384
 qk queue logs ID --json --cursor CURSOR
 ```
 
-- Each response has `content`, `nextCursor` and `hasMore`. Keep each chunk before moving on.
+- Each response has `content`, `nextOffset`, `nextCursor`, `hasMore`, `waitingForBytes` and
+  `terminal`. Keep each chunk's `content` before moving on.
+- **Read on while `hasMore` is true and `waitingForBytes` is false, then stop.** Do not stop on
+  `nextCursor`: every successful read has one, at the log's end too, and passing it back at once
+  returns an empty chunk at the same offset until the log grows.
+- `hasMore` says that the file held bytes past `nextOffset`, the byte offset this chunk ended at.
+  `waitingForBytes` says that all that is left is the start of a character that is not yet written
+  in full, so reading again at once returns nothing.
+- Stopping means you have all that could be read then, not that the log is finished: `terminal`
+  says whether the entry has settled. While it is false, save `nextCursor` and pass it back later,
+  as after `qk queue wait ID` returns, to read only what was added. Do not poll an unchanged log.
 - A cursor fails with `log-cursor-stale` if the file is replaced or truncated; start over
   explicitly.
-- `--artifact KIND` or `--artifact PATH` picks one of the entry's listed logs.
+- `--artifact KIND` or `--artifact PATH` picks one of the entry's listed logs. A cursor stays with
+  the log it was read from; a later round or rerun writes a log of its own, listed in `artifacts`.
 - Isolated reruns are listed as `rerun-log` artifacts from when each attempt starts through
   settlement, including failed and unmeasured attempts. Select a full path when several are listed.
 - A successful read is not evidence that the gate passed.
+
+This appends what a log holds now, and returns where to read on from:
+
+```python
+import json
+import subprocess
+
+def read_available(entry, log, cursor=None):
+    """Write what can be read now to log; return (cursor, whether the entry has settled)."""
+    while True:
+        command = ["qk", "queue", "logs", entry, "--json", *(["--cursor", cursor] if cursor else [])]
+        done = subprocess.run(command, capture_output=True, text=True)
+        page = json.loads(done.stdout)
+        if done.returncode: raise RuntimeError(page["message"])
+        log.write(page["content"])
+        cursor = page["nextCursor"]
+        if not page["hasMore"] or page["waitingForBytes"]: return cursor, page["terminal"]
+```
 
 ### Next actions and the outcome inbox
 
