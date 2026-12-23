@@ -92,6 +92,19 @@ remote.shutil.rmtree = rmtree
 sys.exit(cli.main(sys.argv[2:]))
 """
 
+# The work each of two concurrent dispatches sends: it marks in the directory it is given that it runs, waits for the
+# other's mark, and only then runs its own last argument. So each holds a checkout while the other takes one. Without
+# that, one could end before the other claimed, and the other then took the same checkout, the nearest to the commit
+# (offload_host.nearest), and left the second one at the commit before (vocaro/queuekeeper#651).
+TOGETHER = """import os, sys, time
+open(os.path.join(sys.argv[1], str(os.getpid())), "w").close()
+deadline = time.monotonic() + float(sys.argv[2])
+while len(os.listdir(sys.argv[1])) < 2:
+    if time.monotonic() > deadline: sys.exit("the other dispatch's work never ran beside this one's")
+    time.sleep(0.05)
+exec(sys.argv[3])
+"""
+
 # Megabytes enough to tell a push of a commit's whole history from one of what is new, and few
 # enough for the suite: random, so that Git cannot compress them.
 LARGE = 4 << 20
@@ -847,23 +860,29 @@ exec {shlex.quote(real)} "$@"
     def test_concurrent_dispatches_of_one_commit_each_keep_their_own_results(self):
         # Two `qk remote admit` dispatches at once send one commit and file their results under one name,
         # the second held as the code before historical issue 67 could be (BARRIER_DRIVER): first to another
-        # Mac that has no repository yet, then with a new commit to one that has.
+        # Mac that has no repository yet, then with a new commit to one that has. Their work there runs side by
+        # side (TOGETHER), each in a checkout of its own.
         base, barrier = self.project / ".build/queuekeeper/remote", Path(self.temp.name) / "barrier"
+        running = Path(self.temp.name) / "running"
         commit, filed = self.commit, set()
         for state in ("fresh", "warm"):
             with self.subTest(state):
                 if state == "warm":
                     (self.project / "README.md").write_text("next\n")
                     commit = commit_all(self.project)
-                shutil.rmtree(barrier, ignore_errors=True)
-                barrier.mkdir()
+                for directory in (barrier, running):
+                    shutil.rmtree(directory, ignore_errors=True)
+                    directory.mkdir()
                 dispatchers = {}
-                # The two dispatches wait for each other at the barrier this long, stretched by load.
-                with patch.dict(os.environ, {"FAKE_BARRIER": str(barrier), "FAKE_BARRIER_LIMIT": str(stretched(10))}):
+                # The two dispatches wait for each other at the barrier this long, stretched by load, and the
+                # other Mac has a slot for each.
+                with patch.dict(os.environ, {"FAKE_BARRIER": str(barrier), "FAKE_BARRIER_LIMIT": str(stretched(10)),
+                                             "HEAVY_SLOTS": "2", "HEAVY_SLOTS_MAX": "2"}):
                     for label in ("first", "second"):
                         dispatchers[label] = subprocess.Popen(
                             [sys.executable, "-c", BARRIER_DRIVER, str(self.toolkit / "src/python"), "--project",
-                             str(self.project), "remote", "admit", "--", sys.executable, "-c", f"print('ran {label}')"],
+                             str(self.project), "remote", "admit", "--", sys.executable, "-c", TOGETHER, str(running),
+                             str(stretched(120)), f"print('ran {label}')"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                     outputs = {label: dispatcher.communicate(timeout=stretched(300))[0].decode()
                                for label, dispatcher in dispatchers.items()}
