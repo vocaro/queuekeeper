@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/python"))
-from queuekeeper import lane_results, offload_host, remote, resources
+from queuekeeper import farm, lane_results, offload_host, remote, resources
 from queuekeeper_mobile import devices
 import host_isolation
 from test_support import apple_host
@@ -90,6 +90,26 @@ class RemoteWithdrawalTests(RemoteCase):
             self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
             self.assertNotIn("work ran", log.read_text())
             self.wait_for(lambda: not self.waiting_there(), "the request still waits there")
+
+    def test_pausing_the_mac_takes_a_waiting_dispatch_out_of_its_queue_and_nothing_runs(self):
+        with self.busy_mac(kind="--whole-host"), \
+                self.dispatched_admit(sys.executable, "-c", "print('work ran')") as (dispatcher, _journal, log):
+            self.wait_for(self.waiting_there, "the request never waited there")
+            farm.pause("fake", "going away")
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertIn("not run: fake is paused (going away", log.read_text())
+            self.assertNotIn("work ran", log.read_text())
+            self.wait_for(lambda: not self.waiting_there(), "the request still waits there")
+
+    def test_pausing_the_mac_leaves_a_dispatch_that_already_runs_there_alone(self):
+        marker = Path(self.temp.name) / "running"
+        command = (f"import pathlib, time; pathlib.Path({str(marker)!r}).touch(); time.sleep({remote.PAUSE_LOOK * 2}); "
+                   "print('work ran')")
+        with self.dispatched_admit(sys.executable, "-c", command) as (dispatcher, _journal, log):
+            self.wait_for(marker.exists, "the command never started")
+            farm.pause("fake", "going away")
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), 0, log.read_text())
+            self.assertIn("work ran", log.read_text())
 
     def test_a_leased_dispatch_can_be_withdrawn_and_its_receipt_recovered_without_a_journal(self):
         self.hold()
