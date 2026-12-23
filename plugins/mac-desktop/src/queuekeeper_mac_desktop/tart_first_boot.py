@@ -63,6 +63,9 @@ def built(expected):
 def run(executable, candidate, materials):
     """The helper's argv contains paths only; the setup password is rotated in the guest."""
     log = executable.parent / "first-boot.log"
+    # The guest's only writable share: empty file names that say how far setup got.
+    status_folder = executable.parent / "status"
+    status_folder.mkdir(mode=0o700, exist_ok=True)
     stopped = "qk-first-boot-stopped-v1"
     cancelled = {"qk-first-boot-interrupted-stopped-v1", "qk-first-boot-not-started-v1"}
 
@@ -72,7 +75,7 @@ def run(executable, candidate, materials):
         return found[0] if len(found) == 1 else None
 
     try:
-        status = processes.run([str(executable), str(candidate), str(materials)], cwd="/", log_path=log,
+        status = processes.run([str(executable), str(candidate), str(materials), str(status_folder)], cwd="/", log_path=log,
                                timeout=7200, kill_after=60)
     except (processes.Interrupted, processes.TimedOut) as error:
         # Supervision confirmed process termination. Only the helper can

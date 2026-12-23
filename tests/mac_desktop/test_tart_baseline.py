@@ -751,6 +751,7 @@ class Baseline(PrivateMac):
         with (patch.object(self.baselines, "operator_console", return_value=True),
               patch.object(self.baselines, "running_guest", side_effect=running),
               patch.object(self.baselines, "show_desktop_password") as shown,
+              patch.object(self.baselines, "announce") as announced,
               patch.object(self.baselines, "check_bootstrap", return_value=["fixture-python"]),
               patch.object(self.baselines, "attended_desktop_status", return_value=status),
               patch.object(baseline.wire, "call", return_value=SimpleNamespace(returncode=0, stdout=b"installed\n")),
@@ -768,7 +769,8 @@ class Baseline(PrivateMac):
                 self.assertEqual(self.apply(template=candidate, stage=True)["reason"], "did not answer")
             refused = self.apply(template=candidate, stage=True)
         shown.assert_called_with(candidate)
-        self.assertNotIn(passwords[0], json.dumps(refused))
+        self.assertIn("Sign in", announced.call_args.args[0])
+        self.assertNotIn(passwords[0], json.dumps(refused) + str(announced.call_args_list))
         terminal = self.home / "synthetic-terminal"
         real = open
         with patch("builtins.open", side_effect=lambda path, *mode, **options: real(
@@ -814,8 +816,10 @@ class Baseline(PrivateMac):
         self.assertEqual(verify.call_count, 2)
         self.assertEqual(tart_desktop_service.scoped_diagnostics({**result, "rawSpeech": "synthetic secret"}), ready)
         with patch.object(tart_desktop_service, "verify_guest", return_value=unseen), \
-                patch.object(baseline.time, "monotonic", side_effect=[0, 301]), patch.object(baseline.time, "sleep"):
+                patch.object(baseline.time, "monotonic", side_effect=[0, 899, 901]), patch.object(baseline.time, "sleep"), \
+                patch.object(self.baselines, "announce") as announced:
             self.assertEqual(self.baselines.attended_desktop_status(recipe, Mock()), unseen)
+        announced.assert_called_once()
 
     def test_attended_desktop_status_waits_for_a_service_that_does_not_answer_yet(self):
         from queuekeeper_mac_desktop import tart_desktop_service
@@ -827,9 +831,15 @@ class Baseline(PrivateMac):
                 patch.object(baseline.time, "monotonic", side_effect=[0, 1, 2]), patch.object(baseline.time, "sleep"):
             self.assertEqual(self.baselines.attended_desktop_status(recipe, Mock()), ready)
         with patch.object(tart_desktop_service, "verify_guest", side_effect=silent), \
-                patch.object(baseline.time, "monotonic", side_effect=[0, 301]), patch.object(baseline.time, "sleep"):
-            with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "did not answer"):
+                patch.object(baseline.time, "monotonic", side_effect=[0, 119, 121, 300, 421, 901]), \
+                patch.object(baseline.time, "sleep"), patch.object(self.baselines, "announce") as announced:
+            with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "nobody signed in .* did not answer"):
                 self.baselines.attended_desktop_status(recipe, Mock())
+        self.assertEqual(announced.call_count, 2)
+        # Speech is a courtesy: a Mac that cannot speak still runs the stage.
+        with patch.object(baseline.subprocess, "run", side_effect=OSError("no speech")) as said:
+            self.baselines.announce("fixture")
+        self.assertEqual(said.call_args.args[0], ["/usr/bin/say", "fixture"])
         with patch.object(tart_desktop_service, "verify_guest", side_effect=ValueError("wrong answer")) as verify, \
                 patch.object(baseline.time, "sleep"), self.assertRaisesRegex(ValueError, "wrong answer"):
             self.baselines.attended_desktop_status(recipe, Mock())

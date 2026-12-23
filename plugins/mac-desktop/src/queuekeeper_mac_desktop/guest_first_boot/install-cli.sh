@@ -6,7 +6,11 @@ media='/Volumes/My Shared Files/bootstrap'
 desktop_setup=@@DESKTOP_SETUP@@
 autologin_setup=@@AUTO_LOGIN@@
 license_accepted=@@LICENSE_ACCEPTED@@
-refuse() { echo "Refused: $1" >&2; exit 2; }
+# The setup window reads these names, never their contents, to say aloud when
+# the guest needs its operator. A guest without the folder works the same.
+status='/Volumes/My Shared Files/status'
+note() { if [[ -d $status && ! -L $status ]]; then printf '%s\n' "$$.$RANDOM" > "$status/$1" || true; fi; }
+refuse() { note refused; echo "Refused: $1" >&2; exit 2; }
 mode=${1:-start}
 [[ $# == 0 || ( $# == 1 && ( $mode == --resume || $mode == --resume-standard-account ) ) ]] || refuse 'unknown setup option'
 [[ $(/usr/bin/id -u) == 0 && ${SUDO_USER:-} == qk-admin && $0 == "$media/install-cli.sh" &&
@@ -55,9 +59,12 @@ account_absent() {
     ! /usr/bin/grep -Fxq qk-test <<< "$records" && ! /usr/bin/id qk-test >/dev/null 2>&1 && [[ ! -e /Users/qk-test && ! -L /Users/qk-test ]]
 }
 stage=''
+# Present once this installer, having proved qk-test absent, starts creating it.
+# Only such an account may be given its password again.
+account_started=$journal/account-started
 lock_setup() {
     /bin/mkdir -m 0700 "$journal/active" || refuse 'another guest installer is active or its interruption needs operator review'
-    trap 'if [[ -n $stage ]]; then /bin/rm -rf "$stage"; fi; /bin/rmdir "$journal/active"' EXIT
+    trap 'if [[ $? != 0 ]]; then note refused; fi; if [[ -n $stage ]]; then /bin/rm -rf "$stage"; fi; /bin/rmdir "$journal/active"' EXIT
 }
 agent='/Library/Application Support/Queuekeeper/tart-guest-agent'
 daemon=/Library/LaunchDaemons/org.queuekeeper.tart-guest-rpc.plist
@@ -78,7 +85,11 @@ if [[ $mode == start && ( -e $journal || -L $journal ) ]]; then
             continuation=--resume
             ;;
         tools-ready)
-            if account_absent; then
+            if [[ -e $account_started || -L $account_started ]]; then
+                echo 'Python and Xcode are complete. Continuing the standard account that this installer started.'
+                continuation=''
+                mode=--resume
+            elif account_absent; then
                 echo 'Python and Xcode are complete. No local qk-test account is present.'
                 echo '1: retry secure standard-account creation. 2: cancel and create Standard qk-test in guest Users & Groups, then reopen this launcher.'
                 continuation=--resume
@@ -98,10 +109,12 @@ if [[ $mode == start && ( -e $journal || -L $journal ) ]]; then
         completed) refuse 'setup already completed; shut down the guest normally' ;;
         *) refuse 'toolchain did not complete its checkpoint; inspect the failure or restore a new candidate' ;;
     esac
-    printf 'Select 1 to continue or 2 to cancel, then press Return: '
-    IFS= read -r choice </dev/tty || refuse 'no attended continuation selected'
-    [[ $choice == 1 ]] || refuse 'continuation cancelled; no completed step was reset'
-    mode=$continuation
+    if [[ -n $continuation ]]; then
+        printf 'Select 1 to continue or 2 to cancel, then press Return: '
+        IFS= read -r choice </dev/tty || refuse 'no attended continuation selected'
+        [[ $choice == 1 ]] || refuse 'continuation cancelled; no completed step was reset'
+        mode=$continuation
+    fi
 elif [[ $mode == start ]]; then
     account_absent && [[ ! -e /Applications/Xcode.app && ! -L /Applications/Xcode.app && ! -e $agent && ! -L $agent && ! -e $daemon && ! -L $daemon ]] ||
         refuse 'the disposable guest already contains bootstrap state'
@@ -207,15 +220,34 @@ fi
 [[ $phase == tools-ready || $phase == account-ready ]] || refuse 'toolchain installation did not complete its checkpoint; restore a new candidate'
 "$python" -I -B -c 'import sys; assert sys.version_info >= (3, 14)'
 "$xcode" -checkFirstLaunchStatus || refuse 'Xcode first launch is incomplete; inspect it before continuing'
-if [[ $phase == tools-ready && $mode != --resume-standard-account ]]; then
-    account_absent || refuse 'qk-test may have been partially created; review or reset its password in guest Users & Groups, then reopen the launcher or use --resume-standard-account'
-    echo 'Creating the standard guest account. macOS may ask whether guest Terminal can administer other users.'
-    echo 'Review that guest-only prompt yourself. The installer waits up to five minutes; it never grants consent.'
-    echo 'If creation fails, reopen the same Finder launcher after checking Standard qk-test in guest Users & Groups.'
+account_facts() {
+    local uid groups home guid gid local_uid local_gid shell group
+    uid=$( /usr/bin/id -u qk-test) || return 1
+    gid=$( /usr/bin/id -g qk-test) || return 1
+    groups=$( /usr/bin/id -Gn qk-test) || return 1
+    home=$( /usr/bin/dscl . -read /Users/qk-test NFSHomeDirectory) || return 1
+    guid=$( /usr/bin/dscl . -read /Users/qk-test GeneratedUID | /usr/bin/awk '{print $2; exit}') || return 1
+    local_uid=$( /usr/bin/dscl . -read /Users/qk-test UniqueID) || return 1
+    local_gid=$( /usr/bin/dscl . -read /Users/qk-test PrimaryGroupID) || return 1
+    shell=$( /usr/bin/dscl . -read /Users/qk-test UserShell) || return 1
+    [[ $local_uid == "UniqueID: $uid" && $local_gid == "PrimaryGroupID: $gid" ]] || return 1
+    case "$shell" in 'UserShell: /bin/zsh'|'UserShell: /bin/bash'|'UserShell: /bin/sh') ;; *) return 1 ;; esac
+    [[ $uid =~ ^[0-9]+$ && $uid -gt 501 && $gid == 20 && $guid =~ $uuid_pattern &&
+       " $groups " == *" staff "* && " $groups " != *" admin "* && " $groups " != *" wheel "* &&
+       " $groups " != *" _developer "* && " $groups " != *" sudo "* && $home == 'NFSHomeDirectory: /Users/qk-test' ]] || return 1
+    for group in $groups; do
+        case "$group" in
+            staff|everyone|localaccounts|_appstore|_lpoperator|_analyticsusers|com.apple.sharepoint.group.*) ;;
+            *) return 1 ;;
+        esac
+    done
+    printf '%s:%s\n' "$uid" "$guid"
+}
 # sysadminctl documents '-' as the interactive password input. Give this own
 # one-time standard account a generated secret through its no-echo terminal,
 # never as argv, an environment variable, a file or printed output.
-"$python" -I -B - <<'PY'
+account_step() {
+QK_ACCOUNT_STEP=$1 "$python" -I -B - <<'PY'
 import errno
 import os
 import pty
@@ -223,8 +255,12 @@ import re
 import secrets
 import select
 import signal
+import sys
 import termios
 import time
+
+class TimedOut(RuntimeError):
+    pass
 
 def secure_prompt(command, password, maximum, category, timeout=300):
     pid, terminal = pty.fork()
@@ -251,7 +287,7 @@ def secure_prompt(command, password, maximum, category, timeout=300):
             # Only exact known no-echo password prompts. Never relay raw
             # PTY output or accept an authorization prompt programmatically.
             if (sent < maximum and not termios.tcgetattr(terminal)[3] & termios.ECHO
-                    and re.search(rb'(?:^|[\r\n])(?:enter |new |retype |repeat |verify |confirm )?'
+                    and re.search(rb'(?:^|[\r\n])(?:enter |retype |repeat |verify |confirm )?(?:new )?'
                                   rb'(?:user )?password(?: for (?:user )?qk-test| for new user)?:\s*$', pending, re.I)):
                 os.write(terminal, password + b'\n')
                 pending = b''
@@ -268,7 +304,7 @@ def secure_prompt(command, password, maximum, category, timeout=300):
                     break
                 time.sleep(0.05)
         if status is None:
-            raise RuntimeError(category + ': timed out; review the guest consent dialog or use manual recovery')
+            raise TimedOut(category + ': timed out waiting for the guest permission prompt')
         if not sent:
             raise RuntimeError(category + ': no recognized no-echo password prompt; use manual recovery')
         if not os.WIFEXITED(status) or os.WEXITSTATUS(status):
@@ -299,39 +335,56 @@ def desktop_password():
 
 # Begin account creation only after the guest checkpoint and pristine check.
 # The desktop pilot needs an attended standard-account login on fresh boots.
-password = desktop_password() if "@@DESKTOP_SETUP@@" == "1" else secrets.token_urlsafe(24).encode()
-secure_prompt(['/usr/sbin/sysadminctl', '-addUser', 'qk-test', '-fullName', 'Queuekeeper Test',
-               '-password', '-', '-home', '/Users/qk-test'], password, 2, 'Standard guest account creation')
-secure_prompt(['/usr/bin/sudo', '-u', 'qk-admin', '/usr/bin/su', 'qk-test', '-c', '/usr/bin/true'],
-              password, 1, 'Standard guest account authentication')
-
+try:
+    password = desktop_password() if "@@DESKTOP_SETUP@@" == "1" else secrets.token_urlsafe(24).encode()
+    if os.environ.get('QK_ACCOUNT_STEP') == 'create':
+        secure_prompt(['/usr/sbin/sysadminctl', '-addUser', 'qk-test', '-fullName', 'Queuekeeper Test',
+                       '-password', '-', '-home', '/Users/qk-test'], password, 2, 'Standard guest account creation', 900)
+    else:
+        secure_prompt(['/usr/bin/passwd', 'qk-test'], password, 2, 'Standard guest account password', 900)
+    secure_prompt(['/usr/bin/sudo', '-u', 'qk-admin', '/usr/bin/su', 'qk-test', '-c', '/usr/bin/true'],
+                  password, 1, 'Standard guest account authentication')
+except TimedOut as error:
+    print(error, file=sys.stderr)
+    sys.exit(3)
+except RuntimeError as error:
+    print(error, file=sys.stderr)
+    sys.exit(1)
 PY
+}
+if [[ $phase == tools-ready && $mode != --resume-standard-account ]]; then
+    if [[ -e $account_started || -L $account_started ]]; then
+        private_file "$account_started" || refuse 'the standard account checkpoint changed; restore a new candidate'
+    else
+        account_absent || refuse 'qk-test may have been partially created; review or reset its password in guest Users & Groups, then reopen the launcher or use --resume-standard-account'
+        printf '%s\n' started > "$account_started"
+    fi
+    created=0
+    attempt=1
+    while account_absent; do
+        echo 'Creating the standard guest account. If macOS asks whether guest Terminal can administer this computer, click Allow.'
+        echo 'The installer waits up to 15 minutes for that answer; it never grants consent.'
+        note consent
+        outcome=0
+        account_step create || outcome=$?
+        if [[ $outcome == 0 ]]; then created=1; break; fi
+        account_absent || break
+        [[ $outcome == 3 && $attempt -lt 3 ]] || refuse 'the standard account was not created; reopen this launcher to try again'
+        attempt=$((attempt + 1))
+        echo 'The permission prompt was not answered. Asking again.'
+    done
+    if [[ $created == 0 ]]; then
+        # Interrupted between creating the record and setting its password. The
+        # account began here from a proved absence, so its secret can be set again.
+        account_facts >/dev/null || refuse 'the partly created qk-test is not the expected local standard account'
+        echo 'The standard account was only partly created. Setting its generated password and continuing.'
+        account_step password ||
+            refuse 'the partly created account could not be finished; reopen this launcher to try again, or set its password and use --resume-standard-account'
+    fi
+    note working
 elif [[ $phase == tools-ready ]]; then
     echo 'Confirm the dedicated qk-test account is Standard in guest Users & Groups. Enter its known password when prompted.'
 fi
-account_facts() {
-    local uid groups home guid gid local_uid local_gid shell group
-    uid=$( /usr/bin/id -u qk-test) || return 1
-    gid=$( /usr/bin/id -g qk-test) || return 1
-    groups=$( /usr/bin/id -Gn qk-test) || return 1
-    home=$( /usr/bin/dscl . -read /Users/qk-test NFSHomeDirectory) || return 1
-    guid=$( /usr/bin/dscl . -read /Users/qk-test GeneratedUID | /usr/bin/awk '{print $2; exit}') || return 1
-    local_uid=$( /usr/bin/dscl . -read /Users/qk-test UniqueID) || return 1
-    local_gid=$( /usr/bin/dscl . -read /Users/qk-test PrimaryGroupID) || return 1
-    shell=$( /usr/bin/dscl . -read /Users/qk-test UserShell) || return 1
-    [[ $local_uid == "UniqueID: $uid" && $local_gid == "PrimaryGroupID: $gid" ]] || return 1
-    case "$shell" in 'UserShell: /bin/zsh'|'UserShell: /bin/bash'|'UserShell: /bin/sh') ;; *) return 1 ;; esac
-    [[ $uid =~ ^[0-9]+$ && $uid -gt 501 && $gid == 20 && $guid =~ $uuid_pattern &&
-       " $groups " == *" staff "* && " $groups " != *" admin "* && " $groups " != *" wheel "* &&
-       " $groups " != *" _developer "* && " $groups " != *" sudo "* && $home == 'NFSHomeDirectory: /Users/qk-test' ]] || return 1
-    for group in $groups; do
-        case "$group" in
-            staff|everyone|localaccounts|_appstore|_lpoperator|_analyticsusers|com.apple.sharepoint.group.*) ;;
-            *) return 1 ;;
-        esac
-    done
-    printf '%s:%s\n' "$uid" "$guid"
-}
 facts=$(account_facts) || refuse 'qk-test is not the expected local standard account'
 if [[ $phase == tools-ready ]]; then
     # A partially created account may have no home yet. Creating only its
@@ -495,5 +548,6 @@ fi
 /bin/rm "$temporary"
 [[ ! -L $receipt && $(/usr/bin/stat -f '%u:%g:%Lp:%l' "$receipt") == 0:0:444:1 ]] || refuse 'administrator rotation proof could not be protected'
 checkpoint completed
+note finished
 echo 'Offline preparation completed; shutting down the disposable guest.'
 /sbin/shutdown -h now

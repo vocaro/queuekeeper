@@ -2119,7 +2119,18 @@ read-only receipt binds the reviewed installer, restored generation and local ad
 required during staging, qualification and each fresh attempt. Interrupted rotation
 requires a new candidate. Earlier native first-boot proof remains valid. The operator may also explicitly type the credential, the
 reviewed installer command, or one bounded printable ASCII clipboard snippet
-through the owning `VZVirtualMachineView` only. The helper constructs the full
+through the owning `VZVirtualMachineView` only.
+
+The helper also opens the reviewed launcher by itself (`openInstaller`). The framework
+reports nothing about the guest's screen, so `LaunchStep` types Finder's Go to Folder and,
+on every other attempt, Spotlight and Terminal, until the launcher answers. The answer comes
+through a second share, `status`: an empty folder private to the boot and the guest's only
+writable one. `SetupSignals` looks only at whether fixed names there are regular files and
+when they were written, never at their contents, and they decide nothing but the typing, the
+status line and what `/usr/bin/say` says. These steps type no credential. The launcher
+gives `sudo` the public, disposable setup password (`tart_bootstrap.SETUP_PASSWORD`).
+
+The helper constructs the full
 ANSI key sequence before delivery, checks the supported host layout, live guest
 identity and focus before each paced key edge, and cancels when focus or activation
 is lost. Left Shift includes its device-specific flag; cancellation releases only
@@ -2146,6 +2157,8 @@ virtual hardware identity, administrator GeneratedUID and exact reviewed install
 bytes. A repeated Finder launch validates the checkpoint and presents a simple explicit
 continue/cancel choice. Resume starts only after the completed toolchain checkpoint.
 Initial absence of the local account is checked before the checkpoint is created;
+the installer then records `account-started`, and only an account with that record may have
+its password set again after an interruption. Any other
 manual account recovery requires local standard-account checks and authentication
 from the non-root administrator. The RPC phase binds the authenticated account GUID
 and UID, refuses conflicting artifacts, and never reinstalls completed toolchain steps.
