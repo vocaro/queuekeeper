@@ -373,6 +373,69 @@ class RemoteUnreachableTests(RemoteCase):
                 self.assertEqual(said, "fake could not run the toolkit (exit 127): zsh:1: command not found: python3")
                 self.assertIn("give fake's login shell a python3", fix)
 
+    # A lane and an `qk admit` command, each sent as a dispatch.
+    DISPATCHES = {"check": ("remote", "run", "check"), "admit": ("remote", "admit", "--", "echo", "from the command")}
+
+    def failing_dispatch(self, statement):
+        """offload_host.py with statement first in its main, as a dispatch then sends it: it starts, and ends
+        before its first frame."""
+        source = Path(offload_host.__file__).read_text()
+        self.assertEqual(source.count("\ndef main(plan):\n"), 1)
+        text = source.replace("\ndef main(plan):\n", f"\ndef main(plan):\n    {statement}\n")
+        return patch.object(offload_host, "__file__", self.host_program("offload_host.py", text))
+
+    def noisy_login(self):
+        """Give the other Mac a login shell that says something first, the last of it with no newline."""
+        (self.tools / "login-shell").write_text(
+            '#!/bin/sh\n[ "$1" = -l ] && shift\nprintf "welcome to fake\\nlast login: never" >&2\nexec /bin/sh "$@"\n')
+
+    def test_a_dispatch_whose_host_program_fails_before_it_starts_names_the_program(self):
+        for noisy in (False, True):
+            if noisy: self.noisy_login()
+            for name, words in self.DISPATCHES.items():
+                with self.subTest(name, noisy=noisy), self.failing_dispatch("raise RuntimeError('the plan broke')"):
+                    status, output, error = self.qk(*words)
+                    self.assertEqual(status, 2, output + error)
+                    self.assertIn("offload_host.py crashed on fake (exit 1): RuntimeError: the plan broke", error)
+                    self.assertNotIn("could not run the toolkit", error)
+                    self.assertNotIn("a python3", error)
+                    self.assertNotIn(remote.HOST_STARTED, output + error)
+
+    def test_a_connection_lost_after_a_dispatched_program_started_is_still_reported_as_lost(self):
+        for name, words in self.DISPATCHES.items():
+            with self.subTest(name), self.failing_dispatch("raise SystemExit(255)"):
+                status, output, error = self.qk(*words)
+                self.assertNotEqual(status, 0, output + error)
+                self.assertIn("fake cannot be reached: ssh exited 255", error)
+                self.assertNotIn("crashed", error)
+                self.assertNotIn(remote.HOST_STARTED, output + error)
+
+    def test_a_dispatch_to_a_mac_with_no_python_is_told_to_give_its_login_shell_one(self):
+        python = self.tools / "python3"
+        python.unlink()
+        python.write_text('#!/bin/sh\necho "zsh:1: command not found: python3" >&2\nexit 127\n')
+        host_isolation.executable(python)
+        for name, words in self.DISPATCHES.items():
+            with self.subTest(name):
+                status, output, error = self.qk(*words)
+                self.assertEqual(status, 2, output + error)
+                self.assertIn("fake could not run the toolkit (exit 127): zsh:1: command not found: python3", error)
+                self.assertIn("give fake's login shell a python3", error)
+
+    def test_a_dispatch_that_works_neither_prints_nor_keeps_that_its_program_started(self):
+        for noisy in (False, True):
+            if noisy: self.noisy_login()
+            for name, words in self.DISPATCHES.items():
+                with self.subTest(name, noisy=noisy):
+                    status, output, error = self.qk(*words)
+                    self.assertEqual(status, 0, output + error)
+                    results = self.project / ".build/queuekeeper/remote" / name
+                    kept = [(results / log).read_text() for log in ("run.log", "output.log")]
+                    for text in (output, error, *kept):
+                        self.assertNotIn(remote.HOST_STARTED, text)
+                    self.assertIn("from the command" if name == "admit" else "Ran 2 tests", "".join(kept))
+                    self.assertEqual("last login: never" in kept[1], noisy)
+
     def test_a_misconfigured_farm_mac_stops_the_lane_until_here_runs_it_on_this_mac(self):
         local = self.project / ".build/queuekeeper/gate"
         for name, misconfigure, said in self.misconfigurations():

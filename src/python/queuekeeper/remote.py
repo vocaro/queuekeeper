@@ -871,7 +871,7 @@ def host_program(extended=False):
     return source[:last] + "\n\n" + "\n\n".join(added) + "\n" + source[last:]
 
 
-# The line a question's host program's Python writes on standard error before it runs it, by which ask tells a program
+# The line a host program's Python writes on standard error before it runs it, by which ask and execute tell a program
 # that failed from a Mac with no Python to run it.
 HOST_STARTED = "queuekeeper: host program started"
 
@@ -879,12 +879,13 @@ HOST_STARTED = "queuekeeper: host program started"
 def host_command(source, request, *, announce=False):
     """Compress the self-contained host program before the login shell's second quoting layer.
     The request remains the next argument, and standard input remains the dispatch control channel. With announce,
-    a Python new enough for a host program, 3.9, writes HOST_STARTED before it runs it."""
+    a Python new enough for a host program, 3.9, writes HOST_STARTED before it runs it, from a line of its own: a
+    traceback from Python 3.13 or newer quotes the line that failed, which must not repeat it."""
     packed = base64.b64encode(zlib.compress(source.encode("utf-8"), level=9)).decode("ascii")
     program = f"exec(__import__('zlib').decompress(__import__('base64').b64decode({packed!r})).decode('utf-8'))"
     if announce:
         program = (f"__import__('sys').version_info >= (3, 9) and print({HOST_STARTED!r}, file=__import__('sys').stderr, "
-                   f"flush=True); {program}")
+                   f"flush=True)\n{program}")
     return shlex.join(["python3", "-c", program, request])
 
 
@@ -2253,9 +2254,10 @@ class Frames:
         # The Mac whose `W` frames these are, and the lane's Progress, which each sees a frame once.
         self.host, self.progress = host, progress
         self.result, self.stray, self.receiving = None, None, None
+        # Whether the host program said it started (HOST_STARTED), and the last unframed line since.
+        self.started, self.said = False, None
         self.framed, self.journaled, self.gone, self.again = False, False, False, False
         self.said_withdraw = False
-        # Whether offload_host.py started there, and the last line of anything else, such as the shell's.
         self.returned = []  # The files asked back that have arrived, in order.
         self.held = dict.fromkeys(("log", "output", "status", "wait", "member"), 0)
         self.skip = dict(self.held)
@@ -2282,6 +2284,13 @@ class Frames:
 
     def take(self, line):
         """Take one line from the connection, and return its kind."""
+        announcement = HOST_STARTED.encode() + b"\n"
+        if line.endswith(announcement):
+            # It is this Mac's to hear, neither output nor kept. What a login shell said with no newline runs into it.
+            before = line.removesuffix(announcement)
+            if before: self.take(before)
+            self.started, self.said = True, None
+            return None
         kind, data = line[:2], line[2:]
         if kind in self.KINDS and not line.endswith(b"\n"): return None  # The connection cut it short.
         self.framed = self.framed or kind in self.KINDS
@@ -2334,7 +2343,9 @@ class Frames:
                 data, stream = self.once("status", data), sys.stderr
             else:
                 # The journal never replays unframed transport diagnostics, which are not the command's output.
-                self.stray = last_line(line.decode(errors="replace")) or self.stray
+                said = last_line(line.decode(errors="replace"))
+                self.stray = said or self.stray
+                if self.started: self.said = said or self.said
                 data, stream = line, sys.stderr
             self.output.write(data)
             write(stream, data)
@@ -2901,7 +2912,7 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             shutil.rmtree(staging, ignore_errors=True)
             raise Busy("the admission wait expired before sending the lane")
         plan["admissionOfferSeconds"] = left
-    command = [*SSH, *moved(host), host, login(host_command(source, json.dumps(plan)))]
+    command = [*SSH, *moved(host), host, login(host_command(source, json.dumps(plan), announce=True))]
     stopping = None
     record = remember_dispatch(journal, host, decline, withdraw_offer, control_only) \
         if detached is not None or control_only else None
@@ -3036,9 +3047,10 @@ def execute(root, config, host, work, *, lane=None, arguments=(), expect=None, d
             with dispatch_coordination():
                 with contextlib.suppress(OSError): record.unlink()
     if result is None and not (strict_offer or pending_withdrawal) and not framed and stopping is None:
-        # offload_host.py never said it started, so nothing ran there unless its first words were lost.
+        # offload_host.py sent no frame, so nothing ran there unless its first words were lost.
         shutil.rmtree(staging, ignore_errors=True)
         if ended == 255: raise ssh_failure(host, said, slept, sent=True)
+        if frames.started: raise host_crashed(host, Path(offload_host.__file__).name, ended, frames.said)
         raise no_toolkit(host, ended, said)
     if sent is not None and result is not None and "requestStarted" in result:
         # An opaque timestamp on this host: send it back unchanged, even after a checkout refusal.
