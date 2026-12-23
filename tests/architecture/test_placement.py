@@ -14,7 +14,7 @@ ALLOWED = {
     ".config": {"lane_width", "needed_labels"},
     ".farm": {"ACTIVE"},
     ".offload_host": {"KINDS", "STRICT_MODE", "environment_doctor_detail", "environment_mode", "screen_line"},
-    ".resources": {"BUSY", "MOST_HEADROOM", "judged", "limit_source", "limit_words"},
+    ".resources": {"BUSY", "judged", "limit_source", "limit_words"},
 }
 # Builtins that would reach a module or a file without an import of it.
 REACHING = {"__import__", "__builtins__", "breakpoint", "compile", "eval", "exec", "getattr", "globals", "input",

@@ -21,11 +21,14 @@ from .config import lane_width, needed_labels
 from .farm import ACTIVE
 from .offload_host import (KINDS, STRICT_MODE, environment_doctor_detail, environment_mode,
                            screen_line)
-from .resources import BUSY, MOST_HEADROOM, judged, limit_source
+from .resources import BUSY, judged, limit_source
 from .resources import limit_words as admission_limit_words
 
 # The status of work that no Mac takes by its own settings, as remote.MISCONFIGURED gives it.
 MISCONFIGURED = 78
+# What a placement's reason says of the Mac chosen among those with spare capacity (headroom_words), by which
+# `qk admissions usage` knows it again (admission_reporting.placed).
+MOST_HEADROOM = "has the most headroom of the Macs with spare capacity"
 
 
 class Unfit(str):

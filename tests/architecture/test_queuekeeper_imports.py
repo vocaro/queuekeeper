@@ -18,12 +18,14 @@ from test_support.boundaries import CLI, LOADER, PRIVATE, imports
 ROOT = Path(__file__).resolve().parents[2]
 # The platform tools the core never runs (vocaro/queuekeeper#156): a plugin does, and the core's host program runs
 # the commands a plugin names.
-PLATFORM_TOOLS = frozenset({"xcrun", "simctl", "xcodebuild", "xcode-select", "devicectl", "adb"})
-# The calls that start a program, by the name each is called by.
+PLATFORM_TOOLS = frozenset({"xcrun", "simctl", "xcodebuild", "xcode-select", "devicectl", "adb", "emulator"})
+# A tool named by a plain word, which a list may hold for other reasons: only the program of an argument list is it.
+PLAIN_WORDS = frozenset({"emulator"})
+# The calls that start a program or look for one to start, by the name each is called by.
 STARTING_CALLS = frozenset({"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput",
                             "system", "popen", "output", "ssh", "execv", "execve", "execvp", "execvpe", "execl",
                             "execle", "execlp", "execlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "spawnl",
-                            "spawnle", "spawnlp", "spawnlpe", "create_subprocess_exec", "create_subprocess_shell"})
+                            "spawnle", "spawnlp", "spawnlpe", "create_subprocess_exec", "create_subprocess_shell", "which"})
 COMPONENTS = json.loads((ROOT / "queuekeeper-workspace.json").read_text())
 PACKAGES = {"queuekeeper": ROOT / "src/python", **{name: ROOT / item["source"] for name, item in COMPONENTS.items()}}
 
@@ -35,15 +37,16 @@ def program_name(word):
 
 def tool_runs(source):
     """Each line where source names a platform tool as a program to run, with the tool: an argument list that holds one
-    (["xcrun", "simctl", ...]), or a command line given to a call that starts a program whose first word is one. A
-    comment, a docstring, a pattern that matches a tool's name and a comparison with it run nothing."""
+    (["xcrun", "simctl", ...]; one of PLAIN_WORDS only as its program), or a command line given to a call that starts
+    or looks for a program (shutil.which) whose first word is one. A comment, a docstring, a pattern that matches a tool's name and a comparison with it run nothing."""
     found = []
     tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, (ast.List, ast.Tuple)):
-            for part in node.elts:
+            for index, part in enumerate(node.elts):
                 if isinstance(part, ast.Constant) and isinstance(part.value, str) \
-                        and program_name(part.value) in PLATFORM_TOOLS:
+                        and program_name(part.value) in PLATFORM_TOOLS \
+                        and (index == 0 or program_name(part.value) not in PLAIN_WORDS):
                     found.append((part.lineno, part.value))
         elif isinstance(node, ast.Call):
             called = getattr(node.func, "attr", getattr(node.func, "id", None))
@@ -273,7 +276,7 @@ assert cli.main(["--version"]) == 0
         self.assertEqual(found, [])
 
     def test_core_runs_none_of_the_platform_tools(self):
-        # xcrun, simctl, xcodebuild, xcode-select, devicectl and adb are a plugin's to run. The core asks a plugin
+        # xcrun, simctl, xcodebuild, xcode-select, devicectl, adb and emulator are a plugin's to run. The core asks a plugin
         # through a hook (plugins.SELECTED_LOCATION, DISPATCH_MATCH, HOST_EXTENSIONS and the rest), and its host program,
         # which another Mac runs, runs the commands a plugin names in a plan or adds to the program itself.
         found = []
@@ -343,11 +346,14 @@ class Controls(unittest.TestCase):
     def test_the_platform_tool_check_finds_each_way_to_run_a_tool_and_nothing_that_only_names_one(self):
         for source in ('subprocess.run(["xcrun", "simctl", "list"])', 'output(["/usr/bin/xcode-select", "-p"])',
                        'subprocess.run("adb devices", shell=True)', 'COMMAND = ("xcodebuild", "-version")',
-                       'os.system(f"devicectl list devices {x}")', 'subprocess.Popen(["env", "x=1", "xcrun"])'):
+                       'os.system(f"devicectl list devices {x}")', 'subprocess.Popen(["env", "x=1", "xcrun"])',
+                       'shutil.which("adb")', 'which("emulator", path=folders)', 'start(["emulator", "-avd", name])',
+                       'subprocess.run(["/sdk/emulator/emulator", "-list-avds"])', 'os.system("emulator -list-avds")'):
             with self.subTest(source=source): self.assertTrue(tool_runs(source))
         for source in ('if tool == "xcodebuild": pass', 'PATTERN = re.compile(r"(?:swift|xcodebuild)\\\\b")',
                        '"""Runs xcrun simctl."""', '# ["xcrun", "simctl"]', 'subprocess.run(["git", "adb-like"])',
-                       'print("xcrun is missing")'):
+                       'print("xcrun is missing")', 'KINDS = ("simulator", "emulator")', 'shutil.which("git")',
+                       'if way == "emulator": pass'):
             with self.subTest(source=source): self.assertEqual(tool_runs(source), [])
 
     def test_declared_dependencies_and_internal_relative_imports_are_allowed(self):

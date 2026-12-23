@@ -15,9 +15,9 @@ import re
 from . import backfill
 
 
-# spare(reading, mac, whole_host=False) and settings_reading(reading) are remote's, kinds is offload_host.KINDS, and
-# pressure names the memory pressure levels (resources.PRESSURE).
-CapacityRules = namedtuple("CapacityRules", "spare settings_reading kinds pressure")
+# spare(reading, mac, whole_host=False) and settings_reading(reading) are remote's, kinds is offload_host.KINDS,
+# pressure names the memory pressure levels (resources.PRESSURE), and most_headroom is placement.MOST_HEADROOM.
+CapacityRules = namedtuple("CapacityRules", "spare settings_reading kinds pressure most_headroom")
 
 
 def duration(seconds):
@@ -366,16 +366,12 @@ def occupancy(entries, since, until):
     return {count: value for count, value in seconds.items() if value > 0}, whole_seconds, dead
 
 
-# What a placement's reason says of the Mac that was chosen among those with spare capacity (remote.headroom_words).
-MOST_HEADROOM = "has the most headroom of the Macs with spare capacity"
-
-
-def placed(entry):
+def placed(entry, most_headroom):
     """Where an admitted line's work stands with another Mac, as (group, reason): never offered to it, chosen for this
-    Mac, which had the most headroom of the Macs with room (vocaro/queuekeeper#211), offered and
-    declined by it, sent from another Mac, or unrecorded, for a line that names no placement, which an older toolkit
-    and admission's other callers write. A chosen or declined reason's numbers read as N, so that like reasons count
-    together."""
+    Mac, whose reason says most_headroom (placement.MOST_HEADROOM) since it had the most headroom of the Macs with
+    room (vocaro/queuekeeper#211), offered and declined by it, sent from another Mac, or unrecorded, for a line that
+    names no placement, which an older toolkit and admission's other callers write. A chosen or declined reason's
+    numbers read as N, so that like reasons count together."""
     placement = entry.get("placement")
     if not isinstance(placement, dict):
         return "unrecorded", "a lane" if LANE_LABEL.fullmatch(entry["label"]) else "a command"
@@ -383,7 +379,7 @@ def placed(entry):
     because = str(placement.get("because") or "no reason given")
     if placement.get("offered") and not any(
             because.startswith(prefix) and because.endswith(suffix) for prefix, suffix in LEGACY_LOCAL_PATH_REASONS):
-        return ("chosen" if f"this Mac {MOST_HEADROOM}" in because else "declined"), re.sub(r"\d+(?:\.\d+)?", "N", because)
+        return ("chosen" if f"this Mac {most_headroom}" in because else "declined"), re.sub(r"\d+(?:\.\d+)?", "N", because)
     return "never", next((name for prefix, name in NOT_OFFERED if because.startswith(prefix)), because)
 
 
@@ -403,10 +399,10 @@ def window_lines(mac, entries, since, until):
     return [text]
 
 
-def placement_lines(entries, since, until, *, now):
+def placement_lines(entries, since, until, *, now, most_headroom):
     """This Mac's admissions made in [since, until) by where they stand with another Mac (placed), each with the
     admissions and the time they held, ended or not: one not ended is held until now or until, whichever comes
-    first."""
+    first. most_headroom is placed's."""
     lines = {}
     for entry in entries:
         lines.setdefault(entry["identity"], {})[entry["event"]] = entry
@@ -416,7 +412,7 @@ def placement_lines(entries, since, until, *, now):
         if admitted is None or not since <= admitted["time"] < until: continue
         end = each.get("ended") or each.get("recovered") or each.get("reclaimed")
         held = ((end["time"] if end else min(until, now)) - admitted["time"]).total_seconds()
-        group, reason = placed(admitted)
+        group, reason = placed(admitted, most_headroom)
         counted = groups.setdefault(group, {}).setdefault(reason, [0, 0.0, Counter()])
         counted[0] += 1
         counted[1] += max(held, 0)
@@ -517,4 +513,4 @@ def usage_lines(here, there, since, until, *, rules, now, farm=True):
         else: yield from window_lines(name, entries, since, until)
     yield "Why this Mac's admissions made in the period ran here:"
     if isinstance(here[3], str): yield f"  log unavailable: {here[3]}"
-    else: yield from placement_lines(here[3], since, until, now=now)
+    else: yield from placement_lines(here[3], since, until, now=now, most_headroom=rules.most_headroom)

@@ -157,11 +157,7 @@ def probe_facts(record, measured, *, picker=False):
 
 
 def record_probe(registry, item, code, tool=None):
-    with registry.changing() as data:
-        current = registry.find(data, (item["provider"], item["profile"]))
-        if not current or current["revision"] != item["revision"] or current["baselineId"] != item["baselineId"]:
-            raise ValueError("registration changed during the probe; check its new generation")
-        current["doctorProbe"] = {"revision": item["revision"], "at": time.time(), "reason": code, "toolVersion": tool}
+    host.BaselineJournal(registry).record_probe(item, code, tool)
 
 
 def probe(registry, item, *, timeout=PROBE_TIMEOUT, admission_timeout=ADMISSION_TIMEOUT):

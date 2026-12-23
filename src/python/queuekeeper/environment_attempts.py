@@ -25,7 +25,7 @@ class Attempt:
             measured = performance(self.record)
             if isinstance(measured, dict) and measured:
                 fields["vmPerformance"] = measured
-        self.record = self.registry._transition(self.record, state, detail, **fields)
+        self.record = self.registry.transition_attempt(self.record, state, detail, **fields)
         return self.record
 
     def begin(self, *, workload=None):
