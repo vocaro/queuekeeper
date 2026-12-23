@@ -324,6 +324,14 @@ class RemoteCase(unittest.TestCase):
     no test of its own; the test_remote modules' classes subclass it, and each helper here is one that several use."""
 
     def setUp(self):
+        # A qk admit run in this process reads this process's standard input, and keeps its command here where that
+        # could carry input (cli.redirected_stdin). The runner's may be anything, so each test has /dev/null
+        # (vocaro/queuekeeper#653).
+        inherited, null = os.dup(0), os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
+        self.addCleanup(os.close, inherited)
+        self.addCleanup(os.dup2, inherited, 0)  # Cleanups run last first.
         self.temp = tempfile.TemporaryDirectory()
         base = Path(self.temp.name)
         self.home = base / "second-mac-home"

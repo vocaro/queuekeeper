@@ -28,9 +28,8 @@ python3 scripts/qk unittest -s tests integration.test_merge_queue_landing.Landin
 ```
 
 Replace the example with the relevant module, class or test. For more than a class or two, add
-`--split class --batch-size 4 --jobs 4` before `-s`, or everything runs in one process. Add `</dev/null`
-in an agent's shell, whose standard input can fail a few remote placement tests. Put the whole command in
-a subagent's brief.
+`--split class --batch-size 4 --jobs 4` before `-s`, or everything runs in one process. Put the whole
+command in a subagent's brief.
 
 Until vocaro/queuekeeper#645 is fixed, search a focused run's log before landing with
 `grep -nE "\.\.\. skipped ['\"]Unmeasured" LOG`. If the line is a test's sample output, capture that output

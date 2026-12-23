@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import unittest
@@ -348,7 +349,31 @@ class RemoteAdmitTests(RemoteCase):
                 self.assertIn(reason, result.stderr.decode())
                 receipt = json.loads((build / "admit/source.json").read_text())
                 self.assertEqual((receipt["ranOn"], receipt["hereBecause"]), ("this Mac", reason))
+        # A socket, as a program may give the command it starts, carries input too, also once its sender has ended.
+        sender, receiver = socket.socketpair()
+        with sender, receiver:
+            sender.sendall(b"socket input\n")
+            sender.shutdown(socket.SHUT_WR)
+            result = subprocess.run(launcher, stdin=receiver, **options)
+        self.assertEqual((result.returncode, result.stdout), (0, b"socket input\n"), result.stderr.decode())
+        # One still open with nothing sent may yet be, so the command stays, and says how to let it go.
+        sender, receiver = socket.socketpair()
+        with sender, receiver:
+            result = subprocess.run([*launcher[:-1], "pass"], stdin=receiver, **options)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        receipt = json.loads((build / "admit/source.json").read_text())
+        self.assertEqual(receipt["ranOn"], "this Mac")
+        self.assertIn("a socket that may carry input", receipt["hereBecause"])
+        self.assertIn("</dev/null lets another Mac run it", result.stderr.decode())
         self.assertFalse((build / "remote/admit").exists())
+        # A socket that ended with nothing sent supplies only the EOF that /dev/null does, so another Mac may run it.
+        sender, receiver = socket.socketpair()
+        with receiver:
+            sender.close()
+            result = subprocess.run(launcher, stdin=receiver, **options)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(json.loads((build / "remote/admit/source.json").read_text())["ranOn"], "fake")
+        shutil.rmtree(build / "remote/admit")
         # /dev/null supplies no payload, so the same command can still take the ready farm Mac.
         result = subprocess.run(launcher, stdin=subprocess.DEVNULL, **options)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
