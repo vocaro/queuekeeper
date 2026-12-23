@@ -1264,22 +1264,23 @@ else:
         refusal_details = None
         keychain_failure = None
         desktop_status = None
+        result = None
         try:
             with self.running_guest(plan, name) as guest:
                 python = self.check_bootstrap(guest, plan, recipe)
-                result = wire.call([installation["executable"], "exec", "-i", name, *python, "-c",
-                                    tart_runner.STAGE, recipe["runnerSha256"]], data=data, timeout=60,
-                                   limit=65536, env={**os.environ, "TART_HOME": str(self.storage)})
-                if result.returncode or result.stdout.strip() != b"installed":
+                installed = wire.call([installation["executable"], "exec", "-i", name, *python, "-c",
+                                       tart_runner.STAGE, recipe["runnerSha256"]], data=data, timeout=60,
+                                      limit=65536, env={**os.environ, "TART_HOME": str(self.storage)})
+                if installed.returncode or installed.stdout.strip() != b"installed":
                     raise ValueError("runner staging refused; check the dedicated login and installed artifact")
                 if not guest("/usr/bin/shasum", "-a", "256", recipe["runnerPath"]).startswith(recipe["runnerSha256"] + " "):
                     raise ValueError("installed guest runner digest mismatch")
                 tart_runner.check_executable(guest, recipe["runnerPath"])
                 if picker is not None:
-                    result = wire.call([installation["executable"], "exec", "-i", name, *python,
-                                        "-c", tart_picker.STAGE], data=picker, timeout=60, limit=65536,
-                                       env={**os.environ, "TART_HOME": str(self.storage)})
-                    if result.returncode or result.stdout.strip() != b"installed":
+                    installed = wire.call([installation["executable"], "exec", "-i", name, *python,
+                                           "-c", tart_picker.STAGE], data=picker, timeout=60, limit=65536,
+                                          env={**os.environ, "TART_HOME": str(self.storage)})
+                    if installed.returncode or installed.stdout.strip() != b"installed":
                         raise ValueError("picker staging refused; prepare a new owned candidate if incomplete")
                     tart_picker.verify_guest(guest, recipe["pickerArtifact"], python)
                 if "desktopService" in recipe:
@@ -1328,7 +1329,7 @@ else:
                 if not self.managed_origin(name, plan["profile"]):
                     raise ValueError("managed candidate ownership is uncertain; reservation retained")
                 self.info(installation, name)
-                if plan.get("mode") == host.FRESH_MODE and "result" in locals():
+                if plan.get("mode") == host.FRESH_MODE and result is not None:
                     if self.managed_origin(name, plan["profile"]) != origin:
                         raise ValueError("managed candidate ownership changed")
                     evidence = {"observations": result["diagnostics"]} if "diagnostics" in result else {}
@@ -1345,11 +1346,18 @@ else:
         # No login automation or permission prompts. Allow the operator a
         # bounded window in the guest, preserving unknown observations on
         # timeout. Every query is an independently authenticated challenge.
+        # The service may not answer yet at the login window; a wrong answer
+        # is still refused at once.
         end = time.monotonic() + 300
         while True:
             if processes.requested():
                 raise GuestPrerequisiteUnavailable("attended desktop staging was canceled")
-            status = tart_desktop_service.verify_guest(recipe, endpoint)
+            try: status = tart_desktop_service.verify_guest(recipe, endpoint)
+            except tart_desktop_service.ServiceUnavailable:
+                if time.monotonic() >= end:
+                    raise GuestPrerequisiteUnavailable("protected desktop service did not answer during attended staging") from None
+                time.sleep(2)
+                continue
             console = all(status.get(key) == "confirmed" for key in ("testConsole", "unlocked", "displayAwake"))
             if (console and (recipe["desktop"]["mode"] != "books" or status.get("booksAccountMenu") in ("sign-in-shown", "sign-out-shown"))
                     or time.monotonic() >= end):

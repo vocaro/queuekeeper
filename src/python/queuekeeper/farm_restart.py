@@ -137,7 +137,9 @@ def setup_proof(parent, profile):
 
 
 def recovered_setup(item):
-    """Require the admission recovery census for the dead supervisor on this boot."""
+    """Require admission's own evidence, on this boot, that the dead supervisor's work ended: a recovery census, or
+    a later request that freed its slots and found its process gone, none of its recorded processes left and no lock
+    of its still held. The provider proves separately that the VM is stopped (setup_proof)."""
     directory = host.admission_directory()
     paths = [directory / name for name in (resources.PREVIOUS_LOG, resources.LOG) if (directory / name).exists()]
     entries, unreadable = resources.read_log(paths)
@@ -157,6 +159,9 @@ def recovered_setup(item):
         if (entry["event"] == "recovered" and entry["identity"] in admitted
                 and not entry.get("byHand") and not entry.get("unproven")
                 and all(type(entry.get(key)) is int and entry[key] >= 0 for key in ("commands", "processes", "spaces"))):
+            return
+        if (entry["event"] == "reclaimed" and entry["identity"] in admitted and entry.get("process") == "ended"
+                and entry.get("survived") == [] and entry.get("replaced") == [] and "unsignaled" not in entry):
             return
     raise ValueError("no matching confirmed admission recovery census for this setup")
 

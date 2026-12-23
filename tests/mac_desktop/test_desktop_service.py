@@ -183,6 +183,14 @@ class ServiceTest(unittest.TestCase):
         replay = self.endpoint([], data=broker.canonical(broker.seal(KEY, {"operation": "status", "challenge": "f" * 32})))
         with self.assertRaises(ValueError):
             tart_desktop_service.verify_guest(self.recipe, lambda *args, **kwargs: replay)
+        # No answer can be waited out; an answer that fails its check cannot.
+        for silent in (mock.Mock(return_value=mock.Mock(returncode=2, stdout=b"")),
+                       mock.Mock(side_effect=TimeoutError("timed out"))):
+            with self.assertRaises(tart_desktop_service.ServiceUnavailable):
+                tart_desktop_service.verify_guest(self.recipe, silent)
+        with self.assertRaises(ValueError) as wrong:
+            tart_desktop_service.verify_guest(self.recipe, lambda *args, **kwargs: replay)
+        self.assertNotIsInstance(wrong.exception, tart_desktop_service.ServiceUnavailable)
         self.journal.save({"phase": "restored"})
         self.service = broker.Service(self.journal, self.console, self.recipe["desktop"], self.runner)
         with self.assertRaisesRegex(ValueError, "already has a lease"):
