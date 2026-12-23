@@ -889,6 +889,18 @@ therefore names that Mac's checkout. `config.queuekeeper_at` reads Queuekeeper's
   that parts its own entries, is kept with that side, when every side's lines are list entries
   (vocaro/queuekeeper#633). The commit is listed under `kept` in the entry's record.
 
+**Entries built on one another** (vocaro/queuekeeper#644). `built_on` gives a new entry `heldFrom`:
+for each waiting entry it holds a brought commit of, and has commits beyond, the commits they share.
+A commit is identified by its ID, or for a replayed entry also by the one `linear` replayed it from
+(`sources`), never by its patch or message. `Worker.integrate`, which every round, stacked gate,
+bisect probe and submission trial goes through, first asks `lost`: an entry goes on only when each
+entry of its `heldFrom` is applied ahead of it, or landed in what it is put on, or an option of
+`qk land` put it ahead of a waiting one. `pick` then leaves out the commits held by the entries
+applied ahead and by those of `heldFrom` that have landed. A checkout that settles nothing
+(`Beside`) makes a lost entry wait instead of sending it back. A refusal carries the entries the
+branch was built on (`Refused.built_on`), and `qk land --wait` gives them to `add` again, so that
+one that leaves the queue while it waits still counts.
+
 **The checks before queuing** use the worker's own integration code (`Worker.pick`), so a commit
 that conflicts there conflicts in a round. The trial is made after every entry ahead, in the order
 rounds land them; a `--front` entry is checked against `origin/main` alone. When both `origin/main`

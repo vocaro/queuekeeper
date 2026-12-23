@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- A branch that holds the commits of an entry already queued is now queued behind it, where it was refused if a later commit had edited the lines beside an earlier one: those commits are applied once. **Such an entry now comes back, as a conflict, when the earlier entry is sent back, withdrawn or replaced**, so that the earlier commits no longer land with it unnoticed; `qk land` it again to include them, or rebase them off first (vocaro/queuekeeper#644).
 - `qk land` and the queue now keep both changelog notes when only one of them leaves a blank line after its entry at the top of a list, which was refused as a conflict (vocaro/queuekeeper#633).
 - `qk admit` whose standard input is a socket that ended with nothing sent may now run on another Mac, as with `/dev/null`. An open socket still keeps the command here, and the message now says so for a socket: add `</dev/null` to a command that reads no input, such as one in an agent's shell that leaves such a socket open (vocaro/queuekeeper#653).
 - Attended staging of a Tart desktop VM (`qk farm vm setup PROFILE --prepare-runner`) keeps waiting, for up to five minutes, when the guest's desktop service does not answer yet, as at the login window. It stopped the VM at the first failed query. A staging failure no longer ends in a `TypeError` that left every slot of the Mac reserved, and `qk farm restart NAME --recover-setup PROFILE` now also accepts a setup whose slots a later request already freed (vocaro/queuekeeper#586).

@@ -70,6 +70,19 @@ class BothHalves(Fixture):
         self.assertIn("testing the newer 1 entry of the bisect", log)
         self.assertNotIn("bad", self.main_files())
 
+    def test_a_branch_built_on_the_older_half_does_not_gate_beside_it_without_it(self):
+        """[a bad two d] fail, two built on bad: the newer half, [two d], would land bad's commits if it gated on main
+        beside the older one, so it waits, and two comes back with bad (vocaro/queuekeeper#644)."""
+        self.commit("a", "a"); self.commit("bad", "bad")
+        self.commit("more", "two", start="bad")
+        self.commit("d", "d")
+        ids = self.add("a", "bad", "two", "d")
+        log = self.worked()
+        self.assertEqual([self.state(i)["state"] for i in ids], ["landed", "failed", "conflict", "landed"], log)
+        self.assertIn(f"{ids[2]} does not apply to origin/main without it", log)
+        self.assertNotIn("more", self.main_files())
+        self.assertNotIn("bad", self.main_files())
+
     def test_the_good_newer_half_lands_while_the_older_bisects(self):
         """[a bad c d] fail; [a bad] and [c d] at once: c d land first, ahead of a, and [a] and [bad] gate at once."""
         for name in ("a", "bad", "c", "d"): self.commit(name, name)
@@ -966,6 +979,48 @@ class Stacked(Fixture):
 
     def added(self, branch):
         return next(entry for entry in mq.Queue(self.repo).all() if entry["branch"] == branch)
+
+    def pieces(self, *, broken=False):
+        """A piece that edits two neighboring lines and holds its gate, and a later one built on it, which the queue
+        would conflict with if it applied those commits again (vocaro/queuekeeper#644)."""
+        def edit(name, content):
+            (self.repo / name).write_text(content)
+            run(self.repo, "git", "add", name)
+            run(self.repo, "git", "commit", "-qm", f"Edit {name} to {content!r}")
+        self.commit("lines", "start", "one\ntwo\nthree\n")
+        run(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        self.commit("lines", "one", "1\ntwo\nthree\n")
+        edit("lines", "1\n2\nthree\n")
+        edit("hold", "x")
+        if broken: edit("bad", "x")
+        self.commit("more", "two", start="one")
+        return self.add("one")[0]
+
+    def test_a_branch_built_on_the_batch_gates_stacked_and_lands(self):
+        first = self.pieces()
+        log = self.worked("two", self.stacked_started)
+        second = self.added("two")
+        self.assertEqual([self.state(first)["state"], second["state"]], ["landed"] * 2, log)
+        self.assertIn("that arrived during the gate", log)
+        self.assertEqual(self.gates(), 2, log)
+        self.assertIn("more", self.main_files())
+
+    def test_a_branch_built_on_an_entry_withdrawn_during_the_gate_comes_back(self):
+        first = self.pieces()
+        def withdrawn(log):
+            if not self.stacked_started(log): return False
+            if self.state(first)["state"] != "removed": mq.remove(mq.Queue(self.repo), first, quiet=True)
+            return self.added("two")["state"] == "conflict"
+        log = self.worked("two", withdrawn)
+        self.assertIn(f"of {first}, which was removed from the queue", self.added("two")["why"], log)
+        self.assertNotIn("more", self.main_files())
+
+    def test_a_branch_built_on_a_batch_that_fails_its_stacked_gate_comes_back(self):
+        first = self.pieces(broken=True)
+        log = self.worked("two", self.stacked_started)
+        self.assertEqual([self.state(first)["state"], self.added("two")["state"]], ["failed", "conflict"], log)
+        self.assertIn(f"of {first}, which failed and was sent back", self.added("two")["why"])
+        self.assertNotIn("more", self.main_files())
 
     def test_stack_waits_for_the_final_lanes_admission_before_choosing_the_other_mac(self):
         self.commit("a", "a"); self.commit("b", "b")
