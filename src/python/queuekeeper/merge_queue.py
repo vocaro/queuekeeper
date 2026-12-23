@@ -1103,23 +1103,34 @@ def blank(line):
     return not line.strip()
 
 
+def entry_lines(lines):
+    """Whether each blank line among lines, one side of a conflict block, only parts list entries: what follows it,
+    if anything, starts one, and so does the side's first line. A paragraph set off by a blank line is no entry."""
+    text_ = [index for index, line in enumerate(lines) if not blank(line)]
+    return ITEM.match(lines[text_[0]]) and all(ITEM.match(lines[index]) for index in text_[1:] if blank(lines[index - 1]))
+
+
 def both_added(before, ours, base, theirs, held):
     """What one conflict block becomes, or None unless each side only adds whole lines at one place in a
     section, with none of the commit's lines already in the file: the new lines, then those ahead of them.
     The place is directly below a heading or, when each side's lines start an entry, below an entry, as
     when two branches each put their line second (#130). A blank line both sides add around their lines
-    stays where it is; any other blank line, or a heading, is no longer a list of entries, and keeping
-    both could put them under the wrong section."""
+    stays where it is. A blank line only one side adds, or one between a side's entries, stays with its side
+    when every side's lines are list entries (vocaro/queuekeeper#633). Any other blank line, or a heading,
+    is no longer a list of entries, and keeping both could put them under the wrong section."""
     if base or not ours or not theirs or not all(line.endswith(b"\n") for line in ours + theirs): return None
     start = end = 0
     shortest = min(len(ours), len(theirs))
     while start < shortest and blank(ours[start]) and blank(theirs[start]): start += 1
     while end < shortest - start and blank(ours[-1 - end]) and blank(theirs[-1 - end]): end += 1
     new, old = theirs[start:len(theirs) - end], ours[start:len(ours) - end]
-    if not new or not old or any(blank(line) or HEADING.match(line) for line in new + old): return None
+    added, ahead_of_them = [line for line in new if not blank(line)], [line for line in old if not blank(line)]
+    if not added or not ahead_of_them or any(HEADING.match(line) for line in added + ahead_of_them): return None
+    if any(map(blank, new + old)) and not (entry_lines(new) and entry_lines(old)): return None
     above = next((line for line in reversed(before + ours[:start]) if not blank(line)), b"")
-    if not HEADING.match(above) and not (ITEM.match(above) and ITEM.match(new[0]) and ITEM.match(old[0])): return None
-    stripped = [line.strip() for line in new]
+    if not HEADING.match(above) and not (ITEM.match(above) and ITEM.match(added[0]) and ITEM.match(ahead_of_them[0])):
+        return None
+    stripped = [line.strip() for line in added]
     if len(set(stripped)) != len(stripped) or set(stripped) & held: return None
     return ours[:start] + new + old + ours[len(ours) - end:]
 

@@ -860,7 +860,9 @@ therefore names that Mac's checkout. `config.queuekeeper_at` reads Queuekeeper's
   must avoid.
 - **Changelog conflicts.** A conflict made only of whole lines both sides added directly below one
   Markdown heading (or list item) of a `CHANGELOG.md` is settled by keeping both, the new lines
-  first. The commit is listed under `kept` in the entry's record.
+  first. A blank line both sides add around their lines is kept once. One that only a side adds, or
+  that parts its own entries, is kept with that side, when every side's lines are list entries
+  (vocaro/queuekeeper#633). The commit is listed under `kept` in the entry's record.
 
 **The checks before queuing** use the worker's own integration code (`Worker.pick`), so a commit
 that conflicts there conflicts in a round. The trial is made after every entry ahead, in the order
