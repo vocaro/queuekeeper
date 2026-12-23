@@ -686,6 +686,7 @@ class Baseline(PrivateMac):
         self.assertTrue(plan["desktopFirstBoot"])
         self.assertIn(tart_bootstrap.DESKTOP_FIRST_BOOT, plan["artifacts"])
 
+        passwords = []
         def guest_boot(reviewed, name, directory):
             self.assertTrue(self.admitted)
             self.assertEqual(name, candidate)
@@ -695,12 +696,21 @@ class Baseline(PrivateMac):
             self.assertIn(tart.digest(installer), script)
             self.assertEqual(tart.digest(directory / tart_bootstrap.CLI_INSTALLER), reviewed["artifacts"][tart_bootstrap.CLI_INSTALLER]["sha256"])
             self.assertEqual((directory / tart_bootstrap.DESKTOP_FIRST_BOOT).read_bytes(), tart_bootstrap.DESKTOP_FIRST_BOOT_BYTES)
+            shared = directory / tart_bootstrap.DESKTOP_PASSWORD
+            self.assertEqual(shared.stat().st_mode & 0o777, 0o600)
+            passwords.append(shared.read_text().strip())
+            self.assertNotIn(passwords[0], script + json.dumps(reviewed))
             (self.baselines.vm(name) / "disk.img").write_text("synthetic desktop bootstrap")
 
         with patch.object(self.baselines, "operator_console", return_value=True), patch.object(self.baselines, "native_first_boot", side_effect=guest_boot):
             self.assertEqual(self.apply(template=candidate, bootstrap=True)["action"], "attended")
         origin = self.baselines.managed_origin(candidate, VM[1])
         self.assertEqual(origin["freshProvisioning"]["events"][-1]["materials"], plan["artifacts"])
+        self.assertRegex(passwords[0], "^" + tart_bootstrap.DESKTOP_PASSWORD_PATTERN + "$")
+        kept = tart_bootstrap.desktop_password_path(self.here, candidate)
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(tart_bootstrap.desktop_password(self.here, candidate, create=True), passwords[0])
+        self.assertNotIn(passwords[0], json.dumps(origin))
         manual = json.loads(json.dumps(origin))
         manual["setupCredentialPolicy"] = tart_bootstrap.ROTATION_POLICY
         manual["bootstrapArtifacts"].pop(tart_bootstrap.AUTO_LOGIN_MARKER)
@@ -740,6 +750,7 @@ class Baseline(PrivateMac):
 
         with (patch.object(self.baselines, "operator_console", return_value=True),
               patch.object(self.baselines, "running_guest", side_effect=running),
+              patch.object(self.baselines, "show_desktop_password") as shown,
               patch.object(self.baselines, "check_bootstrap", return_value=["fixture-python"]),
               patch.object(self.baselines, "attended_desktop_status", return_value=status),
               patch.object(baseline.wire, "call", return_value=SimpleNamespace(returncode=0, stdout=b"installed\n")),
@@ -756,6 +767,14 @@ class Baseline(PrivateMac):
                               side_effect=baseline.GuestPrerequisiteUnavailable("did not answer")):
                 self.assertEqual(self.apply(template=candidate, stage=True)["reason"], "did not answer")
             refused = self.apply(template=candidate, stage=True)
+        shown.assert_called_with(candidate)
+        self.assertNotIn(passwords[0], json.dumps(refused))
+        terminal = self.home / "synthetic-terminal"
+        real = open
+        with patch("builtins.open", side_effect=lambda path, *mode, **options: real(
+                terminal if path == "/dev/tty" else path, *mode, **options)):
+            self.baselines.show_desktop_password(candidate)
+        self.assertIn(passwords[0], terminal.read_text())
         self.assertNotIn("diagnostics", refused)
         self.assertEqual(refused["desktopStartingConditions"], status["startingConditions"])
         self.assertEqual(refused["desktopDiagnostics"]["booksLibrary"], "unknown")
@@ -1571,7 +1590,7 @@ class Baseline(PrivateMac):
         self.assertIn("--prepare-runner", send.call_args.args[1])
         self.assertIn("OTHER", send.call_args.args[1])
 
-    def test_remote_attended_bootstrap_can_plan_but_not_open_the_remote_console(self):
+    def test_remote_attended_bootstrap_plans_here_and_applies_on_the_remote_desktop(self):
         mac = {"name": "worker", "id": "OTHER", "ssh": "fixture.invalid"}
         with patch.object(farm, "environment_parent", return_value=mac), \
                 patch.object(remote, "toolkit_qk", return_value=0) as send, \
@@ -1582,8 +1601,79 @@ class Baseline(PrivateMac):
             self.assertIn("--prepare-bootstrap", send.call_args.args[1])
             send.reset_mock()
             self.assertEqual(farm.main(["vm", "setup", VM[1], "--host", "worker",
-                                       "--prepare-bootstrap", "candidate", "--apply", "a" * 64]), 2)
-            send.assert_not_called()
+                                       "--prepare-bootstrap", "candidate", "--apply", "a" * 64]), 0)
+            self.assertEqual(send.call_args.args[1][-3:], ["--apply", "a" * 64, "--on-desktop"])
+
+    def test_the_owner_accepts_one_xcode_archive_for_every_later_vm(self):
+        candidate, _ = self.provisioned_candidate()
+        plan = self.plan(template=candidate, bootstrap=True)
+        self.assertIn("qk farm vm license", plan["xcodeLicense"])
+        facts = tart_bootstrap.xcode_license(self.here, VM[1], "27C47")
+        self.assertFalse(facts["accepted"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            tart_bootstrap.xcode_license(self.here, VM[1], "27C47", "a" * 64)
+        self.assertTrue(tart_bootstrap.xcode_license(self.here, VM[1], "27C47", facts["xcodeSha256"])["accepted"])
+        accepted = self.plan(template=candidate, bootstrap=True)
+        self.assertIn("accepted by the owner", accepted["xcodeLicense"])
+        self.assertNotEqual(accepted["artifacts"][tart_bootstrap.CLI_INSTALLER], plan["artifacts"][tart_bootstrap.CLI_INSTALLER])
+        record = self.recipe_dir / tart_bootstrap.LICENSES
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        # Another Xcode archive is not covered.
+        record.write_text(json.dumps({"b" * 64: {}}))
+        self.assertFalse(tart_bootstrap.xcode_license(self.here, VM[1], "27C47")["accepted"])
+        record.chmod(0o644)
+        self.assertEqual(self.plan(template=candidate, bootstrap=True)["action"], "pending")
+
+    def test_only_a_typed_agree_at_a_terminal_accepts_the_license(self):
+        mac = {"name": "worker", "id": "OTHER", "ssh": "fixture.invalid"}
+        sent = []
+        def answer(_, words, **options):
+            sent.append(words)
+            print("login words\n" + json.dumps({"xcodeBuild": "27C47", "xcodeSha256": "a" * 64, "accepted": "--record" in words}))
+            return 0
+        words = ["vm", "license", VM[1], "--host", "worker"]
+        for terminal, typed, expected, records in ((False, "agree", 2, 0), (True, "", 1, 0), (True, "yes", 1, 0), (True, "agree", 0, 1)):
+            sent.clear()
+            with self.subTest(terminal=terminal, typed=typed), \
+                    patch.object(farm, "environment_parent", return_value=mac), \
+                    patch.object(remote, "toolkit_qk", side_effect=answer), \
+                    patch.object(farm_vm.sys, "stdin", SimpleNamespace(isatty=lambda: terminal)), \
+                    patch("builtins.input", return_value=typed):
+                self.assertEqual(farm.main(words), expected)
+            self.assertEqual(sum("--record" in words for words in sent), records)
+            self.assertTrue(all("OTHER" in words for words in sent))
+
+    def test_an_attended_step_runs_in_the_receivers_own_terminal(self):
+        mac = {"name": "here", "id": self.registry.parent, "ssh": None}
+        words = ["vm", "setup", VM[1], "--host", "here", "--parent-id", mac["id"], "--apply", "a" * 64, "--on-desktop"]
+        here = {"state": "unlocked", "uid": os.getuid()}
+        opened = []
+        def launch(argv, **options):
+            opened.append(argv)
+            script = Path(argv[-1])
+            self.assertEqual(argv[:4], ["/usr/bin/open", "-g", "-a", "Terminal"])
+            text = script.read_text()
+            self.assertIn("--host here", text)
+            self.assertNotIn("--on-desktop", text)
+            self.assertIn("a" * 64, text)
+            (script.parent / "output.log").write_text("synthetic result\n")
+            (script.parent / "status").write_text("2\n")
+            self.addCleanup(baseline.shutil.rmtree, script.parent)
+        with patch.object(farm, "environment_parent", return_value=mac), patch.object(farm_vm.subprocess, "run", side_effect=launch):
+            for step in ("--prepare-bootstrap", "--prepare-runner"):
+                with patch.object(farm_restart, "console", return_value=here):
+                    self.assertEqual(farm.main([*words, step, "candidate"]), 2)
+            self.assertEqual(len(opened), 2)
+            for console in ({"state": "locked", "uid": os.getuid()}, {"state": "unlocked", "uid": os.getuid() + 1}):
+                with self.subTest(console=console), patch.object(farm_restart, "console", return_value=console):
+                    self.assertEqual(farm.main([*words, "--prepare-bootstrap", "candidate"]), 2)
+            self.assertEqual(len(opened), 2)
+        # A stage that needs no desktop still runs with nobody at the console.
+        with patch.object(farm, "environment_parent", return_value=mac), \
+                patch.object(farm_restart, "console", return_value={"state": "locked", "uid": os.getuid()}), \
+                patch.object(farm_vm.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as direct:
+            self.assertEqual(farm.main([*words, "--prepare-runner", "candidate"]), 0)
+        self.assertTrue(json.loads(direct.call_args.args[0][-1])["stage"])
 
     def test_retired_private_observer_requires_a_new_recipe(self):
         self.recipe["runnerVersion"] = tart_runner.RETIRED_RUNNER_VERSIONS[0]

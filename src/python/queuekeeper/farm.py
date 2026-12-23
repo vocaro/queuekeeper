@@ -501,6 +501,9 @@ def change_environment(args):
     if args.action == "setup":
         from . import farm_vm
         return farm_vm.setup(parent, args)
+    if args.action == "license":
+        from . import farm_vm
+        return farm_vm.license(parent, args)
     options = {"provider": provider, "profile": profile}
     if args.action == "add":
         contract = {"version": args.contract_version, "os": args.os, "toolchain": args.toolchain,

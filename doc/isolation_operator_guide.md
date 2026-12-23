@@ -400,7 +400,7 @@ cannot prove which guest application supplied the fresh text. It exits with gues
 shutdown and is never installed in a test clone. Actual guest transport requires
 live qualification; if unavailable, continue with the ordinary offline installer.
 
-Queuekeeper does not place the password in command arguments, environment,
+Queuekeeper does not place this setup password in command arguments, environment,
 logs, receipts, history, files or the clipboard. Automatic login and Remote
 Login are disabled. Any Apple prompt still requiring approval belongs to the
 operator. Do not sign into a personal account or connect the guest to a network.
@@ -409,7 +409,8 @@ At the **guest** administrator desktop, in Finder open **My Shared Files**,
 then **bootstrap**, and double-click **Install Queuekeeper CLI.command**.
 The read-only launcher verifies the guest administrator identity and reviewed
 installer hash before Terminal invokes guest `sudo`. Enter the temporary guest
-password and handle any license prompts yourself. If Finder or macOS refuses to
+password. The installer asks about the Xcode license only when you have not
+[accepted it beforehand](#accepting-the-xcode-license-once). If Finder or macOS refuses to
 open the launcher, use the normal guest Terminal procedure or the toolbar's
 **Type Installer Command** action. In guest Terminal, the command is:
 
@@ -419,11 +420,12 @@ sudo /bin/bash "/Volumes/My Shared Files/bootstrap/install-cli.sh"
 
 The pinned installer checks the dedicated virtual guest identity and all
 artifact hashes, installs the vendor-signed Python package and expands the
-Apple-signed Xcode archive, then lets the operator review the Xcode license.
+Apple-signed Xcode archive, then applies the license you accepted for that exact
+archive, or shows it and asks. A declined license is offered again, up to three times.
 It runs Xcode first launch, creates the separate standard `qk-test` account
 using the documented interactive password prompt with a generated secret,
 installs the reviewed RPC-only guest agent and daemon, and shuts down the guest
-on success. It never accepts a license for the operator. If macOS requests guest
+on success. If macOS requests guest
 administration approval, review it personally. The installer reports a prompt,
 timeout, authentication or command failure without relaying the password dialogue.
 
@@ -463,6 +465,31 @@ alone establishes no workload or guest-wide starting-state verdict.
 The manual option below remains available for earlier macOS, strict profiles and
 operators who prefer to create the accounts and prepare the guest themselves.
 
+#### Accepting the Xcode license once
+
+Before the first VM of an Xcode release, run this yourself in a terminal on any Mac of the farm:
+
+```sh
+qk farm vm license PROFILE --host NAME
+```
+
+It names the Xcode build and archive digest of the profile's bootstrap manifest and links the
+license. Type `agree` to accept it. The receiving Mac records the archive's digest, and from then on
+the guest installer accepts the license for you in every VM made there from that archive. A new Xcode
+archive has another digest and asks again. A bootstrap plan says under `xcodeLicense` which applies;
+make a new plan after accepting. An agent must not answer this for you, and the command refuses
+without a terminal.
+
+#### Starting an attended step from another Mac
+
+Applying `--prepare-bootstrap` or `--prepare-runner` with `--host NAME` opens the step in Terminal on
+that Mac's own desktop, waits for it and prints its output. The Mac must be logged in to the farm
+account with its screen unlocked. The step takes its turn like other work, so the guest's window can
+open later than Terminal's. Do the steps inside the guest there, or over Screen Sharing. If the
+connection ends, the step goes on; its output stays in that Terminal window. Look there before you
+start it again. With nobody logged in, a runner stage that needs no desktop runs as before, and any
+other refuses.
+
 #### Attended offline bootstrap without a guest agent
 
 If the candidate lacks a working guest agent or tools, prepare the agent executable
@@ -482,8 +509,9 @@ values. Python and Xcode may be omitted for strict imported candidates when alre
 }
 ```
 
-Review the plan from either Mac. Apply it from the receiving Mac's operator console,
-using `--host here` and a plan reviewed on that Mac:
+Review the plan from either Mac. Apply it on the receiving Mac's desktop,
+with `--host here` and a plan reviewed on that Mac, or
+[start it from another Mac](#starting-an-attended-step-from-another-mac):
 
 ```sh
 qk farm vm setup cli-v1 --host here --prepare-bootstrap CANDIDATE --plan
@@ -719,24 +747,29 @@ The plan refuses missing or changed artifacts and the registered preparation
 history binds the pair along with the approved Tart agent and other tools.
 
 For `provisioned-desktop`, apply the reviewed bootstrap plan on the receiver's
-operator console. The same native guest window provisions the synthetic local
+desktop, there or [from another Mac](#starting-an-attended-step-from-another-mac). The same native guest window provisions the synthetic local
 administrator. Open **Install Queuekeeper CLI.command** in the guest's
 read-only bootstrap share. Its desktop variant pins both service files in
 addition to the tools and installs the protected broker with the approved
-Python executable after authenticating the standard account. Choose a new
-synthetic password for `qk-test` at the guest-only, no-echo prompt and remember
-it for the attended desktop login. There is no automatic login. Review
-vendor license and any guest system administration prompts yourself. No
+Python executable after authenticating the standard account. Queuekeeper
+generates the `qk-test` password for each candidate, so there is none to choose. It
+passes it to the installer in a private file in the bootstrap share, which is removed
+after the boot, and keeps a copy for you in `tart-baselines/CANDIDATE.desktop-password`
+in the receiving Mac's Queuekeeper settings folder, readable only by your account. No
+plan, receipt or log holds it. There is no automatic login. Review any guest system
+administration prompts yourself. No
 privacy permission is granted by the installer. The administrator's temporary
 setup password is rotated by the same verified mechanism used by CLI first
 boot, and the guest shuts down. An uncertain or interrupted installation
 refuses; restore a new candidate if the service was partially installed.
 
 The subsequent `--prepare-runner` apply for an explicitly provisioned desktop
-profile also requires the receiver's operator console. It starts the guest
+profile also uses the receiver's desktop, and can be
+[started from another Mac](#starting-an-attended-step-from-another-mac). It starts the guest
 with a visible window, the isolated data link and no host clipboard, audio,
-USB or shared folders. Log in to the dedicated `qk-test` using its guest-only
-password. For Books, open the system Books app within that synthetic login if
+USB or shared folders. Log in to the dedicated `qk-test` with the
+password that the command shows in its Terminal window just before the guest starts.
+For Books, open the system Books app within that synthetic login if
 requested for the read-only diagnostic. The protected broker waits up to five
 minutes for scoped console observations and, where available, the Books Account
 menu indicator. It reports `desktopStartingConditions` and sanitized

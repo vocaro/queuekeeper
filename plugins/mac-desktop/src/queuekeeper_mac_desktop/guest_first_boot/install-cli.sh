@@ -5,6 +5,7 @@ umask 077
 media='/Volumes/My Shared Files/bootstrap'
 desktop_setup=@@DESKTOP_SETUP@@
 autologin_setup=@@AUTO_LOGIN@@
+license_accepted=@@LICENSE_ACCEPTED@@
 refuse() { echo "Refused: $1" >&2; exit 2; }
 mode=${1:-start}
 [[ $# == 0 || ( $# == 1 && ( $mode == --resume || $mode == --resume-standard-account ) ) ]] || refuse 'unknown setup option'
@@ -180,9 +181,22 @@ if [[ $phase == license-ready && $mode != --resume-standard-account ]]; then
     /usr/bin/codesign --verify --strict --deep -R '=anchor apple and identifier "com.apple.dt.Xcode"' "$xcode_app" ||
         refuse 'the checkpointed Xcode app does not have its expected valid Apple signature'
     "$xcode" -version || refuse 'the checkpointed Xcode executable is unavailable'
-    echo 'Review and accept Xcode license terms yourself if you agree.'
-    "$xcode" -license </dev/tty ||
-        refuse 'Xcode licensing did not finish; reopen this launcher to retry the reviewed license phase'
+    if [[ $license_accepted == 1 ]]; then
+        echo 'Accepting the Xcode license, which the owner accepted for this exact Xcode archive.'
+        "$xcode" -license accept </dev/null ||
+            refuse 'the owner-accepted Xcode license could not be applied; reopen this launcher to retry the reviewed license phase'
+    else
+        echo 'Review and accept Xcode license terms yourself if you agree: type agree at the end of the license.'
+        license_attempt=1
+        until "$xcode" -license </dev/tty; do
+            [[ $license_attempt -lt 3 ]] ||
+                refuse 'Xcode licensing did not finish; reopen this launcher to retry the reviewed license phase'
+            license_attempt=$((license_attempt + 1))
+            printf 'The license was not accepted. Select 1 to see it again or 2 to cancel, then press Return: '
+            IFS= read -r choice </dev/tty && [[ $choice == 1 ]] ||
+                refuse 'Xcode licensing did not finish; reopen this launcher to retry the reviewed license phase'
+        done
+    fi
     "$xcode" -runFirstLaunch ||
         refuse 'Xcode first launch did not finish; reopen this launcher to retry the reviewed license phase'
     "$xcode" -checkFirstLaunchStatus ||
@@ -203,7 +217,6 @@ if [[ $phase == tools-ready && $mode != --resume-standard-account ]]; then
 # never as argv, an environment variable, a file or printed output.
 "$python" -I -B - <<'PY'
 import errno
-import getpass
 import os
 import pty
 import re
@@ -212,7 +225,6 @@ import select
 import signal
 import termios
 import time
-import warnings
 
 def secure_prompt(command, password, maximum, category, timeout=300):
     pid, terminal = pty.fork()
@@ -273,15 +285,17 @@ def secure_prompt(command, password, maximum, category, timeout=300):
         os.close(terminal)
 
 def desktop_password():
-    # getpass must never fall back to an echoed input stream. A printable
-    # guest-only password also avoids control characters in the PTY delivery.
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        value = getpass.getpass("Choose a new guest-only qk-test password for attended desktop login: ")
-        repeated = getpass.getpass("Repeat the guest-only qk-test password: ")
-    if not 8 <= len(value) <= 128 or not all("!" <= character <= "~" for character in value) or value != repeated:
-        raise RuntimeError("Use matching guest-only passwords of 8-128 printable ASCII characters; reopen the reviewed launcher")
-    return value.encode()
+    # Queuekeeper generated it for this guest alone and keeps a copy on the
+    # parent Mac, where the owner reads it for the attended desktop login.
+    # Never print it, and never quote the file in an error.
+    try:
+        with open("/Volumes/My Shared Files/bootstrap/qk-test-password", encoding="ascii") as stream:
+            value = stream.read(64)
+    except (OSError, ValueError):
+        value = ""
+    if not re.fullmatch("[a-z]{4}(-[a-z]{4}){3}\\n", value):
+        raise RuntimeError("The generated guest-only qk-test password is unavailable; restore a new candidate")
+    return value.strip().encode()
 
 # Begin account creation only after the guest checkpoint and pristine check.
 # The desktop pilot needs an attended standard-account login on fresh boots.
