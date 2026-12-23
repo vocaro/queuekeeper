@@ -644,8 +644,12 @@ For CLI profiles it refuses a reported visible key or primary console user. Inac
 keychains or primary-console readings remain unknown, as do guest-wide account,
 signing-key, privacy and complete console state. The receiving Mac checks the
 mode and provenance identifier on every attempt. Unmeasured modifications to
-the stopped candidate invalidate its preparation history. After an interrupted
-unverifiable boot, restore a separate candidate rather than re-approving drift.
+the stopped candidate invalidate its preparation history. A `--prepare-runner`
+stage that was interrupted, as by a crash, does not cost you the candidate: applying its reviewed
+`--recover-setup` plan records that boot as an unapproved attempt, and you can plan `--prepare-runner`
+again. Queuekeeper cannot tell whether the VM was also changed between the interruption and the
+recovery, so restore a separate candidate if you or anyone else opened it. After an interrupted
+first boot, or any other unverifiable one, always restore a separate candidate.
 For a disconnected fresh-provisioning CLI profile only, the operator may
 explicitly add `"systemKeychain": "allow-system-records"` to its private recipe
 contract (or use `--system-keychain allow-system-records` when generating a recipe).

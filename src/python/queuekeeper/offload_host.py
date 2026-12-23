@@ -2666,11 +2666,12 @@ class BaselineJournal:
         return hashlib.sha256(json.dumps(setup, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def reserve(self, name, profile, revision, *, cost, slots, model, storage, network, image, recipe,
-                existing=False, staging=False):
+                existing=False, staging=False, staged_from=None):
         """Charge the Mac for setting up the resource `name` before the provider creates or changes it. `revision` is
         the registration's reviewed revision (None for none), `cost` the reviewed budget, `slots` and `model` what
         admission holds. `existing` says the resource already exists, so it must not be a ready baseline; `staging`
-        adds an unbound offline staging directory. Also writes the marker that makes a lost journal fail closed."""
+        adds an unbound offline staging directory; `staged_from` is the fingerprint a runner stage starts from, which
+        lets a recovery account for that stage's boot. Also writes the marker that makes a lost journal fail closed."""
         with self.registry._changing() as data:
             if data.get("baselineSetups"): raise ValueError("an earlier baseline setup needs recovery")
             item = self.registry.find(data, ("tart", profile))
@@ -2690,7 +2691,8 @@ class BaselineJournal:
                                              "model": model, "owner": environment_supervisor(),
                                              "storage": str(storage), "network": network, "image": image,
                                              "recipeId": recipe, "identity": None,
-                                             **({"bootstrapDirectory": None} if staging else {})}}
+                                             **({"bootstrapDirectory": None} if staging else {}),
+                                             **({"stagedFrom": staged_from} if staged_from else {})}}
             marker = self.registry.path.parent / BASELINE_SETUP_MARKER
             with marker.open("ab") as stream: os.fsync(stream.fileno())
 

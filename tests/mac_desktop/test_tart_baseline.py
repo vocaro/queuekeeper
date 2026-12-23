@@ -1066,6 +1066,65 @@ class Baseline(PrivateMac):
         self.assertTrue(host.maintenance_pending())
         self.assertEqual(host.environment_reservations(4), (set(), False))
 
+    def test_an_interrupted_stage_is_recorded_unapproved_and_an_interrupted_first_boot_is_not(self):
+        candidate, _ = self.provisioned_candidate()
+        def boot(plan, name, directory):
+            (self.baselines.vm(name) / "disk.img").write_text("synthetic first boot")
+        with patch.object(self.baselines, "operator_console", return_value=True), \
+                patch.object(self.baselines, "native_first_boot", side_effect=boot):
+            self.assertEqual(self.apply(template=candidate, bootstrap=True)["action"], "attended")
+        booted = self.baselines.managed_origin(candidate, VM[1])
+
+        def interrupt(change):
+            @contextlib.contextmanager
+            def running(plan, name):
+                if change: (self.baselines.vm(name) / "disk.img").write_text(change)
+                raise baseline.GuestStopUncertain("synthetic crash")
+                yield
+            with patch.object(self.baselines, "running_guest", side_effect=running), \
+                    self.assertRaises(baseline.GuestStopUncertain):
+                self.apply(template=candidate, stage=True)
+            self.assertIn(candidate, self.registry.read()["baselineSetups"])
+
+        def recover():
+            request = {"profile": VM[1], "planId": None}
+            with patch.object(host, "output", return_value="new-boot"):
+                plan = self.baselines.recover(request)
+                self.assertEqual(self.baselines.recover(dict(request, planId=tart.plan_id(plan)))["action"], "ready")
+            self.assertEqual(host.environment_reservations(4), (set(), False))
+            return plan
+
+        # A stage that never changed the disk leaves the history as it was.
+        interrupt(None)
+        recover()
+        self.assertEqual(self.baselines.managed_origin(candidate, VM[1]), booted)
+
+        interrupt("synthetic interrupted stage")
+        plan = recover()
+        self.assertEqual(plan["interruptedStage"], booted["freshProvisioning"]["events"][-1]["after"])
+        self.assertIn("approving nothing", plan["reason"])
+        origin = self.baselines.managed_origin(candidate, VM[1])
+        event = origin["freshProvisioning"]["events"][-1]
+        identity = self.baselines.inspect(self.installation, candidate)
+        self.assertEqual(event, {"phase": "stage-interrupted", "before": plan["interruptedStage"], "after": identity})
+        self.assertEqual(self.plan(template=candidate, stage=True)["action"], "stage")
+        with self.assertRaisesRegex(ValueError, "history"):
+            tart_provisioning.verify(origin, self.registry.parent, self.recipe, self.installation, identity, staged=True)
+        self.assertNotEqual(self.plan(template=candidate)["action"], "qualify")
+        # A change after the recovery is still refused.
+        (self.baselines.vm(candidate) / "disk.img").write_text("later drift")
+        self.assertIn("history", self.plan(template=candidate, stage=True)["reason"])
+
+    def test_recovery_adds_no_event_without_the_stages_own_starting_point(self):
+        candidate, _ = self.provisioned_candidate()
+        origin = self.baselines.read_origin(candidate)
+        last = origin["freshProvisioning"]["events"][-1]["after"]
+        self.assertEqual(self.baselines.interrupted_stage(candidate, {"stagedFrom": last}), origin)
+        for item in ({}, {"stagedFrom": None}, {"stagedFrom": "a" * 64}, {"bootstrapDirectory": [1, 2]}):
+            with self.subTest(item=item): self.assertIsNone(self.baselines.interrupted_stage(candidate, item))
+        self.baselines.replace_origin(candidate, {key: value for key, value in origin.items() if key != "volume"})
+        self.assertIsNone(self.baselines.interrupted_stage(candidate, {"stagedFrom": last}))
+
     def test_legacy_recovery_quarantines_candidate_and_staging_without_touching_them(self):
         candidate, _ = self.provisioned_candidate()
         with patch.object(self.baselines, "operator_console", return_value=True), \

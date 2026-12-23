@@ -715,7 +715,9 @@ class Baselines:
         self.journal.reserve(name, plan["profile"], plan["registrationRevision"], cost=plan["cost"],
                              slots=admission.maximum, model=admission.model, storage=self.storage,
                              network=plan["network"], image=plan.get("image"), recipe=plan["recipeId"],
-                             existing=plan["action"] in ("stage", "bootstrap"), staging=plan["action"] == "bootstrap")
+                             existing=plan["action"] in ("stage", "bootstrap"), staging=plan["action"] == "bootstrap",
+                             staged_from=plan["baselineId"] if plan["action"] == "stage" and plan.get("mode") == host.FRESH_MODE
+                             else None)
 
     def created(self, name):
         """Bind the incipient resource to its actual directory before verifying or booting it."""
@@ -900,7 +902,18 @@ class Baselines:
             self.stopped_inventory(installation, name)
             return dict(plan, action="restart", disposition=disposition,
                         restartIdentity=self.restart_evidence(name, staging=staging))
+        if disposition == "keep-candidate" and self.interrupted_stage(name, item):
+            plan.update(interruptedStage=item["stagedFrom"], reason="the interrupted runner stage is recorded, approving "
+                        "nothing; Queuekeeper cannot tell whether the VM was also changed since. Review a new --prepare-runner plan")
         return dict(plan, action="recover", disposition=disposition, installation=installation)
+
+    def interrupted_stage(self, name, item):
+        """The record of a candidate whose runner stage was interrupted, when its history ends where that stage began.
+        A first boot is not one: it may have left a half-installed guest."""
+        origin = self.read_origin(name)
+        try: started = origin["freshProvisioning"]["events"][-1]["after"] if "volume" in origin else None
+        except (KeyError, IndexError, TypeError): return None
+        return origin if started and started == item.get("stagedFrom") else None
 
     def recover(self, request):
         plan = self.recovery_plan(request)
@@ -919,7 +932,20 @@ class Baselines:
                     raise ValueError("probe removal could not be confirmed")
             if "bootstrapDirectory" in plan:
                 self.remove_bootstrap(name, plan["bootstrapDirectory"])
+            updated = None
+            if "interruptedStage" in plan:
+                origin = self.read_origin(name)
+                identity = self.inspect(plan["installation"], name)
+                # An unchanged disk was never booted, and its history is still whole.
+                if identity != plan["interruptedStage"]:
+                    updated = tart_provisioning.advance(origin, "stage-interrupted", plan["interruptedStage"], identity)
+            # The settled journal comes first: a restart proof binds the record as it was, so a second attempt could
+            # not follow a record that had already changed.
             self.clear(name, recovery=plan)
+            if updated:
+                if self.managed_origin(name, plan["profile"]) != origin:
+                    raise ValueError("managed candidate ownership changed; its interrupted stage was not recorded")
+                self.write_origin(name, updated)
         return self.recovery_plan(request)
 
     def create(self, plan, admission):
