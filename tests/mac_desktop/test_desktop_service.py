@@ -37,7 +37,7 @@ class Console:
         return {"testConsole": "confirmed", "continuousGuard": "confirmed"}
 
     def snapshot(self, policy):
-        return {"voiceOver": False, "focus": "fixture", "notifications": "quiet"}
+        return {"voiceOver": False, "focus": "fixture"}
 
     def reserve(self, policy, original, base):
         self.original = original
@@ -47,7 +47,7 @@ class Console:
         policy = self.recipe["desktop"]
         target = {"bundle": policy["bundle"], "owned": True, "uid": 501, "pid": 77, "start": 5, "window": 9}
         observed = dict(held=True, exclusive=True, active=True, unlocked=True, awake=True, virtual=True,
-                        displayAssertion=True, guarded=True, notificationsSuppressed=True, uninterrupted=not self.lost,
+                        displayAssertion=True, guarded=True, notificationsAbsent=True, uninterrupted=not self.lost,
                         uid=501, consoleUid=501, dedicated=True, standard=True, width=1440, height=900,
                         runnerSha256=self.recipe["runnerSha256"], runnerPath=self.recipe["runnerPath"],
                         context="console", grants=self.recipe["guiGrants"], session="fixture-login", runnerPid=12,
@@ -123,7 +123,7 @@ class Console:
 
     def restored(self, record):
         return dict(quiescent=True, voiceRestored=True, fixtureAbsent=True, focusRestored=True,
-                    notificationsRestored=True, assertionReleased=True, released=True, remaining=[],
+                    assertionReleased=True, released=True, remaining=[],
                     unrelatedChanges=False, voiceOver=False, library=broker.EMPTY_LIBRARY)
 
 
@@ -202,10 +202,12 @@ class ServiceTest(unittest.TestCase):
 
     def test_helper_restarts_only_to_learn_of_a_new_screen_recording_grant(self):
         config = {"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}}
-        granted = {"accessibilityPreflight": "confirmed", "automationPreflight": "confirmed", "capturePreflight": "refused"}
+        granted = {"testConsole": "confirmed", "accessibilityPreflight": "confirmed", "automationPreflight": "confirmed", "capturePreflight": "refused"}
         for change, reserved, retired in (({}, False, True), ({}, True, False),
                                           ({"automationPreflight": "refused"}, False, False),
-                                          ({"capturePreflight": "confirmed"}, False, False)):
+                                          ({"capturePreflight": "confirmed"}, False, False),
+                                          # One started at the login window cannot see the login that follows.
+                                          ({"testConsole": "unknown"}, False, True), ({"testConsole": "unknown"}, True, False)):
             adapter = broker.NativeAdapter(config)
             adapter.reserved = reserved
             with self.subTest(change=change, reserved=reserved), \
@@ -218,6 +220,40 @@ class ServiceTest(unittest.TestCase):
             adapter.helper = helper
             adapter.retire_helper()
             self.assertEqual(helper.returncode, 0)
+
+    def test_a_clone_opens_its_target_before_a_test_and_says_what_it_waits_for(self):
+        adapter = broker.NativeAdapter({"policy": {"uid": 502, "mode": "ui", "bundle": "com.apple.TextEdit"}})
+        for console, answer, waiting in (("unknown", None, "sign-in"), ("confirmed", {"waiting": "app"}, "app"),
+                                         ("confirmed", {"waiting": "nothing"}, "nothing"),
+                                         ("confirmed", {"waiting": "a private window title"}, "service"),
+                                         ("confirmed", broker.Refused("console-helper-lost"), "service")):
+            with self.subTest(waiting=waiting), mock.patch.object(adapter, "status", return_value={"testConsole": console}), \
+                    mock.patch.object(adapter, "native", side_effect=[answer]) as native:
+                self.assertEqual(adapter.open_target(), waiting)
+                self.assertEqual(native.called, console == "confirmed")
+        recipe = {**profile("ui"), "runnerPath": "/fixture", "desktopService": {"key": KEY}}
+        self.assertEqual(set(tart_desktop_service.WAITING) | {"nothing"}, set(broker.OPENING))
+
+        def endpoint(answers):
+            def call(args, *, data, **options):
+                request = broker.unseal(KEY, json.loads(data))
+                self.assertEqual(request["operation"], "open")
+                answer = answers.pop(0)
+                if answer is None: raise TimeoutError()
+                return mock.Mock(returncode=0, stdout=broker.canonical(broker.seal(
+                    KEY, {"challenge": request["challenge"], "waiting": answer})))
+            return call
+
+        with mock.patch.object(tart_desktop_service.time, "sleep"):
+            answers = [None, "sign-in", "app", "window", "nothing"]
+            tart_desktop_service.open_target(recipe, endpoint(answers))
+            self.assertEqual(answers, [])
+            with mock.patch.object(tart_desktop_service.time, "monotonic", side_effect=[0, 1, 121]), \
+                    self.assertRaisesRegex(ValueError, "still waited for a macOS notification"):
+                tart_desktop_service.open_target(recipe, endpoint(["app", "system-window"]))
+            with self.assertRaisesRegex(ValueError, "unknown guest desktop answer"):
+                tart_desktop_service.open_target(recipe, endpoint(["a private window title"]))
+        tart_desktop_service.open_target({**recipe, "desktop": {**recipe["desktop"], "mode": "books"}}, None)
 
     def test_permission_questions_are_asked_only_before_any_test_and_never_for_a_picker(self):
         for mode, record, able, asked in (("ui", None, True, True), ("ui", None, False, False),
@@ -278,9 +314,9 @@ class ServiceTest(unittest.TestCase):
                 self.assertTrue(self.console.assert_sanitized)
                 self.assertEqual(self.journal.load()["phase"], "restored")
                 self.assertEqual(self.console.restoration, ["quiescent", "voiceRestored", "fixtureAbsent",
-                                                            "focusRestored", "notificationsRestored", "assertionReleased"])
+                                                            "focusRestored", "assertionReleased"])
                 self.desktop.restore()
-                self.assertEqual(len(self.console.restoration), 6)
+                self.assertEqual(len(self.console.restoration), 5)
 
     def test_picker_driver_through_broker_and_parent_with_synthetic_native_boundary(self):
         self.setup_service("picker")

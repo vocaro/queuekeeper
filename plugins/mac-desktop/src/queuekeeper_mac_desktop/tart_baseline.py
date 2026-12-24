@@ -1616,6 +1616,7 @@ else:
         endpoint = self.desktop_endpoint(installation, name)
         if "desktopService" in recipe:
             tart_desktop_service.verify_guest(recipe, endpoint)
+            tart_desktop_service.open_target(recipe, endpoint)
         session = guest_desktop.Desktop(recipe, uuid.uuid4().hex, endpoint, time.monotonic() + 120)
         with session.guarded():
             session.probe_launcher()

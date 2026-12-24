@@ -271,7 +271,7 @@ class Service:
         require(current, {
             "held": True, "exclusive": True, "active": True, "unlocked": True,
             "awake": True, "virtual": True, "displayAssertion": True, "guarded": True,
-            "notificationsSuppressed": True, "uninterrupted": True,
+            "notificationsAbsent": True, "uninterrupted": True,
             "uid": self.policy["uid"], "consoleUid": self.policy["uid"],
             "dedicated": True, "standard": True, "width": self.policy["width"],
             "height": self.policy["height"], "context": "console",
@@ -427,7 +427,7 @@ class Service:
             self.record["phase"] = "restoring"
             self.persist()
         steps = ("quiescent", "voiceRestored", "fixtureAbsent", "focusRestored",
-                 "notificationsRestored", "assertionReleased")
+                 "assertionReleased")
         for step in steps:
             if step in self.record["restored"]:
                 continue
@@ -438,7 +438,7 @@ class Service:
             self.persist()
         final = self.adapter.restored(self.record)
         expected = {"quiescent": True, "voiceRestored": True, "fixtureAbsent": True,
-                    "focusRestored": True, "notificationsRestored": True, "assertionReleased": True,
+                    "focusRestored": True, "assertionReleased": True,
                     "released": True, "remaining": [], "unrelatedChanges": False,
                     "voiceOver": self.record["original"]["voiceOver"]}
         if self.policy["mode"] == "books":
@@ -771,6 +771,10 @@ class PickerDriver:
         return self.child.poll() is not None
 
 
+# What a clone's screen can still wait for before a test, in the order it comes up.
+OPENING = ("service", "sign-in", "system-window", "app", "window", "front", "nothing")
+
+
 class NativeAdapter:
     """Root-side process supervision; the helper performs console API operations."""
     def __init__(self, config):
@@ -883,10 +887,13 @@ class NativeAdapter:
     def status(self):
         try:
             answer = self.native("status", policy=self.config["policy"])
+            # A helper started at the login window stays outside the login that follows.
+            if not self.reserved and answer.get("testConsole") != "confirmed":
+                self.retire_helper()
             # macOS tells a running program about Screen Recording only after a
             # restart. Wait until that is all that is missing, so that an open
             # Automation question keeps the program that asked it.
-            if (not self.reserved and answer.get("capturePreflight") == "refused"
+            elif (not self.reserved and answer.get("capturePreflight") == "refused"
                     and answer.get("accessibilityPreflight") == answer.get("automationPreflight") == "confirmed"):
                 self.retire_helper()
             return answer
@@ -899,6 +906,18 @@ class NativeAdapter:
             return self.native("permissions", policy=self.config["policy"]) == {"asked": True}
         except Refused:
             return False
+
+    def open_target(self):
+        """Bring up the approved app in a clone that has just signed in; what it still waits for, in one fixed word."""
+        waiting = "service"
+        if self.status().get("testConsole") == "confirmed":
+            try:
+                waiting = self.native("open", policy=self.config["policy"]).get("waiting")
+            except Refused:
+                pass
+        else:
+            waiting = "sign-in"
+        return waiting if waiting in OPENING else "service"
 
     def snapshot(self, policy):
         return self.native("snapshot", policy=policy)
@@ -1142,6 +1161,12 @@ def serve_connection(connection, service, config, *, peer=peer_uid):
             asked = (service.record is None and config["policy"]["mode"] != "picker"
                      and service.adapter.ask_permissions())
             emit({"challenge": request["challenge"], "asked": asked})
+        elif request.get("operation") == "open":
+            if not token(request.get("challenge")):
+                raise Refused("invalid-request")
+            if service.record is not None or config["policy"]["mode"] != "ui":
+                raise Refused("invalid-request")
+            emit({"challenge": request["challenge"], "waiting": service.adapter.open_target()})
         elif "desktop" in request:
             connection.settimeout(2)
             service.work(request, emit, disconnected)

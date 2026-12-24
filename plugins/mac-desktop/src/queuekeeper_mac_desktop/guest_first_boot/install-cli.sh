@@ -337,7 +337,7 @@ def desktop_password():
             value = stream.read(64)
     except (OSError, ValueError):
         value = ""
-    if not re.fullmatch("[a-z]{4}(-[a-z]{4}){3}\\n", value):
+    if not re.fullmatch("[a-z]{4}(-[a-z]{4}){1,3}\\n", value):
         raise RuntimeError("The generated guest-only qk-test password is unavailable; restore a new candidate")
     return value.strip().encode()
 

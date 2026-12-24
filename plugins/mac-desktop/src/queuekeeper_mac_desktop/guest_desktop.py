@@ -107,7 +107,7 @@ class Desktop:
             raise PermissionPrompt(reply['prompt'], self.mode == 'picker')
         if restoring: return reply
         require(reply, held=True, exclusive=True, active=True, unlocked=True, awake=True, virtual=True,
-                displayAssertion=True, guarded=True, notificationsSuppressed=True, uninterrupted=True,
+                displayAssertion=True, guarded=True, notificationsAbsent=True, uninterrupted=True,
                 uid=self.policy['uid'], consoleUid=self.policy['uid'], dedicated=True, standard=True,
                 width=self.policy['width'], height=self.policy['height'], runnerSha256=self.recipe['runnerSha256'],
                 runnerPath=self.recipe['runnerPath'], context='console', grants=self.recipe['guiGrants'])
@@ -202,7 +202,7 @@ print(json.dumps(dict(challenge=request['challenge'], attempt=request['attempt']
             require(reply, fixtureAbsent=True)
             if self.mode == 'books':
                 require(reply, library={'source': 'Books', 'signedIn': False, 'iCloudSync': False, 'items': []})
-        require(reply, quiescent=True, voiceRestored=True, notificationsRestored=True,
+        require(reply, quiescent=True, voiceRestored=True,
                 focusRestored=True, assertionReleased=True, released=True, remaining=[], unrelatedChanges=False)
         if self.original_voice is not None: require(reply, voiceOver=self.original_voice)
         self.restored = True
@@ -236,7 +236,7 @@ def signed_reply(recipe, reply):
     except (TypeError, ValueError):
         raise ValueError("guest desktop reply was not authenticated") from None
     if reply.get("error") is not None:
-        reasons = {"native-notifications": "notification suppression could not be independently verified",
+        reasons = {"native-notifications": "macOS is showing a notification or a question in the guest",
                    "login-identity-changed": "dedicated login differs from the protected broker checkpoint",
                    "native-consent": "Documents consent could not be independently verified",
                    "native-library": "Books account, sync and library state could not be verified",

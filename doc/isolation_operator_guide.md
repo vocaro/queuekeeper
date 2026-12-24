@@ -773,7 +773,9 @@ read-only bootstrap share. Its desktop variant pins both service files in
 addition to the tools and installs the protected broker with the approved
 Python executable after authenticating the standard account. Queuekeeper
 generates the `qk-test` password and the replacement `qk-admin` password for each candidate,
-so there is none to choose. It passes them to the installer in private files in the bootstrap
+so there is none to choose. Each has eight letters, which is enough for a guest with no network;
+for a longer one, write up to four groups such as `abcd-efgh-jkmn-pqrs` to the files named below,
+with mode 0600, before the first boot. It passes them to the installer in private files in the bootstrap
 share, which is removed after the boot, and keeps copies for you in
 `tart-baselines/CANDIDATE.desktop-password` and `tart-baselines/CANDIDATE.admin-password`
 in the receiving Mac's Queuekeeper settings folder, readable only by your account. No
@@ -840,23 +842,20 @@ own files. If the journal is unresolved or the artifact identity has changed,
 retain the evidence and use the managed candidate recovery or disposal path.
 Never invoke either command on the parent Mac.
 
-For the authorized `ui` pilot, the target must already be frontmost in the
-dedicated unlocked login. Prepare Do Not Disturb through the normal guest
-System Settings UI with no allowed people or apps, no calls, repeated calls
-or time-sensitive exceptions, and intelligent breakthrough disabled where
-present. Leave its detail pane open behind the target. The console helper
-accepts only independently observed active Do Not Disturb and explicit
-exception values on a recognized Accessibility layout. Focus status alone
-does not establish suppression; unsupported layouts refuse before mutation.
+For the authorized `ui` pilot, each disposable clone signs in `qk-test`, and Queuekeeper opens the
+target app and brings it to the front before a test, waiting up to two minutes. If it cannot, the
+refusal says what the guest's screen still waited for. The app must show exactly one window.
+Do Not Disturb is not needed: the guest has no network and no personal account, and a notification
+or system question seen anywhere on its screen ends the test without a verdict, so that the test
+has to be run again. The screen is checked several times a second, so a shorter flash can be missed.
 The helper monitors target activation, login, sleep, screen lock, display
 reconfiguration and window visibility, creates and verifies its display
 assertion, sends an actual non-interacting Automation query, checks the
 Accessibility window and verifies advancing ScreenCaptureKit frames from the
 visible display throughout the guarded lease. A blank or stalled interval, an
 unavailable permission, or a visible system prompt causes refusal even if a
-later frame or focus check succeeds. It restores original voice and focus when independently safe,
-checks that the preconfigured notification state stayed intact and releases
-only its own display assertion. Any prompt or guard loss gives no verdict.
+later frame or focus check succeeds. It restores original voice and focus when independently safe
+and releases only its own display assertion. Any prompt or guard loss gives no verdict.
 
 Books and pre-consent picker profiles currently refuse before native mutation.
 The protected Books diagnostic may show a scoped sign-in or sign-out menu

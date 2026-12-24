@@ -21,21 +21,6 @@ precondition(fence.intact)
 fence.activated(78)
 fence.activated(77)
 precondition(!fence.intact)
-let settings = [
-    AXFact(role: "AXHeading", title: "Do Not Disturb", value: "", detail: ""),
-    AXFact(role: "AXButton", title: "Allowed People", value: "None", detail: ""),
-    AXFact(role: "AXButton", title: "Allowed Apps", value: "None", detail: ""),
-    AXFact(role: "AXPopUpButton", title: "Allow Calls From", value: "No One", detail: ""),
-    AXFact(role: "AXCheckBox", title: "Allow Repeated Calls", value: "0", detail: ""),
-    AXFact(role: "AXCheckBox", title: "Time Sensitive Notifications", value: "0", detail: ""),
-    AXFact(role: "AXCheckBox", title: "Intelligent Breakthrough & Silencing", value: "0", detail: "")
-]
-let active = AXFact(role: "AXMenuBarItem", title: "Focus", value: "Do Not Disturb", detail: "Focus: Do Not Disturb, On")
-precondition(dndConfirmed(settings: settings, control: [active], needsIntelligent: true))
-precondition(!dndConfirmed(settings: Array(settings.dropLast()), control: [active], needsIntelligent: true))
-precondition(!dndConfirmed(settings: settings, control: [], needsIntelligent: false))
-let wrong = AXFact(role: "AXButton", title: "Allowed Apps", value: "One app", detail: "")
-precondition(!dndConfirmed(settings: settings + [wrong], control: [active], needsIntelligent: false))
 func row(_ pid: pid_t, _ number: CGWindowID, _ rect: CGRect) -> [String: Any] {
     [kCGWindowOwnerPID as String: pid, kCGWindowNumber as String: number,
      kCGWindowLayer as String: 0, kCGWindowAlpha as String: 1.0,
@@ -49,6 +34,14 @@ precondition(visibleWindow([row(78, 10, bounds), original], pid: 77, display: di
 var prompt = row(78, 10, CGRect(x: 850, y: 100, width: 200, height: 100))
 prompt[kCGWindowOwnerName as String] = "SecurityAgent"
 precondition(visibleWindow([original, prompt], pid: 77, display: display) == nil)
+prompt[kCGWindowLayer as String] = 23
+prompt[kCGWindowOwnerName as String] = "Notification Center"
+precondition(systemWindow([original, prompt]))
+prompt[kCGWindowOwnerName as String] = "Mitteilungszentrale"
+precondition(visibleWindow([prompt, original], pid: 77, display: display, program: { _ in "NotificationCenter" }) == nil)
+precondition(visibleWindow([prompt, original], pid: 77, display: display, program: { _ in "Dock" })?.number == 9)
+prompt[kCGWindowLayer as String] = -2147483601
+precondition(!systemWindow([original, prompt], except: 77, program: { _ in "NotificationCenter" }))
 precondition(visibleWindow([original, row(77, 11, CGRect(x: 800, y: 100, width: 100, height: 100))],
                            pid: 77, display: display) == nil)
 precondition(booksAccountIndicator(["Sign In…", "View My Account"]) == "sign-in-shown")
