@@ -342,6 +342,7 @@ def _slot(purpose, *, timeout, expected, record, poll, ready, said, again, acqui
     acquired = False
     try:
         while True:
+            resources.leave_if_asked()
             entry = record.entry(reservations.FOREGROUND)
             if processes.requested() is not None:
                 raise processes.Interrupted(processes.requested(), f"while waiting for {offload_host.mac_name()}'s foreground")

@@ -1,6 +1,7 @@
 """RemoteWithdrawalTests, one of the integration.test_remote modules (vocaro/queuekeeper#631). Withdrawing a
 dispatch's request from another Mac's admission queue."""
 import contextlib
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import host_isolation
 from test_support import apple_host
 from host_isolation import stretched
 from test_support import farm as farm_fixture
-from test_support.remote_farm import RemoteCase, BANNER, DROPPER, PHONE, Watches, commit_all, free_wait
+from test_support.remote_farm import RemoteCase, BANNER, DROPPER, PHONE, Watches, commit_all, free_wait, without_toolkit
 
 # Shard these individually, as the fake-farm dispatch tests of test_remote are: together their real Queuekeeper runs
 # can bound the suite.
@@ -28,13 +29,15 @@ class RemoteWithdrawalTests(RemoteCase):
     """Withdrawing a dispatch's request from another Mac's admission queue."""
 
     @contextlib.contextmanager
-    def dispatched_admit(self, *command, leased=False):
+    def dispatched_admit(self, *command, leased=False, provision=None):
         """`qk remote admit -- COMMAND` from a dispatcher process of its own, in this test's session, with the project's
-        provision lane left out so that only the command asks the other Mac for admission, and its dispatch id once
-        the dispatcher has recorded it. The dispatcher is stopped, and the run it sent, at the block's end."""
+        provision lane left out, or as given, so that only the command asks the other Mac for admission, and its
+        dispatch id once the dispatcher has recorded it. The dispatcher is stopped, and the run it sent, at the block's
+        end."""
         settings = self.project / "queuekeeper.json"
         project = json.loads(settings.read_text())
         project["lanes"].pop("provision", None)
+        if provision is not None: project["lanes"]["provision"] = provision
         settings.write_text(json.dumps(project))
         log = Path(self.temp.name) / "withdraw-dispatch.log"
         with log.open("w") as output:
@@ -101,15 +104,163 @@ class RemoteWithdrawalTests(RemoteCase):
             self.assertNotIn("work ran", log.read_text())
             self.wait_for(lambda: not self.waiting_there(), "the request still waits there")
 
-    def test_pausing_the_mac_leaves_a_dispatch_that_already_runs_there_alone(self):
+    def left_to_run(self, leased=False):
         marker = Path(self.temp.name) / "running"
         command = (f"import pathlib, time; pathlib.Path({str(marker)!r}).touch(); time.sleep({remote.PAUSE_LOOK * 2}); "
                    "print('work ran')")
-        with self.dispatched_admit(sys.executable, "-c", command) as (dispatcher, _journal, log):
+        with self.dispatched_admit(sys.executable, "-c", command, leased=leased) as (dispatcher, _journal, log):
             self.wait_for(marker.exists, "the command never started")
             farm.pause("fake", "going away")
             self.assertEqual(dispatcher.wait(timeout=stretched(120)), 0, log.read_text())
             self.assertIn("work ran", log.read_text())
+
+    def test_pausing_the_mac_leaves_a_dispatch_that_already_runs_there_alone(self):
+        self.left_to_run()
+
+    def test_pausing_the_mac_leaves_a_leased_dispatch_that_already_runs_there_alone(self):
+        self.hold()
+        self.left_to_run(leased=True)
+
+    def test_pausing_the_mac_takes_back_a_dispatch_whose_provision_lane_printed_something(self):
+        # The provision lane asks for no admission, as the Mac is busy, and its output is not the work's.
+        provision = {"command": [sys.executable, "-c", "print('provisioned here')"], "resource": "self"}
+        with self.busy_mac(kind="--whole-host"), \
+                self.dispatched_admit(sys.executable, "-c", "print('work ran')",
+                                      provision=provision) as (dispatcher, _journal, log):
+            self.wait_for(self.waiting_there, "the request never waited there")
+            farm.pause("fake", "going away")
+            self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+            self.assertIn("not run: fake is paused (going away", log.read_text())
+            self.assertNotIn("work ran", log.read_text())
+
+    def test_a_mac_paused_while_the_commits_are_sent_has_the_work_taken_back(self):
+        send = remote.send
+        def paused_meanwhile(*arguments, **options):
+            if not farm.resting(): farm.pause("fake", "going away")
+            return send(*arguments, **options)
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        project["lanes"].pop("provision", None)
+        settings.write_text(json.dumps(project))
+        with self.busy_mac(kind="--whole-host"), patch.object(remote, "PAUSE_LOOK", 0.2), \
+                patch.object(remote, "send", side_effect=paused_meanwhile):
+            status, output, error = self.qk("remote", "admit", "--timeout", str(stretched(60)), "--", sys.executable,
+                                            "-c", "print('work ran')")
+        self.assertEqual(status, resources.BUSY, output + error)
+        self.assertIn("not run: fake is paused (going away", error)
+        self.assertNotIn("work ran", output)
+
+    def test_pausing_the_mac_ends_a_waiting_leased_dispatch_whose_session_keeps_the_device(self):
+        self.hold()
+        # A queue's gate is no session that could withdraw the run by hand, and the pause ends its wait all the same.
+        for environment in ({}, {remote.QUEUE_GATE: "1"}):
+            with self.subTest(environment=environment), patch.dict(os.environ, environment), \
+                    self.busy_mac(kind="--whole-host"):
+                command = [str(self.toolkit / "bin/qk"), "--project", str(self.project), "remote", "admit", "--timeout",
+                           str(stretched(120)), "--device", "iPhone", "--device-owner", "session-a", "--",
+                           sys.executable, "-c", "print('work ran')"]
+                log = Path(self.temp.name) / "leased-pause.log"
+                with log.open("w") as output:
+                    dispatcher = subprocess.Popen([sys.executable, *command], stdout=output, stderr=subprocess.STDOUT)
+                try:
+                    self.wait_for(lambda: self.waiting_there() or dispatcher.poll() is not None,
+                                  "the leased request never waited there")
+                    self.assertTrue(devices.running(devices.Record(self.record_here).entry("iPhone")), log.read_text())
+                    farm.pause("fake", "going away")
+                    self.assertEqual(dispatcher.wait(timeout=stretched(120)), resources.BUSY, log.read_text())
+                finally:
+                    if dispatcher.poll() is None: dispatcher.terminate()
+                    dispatcher.wait(timeout=stretched(120))
+                    farm.resume("fake")
+                self.assertIn("not run: fake is paused (going away", log.read_text())
+                self.assertIn("iPhone stays reserved for this session", log.read_text())
+                self.assertNotIn("work ran", log.read_text())
+                self.wait_for(lambda: not self.waiting_there(), "the request still waits there")
+                entry = devices.Record(self.record_here).entry("iPhone")
+                self.assertEqual((entry["ownerChatID"], entry["state"]), ("session-a", "reserved"))
+                self.assertFalse(devices.running(entry))
+                self.assertIn("Paused: fake is paused", entry["run"]["outcome"])
+
+    def screen_holder(self, record):
+        """Another run's hold of the other Mac's screen, and what releases it."""
+        old = record.entry(devices.FOREGROUND) or {}
+        held = record.reserve(devices.FOREGROUND, owner="other foreground run", revision=old.get("revision", 0),
+                              purpose="fixture holder",
+                              release_by=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        return held, lambda: record.release(devices.FOREGROUND, owner="other foreground run", revision=held["revision"],
+                                            outcome="fixture done", restoration="fixture checked", frontmost="restored")
+
+    def test_pausing_the_mac_moves_a_lane_that_waits_for_its_screen_or_ends_it(self):
+        record = self.stand_in_foreground()
+        line = lambda: devices.waiting(record.load(), devices.FOREGROUND)
+        settings = self.project / "queuekeeper.json"
+        project = json.loads(settings.read_text())
+        project["lanes"].pop("provision", None)
+        project["lanes"]["screen"]["command"] = [sys.executable, "-c", "print('work', 'ran')"]
+        settings.write_text(json.dumps(project))
+        # Both names reach the one stand-in Mac, whose screen a run of the lane sent to the second then waits for.
+        for macs in (("fake", "second"), ("fake",)):
+            with self.subTest(macs=macs), farm_fixture.only(*macs), patch.dict(os.environ, {"FAKE_ALIASES": "second"}):
+                held, release = self.screen_holder(record)
+                process, log = self.slot_dispatcher("run", "screen")
+                self.await_condition(process, log, lambda: bool(line()))
+                waiter = line()[0]["owner"]
+                farm.pause("fake", "going away")
+                if len(macs) > 1:
+                    self.await_condition(process, log, lambda: bool(line()) and line()[0]["owner"] != waiter)
+                    self.assertIn("screen looks for another Mac: fake is paused (going away", log.read_text())
+                    self.assertNotIn("work ran", log.read_text())
+                    self.assertEqual(record.entry(devices.FOREGROUND), held)
+                    release()
+                    self.assertEqual(process.wait(stretched(120)), 0, log.read_text())
+                    self.assertIn("so it runs on second", log.read_text())
+                else:
+                    self.assertEqual(process.wait(stretched(120)), resources.BUSY, log.read_text())
+                    self.assertIn("not run: fake is paused (going away", log.read_text())
+                    self.assertNotIn("work ran", log.read_text())
+                    # The holder keeps the screen, and nobody is left in line for it.
+                    self.assertEqual(record.entry(devices.FOREGROUND), held)
+                    release()
+                self.assertEqual(line(), [])
+
+    @without_toolkit
+    def test_only_a_run_that_takes_up_the_question_is_withdrawn_from_its_wait_for_the_screen(self):
+        dispatch = "20260101T000000Z-1-abcdef01"
+        asked = offload_host.dispatch_withdrawal_path(dispatch).with_suffix(".asked")
+        running = type("Step", (), {"poll": lambda self: None})()
+        with patch.dict(os.environ, {"QUEUEKEEPER_WITHDRAW_DISPATCH": dispatch}):
+            resources.leave_if_asked()
+            # A run that waits for no screen never looks: the question is taken back, and a later look finds none.
+            with patch.object(offload_host, "SCREEN_WITHDRAW_SECONDS", 0.1):
+                offload_host.screen_withdrawal(dispatch, running)
+            self.assertFalse(asked.exists())
+            resources.leave_if_asked()
+            self.assertIsNone(offload_host.dispatch_withdrawal(dispatch))
+            # Another dispatch's question is not this run's.
+            asked.touch()
+            with patch.dict(os.environ, {"QUEUEKEEPER_WITHDRAW_DISPATCH": "20260101T000000Z-1-abcdef02"}):
+                resources.leave_if_asked()
+            with self.assertRaisesRegex(resources.Withdrawn, "while it waited for the screen"):
+                resources.leave_if_asked()
+        self.assertFalse(asked.exists())
+        self.assertEqual(offload_host.dispatch_withdrawal(dispatch)["dispatch"], dispatch)
+
+    @without_toolkit
+    def test_exclusive_work_is_offered_no_more_to_a_mac_paused_between_its_offers(self):
+        command = ("remote", "admit", "--exclusive", "--", "true")
+        def busy_then_paused(*arguments, **options):
+            farm.pause("fake", "going away")
+            raise remote.Busy("a slot is in use")
+        with patch.object(remote, "OVERFLOW_WAIT", 0.01), patch.object(remote, "EXCLUSIVE_PARK_SECONDS", 1):
+            with patch.object(remote, "execute", side_effect=busy_then_paused) as execute:
+                status, _output, error = self.qk(*command)
+            self.assertEqual((status, execute.call_count), (resources.BUSY, 1), error)
+            self.assertIn("not run: fake is paused (going away", error)
+            self.assertNotRegex(error, "waits to start on fake .*fake is paused")
+            # Sent by name to a Mac already paused, it goes on being offered there.
+            with patch.object(remote, "execute", side_effect=[remote.Busy("a slot is in use"), 0]) as execute:
+                status, _output, error = self.qk(*command[:2], "--host", "fake", *command[2:])
+            self.assertEqual((status, execute.call_count), (0, 2), error)
 
     def test_a_leased_dispatch_can_be_withdrawn_and_its_receipt_recovered_without_a_journal(self):
         self.hold()

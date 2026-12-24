@@ -286,6 +286,9 @@ DISPATCH_CONTROLS = "dispatch-controls"
 # seconds the withdrawal waits for that answer, and the seconds its `qk admissions withdraw` here may take.
 WITHDRAW_FILE, WITHDRAWN_FILE, WITHDRAW_SECONDS, WITHDRAW_COMMAND_SECONDS = "withdraw", "withdrawn", 50, 40
 DISPATCH_WITHDRAWALS = "dispatch-withdrawals"
+# Seconds a withdrawal that finds no request in this Mac's queue gives a run waiting for the screen to answer it
+# (screen_withdrawal), more than the 10 the foreground's wait leaves between two looks.
+SCREEN_WITHDRAW_SECONDS = 15
 DISPATCH_ID = r"[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{8}"
 # Seconds an uncollected journal stays: past any run's bound, for a dispatcher that never came back.
 JOURNAL_KEPT = 7 * 24 * 60 * 60
@@ -443,6 +446,7 @@ class DispatchControl:
                               "dispatched run's request: " + (done.stderr.strip().splitlines() or ["no reply"])[-1][:200]}
             except (OSError, subprocess.SubprocessError) as error:
                 outcome = {"withdraw": "unanswered", "message": str(error)}
+            if outcome["withdraw"] == "none": screen_withdrawal(self.directory.name, step)
         # The durable receipt is the successful answer, even if this helper lost the subprocess's reply.
         # Only a nonterminal (or legacy) answer needs the transient file beside the journal.
         try:
@@ -560,6 +564,35 @@ def dispatch_withdrawal_path(dispatch):
     if not isinstance(dispatch, str) or not re.fullmatch(DISPATCH_ID, dispatch):
         raise ValueError("invalid withdrawal dispatch id")
     return admission_directory() / DISPATCH_WITHDRAWALS / f"{dispatch}.json"
+
+
+def screen_withdrawal(dispatch, step):
+    """Ask the dispatch's run, whose process is step, to stop waiting for this Mac's screen, where it holds no request
+    in the admission queue. The run alone decides, before it next tries to claim the screen: it takes the question
+    away and publishes the dispatch's receipt (resources.leave_if_asked). A run that waits for no screen leaves the
+    question, which is then taken back here. Whichever removes the file has decided, so no run both starts and is
+    withdrawn."""
+    asked = dispatch_withdrawal_path(dispatch).with_suffix(".asked")
+    try:
+        asked.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        asked.touch()
+    except OSError:
+        return
+    limit = time.monotonic() + SCREEN_WITHDRAW_SECONDS
+    while asked.exists() and step.poll() is None and time.monotonic() < limit: time.sleep(0.2)
+    try:
+        asked.unlink()
+        return
+    except OSError:
+        pass
+    # The run took it: its receipt follows at once.
+    limit = time.monotonic() + WATCH_SECONDS
+    while time.monotonic() < limit:
+        try:
+            if dispatch_withdrawal(dispatch) is not None: return
+        except (OSError, ValueError):
+            return
+        time.sleep(0.1)
 
 
 def dispatch_withdrawal(dispatch):
@@ -6624,6 +6657,8 @@ def main(plan):
             if stage == "work" and plan.get("queueGate"):
                 work_environment = {**work_environment, "QUEUEKEEPER_QUEUE_GATE": "1"}
             member_logs = back if stage == "work" and returns and plan.get("memberStages") else None
+            # What came before this was the provision lane's (remote.Frames.before_work).
+            if stage == "work": emit(b"G", b"")
             result.update(stage=stage, exitStatus=step(command, directory, work_environment, lock, log, wait,
                                                        stage == "work", launches, member_logs))
             timed(stage, began)
