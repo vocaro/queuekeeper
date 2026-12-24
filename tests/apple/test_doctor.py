@@ -4,12 +4,40 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import host_isolation
 from queuekeeper import config
 from queuekeeper_apple import doctor
 
 QK = ["python3", "scripts/qk", "simulator-tests", "--scheme", "Example", "--runtime", "iOS-27-0"]
 PHONE, PAD = ["--device", "iPhone-17-Pro"], ["--device=iPad-Air-13-inch-M4"]
+
+
+class UndeletedSimulators(unittest.TestCase):
+    def test_a_member_or_template_whose_deletion_failed_is_warned_of_while_simctl_lists_it(self):
+        # vocaro/queuekeeper#669
+        member, template, gone = (f"{digit * 8}-2222-3333-4444-555555555555" for digit in "123")
+        failed = lambda udid: {"device": udid, "state": "released", "deletionFailed": {
+            "at": "2026-12-24T10:21:47+00:00", "count": 3, "error": "Operation not permitted", "refused": True}}
+        names = {"Example Phone 2": member, "Example Phone template (iOS-27-2)": template, "Example Phone 3": gone}
+        listing = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+            {"udid": udid, "name": name, "dataPathSize": 2 * 1024 ** 3} for name, udid in names.items() if udid != gone]}}
+        record = {"devices": {name: failed(udid) for name, udid in names.items()}}
+        calls = []
+        def simctl(*arguments, timeout=600):
+            calls.append(arguments)
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(listing), "")
+        with mock.patch.object(doctor.simulator_pool, "simctl", simctl), \
+                mock.patch.object(doctor.device_record.Record, "load", lambda _record: record):
+            found = doctor.undeleted_simulators({"simulatorPool": "Example"})
+            self.assertEqual(len(found), 2, found)
+            for text, udid in zip(found, (member, template)):
+                for part in (udid, "deletion failed 3 times", "it occupies 2.0 GiB", f"--pool Example prune {udid}`"):
+                    self.assertIn(part, text)
+            self.assertEqual(doctor.undeleted_simulators({}), [])
+            calls.clear()
+            record = {"devices": {"Example Phone 2": {"device": member, "state": "released"}}}
+            self.assertEqual((doctor.undeleted_simulators({"simulatorPool": "Example"}), calls), ([], []))
 
 
 class TwoIdiomLanes(unittest.TestCase):

@@ -10,6 +10,7 @@ import sys
 
 from queuekeeper import disk, plugins, remote
 from queuekeeper.config import qk_said
+from queuekeeper_mobile import devices as device_record
 from . import disk as apple_disk, host_hooks
 from .simulators import pool as simulator_pool, runtime_host, runtimes as simulator_runtimes
 
@@ -140,6 +141,24 @@ def default_simulators(config):
     return [f"{len(found)} of Xcode's default simulators exist on this Mac: {shown}. A script or Xcode run that "
             "picks a device by name or `booted` installs on one instead of a pool member; `qk doctor` deletes each "
             "one that is shut down and unused, and `qk disk` says why it kept these"]
+
+
+def undeleted_simulators(config):
+    """A warning of each member and template of the project's pool on this Mac whose deletion failed, with what it
+    occupies and the command that tries again (vocaro/queuekeeper#669). It deletes nothing."""
+    pool = config.get("simulatorPool")
+    if not pool: return []
+    try:
+        record = device_record.Record().load()
+        # Without a failure on record there is nothing to look up in simctl.
+        if not any(isinstance(entry, dict) and entry.get(simulator_pool.DELETION_FAILED)
+                   for entry in record.get("devices", {}).values()): return []
+        result = simulator_pool.simctl("list", "devices", "-j", timeout=120)
+        found = simulator_pool.undeleted(pool, json.loads(result.stdout), record) if result.returncode == 0 else []
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, AttributeError):
+        return []
+    return [f"the {pool} pool's {device.name} ({device.udid}) could not be deleted and stays on this Mac: "
+            f"{simulator_pool.deletion_said(pool, device, failed)}" for device, failed in found]
 
 
 def idioms(command):
@@ -288,7 +307,7 @@ def wait_helper_warnings(root, config=None, shown=5):
 
 
 def simulator_warnings(root, config):
-    return (default_simulators(config) + idiom_warnings(config) + dimension_warnings(config)
+    return (default_simulators(config) + undeleted_simulators(config) + idiom_warnings(config) + dimension_warnings(config)
             + wait_helper_warnings(root, config))
 
 
