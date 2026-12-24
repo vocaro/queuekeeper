@@ -23,7 +23,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from queuekeeper import config as configuration, plugins
+from queuekeeper import command_list, config as configuration, plugins
 from queuekeeper.lane_results import UNMEASURED
 from queuekeeper.parallel import RESULTS_VARIABLE
 from . import batch, editor, host, licensing, project as projects, results as results_kept, settings
@@ -379,7 +379,5 @@ def register():
     """Add the command to the core."""
     # The batch run is heavy work, so one started outside an admission is admitted first (cli.bare_runner).
     plugins.RUNNERS.add(("unity", "test"))
-    plugins.COMMANDS["unity"] = (
-        "run a Unity project's editor unattended: qk unity test runs its tests in a batch editor, qk "
-        "unity closed -- COMMAND runs COMMAND with its editor closed and opens it again, and qk unity open "
-        "opens a linked worktree's editor once; -h for the rest", main)
+    plugins.COMMAND_HEADINGS.update({"unity": command_list.TEST})
+    plugins.COMMANDS["unity"] = ("test a Unity project, and open or close its editor", main)

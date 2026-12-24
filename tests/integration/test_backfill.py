@@ -89,7 +89,7 @@ class GateBlocking(unittest.TestCase):
             for path, lines in [(here, entries), (there, peers)]:
                 path.write_text("".join(json.dumps(r, default=datetime.isoformat) + "\n" for r in lines))
             with patch("sys.stdout", new_callable=StringIO) as output:
-                self.assertEqual(cli.main(["admissions", "--wait-breakdown", "--there", str(there), str(here)]), 0)
+                self.assertEqual(cli.main(["admissions", "log", "--wait-breakdown", "--there", str(there), str(here)]), 0)
             self.assertIn("1 (38s in all", output.getvalue())
 
     def test_live_report_asks_only_about_gates_in_the_period_without_a_local_endpoint(self):

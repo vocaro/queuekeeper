@@ -1,4 +1,4 @@
-"""What `qk admissions` and `qk admissions usage` say of synthetic logs and capacity readings (vocaro/queuekeeper#628).
+"""What `qk admissions log` and `qk admissions usage` say of synthetic logs and capacity readings (vocaro/queuekeeper#628).
 
 The expected text is what the reporting functions printed before they moved to queuekeeper.admission_reporting.
 Every calculation runs with locks, processes, threads and sockets refused."""

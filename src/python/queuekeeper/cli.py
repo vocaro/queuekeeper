@@ -19,7 +19,7 @@ import threading
 import time
 import traceback
 
-from . import lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_record, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
+from . import command_list, lane_width, pins, __version__, agent_hooks, agent_setup, budgets, checkout, count_history, disk, docs, plugins, farm, gate_reuse, git_hooks, git_state, host_health, host_readings, lane_coverage, lane_record, lane_report, lane_results, lane_timing, lane_wait, merge_queue, offload_host, \
     direct_status, launcher_patch, parallel, pre_push, preflight, processes, progress, remote, resources, run_progress, sandbox, shims, function_map, trial, wait_history
 from .config import lane_width as config_lane_width, FILE as CONFIG_FILE, PROJECT_CHECKOUT_VARIABLE, PROVISION, TOOLKIT_ROOT, admission as admission_of, release_shortfall, exclusive_refusal, launched, load_project_plugins, lane_to_run, load, parse as parse_configuration, qk_said, \
     source_identity, lane_devices, unrun_carry_checks, project_checkout, \
@@ -1729,6 +1729,8 @@ def main(argv=None):
     # fails to load never stops a session, and a hook that runs before each command starts fast (agent_hooks).
     first = 2 if words[:1] == ["--project"] else 1 if words[:1] and words[0].startswith("--project=") else 0
     project = words[1] if first == 2 else words[0].split("=", 1)[1] if first == 1 else None
+    # `qk help COMMAND` is `qk COMMAND --help`.
+    if words[first:first + 1] == ["help"]: words = argv = [*words[:first], *words[first + 1:], "--help"]
     if os.environ.get(isolated_execution.GUEST):
         try:
             isolated_execution.guest_nested(Path(project or ".").resolve(), words[first] if len(words) > first else "")
@@ -1957,7 +1959,7 @@ print(json.dumps(sorted({*plugins.COMMANDS, *plugins.PARSED_COMMANDS})))
 def every_feature_command():
     """The names of the commands that every plugin of this checkout and every visibility feature add, whether or not
     the project loads it or its owner turned it on, as the docs check takes them: a guide tells a reader to type
-    `qk serve` before the dashboard is on (vocaro/queuekeeper#39). None of them when they cannot be read."""
+    `qk dashboard` before the dashboard is on (vocaro/queuekeeper#39). None of them when they cannot be read."""
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
     try:
         listed = subprocess.run([sys.executable, "-c", EVERY_COMMAND], capture_output=True, text=True, timeout=60,
@@ -2056,10 +2058,11 @@ def check_isolation(root, args):
 def perform(argv, report, *, start_project=None):
     """Run the command argv names. A command that selects lanes defers project startup until it checks isolation."""
     if start_project is None: visibility.load()
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = command_list.Parser(prog="qk", description=__doc__)
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--version", action="version", version=__version__)
-    commands = parser.add_subparsers(dest="action", required=True)
+    commands = parser.add_subparsers(dest="action", required=True, metavar="COMMAND", parser_class=argparse.ArgumentParser)
+    commands.add_parser("help")  # main turns it into --help
     doctor = commands.add_parser("doctor", epilog="For an isolation registration: qk doctor --isolation "
         "--host HOST --profile PROFILE [--check-only | --probe | --repair] [--json]")
     doctor.add_argument("--json", action="store_true", help="print structured findings (the default)")
@@ -2068,15 +2071,15 @@ def perform(argv, report, *, start_project=None):
     doctor_mode.add_argument("--hooks", action="store_true", help="check and repair core.hooksPath alone, as a session-start "
         "hook asks: one line for each finding, each beginning repaired or warning, or one beginning fine; exit 0 "
         "unless a warning is left")
-    commands.add_parser("launcher-patch", help=launcher_patch.HELP)
-    hook = commands.add_parser("pre-push", help="a pre-push hook: run the lanes the project names for the paths a push "
+    commands.add_parser("launcher-patch")
+    hook = commands.add_parser("pre-push", description="a pre-push hook: run the lanes the project names for the paths a push "
         "changes, the docs lanes for a docs-only push, queue.lanes or gate for any other and none for a push that "
         "changes no path, and refuse the push "
         f"when one fails or is unmeasured; a project's hook is `exec {qk_said('pre-push')} \"$@\"`")
     hook.add_argument("remote", nargs="*", help="the remote's name and URL, as Git gives a pre-push hook")
     run = commands.add_parser("run", usage="%(prog)s [-h] [--isolation KIND:PROFILE[:MODE[:SYSTEM-KEYCHAIN]]] [--expect N] [--repeat N [--erase|--template] [--only TEST]] "
         "lane [-- ARGUMENTS ...]\n       %(prog)s --status lane [--run-id ID]",
-        help="run a configured lane, admitting a heavy or exclusive one, on the Mac that has spare capacity for "
+        description="run a configured lane, admitting a heavy or exclusive one, on the Mac that has spare capacity for "
         "it now and the most headroom under its own CPU limit, this Mac or one of the farm's, unless "
         "the lane says why it stays on this Mac: qk run LANE [-- ARGUMENTS], which appends the arguments, such as "
         "a test filter, to the lane's command")
@@ -2126,14 +2129,11 @@ def perform(argv, report, *, start_project=None):
     run.add_argument("lane")
     if start_project is None:
         # Listed for help only: main passes everything after these to their own parsers.
-        for name, (described, _) in plugins.COMMANDS.items(): commands.add_parser(name, help=described)
+        for name, (described, _) in plugins.COMMANDS.items(): commands.add_parser(name)
         for name, (described, add_arguments, _, _) in plugins.PARSED_COMMANDS.items():
-            add_arguments(commands.add_parser(name, help=described))
-    commands.add_parser("unittest", help="run a unittest suite's modules in processes of their own, side by side: "
-        "qk unittest [-s START] [-p PATTERN] [-j JOBS] [-k PATTERN] [-v] [NAME ...]; qk unittest -h for the rest. "
-        "Started outside an admission it is admitted and placed first, as qk admit would run it; --unadmitted "
-        "runs it with none, on this Mac")
-    test_count = commands.add_parser("test-count", help="record a reviewed correction to a group member's test "
+            add_arguments(commands.add_parser(name, description=described))
+    commands.add_parser("unittest")
+    test_count = commands.add_parser("test-count", description="record a reviewed correction to a group member's test "
                                      "count, or retire a baseline shown to be inflated")
     operations = test_count.add_subparsers(dest="operation", required=True)
     retirement = operations.add_parser(
@@ -2153,15 +2153,10 @@ def perform(argv, report, *, start_project=None):
     correction.add_argument("--mac", required=True, help="execution Mac name as written in both receipts")
     correction.add_argument("--reason", required=True, help="reviewed reason and evidence reference")
     correction.add_argument("--dry-run", action="store_true", help="validate and show the correction without recording it")
-    commands.add_parser("timing", help="show lane timing baselines and retained runs, exclude a run from timeout "
-        "advice, or mark a lane's history stale after its work changes: qk timing --help")
-    commands.add_parser("pr", help="check a GitHub pull request on the owner's Macs: qk pr check [NUMBER] "
-        "[--lane LANE ...] runs each lane, gate by default, on the pull request merged with its base and posts "
-        "queuekeeper/LANE commit statuses on its head that a ruleset can require")
-    commands.add_parser("progress", help="say how far each long run started here has got, from another shell: qk "
-        "unittest's processes finished, failed and running, and when it last moved, or an admitted runner's output; "
-        "qk progress [--all] [RUN ...]")
-    admission =commands.add_parser("admit", help="run any other heavy command (a build, swift test, xcodebuild "
+    commands.add_parser("timing")
+    commands.add_parser("pr")
+    commands.add_parser("progress")
+    admission =commands.add_parser("admit", description="run any other heavy command (a build, swift test, xcodebuild "
         "test, a simulator run, a gate suite) through heavy-work admission on the Mac that has spare capacity for "
         "it and the most headroom, as qk run places a lane: qk admit -- COMMAND (not qk admit status: see qk admissions now); what it changes in the "
         "checkout's files that Git does not ignore comes back and is applied here, while its build products stay "
@@ -2209,28 +2204,20 @@ def perform(argv, report, *, start_project=None):
         "command's output to stderr")
     admission.add_argument("command", nargs=argparse.REMAINDER, help="the command and its arguments, after --; "
         "it runs in the current directory")
-    logged = commands.add_parser("admissions", usage="%(prog)s [-h] [--since WHEN] [--until WHEN] [--wait-breakdown] [--there LOG ...] [log ...]\n"
+    logged = commands.add_parser("admissions", usage="%(prog)s [-h] [now] [--json] [--here]\n"
+        "       %(prog)s log [--since WHEN] [--until WHEN] [--wait-breakdown] [--there LOG ...] [log ...]\n"
         "       %(prog)s recover [--host HOST] [OWNER]\n       %(prog)s remove OWNER --why TEXT\n       %(prog)s limits\n"
         "       %(prog)s usage [--since WHEN] [--until WHEN] [--there LOG ...]\n"
         "       %(prog)s waits [--since WHEN] [--until WHEN] [--kind KIND ...] [--there LOG ...]\n"
-        "       %(prog)s now [--json] [--here]\n       %(prog)s withdraw REQUEST|DISPATCH",
-        help="summarize this host's heavy-work admission "
-        "log: for each kind and label, the requests admitted and withdrawn, how long they waited and held, and how "
-        "admissions ended; qk admissions recover lists the guard's dead or uncertain entries, and qk admissions "
-        "recover OWNER removes that owner's once a census against its process record finds nothing it ran still "
-        "running; qk admissions remove OWNER --why TEXT removes by hand one recovery cannot prove finished once "
-        "nothing its owner may have started is found running; qk admissions limits prints the admission limits in force and where each comes from; qk "
-        "admissions usage shows each Mac's capacity now, the share of the last 3 hours each spent at each count of "
-        "heavy jobs, and why this Mac's work ran here, never offered to another Mac or declined by it; qk admissions "
-        "waits shows how often and how long each project's lanes waited, for an unlocked screen, admission, another "
-        "Mac's foreground or disk space, on each Mac, from each Mac's wait history; qk admissions "
-        "now shows who holds and who waits for admission on each Mac now, how long and why; qk admissions "
-        "withdraw REQUEST ends this session's waiting request on this Mac, or, given the dispatch id `qk remote` printed, "
-        "the request it sent to another Mac that still waits there",
-        description="Summarize the admission log, or, with recover, list the guard's dead or uncertain entries and "
+        "       %(prog)s withdraw REQUEST|DISPATCH",
+        description="Show who holds and who waits for heavy-work admission on each Mac now, or, with log, "
+        "summarize the admission log: the requests admitted and withdrawn, how long they waited and held, and how they "
+        "ended. With recover, list the guard's dead or uncertain entries and "
         "recover one: its owner, named by PID or identity, has ended, and nothing of the commands its process "
         "record leaves unsettled still runs. A live owner's entry, an entry without a process record and a "
         "guard that is unreadable or not in admission's format are left for inspection.")
+    logged.add_argument("operation", choices=["now", "log", "limits", "usage", "waits", "recover", "remove", "withdraw"],
+                        help="what to show or do (default now); each but log has a -h of its own")
     logged.add_argument("--since", type=resources.local_time, metavar="WHEN", help="count requests made from WHEN, "
                         "an ISO 8601 date or time, local unless it names a zone")
     logged.add_argument("--until", type=resources.local_time, metavar="WHEN", help="count requests made before WHEN")
@@ -2240,7 +2227,7 @@ def perform(argv, report, *, start_project=None):
                         "gate outcomes from this copy of another Mac's admission log instead of asking the farm")
     logged.add_argument("logs", nargs="*", type=Path, metavar="log", help="a copy of a log, such as another Mac's, "
                         "to read instead of this host's; name the previous generation first")
-    distant = commands.add_parser("remote", help="run a lane or other heavy command on another Mac of the farm over "
+    distant = commands.add_parser("remote", description="run a lane or other heavy command on another Mac of the farm over "
         "SSH: qk remote run LANE [-- ARGUMENTS] or qk remote admit [--foreground] -- COMMAND; qk remote passed "
         "LANE says whether the whole lane passed there at a commit; qk remote foreground says whether its "
         "foreground is ready")
@@ -2334,44 +2321,37 @@ def perform(argv, report, *, start_project=None):
         "qk disk lists them")
     remote_prune.add_argument("checkout", nargs="?", type=Path, help="a checkout of the repository (default: the project's)")
     remote_prune.add_argument("--dry-run", action="store_true", help="list them; remove nothing")
-    merge_queue.add_arguments(commands.add_parser("queue", help="land finished commits through the repository's one "
+    merge_queue.add_arguments(commands.add_parser("queue", description="land finished commits through the repository's one "
         "merge queue, which gates batches on origin/main and pushes them; a session adds its commit and moves on"))
-    merge_queue.land_arguments(commands.add_parser("land", help="land a finished commit through the merge queue of this "
+    merge_queue.land_arguments(commands.add_parser("land", description="land a finished commit through the merge queue of this "
         "repository, or with --repo of another, and return at once: the queue gates it on origin/main and pushes it"))
-    documentation = commands.add_parser("docs", help="check the project's Markdown: each link's file, anchor and "
+    documentation = commands.add_parser("docs", description="check the project's Markdown: each link's file, anchor and "
         "source line exists, each `qk WORD` a shell block or code span tells a reader to type names a subcommand, and, "
         "with queuekeeper.json's docs.citations, each citation of a document by path and "
         "section title or anchor in its Markdown and source names a heading or bold lead-in of it; exit 1 on any "
         "that does not")
     documentation.add_argument("operation", choices=["check"])
     documentation.add_argument("paths", nargs="*")
-    preflights = commands.add_parser("preflight", help="run the project's preflight lanes (queue.preflight) here, "
+    preflights = commands.add_parser("preflight", description="run the project's preflight lanes (queue.preflight) here, "
         "without admission, as qk land runs them before it queues an entry; exit 1 on a finding, 3 when one could not "
         "run")
     preflights.add_argument("lanes", nargs="*", help="only these of the preflight lanes, in the order given")
-    disk.add_arguments(commands.add_parser("disk", help="inventory reclaimable disk space; changes nothing without --delete"))
-    importing = commands.add_parser("python-path", help="print the PYTHONPATH a child process needs to run each "
+    disk.add_arguments(commands.add_parser("disk", description="inventory reclaimable disk space; changes nothing without --delete"))
+    importing = commands.add_parser("python-path", description="print the PYTHONPATH a child process needs to run each "
         "Queuekeeper module named, such as `python3 -m queuekeeper_apple.devices`: this Queuekeeper's folders for the "
         "core, each module's package and every plugin it requires; exit 2 when a package is not found")
     importing.add_argument("modules", nargs="+", metavar="MODULE")
     importing.add_argument("--json", action="store_true", help="print the path and its folders as JSON")
-    commands.add_parser("agents", help="wire a project's coding agents to the queue: setup writes the rule into "
-                        "AGENTS.md or CLAUDE.md and merges Claude Code's hooks into .claude/settings.json (--guard adds "
-                        "the one that refuses landing on main by hand), remove undoes it, check says what is there")
-    commands.add_parser("hook", help="Claude Code's hooks, reading the event's JSON on stdin: session-start reports "
-                        "this worktree's entries that came back or wait; pre-tool-use refuses landing on main by hand")
-    commands.add_parser("farm", help="the Macs beside this one that take work: list, add DESTINATION [--name NAME], "
-                        "rename NAME NEW, pause NAME, resume NAME, remove NAME, vm, users")
-    commands.add_parser("checkpoint-hold", help="one checkpoint of a project at a time across the farm: take PROJECT "
-                        "[--commit SHA] [--attempt ID] [--pid PID], release PROJECT --attempt ID, status [PROJECT], "
-                        "recover PROJECT --attempt ID [--unchecked REASON]")
-    commands.add_parser("visibility", help="turn the features that show the queue to its owner on and off: "
-                        "status, enable FEATURE, disable FEATURE")
-    viewed = commands.add_parser("view", help="print one of the views every UI reads (queuekeeper.views): the core's "
+    commands.add_parser("agents")
+    commands.add_parser("hook")
+    commands.add_parser("farm")
+    commands.add_parser("checkpoint-hold")
+    commands.add_parser("features")
+    viewed = commands.add_parser("view", description="print one of the views every UI reads (queuekeeper.views): the core's "
                                  "answer as JSON with --json, the same answer the dashboard draws")
     viewed.add_argument("name", choices=sorted(views.VIEWS))
     viewed.add_argument("--json", action="store_true")
-    hosts = commands.add_parser("host", help="read a Mac's state as queuekeeper reads it")
+    hosts = commands.add_parser("host", description="read a Mac's state as queuekeeper reads it")
     reads = hosts.add_subparsers(dest="operation", required=True)
     screen = reads.add_parser("screen", help="say whether a Mac's console screen is locked, from both keys the "
         "IORegistry holds and the console user, and exit 0 unlocked, 1 locked or 2 unknown")
@@ -2406,7 +2386,7 @@ def perform(argv, report, *, start_project=None):
         from . import checkpoint_hold
         return checkpoint_hold.main(argv[first + 1:])
     # The switch is the owner's and this Mac's, and reads no project.
-    if argv[first:first + 1] == ["visibility"]: return visibility.main(argv[first + 1:])
+    if argv[first:first + 1] == ["features"]: return visibility.main(argv[first + 1:])
     # Recovery, like the admission log, covers the whole host and reads no project.
     if argv[first:first + 2] == ["admissions", "recover"]: return resources.recover_main(argv[first + 2:])
     if argv[first:first + 2] == ["admissions", "remove"]: return resources.remove_main(argv[first + 2:])
@@ -2414,6 +2394,9 @@ def perform(argv, report, *, start_project=None):
     if argv[first:first + 2] == ["admissions", "usage"]: return resources.usage_main(argv[first + 2:])
     if argv[first:first + 2] == ["admissions", "waits"]: return wait_history.main(argv[first + 2:])
     if argv[first:first + 2] == ["admissions", "now"]: return resources.now_main(argv[first + 2:])
+    # With no word after it, or only now's options, it is now.
+    if argv[first:first + 1] == ["admissions"] and set(argv[first + 1:]) <= {"--json", "--here"}:
+        return resources.now_main(argv[first + 1:])
     if argv[first:first + 2] == ["admissions", "withdraw"]: return resources.withdraw_main(argv[first + 2:])
     split = argv.index("--") if "--" in argv else len(argv)
     try: args = parser.parse_args(argv[:split])
@@ -2421,6 +2404,9 @@ def perform(argv, report, *, start_project=None):
         # A command a plugin adds is "invalid" when queuekeeper.json still lists the plugin under its old key (#371).
         renamed = stopped.code and renamed_plugins_key(project_folder(argv))
         if renamed: print(f"queuekeeper: {renamed}", file=sys.stderr)
+        off = argv[first] if stopped.code and argv[first:] else None
+        if off in command_list.features_off():
+            print(f"queuekeeper: {off} is off; `qk features enable {off}` turns it on", file=sys.stderr)
         raise
     if args.action == "run" and args.status: parser.error("spell --status in full")
     if args.action == "run" and args.run_id is not None: parser.error("--run-id requires --status")

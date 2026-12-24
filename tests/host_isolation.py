@@ -198,7 +198,7 @@ os.environ.pop("LC_ALL", None)
 # calls would move its namespaces there. A test of a trial sets it itself.
 os.environ.pop(cli.trial.VARIABLE, None)
 # Nor does a test start as a process that restarted itself because the suite was started by one
-# (restartable.RESTARTED): `qk serve` would not open its page. A test of a restart sets it itself.
+# (restartable.RESTARTED): `qk dashboard` would not open its page. A test of a restart sets it itself.
 os.environ.pop("QUEUEKEEPER_RESTARTED", None)
 os.environ.pop(remote.PRESERVE_RESULTS_VARIABLE, None)
 # Nor does the owner's switch that turns Claude Code's guard off (agent_hooks.GUARD_SWITCH) reach a test of the guard,

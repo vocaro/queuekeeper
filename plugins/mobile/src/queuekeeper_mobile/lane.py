@@ -5,7 +5,7 @@ Android plugins each register a platform with it instead."""
 import json
 import os
 
-from queuekeeper import plugins, resources
+from queuekeeper import command_list, plugins, resources
 from queuekeeper_mac_desktop import reservations
 from . import device_pass, devices, leases
 
@@ -55,13 +55,10 @@ class Devices(leases.Devices):
 def register():
     """Put the device slot and the device commands in the core."""
     plugins.provide("DEVICES", Devices())
+    plugins.COMMAND_HEADINGS.update({"device-pass": command_list.TEST,
+                                      "devices": command_list.MACS})
     plugins.COMMANDS.update({
-        "device-pass": ("a release's physical-device pass, as a release lane's command: run COMMAND once on each paired "
-                        "device named, an iPhone, an iPad or an Android phone, in turn, under its reservation, taking a "
-                        "paired device in turn and using one the session reserved within the owner's window: qk "
-                        "device-pass --device iPad --device iPhone -- COMMAND; -h for the rest", device_pass.main),
-        "devices": ("read or change this Mac's device record, which reserves its physical devices, simulator pool "
-                    "members and foreground: qk devices status|show|reserve|update|take|release|recover|run; "
-                    "-h for the rest",
+        "device-pass": ("run a release's checks on each physical device in turn", device_pass.main),
+        "devices": ("reserve physical devices, and see who holds them",
                     lambda arguments, project: devices.main(arguments)),
     })

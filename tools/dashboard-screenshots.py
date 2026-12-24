@@ -20,7 +20,7 @@ batch on studio.local with a stacked round ahead of it waiting for a Mac, orbit-
 gate waits for a Mac and harbor-mac is idle. Claude, Codex and a person have entries in them, and an entry of Codex's
 came back within the hour. Each project's answers are made up as one repository's, and the panels' own
 `combine` makes every repository's from them, as the server does. Times are counted back from now, since the page shows each as how long ago it
-was. Three things differ from what `qk serve` sends: the data, the theme, which the page takes from the system and
+was. Three things differ from what `qk dashboard` sends: the data, the theme, which the page takes from the system and
 this script fixes, and one more script on the page, which reports the page's height so that each picture is as
 tall as its tab.
 

@@ -1,4 +1,4 @@
-"""`qk queue activity` and `qk queue log` (queuekeeper.queue_views): the core's judgments of the queue's rounds and of a
+"""`qk queue activity` and `qk queue log-summary` (queuekeeper.queue_views): the core's judgments of the queue's rounds and of a
 lane's log, printed with no dashboard."""
 import io
 import json
@@ -66,7 +66,7 @@ class Views(test_merge_queue.Fixture):
         self.journal_a_round()
         (self.queue.logs / GATE).write_text(FAILED)
         (self.queue.logs / RERUN).write_text("qk unittest: 1 tests (0 skipped) OK\n")
-        status, out, _ = self.run_command("log", GATE, "--json")
+        status, out, _ = self.run_command("log-summary", GATE, "--json")
         answer = json.loads(out)
         self.assertEqual(status, 0)
         self.assertEqual((answer["outcome"], answer["status"], answer["lane"], answer["tests"]), ("flaky", 1, "gate", 5))
@@ -74,24 +74,24 @@ class Views(test_merge_queue.Fixture):
         self.assertEqual((failure["test"], failure["line"], failure["reason"], failure["passedOnRerun"], failure["recordedFlaky"]),
                          ("tests.test_a.A.test_one", 1, "AssertionError: 1 != 2", True, True))
         self.assertEqual([one["name"] for one in answer["reruns"]], [RERUN])
-        _, text, _ = self.run_command("log", GATE)
+        _, text, _ = self.run_command("log-summary", GATE)
         self.assertIn(f"{GATE}: failed, then passed on rerun in 12s", text)
         self.assertIn("failed: tests.test_a.A.test_one (line 1); 1 rerun(s), all passed", text)
 
     def test_a_failed_run_without_reruns_is_failed(self):
         self.journal_a_round()
         (self.queue.logs / GATE).write_text(FAILED)
-        self.assertEqual(json.loads(self.run_command("log", GATE, "--json")[1])["outcome"], "failed")
+        self.assertEqual(json.loads(self.run_command("log-summary", GATE, "--json")[1])["outcome"], "failed")
 
     def test_log_lists_recent_logs_and_refuses_an_unknown_name(self):
         self.journal_a_round()
         (self.queue.logs / GATE).write_text(FAILED)
-        listed = json.loads(self.run_command("log", "--json")[1])["logs"]
+        listed = json.loads(self.run_command("log-summary", "--json")[1])["logs"]
         self.assertEqual([(one["name"], one["outcome"]) for one in listed], [(GATE, "failed")])
-        status, out, error = self.run_command("log", "nothing.log")
+        status, out, error = self.run_command("log-summary", "nothing.log")
         self.assertEqual((status, out), (1, ""))
         self.assertIn("no log named nothing.log", error)
-        self.assertEqual(self.run_command("log", "../x")[0], 1)
+        self.assertEqual(self.run_command("log-summary", "../x")[0], 1)
 
     def test_trends_compares_week_and_month_from_the_real_journal(self):
         now = time.mktime((2026, 12, 11, 12, 0, 0, 0, 0, -1))

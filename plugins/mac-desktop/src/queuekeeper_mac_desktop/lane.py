@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 
-from queuekeeper import plugins, lane_results, offload_host, resources
+from queuekeeper import command_list, plugins, lane_results, offload_host, resources
 from queuekeeper.resources import BUSY
 from . import capture_approvals, crash_alerts, finder_windows, foreground, keychain, notification_center, reservations
 
@@ -131,15 +131,12 @@ def register():
     if keychain.unlock_run not in plugins.PREPARE_LANE: plugins.PREPARE_LANE.append(keychain.unlock_run)
     # The device record's command line, for its foreground; the mobile plugin, loaded after this one, replaces
     # it with one that adds its devices' actions.
-    plugins.COMMANDS["devices"] = (
-        "read or change this Mac's device record, which reserves its foreground: qk devices "
-        "status|show|reserve|update|release|check|recover; -h for the rest",
+    plugins.COMMANDS["devices"] = ("reserve this Mac's foreground, and see who holds it",
         lambda arguments, project: reservations.main(arguments))
+    plugins.COMMAND_HEADINGS.update({"devices": command_list.MACS,
+                                      "keychain": command_list.MACS})
     plugins.PARSED_COMMANDS.update({
-        "keychain": ("before the owner unlocks a keychain, say which Mac's keychain the work needs and print commands "
-                     "that run only there (recover); keep another Mac's login keychain unlocked for every qk "
-                     "remote run (keep-unlocked); where the automation runs, check the keychain, the signing identity "
-                     "and signing with it, without a prompt (check)",
+        "keychain": ("check and unlock the login keychain that work needs",
                      keychain.add_arguments, lambda root, args, config: keychain.execute(args), False),
     })
     plugins.HOST_READS["notifications"] = (

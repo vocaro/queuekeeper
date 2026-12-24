@@ -603,7 +603,7 @@ class SharedCheckout(Fixture):
 
     def test_the_shell_a_restartable_dashboard_was_started_through_does_not_hold_it_back(self):
         """vocaro/queuekeeper#159: a dashboard started through a shell, as a session's background command or
-        `zsh -c '…/bin/qk serve'` starts it, leaves that shell waiting on it with the command in its arguments. The
+        `zsh -c '…/bin/qk dashboard'` starts it, leaves that shell waiting on it with the command in its arguments. The
         shell runs nothing of the tree while the dashboard it started runs, so it is passed over with the dashboard;
         without the dashboard's registration, the shell and the dashboard both hold the checkout back."""
         def started():

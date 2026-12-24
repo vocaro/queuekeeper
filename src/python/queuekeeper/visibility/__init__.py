@@ -1,4 +1,4 @@
-"""The visibility features and their switch: `qk visibility`.
+"""The visibility features and their switch: `qk features`.
 
 A feature shows the queue to its owner in some way other than the command line and log files: a notification, a
 web page. Each is a distribution of its own under plugins/, not a module of the core. available() finds it by its
@@ -110,7 +110,7 @@ def load(say=lambda words: print(words, file=sys.stderr)):
         try: plugins.load([available()[name]])
         except Exception as error:  # noqa: BLE001
             say(f"queuekeeper: the visibility feature {name} did not load, and is left out: {error}; "
-                f"`qk visibility disable {name}` turns it off")
+                f"`qk features disable {name}` turns it off")
 
 
 def status(as_json=False, out=print):
@@ -129,7 +129,7 @@ def status(as_json=False, out=print):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(prog="qk visibility", description="turn the features that show the "
+    parser = argparse.ArgumentParser(prog="qk features", description="turn the features that show the "
                                      "queue to its owner on and off, for this account on this Mac")
     operations = parser.add_subparsers(dest="operation", required=True)
     operations.add_parser("status", help="list each feature and whether it is on").add_argument("--json", action="store_true")
