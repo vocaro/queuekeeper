@@ -65,7 +65,8 @@ permission. See [Declared devices](doc/user_guide.md#declared-devices).
 
 When landing work, commit on your own branch and run `python3 scripts/qk land --wait --json` in the
 background, following it to its result. Never push directly to `main`. Exit 0 means landed,
-1 means refused or sent back, and 75 means held or still waiting at the limit.
+1 means refused or sent back, and 75 means held or still waiting at the limit. Exit 75 does not say
+that the commit is queued: `queued` in the JSON result does.
 Pieces that build on each other ride one gate: give each a branch holding the ones before it, land
 them all in order without waiting, and follow them with `python3 scripts/qk queue wait ID ID --json`
 ([Changes that build on each other](doc/user_guide.md#changes-that-build-on-each-other)).
@@ -74,7 +75,8 @@ sent back, withdrawn or replaced, yours comes back too: rebase it, or land it ag
 Submit a change as soon as it is reviewed: do not wait for the entries ahead to land, or hold finished
 pieces for a slow one, since another Mac can gate a stacked entry meanwhile. Confirm with
 `python3 scripts/qk queue status` that it is queued. If it is refused as conflicting with an entry ahead
-and not with `origin/main`, `land --wait` queues it again by itself.
+and not with `origin/main`, `land --wait` queues it by itself once that entry settles. Until then it is
+not queued, and nothing lands it if the wait ends: run the same command again.
 
 Name the issue a commit works on in its message so that GitHub acts on it when the commit lands.
 Write `Closes #N` on a line of its own when the commit meets everything the issue's "done when" asks,
@@ -83,7 +85,7 @@ and say on the issue what remains. A reference such as `(OWNER/REPO#N)` in the s
 closes nothing, and the queue refuses a negated claim such as "does not fix #N", which GitHub would
 still act on.
 
-Interrupting the wait does not withdraw the entry. After interruption or settlement, retrieve its
+Interrupting the wait does not withdraw an entry that was queued. After interruption or settlement, retrieve its
 record with `python3 scripts/qk queue result ID --json`; use this record for the verdict, failures
 and artifact locations, since a terminal's last lines may omit them. To keep waiting, use
 `python3 scripts/qk queue wait ID --json`, or repeat the same `land --wait --json` to follow the
@@ -133,13 +135,16 @@ are evidence, not caches.
 
 See [the merge queue](doc/developer_guide.md#the-merge-queue) for queue operation and [spelling](doc/developer_guide.md#spelling) for spelling.
 
-<!-- queuekeeper:agents begin sha256=77ce19471677dbd3 -- written by `qk agents setup`; `qk agents remove` takes it out -->
+<!-- queuekeeper:agents begin sha256=34c38f36ec2a2f5e -- written by `qk agents setup`; `qk agents remove` takes it out -->
 Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
 background command from your own session's folder, even when the branch is checked out in
 another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
-with a reason, and 75 means the queue is held or still waiting. If the wait is interrupted, the
-entry still lands: follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again,
-which follows the entry already queued. Run tests and builds with `qk run LANE` or
+with a reason, and 75 means the queue is held or the wait reached its limit. Your branch is in the queue
+only once the output says `queued ID` or `ID already holds`: it then stays queued if the wait ends at 75 or
+is interrupted, so follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again, which
+follows the entry already queued. While the output says that your commit `is not queued`, as it does while it
+waits for conflicting entries ahead, nothing lands it: if the wait ends there, run the same command again, and
+never report the branch as queued. Run tests and builds with `qk run LANE` or
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.

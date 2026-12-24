@@ -918,7 +918,10 @@ entry of its `heldFrom` is applied ahead of it, or landed in what it is put on, 
 applied ahead and by those of `heldFrom` that have landed. A checkout that settles nothing
 (`Beside`) makes a lost entry wait instead of sending it back. A refusal carries the entries the
 branch was built on (`Refused.built_on`), and `qk land --wait` gives them to `add` again, so that
-one that leaves the queue while it waits still counts.
+one that leaves the queue while it waits still counts. During that wait the commit is in no queue, so
+`Unqueued` puts "is not queued" in each line `wait_for` and `Follow` print, and ends the wait with a
+line that says so again and gives the command to run. `stops_raised` lets it do that for a stop signal
+too, and looks first whether the signal came after `add` saved the entry (vocaro/queuekeeper#673).
 
 **The checks before queuing** use the worker's own integration code (`Worker.pick`), so a commit
 that conflicts there conflicts in a round. The trial is made after every entry ahead, in the order

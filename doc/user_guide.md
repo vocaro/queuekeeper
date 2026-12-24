@@ -591,9 +591,12 @@ A project that lands through the merge queue gets:
 Never push to main. Commit on your own branch, then run `qk land --wait BRANCH` as a
 background command from your own session's folder, even when the branch is checked out in
 another worktree such as a subagent's, and follow it to its result. Exit 0 means landed, 1 means it came back
-with a reason, and 75 means the queue is held or still waiting. If the wait is interrupted, the
-entry still lands: follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again,
-which follows the entry already queued. Run tests and builds with `qk run LANE` or
+with a reason, and 75 means the queue is held or the wait reached its limit. Your branch is in the queue
+only once the output says `queued ID` or `ID already holds`: it then stays queued if the wait ends at 75 or
+is interrupted, so follow it with `qk queue wait ID`, or run the same `qk land --wait BRANCH` again, which
+follows the entry already queued. While the output says that your commit `is not queued`, as it does while it
+waits for conflicting entries ahead, nothing lands it: if the wait ends there, run the same command again, and
+never report the branch as queued. Run tests and builds with `qk run LANE` or
 `qk admit -- COMMAND`, never bare, so that they wait their turn on the shared Macs. Run unittest
 suites with `qk unittest`, never `python3 -m unittest`. Send a long run's output to a file, never
 through `tail` or `head`, and trim when reading it; `qk progress` says how far a run has got.
@@ -863,6 +866,9 @@ back later. `--front` and `--no-gate` skip none of these checks.
     each time one of those entries lands or comes back. It then queues the commit, waits again for
     the entries the new check names, or exits 1 when the commit conflicts with `origin/main` itself,
     so that you can rebase while other entries still wait. `--limit` covers all these waits together.
+    Until then your commit is in no queue. Each line of the wait says `COMMIT is not queued`, and if
+    the wait ends first, at its limit, at a held queue or by a signal, the last line says so again
+    with the command to run. Nothing lands the commit until you run it.
     Without `--wait`, the refusal gives a `qk queue wait ID ID ...` command to run in
     the background; it exits 0 when they all landed (rebase and land again), 1 when one came back
     (land again), and 75 while the queue is held.
@@ -6554,7 +6560,7 @@ to their result.
 | 3 | Unmeasured |
 | 4 | Failed before any test started |
 | 70 | Queuekeeper itself could not start (a plugin did not load), so nothing ran |
-| 75 | Busy, held, or the wait reached its limit; from `qk queue status --idle`, the queue is not idle |
+| 75 | Busy, held, or the wait reached its limit; from `qk queue status --idle`, the queue is not idle. From `qk land --wait` it does not say that the commit is queued: read the last line or `queued` in `--json` |
 | 78 | A Mac is misconfigured or no executor can meet the requested isolation |
 | 127 | A lane's command could not start |
 
@@ -6600,10 +6606,17 @@ wake you.
 - **A repository with no `main` yet** takes its first landing the same way, and that landing
   creates `main`. A commit the queue cannot use for it is refused with exit 1, saying why
   ([A project's first landing](#a-projects-first-landing)).
-- **An interrupted wait withdraws nothing.** The worker lands the entry whether or not anyone is
+- **An interrupted wait withdraws nothing that was queued.** Once the output says `queued ID` or
+  `ID already holds COMMIT`, the worker tests and lands the entry whether or not anyone is
   waiting. Pick up the result with `qk queue wait ID`, which behaves like `qk land --wait`, or
   find it in `qk queue status`. Queue the commits again only after confirming the entry came back
   or was never queued.
+- **A commit refused for entries ahead is not queued while `qk land --wait` waits for them.** Every
+  line of that wait says so, for example
+  `heartbeat: COMMIT is not queued; it waits for ID, which waits behind round ...`. Once those
+  entries settle, it checks again and queues the commit by itself. If the wait ends first, with exit
+  75 or by a signal, the last line begins `COMMIT is still not queued` and gives the command to run
+  again. `qk queue wait` on the entry ahead follows that entry only, and never queues yours.
 - **Running `qk land BRANCH --wait` again** while the branch's entry is still queued adds nothing:
   it prints `ID already holds TIP (STATE)` and follows that entry. A branch with new commits
   replaces its earlier entry instead.
@@ -6641,7 +6654,13 @@ wake you.
 
 `qk land --wait --json` prints one JSON result on standard output, with progress on standard
 error. `qk queue add --json` returns the new entry at once, and `qk queue wait ID --json` follows
-an existing one. With one ID, `qk queue wait --json` writes that entry's result; with several,
+an existing one. The results of `land` and `queue add` have `queued`: true when the queue took the
+commit, with the entry's `id`, and false when nothing was queued, as for a refusal, an error or a
+commit `main` already holds. A `qk land --wait` that ends while it still waits for entries ahead has
+`queued: false`, `state: "waiting"`, those entries in `waitsFor`, and the command to run again last
+in `recovery.suggestedCommands`. If a signal ended that wait, the result is still printed, with
+`reasonCode: "wait-interrupted"` and an `exitStatus` of 128 plus the signal's number, before the
+signal ends the command. With one ID, `qk queue wait --json` writes that entry's result; with several,
 `{"schemaVersion": 1, "entries": [...]}`, one result each. Exit statuses are the same as in text
 mode.
 
@@ -6665,13 +6684,14 @@ Every result has a `recovery` object that says what to do next:
 
 | Key | Meaning |
 |---|---|
-| `reasonCode` | A category such as `queue-held`, `wait-limit`, `entry-failed` or `publication-unverified` |
+| `reasonCode` | A category such as `queue-held`, `wait-limit`, `wait-interrupted`, `entry-failed` or `publication-unverified` |
 | `responsibleParty` | `owner`, `session`, `unknown`, or null when no action is needed |
 | `retryable` | Whether the same operation can simply be repeated |
 | `action`, `message`, `suggestedCommands` | The next step, with commands as argument lists |
 
-A held queue suggests a diagnosis, never a blind resume. An expired wait leaves the entry queued
-and suggests following it again.
+A held queue suggests a diagnosis, never a blind resume. An expired wait leaves a queued entry
+queued and suggests following it again; one that ended before the commit was queued (`queued: false`)
+suggests landing it again.
 
 A waiting entry whose push got no answer has `reasonCode: "publication-unverified"`, and its
 `publication` object has `status: "unverified"` and the pushed `heads`. (`status: "pushing"`

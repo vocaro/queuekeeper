@@ -1,6 +1,7 @@
 """The merge queue against real Git repositories: Landing, entry identifiers, receipts and waiting for the entries ahead."""
 import argparse
 import contextlib
+import functools
 import io
 import json
 import os
@@ -1497,7 +1498,7 @@ class LandWaitsForAhead(Fixture):
         self.assertEqual(status, 0, said)
         self.assertEqual(given, [[ahead]])
         self.assertIn(f"conflicts with {ahead}, ahead of it, not with origin/main", said)
-        self.assertIn(f"qk land --wait: waits for {ahead}, then checks again against the whole queue", said)
+        self.assertIn("is not queued; it waits for {}, then checks again against the whole queue".format(ahead), said)
         self.assertIn(f"{ahead} came back", said)
         self.assertEqual(self.state(ahead)["state"], "failed")
         mine = next(e for e in mq.Queue(self.repo).all() if e["branch"] == "two")
@@ -1672,6 +1673,208 @@ class LandWaitsForAhead(Fixture):
         with patch.object(mq.Queue, "start"), contextlib.redirect_stdout(io.StringIO()) as waiting:
             self.assertEqual(mq.wait_for(self.repo, [held, more[0]]), mq.resources.BUSY)
         self.assertIn(f"{held} (queued) waiting, and the queue is held", waiting.getvalue())
+
+
+class RefusedForEntriesAhead(Fixture):
+    """While `qk land --wait` waits for entries ahead, its own branch is in no queue: each line of the wait and its
+    last one say so, whichever way it ends, and `--json` gives `queued` (vocaro/queuekeeper#673)."""
+    # qk land in a process of its own, for a real signal to end: argv is the project, how many times qk land adds the
+    # branch before the signal, whether the signal comes "before" or "after" that add or at a "poll", its name, and
+    # qk's words.
+    CHILD = """
+import os, signal, sys, time
+sys.path[:0] = [{src!r}, {tests!r}]
+import host_isolation
+from queuekeeper import cli, merge_queue as mq
+project, turn, when, name, *words = sys.argv[1:]
+mq.Queue.start = lambda self: None
+mq.preflight_before_queued = lambda *ignored: None
+cli.plugins.recover = lambda *ignored: None
+adds, real_add, real_sleep = [], mq.add, time.sleep
+# A task stop can deliver its signal twice.
+def stop(): [os.kill(os.getpid(), getattr(signal, name)) for _ in range(2)]
+def add(*arguments, **options):
+    adds.append(1)
+    due = len(adds) == int(turn)
+    if due and when == "before": stop()
+    identifier = real_add(*arguments, **options)
+    if due and when == "after": stop()
+    return identifier
+def sleep(seconds):
+    if seconds != mq.POLL: return real_sleep(seconds)
+    if when == "poll": stop()
+    for entry in mq.Queue(project).waiting(): mq.Queue(project).settle(entry, mq.FAILED, why="its gate failed")
+mq.add, mq.time.sleep = add, sleep
+sys.exit(cli.main(["--project", project, *words]))
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.commit("same", "one", "one")
+        self.mine = self.commit("same", "two", "two")
+        [self.ahead] = self.add("one")
+
+    def qk(self, *words, step=lambda: None):
+        """(exit status, what it said, its JSON result or None). step is what each poll of the wait does."""
+        said, out = io.StringIO(), io.StringIO()
+        structured = "--json" in words
+        with patch.object(mq.Queue, "start"), patch.object(cli.plugins, "recover"), LandWaitsForAhead.polls(step), \
+                contextlib.chdir(self.repo), contextlib.redirect_stderr(said), \
+                contextlib.redirect_stdout(out if structured else said):
+            status = cli.main(["--project", str(self.repo), *words])
+        return status, said.getvalue(), json.loads(out.getvalue()) if structured else None
+
+    def stopped(self, turn, when, name, *words):
+        """The same of a process that the signal name ends."""
+        script = self.CHILD.format(src=str(ROOT / "src/python"), tests=str(ROOT / "tests"))
+        done = subprocess.run([sys.executable, "-c", script, str(self.repo), str(turn), when, name, *words],
+                              capture_output=True, text=True, cwd=self.repo)
+        return done.returncode, done.stdout, done.stderr
+
+    def mine_queued(self):
+        return [entry["id"] for entry in mq.Queue(self.repo).waiting() if entry["branch"] == "two"]
+
+    def assert_ends_unqueued(self, said, why, again="python3 scripts/qk land two --wait"):
+        last = said.splitlines()[-1]
+        self.assertTrue(last.startswith(f"{self.mine[:12]} is still not queued, and nothing lands it until it is: "), said)
+        self.assertIn(why, last)
+        self.assertTrue(last.endswith(f"run again: {again}"), last)
+        self.assertEqual(self.mine_queued(), [])
+
+    def assert_unqueued_result(self, status, result, code):
+        self.assertEqual((result["exitStatus"], result["queued"], result["id"], result["commit"]),
+                         (status, False, None, self.mine))
+        self.assertEqual((result["state"], result["terminal"], result["waitsFor"]), ("waiting", False, [self.ahead]))
+        self.assertEqual(result["recovery"]["reasonCode"], code)
+        self.assertIn("is still not queued", result["recovery"]["message"])
+        self.assertEqual(result["recovery"]["suggestedCommands"][-1],
+                         ["qk", "--project", str(self.repo), "land", "two", "--wait", "--json"])
+
+    def test_the_limit_ends_the_wait_saying_the_branch_is_not_queued(self):
+        status, said, _ = self.qk("land", "two", "--wait", "--limit", "0")
+        self.assertEqual(status, 75)
+        self.assert_ends_unqueued(said, f"{self.ahead} (queued) still waiting when this wait reached its limit",
+                                  "python3 scripts/qk land two --wait --limit 0")
+        status, _, result = self.qk("land", "two", "--wait", "--json", "--limit", "0")
+        self.assertEqual(status, 75)
+        self.assertEqual(result["recovery"]["suggestedCommands"][-1][-2:], ["--limit", "0"])
+        result["recovery"]["suggestedCommands"][-1][-2:] = []
+        self.assert_unqueued_result(75, result, "wait-limit")
+
+    def test_a_queue_held_meanwhile_ends_the_wait_saying_the_branch_is_not_queued(self):
+        def hold(): mq.Queue(self.repo).hold("for a session: a Mac\nneeds repair")
+        status, said, _ = self.qk("land", "two", "--wait", step=hold)
+        self.assertEqual(status, 75)
+        self.assert_ends_unqueued(said, "the queue is held for a session: a Mac needs repair")
+        status, _, result = self.qk("land", "two", "--wait", "--json")
+        self.assertEqual(status, 75)
+        self.assert_unqueued_result(75, result, "queue-held")
+        self.assertEqual(result["recovery"]["responsibleParty"], "session")
+        self.assertIn("doctor", result["recovery"]["suggestedCommands"][0])
+
+    def test_every_line_of_the_wait_says_the_branch_is_not_queued(self):
+        """An agent reads the last lines while the wait goes on, so the first ones are not enough."""
+        queue, clock = mq.Queue(self.repo), [1000.0]
+        def round_(name):
+            def change(state):
+                state.clear()
+                state.update(round=name, started=time.time(), entries=[self.ahead], gates={})
+            queue.note(change)
+        steps = [lambda: round_("R1"), lambda: None,
+                 lambda: queue.settle(self.state(self.ahead), mq.FAILED, why="its gate failed")]
+        def poll():
+            clock[0] += mq.HEARTBEAT
+            steps.pop(0)()
+        real_add, adds = mq.add, []
+        def add(*words, **options):
+            adds.append(1)
+            if len(adds) > 1: raise ValueError("stop here")
+            return real_add(*words, **options)
+        round_("R0")
+        with patch.object(mq.Queue, "working", return_value=True), patch.object(mq, "add", add), \
+                patch.object(mq.time, "monotonic", lambda: clock[0]), \
+                patch.object(mq, "Follow", functools.partial(mq.Follow, clock=lambda: clock[0])):
+            status, said, _ = self.qk("land", "two", "--wait", step=poll)
+        self.assertEqual(status, 2, said)
+        mine, lines = self.mine[:12], said.splitlines()
+        self.assertTrue(lines[0].startswith(f"queuekeeper: {mine} is not queued: "), said)
+        self.assertEqual(lines[1], f"qk land --wait: {mine} is not queued; it waits for {self.ahead}, then checks again "
+                                   "against the whole queue")
+        self.assertTrue(lines[2].startswith(
+            f"{mine} is not queued; it waits for {self.ahead}, which is in round R0, 1 entry, whose gate has not "
+            f"started; {self.ahead}'s landing estimate unknown: "), said)
+        self.assertTrue(lines[3].startswith(f"{mine} is not queued; it waits for {self.ahead}, which is in round R1"), said)
+        self.assertTrue(lines[4].startswith(
+            f"heartbeat: {mine} is not queued; it waits for {self.ahead}, which is in round R1"), said)
+        self.assertIn(f"{mine} is not queued yet: qk land --wait checks it again now", lines)
+        # A failure of the check, too, leaves it unqueued.
+        self.assertTrue(lines[-2].startswith(f"{mine} is still not queued"), said)
+        self.assertIn("stop here", lines[-2])
+        self.assertEqual(lines[-1], "queuekeeper: stop here")
+
+    def test_a_signal_ends_the_wait_saying_the_branch_is_not_queued(self):
+        for name in ("SIGINT", "SIGTERM"):
+            with self.subTest(name):
+                number = getattr(signal, name)
+                status, out, err = self.stopped(1, "poll", name, "land", "two", "--wait")
+                self.assertEqual(status, -number, err)
+                self.assertNotIn("Traceback", err)
+                self.assert_ends_unqueued(out, f"{name} ended this command while it waited for {self.ahead}")
+        status, out, err = self.stopped(1, "poll", "SIGTERM", "land", "two", "--wait", "--json")
+        self.assertEqual(status, -signal.SIGTERM, err)
+        self.assert_unqueued_result(128 + signal.SIGTERM, json.loads(out), "wait-interrupted")
+        self.assert_ends_unqueued(err, "SIGTERM", "python3 scripts/qk land two --wait --json")
+
+    def test_a_signal_in_the_check_after_the_wait_says_whether_the_branch_was_queued(self):
+        status, out, err = self.stopped(2, "before", "SIGTERM", "land", "two", "--wait")
+        self.assertEqual(status, -signal.SIGTERM, err)
+        self.assert_ends_unqueued(out, "SIGTERM")
+        mq.Queue(self.repo).settle(self.state(self.ahead), mq.QUEUED)
+        [self.ahead] = self.add("one")
+        status, out, err = self.stopped(2, "after", "SIGTERM", "land", "two", "--wait", "--json")
+        self.assertEqual(status, -signal.SIGTERM, err)
+        [identifier] = self.mine_queued()
+        self.assertNotIn("still not queued", err)
+        self.assertIn(f"{identifier} is queued, and stays queued without this command", err.splitlines()[-1])
+        result = json.loads(out)
+        self.assertEqual((result["queued"], result["id"], result["state"], result["exitStatus"]),
+                         (True, identifier, mq.QUEUED, 128 + signal.SIGTERM))
+
+    def test_a_refusal_after_the_wait_ends_saying_the_branch_is_not_queued(self):
+        """Its first refusal is unchanged, as no wait hid it."""
+        status, said, _ = self.qk("land", "two", "--wait", step=self.work)
+        self.assertEqual(status, 1, said)
+        self.assertIn("conflicts with origin/main, in same: rebase", said)
+        self.assert_ends_unqueued(said, "the check after the wait refused it")
+        status, said, _ = self.qk("land", "two", "--wait")
+        self.assertEqual((status, len(said.splitlines())), (1, 1), said)
+        _, _, result = self.qk("land", "two", "--wait", "--json")
+        self.assertEqual((result["state"], result["queued"]), ("refused", False))
+
+    def test_run_again_it_waits_again_and_queues_the_branch_by_itself_once_it_applies(self):
+        self.assertEqual(self.qk("land", "two", "--wait", "--limit", "0")[0], 75)
+        # The entry ahead fails its gate, and a later poll's round lands the branch.
+        steps = [lambda: mq.Queue(self.repo).settle(self.state(self.ahead), mq.FAILED, why="its gate failed"), self.work]
+        status, said, result = self.qk("land", "two", "--wait", "--json", step=lambda: steps.pop(0)())
+        self.assertEqual(status, 0, said)
+        self.assertEqual((result["queued"], result["state"]), (True, mq.LANDED))
+        self.assertIn(f"queued {result['id']}: 1 commit(s)", said)
+        # Once queued, no line says otherwise.
+        self.assertNotIn("not queued", said.split(f"queued {result['id']}")[1])
+
+    def test_queue_wait_on_the_entry_ahead_and_a_queued_branchs_own_wait_say_what_they_did(self):
+        status, said, result = self.qk("queue", "wait", self.ahead, "--limit", "0")
+        self.assertEqual((status, said), (75, f"{self.ahead} is still queued after 0s\n"))
+        status, _, result = self.qk("queue", "wait", self.ahead, "--limit", "0", "--json")
+        self.assertEqual((status, result["id"]), (75, self.ahead))
+        self.assertNotIn("queued", result)
+        status, said, _ = self.qk("land", "one", "--wait", "--limit", "0")
+        self.assertEqual(status, 75)
+        self.assertEqual(said.splitlines()[-1], f"{self.ahead} is still queued after 0s")
+        self.assertNotIn("not queued", said)
+        status, _, result = self.qk("land", "one", "--wait", "--limit", "0", "--json")
+        self.assertEqual((status, result["queued"], result["id"]), (75, True, self.ahead))
+        self.assertEqual(result["recovery"]["message"], "The wait ended at its limit; the entry is still in the queue.")
 
 
 class NegatedClaims(unittest.TestCase):
