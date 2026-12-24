@@ -5293,13 +5293,17 @@ def wait_log_there(host, since):
 
 # Seconds `qk admissions now` gives another Mac in all, connection included, and the most bytes it reads back.
 ADMISSIONS_BUDGET, ADMISSIONS_BYTES = 10, 1 << 20
+# Seconds each address of a Mac whose reading did not come in time then has to take a connection (unanswered).
+ADMISSIONS_PROBE = 1
 
 
 def admissions_there(host, budget=ADMISSIONS_BUDGET):
     """Who holds and who waits for admission on another Mac now, as offload_host.admissions_now reads it there, for
     `qk admissions now` (historical issue 342). One noninteractive connection, bounded in all by budget seconds: no
     search for a renamed Mac (ssh's rediscover), which could take longer, and nothing changed there. Another Mac that
-    cannot be reached in time raises Unreachable, and one whose answer is no reading Unavailable."""
+    cannot be reached in time raises Unreachable, and one whose answer is no reading Unavailable. One that did not
+    answer within budget is then tried on its ssh port alone, past that budget, for the reason to say whether it is
+    there (unanswered)."""
     script = host_command(Path(offload_host.__file__).read_text(),
                          json.dumps({"admissionsNow": offload_host.NOW_SCHEMA}))
     seconds = max(1, int(budget))
@@ -5308,7 +5312,7 @@ def admissions_there(host, budget=ADMISSIONS_BUDGET):
         found = subprocess.run([*options, *moved(host), host, login(script)], env=environment(), stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=budget)
     except subprocess.TimeoutExpired:
-        raise Unreachable(f"{host} did not answer in {budget:g}s", "read it again once it is awake and on the network") from None
+        raise Unreachable(*unanswered(host, budget)) from None
     except OSError as error:
         raise Unreachable(f"ssh to {host} could not start: {error}", "check ssh on this Mac") from None
     if found.returncode == 255:
@@ -5324,6 +5328,21 @@ def admissions_there(host, budget=ADMISSIONS_BUDGET):
         raise Unavailable(f"{host} did not report its admissions: "
                           + (said or f"it answered {(last_line(found.stdout) or last_line(found.stderr) or 'nothing')[:200]!r}"))
     return answered
+
+
+def unanswered(host, budget):
+    """The problem and fix of a Mac whose reading did not come within budget seconds: whether its ssh port still
+    takes a connection (connection) tells one that is there but slow to answer, as at a high load or over a slow
+    link, from one that is away (#662). Which of the two made it slow is not measured, so neither is claimed. A Mac
+    reached through a proxy is not tried."""
+    problem = f"{host} did not answer in {budget:g}s"
+    found = connection(host, ADMISSIONS_PROBE)
+    taken = next((entry["seconds"] for entry in found.get("addresses") or [] if entry["outcome"] == "connected"), None)
+    if taken is not None:
+        return (f"{problem}, though its ssh port took a connection in {taken:.2f} s, so it is there but busy or its "
+                "link slow", f"read it again later, or see its load with `ssh {host} uptime`")
+    if "unchecked" not in found: problem += ", and nothing took a connection on its ssh port either"
+    return problem, "read it again once it is awake and on the network"
 
 
 class Declined(ValueError):
