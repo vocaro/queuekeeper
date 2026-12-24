@@ -162,7 +162,8 @@ def words(event):
         if key in SHORT and isinstance(value, str): value = value[:12]
         elif isinstance(value, list): value = ", ".join(map(str, value)) or "nothing"
         shown[key] = value
-    if event["kind"] == "gate.ended": shown["where"] = f" on {event['mac']}" if event.get("mac") else ""
+    if event["kind"] == "gate.ended": shown["where"] = f" on {event['mac']}" if event.get("mac") else \
+        f", reusing round {event['reused']['round']}'s run" if (event.get("reused") or {}).get("round") else ""
     if event["kind"] == "entry.estimated":
         shown["estimate"] = f"in {event.get('low')}s to {event.get('high')}s, after {event.get('rounds')} rounds" \
             if "unknown" not in event else f"at an unknown time: {event['unknown']}"

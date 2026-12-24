@@ -414,6 +414,8 @@ GH_ENV = {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
 # worker.log to learn why entries wait: the bisect's halves, each gate's lane, Mac and start, and what each waits for
 # (Queue.note, GateWatch). Each running gate's wait record (lane_wait) is read for that this often.
 ROUND_FILE = "round.json"
+# The lanes that passed in a round another lane of which gave no verdict, for the next round alone (gate_reuse).
+PASSES_FILE = "round-passes.json"
 # A lane that a locked screen voided this many times in this many days, with no "unlockedScreen" in its settings, is one
 # `qk queue doctor` suggests declaring (screen_hints, vocaro/queuekeeper#383). Twice is no coincidence of one lock.
 SCREEN_HINT_RUNS, SCREEN_HINT_DAYS = 2, 14
@@ -2417,6 +2419,7 @@ class Queue:
         self.closed_file = self.directory / "closed.json"
         self.round_file = self.directory / ROUND_FILE
         self.left_file = self.directory / LEFT_FILE
+        self.passes_file = self.directory / PASSES_FILE
         self.round_lock = threading.Lock()  # between the threads of one worker, the only writer of round_file
         self.home = self.main_checkout.parent / QUEUES / self.main_checkout.name
         self.checkout = self.home / self.main_checkout.name
@@ -2571,6 +2574,28 @@ class Queue:
                 staged.write_text(json.dumps(state, indent=2) + "\n")
                 os.replace(staged, self.round_file)
             except OSError: pass
+
+    def round_passes(self):
+        """The last round's account and the lanes that passed in it (PASSES_FILE), or None when it left none."""
+        try: found = json.loads(self.passes_file.read_text())
+        except (OSError, ValueError): return None
+        return found if isinstance(found, dict) else None
+
+    def keep_round_passes(self, record):
+        """Leave record for the next round, whole or not at all. One that cannot be written is no pass to reuse."""
+        staged = self.passes_file.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            staged.write_text(json.dumps(record, indent=2) + "\n")
+            os.replace(staged, self.passes_file)
+        except OSError: pass
+
+    def take_round_passes(self):
+        """round_passes, removed as it is read, so that only the round after the one that left it can use it: a later
+        round's lanes would find in the checkout what another batch's lanes built there."""
+        found = self.round_passes()
+        try: self.passes_file.unlink(missing_ok=True)
+        except OSError: return None
+        return found
 
     def left_record(self):
         """The record of the shared checkout follow last left behind origin/main (LEFT_FILE), as written, or None."""
@@ -3869,6 +3894,7 @@ def round_lines(state, at=None):
                      f"{entries_word(bisect.get('older', 0))}, newer half "
                      + (f"{bisect['newer']}" if bisect.get("newer") else "waiting for the older"))
         lines.append(line)
+    for lane, source in (state.get("reused") or {}).items(): lines.append(f"  {lane}: {gate_reuse.words(source)}")
     order = {"batch": 0, "older half": 1, "newer half": 2, "stacked": 3}
     for role, gate in sorted(state.get("gates", {}).items(), key=lambda item: (order.get(item[0], 9), item[0])):
         what = "stacked gate" if role == "stacked" else role
@@ -5507,6 +5533,9 @@ class Worker:
         self.stack_retry_after = 0  # monotonic time before which this round does not retry a declined stack
         self.parallel_prefix = set()  # a split whose older entries still need to settle before splitting again
         self.reused_gates = {}
+        # An ordinary round's gate_reuse.account, the passes of the round before that it may use, and its own lanes'
+        # passes, which it leaves for the next round when a lane gives no verdict (keep_round_passes).
+        self.round_account, self.round_passes, self.round_ran = None, {}, {}
         self.narrowed = {}  # the gate lanes that ran only the test classes a function map chose, by lane (narrow)
         self.ran_whole = {}  # why the function map did not narrow a gate lane it might have, by lane (narrow)
         self.gating = ()  # the IDs of the entries integrate last put on top, which the gate tests (Removal)
@@ -6443,9 +6472,10 @@ class Worker:
         """What integrate records of an entry it put on top, the conflicts it settled: in the queue."""
         self.queue.record(entry, **fields)
 
-    def gate_ended(self, lane, round_name, status_, log, seconds=None, *, isolation_record=None):
+    def gate_ended(self, lane, round_name, status_, log, seconds=None, *, isolation_record=None, reused=None):
         """Tell the journal how a lane of a gate ended: its exit status, or WITHDRAWN for one stopped as its entries
-        left the queue, and the Mac it ran on, where a record says."""
+        left the queue, and the Mac it ran on, where a record says. reused is the source of a pass used in place of a
+        run (gate_reuse), which has no seconds, so that nothing counts it as one."""
         # Keep every exact gate log on each entry, including successful, custom and documentation lanes.
         # The live round stops naming it when the lane ends; a terminal session or cursor may resume later.
         with contextlib.suppress(OSError), self.queue.locked():
@@ -6453,11 +6483,11 @@ class Worker:
                 entry = self.queue.read(identifier)
                 if entry is None: continue
                 reference = {"lane": lane, "path": str(log), "mac": self.ran_where.removeprefix(" on ") or None,
-                             "status": status_}
+                             "status": status_, **({"reused": reused} if reused else {})}
                 logs = [item for item in entry.get("logs", []) if item.get("path") != str(log)]
                 entry["logs"] = [*logs, reference]
                 self.queue.save(entry)
-        details = {}
+        details = {"reused": reused} if reused else {}
         if isolation_record:
             from . import environment_views
             details["isolation"] = environment_views.receipt(isolation_record, lane, status_)
@@ -6609,11 +6639,16 @@ class Worker:
                 config, entries = reuse
                 toolkit = env.get(TOOLKIT_VARIABLE) or (
                     self.checkout if (self.checkout / "src/python/queuekeeper/cli.py").is_file() else TOOLKIT_ROOT)
-                source = gate_reuse.reusable(self.checkout, config, lane, entries, tested, toolkit,
-                                             {**env, remote.QUEUE_GATE: "1",
-                                              PROJECT_CHECKOUT_VARIABLE: project_checkout(self.checkout)})
+                probing = {**env, remote.QUEUE_GATE: "1", PROJECT_CHECKOUT_VARIABLE: project_checkout(self.checkout)}
+                source = gate_reuse.reusable(self.checkout, config, lane, entries, tested, toolkit, probing)
+                if not source and (earlier := self.round_passes.get(lane)):
+                    source = gate_reuse.from_round(self.checkout, config, lane, earlier, tested, toolkit, env,
+                                                   probing, self.round_account["conditions"])
+                    if not source:
+                        self.say(f"{lane}: runs again: its pass in round {earlier.get('round')} could not be verified "
+                                 "for this round")
                 if source:
-                    line = f"{lane}: reused the passing local run at {source['commit'][:12]}"
+                    line = f"{lane}: {gate_reuse.words(source)}"
                     log.write_text(line + "\n")
                     if status_ := self.unaltered(lane, tested, log):
                         self.failed_lane = lane
@@ -6622,7 +6657,8 @@ class Worker:
                     self.ran_where = ""
                     self.reused_gates[lane] = source
                     self.say(line)
-                    self.gate_ended(lane, round_name, 0, log)
+                    self.queue.note(lambda state: state.setdefault("reused", {}).update({lane: source}))
+                    self.gate_ended(lane, round_name, 0, log, reused=source)
                     continue
             began = time.time()  # wall clock, to match the dispatch records' start times
             started = time.monotonic()  # for the gate's measured duration
@@ -6802,6 +6838,10 @@ class Worker:
                     function_map.keep(self.checkout, str(lane), tested, printed.parent / "results" / function_map.MAP_FILE)
             if not only and (revision := gate_toolkit(printed.parent, tested, began, ran is not None, ("passed",))):
                 self.gate_executions[lane] = {"testedRevision": tested, "toolkitRevision": revision}
+                if (reuse and self.round_account and ran is None and lane not in rerun
+                        and lane in reuse[0].get("queue", {}).get("reuseGate", {})
+                        and (passed := gate_reuse.lane_pass(self.checkout, lane, tested, printed.parent, round_name, log))):
+                    self.round_ran[str(lane)] = passed
             if lane == budgets.GATE:
                 with contextlib.suppress(OSError):
                     # The budget keeps whole-host samples even when host-wide CPU reaches the busy limit.
@@ -8893,6 +8933,7 @@ class Worker:
         self.early = None
         self.gate_executions = {}
         self.reused_gates = {}
+        self.round_account, self.round_passes, self.round_ran = None, {}, {}
         self.narrowed = {}
         self.ran_whole = {}
         passed = [entry for entry in batch if entry["state"] == PASSED] if not self.stacked else []
@@ -8933,6 +8974,7 @@ class Worker:
         self.prepare()
         self.toolkit()
         self.pin()
+        earlier = queue.take_round_passes()
         if self.stacked: return self.adopted()
         if passed: return self.push_passed(passed)
         base = text(queue.main_checkout, "rev-parse", MAIN)
@@ -9036,7 +9078,8 @@ class Worker:
         else:
             self.lane_now = None
             split = {"parallel": parallel} if parallel else {}
-            reuse = {"reuse": (config, applied)} if any(entry.get("gateCandidates") for entry in applied) else {}
+            reuse = {"reuse": (config, applied)} if self.offer_passes(config, applied, base, head, round_name, earlier) \
+                or any(entry.get("gateCandidates") for entry in applied) else {}
             self.overtake_config = config if not self.limit and not parallel else None
             try:
                 result, log = self.watched(self, config, lanes, base, head, applied,
@@ -9082,6 +9125,35 @@ class Worker:
         self.after_beside(beside, applied, outcome)
         self.after_isolation_stack()
         return True
+
+    def offer_passes(self, config, applied, base, head, round_name, earlier):
+        """Whether this ordinary round's gate may use, or leave for the next, a pass of a lane main's queue.reuseGate
+        names (vocaro/queuekeeper#671). earlier is what the round just before left (Queue.take_round_passes), offered
+        to the gate only when it tested the same commits on the same base for the same entries under the same
+        conditions (gate_reuse.carried); each lane is verified again before it is used."""
+        if self.limit or not config.get("queue", {}).get("reuseGate"): return False
+        try: self.round_account = gate_reuse.account(self.checkout, round_name, base, head, applied, self.run_environment())
+        except pins.Unpinned: return False  # the gate says so itself
+        self.round_passes, why = gate_reuse.carried(earlier, self.round_account)
+        if why: self.say(f"every lane runs: nothing round {earlier.get('round')} passed is reused, as {why}")
+        return self.round_account is not None
+
+    def leave_passes(self, runner, result):
+        """Leave the lanes that passed in this round for the next, after a round with no failure: one whose last lane was
+        unmeasured or that no Mac admitted. Not one whose Mac failed the lane by a fault of its own, whose tests passed in
+        a gate that failed (voided_gate), or that ran in another checkout (a Stack). A lane this round reused keeps the
+        source it had, so that its age counts from the run and no reuse is reused."""
+        if (runner is not self or not self.round_account or result not in (lane_results.UNMEASURED, resources.BUSY)
+                or self.void_cause or self.gate_host_fault or self.gate_remote_host_fault or self.gate_system_crash):
+            return
+        lanes = {**{lane: source for lane, source in self.reused_gates.items() if source.get("round")}, **self.round_ran}
+        if not lanes: return
+        try: now = gate_reuse.conditions(self.run_environment())
+        except pins.Unpinned: return
+        if now is None or now != self.round_account["conditions"]: return
+        self.queue.keep_round_passes({**self.round_account, "lanes": lanes})
+        self.say(f"the next round may reuse {', '.join(lanes)}, which passed, if it tests the same commits on the same "
+                 "main and nothing they ran on has changed")
 
     def first_landing(self, entry):
         """Gate entry alone and create main from its tip, as origin has no main yet (#10): the owner's choice for a
@@ -9368,6 +9440,7 @@ class Worker:
                          waitingSince=None, workload=workload)
             state.pop("failure", None)
             state.pop("together", None)
+            state.pop("reused", None)
             state.setdefault("gates", {})
         self.queue.note(change)
         self.queue.emit("round.began", round=round_name, head=head, base=base, adopted=adopted or None,
@@ -9467,6 +9540,7 @@ class Worker:
                                                  f"the run in {self.locked_screens} runs in a row, the last reading "
                                                  f"{reading}, the most LOCKED_SCREEN_RUNS allows "
                                                  f"({LOCKED_SCREEN_RUNS})", runner)
+            self.leave_passes(runner, result)
             busy = self.settle("the lanes run", macs=lambda: self.retry_macs(config, runner))
             if busy:
                 return self.send_back_no_verdict(applied, log, f"{lane} ran behind a locked screen, and {busy}", runner)
@@ -9490,6 +9564,7 @@ class Worker:
                  + f", run {self.no_verdicts} of at most {runs}"
                  # Name the reason an attempt could not start or measure the lane while retries remain.
                  + (f": {cause}" if result in (resources.BUSY, lane_results.UNMEASURED) else ""))
+        self.leave_passes(runner, result)
         # Every retry waits, so that none starts into the load that voided the run before it, or another Mac's.
         busy = self.settle("the lanes run", macs=lambda: self.retry_macs(config, runner))
         if busy: return self.send_back_no_verdict(applied, log, f"{gave}, and {busy}", runner)
@@ -10561,7 +10636,11 @@ class Worker:
 
     def prune(self):
         logs = sorted(self.queue.logs.iterdir(), key=lambda path: path.stat().st_mtime)
+        # The log of a pass that this round used or a later one may use is evidence until then (gate_reuse.from_round).
+        offered = [(self.queue.round_passes() or {}).get("lanes") or {}, self.round_passes, self.round_ran, self.reused_gates]
+        kept = {source.get("log") for sources in offered for source in sources.values() if isinstance(source, dict)}
         for path in logs[:-KEPT_LOGS]:
+            if str(path) in kept: continue
             with contextlib.suppress(OSError): path.unlink()
 
     def drain(self):
