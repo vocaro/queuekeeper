@@ -4028,7 +4028,8 @@ cannot be read and every ownership or state refusal; a lock that stays held for 
 says whether a session holds it. A subclass for entries of its own kinds overrides `check_device`,
 `check_placement`, `holds_physical` (whether an entry is a physical device's, which makes `recover` check the
 Mac its run went to, before the lock), `cannot_restore` (why a pending notification restore cannot be put back
-here, which makes `release` and `recover` refuse) and `classify` (the entry each change writes).
+here, which makes `release` and `recover` refuse), `cannot_operate` (why nothing here can operate an entry's
+physical device, which makes `reserve` refuse; vocaro/queuekeeper#664) and `classify` (the entry each change writes).
 
 Whether an entry *is* a physical device and whether this project can *operate* it are different questions.
 A project that leaves out a platform's plugin has no platform that knows that platform's devices, so

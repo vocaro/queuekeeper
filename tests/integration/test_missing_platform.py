@@ -251,6 +251,65 @@ print(json.dumps([asked, before, sorted(platform.name for platform in platforms.
         self.assertEqual(json.loads(done.stdout.splitlines()[-1]),
                          [ANDROID, ["apple"], ["android", "apple"], None])
 
+class Reservation(MissingPlatformCase):
+    """`reserve` without --device of a released entry's physical device (vocaro/queuekeeper#664)."""
+
+    MAC_ONLY = ("queuekeeper_mac_desktop",)
+
+    def reserve(self, plugins, key, revision=1):
+        return self.devices(plugins, "reserve", key, "--owner", "me", "--revision", str(revision), "--purpose", "p",
+                            "--release-by", "2099-01-01T00:00:00Z")
+
+    def refused(self, plugins, key, *said):
+        before = self.record.read_bytes()
+        done = self.reserve(plugins, key)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        for text in (*said, "Nothing was changed"): self.assertIn(text, done.stderr)
+        self.assertEqual(self.record.read_bytes(), before)
+
+    def reserved(self, plugins, key, revision=1):
+        done = self.reserve(plugins, key, revision)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.entry(key)["ownerChatID"], "me")
+
+    def test_reserve_without_a_device_refuses_naming_the_missing_plugin(self):
+        for key, device, lacking, plugin in Recovery.CASES:
+            with self.subTest(key=key):
+                self.write({key: device})
+                self.refused(lacking, key, f"{key} records the physical device {device}",
+                             f"{plugin}, is missing from this project: add \"{plugin}\"")
+
+    def test_an_older_entry_without_the_mark_is_refused_too(self):
+        for key, device, lacking, plugin in Recovery.CASES:
+            with self.subTest(key=key):
+                self.write({key: device})
+                value = json.loads(self.record.read_text())
+                del value["devices"][key]["physicalDevice"]
+                self.record.write_text(json.dumps(value))
+                self.refused(lacking, key, f"{plugin}, is missing")
+
+    def test_a_project_with_no_device_plugin_at_all_refuses_a_physical_device(self):
+        for key, device, _lacking, _plugin in Recovery.CASES:
+            with self.subTest(key=key):
+                self.write({key: device})
+                self.refused(self.MAC_ONLY, key, f"{key} records the physical device {device}",
+                             "no plugin that can operate it", "run this from a project that has it")
+
+    def test_with_the_plugin_on_the_device_is_reserved(self):
+        for key, device, _lacking, _plugin in Recovery.CASES:
+            with self.subTest(key=key):
+                self.write({key: device})
+                self.reserved((APPLE, ANDROID), key)
+
+    def test_the_foreground_and_entries_without_a_physical_device_are_reserved(self):
+        self.write({"Emulator": AVD, "Simulator": SIMULATOR})
+        for plugins in ((APPLE,), self.MAC_ONLY):
+            with self.subTest(plugins=plugins):
+                self.write({"Emulator": AVD, "Simulator": SIMULATOR})
+                for key, revision in (("Emulator", 1), ("Simulator", 1), ("Unrecorded", 0), ("mac-foreground", 0)):
+                    self.reserved(plugins, key, revision)
+
+
 class Recovery(MissingPlatformCase):
     """A held device whose platform's plugin the project leaves out, each platform's (vocaro/queuekeeper#658)."""
 

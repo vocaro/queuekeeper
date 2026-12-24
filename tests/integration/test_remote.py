@@ -2639,19 +2639,20 @@ class FarmMacDoctorTests(unittest.TestCase):
             self.assertIn("fake's device record holds the physical device of AndroidPhone, iPhone", found["errors"][0])
             self.record_there.release("iPhone", owner="there", revision=1, outcome="o", restoration="r")
             self.record_there.release("AndroidPhone", owner="there", revision=1, outcome="o", restoration="r")
-        with self.subTest("physical device stays marked without its plugin"), \
-                patch.object(devices.platforms, "PLATFORMS", []):
-            entry = self.record_there.reserve("AndroidPhone", owner="there", revision=2, purpose="p",
-                                              release_by=release_by)
-            self.assertIs(entry[offload_host.PHYSICAL_DEVICE], True)
-            with self.assertRaisesRegex(devices.Refused, "AndroidPhone holds a physical device"):
+        with self.subTest("physical device stays marked without its plugin"):
+            # Reserved by a project that has the plugin: one without it cannot reserve (vocaro/queuekeeper#664).
+            self.record_there.reserve("AndroidPhone", owner="there", revision=2, purpose="p", release_by=release_by)
+            with patch.object(devices.platforms, "PLATFORMS", []):
+                with self.assertRaisesRegex(devices.Refused, "AndroidPhone holds a physical device"):
+                    self.record_there.defer(name)
+                entry = self.record_there.release("AndroidPhone", owner="there", revision=3, outcome="o",
+                                                  restoration="r")
+                self.assertIs(entry[offload_host.PHYSICAL_DEVICE], True)
                 self.record_there.defer(name)
-            self.record_there.release("AndroidPhone", owner="there", revision=3, outcome="o", restoration="r")
-            self.record_there.defer(name)
-            with self.assertRaisesRegex(devices.Refused, "reserved in .+'s device record"):
-                self.record_there.reserve("AndroidPhone", owner="there", revision=4, purpose="p",
-                                          release_by=release_by)
-            self.record_there.defer(None)
+                with self.assertRaisesRegex(devices.Refused, "reserved in .+'s device record"):
+                    self.record_there.reserve("AndroidPhone", owner="there", revision=4, purpose="p",
+                                              release_by=release_by)
+                self.record_there.defer(None)
         with self.subTest("deferred elsewhere"):
             self.record_there.defer("another-mac")
             status, found = self.doctor()

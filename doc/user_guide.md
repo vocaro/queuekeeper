@@ -5568,8 +5568,9 @@ plugin, `queuekeeper_apple` or `queuekeeper_android`. In a project whose `plugin
 recorded device needs, `qk devices status` says that the plugin is missing and names it, and that the
 device's reach was not read, rather than calling it offline. `status --json` gives that device
 `unrecognized`, with `platform`, `plugin` and `text`, an empty `seen` and no `absence`. `take`,
-`reserve`, `declare` and `devices run` still refuse the device, naming the plugin, and reserve
-nothing. A lane that names it is not run as for an unreached device (exit 78 for `error`, 75 for
+`reserve` (with or without `--device`), `declare` and `devices run` still refuse the device, naming the
+plugin, and reserve nothing. A project with no platform plugin at all refuses to reserve a physical
+device too. A lane that names it is not run as for an unreached device (exit 78 for `error`, 75 for
 `offline`), `qk doctor` reports it (an error for `error`, a warning for `offline`), and the Devices
 sign warns. If no installed plugin identifies the device, the platform is reported as unknown. Add the
 plugin to `queuekeeper.json`. Declarations, uses and reservations are unchanged. Releasing and recovering
