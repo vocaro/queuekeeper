@@ -270,7 +270,8 @@ def attention(items, lines, repository, several=False):
 
 
 def owner_inbox(repositories, unread=()):
-    """The outstanding outcomes from all readable repositories, ordered by responsibility and severity."""
+    """The outstanding outcomes from all readable repositories, ordered by responsibility and severity. Each says why
+    in one sentence; the whole message is on the entry's page, or for a hold on its queue's."""
     parties = {"owner": (0, "Owner"), "unknown": (1, "Responsibility unknown"), "session": (2, "Session")}
     ranked = []
     for repository, found in repositories:
@@ -286,8 +287,8 @@ def owner_inbox(repositories, unread=()):
             if outcome.get("log"): links.append({"text": "Log", "link": to_log(repository, outcome["log"])})
             row = {"id": f"inbox\n{repository}\n{entry or 'hold'}", "level": "danger" if hold else "warning",
                    "title": f"{who} · {title}", "tag": tag(repository), "repository": repository,
-                   "text": outcome.get("subject") or recovery["message"], "wrap": True, "links": links,
-                   "reason": recovery["message"], "time": at(outcome.get("at"), "ago")}
+                   "text": outcome.get("subject") or "", "wrap": True, "links": links,
+                   "reason": outcome["reason"], "time": at(outcome.get("at"), "ago")}
             if commands:
                 row["detail"] = {"heading": "Run in project checkout", "text": "\n".join(shlex.join(command) for command in commands)}
             ranked.append(((rank, not hold, -(outcome.get("at") or 0), repository.casefold()), row))

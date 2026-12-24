@@ -185,6 +185,7 @@ PANELS = {
              "issue": "https://github.com/example/lumen/issues/41"}],
         "actionableOutcomes": [{"kind": "send-back", "entry": "qk0398-offline-merge", "state": "failed", "at": ago(1900),
                                 "subject": "Merge a note edited offline", "log": BEFORE + "-gate.log",
+                                "reason": "Its gate failed lumen.test_sync.Tests.test_a_note_edited_offline_merges.",
                                 "recovery": {"message": "Its gate failed lumen.test_sync.Tests.test_a_note_edited_offline_merges.",
                                              "responsibleParty": "session", "suggestedCommands": [["qk", "queue", "logs", "qk0398-offline-merge", "--json"]]}}],
         "health": {"verdict": "good", "level": health.OK, "label": "All good",
@@ -657,7 +658,7 @@ class DemoApp(App):
                               summary="The queue is held for you.", sentence=detail, forecast=None,
                               exitStatus=health.ATTENTION)
         held["health"]["signs"][0] = health.sign("progress", health.DANGER, "the queue is held")
-        held["actionableOutcomes"] = [{"kind": "hold", "at": ago(300),
+        held["actionableOutcomes"] = [{"kind": "hold", "at": ago(300), "reason": "The gate gave no verdict twice.",
                                       "recovery": {"message": "The gate gave no verdict twice.",
                                                    "responsibleParty": "owner",
                                                    "suggestedCommands": [["qk", "queue", "resume"]]}}]

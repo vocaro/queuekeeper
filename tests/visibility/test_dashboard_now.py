@@ -115,13 +115,17 @@ class Sections(unittest.TestCase):
     def test_owner_inbox_prioritizes_owner_holds_and_labels_session_send_backs(self):
         from queuekeeper import recovery
         failures = [{"kind": "send-back", "entry": "a", "state": "failed", "at": 40.0, "log": "gate.log",
-                     "subject": "Failed gate", "recovery": recovery.for_entry({"id": "a", "state": "failed", "why": "test failed"})}]
+                     "subject": "Failed gate", "reason": "Test failed.", "recovery": recovery.for_entry({"id": "a", "state": "failed", "why": "test failed: fix it"})}]
         alpha = queue.finish("alpha", answer(actionableOutcomes=failures, attention=ITEMS))
-        beta = queue.finish("beta", answer(actionableOutcomes=[{"kind": "hold", "recovery": recovery.for_hold("for the owner: inspect Mac")}]))
+        beta = queue.finish("beta", answer(actionableOutcomes=[{"kind": "hold", "reason": "Inspect Mac.",
+                                                                   "recovery": recovery.for_hold("for the owner: inspect Mac")}]))
         found = queue.combine([("alpha", alpha, None), ("beta", beta, None), ("gamma", None, "unreadable")])["ownerInbox"]
         self.assertEqual(found["summary"], "2 outcomes · 1 queue could not be read")
         self.assertEqual([row["title"] for row in found["rows"]], ["Owner · Held", "Session · Came back"])
         self.assertEqual([row["repository"] for row in found["rows"]], ["beta", "alpha"])
+        # Each says why once, in its short form; the whole message is a link away.
+        self.assertEqual([(row["text"], row["reason"]) for row in found["rows"]], [("", "Inspect Mac."), ("Failed gate", "Test failed.")])
+        self.assertNotIn("fix it", json.dumps(found))
         self.assertEqual(found["rows"][1]["links"][-1]["link"], now.to_log("alpha", "gate.log"))
         self.assertIn("qk queue doctor", found["rows"][0]["detail"]["text"])
         self.assertEqual(now.owner_inbox([])["empty"], "No outstanding outcomes.")

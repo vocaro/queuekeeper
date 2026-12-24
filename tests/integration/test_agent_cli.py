@@ -211,7 +211,7 @@ class Outcomes(Fixture):
     def test_actionable_outcomes_follow_hold_and_unconfirmed_send_backs_across_branches(self):
         from queuekeeper import agent_results
         stamp = 2_000_000.0
-        base = {"state": "failed", "settled": stamp, "why": "gate failed"}
+        base = {"state": "failed", "settled": stamp, "why": "gate failed: fix it and add it again. While gate ran"}
         entries = [{**base, "branch": branch, "id": branch} for branch in ("failed", "confirmed", "replaced", "old")]
         entries[1]["confirmed"] = stamp
         entries[3]["settled"] = stamp - 15 * 86400
@@ -221,6 +221,8 @@ class Outcomes(Fixture):
         self.assertEqual([one["kind"] for one in found], ["hold", "send-back"])
         self.assertEqual([one["recovery"]["responsibleParty"] for one in found], ["owner", "session"])
         self.assertEqual(found[1]["entry"], "failed")
+        self.assertEqual([one["reason"] for one in found], ["Damaged Mac.", "Gate failed."])
+        self.assertIn("While gate ran", found[1]["recovery"]["message"])
         self.assertIn(str(self.repo), found[0]["recovery"]["suggestedCommands"][0])
         entries[0]["confirmed"] = stamp
         self.assertEqual(agent_results.actionable_outcomes(entries, None, self.repo, stamp), [])

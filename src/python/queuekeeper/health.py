@@ -447,6 +447,15 @@ def reason(why):
     return first[:1].upper() + first[1:] + "." if first else why
 
 
+def held_reason(why):
+    """The first sentence of a hold's cause: merge_queue.worded puts whom the hold is for before it, and who resumes the
+    queue after it."""
+    cause = re.sub(r"^for (?:the owner|a session)[^:]*:\s*", "", why.strip())
+    cause = re.sub(r"; (?:once it is fixed, any session|the session that fixes it, or any session)\b.*$", "", cause, flags=re.S)
+    first = re.split(r"(?<=[a-z0-9)`])\.\s", cause, maxsplit=1)[0].rstrip(".")
+    return first[:1].upper() + first[1:] + "." if first else why
+
+
 def attention(state, journal, now=None):
     """What is open in a queue and needs someone, newest first within each level, danger first: a hold, a closure,
     entries waiting with no worker, a gate that looks stuck, each entry that came back within OPEN and whose branch has

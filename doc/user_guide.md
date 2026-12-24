@@ -6836,8 +6836,8 @@ replaces it. Removing your own entry confirms it, since your session already kno
 The dashboard's Now tab with **All repositories** selected includes an **Owner inbox**. It
 lists current queue holds and unconfirmed failed or conflicted entries across readable repositories,
 prioritizing owner holds, holds of unknown responsibility, then session work. Each row names its
-responsible party and links to the queue, entry or log, with the suggested recovery command to run
-from that project’s checkout. A
+responsible party, says why in one sentence, and links to the queue, entry or log, which have the rest,
+with the suggested recovery command to run from that project’s checkout. A
 cleared hold disappears, and a send-back leaves when confirmed, replaced by a newer submission of
 its branch, or 14 days old (the outcome inbox's retention). A queue that cannot be read is counted
 separately; a flaky-test notice alone is not an outstanding outcome.
