@@ -145,6 +145,45 @@ class RemoteCheckoutTests(RemoteCase):
                                                     'R  old.txt -> new/name.txt\n?? "with space.txt"\n'),
                          ["sample.epub", "__pycache__", "name.txt", "with space.txt"])
 
+    @without_toolkit
+    def test_a_held_coordination_lock_passes_no_free_checkout_over(self):
+        # Admission takes its queue's coordination lock for a moment at every poll, and a checkout is claimed under
+        # it. A claim that found it held read the checkout as in use and went on to the next, so that a warm
+        # checkout was passed over for a cold one, or offered work was declined with every checkout free
+        # (vocaro/queuekeeper#651). Here the lock is let go as soon as the claim has found it held, so often.
+        base = Path(self.temp.name) / "slots"
+        directory = resources.slot_directory()
+        directory.mkdir(parents=True, exist_ok=True)
+        flock = fcntl.flock
+        for held in (1, 2 * offload_host.CHECKOUTS):
+            with self.subTest(held=held):
+                bridge = os.open(directory / "coordination.lock", os.O_RDWR | os.O_CREAT, 0o644)
+                refused = []
+                def observed(descriptor, operation):
+                    try: return flock(descriptor, operation)
+                    except BlockingIOError:
+                        refused.append(descriptor)
+                        if len(refused) == held: flock(bridge, fcntl.LOCK_UN)
+                        raise
+                try:
+                    flock(bridge, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with patch.object(offload_host.fcntl, "flock", observed), patch.object(offload_host, "say"):
+                        claimed, lock = offload_host.claim(base, offload_host.CHECKOUTS, "example", wait=False)
+                    os.close(lock)
+                finally: os.close(bridge)
+                self.assertEqual((claimed, len(refused)), (0, held))
+        # A lock that stays held ends the claim as busy, naming it rather than a checkout.
+        bridge = os.open(directory / "coordination.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            flock(bridge, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(offload_host, "COORDINATION_SECONDS", 0.1), patch.object(offload_host, "say"), \
+                    self.assertRaises(offload_host.Refusal) as caught:
+                offload_host.claim(base, offload_host.CHECKOUTS, "example", wait=False)
+        finally: os.close(bridge)
+        self.assertTrue(caught.exception.busy)
+        self.assertEqual(str(caught.exception), "the heavy-work queue's coordination lock stayed held, so no checkout "
+                                                "of example could be claimed")
+
     def test_a_named_free_slot_is_taken_over_a_nearer_one_and_the_receipt_says_so(self):
         # Slot 0 holds the commit's own tree, so with no option a run takes it again.
         status, output, error = self.qk("remote", "run", "check")
