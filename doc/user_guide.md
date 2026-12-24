@@ -3403,7 +3403,9 @@ qk admissions waits [--since WHEN] [--kind screen]   # how often and how long la
 slots, kind, hold time, CPU, and where the work comes from: repository, branch, worktree, agent
 session and Mac; a lane the merge queue's worker started says `from the merge queue, round R (entries A, B)`
 before these, with no session, and the JSON origin's `queue` field says the same; for each waiter, its wait and reason. A Mac it can't read within 10 seconds is
-shown as unknown, never idle. Paused Macs stay in the report with their recorded reason, session and time
+shown as unknown, never idle. Its reason says whether the Mac's ssh port still took a connection: one
+that did is there, but too busy or on too slow a link to answer in time, and one that did not is
+likely off or away from the network. Paused Macs stay in the report with their recorded reason, session and time
 (`paused` and `pause` in JSON), including their holders and waiters while they drain. A paused Mac that
 cannot be read is unknown like any other Mac. A holder whose process has ended is shown as ended; admission frees
 it at its next attempt. A live whole-host queue place held while its lane waits elsewhere names

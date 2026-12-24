@@ -1772,6 +1772,25 @@ class AdmissionsThereTests(unittest.TestCase):
         # An older toolkit there answers the version it does not read with an error, which offload_host gives.
         self.assertIn("error", offload_host.answer({"admissionsNow": 2}))
 
+    def test_a_reading_that_did_not_come_in_time_says_whether_the_ssh_port_still_answers(self):
+        """#662: `qk admissions now` showed a Mac too loaded to answer as it shows one that is off."""
+        def found(*outcomes, **more):
+            return {"addresses": [{"address": "192.0.2.10", "seconds": 0.07, "outcome": outcome} for outcome in outcomes],
+                    **more}
+        silent = "worker did not answer in 7s, and nothing took a connection on its ssh port either"
+        cases = [(found("No route to host", "connected"), "worker did not answer in 7s, though its ssh port took a "
+                  "connection in 0.07 s, so it is there but busy or its link slow", "ssh worker uptime"),
+                 (found("no answer in 1 s"), silent, "once it is awake"),
+                 ({"unresolved": "nodename nor servname provided"}, silent, "once it is awake"),
+                 ({"unchecked": "through a proxy"}, "worker did not answer in 7s", "once it is awake")]
+        for reached, problem, fix in cases:
+            with self.subTest(reached=reached), patch.object(remote, "connection", return_value=reached) as tried, \
+                    self.assertRaises(remote.Unreachable) as raised:
+                self.run_with(subprocess.TimeoutExpired("ssh", 7))
+            self.assertEqual(raised.exception.problem, problem)
+            self.assertIn(fix, raised.exception.fix)
+            self.assertEqual(tried.call_args.args, ("worker", 1))
+
     def test_this_macs_reading_stands_when_the_farm_mac_is_unreachable(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"HEAVY_SLOT_DIR": directory}), \
                 patch.object(remote.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh", 7)):
