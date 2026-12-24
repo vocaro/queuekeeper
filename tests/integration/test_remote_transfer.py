@@ -908,6 +908,10 @@ exec {shlex.quote(real)} "$@"
                     for sent in receipt["preparation"]["sends"]:
                         self.assertTrue(sent["status"] == 0 or "race" in sent, sent)
                 self.assertTrue(receipts)
+                # Each took a checkout of its own, the two warm ones once there are any, as each said of its claim.
+                claims = [line for output in outputs.values() for line in output.splitlines()
+                          if re.search(r": slot \d+: |checkout", line)]
+                self.assertEqual(sorted(re.findall(r": slot (\d+): ", "\n".join(claims))), ["0", "1"], claims)
                 # The fresh round's passes went once the warm round filed, their processes ended.
                 self.assertFalse(any(path.exists() for path in filed))
                 filed |= set(own.values())
@@ -915,7 +919,7 @@ exec {shlex.quote(real)} "$@"
                 self.assertIn(json.loads((base / "admit/source.json").read_text()), list(receipts.values()))
                 self.assertEqual(sorted(path.name for path in base.iterdir()),
                                  sorted([remote.DISPATCHES, ".admit.lock", "admit"]))
-                self.assertEqual({git(self.checkout(slot), "rev-parse", "HEAD") for slot in (0, 1)}, {commit})
+                self.assertEqual({git(self.checkout(slot), "rev-parse", "HEAD") for slot in (0, 1)}, {commit}, claims)
 
 
 if __name__ == "__main__":

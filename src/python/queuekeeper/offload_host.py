@@ -71,6 +71,8 @@ from urllib.parse import unquote, urlparse
 
 # Seconds between reports while every checkout is in use, and before waiting for one gives up.
 REPORT_SECONDS, CLAIM_TIMEOUT = 300, 5400
+# How long a claim waits at a time for the heavy-work queue's coordination lock, which admission holds for a moment.
+COORDINATION_SECONDS = 10
 FARM_ROOT, CHECKOUTS = "Development/queuekeeper-farm", 4
 # Seconds the output of a finished command may take to drain: a descendant can hold the pipe.
 DRAIN_SECONDS = 5
@@ -5334,12 +5336,19 @@ def checkout_kept(directory, base, count, slot, arrived, place):
 
 
 def claim_checkout_lock(path, record, count, arrived):
-    """Acquire a checkout under coordination.lock, or return None if busy, False if kept for a gate."""
+    """Acquire a checkout under coordination.lock, or return None if busy, False if kept for a gate, and "held" if
+    the coordination lock stayed held, which says nothing of the checkout."""
     directory = slot_directory()
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "coordination.lock").open("a+") as bridge:
-        try: fcntl.flock(bridge, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError: return None
+        until = time.monotonic() + COORDINATION_SECONDS
+        while True:
+            try:
+                fcntl.flock(bridge, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                # Never read as a busy checkout, which would pass a warm one over (vocaro/queuekeeper#651).
+                if time.monotonic() >= until or _stop.wait(0.01): return "held"
         if maintenance_pending(): raise Refusal("this Mac has a pending farm restart", busy=True)
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
         try: fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -5383,10 +5392,14 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
     if slot is not None: order = [slot]
     while not _stop.is_set():
         if maintenance_pending(): raise Refusal("this Mac has a pending farm restart", busy=True)
-        changed, kept, passed = 0, 0, []
+        changed, kept, passed, held = 0, 0, [], False
         for index in order:
             descriptor = claim_checkout_lock(base / f"{index}.lock", record, count, arrived)
             if descriptor is None: continue
+            # No farther checkout is tried in this one's place.
+            if descriptor == "held":
+                held = True
+                break
             if descriptor is False:
                 kept += 1
                 continue
@@ -5410,6 +5423,7 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
             repository = base.parents[1] / "repositories" / f"{directory}.git"
             raise Refusal(f"every checkout under {base} has changes a run left",
                           f"inspect and remove them, each with `git --git-dir {repository} worktree remove --force PATH`")
+        if held and _stop.is_set(): break
         slot_name = f"checkout slot {slot} of {directory}"
         # A slot a run left changed is no busy one, so the line says so and names its files (vocaro/queuekeeper#44).
         busy = f"{slot_name} is in use{holding(base, slot)}" if slot is not None else \
@@ -5418,13 +5432,15 @@ def claim(base, count, directory, wait=True, commit=None, slot=None, timeout=CLA
             busy = (f"{slot_name} is kept for an earlier whole-host lane" if slot is not None else
                     f"{kept} checkout{'s' if kept != 1 else ''} of {directory} kept for earlier whole-host lanes; "
                     "no other usable checkout is free")
+        if held:
+            busy = f"the heavy-work queue's coordination lock stayed held, so no checkout of {directory} could be claimed"
         if not wait:
             raise Refusal(busy, busy=True)
         waited = int(time.monotonic() - started)
         if time.monotonic() - started >= timeout:
-            raise Refusal(f"no checkout of {directory} came free in {timeout}s{': ' + busy if passed or kept else ''}"
+            raise Refusal(f"no checkout of {directory} came free in {timeout}s{': ' + busy if passed or kept or held else ''}"
                           if slot is None else
-                          f"{slot_name} did not come free in {timeout:g}s{': ' + busy if kept else holding(base, slot)}", busy=True)
+                          f"{slot_name} did not come free in {timeout:g}s{': ' + busy if kept or held else holding(base, slot)}", busy=True)
         if reported is None or waited - reported >= REPORT_SECONDS:
             say(f"waiting ({waited}s): {busy}")
             reported = waited
