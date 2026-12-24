@@ -94,6 +94,18 @@ SWIFT = textwrap.dedent("""
                           _comments=[os.environ.get("FAKE_CANCEL_REASON", "a planted skip")])
                 event("testEnded", test)
                 if "/" in test: event("testEnded", test.split("/")[0])
+        lost = os.environ.get("FAKE_LOST_LINES")
+        if lost:
+            # What SwiftPM through 6.4 does when a read splits a mark: the stream has the lines, the console not.
+            for test in chosen:
+                name = test.split("/")[-1].split(".")[-1]
+                if re.search(lost, test):
+                    event("testEnded", test, messages=[{"symbol": "skip",
+                          "text": f'Test {name} was cancelled after 0.001 seconds: "Unmeasured: planted"'}])
+                else: print(f"✔ Test {name} passed after 0.001 seconds.")
+            record("event", kind="runEnded", messages=[{"symbol": "pass",
+                   "text": f"Test run with {len(chosen)} tests in {len(suites)} suites passed after 0.001 seconds."}])
+            sys.exit(0)
         for test in chosen: print(f"✔ Test {test.split('/')[-1].split('.')[-1]} passed after 0.001 seconds.")
         for suite in suites: print(f"✔ Suite {suite} passed after 2.500 seconds.")
         print(f"✔ Test run with {len(chosen)} test{'s' if len(chosen) != 1 else ''} in {len(suites)} suites passed "
@@ -570,6 +582,61 @@ class CanceledCaseTests(unittest.TestCase):
         self.assertIn("queuekeeper xctest: 2 tests (1 skipped)", output)
         self.assertEqual({entry["test"]: entry["verdict"] for entry in SwiftTestingTimesTests.kept(self)},
                          {"Alpha.SuiteA/one()": "canceled", "Alpha.SuiteA/two()": "passed"})
+
+
+class LostLineTests(unittest.TestCase):
+    """Lines that swift test dropped from its console output, put back from the event stream (vocaro/queuekeeper#643)."""
+    run_eng, calls = RunnerTests.run_eng, RunnerTests.calls
+    setUp = SplitSwiftTestingTests.setUp
+    SUITES = SplitSwiftTestingTests.SUITES
+    # What Swift 6.4.4 (testing library 2503) printed on 2026-12-24, and its stream's messages, for tests like these.
+    RESULTS = [("testSkipped", "skip", "Suite B skipped: \"off\""),
+               ("testSkipped", "skip", "Test b1() skipped: \"off\""),
+               ("testSkipped", "skip", "Test \"a \"named\" skip\" skipped: \"named reason\""),
+               ("testSkipped", "skip", "Test two() skipped: \"planned\nsecond line\""),
+               ("testSkipped", "skip", "Test same() skipped."),
+               ("testSkipped", "skip", "Test same() skipped."),
+               ("testEnded", "skip", "Test stops() was cancelled after 0.001 seconds: \"Unmeasured: planted\""),
+               ("testEnded", "pass", "Test fine() passed after 0.001 seconds."),
+               ("testEnded", "passWithKnownIssue", "Test known() passed after 0.001 seconds with 1 known issue."),
+               ("testEnded", "fail", "Test bad() failed after 0.001 seconds with 1 issue."),
+               ("runEnded", "fail", "Test run with 9 tests in 2 suites failed after 1.002 seconds with 2 issues.")]
+    EVENTS = "\n".join(json.dumps({"version": 0, "kind": "event", "payload": {
+        "kind": kind, "messages": [{"symbol": symbol, "text": text}]}}) for kind, symbol, text in RESULTS)
+    PRINTED = [f"{xctest_shards.MARKS[symbol]} {text}" for _, symbol, text in RESULTS]
+
+    def lost(self, printed): return xctest_shards.lost_lines("\n".join(printed) + "\n", self.EVENTS)
+
+    def test_a_whole_console_gets_no_line(self):
+        self.assertEqual(self.lost(self.PRINTED), [])
+
+    def test_each_lost_result_is_put_back_and_a_lost_pass_is_not(self):
+        whole = lane_results.counted("\n".join(self.PRINTED))
+        for number, line in enumerate(self.PRINTED):
+            with self.subTest(line=line):
+                rest = self.PRINTED[:number] + self.PRINTED[number + 1:]
+                expected = [] if line.startswith(("✔", "━", "➜ Suite")) else [line]
+                self.assertEqual(self.lost(rest), expected)
+                self.assertEqual(lane_results.counted("\n".join(rest + expected)), whole)
+
+    def test_a_verbose_consoles_longer_name_is_the_same_test(self):
+        printed = [line.replace('skip" skipped', "skip\" (aka 'named()') skipped") for line in self.PRINTED]
+        self.assertNotEqual(printed, self.PRINTED)
+        self.assertEqual(self.lost(printed), [])
+
+    def test_a_total_printed_after_a_tests_unended_line_is_not_repeated(self):
+        self.assertEqual(self.lost([*self.PRINTED[:-1], "no newline" + self.PRINTED[-1]]), [])
+
+    def test_the_captured_run_lost_nothing(self):
+        fixture = CanceledCaseTests.FIXTURE
+        self.assertEqual(xctest_shards.lost_lines((fixture / "console.log").read_text(),
+                                                  (fixture / "events.jsonl").read_text()), [])
+
+    def test_a_run_whose_unmeasured_line_and_total_were_lost_is_unmeasured_not_passed_or_failed(self):
+        status, output = self.run_eng("--skip-build", "--filter", "SuiteA", FAKE_LOST_LINES="two")
+        self.assertEqual(status, lane_results.UNMEASURED, output)
+        self.assertEqual(lane_results.counted(output), (2, 1))
+        self.assertIn("missing from swift test's output above", output)
 
 
 class EventStreamTests(unittest.TestCase):
