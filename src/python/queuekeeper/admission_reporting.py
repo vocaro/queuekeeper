@@ -1,4 +1,4 @@
-"""What the admission log and the Macs' capacity readings say, as `qk admissions` and `qk admissions usage` print it.
+"""What the admission log and the Macs' capacity readings say, as `qk admissions log` and `qk admissions usage` print it.
 
 Every function here is a calculation: it takes log entries (resources.read_entry), the period's boundaries and
 capacity readings, and returns values or lines. Reading the logs, asking the Macs, the present time and printing are
@@ -28,7 +28,7 @@ def duration(seconds):
 
 
 # Why a one-slot request was refused backfill beside a waiting whole-host lane (Admission._backfill_refusal), as the
-# journal's `wait.backfillRefusals` names it and `qk admissions --wait-breakdown` says it.
+# journal's `wait.backfillRefusals` names it and `qk admissions log --wait-breakdown` says it.
 BACKFILL_REFUSAL_WORDS = {
     "noTimingLane": "not a `qk run` lane with timing history",
     "tooLittleHistory": "too few passing runs of its lane to know its usual time",

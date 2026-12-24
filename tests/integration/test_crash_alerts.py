@@ -312,7 +312,7 @@ class GuardTests(HostTest):
         self.host.value = crash_alerts.OFF
         with patch.object(crash_alerts.resources, "process_start", return_value=None), \
                 contextlib.redirect_stderr(StringIO()) as error, contextlib.redirect_stdout(StringIO()):
-            cli.main(["--project", str(self.root), "admissions"])
+            cli.main(["--project", str(self.root), "admissions", "log"])
         self.assertIsNone(self.host.value)
         self.assertIn("put back crash-report dialogs: com.apple.CrashReporter DialogType is unset again",
                       error.getvalue())

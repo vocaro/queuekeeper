@@ -1,5 +1,5 @@
 """The repositories the dashboard shows: those whose queues have journaled an event while the feature was on, and
-those `qk serve` was started in or given. They are kept as paths, beside the owner's settings, in
+those `qk dashboard` was started in or given. They are kept as paths, beside the owner's settings, in
 dashboard-repositories.json; one whose folder, queue or Git directory is gone is left out when the list is read, and
 a queue under a session's scratchpad (/tmp/claude-*) is never added by its events."""
 import contextlib

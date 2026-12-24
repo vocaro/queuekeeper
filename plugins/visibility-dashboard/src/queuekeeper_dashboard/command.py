@@ -1,4 +1,6 @@
-"""`qk dashboard now`: the Now tab's sections (now) printed as JSON, with no server running, for a UI that draws them.
+"""`qk dashboard`, which serves the page (server) unless its first word is one of READINGS.
+
+`qk dashboard now`: the Now tab's sections (now) printed as JSON, with no server running, for a UI that draws them.
 
 It reads the queue's snapshot and journal, and the Macs', the devices' and doctor's readings as Queuekeeper last kept
 them (views.kept), the same whether or not the dashboard's server runs. It reads none of those itself, which
@@ -17,6 +19,7 @@ from . import panels, registry, repository, sources
 
 HELP = "print what the dashboard's Now tab shows, as JSON, without serving it"
 WAITING_SHOWN = 6
+READINGS = ("now", "pane", "codex-mcp")
 
 
 def from_kept(roots):
@@ -126,6 +129,12 @@ def pane_sections(all_sections, mine, session, *, own_only=False):
 
 
 def main(argv, project=None):
+    if argv[:1] and argv[0] in READINGS: return reading(argv, project)
+    from . import server
+    return server.main(argv, project)
+
+
+def reading(argv, project=None):
     parser = argparse.ArgumentParser(prog="qk dashboard", description=HELP)
     actions = parser.add_subparsers(dest="action", required=True)
     conversation = actions.add_parser("pane", help="print one reading for a conversation pane")

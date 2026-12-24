@@ -144,8 +144,8 @@ every project whose queue has run since the dashboard was turned on, all at once
 as the queues change. The picker in its header narrows any tab to one project.
 
 ```sh
-qk visibility enable dashboard
-qk serve --open
+qk features enable dashboard
+qk dashboard
 ```
 
 Try the dashboard with fictional queues and Macs, directly from a Queuekeeper checkout, using
@@ -253,7 +253,7 @@ when a check finds a queue stuck. It sends each alert once. With the
 minutes, even with no session open.
 
 ```sh
-qk visibility enable notify
+qk features enable notify
 qk notify set imessage to you@example.com   # also reach your phone
 qk notify test --scheduled                  # prove the scheduled check reaches you
 ```

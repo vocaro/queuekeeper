@@ -1598,7 +1598,11 @@ class Command(Fixture):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop(visibility.SWITCH, None)
-        for name in ("serve", "dashboard"): plugins.COMMANDS.pop(name, None)
+        plugins.COMMANDS.pop("dashboard", None)
+        # Serving opens the page, which a test must not do in the browser of whoever runs it.
+        opening = patch.object(server.webbrowser, "open")
+        self.opened = opening.start()
+        self.addCleanup(opening.stop)
         # A server's warming reads the farm in threads that outlive its test, and filled in the reading that a later
         # test of this process found missing (vocaro/queuekeeper#448).
         warming = patch.object(server, "warm", lambda app: None)
@@ -1608,14 +1612,15 @@ class Command(Fixture):
     def command(self, *words, project=None):
         printed, errors, status = io.StringIO(), io.StringIO(), None
         with patch("sys.stdout", printed), patch("sys.stderr", errors):
-            try: status = cli.main(["--project", str(project or self.repo), "serve", *words])
+            try: status = cli.main(["--project", str(project or self.repo), "dashboard", *words])
             except SystemExit: pass
         return status, printed.getvalue(), errors.getvalue()
 
     def test_it_is_no_command_until_the_feature_is_on(self):
         status, _, errors = self.command()
         self.assertIsNone(status)
-        self.assertIn("invalid choice: 'serve'", errors)
+        self.assertIn("invalid choice: 'dashboard'", errors)
+        self.assertIn("dashboard is off; `qk features enable dashboard` turns it on", errors)
 
     def test_once_on_it_serves_its_project_on_this_mac_alone_and_lists_it_in_the_registry(self):
         visibility.switch("dashboard", True)
@@ -1628,6 +1633,15 @@ class Command(Fixture):
         self.assertRegex(printed, r"serving 1 repository at http://localhost:\d+/; Ctrl-C stops it")
         self.assertEqual(list(made[0].app.repositories), ["project"])
         self.assertEqual(registry.stored(), [str(self.repo)])
+        self.opened.assert_called_once_with(f"http://localhost:{made[0].server_address[1]}/")
+
+    def test_it_opens_no_browser_when_told_not_to_or_when_it_restarted_itself(self):
+        visibility.switch("dashboard", True)
+        with patch.object(server.http.server.ThreadingHTTPServer, "serve_forever", lambda served: None):
+            self.assertEqual(self.command("--port", "0", "--no-open")[0], 0)
+            with patch.dict(os.environ, {server.restartable.RESTARTED: "1"}):
+                self.assertEqual(self.command("--port", "0")[0], 0)
+        self.opened.assert_not_called()
 
     def test_offline_panes_follow_only_the_sessions_lease_from_kept_inventory(self):
         from queuekeeper_dashboard import command

@@ -57,7 +57,7 @@ class Switch(unittest.TestCase):
     def command(self, *words):
         printed, errors = io.StringIO(), io.StringIO()
         with patch("sys.stdout", printed), patch("sys.stderr", errors):
-            status = cli.main(["--project", str(self.base), "visibility", *words])
+            status = cli.main(["--project", str(self.base), "features", *words])
         return status, printed.getvalue(), errors.getvalue()
 
     def test_every_feature_is_off_until_it_is_turned_on(self):
@@ -113,7 +113,7 @@ class Switch(unittest.TestCase):
         status, printed, errors = self.command("status")
         self.assertEqual(status, 0)
         self.assertIn("the visibility feature broken did not load, and is left out: broken on purpose", errors)
-        self.assertIn("`qk visibility disable broken`", errors)
+        self.assertIn("`qk features disable broken`", errors)
         self.assertIn("hello", plugins.COMMANDS)
 
     def test_settings_that_cannot_be_read_turn_nothing_on(self):

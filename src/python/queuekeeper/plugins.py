@@ -577,6 +577,8 @@ def reads_screen(lane):
 CONFIG_KEYS = {}
 # name -> (help, main(arguments, project)): commands a plugin adds that parse their own arguments.
 COMMANDS = {}
+# name -> the heading `qk --help` lists a plugin's command under (command_list.LAND and the others).
+COMMAND_HEADINGS = {}
 # The words that start each command of a plugin's that runs tests or other heavy work itself, as a lane's command
 # does, such as ("xctest",) or ("unity", "test"). Started outside an admission, such a command is admitted and placed
 # as `qk admit -- COMMAND` would be (cli.bare_runner).

@@ -431,7 +431,7 @@
   function none() {
     clearInterval(state.ticking);
     QK.fill(main, QK.h("div", { class: "card hero" }, QK.h("h1", null, "No repository yet"),
-      QK.h("p", null, "Queue a commit with qk land, or start qk serve inside a repository.")));
+      QK.h("p", null, "Queue a commit with qk land, or start qk dashboard inside a repository.")));
   }
 
   // While the tab's first answer is awaited: the tab's shape in empty cards, and a line that says what the page is

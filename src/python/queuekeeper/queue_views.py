@@ -1,4 +1,4 @@
-"""`qk queue activity`, `qk queue log` and `qk queue trends`: the core's judgments of what the queue did
+"""`qk queue activity`, `qk queue log-summary` and `qk queue trends`: the core's judgments of what the queue did
 (round_feed), a lane's log (log_index) and its figures over time (trends), printed for a program or a person with no
 dashboard running (vocaro/queuekeeper#505).
 
@@ -13,7 +13,7 @@ import time
 from . import events, log_index, round_feed, trends, views
 
 SCHEMA = 1
-LISTED = 30  # the logs `qk queue log` lists when no log is named, newest first
+LISTED = 30  # the logs `qk queue log-summary` lists when no log is named, newest first
 
 
 def activity_answer(journal, now, rounds=round_feed.ROUNDS):
@@ -101,7 +101,7 @@ def log_lines(answer):
 
 
 def log(root, name=None, as_json=False, out=print):
-    """`qk queue log [NAME]`: how a queue log's run ended and its failures (log_index), or, with no NAME, how each
+    """`qk queue log-summary [NAME]`: how a queue log's run ended and its failures (log_index), or, with no NAME, how each
     recent log's run ended. Exit 1 for a name that is no log."""
     from . import merge_queue, queue_logs
     directory, now = merge_queue.Queue(root).directory, time.time()

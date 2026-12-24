@@ -14,6 +14,6 @@ HELP = "tell the owner when the queue needs them, and say which rules and channe
 
 def register():
     from . import check, commands, deliver
-    plugins.COMMANDS["notify"] = (HELP, commands.main)
+    plugins.COMMANDS["notify"] = ("tell you when the queue needs you: its rules and channels", commands.main)
     plugins.AFTER_EVENT.append(deliver.spawn)
     plugins.HOST_COMMAND.append(check.spawn)

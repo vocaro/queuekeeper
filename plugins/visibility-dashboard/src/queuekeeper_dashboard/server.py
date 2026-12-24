@@ -1,4 +1,4 @@
-"""The dashboard's server: `qk serve`.
+"""The dashboard's server: `qk dashboard`.
 
     /                                  the page, which is also every path below /all/ and /r/: / and /all/TAB
                                        show every repository at once, /r/REPOSITORY/TAB one of them
@@ -43,7 +43,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 import webbrowser
 
 from queuekeeper import restartable, views
-from . import HELP, panels, registry, repository
+from . import panels, registry, repository
 
 PORT, BIND = 8750, "127.0.0.1"
 STATIC = Path(__file__).parent / "static"
@@ -324,7 +324,10 @@ def stopped(number, frame):
 
 
 def main(argv, project=None):
-    parser = argparse.ArgumentParser(prog="qk serve", description=HELP)
+    parser = argparse.ArgumentParser(prog="qk dashboard", description="Serve a read-only web page of every queue and "
+                                     "Mac from this Mac, and open it in the default browser.", epilog="qk dashboard now prints what "
+                                     "the Now tab shows as JSON, with no server; qk dashboard now -h explains it. The panes beside "
+                                     "a chat run pane and codex-mcp. Write a repository's folder of one of those names as ./now.")
     parser.add_argument("repositories", nargs="*", type=Path, metavar="REPOSITORY", help="a repository to show, by a "
                         "path to a checkout of it, beside this project's and those whose queues have run while the "
                         "feature was on")
@@ -335,7 +338,7 @@ def main(argv, project=None):
                         help="use a trusted TLS certificate and private key for authenticated access")
     parser.add_argument("--password-file", type=Path, help="read the HTTPS password from an owner-only file")
     parser.add_argument("--host", help="DNS name on the HTTPS certificate")
-    parser.add_argument("--open", action="store_true", help="open the page in the default browser")
+    parser.add_argument("--no-open", action="store_true", help="serve the page without opening it in the browser")
     parser.add_argument("--no-replace", action="store_true", help="refuse a port another dashboard serves, rather "
                         "than stop that dashboard and serve in its place")
     args = parser.parse_args(argv)
@@ -366,7 +369,7 @@ def main(argv, project=None):
             server = replaced(roots, args.port, args.bind, taken)
             if server is None: return 2
         elif ours:
-            print(f"queuekeeper: a dashboard already serves {taken}; without --no-replace, qk serve stops it and "
+            print(f"queuekeeper: a dashboard already serves {taken}; without --no-replace, qk dashboard stops it and "
                   "serves in its place", file=sys.stderr)
             return 2
         else:
@@ -396,7 +399,7 @@ def main(argv, project=None):
     # A kill ends it as Ctrl-C does, so that it says it no longer runs (restartable.unregister).
     signal.signal(signal.SIGTERM, stopped)
     # A server that restarted itself has its page open already.
-    if args.open and not os.environ.get(restartable.RESTARTED): webbrowser.open(address)
+    if not args.no_open and not os.environ.get(restartable.RESTARTED): webbrowser.open(address)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally:

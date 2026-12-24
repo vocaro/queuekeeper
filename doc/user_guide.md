@@ -3217,7 +3217,7 @@ for a slot and chooses the Mac.
   a whole-host lane does, so it cannot starve. Placement offers it to a Mac with its N slots free; it
   takes no waiting place on other Macs, as a whole-host lane does. Every Mac that may run it needs a Queuekeeper that
   knows `width`: an older one refuses the project's configuration as unknown. `qk admissions now`
-  names a wide holder or waiter with its slots, and `qk admissions --wait-breakdown` counts wide
+  names a wide holder or waiter with its slots, and `qk admissions log --wait-breakdown` counts wide
   requests as their own kind, between whole-host and one-slot.
 - **Queuekeeper measures how wide a lane really is, and tells you; it never changes the width.** Each
   passing whole run of an admitted lane is measured over its process tree: the cores it used on average
@@ -3279,7 +3279,7 @@ Each Mac admits by its own limits:
   Each holder is expected to free its slot at its admission plus its own lane's p90 there. A request
   with no such history, such as `qk admit -- COMMAND`, or beside a holder whose end can't be said,
   waits behind the lane. A backfilled run that holds its slot past its usual time can delay the lane
-  by as much: `qk admissions` counts such overruns.
+  by as much: `qk admissions log` counts such overruns.
 - **Nothing is preempted.** Work admitted while the Mac was quiet may grow heavy later.
 
 The busy share is the CPU's time outside idle over about the last 15 seconds. `busyLimit` is 90%
@@ -3394,8 +3394,8 @@ is not a stated limit.
 
 ```sh
 qk admissions now [--json] [--here]            # every Mac now: holders, waiters, reasons
-qk admissions [--since WHEN] [--until WHEN]    # summarize this Mac's admission log
-qk admissions --wait-breakdown [--since WHEN] [--there LOG]  # waits by blocker and gates blocked by backfill
+qk admissions log [--since WHEN] [--until WHEN]    # summarize this Mac's admission log
+qk admissions log --wait-breakdown [--since WHEN] [--there LOG]  # waits by blocker and gates blocked by backfill
 qk admissions waits [--since WHEN] [--kind screen]   # how often and how long lanes waited
 ```
 
@@ -3449,7 +3449,7 @@ timed run. The timing history records project and lane names and may record a re
 kept receipt at that revision describes only the latest retained run, so it cannot identify
 the workload behind earlier timing samples. The wait comparison is unknown.
 
-`qk admissions --wait-breakdown` groups requests into whole-host, one-slot, and exclusive work.
+`qk admissions log --wait-breakdown` groups requests into whole-host, one-slot, and exclusive work.
 It estimates time by blocker in proportion to each request's refused attempts. Whole-host requests
 record whether the CPU was under its limit when all guaranteed slots were required and at least one
 was busy. Older records can leave a withdrawal's scope or a blocker's details unrecorded.
@@ -3490,7 +3490,7 @@ worktree, including a lane sent to another Mac when both Macs answer. The list i
 It cannot keep a second checkpoint from starting; a
 [checkpoint hold](#one-checkpoint-of-a-project-at-a-time) does.
 
-`qk admissions` summarizes each kind and label over a period: requests admitted and withdrawn,
+`qk admissions log` summarizes each kind and label over a period: requests admitted and withdrawn,
 their waits and what they waited behind, the loads seen and how admissions ended. Each Mac keeps
 its own log in `~/Library/Application Support/queuekeeper/admissions.jsonl`; to read another
 Mac's, pass a copy, the older generation first:
@@ -6543,7 +6543,7 @@ to their result.
 - **Refusals** say what did not run and the command to run next.
 - **JSON** is available from `land`, `queue add`, `queue wait`, `queue result`, `queue status`,
   `queue inbox`, `queue confirm`, `queue logs`, `queue doctor`, `queue health`, `queue placement`, `queue events`,
-  `queue estimates`, `queue activity`, `queue log`, `queue trends`, `admissions now`, `checkpoint-hold` and `doctor`.
+  `queue estimates`, `queue activity`, `queue log-summary`, `queue trends`, `admissions now`, `checkpoint-hold` and `doctor`.
 - **`qk queue status --idle`** answers by exit status: 0 only when nothing is queued, testing or
   passed and no worker runs, or the one that runs only waits to move the shared checkout, and 75
   otherwise.
@@ -6874,12 +6874,12 @@ until you turn it on, and each can be turned off without affecting the queue:
 |---|---|---|
 | `watch` | A live view of the queue in the terminal | `qk watch` |
 | `notify` | A banner, command or webhook when the queue needs you | `qk notify` |
-| `dashboard` | A read-only web page of every queue and Mac | `qk serve`, `qk dashboard` |
+| `dashboard` | A read-only web page of every queue and Mac | `qk dashboard` |
 
 ```sh
-qk visibility status            # each feature, and whether it is on
-qk visibility enable notify
-qk visibility disable notify
+qk features status            # each feature, and whether it is on
+qk features enable notify
+qk features disable notify
 ```
 
 These settings belong to you and your Mac, not a project, so they live in
@@ -6892,7 +6892,7 @@ These settings belong to you and your Mac, not a project, so they live in
 gate, what waits, what settled recently and the latest events.
 
 ```sh
-qk visibility enable watch
+qk features enable watch
 qk watch                  # live, until Ctrl-C
 qk watch --once           # print once
 qk watch --interval 5 --events 20
@@ -6903,7 +6903,7 @@ qk watch --interval 5 --events 20
 Notify tells you when the queue needs you, without slowing the queue.
 
 ```sh
-qk visibility enable notify
+qk features enable notify
 qk notify status          # each rule and channel, and whether it is on
 qk notify test            # send a test notice through each channel
 qk notify check           # look for a stuck queue now
@@ -6995,10 +6995,10 @@ Good to know:
 The dashboard is a read-only web page of every queue and Mac, at `http://localhost:8750/`.
 
 ```sh
-qk visibility enable dashboard
-qk serve --open           # serve, and open it in the browser
-qk serve --port 9000
-qk serve ../other-project # show another repository too
+qk features enable dashboard
+qk dashboard                  # serve, and open it in the browser
+qk dashboard --port 9000 --no-open
+qk dashboard ../other-project # show another repository too
 ```
 
 From a Queuekeeper checkout, `python3 tools/dashboard-screenshots.py --demo --open` opens the
@@ -7060,7 +7060,7 @@ with its corresponding private key. Keep the password in a file on the serving M
 by your account (mode 600), containing one strong random password of at least 16 bytes.
 
 ```sh
-qk serve --bind 192.0.2.10 --port 8750 --https CERT.pem KEY.pem \
+qk dashboard --bind 192.0.2.10 --port 8750 --https CERT.pem KEY.pem \
   --password-file PASSWORD_FILE --host queue.example.com
 qk notify dashboard-url https://queue.example.com:8750
 ```
@@ -7210,8 +7210,8 @@ Three commands read the journal and the queue's logs as judgments, with no dashb
 ```sh
 qk queue activity                     # each round, newest first: its entries and how each ended, its lanes, flaky tests, holds
 qk queue activity --rounds 200 --json
-qk queue log                          # each recent log and how its run ended
-qk queue log 20261210-101010-abcdef1-gate.log --json
+qk queue log-summary                  # each recent log and how its run ended
+qk queue log-summary 20261210-101010-abcdef1-gate.log --json
 qk queue trends                       # last 7 days compared with the 7 before
 qk queue trends --days 30 --json
 ```

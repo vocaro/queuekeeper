@@ -141,7 +141,7 @@ class Setup(unittest.TestCase):
                              env=host_isolation.reduced(HOME=str(self.home), PATH=f"{self.local}:/usr/bin:/bin"),
                              timeout=host_isolation.stretched(60))
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        for command in ("land", "queue", "docs", "visibility"):
+        for command in ("land", "queue", "docs", "features"):
             self.assertIn(command, ran.stdout)
 
     def test_the_first_writable_folder_on_the_path_is_used_and_one_that_is_not_on_it_is_said(self):

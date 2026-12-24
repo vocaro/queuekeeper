@@ -61,7 +61,7 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/pull_requests.py` | `qk pr check`, which runs lanes on a GitHub pull request merged with its base and posts each result as a `queuekeeper/LANE` commit status through `gh` |
 | `src/python/queuekeeper/worktree_ownership.py` | Records of who made each scratch worktree, and recovery of one its maker left |
 | `src/python/queuekeeper/resources.py` | Heavy-work admission on one Mac, and the commands that read its logs and print them |
-| `src/python/queuekeeper/admission_reporting.py` | What the admission log and capacity readings say: the text of `qk admissions` and `qk admissions usage` ([reporting](#reporting-on-the-admission-log)) |
+| `src/python/queuekeeper/admission_reporting.py` | What the admission log and capacity readings say: the text of `qk admissions log` and `qk admissions usage` ([reporting](#reporting-on-the-admission-log)) |
 | `src/python/queuekeeper/remote.py` | The sending side of work on another Mac: surveys, offers and dispatch |
 | `src/python/queuekeeper/placement.py` | Which Macs may take work and in what order, [from readings alone](#what-decides-and-what-reaches-the-macs) |
 | `src/python/queuekeeper/offload_host.py` | The standalone receiver of that work, run by the other Mac's system Python before any checkout: it imports nothing from the toolkit ([the build farm inside](#the-build-farm-inside)) |
@@ -75,7 +75,8 @@ Changing Queuekeeper while other projects' work runs on it has its own rules:
 | `src/python/queuekeeper/plugins.py` | Plugin hooks. The core never imports a plugin directly |
 | `src/python/queuekeeper/lane_record.py`, `lane_results.py` | What a lane's run reports: the record a test runner writes, and the counts read from it or from the log ([the lane-result record](#the-lane-result-record)) |
 | `src/python/queuekeeper/events.py` | The event journal |
-| `src/python/queuekeeper/views.py` | The public read API that every UI goes through ([views](#views-the-one-way-a-ui-reads-the-core)); `environment_views.py` holds the farm's public environment facts, and `queue_views.py` prints `qk queue activity`, `log` and `trends` |
+| `src/python/queuekeeper/command_list.py` | What `qk --help` lists: the core's commands in one line each, under the headings a plugin's commands join through `plugins.COMMAND_HEADINGS` |
+| `src/python/queuekeeper/views.py` | The public read API that every UI goes through ([views](#views-the-one-way-a-ui-reads-the-core)); `environment_views.py` holds the farm's public environment facts, and `queue_views.py` prints `qk queue activity`, `log-summary` and `trends` |
 | `src/python/queuekeeper/visibility/` | The switch that finds and loads the visibility features |
 | `src/python/queuekeeper/docs.py` | The docs check |
 | `plugins/` | Separately packaged platform and visibility plugins |
@@ -1125,10 +1126,10 @@ found by `git cherry` and passed with `git reset --keep`), and no process starte
 runs. Sessions under `.claude/worktrees/`, Git's own directory, an open directory that holds one of them
 (`.claude`, as the `git fsmonitor--daemon` of a session's worktree keeps open with `.claude/worktrees`,
 the worktree and the checkout's root; `disk.runners`, vocaro/queuekeeper#538), the signed launcher, and processes
-registered in `queuekeeper-restartable/PID.json` (such as `qk serve`, which execs the new code when
+registered in `queuekeeper-restartable/PID.json` (such as `qk dashboard`, which execs the new code when
 HEAD moves, and the Apple plugin's `xcodebuild` and `swift` wrappers while their build runs, having
 loaded all they run until it ends) do not count, nor does a shell that started such a process and
-waits on it, by its arguments, as a session's background `bin/qk serve` leaves one (`waiting_shells`).
+waits on it, by its arguments, as a session's background `bin/qk dashboard` leaves one (`waiting_shells`).
 A checkout left only for running processes is retried every 30 seconds
 while nothing waits, and `qk queue status` and `qk queue doctor` name up to five holders. A checkout
 left for any other reason is a person's to settle; a session never stashes, resets or edits it to
@@ -3435,7 +3436,7 @@ are `holderNoTimingLane`, `holderTooLittleHistory` and `holderPastEstimate`. The
 `holderEndUnknown` remains readable. Before joining old slices, the reader bounds a single cause
 by its reservation count and omits a split it cannot recover among multiple causes.
 
-For `qk admissions --wait-breakdown`, `backfill.py` matches the place held by the sender
+For `qk admissions log --wait-breakdown`, `backfill.py` matches the place held by the sender
 to the receiver's `QUEUEKEEPER_ADMISSION_PLACE`. It uses the original admission and release
 times, including records outside the request filter. Only the gate endpoint can come from
 another Mac. Older backfills need a unique local wait covering their admission. The report
@@ -3444,7 +3445,7 @@ cases separately. Even a run below p90 can hold the last slot after an earlier j
 
 ### Reporting on the admission log
 
-`qk admissions` and `qk admissions usage` divide into three parts:
+`qk admissions log` and `qk admissions usage` divide into three parts:
 
 | Part | Owner |
 |---|---|
@@ -3685,7 +3686,7 @@ each uses.
    the larger of 60 s and a quarter of that p90, ends before every held slot is expected free, the
    latest of the holders' admissions plus their own lanes' p90 there. Work with no such history, and
    work beside a holder with none or one that has outrun its p90, gets none. A backfilled run's
-   `ended` line says how long it held past its p90 (`overrunSeconds`), and `qk admissions` counts
+   `ended` line says how long it held past its p90 (`overrunSeconds`), and `qk admissions log` counts
    those overruns. *Otherwise later work takes each slot as it frees, and the gate can wait until it
    times out. Backfill keeps short work moving meanwhile, as EASY backfilling does, at the cost of the
    overruns: 40 of 48 requests held back by a waiting gate then held a slot 5 minutes or less*
@@ -3839,7 +3840,7 @@ Mean concurrent admissions were 1.7 and 1.4, against 1.4 and 2.2. One-slot admis
 percentile waits of 120 s and 5 s on November 19, and 1,571 s and 621 s on November 18. Use both
 days when weighing D4 through D6. Workloads and gate configurations also changed over this period.
 For D2 and D3, older records combine ordinary work queued ahead with requests short of free slots.
-`qk admissions --wait-breakdown` distinguishes the two on new records and shows the CPU readings
+`qk admissions log --wait-breakdown` distinguishes the two on new records and shows the CPU readings
 when guaranteed slots kept a whole-host request out.
 
 On Friday, November 20, whole-host occupancy was 17% on the workstation and 25% on worker.
@@ -3903,7 +3904,7 @@ a matching workload and more detailed baseline records.
 
 On Monday, December 7, a full Pacific day with ordinary gate traffic on both Macs, the same
 readings as the November 15 baseline came from `qk admissions usage` and
-`qk admissions --wait-breakdown`, which joins a wait's slices of about 30 s into one request
+`qk admissions log --wait-breakdown`, which joins a wait's slices of about 30 s into one request
 ([#232](https://github.com/vocaro/queuekeeper/issues/232)).
 
 | Reading | Workstation, Nov 15 | Workstation, Dec 7 | Worker, Nov 15 | Worker, Dec 7 |
@@ -4503,7 +4504,7 @@ plugins/visibility-watch/
   src/queuekeeper_watch/__init__.py
 ```
 
-**1. The package.** The first line of its docstring says what the feature does: `qk visibility status`
+**1. The package.** The first line of its docstring says what the feature does: `qk features status`
 prints it, reading the source without importing it. `register()` adds the feature's commands and hooks
 to the core's registries, as a plugin's does:
 
@@ -4568,9 +4569,9 @@ over a checkout's of the same name. The launchers put each component's `source` 
 **4. The switch.** Every feature is off until its owner turns it on:
 
 ```sh
-qk visibility enable watch
-qk visibility status
-qk visibility disable watch
+qk features enable watch
+qk features status
+qk features disable watch
 ```
 
 The choice belongs to the account on this Mac, not to a project: it is in `visibility.json` beside the
@@ -4652,7 +4653,7 @@ Three kinds of optional component are under `plugins/`, and they are switched on
 | | Project plugin | Visibility feature | MCP server |
 |---|---|---|---|
 | Examples | Apple, Android, Unity | watch, notify, dashboard | `queuekeeper-mcp` |
-| Switched on by | `plugins` in the project's `queuekeeper.json` | `qk visibility enable`, for one account on one Mac | Registering it with an MCP client |
+| Switched on by | `plugins` in the project's `queuekeeper.json` | `qk features enable`, for one account on one Mac | Registering it with an MCP client |
 | Loaded into | `qk`, for that project's commands | `qk`, for every project's commands of that account | A process of its own, which the client starts |
 | Imports the core | Yes | Views, and the few exceptions above | No: it runs `qk` with `--json` |
 | If it fails to load | The command does not start | It is left out and the command runs | The client reports it; `qk` is unaffected |
@@ -4749,7 +4750,7 @@ contributes to a view, as a device provider does through `plugins.DEVICES.observ
 judgment as its `qk` command: the Farm tab once took the iPad for disconnected because the Apple plugin read
 `devicectl` a second way for it, while `qk devices status` judged reach from every Mac.
 
-`qk queue activity` and `qk queue log` print two of these judgments with no dashboard, from
+`qk queue activity` and `qk queue log-summary` print two of these judgments with no dashboard, from
 `queue_views.py` in the core: the activity view, the feed `round_feed.feed` builds with each round's `cameBack`
 and `landed` and each lane's `outcome` (`{schemaVersion, rounds, total, feed}`), which `qk view activity` and
 the Activity tab read too, and a

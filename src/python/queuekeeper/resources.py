@@ -44,7 +44,7 @@ run beside them. One model workload per machine is a limit of the hardware: two 
 driving one Mac's on-device model both stalled. Exclusive work holds the model with the host.
 
 Each admission appends a line to the host's admission log, and its end another, so that an audit
-can count admissions, waits and holds instead of guessing (#46); `qk admissions` summarizes it.
+can count admissions, waits and holds instead of guessing (#46); `qk admissions log` summarizes it.
 A request that waited says why, which an audit could only infer from the holders logged beside it
 (#49): how many of its attempts each kind of refusal refused, and the busy share, load and memory pressure
 read; the load is kept for audits beside the busy share, though it no longer refuses.
@@ -2572,7 +2572,7 @@ class Admission:
             self._settle(release=outcome != "uncertain")
             self.held_seconds = round(time.monotonic() - self.admitted, 3)
             # Backfill that still held its slot when its usual time was up overran: the lane beside it may have waited
-            # that much longer (#533), which `qk admissions` counts.
+            # that much longer (#533), which `qk admissions log` counts.
             backfill = {**self.backfill, "overrunSeconds": round(max(0.0, self.held_seconds
                                                                      - self.backfill["expectedSeconds"]), 3)} \
                 if self.backfill else None
@@ -2667,7 +2667,7 @@ def measured_seconds(label, paths=None, *, devices=None):
     return statistics.median(held[-MEASURED_RUNS:]) if held else None
 
 
-# The calculations and wording of `qk admissions` and `qk admissions usage` are in admission_reporting, which
+# The calculations and wording of `qk admissions log` and `qk admissions usage` are in admission_reporting, which
 # admission does not depend on and so which is loaded only when one of these names is used. Reading the logs and
 # the Macs, and printing, stay here (report, usage, usage_main).
 def _reporting():

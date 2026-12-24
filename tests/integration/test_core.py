@@ -2271,7 +2271,7 @@ class ResourceTests(unittest.TestCase):
 
     def test_backfill_that_outruns_its_usual_time_is_counted_as_an_overrun_in_the_report(self):
         """vocaro/queuekeeper#533: a backfilled run still holding its slot when its usual time is up may delay the gate
-        beside it by as much; its ended line says by how much, and `qk admissions` counts such overruns."""
+        beside it by as much; its ended line says by how much, and `qk admissions log` counts such overruns."""
         with self.backfill_setup(1000):
             for at in range(30, 35): lane_timing.record("ExampleProject", "quick", 0.001, at=at)
             with contextlib.redirect_stderr(StringIO()), resources.Admission(
@@ -4449,14 +4449,14 @@ class AdmissionLogTests(unittest.TestCase):
             self.addCleanup(time.tzset)
             for source in [[], [str(copies / resources.PREVIOUS_LOG), str(copies / resources.LOG)]]:
                 with self.subTest(source=source), contextlib.redirect_stdout(StringIO()) as output:
-                    self.assertEqual(cli.main(["admissions", *period, *source]), 0)
+                    self.assertEqual(cli.main(["admissions", "log", *period, *source]), 0)
                 printed = output.getvalue().splitlines()
                 self.assertEqual(printed[0], f"Admission log {', '.join(source) or log}, from 2026-10-19 22:00 UTC "
                                              "to 2026-10-21 01:00 UTC.")
                 self.assertEqual(printed[1:], expected)
             # A period that begins before the log says what it no longer holds.
             with contextlib.redirect_stdout(StringIO()) as output:
-                self.assertEqual(cli.main(["admissions", "--since", "2026-10-01T00:00+00:00"]), 0)
+                self.assertEqual(cli.main(["admissions", "log", "--since", "2026-10-01T00:00+00:00"]), 0)
             self.assertIn("The period begins before the log does: requests made before 2026-10-19 22:00 UTC are no "
                           "longer in it.", output.getvalue())
 
@@ -4839,7 +4839,7 @@ class AdmissionLogTests(unittest.TestCase):
                        + "\n" + json.dumps({"time": "2026-10-28T10:05:00+00:00", "event": "ended", **common,
                                             "outcome": "released", "held": 300}) + "\n")
         with contextlib.redirect_stdout(StringIO()) as output:
-            self.assertEqual(cli.main(["admissions", str(log)]), 0)
+            self.assertEqual(cli.main(["admissions", "log", str(log)]), 0)
         summary = ("1 admitted; waited mean 40s, max 40s; waited behind legacy 1 (30s), slots 1 (10s); load when asked "
                    "mean 2.0, max 2.0, while waiting max 3.0; held mean 5m00s, max 5m00s, total 5m00s; ends released 1")
         self.assertEqual(output.getvalue().splitlines()[1:], ["Requests made at any time the log covers:",
@@ -4858,7 +4858,7 @@ class AdmissionLogTests(unittest.TestCase):
                  {**common, "identity": "ordinary", "waited": 20, "wholeHost": False, "wait": historical}]
         log.write_text("".join(json.dumps(line) + "\n" for line in lines))
         with contextlib.redirect_stdout(StringIO()) as output:
-            self.assertEqual(cli.main(["admissions", "--wait-breakdown", str(log)]), 0)
+            self.assertEqual(cli.main(["admissions", "log", "--wait-breakdown", str(log)]), 0)
         self.assertIn("Wait time by blocker is estimated", output.getvalue())
         self.assertIn("whole-host: 0 admitted, 1 withdrawn (timed-out 1); waited mean 1m40s, max 1m40s; "
                       "waited behind cpu 1 (20s), guaranteed slots busy (CPU at or over limit) 1 (40s), "
@@ -6568,7 +6568,7 @@ class LaneLabelTests(unittest.TestCase):
             self.assertEqual(self.run_lane(root, "gate")[0], 0)
         with contextlib.redirect_stderr(StringIO()), resources.Admission("warm push 0123abc", timeout=0): pass
         with contextlib.redirect_stdout(StringIO()) as output:
-            self.assertEqual(cli.main(["admissions"]), 0)
+            self.assertEqual(cli.main(["admissions", "log"]), 0)
         groups = [line.split(";")[0] for line in output.getvalue().splitlines() if line.startswith("  ")]
         self.assertEqual(groups, ["  Alpha gate: 2 admitted", "  Beta gate: 1 admitted", "  gate: 1 admitted",
                                   "  warm push 0123abc: 1 admitted"])

@@ -3836,7 +3836,6 @@ def checkout_holder(process, how, path):
     shimmed = SHIMMED.search(process.args)
     if shimmed: return f"a lane's {shimmed.group(1)} through the Apple plugin's wrapper"
     command = QK_COMMAND.search(process.args)
-    if command and command.group(1) == "serve": return "a dashboard (`qk serve`) that does not restart itself"
     if command: return f"a `qk {command.group(1)}` command"
     return f"{process.command or process.args.split(' ')[0] or 'a process'} ({how} {path})"
 
@@ -5144,7 +5143,7 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
 def waiting_shells(processes, passed):
     """The PIDs of the shells, among processes, that started a process of passed and wait on it, directly or
     through other such shells. A dashboard started through a shell, as a session's background command or
-    `zsh -c '…/bin/qk serve'` starts it, leaves that shell waiting with the command in its arguments; the shell
+    `zsh -c '…/bin/qk dashboard'` starts it, leaves that shell waiting with the command in its arguments; the shell
     runs nothing of the tree meanwhile, and what it starts once the dashboard ends reads the tree as it is then,
     so by its arguments it holds nothing back (vocaro/queuekeeper#159). Its working directory never counts for a
     shell (loads_from_working_directory), and a script it reads from the tree, an open file, still does."""
@@ -12065,7 +12064,7 @@ def add_arguments(parser):
                                  "resume and closure")
     seen.add_argument("--json", action="store_true", help="the core's judgments as one versioned JSON object")
     seen.add_argument("--rounds", type=int, default=60, metavar="N", help="the last N rounds (default: 60)")
-    reading_log = operations.add_parser("log", help="say how a queue log's run ended and which tests failed in it, or "
+    reading_log = operations.add_parser("log-summary", help="say how a queue log's run ended and which tests failed in it, or "
                                         "with no NAME how each recent log's run ended")
     reading_log.add_argument("name", nargs="?", help="a log's file name, as `qk queue activity` or `qk queue logs` gives it")
     reading_log.add_argument("--json", action="store_true", help="the core's judgments as one versioned JSON object")
@@ -12159,7 +12158,7 @@ def main(root, args):
         return wait(root, args.id[0], args.limit) if len(args.id) == 1 else wait_for(root, args.id, args.limit)
     if args.operation == "estimates": return estimates_report(root, args.json, args.since)
     if args.operation == "events": return journal(root, args.json, args.since, args.kind, args.follow)
-    if args.operation in ("activity", "log", "trends"):
+    if args.operation in ("activity", "log-summary", "trends"):
         from . import queue_views
         if args.operation == "activity": return queue_views.activity(root, args.json, max(1, args.rounds))
         if args.operation == "trends": return queue_views.history(root, args.json, args.days)

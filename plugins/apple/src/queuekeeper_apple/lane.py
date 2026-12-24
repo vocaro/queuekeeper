@@ -4,7 +4,7 @@ plugin's (queuekeeper_mobile.lane), which asks this one's platform about an iPho
 foreground a run holds is the Mac desktop plugin's (queuekeeper_mac_desktop.lane)."""
 import contextlib
 
-from queuekeeper import plugins
+from queuekeeper import command_list, plugins
 from queuekeeper_mobile import platforms
 from . import app_builds, app_registrations, apple_platform, run_results, map_recorder, xctest_shards
 from queuekeeper_mac_desktop import foreground, reservations
@@ -73,25 +73,20 @@ def register():
     # Each runs tests itself, so one started outside an admission is admitted first (cli.bare_runner).
     plugins.RUNNERS.update({("simulator-tests",), ("xctest",)})
     plugins.COMMANDS.update({
-        "cursor-tracking": ("journal and restore effective or configured macOS VoiceOver cursor tracking", cursor_tracking.main),
-        "simulator-tests": ("build a scheme's tests once and run them on several members of the project's simulator "
-                            "pool side by side: qk simulator-tests --scheme S --runtime R --device T --device T; "
-                            "-h for the rest", matrix.main),
-        "simulator-pool": ("list, take, release, prune, reap or check members of the project's simulator pool under "
-                           "device-record reservations: qk simulator-pool list|take|release|prune|reap|check; "
-                           "-h for the rest", simulator_pool.main),
-        "results": ("keep a test run's per-test outcomes and seconds, or read a test's history from retained "
-                    "Xcode results: qk results keep|history; -h for the rest", run_results.main),
-        "xctest": ("build a Swift package's tests once and run its XCTest classes in xctest processes of their own, "
-                   "side by side, each reporting its skips: qk xctest [-j JOBS] [--filter REGEX]; "
-                   "qk xctest -h for the rest", lambda arguments, project: xctest_shards.main(arguments)),
+        "cursor-tracking": ("read, set and restore VoiceOver cursor tracking", cursor_tracking.main),
+        "simulator-tests": ("run a scheme's tests on several simulators at once", matrix.main),
+        "simulator-pool": ("list, take, release and prune the project's simulators", simulator_pool.main),
+        "results": ("keep a test run's results, or read a test's history", run_results.main),
+        "xctest": ("run a Swift package's tests, its classes side by side", lambda arguments, project: xctest_shards.main(arguments)),
     })
+    plugins.COMMAND_HEADINGS.update({"simulator-tests": command_list.TEST,
+                                      "xctest": command_list.TEST,
+                                      "results": command_list.TEST,
+                                      "app": command_list.TEST,
+                                      "simulator-pool": command_list.MACS,
+                                      "cursor-tracking": command_list.MACS})
     plugins.PARSED_COMMANDS.update({
-        "app": ("run the last good build of the project's app: qk app run opens the newest kept Mac build, and "
-                "qk app run --iphone or --ipad installs and launches the device build on that paired device, "
-                "building origin/main first when the kept build is older; qk app keep builds and keeps one, as "
-                "the merge queue does after each gated landing; qk app status lists them; qk app build builds "
-                "this checkout as a probe build, which qk app run --app PATH (or --here) runs",
+        "app": ("run, build or keep a build of the project's app",
                 app_builds.add_arguments, app_builds.execute, True),
     })
     if keep_app not in plugins.AFTER_LANDING: plugins.AFTER_LANDING.append(keep_app)
