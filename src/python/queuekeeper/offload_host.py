@@ -3165,7 +3165,7 @@ def guard_entries():
 def alive(owner):
     """Whether a guard owner's process still runs as itself: its PID has the start its entry records."""
     found = output(["ps", "-p", str(owner["pid"]), "-o", "lstart="])
-    return bool(found) and " ".join(found.split()) == " ".join(owner["start"].split())
+    return bool(found) and same_process(owner, found) is not False
 
 
 def names(path, identity):
@@ -3474,6 +3474,59 @@ def kernel_start(pid, *, precise=False):
     return " ".join(time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(started)).split())
 
 
+# A start prints as local time with no zone, so a process reads differently once its Mac's zone has changed, or to a
+# reader whose zone is another (vocaro/queuekeeper#667). Two zones print one moment at most this far apart (UTC-12 to
+# UTC+14), a whole number of these steps.
+ZONE_SPAN, ZONE_STEP = 26 * 3600, 15 * 60
+
+
+def same_start(recorded, found):
+    """Whether two starts, as ps -o lstart= prints them, are one process's at one PID: True for the same text; None
+    for texts that differ only as two time zones print one moment, which proves nothing, so a caller takes the side
+    that does no harm; and False otherwise, or when either is no start. A process that took the PID within ZONE_SPAN
+    of the start recorded, a whole number of steps from it to the second, reads None."""
+    if not isinstance(recorded, str) or not isinstance(found, str): return False
+    recorded, found = " ".join(recorded.split()), " ".join(found.split())
+    if recorded == found: return bool(recorded)
+    try: apart = abs((datetime.strptime(recorded, STARTED) - datetime.strptime(found, STARTED)).total_seconds())
+    except ValueError: return False
+    return None if apart <= ZONE_SPAN and not apart % ZONE_STEP else False
+
+
+def born_of(pid):
+    """When the process at pid started, in whole seconds since the epoch, which no zone changes, from the kernel; None
+    when none runs there or the kernel cannot say. A record keeps it as `born`, beside the start's text."""
+    try: return int(kernel_start(pid, precise=True).partition(".")[0])
+    except (LookupError, OSError, TypeError, ValueError, OverflowError): return None
+
+
+def born_field(pid):
+    """{"born": born_of(pid)} for a record that names pid, or {} where it cannot be read."""
+    born = born_of(pid)
+    return {} if born is None else {"born": born}
+
+
+def stated_birth(born, start):
+    """born, as a record keeps it beside the text start, where it is a birth of the process that text names: None for
+    no whole number, or for one that no zone prints as start, which a writer that changed the record's process left
+    behind."""
+    if type(born) is not int: return None
+    try: printed = time.strftime(STARTED, time.localtime(born))
+    except (OverflowError, OSError, ValueError): return None
+    return born if same_start(start, printed) is not False else None
+
+
+def same_process(record, found, pid=None):
+    """same_start of record's start and found, the start the process at pid (by default record's) prints now: but
+    where the record says when its process was born and the kernel says when this one was, that alone decides."""
+    born = stated_birth(record.get("born"), record.get("start"))
+    pid = record.get("pid") if pid is None else pid
+    if found is not None and born is not None and type(pid) is int and pid > 0:
+        now = born_of(pid)
+        if now is not None: return now == born
+    return same_start(record.get("start"), found)
+
+
 def asleep():
     """Seconds this Mac has slept since it started (remote.asleep, which reads it from here: this program reaches
     another Mac with only the standard library), or None where that cannot be read."""
@@ -3504,7 +3557,7 @@ def process_state(record, listed):
     if pid not in listed: return "ended"
     found = listed[pid]
     if found is None: return "unknown"
-    return "running" if found == " ".join(str(record.get("start")).split()) else "ended"
+    return "ended" if same_process(record, found, pid) is False else "running"
 
 
 def read_json(path, limit=NOW_BYTES):
@@ -3781,7 +3834,7 @@ def holder_process(pid, start):
     try: started = kernel_start(pid)
     except LookupError: return "gone", f"no process {pid} runs on {mac_name()}"
     except OSError as error: return "unknown", f"the start of process {pid} on {mac_name()} cannot be read: {error}"
-    if " ".join(started.split()) == " ".join(start.split()): return "running", None
+    if same_start(start, started) is not False: return "running", None
     return "gone", f"process {pid} on {mac_name()} is another process, started {started}, not {start}"
 
 
@@ -4199,7 +4252,8 @@ def live_runs(table, recorded, admitted):
     """The PIDs of live runs: each recorded (PID, start) whose process still has that start (a record
     without one counts while its PID runs), and each admission the log has not ended whose process
     started no later than it was admitted, since a process that took its PID over started later."""
-    roots = {pid for pid, start in recorded if pid in table and start in (None, table[pid]["start"])}
+    roots = {pid for pid, start in recorded
+             if pid in table and (start is None or same_start(start, table[pid]["start"]) is not False)}
     for pid, moment in admitted:
         began = started(table[pid]["start"]) if pid in table else None
         if pid in table and (moment is None or began is None or began <= moment + 1): roots.add(pid)
@@ -4297,11 +4351,13 @@ def leftovers(root, listed=listing, written=disk_writes, *, include_shared_servi
     # live run names: a run can name a device by its kind alone, as qk simulator-tests does.
     reserved, problem = reservations()
     if problem: unchecked.append(problem)
-    held = {udid for udid, pid, start in reserved if pid in runs and table[pid]["start"] == start}
+    held = {udid for udid, pid, start in reserved
+            if pid in runs and same_start(start, table[pid]["start"]) is not False}
     named = " ".join(table[pid]["args"] for pid in runs).upper()
     # When each live admission began, by the checkout slot its owner works in: as the log records
     # it, or else from the start of the owner the guard records.
-    begun = {pid: started(start) for pid, start in owners if pid in table and table[pid]["start"] == start}
+    begun = {pid: started(table[pid]["start"]) for pid, start in owners
+             if pid in table and same_start(start, table[pid]["start"]) is not False}
     begun.update((pid, moment) for pid, moment in logged
                  if moment is not None and live_runs(table, [], [(pid, moment)]))
     windows = {}
@@ -4585,7 +4641,7 @@ def proofs(root, listed=listing, written=disk_writes):
                 why = "its slot's record names it for more than one run, or with another command line"
             elif not isinstance(run.get("pid"), int) or not run.get("start"):
                 why = "its slot's record does not name the run that saw it start"
-            elif table.get(run["pid"], {}).get("start") == collapsed(run["start"]):
+            elif same_start(run["start"], table.get(run["pid"], {}).get("start")) is not False:
                 why = f"the run that saw it start, PID {run['pid']}, still runs"
             elif not all(isinstance(named[0].get(key), (int, float)) for key in ("claimed", "seen")) or \
                     started(process["start"]) is None or \
@@ -4599,7 +4655,7 @@ def proofs(root, listed=listing, written=disk_writes):
                 holder = identities([lock]) if isinstance(lock, dict) else []
                 if lock is False or (lock is not None and not holder):
                     why = "its slot's lock names no holder that can be read, so a live run may hold the slot"
-                elif holder and table.get(holder[0][0], {}).get("start") == holder[0][1]:
+                elif holder and same_start(holder[0][1], table.get(holder[0][0], {}).get("start")) is not False:
                     why = f"a live run, PID {holder[0][0]}, holds its checkout slot"
                 else:
                     item.update(run=run, reason=(
@@ -4666,7 +4722,7 @@ def stop_leftovers(root, dry_run=False, listed=None, kill=os.kill, clock=time.mo
             waited = clock() + STOP_WAIT_SECONDS
             while True:
                 table = process_table(look(PS))
-                if table and table.get(match["pid"], {}).get("start") != match["start"]:
+                if table and same_start(match["start"], table.get(match["pid"], {}).get("start")) is False:
                     report["stopped"].append(match)
                     with contextlib.suppress(OSError): log_stop("stopped", match)
                     break
@@ -4781,7 +4837,7 @@ def reservation_hold(key, entry, table, due_holds=True):
         start = item.get("start")
         if not isinstance(start, str):
             return f"its reservation {key} records PID {pid}, which runs, with no start to compare", None
-        if " ".join(start.split()) == table[pid]["start"]:
+        if same_start(start, table[pid]["start"]) is not False:
             return f"its reservation {key} is live: PID {pid} still runs", None
     return None, f"reservation {key}'s recorded process is gone, and reap releases its entry once it proves it dead"
 
@@ -6196,7 +6252,7 @@ def progress_state(path):
                                stdin=subprocess.DEVNULL)
         identities = {int(parts[0]): " ".join(parts[1:]) for line in found.stdout.splitlines()
                       if len(parts := line.split()) == 6 and parts[0].isdigit()}
-        return [r for r in records if identities.get(r["reporter"]) == r.get("reporterStart")]
+        return [r for r in records if same_start(r.get("reporterStart"), identities.get(r["reporter"])) is not False]
     except (OSError, ValueError, subprocess.SubprocessError): return []
 
 

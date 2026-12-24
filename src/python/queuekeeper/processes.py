@@ -352,9 +352,11 @@ def commands(pids):
 
 def owners(identities, environment):
     """Those of these {PID: start} processes that the environment's admission guard records as owners."""
+    from queuekeeper.offload_host import same_start
     from queuekeeper.resources import guard_owners
     recorded = guard_owners(environment)
-    return sorted(pid for pid, start in identities.items() if (pid, " ".join(start.split())) in recorded)
+    return sorted(pid for pid, start in identities.items()
+                  if any(owner == pid and same_start(began, start) is not False for owner, began in recorded))
 
 
 def self_stop_directory(environment):
@@ -374,6 +376,7 @@ def self_stopping():
 
     The registration is a file named by PID that holds the process's start. One that cannot be written leaves
     the ordinary stop in place, and says so."""
+    from queuekeeper.offload_host import same_start
     from queuekeeper.resources import process_start
     directory = self_stop_directory(os.environ)
     path, part = directory / str(os.getpid()), directory / f".{os.getpid()}.part"
@@ -381,7 +384,7 @@ def self_stopping():
         directory.mkdir(parents=True, exist_ok=True)
         # What a killed process left.
         for left in directory.iterdir():
-            if left.name.isdecimal() and " ".join((process_start(int(left.name)) or "").split()) != left.read_text():
+            if left.name.isdecimal() and same_start(left.read_text(), process_start(int(left.name))) is False:
                 left.unlink(missing_ok=True)
         part.write_text(" ".join(process_start(os.getpid()).split()))
         part.replace(path)
@@ -396,6 +399,7 @@ def self_stopping():
 
 def self_stoppers(identities, environment):
     """Those of these {PID: start} processes that carry out their own stop (self_stopping)."""
+    from queuekeeper.offload_host import same_start
     directory = self_stop_directory(environment)
     try: names = {entry.name for entry in os.scandir(directory)}
     except OSError: return set()
@@ -403,7 +407,7 @@ def self_stoppers(identities, environment):
     for pid, start in identities.items():
         if str(pid) not in names: continue
         with contextlib.suppress(OSError):
-            if (directory / str(pid)).read_text() == " ".join(start.split()): found.add(pid)
+            if same_start((directory / str(pid)).read_text(), start) is not False: found.add(pid)
     return found
 
 
@@ -424,6 +428,7 @@ def _supervising(change):
     the count. One that cannot be written leaves this process's CPU counted as any other's, so that a stall of its
     command may be missed; it never stops work."""
     global _supervised
+    from queuekeeper.offload_host import same_start
     from queuekeeper.resources import process_start
     directory = supervisor_directory(os.environ)
     with _supervised_lock:
@@ -439,8 +444,8 @@ def _supervising(change):
             if change > 0 and _supervised == 1:
                 # What a killed process left.
                 for left in directory.iterdir():
-                    if left.name.isdecimal() and " ".join((process_start(int(left.name)) or "").split()) \
-                            != left.read_text().partition("\n")[0]:
+                    if left.name.isdecimal() and \
+                            same_start(left.read_text().partition("\n")[0], process_start(int(left.name))) is False:
                         left.unlink(missing_ok=True)
             part = directory / f".{os.getpid()}.part"
             words = " ".join(process_start(os.getpid()).split()) + f"\n{_supervised}"

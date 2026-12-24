@@ -612,7 +612,7 @@ def running_on(host):
     for path in paths:
         try:
             record = json.loads(path.read_text())
-            if record["host"] == host and not dispatcher_dead(record["pid"], record["start"]):
+            if record["host"] == host and not dispatcher_dead(record["pid"], record["start"], record.get("born")):
                 found.append(str(record["journal"]))
         except (OSError, ValueError, KeyError, TypeError):
             continue
@@ -1941,6 +1941,7 @@ def remember_dispatch(journal, host, decline=False, withdraw_offer=False, contro
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(".partial")
         partial.write_text(json.dumps({"journal": journal, "host": host, "pid": os.getpid(), "start": start,
+                                       **resources.born_field(os.getpid()),
                                        "withdrawOwner": resources.withdrawal_owner(), "decline": bool(decline),
                                        **({"withdrawOffer": True} if withdraw_offer else {}),
                                        **({"controlOnly": True} if control_only else {})}))
@@ -1952,13 +1953,13 @@ def remember_dispatch(journal, host, decline=False, withdraw_offer=False, contro
         return None
 
 
-def dispatcher_dead(pid, start):
+def dispatcher_dead(pid, start, born=None):
     """Whether the dispatcher a record names is proven gone: no process has its PID, or one that started at another
     time does, as after a reboot. A process that started when it did is alive, however long it has been asleep, and
     a PID that cannot be read proves nothing."""
     if type(pid) is not int or pid <= 0 or not resources.collapsed(start):
         return False
-    try: return resources.ended({"pid": pid, "start": start})
+    try: return resources.ended({"pid": pid, "start": start, "born": born})
     except (OSError, OverflowError, ValueError, subprocess.SubprocessError): return False
 
 
@@ -1979,7 +1980,7 @@ def stop_dead_dispatches():
             journal, host, pid, start = record["journal"], record["host"], record["pid"], record["start"]
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if not dispatcher_dead(pid, start): continue
+        if not dispatcher_dead(pid, start, record.get("born")): continue
         source = source or plan_program(Path(offload_host.__file__).read_text())
         request = json.dumps({"reattach": {"root": ROOT, "id": journal, "stop": True,
                                              "controlOnly": bool(record.get("controlOnly"))}})
@@ -2116,13 +2117,13 @@ def withdraw_dispatch(journal, out=print):
             out(f"No dispatch {journal} of this Mac is known. Nothing was changed.")
             return 1
         owner = resources.withdrawal_owner()
-        if not owner or record.get("withdrawOwner") != owner:
+        if not owner or not resources.same_owner(record.get("withdrawOwner"), owner):
             out(f"Dispatch {journal} is not owned by this session. Nothing was changed.")
             return 1
         if record.get("decline") and not record.get("withdrawOffer"):
             out(f"Dispatch {journal} is a declining offer without withdrawal support. Nothing was changed.")
             return 1
-        if dispatcher_dead(record.get("pid"), record.get("start")):
+        if dispatcher_dead(record.get("pid"), record.get("start"), record.get("born")):
             if not intent.is_file():
                 out(f"The dispatcher of {journal} has ended, so its run on {host} stops by itself. Nothing was changed.")
                 return 1
