@@ -297,6 +297,54 @@ def birth_time(start):
     except (AttributeError, TypeError, ValueError, OverflowError): return None
 
 
+def birth_of(pid):
+    """When the process at pid was born, to the microsecond, in the kernel's words, or None where that cannot be read.
+    No time zone changes it."""
+    from queuekeeper.offload_host import kernel_start
+    try: return kernel_start(pid, precise=True)
+    except (LookupError, OSError, ValueError, OverflowError): return None
+
+
+def _prints_as(birth, start):
+    """Whether this birth_of reading prints as start, as ps prints a start in the zone there is now."""
+    printed = time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(int(birth.partition(".")[0])))
+    return printed.split() == start.split()
+
+
+class Sightings:
+    """The start text each process of a run was first seen with, and the kernel's birth of it. A start prints as local
+    time, so every process reads differently once the Mac's time zone has changed (vocaro/queuekeeper#667). restore
+    puts the first text back into a listing for a process the kernel says is still the one first seen, so that the
+    run goes on comparing texts exactly: a process with no proved birth keeps what the listing says, and is taken for
+    another."""
+
+    def __init__(self):
+        self.held = {}  # {PID: (start first seen, birth or None)}
+
+    def note(self, rows):
+        """Keep what is new among these rows of a listing. A birth is kept only where it prints as the start listed,
+        which one of a process that has taken the PID since does not."""
+        for pid, row in rows.items():
+            held = self.held.get(pid)
+            if held is None or held[0] != row[2]:
+                birth = birth_of(pid)
+                self.held[pid] = (row[2], birth if birth is not None and _prints_as(birth, row[2]) else None)
+
+    def proven(self, pid, start):
+        """Whether the process at pid now is the one first seen there with the start text start."""
+        held = self.held.get(pid)
+        return (held is not None and held[1] is not None and held[0].split() == start.split()
+                and birth_of(pid) == held[1])
+
+    def restore(self, listed):
+        """listed, a snapshot, with the start first seen in place of the one printed now for each process proved to
+        be the same. Only a process whose text differs is asked about."""
+        for pid, (start, _birth) in self.held.items():
+            row = listed.get(pid)
+            if row is not None and row[2] != start and self.proven(pid, start): listed[pid] = (row[0], row[1], start)
+        return listed
+
+
 def survivors(spaces, closed=None):
     """Every live process in these process groups and sessions, as (pid, group, session).
 
@@ -467,6 +515,7 @@ def _supervising(change):
 def supervisors(identities, environment):
     """{PID: how many commands it supervises} for those of these {PID: start} processes that registered that they are
     supervising (_supervising)."""
+    from queuekeeper.offload_host import same_start
     directory = supervisor_directory(environment)
     try: names = {entry.name for entry in os.scandir(directory)}
     except OSError: return {}
@@ -475,7 +524,7 @@ def supervisors(identities, environment):
         if str(pid) not in names: continue
         with contextlib.suppress(OSError, ValueError):
             recorded, _, count = (directory / str(pid)).read_text().partition("\n")
-            if recorded == " ".join(start.split()): found[pid] = int(count)
+            if same_start(recorded, start) is not False: found[pid] = int(count)
     return found
 
 
@@ -497,6 +546,7 @@ def reporting(output, idle=()):
     process runs, and names each idle process the same way, so that a PID used again is left alone. One that cannot be
     written leaves every process's CPU counted and output unwatched, and says so: it never stops work."""
     from queuekeeper.resources import process_start
+    from queuekeeper.offload_host import same_start
     directory = testing_directory(os.environ)
     path = directory / f"{os.getpid()}-{uuid.uuid4().hex}"
     part = directory / f".{path.name}.part"
@@ -510,7 +560,7 @@ def reporting(output, idle=()):
             pid = left.name.partition("-")[0]
             if pid.isdecimal() and left.name != path.name:
                 with contextlib.suppress(OSError, ValueError):
-                    if " ".join((process_start(int(pid)) or "").split()) != json.loads(left.read_text())["start"]:
+                    if same_start(json.loads(left.read_text())["start"], process_start(int(pid))) is False:
                         left.unlink(missing_ok=True)
         try: part.write_text(words)
         except FileNotFoundError:
@@ -534,6 +584,7 @@ def registered_tests(identities, current, environment):
     """(idle, outputs) of the registrations (reporting) made by those of these {PID: start} processes that registered:
     idle, those of identities that a registration names as idle and everything below them in the snapshot current,
     and outputs, the sorted files their tests report to."""
+    from queuekeeper.offload_host import same_start
     directory = testing_directory(environment)
     try: names = [entry.name for entry in os.scandir(directory) if not entry.name.startswith(".")]
     except OSError: return set(), ()
@@ -542,11 +593,11 @@ def registered_tests(identities, current, environment):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             entry = json.loads((directory / name).read_text())
             pid = entry["pid"]
-            if pid not in identities or " ".join(identities[pid].split()) != entry["start"]: continue
+            if pid not in identities or same_start(entry["start"], identities[pid]) is False: continue
             outputs.add(str(entry["output"]))
             for other, start in entry["idle"].items():
                 other = int(other)
-                if other in identities and " ".join(identities[other].split()) == start: named.add(other)
+                if other in identities and same_start(start, identities[other]) is not False: named.add(other)
     below = set(descendants(current, named)) & identities.keys()
     return named | below, tuple(sorted(outputs))
 
@@ -834,6 +885,9 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
     census_timing = progress.record_census if progress is not None else (lambda _timing: None)
     # Each observed descendant's (parent, group, start) when first seen, for its identity and report.
     known, born, exited, stopping = {}, None, None, set()
+    # Their starts as first seen, which every later listing is put back to, whatever zone it prints in.
+    sightings = Sightings()
+    if progress is not None: progress.proven = sightings.proven
     # The latest listing of the processes; None before the first.
     current, pending_listing = None, {}
     # When the first SIGTERM went to descendants that outlived the root, which starts their kill_after.
@@ -927,7 +981,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
 
     def tree(identities):
         """These processes that still run, and what they have started, listed now."""
-        try: latest = timed_snapshot(census_timing)
+        try: latest = sightings.restore(timed_snapshot(census_timing))
         except (OSError, subprocess.TimeoutExpired): latest = {}
         fresh = {pid: start for pid, start in identities.items() if latest.get(pid, (None, None, None))[2] == start}
         fresh.update({pid: row[2] for pid, row in descendants(latest, fresh).items()})
@@ -961,9 +1015,11 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             _doing[0] = "listing the processes"
             current = census_unless_hurried(census_timing, lambda: requested() is not None or (cancel is not None and cancel.is_set()),
                               current, pending_listing)
+            sightings.restore(current)
             row = current.get(child.pid)
             if born is None and child.returncode is None and row is not None and row[:2] == (os.getpid(), child.pid):
                 born = row[2]
+                sightings.note({child.pid: row})
             root_active = child.returncode is None and row == (os.getpid(), child.pid, born)
             parents = ({child.pid} if root_active else set()) | {
                 pid for pid, seen in known.items() if pid in current and current[pid][2] == seen[2]}
@@ -975,6 +1031,7 @@ def supervise(command, *, cwd, stdout=None, timeout=None, env=None, on_stop=None
             below = descendants(current, parents)
             parents.update(below)
             known.update(below)
+            sightings.note({pid: known[pid] for pid in parents if pid in known})
             live = {pid for pid, seen in known.items() if pid in current and current[pid][2] == seen[2]}
             sampled = {space for pid in live for space in (current[pid][1], session(pid)) if space is not None}
             identities = {pid: known[pid][2] for pid in live} | ({child.pid: born} if root_active else {})
@@ -1319,16 +1376,18 @@ def end_tree(child, kill_after=KILL_AFTER):
     so that one the root's end leaves to launchd is still known, and again at each poll, so that one born
     since is found below a live one. Each is known by PID and start, and a PID that names another process
     by then is never signaled. RuntimeError when the root, or any such descendant, survives SIGKILL."""
-    known, signaled = {}, set()
+    known, signaled, sightings = {}, set(), Sightings()
 
     def sweep(number):
         """List the processes, note the descendants, and send number to each one outside the root's group that has
         not had it yet (SIGKILL again each time); those still running, by PID."""
-        current = snapshot()
+        current = sightings.restore(snapshot())
         alive = lambda: {pid for pid, start in known.items() if current.get(pid, (0, 0, None))[2] == start}
         # Unreaped, the root keeps its PID, so that the snapshot's listing under it is the root's own.
         roots = alive() | ({child.pid} if child.returncode is None else set())
-        known.update({pid: row[2] for pid, row in descendants(current, roots).items()})
+        below = descendants(current, roots)
+        sightings.note(below)
+        known.update({pid: row[2] for pid, row in below.items()})
         outside = {pid for pid in alive() if current[pid][1] != child.pid}
         for pid in outside:
             if number == signal.SIGKILL or (pid, known[pid]) not in signaled:

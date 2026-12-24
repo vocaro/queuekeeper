@@ -561,7 +561,7 @@ class RemoteResultTests(RemoteCase):
         # remote config forwarding, stopping, admission settlement and copying back typed results.
         sampler = self.toolkit / "src/python/queuekeeper/progress.py"
         with sampler.open("a") as output:
-            output.write("\ndef cpu(identities, *, unavailable=None, gone=None):\n"
+            output.write("\ndef cpu(identities, **_):\n"
                          "    return {pid: (start, 0) for pid, start in identities.items()} "
                          "if identities else None\n")
         commit_all(self.toolkit)
