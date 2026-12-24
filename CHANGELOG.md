@@ -5,6 +5,7 @@ User-facing changes to Queuekeeper are recorded here. The format follows
 
 ## Unreleased
 
+- `qk emulator-tests` with `--shards` or `--record-coverage` is now unmeasured (exit 3) when the list of test classes cannot be read or stops partway. With `--shards` it passed, having run no test or only those listed so far (vocaro/queuekeeper#634).
 - When `--skip-class`, which the merge queue passes for a lane's function map, leaves no test class for `qk emulator-tests --shards`, each shard's line now says that no test ran and why, so that the passing exit cannot be read as tests that passed. The exit status is still 0 (vocaro/queuekeeper#634).
 - `qk devices reserve KEY` without `--device` now refuses (exit 2), as `take` does, when KEY records a physical device whose platform plugin the project leaves out; it reserved the device and exited 0. A project with no platform plugin at all now refuses to reserve a physical device with `--device` too. To reserve it: add the named plugin to the project's `queuekeeper.json`, or run the command from a project that has it. Releasing a reservation already held works as before (vocaro/queuekeeper#664).
 - When a farm Mac does not answer `qk admissions now` or `qk queue doctor` in 10 seconds, the reason now says whether its ssh port still took a connection, so that a Mac that is busy or on a slow link no longer reads like one that is off. Finding out can add about a second (vocaro/queuekeeper#662).

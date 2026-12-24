@@ -51,6 +51,7 @@ TIMINGS = "timings.json"
 BUILD_TIMEOUT = 3600
 TEST_TIMEOUT = 3600
 LISTING_TIMEOUT = 600
+UNLISTED = "the test classes could not be listed, so no test ran"
 INSTRUMENTATION = re.compile(r"instrumentation:(?P<package>[\w.]+)/(?P<runner>[\w.$]+) \(target=(?P<target>[\w.]+)\)")
 
 
@@ -61,6 +62,7 @@ class Run(RunBase):
         super().__init__(args.logs.resolve())
         self.args, self.root = args, root
         self.targets = {}      # serial -> the package the tests instrument, the app
+        self.listing_failed = False
         self.recorded = None   # the recording of coverage this run made, or None
 
     @property
@@ -175,18 +177,25 @@ class Run(RunBase):
         return run, (None if expired.is_set() else status)
 
     def listed(self, serial, package, runner):
-        """The test classes, listed once, on the first emulator to ask."""
+        """The test classes, listed once, on the first emulator to ask, or None when the listing failed: what it did
+        not reach is unknown, so no part of the run may pass on it."""
         with self.listing_lock:
+            if self.listing_failed: return None
             if self.listing is not None: return self.listing
             log = self.logs / "listing.log"
             words = instrumentation.command(package, runner, arguments={**self.args.arguments, "log": "true"})
             try:
                 text = adb.run(["shell", *words], serial=serial, timeout=LISTING_TIMEOUT).stdout
             except adb.Failed as error:
-                text = ""
+                self.listing_failed = True
                 self.say(f"LISTING failed: {error}")
+                return None
             log.write_text(text)
             listed = instrumentation.parse(text)
+            if listed.crashed or not listed.finished:
+                self.listing_failed = True
+                self.say(f"LISTING failed: {listed.crashed or 'the runner did not finish it'}; log: {log}")
+                return None
             self.listing = sorted({case["test"].split("#")[0] for case in listed.tests})
             self.say(f"LISTED {len(listed.tests)} tests in {len(self.listing)} classes; log: {log}")
             return self.listing
@@ -218,6 +227,7 @@ class Run(RunBase):
                 return self.record(kind, lease, package, runner)
             if shard is not None:
                 classes = self.listed(lease.serial, package, runner)
+                if classes is None: return self.finish(kind, lane_results.UNMEASURED, UNLISTED)
                 timings = self.read_timings(TIMINGS)
                 selection = shards.packed(classes, timings, args.shards)[shard]
                 if not selection:
@@ -241,6 +251,7 @@ class Run(RunBase):
         folder = args.record_coverage
         folder.mkdir(parents=True, exist_ok=True)
         classes = self.listed(serial, package, runner)
+        if classes is None: return self.finish(kind, lane_results.UNMEASURED, UNLISTED)
         merged, statuses, files = instrumentation.Run(finished=True), [], {}
         log = self.logs / f"{kind}.log"
         self.say(f"TEST {kind} on {lease.key} ({serial}), one instrumentation for each of {len(classes)} classes, "
