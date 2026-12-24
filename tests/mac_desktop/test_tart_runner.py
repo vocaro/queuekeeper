@@ -4,6 +4,7 @@ import io
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -201,6 +202,11 @@ print(String(decoding: result, as: UTF8.self))
             digest = runner.build(output)
             desktop_service.check_hardened(output)
             self.assertEqual(digest, hashlib.sha256(output.read_bytes()).hexdigest())
+            # Without both of these macOS denies Automation instead of asking the operator.
+            signed = subprocess.run(["/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", str(output)],
+                                    check=True, capture_output=True, timeout=host_isolation.stretched(10))
+            self.assertEqual(plistlib.loads(signed.stdout), runner.ENTITLEMENTS)
+            self.assertIn(b"NSAppleEventsUsageDescription", output.read_bytes())
             # An unsupported operation exercises the shipped command without any guest observations.
             result = subprocess.run([str(output), "unsupported"], capture_output=True, timeout=host_isolation.stretched(10))
             self.assertEqual(result.returncode, 2)

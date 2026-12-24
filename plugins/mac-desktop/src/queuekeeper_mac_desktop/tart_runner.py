@@ -7,13 +7,14 @@ import hashlib
 import json
 from pathlib import Path
 import os
+import plistlib
 import stat
 import subprocess
 import sys
 import tempfile
 
-RUNNER_VERSION = "qk-cli-5"
-PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", "qk-cli-4", RUNNER_VERSION)
+RUNNER_VERSION = "qk-cli-6"
+PACKAGED_RUNNER_VERSIONS = ("qk-cli-3", "qk-cli-4", "qk-cli-5", RUNNER_VERSION)
 RETIRED_RUNNER_VERSIONS = ("qk-cli-1", "qk-cli-2")
 QUALIFICATION_LIMIT = "guest-wide account, signing-key, privacy and console facts remain unobservable through supported standard-login interfaces"
 GUEST_PATH = "/Users/qk-test/.qk-guest"
@@ -24,6 +25,11 @@ MAX_BYTES = 16 * 1024 * 1024
 SOURCE = Path(__file__).with_name("guest_runner") / "main.swift"
 CONSOLE_SOURCE = SOURCE.with_name("console.swift")
 KEYCHAIN_DETAIL_SOURCE = SOURCE.with_name("keychain_detail.swift")
+# macOS refuses Apple events from a hardened program without asking anyone,
+# unless it is signed with this entitlement and says what it wants them for.
+ENTITLEMENTS = {"com.apple.security.automation.apple-events": True}
+INFORMATION = {"CFBundleIdentifier": "org.queuekeeper.guest-runner", "CFBundleName": "Queuekeeper guest runner",
+               "NSAppleEventsUsageDescription": "Queuekeeper checks the app that a test in this VM drives."}
 FAILURES = frozenset({
     "use the dedicated standard qk-test login",
     "guest-wide personal accounts, data-protection keys and privacy grants cannot be verified through supported standard-login interfaces; inspect baseline-diagnostics",
@@ -304,12 +310,16 @@ def build(output):
         raise ValueError("create the private artifact directory before building")
     with tempfile.TemporaryDirectory(prefix="qk-runner-", dir=output.parent) as directory:
         artifact = Path(directory) / RUNNER_VERSION
+        information, entitlements = Path(directory) / "Info.plist", Path(directory) / "entitlements.plist"
+        information.write_bytes(plistlib.dumps(INFORMATION))
+        entitlements.write_bytes(plistlib.dumps(ENTITLEMENTS))
         subprocess.run(["/usr/bin/swiftc", "-O", "-target", "arm64-apple-macos13.0",
-                        str(SOURCE), str(CONSOLE_SOURCE), "-o", str(artifact)], check=True)
+                        str(SOURCE), str(CONSOLE_SOURCE), "-o", str(artifact), "-Xlinker", "-sectcreate",
+                        "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", str(information)], check=True)
         # A hardened copy of this executable also runs inside the guest's
         # console domain. Ad-hoc signing uses no operator credential.
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
-                        str(artifact)], check=True)
+                        "--entitlements", str(entitlements), str(artifact)], check=True)
         def read(*args):
             return subprocess.run(args, check=True, capture_output=True, text=True, timeout=30).stdout
         check_executable(read, str(artifact))

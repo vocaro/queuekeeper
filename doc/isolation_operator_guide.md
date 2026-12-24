@@ -214,7 +214,7 @@ lanes continue to exit 78 until that provider can enforce the whole lane boundar
 
 ### Preparing the packaged command-line runner
 
-Queuekeeper includes the standalone `qk-cli-5` executable's Swift source. Existing pinned `qk-cli-3` and `qk-cli-4` CLI baselines remain supported. It can
+Queuekeeper includes the standalone `qk-cli-6` executable's Swift source. Existing pinned `qk-cli-3`, `qk-cli-4` and `qk-cli-5` CLI baselines remain supported. It can
 be built on the receiving Apple Silicon Mac using Xcode and installed through the
 private Tart guest-agent channel. The command-line path requires neither a GUI
 login service nor the clean-user provider. The executable and preparation path
@@ -235,7 +235,7 @@ umask 077
 settings="$HOME/Library/Application Support/queuekeeper"
 mkdir -p "$settings/tart-baselines"
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-5" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-6" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --template cli-base \
   > "$settings/tart-baselines/cli-v1.json"
 ```
@@ -264,7 +264,7 @@ already exists, add `--existing` to generate the recipe without rebuilding it.
 
 ```sh
 python3 scripts/qk admit --here -- python3 plugins/mac-desktop/src/queuekeeper_mac_desktop/tart_runner.py \
-  "$settings/tart-baselines/qk-cli-5" --os macos-15.4 --os-build 24E248 \
+  "$settings/tart-baselines/qk-cli-6" --os macos-15.4 --os-build 24E248 \
   --toolchain xcode-16.3 --xcode-build 16E140 --mode fresh-provisioning \
   --ipsw /private/operator/approved.ipsw --ipsw-sha256 APPROVED_SHA256 \
   > "$settings/tart-baselines/cli-v1.json"
@@ -341,6 +341,8 @@ password rotation. Vendor licensing and system permission prompts remain attende
 The installer replaces the setup password with a strong
 unique random administrator password after all other installation steps,
 verifies the new credential and rejection of the old one, then discards it.
+A [desktop guest](#prepare-the-protected-desktop-service) instead keeps its administrator
+password for you and signs in its own test account.
 The guest must shut down normally. Queuekeeper requires protected rotation
 evidence for the exact reviewed installer, restored generation and local account before staging,
 qualifying or running a workload. The new automatic-login generation also requires
@@ -709,7 +711,7 @@ The scoped console observation never proves guest-wide account, key or privacy s
 
 ### Prepare the protected desktop service
 
-The current packaged desktop runner uses the same pinned qk-cli-5 executable
+The current packaged desktop runner uses the same pinned qk-cli-6 executable
 for the Tart relay and hardened console helper. The optional root broker runs
 only inside the disposable guest. Its signing key is a randomly generated
 request authentication secret, separate from the executable's ad-hoc code
@@ -735,14 +737,14 @@ the approved protected `desktopService` and complete offline agent, Python and
 Xcode materials. The existing CLI option `firstBoot: provisioned` remains
 reserved for CLI recipes, and the desktop option cannot use the CLI System
 keychain exception. Use a fresh managed candidate, never a previously booted one.
-The reviewed guest installer removes group/other write access from the three
-versioned Python framework directories (`Versions`, the interpreter's version,
-and its `bin`) and the pinned interpreter file if the approved package installed
-them writable. It checks the
+The reviewed guest installer removes group/other write access from everything in
+the interpreter's version of the Python framework, because the approved package
+installs most of it writable and the protected service refuses such a runtime. It checks the
 canonical path, root ownership, and exact interpreter digest first, then verifies
-the strict interpreter and protected service requirements. Unexpected writable
-paths, links, owners, or materials still refuse setup. The repair takes place
-inside the already privileged disposable guest installer.
+the strict interpreter and protected service requirements. Unexpected owners,
+special files or materials still refuse setup. The repair takes place
+inside the already privileged disposable guest installer. The installer then waits for
+the service to answer, and refuses with the service's own reason if it does not start.
 
 ```sh
 settings="$HOME/Library/Application Support/queuekeeper"
@@ -750,7 +752,7 @@ mkdir -m 700 "$settings/tart-desktop-service"
 qk admit --here -- env PYTHONPATH=plugins/mac-desktop/src:src/python \
   python3 -m queuekeeper_mac_desktop.tart_desktop_service \
   "$settings/tart-desktop-service" "$settings/tart-baselines/PROFILE.json" \
-  "$settings/tart-baselines/qk-cli-5" --python GUEST_PYTHON \
+  "$settings/tart-baselines/qk-cli-6" --python GUEST_PYTHON \
   --python-sha256 PYTHON_SHA256 --agent-sha256 AGENT_SHA256
 ```
 
@@ -770,11 +772,16 @@ administrator and opens **Install Queuekeeper CLI.command** from the guest's
 read-only bootstrap share. Its desktop variant pins both service files in
 addition to the tools and installs the protected broker with the approved
 Python executable after authenticating the standard account. Queuekeeper
-generates the `qk-test` password for each candidate, so there is none to choose. It
-passes it to the installer in a private file in the bootstrap share, which is removed
-after the boot, and keeps a copy for you in `tart-baselines/CANDIDATE.desktop-password`
+generates the `qk-test` password and the replacement `qk-admin` password for each candidate,
+so there is none to choose. It passes them to the installer in private files in the bootstrap
+share, which is removed after the boot, and keeps copies for you in
+`tart-baselines/CANDIDATE.desktop-password` and `tart-baselines/CANDIDATE.admin-password`
 in the receiving Mac's Queuekeeper settings folder, readable only by your account. No
-plan, receipt or log holds it. There is no automatic login. Review any guest system
+plan, receipt or log holds them. You need the administrator's to grant the guest its privacy
+permissions; anyone who can read your account's files can administer that guest with it.
+The installer turns automatic login off for the administrator and on for `qk-test`, because
+each disposable clone starts with nobody at its login window. Queuekeeper refuses a desktop
+guest that signs in any other account. Review any guest system
 administration prompts yourself. No
 privacy permission is granted by the installer. The administrator's temporary
 setup password is rotated by the same verified mechanism used by CLI first
@@ -785,13 +792,18 @@ The subsequent `--prepare-runner` apply for an explicitly provisioned desktop
 profile also uses the receiver's desktop, and can be
 [started from another Mac](#starting-an-attended-step-from-another-mac). It starts the guest
 with a visible window, the isolated data link and no host clipboard, audio,
-USB or shared folders. Log in to the dedicated `qk-test` with the
-password that the command shows in its Terminal window just before the guest starts.
-The receiving Mac says aloud when the guest starts, and again while it waits for you.
-For Books, open the system Books app within that synthetic login if
+USB or shared folders. The guest signs in `qk-test` by itself. If it shows its login window
+instead, use the password that the command shows in its Terminal window just before the
+guest starts, which also shows the administrator's.
+Once `qk-test` is signed in, the guest opens the target app and shows macOS's own questions
+about Accessibility, Screen Recording and Automation. Answer them yourself, with the
+`qk-admin` password where System Settings asks for one; Queuekeeper grants nothing.
+The command prints what the guest still needs each time that changes, and the receiving Mac
+says it aloud while it waits. For Books, open the system Books app within that synthetic login if
 requested for the read-only diagnostic. Queuekeeper waits up to 15
-minutes for scoped console observations and, where available, the Books Account
-menu indicator. It reports `desktopStartingConditions` and sanitized
+minutes, then reports what is left as `desktopMissing`. If the protected service has not
+answered within three minutes, it stops, because signing in cannot change that. It reports
+`desktopStartingConditions` and sanitized
 `desktopDiagnostics` even if fresh-provisioning subsequently refuses. This
 attended staging is an experiment; it never approves a profile or changes the
 independent qualification and native workload guards. A qualified CLI profile

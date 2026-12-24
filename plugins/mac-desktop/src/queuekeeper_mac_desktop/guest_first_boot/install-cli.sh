@@ -27,6 +27,14 @@ automatic_login_off() {
     status=$(LC_ALL=C /usr/sbin/sysadminctl -autologin status 2>&1) || return 1
     [[ $status != *$'\n'* ]] && /usr/bin/grep -Exq '@@AUTO_LOGIN_STATUS@@' <<< "$status"
 }
+# A desktop guest later signs in its standard test account by itself, because
+# each disposable clone starts at the login window with nobody there.
+automatic_login_test() {
+    local status
+    status=$(LC_ALL=C /usr/sbin/sysadminctl -autologin status 2>&1) || return 1
+    [[ $status != *$'\n'* ]] && /usr/bin/grep -Exq '@@DESKTOP_LOGIN_STATUS@@' <<< "$status"
+}
+login_expected() { if [[ $desktop_setup == 1 ]]; then automatic_login_test; else automatic_login_off; fi; }
 if [[ $autologin_setup == 1 ]]; then
     if ! automatic_login_off; then
         LC_ALL=C /usr/sbin/sysadminctl -autologin off </dev/null >/dev/null 2>&1 ||
@@ -337,6 +345,10 @@ def desktop_password():
 # The desktop pilot needs an attended standard-account login on fresh boots.
 try:
     password = desktop_password() if "@@DESKTOP_SETUP@@" == "1" else secrets.token_urlsafe(24).encode()
+    if os.environ.get('QK_ACCOUNT_STEP') == 'autologin':
+        secure_prompt(['/usr/sbin/sysadminctl', '-autologin', 'set', '-userName', 'qk-test', '-password', '-'],
+                      password, 1, 'Automatic sign-in of the standard guest account')
+        sys.exit(0)
     if os.environ.get('QK_ACCOUNT_STEP') == 'create':
         secure_prompt(['/usr/sbin/sysadminctl', '-addUser', 'qk-test', '-fullName', 'Queuekeeper Test',
                        '-password', '-', '-home', '/Users/qk-test'], password, 2, 'Standard guest account creation', 900)
@@ -439,6 +451,11 @@ if ! /bin/launchctl print system/org.queuekeeper.tart-guest-rpc >/dev/null 2>&1;
 fi
 /bin/launchctl print system/org.queuekeeper.tart-guest-rpc >/dev/null
 if [[ $desktop_setup == 1 ]]; then
+    # Everything that can be tried again comes before the service, which installs once.
+    admin_password="$media/qk-admin-password"
+    [[ -f $admin_password && ! -L $admin_password ]] || refuse 'the generated guest administrator password is unavailable; restore a new candidate'
+    account_step autologin && automatic_login_test ||
+        refuse 'automatic sign-in of qk-test could not be set; reopen this launcher to try again'
     # The payload and installer were already verified against their reviewed
     # hashes. Read only the specific interpreter and dedicated account facts;
     # the embedded broker authentication key must stay inside the payload.
@@ -462,10 +479,12 @@ def repair_python_framework(python, digest, root=Path('/'), root_uid=0):
             not re.fullmatch(r'[0-9]+\.[0-9]+', parts[1]) or parts[2] != 'bin' or
             parts[3] != 'python' + parts[1]):
         return
-    # Only the three directories and pinned executable installed by the
-    # approved framework package may have group/other write bits removed.
-    # Open the complete path without following links and verify the digest
-    # before any change.
+    # The python.org package installs its files group-writable, and the
+    # protected service refuses to start while any of them is. Only the
+    # framework's own directories and what the approved package put in this
+    # version may have group/other write bits removed. Open the complete path
+    # without following links, and check every entry and the interpreter's
+    # digest before any change.
     versions = framework / 'Versions'
     version = versions / parts[1]
     repairable = (versions, version, version / 'bin')
@@ -497,9 +516,26 @@ def repair_python_framework(python, digest, root=Path('/'), root_uid=0):
         mode = stat.S_IMODE(info.st_mode)
         if mode & 0o022:
             changes.append((executable, mode & ~0o022))
+        def writable():
+            for directory, names, files, parent in os.fwalk(version, follow_symlinks=False):
+                for name in names + files:
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    assert info.st_uid == root_uid
+                    if stat.S_ISLNK(info.st_mode):
+                        continue
+                    assert stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
+                    mode = stat.S_IMODE(info.st_mode)
+                    if mode & 0o022:
+                        yield name, parent, mode & ~0o022
+
+        for _ in writable():
+            pass
         for descriptor, mode in changes:
             os.fchmod(descriptor, mode)
             assert stat.S_IMODE(os.fstat(descriptor).st_mode) == mode
+        for name, parent, mode in writable():
+            os.chmod(name, mode, dir_fd=parent, follow_symlinks=False)
+        assert not any(writable())
 
 
 payload = json.loads(Path(sys.argv[1]).read_bytes())
@@ -531,16 +567,21 @@ generation=$(/bin/cat "$media/qk-admin-setup-generation")
 receipt="$agent_directory/qk-admin-rotation-v1"
 [[ ! -e $receipt && ! -L $receipt ]] || refuse 'unexpected existing administrator rotation proof'
 if [[ $autologin_setup == 1 ]]; then
-    automatic_login_off || refuse 'automatic login Off could not be verified before administrator rotation'
+    login_expected || refuse 'the reviewed automatic login setting could not be verified before administrator rotation'
 fi
 checkpoint rotating-admin
 echo 'Rotating and verifying the disposable guest administrator password.'
-rotation=$("$stage/rotate-admin" "$admin") || refuse 'administrator password rotation or verification refused; restore a new candidate'
+# A desktop guest takes the password its owner's Mac generated and keeps.
+if [[ $desktop_setup == 1 ]]; then
+    rotation=$("$stage/rotate-admin" "$admin" kept < "$admin_password")
+else
+    rotation=$("$stage/rotate-admin" "$admin")
+fi || refuse 'administrator password rotation or verification refused; restore a new candidate'
 [[ $rotation == qk-admin-rotation-verified-v1 ]] || refuse 'administrator password rotation did not produce verified success; restore a new candidate'
 temporary=$(/usr/bin/mktemp "$agent_directory/rotation.XXXXXXXX")
 printf '%s\n' "$rotation" "$installer_digest" "$admin" "$generation" > "$temporary"
 if [[ $autologin_setup == 1 ]]; then
-    automatic_login_off || refuse 'automatic login Off could not be verified after administrator rotation'
+    login_expected || refuse 'the reviewed automatic login setting could not be verified after administrator rotation'
     printf '%s\n' qk-admin-autologin-off-v1 >> "$temporary"
 fi
 /bin/chmod 0444 "$temporary"

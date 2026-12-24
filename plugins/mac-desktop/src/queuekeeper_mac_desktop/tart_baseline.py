@@ -23,6 +23,8 @@ from . import guest_desktop, tart_bootstrap, tart_host as tart, tart_runner, tar
 FILES = ("config.json", "disk.img", "nvram.bin")
 # How long an attended runner stage waits for the operator to sign in to the guest, in seconds.
 DESKTOP_LOGIN_WAIT = 900
+# The service starts with the guest, before anyone signs in, so a longer silence is a fault in the guest.
+SERVICE_ANSWER_WAIT = 180
 SHA = re.compile(r"[0-9a-f]{64}")
 RESTORE_READER = '''import Foundation
 import Virtualization
@@ -1086,6 +1088,8 @@ class Baselines:
             if desktop:
                 password = tart_bootstrap.desktop_password(self.registry.path.parent, name, create=True)
                 tart_bootstrap.write_private(path / tart_bootstrap.DESKTOP_PASSWORD, password + "\n")
+                password = tart_bootstrap.desktop_password(self.registry.path.parent, name, create=True, admin=True)
+                tart_bootstrap.write_private(path / tart_bootstrap.ADMIN_PASSWORD, password + "\n")
             if native:
                 names = {tart_bootstrap.CLI_INSTALLER, tart_bootstrap.CLI_LAUNCHER,
                          tart_bootstrap.ROTATION_SOURCE, tart_bootstrap.ROTATION_GENERATION,
@@ -1228,8 +1232,11 @@ else:
                     raise ValueError()
                 # sysadminctl emits its status on stderr. Read only its exact
                 # affirmative OFF result; an unavailable or ambiguous query refuses.
+                # A desktop guest may instead sign in its own test account.
                 status = guest("/bin/sh", "-c", "LC_ALL=C /usr/sbin/sysadminctl -autologin status 2>&1")
-                if not re.fullmatch(tart_bootstrap.AUTO_LOGIN_STATUS, status):
+                allowed = [tart_bootstrap.AUTO_LOGIN_STATUS]
+                if tart_bootstrap.DESKTOP_FIRST_BOOT in materials: allowed.append(tart_bootstrap.DESKTOP_LOGIN_STATUS)
+                if not any(re.fullmatch(pattern, status) for pattern in allowed):
                     raise ValueError()
         except (KeyError, ValueError, TypeError, IndexError):
             raise GuestPrerequisiteUnavailable("the reviewed guest administrator automatic-login disablement or password rotation is missing or unverified; restore a new approved candidate") from None
@@ -1302,7 +1309,7 @@ else:
         try:
             if plan.get("attendedDesktopStage"):
                 self.show_desktop_password(name)
-                self.announce("Queuekeeper: the V M is starting and needs you. Sign in as Q K test.")
+                self.announce("Queuekeeper: the V M is starting and needs you.")
             with self.running_guest(plan, name) as guest:
                 python = self.check_bootstrap(guest, plan, recipe)
                 installed = wire.call([installation["executable"], "exec", "-i", name, *python, "-c",
@@ -1377,18 +1384,24 @@ else:
         if desktop_status is not None:
             result["desktopStartingConditions"] = desktop_status["startingConditions"]
             result["desktopDiagnostics"] = tart_desktop_service.scoped_diagnostics(desktop_status)
+            if missing := tart_desktop_service.missing(recipe, desktop_status): result["desktopMissing"] = missing
         return result
 
     def show_desktop_password(self, name):
-        """Show the qk-test password on the operator's own terminal, past any redirect of this command's output."""
-        password = tart_bootstrap.desktop_password(self.registry.path.parent, name)
-        if password is None: return
+        """Show the guest's passwords on the operator's own terminal, past any redirect of this command's output."""
+        directory = self.registry.path.parent
+        login = tart_bootstrap.desktop_password(directory, name)
+        if login is None: return
+        admin = tart_bootstrap.desktop_password(directory, name, admin=True)
         try:
             with open("/dev/tty", "w") as terminal:
-                terminal.write(f"\nWhen the VM shows its login window, sign in as qk-test with this password: {password}\n\n")
+                terminal.write(f"\nIf the VM shows its login window, sign in as qk-test with this password: {login}\n")
+                if admin: terminal.write(f"If the VM asks for an administrator, use qk-admin with this password: {admin}\n")
+                terminal.write("\n")
         except OSError:
-            print(f"The qk-test password is in {tart_bootstrap.desktop_password_path(self.registry.path.parent, name)}",
-                  file=sys.stderr)
+            print(f"The qk-test password is in {tart_bootstrap.desktop_password_path(directory, name)}", file=sys.stderr)
+            if admin:
+                print(f"The qk-admin password is in {tart_bootstrap.desktop_password_path(directory, name, admin=True)}", file=sys.stderr)
 
     def announce(self, message):
         """Say a fixed sentence on this Mac, whose screen shows the guest. Nothing depends on it."""
@@ -1398,29 +1411,40 @@ else:
         except (OSError, subprocess.SubprocessError): pass
 
     def attended_desktop_status(self, recipe, endpoint):
-        # No login automation or permission prompts. Allow the operator a
-        # bounded window in the guest, preserving unknown observations on
-        # timeout. Every query is an independently authenticated challenge.
-        # The service may not answer yet at the login window; a wrong answer
-        # is still refused at once.
+        """Wait for the operator to sign in and grant what the profile needs, saying what is missing.
+
+        Nothing is typed or granted for them. The guest is asked once to show the
+        system's own permission questions. Every query is an independently
+        authenticated challenge; a wrong answer is refused at once. When time runs
+        out the last answer is returned with whatever it left unknown.
+        """
         started = time.monotonic()
-        remind = 120
+        remind, last, asked, answered = 120, None, False, False
         while True:
             if processes.requested():
                 raise GuestPrerequisiteUnavailable("attended desktop staging was canceled")
             try: status = tart_desktop_service.verify_guest(recipe, endpoint)
             except tart_desktop_service.ServiceUnavailable: status = None
-            if status is not None:
-                console = all(status.get(key) == "confirmed" for key in ("testConsole", "unlocked", "displayAwake"))
-                if console and (recipe["desktop"]["mode"] != "books" or status.get("booksAccountMenu") in ("sign-in-shown", "sign-out-shown")):
-                    return status
             waited = time.monotonic() - started
+            answered = answered or status is not None
+            if status is not None:
+                missing = tart_desktop_service.missing(recipe, status)
+                if not missing: return status
+                if not asked and tart_desktop_service.signed_in(status):
+                    # A guest that cannot show the questions leaves them to System Settings.
+                    asked = tart_desktop_service.request_permissions(recipe, endpoint)
+                if missing != last:
+                    print("The VM still needs: " + "; ".join(missing), file=sys.stderr, flush=True)
+                    last = missing
+            elif not answered and waited >= SERVICE_ANSWER_WAIT:
+                raise GuestPrerequisiteUnavailable("the VM's protected desktop service did not answer; "
+                                                   "signing in does not change that, so inspect or replace this candidate")
             if waited >= DESKTOP_LOGIN_WAIT:
                 if status is not None: return status
-                raise GuestPrerequisiteUnavailable("nobody signed in to the guest in time, or its protected desktop service did not answer")
+                raise GuestPrerequisiteUnavailable("the VM's protected desktop service stopped answering")
             if waited >= remind:
                 remind += 300
-                self.announce("Queuekeeper: the V M is still waiting for you to sign in.")
+                if last: self.announce("Queuekeeper: the V M still needs you. " + last[0] + ".")
             time.sleep(2)
 
     def qualify(self, plan, recipe, admission):

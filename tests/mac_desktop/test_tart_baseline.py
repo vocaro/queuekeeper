@@ -1,12 +1,14 @@
 """All Tart baseline commands, images and guests here are synthetic."""
 import contextlib
 import hashlib
+import io
 import hashlib
 import json
 import os
 import plistlib
 from pathlib import Path
 import shutil
+import stat
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -699,6 +701,9 @@ class Baseline(PrivateMac):
             shared = directory / tart_bootstrap.DESKTOP_PASSWORD
             self.assertEqual(shared.stat().st_mode & 0o777, 0o600)
             passwords.append(shared.read_text().strip())
+            passwords.append((shared.parent / tart_bootstrap.ADMIN_PASSWORD).read_text().strip())
+            self.assertNotEqual(*passwords)
+            self.assertNotIn(passwords[1], script + json.dumps(reviewed))
             self.assertNotIn(passwords[0], script + json.dumps(reviewed))
             (self.baselines.vm(name) / "disk.img").write_text("synthetic desktop bootstrap")
 
@@ -709,8 +714,10 @@ class Baseline(PrivateMac):
         self.assertRegex(passwords[0], "^" + tart_bootstrap.DESKTOP_PASSWORD_PATTERN + "$")
         kept = tart_bootstrap.desktop_password_path(self.here, candidate)
         self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(tart_bootstrap.desktop_password(self.here, candidate, create=True), passwords[0])
-        self.assertNotIn(passwords[0], json.dumps(origin))
+        for admin, password in enumerate(passwords):
+            self.assertEqual(tart_bootstrap.desktop_password(self.here, candidate, create=True, admin=bool(admin)), password)
+            self.assertEqual(stat.S_IMODE(tart_bootstrap.desktop_password_path(self.here, candidate, admin=bool(admin)).stat().st_mode), 0o600)
+            self.assertNotIn(password, json.dumps(origin))
         manual = json.loads(json.dumps(origin))
         manual["setupCredentialPolicy"] = tart_bootstrap.ROTATION_POLICY
         manual["bootstrapArtifacts"].pop(tart_bootstrap.AUTO_LOGIN_MARKER)
@@ -769,14 +776,14 @@ class Baseline(PrivateMac):
                 self.assertEqual(self.apply(template=candidate, stage=True)["reason"], "did not answer")
             refused = self.apply(template=candidate, stage=True)
         shown.assert_called_with(candidate)
-        self.assertIn("Sign in", announced.call_args.args[0])
-        self.assertNotIn(passwords[0], json.dumps(refused) + str(announced.call_args_list))
+        self.assertIn("needs you", announced.call_args.args[0])
+        for password in passwords: self.assertNotIn(password, json.dumps(refused) + str(announced.call_args_list))
         terminal = self.home / "synthetic-terminal"
         real = open
         with patch("builtins.open", side_effect=lambda path, *mode, **options: real(
                 terminal if path == "/dev/tty" else path, *mode, **options)):
             self.baselines.show_desktop_password(candidate)
-        self.assertIn(passwords[0], terminal.read_text())
+        for password in passwords: self.assertIn(password, terminal.read_text())
         self.assertNotIn("diagnostics", refused)
         self.assertEqual(refused["desktopStartingConditions"], status["startingConditions"])
         self.assertEqual(refused["desktopDiagnostics"]["booksLibrary"], "unknown")
@@ -803,39 +810,63 @@ class Baseline(PrivateMac):
                     self.fail("unattended guest opened")
             boot.assert_not_called()
 
-    def test_attended_desktop_status_waits_for_guest_and_preserves_unknowns(self):
-        from queuekeeper_mac_desktop import tart_desktop_service
-        recipe = profile("books")
-        unseen = {"testConsole": "unknown", "booksAccountMenu": "unknown"}
-        ready = {"testConsole": "confirmed", "unlocked": "confirmed", "displayAwake": "confirmed",
-                 "booksAccountMenu": "sign-in-shown", "booksLibrary": "unknown", "voicePublication": "unknown"}
-        with patch.object(tart_desktop_service, "verify_guest", side_effect=[unseen, ready]) as verify, \
-                patch.object(baseline.time, "monotonic", side_effect=[0, 1]), patch.object(baseline.time, "sleep"):
-            result = self.baselines.attended_desktop_status(recipe, Mock())
-        self.assertEqual(result, ready)
-        self.assertEqual(verify.call_count, 2)
-        self.assertEqual(tart_desktop_service.scoped_diagnostics({**result, "rawSpeech": "synthetic secret"}), ready)
-        with patch.object(tart_desktop_service, "verify_guest", return_value=unseen), \
-                patch.object(baseline.time, "monotonic", side_effect=[0, 899, 901]), patch.object(baseline.time, "sleep"), \
-                patch.object(self.baselines, "announce") as announced:
-            self.assertEqual(self.baselines.attended_desktop_status(recipe, Mock()), unseen)
-        announced.assert_called_once()
+    GRANTED = {"testConsole": "confirmed", "unlocked": "confirmed", "displayAwake": "confirmed",
+               "accessibilityPreflight": "confirmed", "capturePreflight": "confirmed", "automationPreflight": "confirmed"}
 
-    def test_attended_desktop_status_waits_for_a_service_that_does_not_answer_yet(self):
+    def attend(self, recipe, answers, clock, *, asked=True):
         from queuekeeper_mac_desktop import tart_desktop_service
+        with patch.object(tart_desktop_service, "verify_guest", side_effect=answers) as verify, \
+                patch.object(tart_desktop_service, "request_permissions", return_value=asked) as request, \
+                patch.object(baseline.time, "monotonic", side_effect=clock), patch.object(baseline.time, "sleep"), \
+                patch.object(self.baselines, "announce") as announced, \
+                patch("sys.stderr", new_callable=io.StringIO) as printed:
+            try: result = self.baselines.attended_desktop_status(recipe, Mock())
+            except baseline.GuestPrerequisiteUnavailable as error: result = str(error)
+        self.assertEqual(verify.call_count, len(clock) - 1)
+        return result, request, [call.args[0] for call in announced.call_args_list], printed.getvalue()
+
+    def test_attended_desktop_status_names_each_missing_step_and_asks_for_permissions_once(self):
+        from queuekeeper_mac_desktop import tart_desktop_service
+        recipe = profile("ui")
+        out = {"testConsole": "unknown"}
+        bare = {**self.GRANTED, "accessibilityPreflight": "refused", "capturePreflight": "refused", "automationPreflight": "unknown"}
+        half = {**bare, "accessibilityPreflight": "confirmed"}
+        result, request, said, printed = self.attend(recipe, [out, out, bare, bare, half, self.GRANTED],
+                                                     [0, 1, 121, 130, 140, 430, 440])
+        self.assertEqual(result, self.GRANTED)
+        request.assert_called_once()
+        self.assertEqual(len(said), 2)
+        self.assertIn("sign in", said[0])
+        self.assertIn("Screen Recording", said[1])
+        # Each change is printed once, in the order it has to be done.
+        self.assertEqual([line.count(";") for line in printed.splitlines()], [0, 2, 1])
+        # A guest that could not ask is asked again.
+        _, request, _, _ = self.attend(recipe, [bare, bare, self.GRANTED], [0, 1, 2, 3], asked=False)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(tart_desktop_service.scoped_diagnostics({**self.GRANTED, "rawSpeech": "synthetic secret"}), self.GRANTED)
+
+    def test_attended_desktop_status_waits_for_books_and_returns_what_time_left_unknown(self):
         recipe = profile("books")
+        ready = {**self.GRANTED, "booksAccountMenu": "sign-in-shown", "booksLibrary": "unknown"}
+        closed = {**ready, "booksAccountMenu": "unknown"}
+        result, _, _, printed = self.attend(recipe, [closed, ready], [0, 1, 2])
+        self.assertEqual(result, ready)
+        self.assertIn("open Books", printed)
+        result, _, said, _ = self.attend(recipe, [closed, closed], [0, 899, 901])
+        self.assertEqual((result, len(said)), (closed, 1))
+
+    def test_a_silent_desktop_service_is_not_blamed_on_the_operator(self):
+        from queuekeeper_mac_desktop import tart_desktop_service
+        recipe = profile("ui")
         silent = tart_desktop_service.ServiceUnavailable("protected desktop service unavailable")
-        ready = {"testConsole": "confirmed", "unlocked": "confirmed", "displayAwake": "confirmed",
-                 "booksAccountMenu": "sign-in-shown"}
-        with patch.object(tart_desktop_service, "verify_guest", side_effect=[silent, silent, ready]), \
-                patch.object(baseline.time, "monotonic", side_effect=[0, 1, 2]), patch.object(baseline.time, "sleep"):
-            self.assertEqual(self.baselines.attended_desktop_status(recipe, Mock()), ready)
-        with patch.object(tart_desktop_service, "verify_guest", side_effect=silent), \
-                patch.object(baseline.time, "monotonic", side_effect=[0, 119, 121, 300, 421, 901]), \
-                patch.object(baseline.time, "sleep"), patch.object(self.baselines, "announce") as announced:
-            with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "nobody signed in .* did not answer"):
-                self.baselines.attended_desktop_status(recipe, Mock())
-        self.assertEqual(announced.call_count, 2)
+        result, _, _, _ = self.attend(recipe, [silent, silent, self.GRANTED], [0, 1, 2, 3])
+        self.assertEqual(result, self.GRANTED)
+        result, _, said, _ = self.attend(recipe, [silent] * 3, [0, 1, 121, 181])
+        self.assertIn("did not answer; signing in does not change that", result)
+        self.assertEqual(said, [])
+        # One that answered before is given the whole wait: the guest may be restarting its login.
+        result, _, _, _ = self.attend(recipe, [{"testConsole": "unknown"}, silent, silent], [0, 1, 500, 901])
+        self.assertIn("stopped answering", result)
         # Speech is a courtesy: a Mac that cannot speak still runs the stage.
         with patch.object(baseline.subprocess, "run", side_effect=OSError("no speech")) as said:
             self.baselines.announce("fixture")
@@ -892,6 +923,17 @@ class Baseline(PrivateMac):
             confirmed = {**commands, proof_command: commands[proof_command] + "\n" + tart_bootstrap.AUTO_LOGIN_MARKER,
                          status_command: status}
             self.baselines.check_admin_rotation(lambda *args: confirmed[args], automatic)
+        # Only a desktop guest may sign an account in by itself, and only its own test account.
+        desktop = {**automatic, tart_bootstrap.DESKTOP_FIRST_BOOT: {}}
+        for status, materials, allowed in (("Automatic login user: qk-test", desktop, True), ("Automatic login is OFF.", desktop, True),
+                                           ("Automatic login user: qk-admin", desktop, False),
+                                           ("Automatic login user: qk-test", automatic, False)):
+            values = {**confirmed, status_command: status}
+            with self.subTest(status=status, allowed=allowed):
+                if allowed: self.baselines.check_admin_rotation(lambda *args: values[args], materials)
+                else:
+                    with self.assertRaises(baseline.GuestPrerequisiteUnavailable):
+                        self.baselines.check_admin_rotation(lambda *args: values[args], materials)
         for status in ("Automatic login is ON", "", "unknown", "Automatic login is OFF\nerror"):
             rejected = {**confirmed, status_command: status}
             with self.assertRaisesRegex(baseline.GuestPrerequisiteUnavailable, "automatic-login"):

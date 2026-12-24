@@ -559,6 +559,35 @@ func booksAccountIndicator(_ target: TargetIdentity) -> String {
     return booksAccountIndicator(menu.compactMap { axAttribute($0, kAXTitleAttribute) as? String })
 }
 
+func automationPreflight(_ bundle: String) -> String {
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return "unknown" }
+    let target = NSAppleEventDescriptor(processIdentifier: app.processIdentifier)
+    return AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(kAECoreSuite), AEEventID(kAEGetData),
+                                                 false) == noErr ? "confirmed" : "refused"
+}
+
+// Have macOS ask its own questions, which also lists the right program in
+// System Settings. The operator answers; nothing here grants or clicks. The
+// Automation question waits for its answer, so it must not hold the reply.
+@MainActor
+func askPermissions(_ bundle: String) -> Bool {
+    guard desktopDiagnostics()["testConsole"] as? String == "confirmed", virtualMac() else { return false }
+    _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    _ = CGRequestScreenCaptureAccess()
+    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { app, _ in
+            guard let app else { return }
+            let pid = app.processIdentifier
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                let target = NSAppleEventDescriptor(processIdentifier: pid)
+                _ = AEDeterminePermissionToAutomateTarget(target.aeDesc, AEEventClass(kAECoreSuite),
+                                                          AEEventID(kAEGetData), true)
+            }
+        }
+    }
+    return true
+}
+
 func consoleSessionID() -> String? {
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
           session[kCGSessionUserIDKey as String] as? uid_t == getuid(),
@@ -973,6 +1002,11 @@ func desktopConsole() throws {
                 do {
                     if operation == "status" {
                         var diagnostics = desktopDiagnostics()
+                        if diagnostics["testConsole"] as? String == "confirmed",
+                           let policy = request["policy"] as? [String: Any], policy["mode"] as? String != "picker",
+                           let bundle = policy["bundle"] as? String {
+                            diagnostics["automationPreflight"] = automationPreflight(bundle)
+                        }
                         if let policy = request["policy"] as? [String: Any], policy["mode"] as? String == "books" {
                             diagnostics["booksLibrary"] = "unknown"
                             diagnostics["booksSync"] = "unknown"
@@ -986,6 +1020,9 @@ func desktopConsole() throws {
                             }
                         }
                         answer = diagnostics
+                    } else if operation == "permissions", let policy = request["policy"] as? [String: Any],
+                              policy["mode"] as? String != "picker", let bundle = policy["bundle"] as? String {
+                        answer = ["asked": askPermissions(bundle)]
                     } else if operation == "evidence", let policy = request["policy"] as? [String: Any] {
                         answer = try await authorizedEvidence(policy)
                     } else if operation == "snapshot", let policy = request["policy"] as? [String: Any] {

@@ -6,6 +6,8 @@ a simulated launchd boundary; the command-line entry requires root.
 """
 import argparse
 import base64
+import re
+import time
 import hashlib
 import fcntl
 import json
@@ -117,6 +119,30 @@ def install(contents, config, *, root, state, plist, owner, launch, boundary=Pat
     launch("bootstrap", "system", str(plist))
 
 
+def listening(socket, owner):
+    try:
+        info = (socket / "control.sock").lstat()
+    except OSError:
+        return False
+    return stat.S_ISSOCK(info.st_mode) and info.st_uid == owner
+
+
+def confirm(config, *, root, socket, owner, wait=60, clock=time.monotonic, sleep=time.sleep, run=subprocess.run):
+    """Finish only once the service listens. launchd reports a service that exits at once as installed."""
+    end = clock() + wait
+    while not listening(socket, owner):
+        if clock() >= end:
+            result = run([config["python"]["path"], "-I", "-S", str(root / "service.py"), "check"],
+                         capture_output=True, text=True, timeout=60)
+            reason = result.stdout.strip()
+            raise NotListening(reason if re.fullmatch(r"[a-z][a-z-]{1,63}", reason) else "unknown")
+        sleep(1)
+
+
+class NotListening(ValueError):
+    """The installed service did not start; the message is its own fixed reason."""
+
+
 def remove(contents, config, *, root, state, socket, plist, owner, launch, boundary=Path("/")):
     for target in (root, state, plist):
         ancestors(target, owner, boundary)
@@ -189,10 +215,14 @@ def main():
         options = dict(root=ROOT, state=STATE, plist=PLIST, owner=0, launch=launch)
         if args.operation == "install":
             install(contents, config, **options)
+            confirm(config, root=ROOT, socket=SOCKET, owner=0)
         else:
             remove(contents, config, socket=SOCKET, **options)
         print("desktop service operation completed")
         return 0
+    except NotListening as error:
+        print(f"the desktop service was installed but did not start: {error}", file=sys.stderr)
+        return 2
     except (OSError, TypeError, KeyError, ValueError, subprocess.SubprocessError):
         print("desktop service operation refused; inspect the disposable candidate", file=sys.stderr)
         return 2
